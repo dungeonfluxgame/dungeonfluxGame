@@ -1,5 +1,7 @@
 # Browser client architecture
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the account-to-launcher hand-off and the statement that Play now uses defaults and asks no gameplay questions (about lines 22-42; hosted play hands off to the account session page, host controls live in the hosted session, and lines and veils are chosen at Play now); the old four-surface start flow, which holds for local play only; the display stage-machine section (about line 136), which describes deleted files.
+
 Date: 2026-09-29
 Status: Client roles and authority agreed; concrete interface/API plan added, implementation pending
 
@@ -19,7 +21,7 @@ sizes and touch, mouse, and keyboard input as appropriate.
 
 ## Game start flow (owner decision 2026-10-26, concrete; do not replace)
 
-Starting a game always goes through these four surfaces, in this order:
+**Superseded 2026-11-29 for hosted play** (owner decision, [pre-combat play](pre-combat-play.md), #1823, #1832): there is one launch path, website -> account -> Play now -> hosted df-table-host session in the browser. The TV link and phone QR are shown on the account session page. The four surfaces below are the local launcher (`crates/df-launcher`) only, in this order:
 
 1. **Web account** (`/app`): the customer signs in and presses Play now. The account owns
    accounts, membership, credit and the Start of a session, nothing about the table itself.
@@ -39,9 +41,14 @@ website has no campaign creation wizard and asks no gameplay questions (owner or
 the wizard and the campaign page's gameplay settings were deleted as false pages). Play now
 creates or resumes the host's campaign with defaults. The table display is for gameplay only (owner
 order 2026-10-26): no seat recovery codes, account or administration panels on it; a player returning
-on a new device asks from their phone and the host allows it on the launcher. Hosted play keeps the same four surfaces: Start
-places the session on a game server (RTLOCAL/RTHOSTED) and the account hands off to that
-session's launcher.
+on a new device asks from their phone and the host allows it on the launcher. ~~Hosted play keeps the same four surfaces: Start places the session on a game server (RTLOCAL/RTHOSTED) and the account hands off to that session's launcher.~~ Superseded 2026-11-29 (#1823, #1832): hosted play has no launcher hand-off; Play now starts a hosted df-table-host session (RTHOSTED) whose TV link and phone QR appear on the account session page.
+
+**Launch path (owner decision 2026-11-29, [pre-combat play](pre-combat-play.md), #1823).** The
+players' launch path is: website -> account -> Play now -> hosted df-table-host session -> TV link
+and phone QR. The game is df-table-host + df-playground, hosted in the browser. The four surfaces
+above describe the local launcher only; for hosted play the account session page shows the TV link and phone QR (#1832).
+`df-transport-fixture --gameplay-demo` is a demo and leaves the launch path. AI calls are paid from
+our metered credit.
 
 ## Implementation language
 
@@ -130,8 +137,10 @@ and open decisions above must not be treated as approved implementation contract
 
 ## Display stage machines
 
-Status: implemented for scene, line, voice clip, actor, battle and the hero speech-intent loader
-(PLAY-F06 M1-M2, PLAY-N04 M3-M4).
+Status: historical. This section describes `stage_machines.rs` and `stage_conductor.rs` as they were in the removed
+`df-tools` gameplay browser (deleted in commit `14a2f715`); neither file exists in the current tree. The
+closed (state, event) machine rules below are the design the display's present stage keeps to, not a description of
+files that exist today.
 
 The shared display presents through closed (state, event) tables in `stage_machines.rs`,
 owned and driven by the conductor in `stage_conductor.rs`; nothing appears, changes or
@@ -223,4 +232,4 @@ marker, the position) show when the beat plays (`combat_beats.rs`). A display mo
 behind what its queue explains shortens the waiting beats (the die and its result still show). Each
 roll's presentation is a `component=dice` record in the DISPLAY log (`opened_ms`, `closed_ms`,
 `held_ms`; a fight beat's record also carries `lag_ms`). The die plays whatever the machine's
-reduced-motion preference says: a shared screen's one indispensable visual.
+~~reduced-motion preference says~~ (superseded 2026-11-29 (planning/pre-combat-play.md): the die always plays its motion): a shared screen's one indispensable visual.

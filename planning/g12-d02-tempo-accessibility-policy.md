@@ -2,6 +2,11 @@
 
 Status: Design contract; implementation and device/session calibration pending
 
+Owner decision 2026-11-29 ([pre-combat play](pre-combat-play.md)): the page never honours
+prefers-reduced-motion. There is no reduced-motion mode and animations always run, so the
+reduced-motion parts of this document (profile field, shake and camera rules, alternatives) are
+superseded.
+
 ## Outcome and authority
 
 This decision defines how moment-to-moment intensity changes and how a participant's
@@ -68,7 +73,7 @@ serialization or asset forecasting; it cannot prevent a disallowed cue/demand fr
 crossing the audience boundary. **A profile applied after server-side audience
 filtering, followed by an optional stricter local device clamp**, preserves scope before
 serialization and still permits local capability restrictions. This second shape is
-selected. Reduced motion gets a stationary, readable equivalent; mute/cancel affects
+selected. ~~Reduced motion gets a stationary, readable equivalent;~~ superseded 2026-11-29: no reduced-motion mode. Mute/cancel affects
 delivery only. **Shortening or removing a legal input window to accommodate a cue** is
 rejected because it changes rules timing and agency. The selected policy leaves game
 time, rules timer and legal-offer expiry with their existing owner, independently of
@@ -77,15 +82,15 @@ the tempo/profile path; the finite example compares their values and states dire
 ## Accessibility profiles and agency
 
 Store authorized preferences as versioned inputs to server presentation planning.
-The profile can express reduced motion, flash avoidance, audio ceiling/mute, captions,
+The profile can express flash avoidance, audio ceiling/mute, captions,
 readability/contrast and supported capability clamps. Its values describe user intent
 or declared device capability; they are not proof that a device is safe or supported.
 Unknown or contradictory profile data fails closed for optional effects and retains
 the ordinary readable controls. A client may apply a stricter local clamp, but cannot
 relax a server or user constraint.
 
-Reduced motion removes shake, forced camera punches and unnecessary movement while
-providing equivalent readable emphasis (for example, a stable outline or text label).
+~~Reduced motion removes shake, forced camera punches and unnecessary movement while
+providing equivalent readable emphasis (for example, a stable outline or text label).~~ Superseded 2026-11-29: the page never honours prefers-reduced-motion; there is no reduced-motion mode and animations always run.
 Flash avoidance suppresses flashing effects. Audio limits and mute are respected
 without coercive loudness; captions remain available when requested. The profile
 never removes a legal action, hides a permitted option, requires an audio cue to
@@ -141,7 +146,6 @@ for any timer or offer.
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Profile {
-    reduced_motion: bool,
     avoid_flash: bool,
     audio_muted: bool,
 }
@@ -224,7 +228,7 @@ fn advance_tempo(
         .last_shake_ms
         .map(|last| now_ms.saturating_sub(last) >= 1_000)
         .unwrap_or(true);
-    let shake = impulse && !profile.reduced_motion && refractory_elapsed;
+    let shake = impulse && refractory_elapsed;
     let next = TempoState {
         intensity,
         presentation_ms: now_ms,
@@ -300,12 +304,10 @@ fn observe_variant(
 
 fn main() {
     let accessible = Profile {
-        reduced_motion: true,
         avoid_flash: true,
         audio_muted: true,
     };
     let ordinary = Profile {
-        reduced_motion: false,
         avoid_flash: false,
         audio_muted: false,
     };
@@ -450,7 +452,7 @@ unchanged**. At contract and later integrated boundaries, exercise:
 - Ordinary rise/fall, deadband, named impulse/decay, fatigue and refractory behavior
   with controlled presentation time; reject invalid, stale, expired and wrong-epoch
   inputs without modifying committed state.
-- Reduced motion, flash avoidance, mute/audio ceiling and captions while all legal
+- ~~Reduced motion,~~ flash avoidance, mute/audio ceiling and captions while all legal
   offers and stable controls remain available; interrupt speech/music and reconnect
   mid-crossfade without stale-buffer playback or repeated one-shots.
 - Paired ordinary/accessibility and low/impulse presentation runs compare the exact

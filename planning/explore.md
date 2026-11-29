@@ -1,9 +1,20 @@
 # Explore: dynamic single-player free roam
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the single-player runner and a lone player ending the roam by saying they are done (about lines 25-27, 50, 194-200; the host ends the session, with a narrated wrap-up); the act fallback precondition (about 51-66; only a line the judge read is played as an act, an unreached judge offers the line back); the replacement establishing card (about 68-70; the last picture stays with a small notice).
+
 Owner, 2026-11-17: "let me build a character and let me manually use the phone client to explore
 the world" and "do not hard code anything, Jev all the things, make it dynamic". This governs
 `development/market-threads/explore.beats` and the runner's explore loop. It applies
 `planning/interaction-engine.md` (Intent, affordances and compound plans) to the playground roam.
+
+Decisions, owner 2026-11-29 (planning/pre-combat-play.md): the in-host runner is the planned replacement
+for the bash runner `development/market-thread.sh` (planning/in-host-runner.md). Today the bash runner
+still drives play: Start calls `start_scenario` (`crates/df-table-host/src/seat/routes.rs`), which
+hands the party to `scenario.rs` to launch `development/market-thread.sh`, so the explore loop runs there until the
+cutover (#1856). That runner is development-only: a production build (no `dev-surfaces` feature) refuses `--scenario` and
+`--scenario-shell` (`crates/df-table-host/src/options.rs`). The
+party can split up, and groups take turns in a round-robin queue by seat. Where this document
+describes a single-player runner, these decisions win.
 
 ## What was wrong
 
@@ -31,7 +42,8 @@ market chosen by the player got no trade because the list said `town`.
     it), something named that the scene has no id for yet, or the view as a whole.
   - `talk`: to a person on the plate (id), or to whoever is there (the addressee judge's rules).
   - `trade`: with a person who sells (id), buying, selling or asking for wares.
-  - `act`: anything else done in place. The hero says the deed first; then the existing check
+  - `act`: anything else done in place. The hero does the deed; only the spoken words in the line are voiced, never the action (see
+    "What is said, and to whom"). Then the existing check
     judge calls a check when the rules say one is needed (call, roll, result); then what the deed
     got or used is judged as finished work told how the roll came out, and the DM tells what
     changed hands. A required check that does not resolve resolves nothing: the player is told
@@ -44,15 +56,15 @@ market chosen by the player got no trade because the list said `town`.
   is a bounded plan: its first intent and up to two follow-on steps, each checked as an intent of
   its own and carried out in order, the line said once. A move by a way goes where the judge
   read that step to go: the move is not read again. A step the line does not commit to now
-  ("and maybe later I'll climb down") is left out; talk and trade are speech and always said. A
+  ("and maybe later I'll climb down") is left out; talk and trade are usually speech, but a talk or trade line may also contain actions, and only its spoken words are said. A
   field the chosen kind does not use is left out (`unused_field`), never a refusal, and a line no
-  reading stands for is played as an act
-  (`INTENT fallback`): no line is ever dropped.
+  reading stands for, **after the judge read it successfully**, is played as an act
+  (`INTENT fallback`). A judge that cannot be reached is never an answer: the line is offered back
+  ("Send it again") and nothing is played. No line is ever dropped.
   During an approach, "keep walking" (or the "Keep walking toward …" card, offered first) goes
   on with the same approach and takes the step made ahead; only a clearly different target starts
   a new one. The judge names what the line names in its own words, and asserts that a target id
-  IS that thing; when nothing in the scene is, the plate is searched for it. A line with no
-  readable meaning is only ever a clarify, never a move, talk, trade, act or done.
+  IS that thing; when nothing in the scene is, the plate is searched for it. A line the judge could not be reached for (no read at all) is only ever offered back, never a move, talk, trade, act or done; a line the judge read with no reading standing is played as an act (above).
   The judge takes the most plausible reading. A `clarify` intent asks one short question back
   only when two or more concrete readings conflict: it lists them (ids, ways or directions) and
   the question names them. Nothing is silently dropped and no keyword or string matching decides
@@ -183,3 +195,13 @@ right kind of arrival, walk toward something seen on the plate and reach it up c
 keep walking toward something on the horizon over several steps, have an in-place action narrated
 (and checked when the rules call for it), and end the roam. Every turn logs its intent
 (`INTENT kind= target= way=`) and its handler.
+
+Added 2026-11-29 (planning/pre-combat-play.md, #1868, #1866, #1889-#1892):
+- A run is not one phone only: with two or more phones, the party can split into groups. The TV shows
+  the acting group, and an off-turn group's lines are queued, not shown or voiced, until its turn.
+  Check this on a TV and two phones, and that a seat holding the queue for 30 s is passed over with
+  its ask still open.
+- A new picture lands within 60 s of the action, narration covers the wait, and when no picture can
+  be made play continues on text with the last picture up and a small notice.
+- A hostile act hands off to the combat stub: rolls and damage stay, people have hit points, and the
+  fight stops at "a fight breaks out"; town consequences apply.

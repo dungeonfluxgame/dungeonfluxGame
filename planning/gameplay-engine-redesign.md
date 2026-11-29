@@ -1,5 +1,7 @@
 # Gameplay engine redesign
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: launcher-based host settings and device approval (about lines 2444, 3006-3011; hosted play has no launcher); operator access to developer verbs in a hosted build (about 944-947, 2954-2958, 3719-3723; production builds have no dev surfaces); split-party arrival-order defaults, solo substitutes, the 45 s focus dwell, host focus lock, the TV strip of off-turn groups and the C6 split-refusal acceptance (about 887-889, 978-981, 1434-1438, 2183-2186, 2439-2447, 2535-2540, 2567, 3531-3543); a single open pending that blocks the next seat, and answers that can lose to expiry (about 1378-1382, 2187-2197, 2300-2301, 2413-2419, 2438-2440); pause flushing the plate queue and staling in-flight results, and a pause as the end of a sitting (about 1450-1455, 2293-2305, 3546-3549); replacement-hero host gating, host-set replacement level, spectating at launch, and the rest, travel and downtime orders (about 941-943, 1462-1479, 1560-1568, 1645-1649, 4434, 4480-4483, 4625-4627); default host approval for unsettled rulings and votes or host plurality for shared decisions (about 903-907, 1340-1355, 2514-2523, 2622-2626, 2649-2660); optional or lobby-placed lines and veils, configurable child seats (about 922-926, 1651-1658, 2628-2633); the opening hold, replacement establishing card or spinner and host-only status (about 792-794, 1049-1057, 1614-1621, 2449, 2490-2510); the open recap video-versus-card question (about 982-983, 2651-2656); reduced-effects poster and no-motion camera preference (about 4240-4244, 4315, 4364); the removed dev-CLI test procedure (about 2857-2863).
+
 Status: **Collecting ideas; four refinement rounds have been run, and the findings of rounds 1 to 4
 are merged or being applied.** Decisions are the owner's; the working plan is a draft by the assistant
 until the owner accepts it. The refinement loop (four critics a round) ran at the owner's request,
@@ -342,8 +344,10 @@ Observations from the current code and data (verified 2026-11-02):
     plate are not recorded in the pricing file, so a per-plate price is not stated here.
   - Plates made through the Codex subscription are recorded with no dollar price ("unpriced"),
     so their cost per hour is not a dollar figure; it is the subscription's limits and time.
-- **A standing rule applies.** The project records spend and never blocks on it, so nothing here
-  proposes a spend cap. Limits proposed below are about latency and freshness, not money.
+- **A standing rule applies.** In development the project records spend and never blocks on it, so nothing here
+  proposes a spend cap. Hosted play is the exception: AI costs are paid from metered credit, with a
+  reservation at admission, a cap and an auto-pause near depletion (planning/pre-combat-play.md,
+  planning/commerce-service.md, #1839, #1927). Limits proposed below are about latency and freshness, not money.
 
 ## Logging and developer access (idea D19), restated
 
@@ -908,11 +912,10 @@ questions 56 onward are new.
     as the per-seat abuse control, inside the `service-operations.md` ceilings (text 20 a minute per
     principal and the rest) that RES38 says replace the claim that rate numbers are unset.
 59. **A slow or absent player in a window or turn.** The plans forbid a timeout that spends a
-    resource, rolls a die or invents a ruling, so a held turn waits. Which approved commands may the
+    resource, rolls a die or invents a ruling. ~~So a held turn waits.~~ Decided 2026-11-29 (planning/pre-combat-play.md): a seat that holds the queue for 30 s is passed over and the turn moves to the next seat; the game never acts or answers for the player. Which approved commands may the
     host use to move on (pause, takeover, an explicit AFK)? Draft default: the commands in
     `remote-play.md`, with a visible notice on the TV and phones.
-60. **Split party in the first release (D.1).** Decline `Split` with a reason, or support scene
-    groups from the start? Draft default: decline, with the structure ready.
+60. **Split party in the first release (D.1).** Decided 2026-11-29 (planning/pre-combat-play.md, #1868): the party can split up and groups take turns in a round-robin queue by seat. ~~Draft default: decline, with the structure ready.~~ (superseded 2026-11-29, planning/pre-combat-play.md).
 61. **Binding every person players may attack (RES14).** Must the dress step bind every person the
     scene lets players attack, or may some people be unattackable, with a clear reason? Draft
     default: the dress step binds every person it places in a scene.
@@ -1413,8 +1416,8 @@ clarification, a confirmation and a ruling are not declines: they are `needs_cla
 
 **C.7 When the text model fails (N5, N12).** A failed model call never produces a guess and never
 uses a keyword table. INTERPRET runs on the fast lane (question 65), and its retry uses a shorter prompt and the
-legal-choice list only. If that fails, the DM says "I could not read that. Pick one:" and shows the seat's
-legal choices as buttons, which need no model, and keeps the player's draft. NARRATE falls back to
+legal-choice list only. If that fails, ~~the DM says "I could not read that. Pick one:" and shows the seat's
+legal choices as buttons~~ (superseded 2026-11-29, planning/pre-combat-play.md): the line is offered back ("Send it again") and the player's draft is kept; the game never treats an unreached judge as an answer. The seat's legal choices stay available as buttons, which need no model. NARRATE falls back to
 a structured readout of the committed outcome's typed fields ("Pip hits Dain Rusk for 7 slashing.
 Dain is at 12 of 19."), a rendering of rules output and not an interpretation. Flavour that arrives
 within `narration_late_s` is appended after it and never replaces it. Output that is empty,
@@ -1435,9 +1438,9 @@ layout, active machine and `scene_epoch`. A seat belongs to one scene. The TV sh
 scene**: the host can lock one, and otherwise the K.10 rule applies, with `focus_min_dwell_s`, and
 the TV cuts only on a beat boundary. A phone always shows its own seat's scene. The plate tick runs per
 scene that has a viewer. There is one `world_time`. `Split` and `Regroup` are player intents that the pipeline routes. Because
-`narrative-engine.md` states that the party moves together because the scene is shared, the draft
+`narrative-engine.md` states that the party moves together because the scene is shared, ~~the draft
 default for the first release is to decline `Split` with a reason, while the structure above keeps
-the door open (question 60).
+the door open (question 60)~~ (superseded 2026-11-29, planning/pre-combat-play.md): the party can split up, and groups take turns in a round-robin queue by seat (question 60).
 
 **D.2 Scene epoch (N6).** `scene_epoch` increases in the same commit as a scene change. Every plate
 job, resource request and result carries `(scene_id, scene_epoch, snapshot_revision)` and the
@@ -1453,6 +1456,11 @@ from committed events as two projections, a public one and a private one per sea
 private, public and member recap rules of `campaign-cinematics.md` (RES29). Events:
 `table.paused`, `table.resumed`.
 
+Owner decision 2026-11-29 ([pre-combat play](pre-combat-play.md), #1919, #1920): only the host and
+co-hosts (the acting host) can pause; the pause freezes everything behind a pause screen, and phones
+can browse but not act. Auto-pause runs when the TV closes, when every phone is away, or when credit
+is nearly spent; it does not run when only the host is away.
+
 **D.4 Seats and characters (E15, E16, M21, C21).** A seat has a `PresenceKind` (connected,
 sleeping, disconnected or voluntary AFK, as in `remote-play.md`) and a membership of member or
 left. A voluntary-AFK character is offstage or follows, by host setting, and never acts alone in
@@ -1464,6 +1472,13 @@ revival is possible; until then it waits or spectates (question 69); import goes
 import cannot mint rights (`rules-support.md`). A party wipe returns `EncounterOutcome=defeat` and
 hands off to `AdventureEnd`, where `narrative-engine.md` allows an authored failure state.
 Events: `seat.state_changed`, `character.status_changed`.
+
+Owner decision 2026-11-29 ([pre-combat play](pre-combat-play.md)): a newcomer is approved by the host
+and joins any time with a narrated entrance (#1921), and a leaving player's hero is written out of the
+scene and returns the same way (#1922). Derived timings, all settings: the TV counts as closed after
+30 s without its link; every phone is away after 5 minutes; the host is replaced by the acting host
+after 3 minutes away; a player counts as leaving after an explicit Leave tap or 10 minutes away. A
+seat that holds the queue for 30 s is passed over. The game never acts or answers for a player.
 
 **D.5 Cast entries (M11, C19, M10, C22).** A cast entry has `kind` (party, npc, summon, mount, companion,
 hireling), `controller` (a seat or the engine), `bound_to` (an `ActiveEffect` or a character),
@@ -1584,8 +1599,7 @@ follows the machine contract and the new-machine checklist.
   that goes down dims at once over a stale plate. Events: `display.identity_match{plate,
   assignments, unmatched}`, `beat.shown{dwell_ms}`, `beat.narration_late`.
 - **Held turns.** The combat projection shows each seat's status (connected, sleeping, disconnected,
-  AFK). A turn or window whose controller is unavailable is held with a notice and the permitted
-  host actions (pause, takeover per campaign policy). Waiting rolls nothing and spends nothing.
+  AFK). A turn or window whose controller is unavailable ~~is held with a notice and the permitted host actions (pause, takeover per campaign policy).~~ Superseded 2026-11-29: the queue passes that seat over after 30 s and the seat's ask stays open; the host actions (pause, takeover per campaign policy) remain. Waiting rolls nothing and spends nothing.
 - **Exit.** `EncounterOutcome{reason: victory, defeat, fled, surrendered or parley, objective}`.
   Rewards, XP and loot are `AwardId` effects, never machine writes, and loot becomes set pieces with
   hotspots (D21). A required reward is never withheld because a provider failed. Events:
@@ -1638,13 +1652,16 @@ the rules owner. Events: `puzzle.attempt`, `puzzle.hint`, `downtime.activity`.
 
 **F.7 Safety, private channels and PvP (M18, M19, E20).** The lobby runs a session-zero step that
 stores `lines[]` and `veils[]` in table config. The broker injects them into every text and image
-request and rejects a result that conflicts, logged `safety.violation`; a pause control on each
-phone interrupts through the pipeline (`safety.pause`, anonymous by default). Whether the chips of
+request and rejects a result that conflicts, logged `safety.violation`; ~~a pause control on each phone interrupts through the pipeline (`safety.pause`, anonymous by default).~~ Superseded 2026-11-29: pause is host and co-host only, and the X-card is on every phone (see the note below). Whether the chips of
 `character-backstory-creation.md` (O10) are required or optional is question 63. A
 `PrivateMessage{from, to}` is routed by the projector to the named seats only, kept out of the TV and
 out of NPC context, with its content logged by id. A secret role is a seat-scoped `CharacterHook`
 secret. `pvp` is `off` or `consent`; with consent, the target's phone is asked before an attack is
 legal. Events: `message.private{from, to}`, `pvp.consent`.
+
+Owner decision 2026-11-29 ([pre-combat play](pre-combat-play.md), #1919): the anyone-can-pause
+control on each phone is replaced by host and co-host pause only, plus the X-card on every phone,
+which lets players skip a moment.
 
 ### G. Worked traces
 
@@ -1869,7 +1886,7 @@ NARRATE) and a plain waiting reason for the seat. A status other than `ok` for m
 TV corner, except `art_delayed`, which follows K.3 (shown only when the stale plate disagrees with
 the table, and otherwise logged and not shown). Narration is never empty: a blank model output is replaced by the structured readout.
 Projection computation does no I/O. Phones get phone-sized plate variants, hotspots also appear as a
-text list with accessible names, targets are at least 44 px, reduced motion is honoured, captions are
+text list with accessible names, targets are at least 44 px, ~~reduced motion is honoured~~ superseded 2026-11-29: no reduced-motion mode; see the K.19 note; captions are
 text, and a `text-only` seat mode renders without images (N22).
 
 **H.16 CLI parity (N13).** Each machine and surface registers, where meaningful: `dump --json`,
@@ -2166,8 +2183,8 @@ and section L is the comparison of the current and the next implementation that 
   step prefetches adjacent places on the `prefetch` class once the party is within one move, reuses
   the stored canonical background, and shows the establishing card (section K) until the new plate
   lands. Characters at different positions in one scene are never a `Split`. Only separate places
-  create separate scenes, and until that ships `Split` is declined `not_supported_yet` with "to be on
-  your own, move to another area of this place, or ask the host to pause". Where a table has
+  create separate scenes, and ~~until that ships `Split` is declined `not_supported_yet` with "to be on
+  your own, move to another area of this place, or ask the host to pause"~~ (superseded 2026-11-29, planning/pre-combat-play.md): `Split` is supported and groups take turns. Where a table has
   several scenes later, the TV focus changes only after `focus_min_dwell_s` and never mid-beat.
 - **RES26. Pending ownership (K3, F14).** The `PendingResolution` is held in table state and staged
   by `df-engine`. The active machine holds only `Waiting{pending_id}`. Answers carrying a pending id
@@ -2392,7 +2409,9 @@ read that. Pick one:").
   form forbids speech, and a non-speaking speaker gets a gesture clause only.
 - **Late join (W21).** A `Joining` seat is in the creation lane, receives a private catch-up of
   public facts only, appears as text in plate prompts until a portrait exists, and enters at the
-  next beat boundary or the next round.
+  next beat boundary or the next round. Owner decision 2026-11-29 ([pre-combat play](pre-combat-play.md),
+  #1921): the host approves a newcomer, who then joins any time with a narrated entrance; the
+  beat-boundary and next-round timing above is replaced.
 - **Input kinds without a path (K35).** `PrivateMessage` and `SafetyCard` skip INTERPRET and CHECK,
   commit, and PROJECT, ending `applied`. `SafetyCard` and `PendingAnswer` run in the seat controls
   lane: neither takes the free-text slot, neither is held behind a free-text line in INTERPRET,
@@ -2402,7 +2421,7 @@ read that. Pick one:").
   timeout; this is intended, because an answer already sent is not overridden by a timer that has
   not yet run. A whisper to an NPC is an action or social input with
   `audience = [seat, npc]`; its outcome and speech project only to that audience, the NPC gets the
-  witness record, and the TV shows a marker with no content.
+  witness record, and ~~the TV shows a marker with no content~~ (superseded 2026-11-29, planning/pre-combat-play.md): the TV shows no cue of any kind.
 - **Decline codes added.** `pending_open`, `resource_spent`, `pvp_off`, `consent_declined`,
   `time_locked`, `not_knowable`, `stock_changed`, and the 'why' text of each.
 
@@ -2419,17 +2438,17 @@ read that. Pick one:").
 | `beat_min_dwell_ms` and `caption_min_dwell_ms` | formula in section K | none |
 | `idle_minutes` | 10; eviction at 30 | stops plate cost when idle |
 | `window_timeout` | none: windows hold (RES26) | none |
-| `held_nudge_s` | 30 | none |
+| `held_nudge_s` | ~~30~~ (superseded 2026-11-29, planning/pre-combat-play.md): retired as a host prompt; the 30 s pass-over is automatic (K.12) | none |
 | `ruling_nudge_s` | 20 | none |
-| `focus_min_dwell_s` | 45 | none |
+| `focus_min_dwell_s` | ~~45~~ (superseded 2026-11-29, planning/pre-combat-play.md): the TV shows the acting group (K.10) | none |
 | `reading_pace` | normal | scales dwell |
-| `reduced_effects` | off; a per-seat preference through `SetPreferences`, and the shared screen has its own value in the host's launcher Settings (RES50, O.13, O.14) | none |
-| `focus_hold_s` | 8, host launcher Settings (O.14) | none |
+| `reduced_effects` | ~~off; a per-seat preference through `SetPreferences`, and the shared screen has its own value in the host's launcher Settings (RES50, O.13, O.14)~~ superseded 2026-11-29: not a reduced-motion preference; the page has no reduced-motion mode | none |
+| `focus_hold_s` | 8, host session settings (hosted) or launcher Settings (local only) (O.14) | none |
 | per-seat pending | 3, player lane only (with the rate limit below) | bounds model calls |
 | controls bounds (`seat_controls_pending`, `controls_lane_length`) | 1,000,000 each until measured: named constants of the queue, to be scoped down by the owner; per seat and for the table in all, they bound how long the other lanes can wait behind a flood of pauses | none |
-| `solo_beat_max_exchanges` | 6 | none |
-| `evening_minutes` | host-set, waits on the owner (RES49) | none |
-| first-scene hold | 20 s | none |
+| ~~`solo_beat_max_exchanges`~~ (superseded 2026-11-29, planning/pre-combat-play.md): solo beats are retired (K.10) | ~~6~~ | none |
+| ~~`evening_minutes`~~ (superseded 2026-11-29: not a live setting; the host ends the session any time, #1926) | ~~host-set, waits on the owner (RES49)~~ | none |
+| ~~first-scene hold~~ (superseded 2026-11-29, planning/pre-combat-play.md): the opening plate is prepared during session zero; a new picture lands within 60 s of the action with narration over the wait, and on failure the last picture stays with text and a small notice | ~~20 s~~ | none |
 | plate dissolve minimum | 1.5 s | none |
 | status banner | 8 s | none |
 | stall watchdog | 20 s | none |
@@ -2547,14 +2566,7 @@ holds a reference to it (RES52), plus `voice_id` (a fixed voice and pitch assign
 never changed). Every prompt for that character carries
 the voice card verbatim and their last three spoken lines. `character show` prints both.
 
-**K.10 Solo beats (X10; the draft default for question 60).** A declined `Split` (RES25) offers "Pip
-scouts ahead (a short solo scene)". The rest of the party stays in the shared scene with time
-frozen (a `df-world` pause with reason `solo_beat`), the scouting seat gets a private narrated
-exchange of at most `solo_beat_max_exchanges` (default 6), and the TV gets one public summary line
-tagged "Meanwhile". The beat ends on a rules outcome or the player's return. Question 81 asks whether
-a solo beat is acceptable for the first release. When several scenes exist, the TV cut rule is: a
-scene with a pending resolution wins, then least recently shown, with a minimum on-screen time of 45
-seconds, and a strip names the other scenes and who is in them.
+**K.10 Split groups and group turns (X10; question 60, decided 2026-11-29, planning/pre-combat-play.md, #1868).** ~~A declined `Split` (RES25) offers "Pip scouts ahead (a short solo scene)". The rest of the party stays in the shared scene with time frozen (a `df-world` pause with reason `solo_beat`), the scouting seat gets a private narrated exchange of at most `solo_beat_max_exchanges` (default 6), and the TV gets one public summary line tagged "Meanwhile". The beat ends on a rules outcome or the player's return. Question 81 asks whether a solo beat is acceptable for the first release. When several scenes exist, the TV cut rule is: a scene with a pending resolution wins, then least recently shown, with a minimum on-screen time of 45 seconds, and a strip names the other scenes and who is in them.~~ (superseded 2026-11-29, planning/pre-combat-play.md). The party can split up and groups take turns in a round-robin queue by seat. The TV shows the acting group's scene. While one group has the TV, the other groups' background work (designs, pictures) keeps running and their phones can queue lines; their turns play when their group has the TV, and nothing of theirs is shown or voiced meanwhile. Time is not frozen for the rest of the party by a solo beat; the `solo_beat` pause and `solo_beat_max_exchanges` are retired. The host can lock the focus group, and a strip names the other groups and who is in them.
 
 **K.11 Combat is legible (X11).** Every seat's phone offers a flat tactical strip drawn from the
 rules owner's grid, never from the plate: positions, the active creature's movement, and reach or
@@ -2571,8 +2583,8 @@ room, at least 3000 for a result card, scaled by the table's `reading_pace`. Con
 creatures on one side that did not target a party member collapse into one beat with a summary
 line ("The goblins close in"), and turns that hit a hero keep their own beat. A seat two turns away
 sees "You're up after Mara" with its legal choices for a plan-only note, and the next seat gets a
-haptic and a chime. After `held_nudge_s` (default 30) a held seat's host sees one line with the
-approved commands (wait, pause, take over). The engine never acts for the seat by itself.
+haptic and a chime. ~~After `held_nudge_s` (default 30) a held seat's host sees one line with the
+approved commands (wait, pause, take over).~~ (superseded 2026-11-29, planning/pre-combat-play.md): a seat that holds the queue for 30 s is passed over automatically, the turn moves to the next seat and the seat's ask stays open; no host prompt is the mechanism (the host's pause and takeover commands remain available). The engine never acts or answers for the seat by itself.
 
 **K.13 Every hero is always visible (X13).** A party strip runs along the bottom of the TV, always
 shown, drawn from each hero's own portrait with HP and condition chips as an overlay. Plate reference
@@ -2589,9 +2601,8 @@ text field is always visible. Typed text always goes to INTERPRET with the seat'
 closed enumeration; a tap on a choice is the only no-model path (RES46 withdraws matching typed text
 to a choice id).
 
-**K.15 Secret checks in a shared room (X15).** A secret check shows the TV the same neutral cue ("The
-DM passes Pip a note") for success, failure and no information, with the same shape and duration.
-The private result opens as a note card on the phone that auto-hides after 10 seconds, with "share
+**K.15 Secret checks in a shared room (X15).** ~~A secret check shows the TV the same neutral cue ("The
+DM passes Pip a note") for success, failure and no information, with the same shape and duration.~~ (superseded 2026-11-29, planning/pre-combat-play.md): the TV shows no cue; a secret check and its result stay on the player's phone (the rolling phone). The private result opens as a note card on the phone that auto-hides after 10 seconds, with "share
 with the party" (a `PrivateMessage` to chosen seats or all) and "keep it to myself". Nothing about
 the note appears on any other seat.
 
@@ -2626,6 +2637,10 @@ scales dwell; a per-seat "read to me" plays private text through that seat's aud
 (`remote-play.md`); turn markers and condition chips differ by shape and label as well as colour; and
 captions are on by default for voiced lines.
 
+Owner decision 2026-11-29 ([pre-combat play](pre-combat-play.md)): the page never honours
+prefers-reduced-motion. There is no reduced-motion mode, and animations always run. Reduced-motion
+text elsewhere in this file is superseded.
+
 **K.20 Rests and rewards have a moment (X21).** The rest machine shows a campfire beat: the party
 strip with resources restoring and the watch order, and one optional prompt per seat drawn from its
 hero's hooks through spotlight offers that can be ignored with no penalty. Scene builds run during
@@ -2640,6 +2655,10 @@ session shows the recap and offers one callback to a prior-session choice in its
 valid candidate exists (K.7; RES52: no callback is guaranteed). The adventure-end machine is specified before the first release because it is where a table
 decides whether to return. Question 83 asks whether the default recap is a budgeted video bookend or
 a text-and-stills card.
+
+Owner decision 2026-11-29 ([pre-combat play](pre-combat-play.md), #1926): there is no planned session
+length. The host ends the session any time, and the narrator wraps up the moment. `evening_minutes`
+and the 85 per cent chapter-end prompt above are replaced. The session-end recap is narrated with stills.
 
 **K.22 Smaller table-craft rules (X23 to X27).**
 
@@ -2836,7 +2855,7 @@ accepted under RES44.
   and the rules-only path under 400 ms at p95, and today's projection runs on the owner with file
   writes, deep clones and a poll, while each commit also waits on Postgres inside the owner's reduce
   time.
-- **Cheapest test (free, read-only, not yet run).** Start with `DF_FAKE_PROVIDERS=on` and
+- **Cheapest test (free, read-only, not yet run; not runnable as written: the `dev` verbs and `df-tools/examples/load_client.rs` were removed in commit `14a2f715` and the fixture parser rejects them, so the procedure needs a replacement harness on `df-table-host`).** Start with `DF_FAKE_PROVIDERS=on` and
   `DF_GAMEPLAY_DEV_CONTROL=on`, create six heroes with `dev create` (not `dev play --heroes 6`, whose
   species default can fail on Dragonborn: "creation group draconic-ancestry has no valid default",
   runbook, `dev_cli/play.rs`), attach a TV and five phones with `df-tools/examples/load_client.rs`
@@ -2981,8 +3000,8 @@ they are recorded as RES35 to RES52 and the register in M.2.
 - **RES49. Consent and preferences (P22, P32, P29).** A spotlight offer drawn from a hero's hooks
   needs that seat's `SpotlightPreference` (off by default), otherwise it is a generic beat with no
   disclosure. The pacing vote is a private phone card, and the TV shows only an enabled aggregate
-  (at least two votes). `evening_minutes` waits on the owner's confirmation of the engagement-model
-  question. Haptics, chimes and stingers obey `SetPreferences` and the fatigue budgets. Voice
+  (at least two votes). ~~`evening_minutes` waits on the owner's confirmation of the engagement-model
+  question.~~ Superseded 2026-11-29: `evening_minutes` is not a live setting; the host ends the session any time (#1926). Haptics, chimes and stingers obey `SetPreferences` and the fatigue budgets. Voice
   transcripts are final-only and send on an explicit tap (the two-second window is cancel-only and
   scales with `reading_pace`). Each seat has an input and audio lease, a blocked-audio unlock on the
   TV, and a private read-aloud failure falls back to text. A second device binds by `BindClient`
@@ -2993,7 +3012,7 @@ they are recorded as RES35 to RES52 and the register in M.2.
   commented default, is validated at load with a default fallback and an audit line, and is readable
   through `dungeonflux config`. Every broker request first asks `Gates`. Names use `_s` and `_ms`
   units, with two stated exceptions that are set in whole minutes because a host thinks of them that
-  way: `idle_minutes` (J.4, D.3) and `evening_minutes` (J.4, K.21) (RES50 renamed every `_secs` name to `_s` throughout this document; the old `scene_build_budget_secs` is `scene_build_budget_s`). "Backdrop" is not used in game text: the
+  way: `idle_minutes` (J.4, D.3) and ~~`evening_minutes` (J.4, K.21)~~ (superseded 2026-11-29: not a live setting) (RES50 renamed every `_secs` name to `_s` throughout this document; the old `scene_build_budget_secs` is `scene_build_budget_s`). "Backdrop" is not used in game text: the
   words are plate, establishing card and place card (the built workbench keeps its slot name `tv-backdrop` and O.13 its camera layer, neither of which is game text).
 - **RES51. Crates (P24, P25).** The machine contract, registry, `step` and the staged transitions
   belong in `df-engine`; the owner queue, durable intents and timers in `df-session`; resource
@@ -3802,8 +3821,7 @@ the `df-table` binary), and it is the workbench the machines and the pipeline wi
   reach. The transition lives in the host's controls like every other setting, so the page and the CLI
   agree. The page lays a copy of the old scene over the new one and lets a CSS animation take it away
   (a fade, or a wipe from the left), so the new scene is already in place underneath, the pictures of
-  the copy stop counting as shown, and the audio follows the new scene at once. A reduced-motion
-  setting skips the animation. Measured with two scenes (quay in the rain, the Flagon): each change
+  the copy stop counting as shown, and the audio follows the new scene at once. ~~A reduced-motion setting skips the animation.~~ Superseded 2026-11-29: no reduced-motion mode; see the K.19 note. Measured with two scenes (quay in the rain, the Flagon): each change
   produced one leaving copy that lasted the set 900 ms and was then removed, and the soundtrack
   reported by the page followed the scene. These `go` transitions are the workbench's: a real table
   starts a scene or plate change only in a K.3 swap window and never shorter than the 1.5 s dissolve
@@ -3958,13 +3976,11 @@ transforms are added the same way and none of them weakens the rules the table r
      camera, never to a caption, a choice button or a status line.
   7. *Never gates input or a machine.* Input opens at once (RES45); a tween never delays a beat, and the
      dwell rules of K (not tweens) decide how long a line stays up.
-  8. *Reduced motion and safety.* A reduced-motion setting, or the per-seat `reduced_effects` setting
-     (J.4), shows the final state with no shake, spin, flash or camera drift. A flash is at most 3 a
+  8. *Reduced motion and safety.* (Superseded 2026-11-29: no reduced-motion mode; see the K.19 note.) ~~A reduced-motion setting, or the per-seat `reduced_effects` setting (J.4), shows the final state with no shake, spin, flash or camera drift.~~ A flash is at most 3 a
      second, and a repeated flash (lightning, a damage flash) never covers more than a quarter of the
      screen (the WCAG 2.3.1 general-flash limit). The T3 scene-change flash-to-white covers the whole
      screen, so it is allowed only as one single transition: it rises and falls over at least 300 ms, is
-     never repeated, and has no other flash within the same second. Under `reduced_effects` it is a plain
-     fade, and both limits are checked at the edge like every other number.
+     never repeated, and has no other flash within the same second. ~~Under `reduced_effects` it is a plain fade,~~ superseded 2026-11-29 (planning/pre-combat-play.md): no reduced-motion mode; both limits are checked at the edge like every other number.
   9. *Audience safety.* A tween travels in the projection for one audience; a seat-private effect (a
      hero's private note trembling) reaches only that seat, never the shared screen.
   10. *Compositor first.* Prefer `transform`, `opacity` and `filter` to `left`, `top`, `width`; the slide
@@ -3998,18 +4014,18 @@ transforms are added the same way and none of them weakens the rules the table r
   `camera pan|zoom|drift ...`, `attach ID TO dx dy`, `timeline FILE` (steps with `at`) and the scene
   forms `scene slide tv-card ...` (built) and `scene transform tv-backdrop|tv-card|phone ...`.
   `canvas` prints each element's transform and its running tweens; `clients` reports `tweens_running`
-  and `reduced_motion`.
+  and ~~`reduced_motion`~~ (superseded 2026-11-29 (planning/pre-combat-play.md)).
 - **Acceptance cases.** Rotate: 0, 359 accepted, 360 and -1 refused, a picture and an element both turn.
   Slide: start, end, a redraw mid-slide with no jump, a new command restarts, a scene change forgets,
   a late joiner continues from `elapsed_ms` (T2). Replace: a second tween on the same property starts
   from the current value. Limits: the 9th tween on an element and the 65th on a page are refused.
-  Reduced motion: every transform shows its final state. Derived: Prone shows a quarter turn on the hero's
+  ~~Reduced motion: every transform shows its final state.~~ Superseded 2026-11-29: no reduced-motion mode; see the K.19 note. Derived: Prone shows a quarter turn on the hero's
   party-strip portrait on the TV and on the owner's phone portrait, and the plate figure is not touched; an Invisible hero's phone portrait is 40% on its owner's phone and the TV's party strip carries the hidden chip, while an Invisible enemy is left out of the TV view; a client cannot
   clear either. Projection: a seat-private tween never appears in another audience's frame.
   Windows: a scene change asked for during a result card or a reveal beat starts only after it, within
   `plate_swap_wait_s`, and a `cut` or a 100 ms fade for a plate or scene change is refused on a real
   table. Flash: a scene-change flash-to-white is one transition of at least 300 ms with no other flash in
-  the same second, and a plain fade under `reduced_effects`.
+  the same second, ~~a plain fade under `reduced_effects`~~ (superseded 2026-11-29 (planning/pre-combat-play.md): no reduced-motion mode).
   Performance: 200 elements each with one running tween keep the 95th percentile frame gap under
   16.7 ms on the reference machine, measured as the travel test was.
 - **Build order.** *T0* rotation for canvas elements (ECS component, view, page, `rotate`).
@@ -4022,7 +4038,7 @@ transforms are added the same way and none of them weakens the rules the table r
   above and a browser measurement.
 - **Decisions taken (change on request).** Appearance tweens are drawn by the page and only position
   is host-driven; revisit if recording or replay needs the host to sample frames. Condition-derived
-  transforms are on by default, and `reduced_effects` removes only their motion (the tremble and the pulse) and keeps their static pose, tint and chip, so a seat can never hide a rule state. The model chooses a named
+  transforms are on by default, and ~~`reduced_effects` removes only their motion (the tremble and the pulse) and keeps their static pose, tint and chip~~ (superseded 2026-11-29: no reduced-motion mode; the motion always runs, and the static pose, tint and chip stay), so a seat can never hide a rule state. The model chooses a named
   effect from a closed list, never a number. The flash limit is 3 a second, with the quarter-screen
   limit applying to repeated flashes and the single scene-change flash-to-white bounded by rule 8.
 
@@ -4062,7 +4078,7 @@ stays where D.6, K.13, M2-D17 and R06 put it.
   input and carries none); the Director accepts, delays or drops it, and the model never supplies a
   number, a style or a path, and names an element only by a set-piece or cast id from the brief's
   public scene, which the Director then checks against the audience-safe view (rule 1).
-  A **seat** may set its own phone's settings (reading pace, reduced effects, auto-focus off for its own
+  A **seat** may set its own phone's settings (reading pace, ~~reduced effects~~ (superseded 2026-11-29: no reduced-motion mode), auto-focus off for its own
   screen, never for the shared one) and may press "look at me" on its phone to ask the Director to focus
   its hero, which the Director treats as the `requested` reason, the lowest rank below. A client can
   never drive the shared camera directly.
@@ -4118,8 +4134,7 @@ stays where D.6, K.13, M2-D17 and R06 put it.
      than that needs a fresh reason. A stuck zoom is a defect.
   7. *Follow.* A focus on a travelling element is re-aimed each frame without restarting the move
      (built in the page; not yet measured), and the move ends if the element leaves the audience's view.
-  8. *Reduced motion.* A reduced-motion setting, or the shared screen's `reduced_effects`, shows the
-     final framing with no animation (a cut), and the camera does not drift.
+  8. *Reduced motion.* (Superseded 2026-11-29: no reduced-motion mode; see the K.19 note.) ~~A reduced-motion setting, or the shared screen's `reduced_effects`, shows the final framing with no animation (a cut), and the camera does not drift.~~
   9. *Logged.* Each move writes `CAMERA focus element=ID zoom=250 over=1500 reason=speaker serial=7`
      and each return `CAMERA wide reason=timeout serial=8` through the shared instrumentation path, with
      the Director's reason, so a playtest can measure when the camera moved and why.
@@ -4183,7 +4198,7 @@ stays where D.6, K.13, M2-D17 and R06 put it.
   hero's input. Return: every focus ends wide within `focus_hold_s` after its
   reason; a new scene and combat start wide. Legibility: with the camera at 400% the turn bar, party
   strip, chips and caption keep their on-screen size and place. Dwell: a caption stays up for K.12 and the
-  camera never moves during the minimum result-card time except onto its subject. Reduced motion: a cut.
+  camera never moves during the minimum result-card time except onto its subject. ~~Reduced motion: a cut.~~ Superseded 2026-11-29: no reduced-motion mode; see the K.19 note.
   Projection: no phone frame carries a camera, and a TV frame for the table carries only a visible
   target. Log: every move and return has a line with a reason, `director show` matches the log, and in a hosted build a direction dropped for a hidden target has no element id in the log, in `director show` or in `scene state`.
   Follow: a travelling element stays centred within one tick (to measure).
@@ -4201,8 +4216,8 @@ stays where D.6, K.13, M2-D17 and R06 put it.
   the whole fight is legible, and focuses on the active creature only when more than four figures are
   on the stage. Pace is linear in the playground; easing is a T2 option and is not needed for gameplay.
   *Decided for #1589:* a remote seat that opens the shared screen in its own tab sees the same camera
-  value as the room's TV (one shared value) and a per-seat `auto_focus` off or `reduced_effects` applies
-  only to that seat's own view of the shared screen, drawn wide or without motion, never to the room's TV
+  value as the room's TV (one shared value) and a per-seat `auto_focus` off applies
+  only to that seat's own view of the shared screen, drawn wide, never to the room's TV
   or to another seat; the TV host's settings govern the room's TV. A phone has no camera, so the setting
   does not apply to it. *Decided for #1590:* the page limits the zoom to what the picture can bear:
   the effective ceiling is the least of 400%, the plate's width in pixels over the stage's width in
@@ -4232,7 +4247,7 @@ drivers as the other controls (O.14), and neither may carry anything a rule depe
   the page in chunks. The host serves video with `Range`
   requests and `206` answers, because browsers need them to start and to seek, and keeps the ETag and
   `304`. A video may name a `poster`, a picture from the library shown while it loads, if it fails,
-  and under reduced effects.
+  ~~and under reduced effects~~ (superseded 2026-11-29: no reduced-motion mode).
   A file whose duration cannot be read is refused with that reason (decision recorded 2026-11-02,
   change on request). The common cases are a fragmented mp4 (`ftyp dash`, an `mvhd` duration of 0 with
   the length in `mvex/mehd`) and a webm from a browser MediaRecorder or a live muxer (no `Duration`
@@ -4262,8 +4277,7 @@ drivers as the other controls (O.14), and neither may carry anything a rule depe
      still plate; a bad name shows a plain note as a bad picture does. A provider-generated video (the
      asset engine) is cosmetic: it never withholds a reward or changes timing, and a late one swaps in
      only at a K.3 swap window.
-  3. *Reduced effects and safety.* Reduced motion, a seat's `reduced_effects` or a data-saving setting
-     shows the poster and does not play. A video must declare `flashing: false` in its library record,
+  3. *Reduced effects and safety.* ~~Reduced motion, a seat's `reduced_effects` or a data-saving setting shows the poster and does not play.~~ Superseded 2026-11-29: there is no reduced-motion mode, and `reduced_effects` is not a motion preference; a data-saving setting shows the poster and does not play. A video must declare `flashing: false` in its library record,
      set when it enters the library by the asset pipeline's flash check (3 a second and a quarter of the
      screen, as O.13 rule 8), and one that does not declare it is shown as its poster on a shared screen.
   4. *Audience.* A video is served only to the audience whose projection names it; a seat-private video
@@ -4299,7 +4313,7 @@ drivers as the other controls (O.14), and neither may carry anything a rule depe
     sound is always allowed; a private sound targets one seat's phone.
   - *Never the only signal.* Every sound that carries information (a door, an alarm) has a visual
     equivalent, and a seat's `sound_captions` setting shows a short label for it (K.19); a seat can turn
-    sound from items off without turning off music or voice. Reduced effects does not mute.
+    sound from items off without turning off music or voice. ~~Reduced effects does not mute.~~ (superseded 2026-11-29, planning/pre-combat-play.md): there is no reduced-motion or reduced-effects mode.
   - *Loudness.* Library sounds are normalised at ingest to a common loudness with a true-peak ceiling
     so no item is louder than the narration; the engine never raises a sound above full scale.
 - **Data and wire.**
@@ -4325,7 +4339,7 @@ drivers as the other controls (O.14), and neither may carry anything a rule depe
   - *Loop.* A video loops with no `ended` event and no black frame at the seam in a browser check; a
     redraw 2.2 s into a 3 s loop resumes within 250 ms of where it was; a new placement restarts it; a
     scene change forgets it; a leaving copy does not play a second video.
-  - *Fallback.* A missing video, reduced effects and a data-saving setting each show the poster; a
+  - *Fallback.* A missing video and a data-saving setting each show the poster (~~reduced effects~~ superseded 2026-11-29: no reduced-motion mode); a
     video without `flashing: false` shows its poster on the shared screen.
   - *Per-item sound.* The pan and gain functions are monotone and bounded (pan within -0.8 to 0.8, gain
     within 0.35 to 1.25 before the limiter); the 13th voice and the 7th loop are handled in the stated
@@ -4340,7 +4354,7 @@ drivers as the other controls (O.14), and neither may carry anything a rule depe
     travel and camera numbers were.
 - **Build order.** *V0* video in the library (type check by bytes, size and duration limits, `Range`
   answers) and the dev `media` verbs. *V1* the page: a video in the backdrop, card, phone image and a
-  figure, loop continuity by serial, poster, reduced effects, pause on a hidden tab and the two-video
+  figure, loop continuity by serial, poster, pause on a hidden tab and the two-video
   limit. *V2* `scene sound ... from=ELEMENT` with the pan and gain functions (pure, tested natively)
   and the voice cap. *V3* kind `sounds`, element `sound_loop`, spawn, despawn and travel footsteps.
   *V4* Director cues and the projection rules (O.14 G1 and G3). *V5* provider video from the asset engine
@@ -4348,7 +4362,7 @@ drivers as the other controls (O.14), and neither may carry anything a rule depe
 - **Decisions taken (change on request).** Video is muted by default, and sound from a video is opt-in
   and follows the unlock. Both mp4 and webm are accepted so every browser has one. Per-item sound is
   spatial only on the shared screen; a phone gets mono. The pan limit is 0.8, the gain floor 0.35 and
-  the voice limits 12 and 6. Reduced effects shows a poster but does not mute sound; a separate
+  the voice limits 12 and 6. ~~Reduced effects shows a poster but does not mute sound;~~ (superseded 2026-11-29, planning/pre-combat-play.md) a separate
   per-seat switch turns item sound off. Media limits are large defaults in one constants block (2 GiB
   a file, 12 hours a video, 10,000 files), scoped down on a measured need (owner, 2026-11-02).
 
@@ -4414,9 +4428,9 @@ and where it is accepted. It was written from a review of the plan against the c
   | V0, V1 | Video in the library and on the page (O.15) | none | everything | O.15 acceptance and a browser measurement |
   | V2, V3 | Item sound from an element, kind sounds, loops, footsteps (O.15) | none for the playground; V4 needs G1 | everything | O.15 acceptance |
   | V4, V5 | Director cues and the projection rules; provider video, preload at a K.3 swap window | G1, SB | machines | O.15 acceptance and the measured start times |
-  | A0 | State animations (O.17): the animation registry in data, the `animate` and `state` dev verbs, element state changes drawn as presets (a door opening, a hit, a condition chip, a turn highlight, a death), retarget and coalesce rules, reduced-effects end states | T1 (layer), T2 (the tween model and easing) | machines | O.17 acceptance and a browser measurement |
+  | A0 | State animations (O.17): the animation registry in data, the `animate` and `state` dev verbs, element state changes drawn as presets (a door opening, a hit, a condition chip, a turn highlight, a death), retarget and coalesce rules, end states ( ~~reduced-effects~~ superseded 2026-11-29: no reduced-motion mode) | T1 (layer), T2 (the tween model and easing) | machines | O.17 acceptance and a browser measurement |
   | A1 | Stage transitions (O.17): push, dissolve, iris, flash, fade-through-black and camera-travel, per-scene `enter` and `leave` choreography, staggered figure entrances, always inside a K.3 swap window | A0, T2; G1 for camera-travel | SB | O.17 acceptance, the K.3 timings from the logs |
-  | A2 | The Director's choice of state and stage animations by reason (O.14 style) and the projection rules for them | A0, A1, G1, C5 | machines | O.17 acceptance (audience, hidden, reduced effects) |
+  | A2 | The Director's choice of state and stage animations by reason (O.14 style) and the projection rules for them | A0, A1, G1, C5 | machines | O.17 acceptance (audience, hidden) |
   | T3 to T6 | Filters, camera pan and drift, path, timelines, derived condition transforms | T2; T6 needs C5 and G1 | machines | O.13 acceptance; T6 behind the audience rules |
   | M | The machines after H3, each behind a rules-readiness gate, in this order: creation (Fighter 1 and Soldier only), combat for the Fighter subset, rest and advancement, inventory (after `Coins`), shop, item inspector (after S2 and SB), travel last (needs new rules code first) | H3, RR | G and V steps | the conformance suite, a golden session and RES44 per machine |
 
@@ -4432,7 +4446,7 @@ and where it is accepted. It was written from a review of the plan against the c
   - W0 built. W1 built (browser result recorded above). K0 built.
   - SB built over the fake providers (pure parts in `df-table` as `scene_plan*` and `plate_*`, 82 tests; host `scene_builder/`, 56 tests). The stages Describe, Background, Plate and Locate are four kinds of stored, audited broker request (`describe`, `background`, `plate` and `locate`; Locate is added here at USD 0.01 a request, one request for each prompt, deadline 30 s, and it joins the plate class), and Ready asks for nothing: it hands the plate and its anchors to the buffer. A stage starts only from a stored output, and a result for a scene that moved on is rejected by `judge_result`. Locate follows the S2 policy (the people once, each item by up to three phrases in rounds, the nearest instance, each instance to one person, an item that no phrase finds falls back to its own picture, a person or item with neither is `Unlocated` at an explicit fallback point, never dropped). The plate scheduler skips a quiet table, an overlay-only change, a paused table and a scene with no viewer, keeps a queue of four and never bursts after a stall. The playout buffer shows plates in order one interval apart and swaps only at a line boundary, reports slot lateness and job age apart, and never shows another scene or generation. The establishing card falls due after `scene_build_budget_s` (20 s for the first scene). The cost view and the verbs `scene build`, `scene show`, `plates` and `buffer show` are in `/dev/engine/scene/*`. Open: the five timings are `PlateTiming`, not yet `config` settings; Locate has no `Fallback` variant of its own in the broker (it uses `Nothing`); the SAM answer travels as closed JSON in a text result; no real worker, media store or durable stage store yet; the engine owner does not call `ScenePacer` yet. SB-LA first version built (next bullets, 2026-11-03). G1 built (next bullet, 2026-11-03, uncommitted). G2 not started. G3 not started.
   - **SB-LA as built (2026-11-03, uncommitted; first version).** *What it is.* The look-ahead worker builds the certain next scene's dress step (Describe) and Background through the broker on the `lookahead` class while the current scene plays, and the scene builder adopts them at the transition, so the scene's first plate starts at the Plate stage. *Pure half* (`df-table`): `lookahead_settings.rs` (`lookahead_enabled`, `lookahead_depth` 1, `lookahead_start_s` 10, `lookahead_deadline_s` 120, `lookahead_book_age_s` 900, each range-checked with a typed error that names the setting, maximum 1,000,000), `lookahead_stamp.rs` (`WorldStamp`: digests of the place, the party and the part of the day in six-hour parts of world time; `change_to` says unchanged, cast only, or place or time), `lookahead_candidate.rs` (`Expectation`: authored beat and travel leg are certain, exit hint is likely; `lookahead_candidates` ranks certain first, then likelihood, leaves out the current scene, keeps the more certain of a duplicate) and `lookahead.rs` (`LookaheadPlanner`: `set_expected`, `plan`, `build_finished`, `enter`, `close`, `report`; every call carries `now_ms`). Rules: a certain scene starts at once, a likely one `lookahead_start_s` after the current scene is Ready, at most `lookahead_depth` built or building; nothing starts while the current scene's plates are in flight or the worker is paused (a build already out runs on); a build still out at the deadline is cancelled and not retried for the same facts; `enter` returns `Hit` (Ready and the stamp unchanged), `Redress` (cast only: the picture is kept, the description is dropped), `Stale` (place or time changed: discarded), `Late` (not done: cancelled, the table builds the scene normally), `Failed` or `Miss`, and cancels every other running build (`branched`); a built scene nobody took stays in the book until `lookahead_book_age_s`; a result for a cancelled or replaced build is refused by its `BuildToken`. *Host half* (`df-table-host` `scene_builder/lookahead/`): `worker.rs` (`LookaheadWorker`, one request per stage with `lookahead_describe` and `lookahead_background`, an authored description skips Describe, requests are for the broker epoch after the current one, and a build whose epoch passed without `enter` is discarded), `bench.rs`, `request.rs`, `format.rs`, `cli.rs`; `SceneBuilder::adopt` and `ScenePacer::enter_scene_with` take what was built (audited as `StageStored source=lookahead`). Audit lines are area `LOOKAHEAD` (`started`, `stage_stored`, `ready`, `failed`, `cancelled`, `discarded`, `taken`, `expired`, `targets`, `paused`) and carry ids and keys only. *Verbs:* `scene lookahead show|pause|resume|clear` and `scene lookahead target <place> [kind=authored_beat|travel_leg|exit_hint] [likelihood=<thousandths>] [fail=<describe|background>] [slow=<describe|background>:<seconds>]`, route `/dev/engine/scene/lookahead`; `scene build` prints `the look-ahead found it: hit|redress|stale|late|failed`. *Tests* (fakes only, no spend): 21 in `lookahead_tests.rs` (planner and settings), 13 in `worker_tests.rs` (hit and first plate 2.5 s sooner, branch discards the in-flight build, stale facts not adopted, slow provider leaves the normal build exactly as it was, a foreground build with a look-ahead call out takes exactly as long as alone and preempts it, no start while the plate has the lane, pause, epoch discard, close, reuse of an unused scene, authored description, refused stage), 6 in `bench_tests.rs` and 6 in `cli_tests.rs` (grammar, help, a run through a host on an ephemeral port). *Not done and why:* the plate and Locate stages of a look-ahead build (they need S2 and the cast at the transition); weighted candidates for exits and routes (the planner ranks and builds them, but no machine states them yet, so only the dev verb does); the per-hour cost ceiling of idea 1 (the owner's rule is that spend is recorded and never blocks, so there is none); `lookahead.wasted_cost` and `travel.arrival_wait` as metrics (the counters and the broker's per-purpose ledger are there, the cost join is not); the settings are not yet entries of `config::SettingId`; the engine owner does not call `enter` or `advance` yet (only the workbench does); RES44.
-  - **G1 as built (2026-11-03, uncommitted).** *Pure Director* in `df-table`, not in `df-presentation` (that crate is a dependency of neither C6 nor H0, and the pure crate already holds the clock-free stages): `director.rs` (the `Director` state machine, `DirectorSettings`, `Request`, `Receipt`, `StageDirection`) with `director/decide.rs` (burst, area, priority, spacing and card gates, move numbering) and `director/report.rs` (`director show`), `director_reason.rs` (the eight reasons in the O.14 order with the table of defaults in data, `ReasonTable`, the checked ranges), `director_view.rs` (the `StageView` the caller builds each host tick: plate or card, targets with visible, hero and anchored, a result card or reveal beat, collapsed beat, reduced effects; and the plate zoom ceiling), `director_log.rs` (bounded log, `Entry` lines `CAMERA focus|wide|queued|dropped|clamped`, the shared and operator audiences, `DirectorReport`) and `director_error.rs` (typed refusals). Every call carries `now_ms`, so the clock is controlled and no test sleeps (the architecture scan forbids `Instant`). Limits are named constants: log 100,000 entries, 100,000 targets and 100,000 waiting requests, a focus nobody ends returns after 10 minutes (`UNENDED_FOCUS_LIMIT_MS`), `focus_hold_ms` 8,000 and spacing 800. *Rules kept:* targets from the audience view (a hidden or unknown target is dropped, a hero is always focusable); a focus whose target turns hidden or leaves is pulled back in the same tick through spacing, holds and cards; a card in place of a plate declines every focus `no_target` and pulls a held focus wide; a plate swap re-aims at the same creature within the 1.5 s dissolve (a new numbered move) or goes wide `no_anchor`; a lower reason never interrupts a higher one, a higher one starts at once, equals wait out the 800 ms; a burst in one tick is one move (highest, among equals the latest); several heroes of one result (or one request naming several) leave the camera wide; no move during a result card or reveal beat unless it is about the target (a reveal belongs to its beat); a focus ends when the engine says its reason ended (`end`) or `focus_hold_s` after it starts (moment reasons), a stuck one at the safety limit; scene start and combat start go wide and void what waits; reduced effects make every move a cut; the zoom is held to the plate ceiling and the cut is logged `CAMERA clamped requested= allowed=`. *Host* (`crates/df-table-host/src/director/`: `workbench`, `routes`, `cli`, `request`, `format`): verbs `camera focus ELEMENT [reason=] [zoom=] [over=] [hold=]`, `camera wide [over=]`, `director show|pause|resume|auto camera on|off|advance MS|end REASON|start scene|combat` and `director view hide|unhide|hero|card|plate|collapsed|reduced|beat|clear` (the stand-in for what the machines will report until G2), routes `POST /dev/director/act` and `GET /dev/director/show`, a host tick every 100 ms while the Director holds or waits, and the Director's own clock (real time plus `director advance`). A move is applied by `playground::apply_scene_change`, now the one function behind `POST /dev/playground/scene` too, so the dev verbs and the Director make a camera move with the same checks and audit line; the lines of a driven move end `driven=true`. `director show` prints the same entries the lines are made from, and the shared audience reads a hidden or unknown target as `dropped reason=target_hidden` with no element id, in the lines, the log and `director show`. The numbers are the dev verbs' numbers: `df-table` cannot depend on `df-playground`, so the limits and the two zoom functions are written again there and a host test holds them equal on a sweep. *Tests:* `df-table` `director_tests.rs` and `director_pace_tests.rs` (36), host `director/{cli,workbench,host}_tests.rs` (33, including a running host, the shipped `development/playground-scripts/director-tour.txt` and the host tick). *O.14 acceptance covered without engine events:* focus Finn then Sigrun pans on without a pull-back; hidden refused and pulled back within a tick; hero focusable; priority (hit over speaker, not the reverse); burst, equals, area; look at me dropped over a speaker and focusing on a quiet stage; plate card, swap and no-anchor; collapsed beat; returns, new scene and combat start wide; result card and reveal beat; reduced motion; clamp; log matches `director show`, no element id for a hidden target in a hosted audience. *Not done, and why:* `camera frame` (O.13 T4, G4) and `camera follow` (needs G2's travelling elements), `scene state` (needs the machines' screen), the slide and cue classes of `director auto` (they need A1 and V4; the verb refuses them naming what is built), and every acceptance case that needs the engine (speakers, positions, `hit`, `reveal`, `roll` and `spotlight` events: G2 and G3); the legibility and anchored-overlay cases are the page's (UI track), and "an `active_creature` focus never delays a hero's input" holds by construction (the Director only returns data) with its measurement in G5. The shared audience form is a `router_for(app, Audience::Shared)` and is tested at the workbench; no hosted build exists to mount it on. *Readings of the plan:* combat start pulls a held focus wide (the Return acceptance case) although the reasons table says a start never interrupts a hold; a pause also holds timeouts, so a driven camera does not drift home, and a focus past its end goes home on resume; the Director's serial counts its own moves and equals the playground's `camera_count` only while nothing else drives the camera.
+  - **G1 as built (2026-11-03, uncommitted).** *Pure Director* in `df-table`, not in `df-presentation` (that crate is a dependency of neither C6 nor H0, and the pure crate already holds the clock-free stages): `director.rs` (the `Director` state machine, `DirectorSettings`, `Request`, `Receipt`, `StageDirection`) with `director/decide.rs` (burst, area, priority, spacing and card gates, move numbering) and `director/report.rs` (`director show`), `director_reason.rs` (the eight reasons in the O.14 order with the table of defaults in data, `ReasonTable`, the checked ranges), `director_view.rs` (the `StageView` the caller builds each host tick: plate or card, targets with visible, hero and anchored, a result card or reveal beat, collapsed beat, reduced effects; and the plate zoom ceiling), `director_log.rs` (bounded log, `Entry` lines `CAMERA focus|wide|queued|dropped|clamped`, the shared and operator audiences, `DirectorReport`) and `director_error.rs` (typed refusals). Every call carries `now_ms`, so the clock is controlled and no test sleeps (the architecture scan forbids `Instant`). Limits are named constants: log 100,000 entries, 100,000 targets and 100,000 waiting requests, a focus nobody ends returns after 10 minutes (`UNENDED_FOCUS_LIMIT_MS`), `focus_hold_ms` 8,000 and spacing 800. *Rules kept:* targets from the audience view (a hidden or unknown target is dropped, a hero is always focusable); a focus whose target turns hidden or leaves is pulled back in the same tick through spacing, holds and cards; a card in place of a plate declines every focus `no_target` and pulls a held focus wide; a plate swap re-aims at the same creature within the 1.5 s dissolve (a new numbered move) or goes wide `no_anchor`; a lower reason never interrupts a higher one, a higher one starts at once, equals wait out the 800 ms; a burst in one tick is one move (highest, among equals the latest); several heroes of one result (or one request naming several) leave the camera wide; no move during a result card or reveal beat unless it is about the target (a reveal belongs to its beat); a focus ends when the engine says its reason ended (`end`) or `focus_hold_s` after it starts (moment reasons), a stuck one at the safety limit; scene start and combat start go wide and void what waits; reduced effects make every move a cut; the zoom is held to the plate ceiling and the cut is logged `CAMERA clamped requested= allowed=`. *Host* (`crates/df-table-host/src/director/`: `workbench`, `routes`, `cli`, `request`, `format`): verbs `camera focus ELEMENT [reason=] [zoom=] [over=] [hold=]`, `camera wide [over=]`, `director show|pause|resume|auto camera on|off|advance MS|end REASON|start scene|combat` and `director view hide|unhide|hero|card|plate|collapsed|reduced|beat|clear` (the stand-in for what the machines will report until G2), routes `POST /dev/director/act` and `GET /dev/director/show`, a host tick every 100 ms while the Director holds or waits, and the Director's own clock (real time plus `director advance`). A move is applied by `playground::apply_scene_change`, now the one function behind `POST /dev/playground/scene` too, so the dev verbs and the Director make a camera move with the same checks and audit line; the lines of a driven move end `driven=true`. `director show` prints the same entries the lines are made from, and the shared audience reads a hidden or unknown target as `dropped reason=target_hidden` with no element id, in the lines, the log and `director show`. The numbers are the dev verbs' numbers: `df-table` cannot depend on `df-playground`, so the limits and the two zoom functions are written again there and a host test holds them equal on a sweep. *Tests:* `df-table` `director_tests.rs` and `director_pace_tests.rs` (36), host `director/{cli,workbench,host}_tests.rs` (33, including a running host, the shipped `development/playground-scripts/director-tour.txt` and the host tick). *O.14 acceptance covered without engine events:* focus Finn then Sigrun pans on without a pull-back; hidden refused and pulled back within a tick; hero focusable; priority (hit over speaker, not the reverse); burst, equals, area; look at me dropped over a speaker and focusing on a quiet stage; plate card, swap and no-anchor; collapsed beat; returns, new scene and combat start wide; result card and reveal beat; ~~reduced motion~~ (superseded 2026-11-29 planning/pre-combat-play.md); clamp; log matches `director show`, no element id for a hidden target in a hosted audience. *Not done, and why:* `camera frame` (O.13 T4, G4) and `camera follow` (needs G2's travelling elements), `scene state` (needs the machines' screen), the slide and cue classes of `director auto` (they need A1 and V4; the verb refuses them naming what is built), and every acceptance case that needs the engine (speakers, positions, `hit`, `reveal`, `roll` and `spotlight` events: G2 and G3); the legibility and anchored-overlay cases are the page's (UI track), and "an `active_creature` focus never delays a hero's input" holds by construction (the Director only returns data) with its measurement in G5. The shared audience form is a `router_for(app, Audience::Shared)` and is tested at the workbench; no hosted build exists to mount it on. *Readings of the plan:* combat start pulls a held focus wide (the Return acceptance case) although the reasons table says a start never interrupts a hold; a pause also holds timeouts, so a driven camera does not drift home, and a focus past its end goes home on resume; the Director's serial counts its own moves and equals the playground's `camera_count` only while nothing else drives the camera.
   - T0 done (`d30964d2`). T1 not started. T2 not started. T3 not started. T4 not started. T5 not started. T6 not started.
   - V0 done (`ac050e59`). V1 not started (the library holds videos; the page does not play them yet).
     V2 not started. V3 not started. V4 not started. V5 not started.
@@ -4649,7 +4663,7 @@ input (RES45) and never changes what a rule reads.
   an *animation registry* (loaded like the kind files, reloadable, checked at load) whose entries are
   `(match, preset)`: the match is a kind, a field or condition and the change (`door.state closed to
   open`, `hit_points decreased`, `condition added frightened`, `turn started`, `despawned`), and the preset
-  is a short sequence of O.13 tweens, an optional sound cue (O.15), a duration and a reduced-effects end
+  is a short sequence of O.13 tweens, an optional sound cue (O.15), a duration and an end
   state. A kind file may carry its own entries (a `door` kind opens by rotating about its hinge; a
   `character` kind flashes and shakes on a hit), and the registry has defaults for the common cases.
 - **State transitions: the presets** (first set; all are data and tunable): *open* and *close* (rotate
@@ -4662,7 +4676,7 @@ input (RES45) and never changes what a rule reads.
   code.
 - **State transitions: rules.**
   1. *Truth first.* The committed state is the truth from the instant it commits. The animation is the
-     path to it, and a page that joins late, redraws or has reduced effects shows the end state at once.
+     path to it, and a page that joins late or redraws shows the end state at once (~~or has reduced effects~~ superseded 2026-11-29: no reduced-motion mode).
   2. *Continuity key.* Each animation has a host-assigned serial (O.13 rule 1), so a redraw continues it;
      a later change to the same property on the same element retargets the running one from its current
      value (O.13 rule 2), never restarts from the old start.
@@ -4675,8 +4689,7 @@ input (RES45) and never changes what a rule reads.
      flash is not sent to the table (R06, M2-D17); a seat-private state animates only on that seat's phone.
      A derived condition look (O.13) is the same preset, chosen by the projection, so a client cannot set
      or clear it.
-  6. *Flash and motion safety.* The O.13 flash limits (3 a second, a quarter of the screen) and the
-     reduced-effects rules apply to every preset; a preset that breaks them is refused at load.
+  6. *Flash and motion safety.* The O.13 flash limits (3 a second, a quarter of the screen) apply to every preset (~~and the reduced-effects rules~~ superseded 2026-11-29: no reduced-motion mode); a preset that breaks them is refused at load.
   7. *Order with the stage.* State animations on a scene wait for its stage transition to finish unless
      the entry choreography below says otherwise (rule 11 of O.13: swap windows and the reveal hold).
   8. *Layer.* A preset that raises an element (a turn start) changes its `layer` for the length of the
@@ -4700,8 +4713,8 @@ input (RES45) and never changes what a rule reads.
   1. *Only in a swap window.* Per K.3 and O.13 rule 11 a stage transition starts at a swap window (a line
      boundary), the new scene is Ready first (look-ahead, SB-LA, makes this the usual case), and a late
      scene uses the establishing card and no transition.
-  2. *Always has a fallback.* If the page cannot run a transition (reduced effects, a slow device, a
-     failed animation) the scene is simply cut in place with the audio following at once; a transition
+  2. *Always has a fallback.* If the page cannot run a transition (a slow device, a
+     failed animation; ~~reduced effects~~ superseded 2026-11-29: no reduced-motion mode) the scene is simply cut in place with the audio following at once; a transition
      never leaves two scenes half shown.
   3. *No double scenes.* A leaving copy is not interactive, plays no video and no sound, and its pictures do
      not count as shown (built); a second change during a transition finishes or skips the first, never stacks.
@@ -4725,7 +4738,7 @@ input (RES45) and never changes what a rule reads.
   hinge and the truth is `open` from the first frame (a hit test at 0 ms already sees it open); a hit of 30
   percent of maximum shakes less than one of 80 percent; three hits in one window play one animation; a
   later change retargets from the current value; a redraw 40 percent in continues within 250 ms; a late
-  joiner shows the end state; reduced effects shows the end state with no motion; a hidden creature's hit
+  joiner shows the end state; a hidden creature's hit
   is absent from the table's frame and present on its owner's phone; a preset that breaks the flash limit
   is refused at load with its line. *Stage:* each style runs for its duration and ends with the new
   scene in place and the old copy removed; push in four directions; iris centres on its target; flash

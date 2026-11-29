@@ -1,5 +1,7 @@
 # Feature inventory from the archived game
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the recap bookend family including video (about lines 99-107; video recaps come later).
+
 Date: 2026-09-29
 Status: Planning baseline; old evidence does not establish new implementation
 
@@ -44,7 +46,7 @@ Feature IDs are stable planning references, now recorded in the authorized
 | F16 | Spoken narration/NPC lines, captions, matching fallback speech, scheduling/stop/drain; carry | `internal/voice/out`, `web/shell/audio`, `internal/api/listen.go`; EMK-009, QA-051 | df-media, df-presentation, df-audio; Listen, ReportPlayback |
 | F17 | Music, ambience, SFX, loops, gain/duck/crossfade, display/player targeting; carry | `internal/media/audio_router.go`, `internal/game/audio_cues.go`; INT-006/007, AUD-002 | df-media, df-tempo, df-presentation, df-audio; AudioStreamMessage |
 | F18 | Player/session locales, catalogs, narrative/speech locale and fallback; carry, language list open | `internal/i18n`, `internal/api/localize.go`; I18N-001–012, QA-028/029 | df-locale, df-content, df-ai, df-media; SetPreferences |
-| F19 | Responsive layouts, keyboard/touch, pending/error/connection states, reduced motion/readability; carry | `web/dm/aspect.go`, `web/phone/screen.go`, `web/shell/splash_wasm.go`; UI-001/002 | df-ui, df-player, df-display |
+| F19 | Responsive layouts, keyboard/touch, pending/error/connection states, ~~reduced motion~~/readability; carry | `web/dm/aspect.go`, `web/phone/screen.go`, `web/shell/splash_wasm.go`; UI-001/002 | df-ui, df-player, df-display |
 | F20 | Journal/recap, history and public/private knowledge; carry baseline UI, expand durable history | `web/phone/journal.go`, `internal/content/plot_thread.go` | df-knowledge, df-engine, df-session; JournalService |
 | F21 | Start/pause/resume, authoritative options, timers/new runs; carry, debug force/skip are not normal gameplay | `internal/api/host.go`, `internal/runtime/timers.go`; QA-004/006/010 | df-engine, df-session; HostService |
 

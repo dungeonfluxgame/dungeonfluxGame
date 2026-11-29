@@ -1,5 +1,7 @@
 # Game-wide image transitions and animation
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: automatic-motion disabling, personal motion controls and the disable-mid-cue acceptance row (about lines 21-36, 133-145, 177-184; motion always runs); the deleted `df-tools` gameplay-browser inventory (about 48-68).
+
 Date: 2026-10-27
 
 Status: Proposed architecture and migration plan. Source inspection only; no runtime, visual or device acceptance performed.
@@ -47,7 +49,7 @@ Phase one delivers the reusable base vocabulary and existing effects. Depth-base
 
 ## Current implementation map
 
-Paths below are under `crates/` in the inspected checkout. Some design documents still describe a future client; actual current source contains mounted browser presentation and a battle renderer. Treat code as evidence of implementation presence, not of measured correctness.
+Baseline of 2026-10 (stale, 2026-11-29): the `df-tools/src/presentation.rs`, `df-tools/src/stage_*` and `df-tools/src/gameplay_browser/*` rows below were removed with the old gameplay browser in commit `14a2f715` and are history; the rows for `df-render/src/battle`, `df-ui` and `df-presentation` still exist, and the current display and phone clients are in `df-playground`. Paths below are under `crates/` in the inspected checkout. Some design documents still describe a future client; actual current source contains mounted browser presentation and a battle renderer. Treat code as evidence of implementation presence, not of measured correctness.
 
 | Owner | Observed implementation | Planned migration |
 | --- | --- | --- |
@@ -67,7 +69,7 @@ Paths below are under `crates/` in the inspected checkout. Some design documents
 
 Focused searches found no reusable image-gallery swipe/pinch controller in these paths. Confirm all gesture/animation dispatch paths during baseline inventory, including embedded CSS and Rust browser bindings; do not infer total absence from a keyword search.
 
-The current dice module explicitly plays motion regardless of the device's reduced-motion preference, and health cues document the same bypass. That conflicts with the governing presentation/accessibility design. Plan an explicit behavior change: honor the effective motion preference, retain the authoritative die result and health/status information, and provide static emphasis. Record before/after acceptance rather than calling this unchanged extraction.
+The current dice module plays motion, and health cues do the same. ~~Plan an explicit behavior change: honor the effective motion preference and provide static emphasis.~~ Superseded 2026-11-29 (planning/pre-combat-play.md): there is no reduced-motion preference; motion always runs. The authoritative die result and health/status information are kept. Record before/after acceptance rather than calling this unchanged extraction.
 
 ## Ownership and contracts
 
@@ -126,7 +128,7 @@ Define interruption per recipe: replace pending, retarget from current pose, fin
 
 Same ID/epoch updates adjust the current cue, not replay it. A newer accepted revision supersedes stale work. Hidden tabs pause unnecessary loops and retain only bounded state; reconnect/visibility return seeks or skips according to the current snapshot and cue policy. Never replay a queue of old hits/rewards. Run/member/permission changes dispose old surfaces and callbacks.
 
-One browser adapter owns each scoped animation clock/handle. Reuse existing frame schedulers where appropriate; CSS/Web Animations may execute DOM motion while renderer frame loops evaluate camera/GPU work. They share timeline semantics and disposal, not competing polling timers. Handle zero-duration/reduced-motion completion without relying on `animationend`. A bounded completion fallback checks current ownership before cleanup and never authorizes gameplay.
+One browser adapter owns each scoped animation clock/handle. Reuse existing frame schedulers where appropriate; CSS/Web Animations may execute DOM motion while renderer frame loops evaluate camera/GPU work. They share timeline semantics and disposal, not competing polling timers. Handle zero-duration completion without relying on `animationend`. A bounded completion fallback checks current ownership before cleanup and never authorizes gameplay.
 
 Candidate tuning bands for playtesting: UI feedback 120-220 ms; panels/cards 180-350 ms; portrait reveal 350-700 ms; scene dissolve 600-1000 ms; establishing pan/zoom 4-8 seconds then rest. These are initial design candidates, not measured limits or mandated replacements for current timings. Freeze calibrated profile values after observation. Dialogue readability and actual voice duration are independent constraints; do not shorten a spoken line because a camera move ended. Essential controls and current results remain available throughout.
 
@@ -134,29 +136,23 @@ Candidate tuning bands for playtesting: UI feedback 120-220 ms; panels/cards 180
 
 Add a separate proposed `[presentation.motion]` configuration; image-generation enablement does not control whether existing art can animate. Use typed validated settings, effective-source/profile revision diagnostics and the same project configuration precedence conventions as the image plans. Keep controls scoped to their owner: deployment defaults, authorized session/display profile and personal device preference. One player's local preference must not silently change other players' screens.
 
-Session/display tuning belongs in the launcher's existing Settings surface, consistent with the project's start-flow contract; do not add a second gameplay-settings page to the account website. Personal motion/inspection controls belong in the existing authorized player/device preference flow.
+Session/display tuning belongs in the launcher's existing Settings surface for local play, consistent with the project's start-flow contract; in hosted play there is no launcher, and the player acting as host sets session/display tuning, including narration voice and music, on the hosted session settings (planning/pre-combat-play.md, planning/client-architecture.md). Do not add a second gameplay-settings page to the account website. Personal motion/inspection controls belong in the existing authorized player/device preference flow.
 
-Profiles: `full`, `reduced`, and `off`, with per-family toggles for scene transitions, automatic camera, ambient effects, impact effects and UI transitions. `off` removes automatic/decorative motion but preserves manual inspection/navigation and direct state changes. `reduced` substitutes stationary readable emphasis for shake, forced zoom, parallax and major spatial travel. Include separate flash avoidance and manual camera reset; do not implement reduced motion by merely making spatial motion faster.
+Profile: `full` only. ~~Profiles `full` and `off`, with per-family toggles for scene transitions, automatic camera, ambient effects, impact effects and UI transitions. `off` removes automatic/decorative motion but preserves manual inspection/navigation and direct state changes.~~ (superseded 2026-11-29, planning/pre-combat-play.md): no profile, toggle or preference suppresses motion; motion always runs. Keep the separate flash limits (3 a second, a quarter of the screen) and the manual camera reset.
 
-Tune duration/easing presets, maximum simultaneous layers/cues, camera travel/zoom amplitude, impact strength/refractory interval, ambient intensity, decode/GPU memory and hidden-tab behavior. Avoid exposing a giant unvalidated bag of per-element CSS. Freeze normal cue parameters on start; changes apply to new cues, while stricter accessibility/disable changes cancel or settle affected active effects immediately into the current readable state.
+Tune duration/easing presets, maximum simultaneous layers/cues, camera travel/zoom amplitude, impact strength/refractory interval, ambient intensity, decode/GPU memory and hidden-tab behavior. Avoid exposing a giant unvalidated bag of per-element CSS. Freeze normal cue parameters on start; changes apply to new cues, while a flash-limit or hidden-tab change settles affected active effects immediately into the current readable state.
 
-User/device reduced-motion preference is respected by default. A deliberate personal full-motion preference may override the detected device default where supported, but cannot relax a stricter session/accessibility constraint. Persist explicit preference separately from detection and show the effective value/reason. Updating an OS preference re-evaluates the effective profile. All executors, including dice, health, CSS, Web Animations and GPU cameras, consume the same result.
+~~User/device reduced-motion preference is respected by default. A deliberate personal full-motion preference may override the detected device default where supported, but cannot relax a stricter session/accessibility constraint. Persist explicit preference separately from detection and show the effective value/reason. Updating an OS preference re-evaluates the effective profile.~~ Superseded 2026-11-29 (planning/pre-combat-play.md): no reduced-motion preference is read or stored. All executors, including dice, health, CSS, Web Animations and GPU cameras, consume the same result.
 
 For game-linked cues, apply the authorized audience/profile constraints server-side before composition, serialization and asset forecasting. Local preferences/capability checks may clamp further immediately; they do not authorize a less restrictive server plan. Propagate a persistent preference update through the existing authorized settings path while applying its stricter local effect immediately. Unknown/invalid profile data retains essential readable state and omits optional effects.
 
-Decorative home/character video loops use their authorized poster/still fallback in reduced/off mode; stop unnecessary playback/decode while retaining the selected asset identity. Required narration/captions follow their independent audio/text settings and are not removed just because their decorative visual stopped. A clip without a usable still gets the existing prepared static fallback, not a new generation request. Explicit user-requested media playback remains a separate play/stop action with its own controls; automatic profile changes do not silently start it. Dice use the static result equivalent already specified above.
+Decorative home/character video loops use their authorized poster/still fallback only when the clip is missing, fails or a data-saving setting applies; stop unnecessary playback/decode while retaining the selected asset identity. Required narration/captions follow their independent audio/text settings and are not removed just because their decorative visual stopped. A clip without a usable still gets the existing prepared static fallback, not a new generation request. Explicit user-requested media playback remains a separate play/stop action with its own controls; an automatic change does not silently start it. Dice use the static result equivalent already specified above.
 
 Example proposed settings (illustrative values, not an existing supported schema):
 
 ```toml
 [presentation.motion]
 profile = "full"
-respect_system_preference = true
-scene_transitions = true
-automatic_camera = true
-ambient_effects = true
-impact_effects = true
-ui_transitions = true
 scene_swap_ms = 800
 panel_ms = 240
 camera_max_zoom = 1.12
@@ -184,7 +180,7 @@ Extend existing presentation telemetry with cue/epoch/recipe/profile, readiness,
 | M1: Shared lifecycle and primitives | Typed cue/profile contract, channel arbitration, elapsed-time lifecycle, disposal; existing conductor integration | Controlled-clock order/interruption/dedupe tests; no second sequencing owner or leaked handles |
 | M2: Image transitions and inspection | Ready image swap, portrait reveal, slide/wipe/dissolve, focal zoom/pan, swipe/pinch/buttons | A/B/C churn, slow/failed assets, gesture cancellation, focus/scroll and manual-vs-auto camera acceptance |
 | M3: Existing game integration | Creator, TV plate/figure swaps, item views, home loops, health/dice/turn cues, battle cameras and phase changes | Existing outcomes preserved; effective profiles reach every execution path; flat/GPU/video fallbacks work |
-| M4: Tuning and diagnostics | Config/runtime controls, profile changes, performance metrics, optional ambient/cinematic recipes | Disable/reduced-motion mid-cue, real device results, correct cost/asset attribution and cleanup |
+| M4: Tuning and diagnostics | Config/runtime controls, profile changes, performance metrics, optional ambient/cinematic recipes | Disable mid-cue, real device results, correct cost/asset attribution and cleanup |
 | M5: Independent integration acceptance | Current build exercised on TV/player/creator/combat flows, repeated updates, reconnect, visibility and asset failures | Human-paced visual/audio observation, retained evidence and measured budgets; old competing paths removed |
 
 M1/M2 can use prepared assets and proceed before image-backend migration completes. Integration must eventually use the image plans' stable asset references/variants. No paid image/video generation is required to prove swipe, zoom, lifecycle or motion preferences. Keep one active execution path per migrated surface; shadow comparisons may compare pure plans, not play duplicate animations/audio.
@@ -195,8 +191,8 @@ Acceptance includes:
 - Scene transitions never expose a blank hole or unauthorized/stale subject; delayed B cannot replace newer C. Asset decode/upload failure uses the prepared fallback.
 - Swipe/zoom works with touch, mouse and keyboard; scroll, browser zoom, pointer cancellation, resize and RTL navigation remain correct. Selecting a card cannot equip/accept an item/portrait.
 - Simultaneous camera/health/selection cues respect channel ownership; no transform stomping. Manual zoom wins over automatic focus until released.
-- Repeated combat snapshots/reconnect never replay a hit or die roll; static/reduced presentation retains exact results, status and legal input. Motion never shortens a rules window.
-- Off/reduced/system preference changes affect active CSS, Web Animations, video dice and GPU motion; essential text/result remains readable. Hidden tabs stop unnecessary work and return to current state.
+- Repeated combat snapshots/reconnect never replay a hit or die roll; a static presentation retains exact results, status and legal input. Motion never shortens a rules window.
+- Motion always runs: no profile, setting or system preference suppresses it ((superseded 2026-11-29, planning/pre-combat-play.md)). A flash-limit or hidden-tab change affects active CSS, Web Animations, video dice and GPU motion; essential text/result remains readable. Hidden tabs stop unnecessary work and return to current state.
 - Long narration/caption, barge-in, late audio, autoplay blocking and skipped cinematic preserve audible/readable content under existing playback semantics; observe actual audio as well as visuals.
 - Repeated navigation and asset churn leave bounded nodes, animation handles, textures, decoded buffers and listeners. Measure input responsiveness and frame-time tails on recorded devices/builds.
 - Runtime fixtures detect unowned animation launches, duplicate sequencing or provider calls from motion code. Audit direct CSS/DOM/GPU paths with reviewed renderer exceptions rather than banning animation keywords.

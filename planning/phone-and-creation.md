@@ -1,6 +1,9 @@
 # Phone controls and character creation (dev host)
 
-Status: plan, 2026-11-15. No code yet. Owner decisions are marked **(owner, 2026-11-15)**.
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the life-path picker sections as governing the flow (about lines 9-10); the `timed_out` reaction exit (about 119-123; the 30 s pass-over advances the queue and keeps the ask open); travel and downtime ordered later (about 96-102; overland travel and one downtime activity per hero are in this milestone); the 2026-11-15 baseline bullets under What exists today where they disagree with the update at their head.
+
+Status: plan, 2026-11-15; status updated 2026-11-29. Built so far: the phone pages Talk, Bag, Map,
+Notes and Roll (crates/df-playground). Owner decisions are marked **(owner, 2026-11-15)**.
 
 Governing documents: [Client architecture](client-architecture.md) (roles, thin client, start
 flow); [Gameplay engine redesign](gameplay-engine-redesign.md) (D3/D4 machines, D9 sheets, section
@@ -11,9 +14,16 @@ REF-046 to REF-049, REF-058, REF-059, REF-061, REF-062, REF-063; [Rules support]
 and [Rules coverage](rules-coverage.md) R01 to R03; [Remote play](remote-play.md) (seat presence);
 [Coding style](coding-style.md); `development/runbook-dev-playground.md` "Standing rules".
 
-## What exists today (2026-11-15)
+## What exists today
 
-- **No phone page.** The playground (`df-playground`) draws a mock phone from fixture files
+Updated 2026-11-29. The bullets marked *(2026-11-15)* below are the original baseline and are stale where they
+contradict this paragraph: phones join a seat from a browser. The phone pages Talk, Bag, Map, Notes and Roll
+are built in `crates/df-playground`; `df-table-host` serves the phone page at `/play` and the player routes on
+the player listener (`--players N`, port N on every network address, `guard.rs`), which is separate from the
+loopback-only developer API; the lobby, explore and dialogue machines are seated from the phone; and the
+hero handoff is built (below).
+
+- **No phone page (2026-11-15, stale).** The playground (`df-playground`) draws a mock phone from fixture files
   (`view/phone.rs`: hero, narration, private note, choices, composer). Its composer already records
   the microphone (`voice_capture.rs`, `app/voice.rs` -> `/dev/speech/transcribe`). Nothing serves a
   phone page or joins a seat from a browser.
@@ -30,8 +40,8 @@ and [Rules coverage](rules-coverage.md) R01 to R03; [Remote play](remote-play.md
   (`species.rs`). The richest sheet shape is the gauntlet's (Fighter 3, point buy, origin feat).
 - **The old creator is gone.** The old engine's phone creator (portrait at lock-in, 2024 names,
   hero library) was removed in `14a2f715` (2026-11-02). Read it in git for ideas; do not restore it.
-- **The host is loopback only.** `df-table-host/src/guard.rs` refuses any non-loopback host: the
-  dev API has no password and must never face the network.
+- **The developer API is loopback only (2026-11-15; still true of the developer API).** `df-table-host/src/guard.rs` refuses any non-loopback host for the
+  dev API: it has no password and must never face the network. Phones use the separate player listener (see above).
 - `df-player` and `df-ui` hold older, unwired phone screens built for the old protocol. They are
   not extended here (see open item 3).
 
@@ -43,9 +53,9 @@ and [Rules coverage](rules-coverage.md) R01 to R03; [Remote play](remote-play.md
 2. **Design any 2024 build.** A player may design any of the selected 2024 core species, classes
    and backgrounds (REF-042). What the rules cannot play is marked "Not in play yet" on the sheet
    and is never silently played as a Fighter.
-3. **Optional depth.** One flow: a quick hero by default (name, a few story cards, Surprise me),
-   and the player may open any part to go deeper (choose every option, the life-path stages, write
-   or speak the story). Every path ends on the same review sheet.
+3. **Optional depth.** One flow: a quick hero by default (name, ~~a few story cards~~ a generated, editable backstory, Surprise me; story cards superseded 2026-11-29, see pre-combat-play.md),
+   and the player may open any part to go deeper (choose every option, edit or reroll the generated backstory, write
+   or speak the story; ~~the life-path stages~~ (superseded 2026-11-29, planning/pre-combat-play.md)). Every path ends on the same review sheet.
 4. **Portrait at lock-in.** Locking in makes the portrait and the reference sheet
    (`ref-<hero>.png`) so plates paint the player's own hero (REF-058, REF-059). A failed or unknown
    result still lets the hero join; the hero is painted from the sheet's look until it lands.
@@ -61,19 +71,19 @@ goal is met when every feature below is expressed and playable on the phone.
 
 | Feature of the scene | How it works today | On the phone | Status |
 | --- | --- | --- | --- |
-| Start the day | coordinator runs the runner with `DF_RUN_PLAYER` | lobby "Start the game" starts the scenario for the seated hero | to build |
-| The hero is the painter | `@roam danny`, Danny's persona, `ref-danny.png` | the locked hero becomes the roam's character: its persona, look, reference sheet and painter's kit | to build |
-| Move (road, town, market) | `move act` + Jev MOVE, walk sights | Act ask "Where do you go next?" with way cards, or own words; Map tap | ask built (P1), map to build |
+| Start the day | coordinator runs the runner with `DF_RUN_PLAYER` | lobby "Start the game" starts the scenario for the seated hero | built: the button dispatches Start (`crates/df-playground/src/seat/screen.rs`) and the host launches the configured scenario (`crates/df-table-host/src/seat/routes.rs`) |
+| The hero is the painter | `@roam danny`, Danny's persona, `ref-danny.png` | the locked hero becomes the roam's character: its persona, look, reference sheet and painter's kit | built: `start_scenario` collects and binds each locked hero (`crates/df-table-host/src/seat/routes.rs`) and `scenario.rs` passes its persona, sheet and look to the runner as `DF_RUN_HERO_<seat>_*`; the painter's kit is still to build |
+| Move (road, town, market) | `move act` + Jev MOVE, walk sights | Act ask "Where do you go next?" with way cards, or own words; Map tap | ask built (P1), Map page built; today a Map tap submits an existing ask card or shows a refusal, and the move pipeline is the target |
 | Arrive, see the place | plate, things in sight, perception thoughts | Story: place, plate behind, lines, thought as private note | built (P1) |
 | Look closely at a thing | `persona say` toward `@roam_look`, insert, item sheet | Act ask with thing cards; Look closer page shows the insert | ask built, insert view to build |
 | Paint / declare hands | `persona declare`, emergency plate, supplies judged | Act ask "What are your hands doing?" | built (P1); typed lines must spend supplies |
 | Finish the study | `@roam_painted` line, board used, study painting + memory + kept item | Act ask for the finishing line; the painting revealed on the phone | to build |
 | Market: buy and trade | judged line, inventory transfer with the keeper, restock | Bag: supplies and coin; trade with the keeper by line or card; Talk to the keeper. A deal settles only on acceptance, as one transfer both ways; the keeper's stock is named by the design call that creates the place (decided 2026-11-16) | built, live check pending |
 | Talk | a Talk line is its own turn (`SeatSay.kind = talk`), never the answer to the table's open question | Talk page | built, live check pending |
-| Talk to people there | `persona ask` / `converse` | Talk: who is here, address one, thread | to build |
-| What the hero carries | inventory API (owner = the hero) | Bag: items with pictures and counts, coin, Use / Look closer | to build |
-| Memories and paintings | memory API: scenes, artworks, gallery | Notebook: places, paintings, snaps | to build |
-| Places visited | world places | Map: visited places, ways, you are here | to build |
+| Talk to people there | `persona ask` / `converse` | Talk: who is here, address one, thread | Talk page built; not re-audited |
+| What the hero carries | inventory API (owner = the hero) | Bag: items with pictures and counts, coin, Use / Look closer | Bag page built; not re-audited |
+| Memories and paintings | memory API: scenes, artworks, gallery | Notebook: places, paintings, snaps | Notes page built; not re-audited |
+| Places visited | world places | Map: visited places, ways, you are here | Map page built; not re-audited |
 | The show | gallery sheet, show plate, `@roam_show_say` line | Act ask for the show line; the gallery on the phone | to build |
 | Music and pace | tempo engine | (TV and phone audio as today) | built |
 | The hero | hero record, asset pack | header portrait, Hero page | header in progress |
@@ -93,7 +103,8 @@ says (client-architecture "Agreed division of responsibilities").
 | dialogue | built (H3) | `listening`, `awaiting_roll`, `concluded` |
 | creation | next (P2) | per seat: `drafting`, `reviewing`, `ready` |
 | combat | after creation (P5) | `Round(n)` > `Turn(creature)`: `AwaitingInput`, `Resolving`, `AwaitingResolution`, `Held` |
-| rest, advancement | after combat | not yet specified |
+| rest | now (owner 2026-11-29, #1903; planning/pre-combat-play.md) | not yet specified |
+| advancement | after combat (XP and level-up with combat) | not yet specified |
 | inventory, shop | after `Coins` | not yet specified |
 | item inspector | after S2 and SB | not yet specified |
 | travel | last (needs rules) | not yet specified |
@@ -221,12 +232,12 @@ Open items of P2 (owner, 2026-11-16):
   choices (Skilled picks three skills only); Weapon Mastery picks (marked "Not in play yet");
   Divine Order and Primal Order (marked with their class's features); the evil alignments (the
   build offers the six of `ALIGNMENTS`).
-- **Public story** stays empty until P3's story cards.
+- **Public story** stays empty until P3's generated backstory (story cards superseded 2026-11-29; see planning/pre-combat-play.md).
 
 ### P3. Creation screens on the phone
 
-- **Quick hero**: name (REF-061 rule, checked on the phone and the server), three story cards
-  (job, how you fight, what you want), Surprise me. The server proposes the build.
+- **Quick hero**: name (REF-061 rule, checked on the phone and the server), ~~three story cards
+  (job, how you fight, what you want)~~ a generated, editable backstory (superseded 2026-11-29: flavour only), Surprise me. The server proposes the build.
 - **Deeper, when the player wants it**: species and sub-choices, class, background, ability scores,
   skills, languages, equipment, look (the appearance controls and a free description), each with a
   one-line "because".
@@ -240,8 +251,7 @@ languages, equipment and the species' own choices, each with its "because". The 
 are the look studio's. "I'm ready" submits the build and is the seat's Ready in the lobby; "Not
 ready" reopens it. The routes are the seat's own (`/play/creation*`, keyed by the seat), which the
 `creation` dev verbs call as the seat. In play the Hero page shows the derived sheet and the Roll
-page the sheet's checks. Still open: the story cards, and a roll the player starts from the Roll
-page (the check judge's route is a dev route of `persona`).
+page the sheet's checks. Built: player-initiated rolls from the Roll page (`crates/df-playground/src/app/pages.rs:934`; server handler `crates/df-table-host/src/persona/check/seat_roll.rs:221`). ~~Still open: the story cards, and a roll the player starts from the Roll page~~ Superseded 2026-11-29: story cards are replaced by a generated backstory, and player-initiated rolls are built. The check judge's route is also a dev route of `persona`.
 
 #### The look studio (owner, 2026-11-15)
 
@@ -333,7 +343,7 @@ a fixed persona id.
 | **Inventory** | see what the hero carries with pictures; use, give, drop, inspect; buy, sell and trade with a keeper (price shown, server settles coin and goods) | the inventory API (`/dev/world/inventory`, `transfer`, `history`); item sheets `item-<owner>-<item>.png`; market trades |
 | **Clues** (puzzles) | see every piece found (picture, what a close look showed, worked-out marks); look closer at one; put forward an idea about how pieces fit, for the DM to judge; hints only nudge (never name which pieces go together) | the clue route (`persona story clues`) and the clue board; the story's `findings` |
 | **Look closer** (item explorer, D22, D23) | tap a thing in the picture or the inventory to inspect it; the TV shows the insert | the frame route's `inspected_item` and inserts |
-| **Map** (Go) | tap a place on the map to move there, or say where to go as before (see "Moving by map") | the story's places and ways; the move pipeline (`move design`, `move act`, the walk stages) |
+| **Map** (Go) | tap a place on the map to move there, or say where to go as before (see "Moving by map") | today a tap on a place that has an ask card sends that card (`PageTap::Say`), and any other place shows a refusal (`PageTap::Refused`); the move pipeline (`move design`, `move act`, the walk stages) is the target |
 | **My hero** | the sheet (abilities, skills, HP, AC, features, design-only marks), conditions, memories | the seat's sheet (P2); the memory API |
 | **Notebook** | write a note, snap the main screen, keep a note that pops up, read and share them (see "The notebook") | a new notebook store on the host, kept with the campaign |
 
@@ -350,16 +360,18 @@ offers a map: tapping a place there is the same move without the reading.
 - **Who draws it**: the host sends the map as data (places, ways, positions, thumbnails,
   where the party is); the phone lays it out. A painted map picture is a later option, not part
   of this slice.
-- **A tap is a typed move**: the phone sends `move to <place id>`. It skips Jev's reading (a tap
+- **A tap is a typed move (target; today a tap sends an existing ask card or shows a refusal)**: the phone sends `move to <place id>`. It skips Jev's reading (a tap
   is not words to read) and enters the move pipeline where Jev's MOVE does: the same check (is
   the place reachable from here, is the party free to leave), then the same design, walk stages,
   plate, music and arrival. One path for both, so a tapped move and a spoken one look the same on
   the TV and in the log (`MOVE source=tap|line`).
 - **Refused taps**: a place that cannot be reached now (a fight, a locked way, mid-conversation)
   shows the reason on the phone and offers what can be done instead; nothing moves.
-- **Party**: a move takes the party together (the engine's scene rules); with several phones, a
-  tap proposes the move and the others see it, as a spoken move does. The confirmation rule for a
-  party move follows the engine's seat rules (open item 6).
+- **Party** (owner decision 2026-11-29, planning/pre-combat-play.md): heroes move on their own. The
+  party can split up, and groups take turns. The TV shows the acting group. A move by an off-turn group
+  is not shown or voiced on the shared screen meanwhile (~~a move by one group is shown to the other
+  seats~~ (superseded 2026-11-29, planning/pre-combat-play.md)); its phones can queue lines, and the play runs when their group has the TV.
+  Open item 6 is replaced by the split party.
 - **Within a place**: tapping a person or thing in the scene picture on the phone means go up to
   it or look at it (the Look closer and Talk panels), not a move to another place.
 - **Fights** keep their own grid; tapping a square to move in combat belongs to the combat
@@ -471,12 +483,12 @@ work.
    ([RPC transport](rpc-transport.md)) stays the product path and is not part of these slices.
 5. **Certificate.** How the development certificate is made and trusted on a phone (a local CA the
    owner installs once, or a self-signed certificate accepted per phone).
-6. **A party move from one phone.** Whether one player's tap (or line) moves everyone at once, or
-   asks the other seats to agree first. Proposed: it moves the party, and the other phones get a
-   short notice they can answer with "wait".
-7. **Places the party only heard of.** Whether a place named in talk but never seen goes on the map
-   (as an unvisited node) and can be tapped. Proposed: yes; the move then designs it on arrival, as
-   a spoken move to a new place does.
+6. **A party move from one phone.** Replaced 2026-11-29 (owner, planning/pre-combat-play.md, #1868):
+   the party can split up and groups take turns. The earlier proposal (one tap moves everyone) no
+   longer applies.
+7. **Places the party only heard of.** Decided 2026-11-29 (planning/pre-combat-play.md): a place
+   named in talk but never seen goes on the map as an unvisited place that can be tapped; the move then
+   designs it on arrival, as a spoken move to a new place does.
 8. **Pose drift.** Whether each refine is checked for keeping the pose (a judged look at the new
    version against the base) and asked again when it strays. Proposed: measure first over a few
    dozen refines, then decide.

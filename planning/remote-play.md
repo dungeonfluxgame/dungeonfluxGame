@@ -1,5 +1,7 @@
 # Hosted remote and mixed-room play
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: response expiry by policy (about lines 64-66; an ask is never expired by the 30 s pass-over); the hosted launch path is as in the decisions of 2026-11-29.
+
 Date: 2026-09-30
 Status: Required planned core F45; concrete limits and implementation pending
 
@@ -10,6 +12,12 @@ session, generated RPC/WSS, private views and legal decisions. Async play, publi
 community and marketplace remain conditional. No peer rules authority, separate
 world writer or new transport is introduced. See [RPC API](rpc-api.md),
 [Client presentation](client-presentation.md) and [Runtime directors](runtime-directors.md).
+
+**Launch path (owner decision 2026-11-29, [pre-combat play](pre-combat-play.md), #1823).** Players
+launch from the website and play hosted in the browser: website -> account -> Play now -> hosted
+df-table-host session -> TV link and phone QR. The game is df-table-host + df-playground. AI calls
+are paid from our metered credit. `df-transport-fixture --gameplay-demo` is a demo that leaves the
+launch path.
 
 ## Model, permissions and audiovisual topology
 

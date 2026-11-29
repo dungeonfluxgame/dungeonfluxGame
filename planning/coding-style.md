@@ -1,5 +1,7 @@
 # Coding style and rules
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the whole-word secret-check allowance and its checklist line (about 324-331, 478-479; disclosure is a closed Jev judgement); the no-spend-cap rule outside development runs (about 345-347, 480; hosted play reserves and caps credit).
+
 Date: 2026-10-24 (supersedes the 2026-09-29 version)
 Status: Required for every agent and reviewer. Approved by the owner. This is the only style
 document; `AGENTS.md`, the agent protocol, the critic brief and the gate all point here.
@@ -326,9 +328,8 @@ These are product rules. A change that breaks one is rejected even when its test
    a keyword table, regex, `contains`, `starts_with` or word list on player words, not even as a
    fallback (`place_creation.rs:21-22`; `LocalReference` says "never an absent-name keyword fallback").
    When the model is unavailable the outcome is "no decision", logged, not a guess.
-   - Allowed: whole-word checks of *model output* against a fixed forbidden list, to enforce
-     non-disclosure (`contains_whole_word`, `mentions_term`; `npc_reply.rs:1716,1991`). They validate a
-     reply; they never interpret a player. Keep them few and named for what they guard.
+   - ~~Allowed: whole-word checks of *model output* against a fixed forbidden list, to enforce
+     non-disclosure (`contains_whole_word`, `mentions_term`; `npc_reply.rs:1716,1991`).~~ (superseded 2026-11-29, planning/pre-combat-play.md): no whole-word, keyword or word-list check decides a gameplay or secret-disclosure question, on a player's words or on model output. Whether text discloses a secret is a closed Jev judgement against a schema, with its answer validated in code against ids and enums. An exact-span check may only verify that a quoted piece of evidence really appears in the text it was taken from. Existing guards of the old kind are to be replaced, not extended.
 2. **Hidden facts stay on the server.** A prompt or view for an audience holds only what that audience
    may know. A leak is a P0 defect. Hidden story parts need the roll or the authored rule that reveals
    them (REF-070).
@@ -342,8 +343,8 @@ These are product rules. A change that breaks one is rejected even when its test
      spend record or fallback.
    - *Audit:* every state change a person might ask about is one `record_audit_line`.
    - *Meaning:* rule 1.
-4. **No spend caps.** The ledger records and never blocks. Do not add a limit, budget guard or "maximum
-   cost" refusal anywhere. A call that was sent is never refunded. Waste is prevented by dedupe and
+4. **No spend caps in development.** In development runs the ledger records and never blocks. Do not add a limit, budget guard or "maximum
+   cost" refusal to development paths. Scope (owner decisions 2026-11-29, planning/pre-combat-play.md, #1839, #1927; planning/commerce-service.md): this no-cap rule is for development runs. In hosted play AI costs are paid from the player's metered credit, so hosted admission reserves credit before paid work, refuses new paid work at the grant's cap, and auto-pauses when credit is nearly spent; those are required, not forbidden. A call that was sent is never refunded. Waste is prevented by dedupe and
    idempotency, not caps.
 5. **Idempotent journal commits.** Canon and decisions are committed once under a stable key, appended
    atomically; replaying the same commit is a no-op (`commit_fact_decision`, `fact_backfill.rs:715-736`).
@@ -435,7 +436,7 @@ These are product rules. A change that breaks one is rejected even when its test
 - **Safe margins.** Panels and bubbles keep `--tune-panel-margin` clear of every edge (TV overscan).
   Check the shared display size and a 375-wide phone.
 - **Legible at the table.** Text is readable across a room and stays up long enough to read
-  (`AGENTS.md`, scene timing). Reduced motion is honoured except for the die.
+  (`AGENTS.md`, scene timing). ~~Reduced motion is honoured except for the die.~~ Superseded 2026-11-29 (planning/pre-combat-play.md): the page never honours prefers-reduced-motion; animations always run.
 - **Never put player text in markup or style strings.** Set text and properties, not `innerHTML`.
 - **CSS hygiene:** no `!important` without a reason comment; no duplicated selectors across files;
   hand-written rules use one declaration per line (the one-line blocks in `hero_creator.css` are debt).
@@ -475,9 +476,9 @@ A change is not approved while any answer is "no" without a stated, accepted rea
 - [ ] A performance claim shows a measurement or removes work.
 
 **Product patterns**
-- [ ] No keyword, regex or word list on player words; meaning is a schema judgement; no hidden fact
+- [ ] No keyword, regex or word list on player words or on model output for a gameplay or secret-disclosure decision; meaning and disclosure are closed schema judgements validated against ids (exact-span checks only verify quoted evidence); no hidden fact
       reaches a prompt or view.
-- [ ] Spend goes through the ledger and hub; no spend cap or budget guard; no second cache or retry.
+- [ ] Spend goes through the ledger and hub; no spend cap or budget guard on development paths (the hosted credit reservation, cap and auto-pause are the required exception, commerce-service.md); no second cache or retry.
 - [ ] Canon commits are idempotent; recovery never rerolls or repeats a paid call.
 - [ ] Audit lines are `AREA verb key=value`, correlated, free of private text; failure recorded once.
 - [ ] A new system has a dev CLI view; tunables live in an owner-editable file, validated at load.

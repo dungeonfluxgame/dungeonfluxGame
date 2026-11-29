@@ -176,7 +176,7 @@ same-phase/phase updates, tabs/overlays and reconnect require no full-page reloa
 valid focus/drafts survive reconciliation, and repeated updates release replaced
 resources without duplicate listeners/layers. S03 adds measured and actually
 observed audio/caption timing, late assets and interrupted cues. S04/S07 exercise
-overlapping motion, reduced motion, visibility recovery and renderer fallback on
+overlapping motion, visibility recovery and renderer fallback on
 the selected device matrix. Carry these requirements into atomic task briefs;
 visual smoothness claims need observed interaction and frame-time evidence.
 

@@ -1,8 +1,13 @@
 # Dice gauntlet
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the no phone tap-to-roll wording (line 7; the phone taps Roll).
+
 Date: 2026-11-10
 Status: Owner goal set 2026-11-10; this is the working brief for every agent on it. Decisions
 below are the coordinator's defaults where the owner gave none; change them in this file first.
+
+Superseded 2026-11-29: the phone taps Roll (tap-to-roll exists now: the host action and CLI path in commit 49db7d72, the browser `SeatTap::Roll` handler in commit 0076ed6a). The earlier
+"no phone tap-to-roll in this phase" wording no longer applies.
 
 ## The ask (owner, verbatim intent)
 
@@ -27,7 +32,7 @@ below are the coordinator's defaults where the owner gave none; change them in t
   force-dice in a hosted or gauntlet run. The page never decides or re-rolls a value; its tumble
   is cosmetic and lands on the server's faces.
 - **Player character:** a persona (the warrior) states what he does; the judge decides whether a
-  check follows. No phone tap-to-roll in this phase.
+  check follows.
 - **Judge and flow (2026-11-10):** the narrator-initiated moment is the judge's `moment=narrator`
   (reasons `narrator_hazard`, `narrator_obstacle`, `narrator_reaction`); it is not a variant of the
   plotted-story narrator's `Moment`, which needs a story's places and evidence a gauntlet station

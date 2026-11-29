@@ -1,4 +1,7 @@
 # DungeonFlux
+
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the separate campaign wizard with required gameplay choices and selectable content ratings (9.5, about 408-414, 480-488; hosted play goes from Play now with lines and veils); the in-game budget journey of throttled work to zero, and budget warnings routed to other players or the TV (4.x, 9.10, J05, about 164-173, 516-520, 564-566, 606-608; the meter and the 20% warning are host-only, with auto-pause and a host top-up); a departing player's seat revoked, and delegated or explicit host transfer (J07, J08, about 574-578; the seat is reserved and the longest-seated present player becomes acting host); the one launch adventure (about line 26; four adventures ship); the current-implementation baseline (1.3, about 46-48).
+
 ## Business, Product, Billing, Hosting and Storage Master Plan
 
 **Planning date:** October 24, 2026, America/New_York  
@@ -45,7 +48,7 @@ AuthKit currently advertises free user management through one million monthly ac
 
 ## 1.3 Current implementation is not the finished business
 
-The refreshed README explicitly says there is no hosted service, account system, or billing implementation. The current game runs through `df-tools`; the production `df-server` is not a workspace member. Existing `df-commerce` types contain valuable proposal logic, but a proposal is not a durable reservation, settled charge, or payment receipt. Reuse those types without mistaking them for a live commerce system. [R1–R2]
+The refreshed README explicitly says there is no hosted service, account system, or billing implementation. (Stale baseline; 2026-11-29: the game now runs through `df-table-host` and `df-playground`, `df-tools` is the build-set fixture, and `df-server` is a workspace member.) ~~The current game runs through `df-tools`; the production `df-server` is not a workspace member.~~ Existing `df-commerce` types contain valuable proposal logic, but a proposal is not a durable reservation, settled charge, or payment receipt. Reuse those types without mistaking them for a live commerce system. [R1–R2]
 
 The new image-spend note reports approximately $45.60 in testing spend, but does not establish the number of comparable successful table-hours. Therefore, the earlier roughly $1.08 three-hour non-video estimate must not be used as production cost of goods sold. [R3]
 
@@ -453,7 +456,7 @@ Below the hero, use these sections in order:
 8. **FAQ:** does every player pay; what happens to unused contributions; what happens at zero balance; what is saved; what is billable; how refunds work.
 9. **Final CTA and footer:** create, join, legal links, status, support, attribution, and business identity.
 
-Do not load the full game WASM bundle just to render the homepage. Optimize accessibility, text readability, captions, keyboard access, and reduced-motion behavior. The financial explanation must not depend on an animation.
+Do not load the full game WASM bundle just to render the homepage. Optimize accessibility, text readability, captions, keyboard access. The financial explanation must not depend on an animation.
 
 ## 9.2 Pricing page
 
@@ -609,7 +612,7 @@ A budget warning is actionable and deduplicated. Notify the host and affected pa
 
 Every financial mutation has pending, success, retryable failure, final failure, and unknown-result states. Use a stable operation ID across retries. Disable duplicate submissions for usability, but enforce idempotency on the server because disabled buttons are not a correctness mechanism.
 
-Accessibility requirements include keyboard navigation, visible focus, non-color-only statuses, captioned media, reduced motion, readable finance text, and screen-reader labels for live budget changes. Do not announce every microcharge through a screen reader; aggregate at useful intervals.
+Accessibility requirements include keyboard navigation, visible focus, non-color-only statuses, captioned media, readable finance text, and screen-reader labels for live budget changes. Do not announce every microcharge through a screen reader; aggregate at useful intervals.
 
 # 12. DigitalOcean hosting plan
 

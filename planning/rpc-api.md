@@ -479,7 +479,7 @@ profiles/curves and bounded cue impulses under [Tempo engine](tempo-engine.md).
 Clients reconcile these snapshots into persistent keyed components without a
 page reload; complete wire snapshots and incremental local rendering are compatible.
 See [Client presentation](client-presentation.md) for focus/resource/animation,
-visibility recovery, reduced-motion and measured acceptance contracts.
+visibility recovery and measured acceptance contracts.
 
 ## Director and asset additions within existing services
 

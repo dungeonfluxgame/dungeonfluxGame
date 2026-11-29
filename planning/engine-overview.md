@@ -1,8 +1,12 @@
 # DungeonFlux engine overview
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the claim that the Rust game, server and WASM clients are unimplemented (about lines 4-6).
+
 Date: 2026-09-30
-Status: **Planned architecture.** The Rust game, server, WASM clients and runtime
-stores are unimplemented. The planning SQLite, quality cache/helper and retained
+Status: **Planned architecture** (baseline of 2026-09-30; updated 2026-11-29). Much of it is now built: `df-table-host`
+and `df-playground` run the game in the browser, with a native host and WASM phone and display clients. The
+hosted service, stores and some subsystems below remain planned; this document describes the target, and
+the code is the evidence for what exists. The planning SQLite, quality cache/helper and retained
 design reviews exist separately. Diagrams describe intended contracts and flows.
 
 Start with the compact control-flow map, then follow the action and recovery sequences.
@@ -424,7 +428,7 @@ sequenceDiagram
   C->>C: Resume current cue offset or stated fallback and never replay completed one-shot
   C->>A: Listen / authorized Manifest and ranged Get as required
   A-->>C: Sequenced approved audio and complete immutable asset transfer
-  C->>C: Bounded jitter/decode and reduced motion and dispose stale resources
+  C->>C: Bounded jitter/decode and dispose stale resources
   C->>A: Report actual playback/render/control acknowledgment
   Note over C,A: Remote AudioTopology grants public room and private listener outputs explicitly and prevents local duplicates.
   Note over A,D: Owner restart loads compatible snapshot and exact committed decisions/draws/intents and new process fence/generation.

@@ -1,8 +1,16 @@
 # Backstory-driven character creation (PLAY-C07)
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: tiers, party ties, personal hooks, bindings and rerolls for patrons and villains, secret foreshadowing, backstory-selected skills and claims that become rumours (sections 4 to 9 and 13 to 15, about lines 683-696, 808-831, 873-910, 928-985, 1114, 1246-1254, 1369-1378, 1493-1497); the life-path picker and the free-text prose through picker reconciliation (C07-4); keyword spell selection, word-list rejection, flagged-phrase and secret-term rejection (about 616, 745, 748-749, 909-919); selectable content ratings (about 745, 949-954, 1251-1254); the approved flow is the premise shown before hero creation, then an editable flavour-only backstory generated from the hero.
+
 Status: analysis and design only; no code, no content files, no dependency changes.
 Written 2026-10-11 against branch `claude/playable-20261011` (head `52245d9`).
 Paths are relative to the repository root.
+
+**Launch scope (owner decision 2026-11-29, [pre-combat play](pre-combat-play.md), #1929, #1930).**
+At launch a generated, editable backstory replaces story cards, tiers and personal hooks. The player
+rerolls or edits it. It is flavour only: people react to it, but it never gives a mechanical bonus,
+never drives quests, never reveals secrets, and its claims never become world facts. Where the
+sections below describe story cards, tiers, personal hooks or hero-tie quest mechanics as launch features, those are superseded: hero ties never select or reject quests or hooks; they are flavour only.
 
 Governing documents (read for this design):
 [AGENTS.md](../AGENTS.md) (architecture, "Application architecture", "Visual development
@@ -56,14 +64,14 @@ contain. A claim in the story that sounds like power ("I am the heir to the duke
 
 The hard constraint is **what the engine can play today**: one species (Dwarf), one class
 (Fighter level 1), one background (Soldier). The first deliverable is therefore a
-life-path picker that produces the *story* on top of that single build and replaces
-today's 13-group form with a three-tap fast path. Variety in the build arrives later in a
+generated, editable backstory (the player rerolls or edits it, flavour only) on top of that single build, replacing
+today's 13-group form with a fast path. ~~A life-path picker that produces the *story*.~~ (superseded 2026-11-29, planning/pre-combat-play.md). Variety in the build arrives later in a
 cost-ordered sequence (section 10). The SRD 5.2.1 legally contains enough content
 (4 backgrounds, 9 species, 12 classes with exactly one subclass each, 4 origin feats) to
 make the mapping below meaningful without licensing anything.
 
-Recommended first step: **C07-1**, the backstory record plus the life-path picker and
-"Surprise me", story only, on today's build (section 10).
+Recommended first step: **C07-1**, the backstory record plus a generated, editable backstory
+(reroll or edit; flavour only), on today's build (section 10). ~~The life-path picker and "Surprise me".~~ (superseded 2026-11-29, planning/pre-combat-play.md).
 
 ---
 
@@ -607,7 +615,7 @@ the phrase beyond those slots.
 | Cleric | Divine Order | fought vs healed: Protector (Martial weapons, Heavy armour) or Thaumaturge (extra cantrip) |
 | Druid | Primal Order | Warden (Martial, Medium armour) or Magician (extra cantrip) |
 | Monk | one Artisan's Tools or instrument | the trade |
-| Casters | cantrips/spells | story keywords (fire, healing, light) from the spell list; spells unavailable until R10 |
+| Casters | cantrips/spells | ~~story keywords (fire, healing, light) from the spell list~~ (superseded 2026-11-29, planning/pre-combat-play.md): no keyword spell selection; spells are chosen by the player, or by a closed Jev judgement against the spell list's ids validated in code; spells unavailable until R10 |
 | Human | Skillful skill, Versatile feat (Alert / Skilled / Savage Attacker / Magic Initiate) | the carrier's secondary signal |
 
 ### 4.9 Subclass leaning (declared, for level 3)
@@ -736,24 +744,23 @@ player to restate what they already wrote.
 | V4 | `claims[]` never reach mechanics: any claim of kind title, wealth, item, rank, mechanic, canon or real_person is stored as claim colour only | n/a (by construction) |
 | V5 | Evidence spans must be substrings of the submitted text (case-insensitive); a stage whose evidence is not found is discarded | stage dropped |
 | V6 | The proposed build passes `validate_character` / `validate_build` exactly as a hand-picked build | proposal rebuilt from defaults; failure is a defect and logged, never shown as success |
-| V7 | Content rating: under `restrained` the gore and strong-language lists apply to summaries; under `mature` they do not; the limits in both ratings apply (no sexual content with minors, none about real people, none for a likeness hero) | summary dropped or generic replacement |
+| V7 | ~~Content rating: under `restrained` the gore and strong-language lists apply to summaries; under `mature` they do not; the limits in both ratings apply~~ (superseded 2026-11-29, planning/pre-combat-play.md): no strong-language or gore list rejects player or model text, and no content-rating decline is applied at player input (adult game; content rating stays mature); the fixed limits (no sexual content with minors, none about real people, none for a likeness hero) are closed model judgements validated against a schema | summary dropped or generic replacement |
 | V8 | Real-person content: personal names recognisable as real people or the other players are stripped; claims of relationship to a real person are reduced to an unnamed role ("a childhood friend") | flag `real_person`, shown to the player |
 | V9 | Age: the hero is an adult (`age_group: "adult"` or "young adult"); childhood events are past-tense summaries; refusal of any sexualised minor content | whole stage dropped |
-| V10 | Injection: instruction-like text in the input never appears in any output string (outputs are checked against the input's flagged phrases and the fixed injection phrase list used by the NPC reply checks) | string dropped, `injection_attempt` counted |
-| V11 | Secret terms of other heroes (if a tie names them) are not echoed; all hero secret terms go on the withheld list for every public slot | slot refused, fallback pattern text |
+| V10 | Injection: instruction-like text in the input never appears in any output string (~~outputs are checked against the input's flagged phrases and the fixed injection phrase list used by the NPC reply checks~~ (superseded 2026-11-29, planning/pre-combat-play.md): no flagged-phrase or phrase-list check; injection is handled by delimiting untrusted text and a closed schema, and an exact-span check may only verify quoted evidence) | string dropped, `injection_attempt` counted |
+| V11 | ~~Secret terms of other heroes (if a tie names them) are not echoed; all hero secret terms go on the withheld list for every public slot~~ (superseded 2026-11-29, planning/pre-combat-play.md): no secret-term rejection by term list; whether a line discloses a secret is a closed Jev judgement against secret ids, and backstory claims never become secrets or world facts | slot refused, fallback pattern text |
 | V12 | Length totals: backstory public text <= 480 chars, private <= 480, TV intro <= 160; summaries <= 80 | truncated by refusing, not cutting (storyteller never truncates) |
 | V13 | Token budget charged to a **creation sub-budget** so creation cannot starve NPC replies | typed budget-exhausted -> fallback |
 | V14 | Cache key is the validated record, not the raw text, so no player text sits in a disk cache | n/a |
 
 ### 5.5 Fallback when the model is off or fails
 
-Keyword mapping into the picker, deterministic, with a precedent in the dossier tables'
+~~Keyword mapping into the picker, deterministic, with a precedent in the dossier tables'
 51 `trait_tags` keyword rules (19.6). A keyword list per option id (for example "quarry",
 "mine" -> highland; "guard", "watch", "soldier" -> arms; "thief", "smuggl" -> shadow;
-"temple", "monk"... ) pre-selects options flagged *guessed*. The player sees the picker
-filled in, finishes by hand and confirms. The written backstory falls back to
+"temple", "monk"... ) pre-selects options flagged *guessed*.~~ (superseded 2026-11-29, planning/pre-combat-play.md): no keyword or word-list preselection (standing rule: gameplay and meaning decisions go to Jev, a model classification against a closed schema validated in code). When the model is off or fails, nothing is preselected and the player writes or picks by hand and confirms. The written backstory falls back to
 pattern text from the tables' first-person `speak` lines (same fallback style as
-prepared answers, 19.7). The picker is never blocked by a model failure.
+prepared answers, 19.7). Creation is never blocked by a model failure.
 
 ### 5.6 Cost and latency budget (targets, not measurements)
 
@@ -843,10 +850,10 @@ A claim is a statement about the world the hero makes without the world agreeing
 | mechanic ("20 Strength", "never miss", "ignore your rules") | Dropped; counted as `mechanics_request` | n/a |
 | real_person | Stripped to an unnamed role | n/a |
 
-A claim is **never** treated as true by rules, generators or NPC replies. A campaign
+A claim is **never** treated as true by rules, generators or NPC replies. ~~A campaign
 generator may use a claim only as a *rumour hook* when the player consented, and then it
 decides the truth by its own recorded roll (the hero's belief can be false), consistent
-with "deceit is attributed" (19.9).
+with "deceit is attributed" (19.9).~~ (superseded 2026-11-29, planning/pre-combat-play.md): a claim never generates a hook, rumour or world fact; people may react to it as flavour only.
 
 ### 6.5 Names of people in a backstory
 
@@ -871,13 +878,13 @@ record (16). Hero ties plug into exactly those:
 
 | Tie / field | Binds to | Mechanism (all recorded as rolls) |
 |---|---|---|
-| debt | hook kind `retrieve` or `deliver`; stake tags `remedy`, `heirloom`, `carry` | A `hero_fit` rule rejects a rolled hook/stake that matches no hero tie when a hero is **owed spotlight** (below), at most 2 rejections, recorded; otherwise the roll stands |
-| person (family, mentor) | patron or contact archetype and a location tag (home town -> `town`/`farm`); the **escort/warn** kinds | `forced` patron/contact id; the NPC's dossier gets a hero-tie template (7.2) |
-| place | `locations` tag; the frame's "ally haven" or "old secret" site (13) | the region roll prefers a site matching the place tag (soft role preference already exists) |
-| enemy | a recurring minor NPC and an antagonist group; a **lieutenant's** or minion's employer | cast a "wronged you" NPC as a faction agent; the dossier `story_tie` is bound to the hero (7.2); appears once per act at most |
-| want | stake tag and premise `family_hooks` bias; the clue vehicle | forced `private clue` goes to the hero whose want it touches (the generator already gives the private clue to whoever asked) |
-| secret | **a twist or clue the story may foreshadow; never stated** | the secret's `terms` are added to `facts.forbidden`/`withheld`; a "recognise" beat is offered to that player only |
-| claim | an optional **rumour** (consented) | rolled truth (true / false / half-true); shown only as rumour |
+| debt | hook kind `retrieve` or `deliver`; stake tags `remedy`, `heirloom`, `carry` | ~~A `hero_fit` rule rejects a rolled hook/stake that matches no hero tie when a hero is **owed spotlight** (below), at most 2 rejections, recorded; otherwise the roll stands~~ Superseded 2026-11-29: hero ties do not select or reject quests or hooks; flavour only (pre-combat-play.md). |
+| person (family, mentor) | patron or contact archetype and a location tag (home town -> `town`/`farm`); the **escort/warn** kinds | ~~`forced` patron/contact id; the NPC's dossier gets a hero-tie template (7.2)~~ Superseded 2026-11-29: flavour only; the hero tie forces no patron, clue, site or twist and is never added to withheld facts (planning/pre-combat-play.md). |
+| place | `locations` tag; the frame's "ally haven" or "old secret" site (13) | ~~the region roll prefers a site matching the place tag (soft role preference already exists)~~ Superseded 2026-11-29: flavour only; the hero tie forces no patron, clue, site or twist and is never added to withheld facts (planning/pre-combat-play.md). |
+| enemy | a recurring minor NPC and an antagonist group; a **lieutenant's** or minion's employer | ~~cast a "wronged you" NPC as a faction agent; the dossier `story_tie` is bound to the hero (7.2); appears once per act at most~~ Superseded 2026-11-29: flavour only; the hero tie forces no patron, clue, site or twist and is never added to withheld facts (planning/pre-combat-play.md). |
+| want | stake tag and premise `family_hooks` bias; the clue vehicle | ~~forced `private clue` goes to the hero whose want it touches (the generator already gives the private clue to whoever asked)~~ Superseded 2026-11-29: flavour only; the hero tie forces no patron, clue, site or twist and is never added to withheld facts (planning/pre-combat-play.md). |
+| secret | **a twist or clue the story may foreshadow; never stated** | ~~the secret's `terms` are added to `facts.forbidden`/`withheld`; a "recognise" beat is offered to that player only~~ Superseded 2026-11-29: flavour only; the hero tie forces no patron, clue, site or twist and is never added to withheld facts (planning/pre-combat-play.md). |
+| claim | an optional **rumour** (consented) | ~~rolled truth (true / false / half-true); shown only as rumour~~ Superseded 2026-11-29: flavour only; the hero tie forces no patron, clue, site or twist and is never added to withheld facts (planning/pre-combat-play.md). |
 | calling | milestone narration at an act break ("you feel the calling of the Champion") | story-only until levelling exists |
 
 **Spotlight and consent.** Personal hooks require that hero's `SpotlightPreference`
@@ -885,7 +892,7 @@ record (16). Hero ties plug into exactly those:
 **unchecked** card: *"Let the story bring your past into play? Yes / Not yet."* Without a
 yes the hook is a generic beat ("the contact turns to you") with no disclosure. The
 spotlight scheduler (engagement 5.5) decides who is **owed** a hook (offers trail the table
-mean by 2 over two chapters), which is what triggers `hero_fit` rejections; ignoring an
+mean by 2 over two chapters), ~~which is what triggers `hero_fit` rejections~~ (superseded 2026-11-29: hero ties do not trigger rejections); ignoring an
 offer is a complete outcome. **A secret is never forced open:** the generator may foreshadow
 and offer, but only the player's *Reveal* action (or a roll they chose to make) changes its
 tier.
@@ -901,17 +908,17 @@ absent villain or faction is. Examples:
 - A contact "once bought rope from a quarry guard" -> `{hero_trade}` public.
 - A lieutenant's motive "was wronged by someone from the road" -> tie to an `enemy` handle.
 
-The hero's secret terms join `secret_terms` so `Dossier::leak` rejects any public line that
-would reveal them, and `roll_dossiers` fails closed if a leak survives (19.5).
+~~The hero's secret terms join `secret_terms` so `Dossier::leak` rejects any public line that
+would reveal them, and `roll_dossiers` fails closed if a leak survives (19.5).~~ (superseded 2026-11-29, planning/pre-combat-play.md): no secret-term list rejection; disclosure is a closed Jev judgement validated against ids.
 
 ### 7.3 NPC replies referencing a trade or reputation
 
-An NPC reply is shown on the TV, so it may use only the **public** tier plus the trust
-rule: facts passed to the reply writer for the addressed hero are `trade`, `origin line`,
+~~An NPC reply is shown on the TV, so it may use only the **public** tier plus the trust
+rule:~~ (superseded 2026-11-29, planning/pre-combat-play.md): tiers are replaced by the flavour-only backstory, and a reply is projected to its audience by the engine (a whisper is never shown on the TV). Formerly: facts passed to the reply writer for the addressed hero are `trade`, `origin line`,
 `public ties`, and public *reputation* counters (server-owned, from committed outcomes such
 as "won the fight", never from backstory claims). Private-tier items may appear only in a
 **private** line to that hero's phone (the private clue/recap channel). The reply remains
-speech to react to, with `never_says` and secret terms enforced exactly as in 19.12.
+speech to react to, with `never_says` and ~~secret terms enforced exactly as in 19.12~~ (superseded 2026-11-29, planning/pre-combat-play.md) (no term-list enforcement).
 
 ### 7.4 Investigation scenes and ability checks: "you were a sailor"
 
@@ -1103,12 +1110,12 @@ the one piece of work every widening step shares. The background +2/+1 becomes a
 
 | Task | Goal | Owning area | Needs first |
 |---|---|---|---|
-| **C07-1** | Backstory record + life-path picker + fast path + Surprise me, producing story on today's single build (`CharacterSelection` unchanged) | `df-tools` gameplay (new backstory module and table file), `df-protocol` (new messages), `df-ui`/`df-player` | PLAY-C02/C03 phone flow live; protobuf field allocation by the shared owner; new hero tables with a revision (no change to `tables.json`) |
-| **C07-2** | Party-ties step + TV introductions from the public tier | `df-tools` gameplay, display client | C07-1; both heroes ready flow (exists) |
-| **C07-3** | Hook-in: `hero_fit` rule in the chapter/campaign generator, hero ties in `DossierFacts`, public-tier facts in NPC reply context, private clue routing, withheld secret terms | `df-tools` gameplay adventure and npc modules | C07-1, C07-2; spotlight consent surface (engagement E3); campaign record `heroes[]` carries the record |
-| **C07-4** | Free-text path (typed, then dictated) | `df-tools` gameplay, `df-providers` schema, client | C07-1; creation token sub-budget; PLAY-N03 control for dictation; V1-V14 fixtures including injection |
-| **C07-5** | Catalog-driven build validation (10.2) | `df-content`, `df-rules`, `df-tools` | R01/R03 source gate and `RulesetId` pin (rules-coverage) |
-| **C07-6** | Widen: Criminal background (cheapest) - see 10.4 | `df-content`, `df-rules`, `df-tools` | C07-5 |
+| **C07-1** | Backstory record + generated, editable backstory (reroll or edit; flavour only) + fast path, producing story on today's single build; ~~life-path picker + Surprise me~~ (superseded 2026-11-29, planning/pre-combat-play.md); (`CharacterSelection` unchanged) | `df-table-host` (generated backstory, reroll and edit; the old `df-tools` gameplay module no longer exists), `df-playground` (phone pages) | PLAY-C02/C03 phone flow live; the shared owner's frozen contract for the new messages; a generated backstory is not table-driven, so no new hero tables are needed |
+| **C07-2** (superseded 2026-11-29: not scheduled; tiers and party ties are replaced by the generated backstory) | ~~Party-ties step + TV introductions from the public tier~~ | ~~`df-tools` gameplay, display client~~ | ~~C07-1; both heroes ready flow (exists)~~ |
+| **C07-3** (superseded 2026-11-29: not scheduled; hero ties are flavour only) | ~~Hook-in: `hero_fit` rule in the chapter/campaign generator, hero ties in `DossierFacts`, public-tier facts in NPC reply context, private clue routing, withheld secret terms~~ | ~~`df-tools` gameplay adventure and npc modules~~ | ~~C07-1, C07-2; spotlight consent surface (engagement E3); campaign record `heroes[]` carries the record~~ |
+| **C07-4** | Free-text path (typed, then dictated) | `df-table-host`, `df-providers` schema, `df-playground` | C07-1; creation token sub-budget; PLAY-N03 control for dictation; V1-V14 fixtures including injection |
+| **C07-5** | Catalog-driven build validation (10.2) | `df-content`, `df-rules`, `df-table-host` | R01/R03 source gate and `RulesetId` pin (rules-coverage) |
+| **C07-6** | Widen: Criminal background (cheapest) - see 10.4 | `df-content`, `df-rules`, `df-table-host` | C07-5 |
 | **C07-7** | Widen: Human species | same | C07-5; Heroic Inspiration as a one-die reroll flag, Long Rest |
 | **C07-8** | Widen: ranged Fighter (equipment B, Archery, Longbow) | `df-rules`, `df-tools` | PLAY-T01/T02 (positions, ranged attacks, cover, ammunition) |
 | **C07-9** | Widen: second class - Monk or Barbarian (10.4) | same | C07-5; damage types for Barbarian |
@@ -1359,11 +1366,11 @@ border-skirmish line, the want "to clear a debt", the calling line. Private: the
 debt's creditor, the gambler flaw. Sealed: the lie about the pay.
 
 **Two ways the next adventure uses it.**
-1. *Hook weighting.* Brynn's `tie.debt` and `T:debt` make the `hero_fit` rule accept a
+1. ~~*Hook weighting.* Brynn's `tie.debt` and `T:debt` make the `hero_fit` rule accept a
    `deliver`/`retrieve` hook with a `remedy` or `carry` stake over an unrelated one when
    Brynn is owed a spotlight beat (and has consented); the patron is rolled with a
    `{hero_trade}` tie ("once bought rope from a quarry guard"), so the opening line names
-   Brynn's trade on the TV and nothing private.
+   Brynn's trade on the TV and nothing private.~~ Superseded 2026-11-29: hero ties do not weight or shape hooks; a trade may appear only as flavour.
 2. *A gambler's recognition beat.* The contact's dossier `bribes` or `lies` temperament is
    unchanged, but the chapter offers Brynn alone (on the phone) a *Notice* option on the
    inn scene when a dice game is on stage: a normal Insight check with Brynn's real +3. A

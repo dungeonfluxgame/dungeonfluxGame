@@ -127,7 +127,7 @@ existing plans, not newly authorized features or proof of product-market fit.
 3. **Voice and tempo ablation.** Compare prepared narration/still assets with and
    without layered tempo on the same scenario. Record final-input-to-first-approved
    audible output and p50/p95 latency, interruptions, caption match, input stalls,
-   reduced-motion behavior and actual COGS. Test explicit barge-in, microphone
+   actual COGS. Test explicit barge-in, microphone
    denial and sleeping phones. Reject the tempo investment if preference/attention
    fails to improve or latency/fatigue worsens. No video is required for this test.
 4. **Price and renewal.** Present qualified groups with concrete equal-usage offers

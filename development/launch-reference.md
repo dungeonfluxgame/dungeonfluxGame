@@ -1,9 +1,26 @@
 # Launch and configuration reference
 
 Verified against the current Rust CLI and development scripts, 2026-10-23.
-The native executable is `df-transport-fixture.exe` on Windows. The planned
-account-sign-in desktop launcher is not implemented. The scripts below are
-current development launch tools, not that future launcher.
+The fixture `df-transport-fixture.exe` on Windows is a demo that leaves the launch path (owner decision 2026-11-29, #1823).
+
+**Status, 2026-11-29: the `--gameplay-demo` mode and the game CLI modes below were removed in commit
+`14a2f715`.** `crates/df-tools/src/build_set.rs` now accepts only the build-set modes
+(`--seal-build-set`, `--publish-build-set`, `--launch-build-set`, `--serve-selected`,
+`--inspect-build-set`); any other argument returns `BuildSetError::Arguments`. The rows and commands below
+that name `--gameplay-demo`, `--roll-adventure`, `--roll-campaign`, `--simulate-campaign`,
+`--campaign-run`, `--campaign-status` or `dev --server`, and the `development/run-gameplay.sh` and
+`development/dev-gameplay.py` launchers that pass `--gameplay-demo` (`run-gameplay.sh:400`), are history, not
+current tooling, and do not run today. The game that runs today is `df-table-host` with `df-playground`:
+`development/playground.sh serve` runs `cargo run -p df-table-host --bin df-table -- serve` (see
+[tooling](tooling.md)). The planned
+account-sign-in desktop launcher is not implemented. The scripts and environment settings below describe the
+removed gameplay-demo era (see the status above); they are history, not current launch tools, and they are not
+that future launcher.
+
+Owner decision 2026-11-29 ([pre-combat play](../planning/pre-combat-play.md), #1823): the launch
+path is website -> account -> Play now -> hosted df-table-host session -> TV link and phone QR. The
+game is df-table-host + df-playground, hosted in the browser. `df-transport-fixture` is a demo that
+leaves the launch path (its `--gameplay-demo` mode is removed). AI calls are paid from our metered credit.
 
 ## Native executable
 
@@ -49,22 +66,23 @@ allowance and applicable credits. It does not provide game image generation in t
 
 | Invocation | Behavior |
 | --- | --- |
-| `df-transport-fixture.exe --gameplay-demo <web_dir> <asset_dir>` | Run the interactive game server. `web_dir` contains generated `df_tools.js` and `df_tools_bg.wasm`; `asset_dir` normally points to `assets/ui`. PostgreSQL must already be running. |
-| `--gameplay-demo <web_dir> <asset_dir> --qualification` | Fixed timed qualification run; not normal interactive launch. |
+| `df-transport-fixture.exe --gameplay-demo <web_dir> <asset_dir>` | **Removed in `14a2f715`; the binary rejects it.** Formerly ran the demo's interactive game server (demo only; leaves the launch path). `web_dir` contains generated `df_tools.js` and `df_tools_bg.wasm`; `asset_dir` normally points to `assets/ui`. PostgreSQL must already be running. |
+| `--gameplay-demo <web_dir> <asset_dir> --qualification` | Removed with the mode above. Formerly a fixed timed qualification run; not normal interactive launch. |
 | `--roll-adventure <tables_dir> [seed]` | Inspect an adventure roll, including DM-only information. |
 | `--roll-campaign <tables_dir> [seed]` | Inspect a generated campaign frame. |
 | `--simulate-campaign <tables_dir> <seed>` | Inspect the campaign simulation. |
 | `--campaign-run <id> <tables_dir> [seed]` | Select/create the campaign record and print its database selection. Does not start the HTTP game server itself. |
 | `--campaign-status <id>` | Inspect a stored campaign record. |
-| `dev --help` | List actual authenticated developer commands and flags. |
-| `dev --server <url> --token-file <path> [--pretty] [--timeout <seconds>] <command> ...` | Call a running development server. Timeout is 1–600 seconds, default 60. No token contents are printed. |
+| `dev --help` | Removed with the gameplay modes (rejected by `build_set.rs`). Formerly listed the authenticated developer commands and flags. |
+| `dev --server <url> --token-file <path> [--pretty] [--timeout <seconds>] <command> ...` | Removed. Formerly called a running development server. |
 
 Seeds use the native adventure parser: unsigned 64-bit decimal or `0x` hexadecimal.
 Other native build/qualification-fixture modes are outside this gameplay reference.
 
 ## Normal shell launcher
 
-`development/run-gameplay.sh` prepares PostgreSQL, optionally builds native/WASM
+Stale: `development/run-gameplay.sh` still passes the removed `--gameplay-demo` flag (line 400), so its launch step
+fails against the current binary. The description below is what it was written to do. It prepares PostgreSQL, optionally builds native/WASM
 outputs, launches the server, and stops the PostgreSQL instance it started when
 the owned game exits. It does not automatically open a browser.
 
@@ -138,6 +156,9 @@ and disables these features deliberately.
 
 ## Direct developer screen entry
 
+Removed with the gameplay-demo mode: `development/dev-gameplay.py` and `run-gameplay.sh` pass `--gameplay-demo` and
+fail against the current binary. The commands below are history, not runnable procedures.
+
 ```powershell
 python development/dev-gameplay.py --list-screens
 python development/dev-gameplay.py --print-config
@@ -198,7 +219,7 @@ truncates the directory or guesses another run's marker. The launcher waits up t
 PostgreSQL it started, and verifies a reused cluster's published port matches the
 requested one. A hard stop can delay resume until the existing lease expires.
 
-Resume normal play with the database name printed at launch:
+Formerly, resume normal play with the database name printed at launch (not runnable today; see the status above):
 
 ```powershell
 & 'C:/Program Files/Git/bin/bash.exe' development/run-gameplay.sh --no-build --harbor --database df_gameplay_demo_YOUR_SAVED_NAME
@@ -264,8 +285,8 @@ the default; anything else refuses startup without echoing the value.
 
 The desktop launcher (`dungeonflux.exe`) always writes every switch, keeps 3D places off
 unless turned on in Settings, and hands the server only the keys its enabled features need.
-`df-transport-fixture dev gates` (`GET /dev/gates`) lists each capability, its switch and
-whether the running game allows it.
+`df-transport-fixture dev gates` (`GET /dev/gates`) formerly listed each capability, its switch and
+whether the running game allows it; the `dev` verbs are removed from the fixture and the command is rejected.
 
 ### Explicit creator portraits
 

@@ -1,7 +1,9 @@
 # Scene transitions from player movement
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the replacement establishing card or spinner on a slow picture (about lines 46-48, 68-70, 132-135; the last picture stays up with a small notice, and a new picture lands within 60 s).
+
 Date: 2026-11-07
-Status: Design proposed; no implementation. Open decisions are listed at the end.
+Status: Design proposed. Movement and transitions are built in crates/df-table-host/src/movement/ and driven by the dev runner; the engine-owned CHECK/APPLY path and the remaining build steps are not done. Open decisions are listed at the end.
 
 How a spoken or typed line such as "we walk to the town square", "we enter the hidden
 door" or "we run down the hallway" becomes a state transition and a new display plate.
@@ -28,7 +30,7 @@ player line --> Jev (INTERPRET) --> MoveIntent --> rules (CHECK) --> APPLY: stat
    returns a `MoveIntent { who, to, kind }`. `kind` is a closed label (walk, enter, run,
    climb, ...). `to` is free text naming the destination. `who` names the characters who
    move; the rest stay. Every example above is the same intent with other arguments.
-2. **Rules own the transition.** The intent passes CHECK like any action. APPLY then moves
+2. **Rules own the transition** (target design; not built: the engine-owned CHECK/APPLY path, and the dev runner drives movement today). The intent passes CHECK like any action. APPLY then moves
    the party or the named characters from the current scene to a new or existing one. Jev
    and the narrative engine propose; the rules decide, and clients only render.
 3. **The narrative engine designs the scene.** It returns a typed `SceneDesign`: the
@@ -68,9 +70,9 @@ player line --> Jev (INTERPRET) --> MoveIntent --> rules (CHECK) --> APPLY: stat
 - **One transition state, owned by the host:** `Interpreting`, `Designing`, `Briefing`,
   `Generating`, `Locating`, `Placing`, `Live`. A failed step is a named state with a typed
   reason and the old scene stays up. Each state has a deadline.
-- **Every step is a record** sent through the shared telemetry path: the player's line,
-  Jev's label and arguments, the `SceneDesign`, the exact prompt, the references used, the
-  timings and the result. A player's report can be replayed from it.
+- **Every step is a record** sent through the shared telemetry path: Jev's label and closed
+  arguments, the `SceneDesign` ids, the timings and the result. Telemetry never captures player
+  words, exact prompts or reference bytes (planning/coding-style.md, audit lines).
 - **A dev verb per stage,** in the style of `persona ask` and `persona converse`:
   `move say "<line>"` runs the whole path; `move interpret`, `move design`, `move brief`
   and `move plate` run one stage, and take a hand-written input so a stage can be tried
@@ -107,6 +109,8 @@ weather, time of day) must plug in without rewriting it. Every stage therefore h
 
 ## Build order
 
+Status 2026-11-29: these steps are not all done; the engine-owned CHECK/APPLY path is not built.
+
 1. The typed `MoveIntent`, `SceneDesign` and `PlateBrief`, and the `move` dev verbs on
    fakes, with the transition state and its records.
 2. The real Jev call (closed labels with arguments) and the narrative engine's design step.
@@ -115,8 +119,8 @@ weather, time of day) must plug in without rewriting it. Every stage therefore h
 
 ## Open decisions
 
-1. Is the `SceneDesign` a typed structure (place, mood, elements, a position per
-   character)? Recommended: yes, over free text, so it can be checked and replayed.
+1. ~~Is the `SceneDesign` a typed structure (place, mood, elements, a position per
+   character)? Recommended: yes, over free text, so it can be checked and replayed.~~ Decided and built: `SceneDesign` is a typed structure in `crates/df-table-host/src/movement/types.rs`.
 2. References: real reference images if the image backend accepts them, or a fixed look
    sheet in every prompt as the fallback. Recommended: check backend support first.
 3. The first demo line: an authored beat, or a line the model says through `persona say`

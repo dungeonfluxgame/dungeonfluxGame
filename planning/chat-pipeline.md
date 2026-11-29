@@ -1,5 +1,7 @@
 # NPC chat pipeline
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: the whisper TV marker (about 932-940, 950, 1411; no TV cue); the lexical guard on model output (4, 5, about 314-320, 526-529; no word-list disclosure check); the player safety card that pauses the table and the content-rating decline at player input (13.3, about 1201-1213, 1445; X-card skips or reframes, host-only pause, no input filter); the unavailable-judge fallbacks (about 316-317, 333-335, 510, 699-703, 1441; the line is offered back); the exclusion of hero TTS (about 699-703, O11; validated spoken words may be voiced); cross-seat batching of appraisal and replies without a same-group restriction (about 907-920); backstory imported as shared or host claims (about 1434).
+
 Date: 2026-11-06
 Status: Design proposal for owner review. Nothing here is implemented unless marked **Built**;
 **Planned** means a planning document names it; **NEW** means nothing in the code or the
@@ -314,10 +316,10 @@ log line is never state (`AGENTS.md`).
 Rule (coding-style 8.1, `interaction-engine.md`): what a player's words mean is decided by a model
 under a closed JSON schema and validated by the server. No keyword table, regex, `contains`,
 `starts_with` or word list on player words, not even as a fallback. A failed judgement is "no
-decision", logged, and the turn takes its named fallback (section 13). The only word-level check
+decision", logged, and the turn takes its named fallback (section 13), except that a judge that cannot be reached is never treated as an answer: the line is offered back to the player ("Send it again"), and only a line the judge did read, where no reading stands, is played as an act ((superseded 2026-11-29, planning/pre-combat-play.md)). ~~The only word-level check
 allowed is on **model output** against a fixed list built from the persona, to enforce
 non-disclosure; `persona/guard.rs` is the precedent and states that it is never applied to what a
-player says.
+player says.~~ (superseded 2026-11-29, planning/pre-combat-play.md): no word-level check decides a gameplay or secret-disclosure question, on a player's words or on model output. Whether a line reveals a secret is a closed Jev judgement with its answer validated in code against ids and enums; an exact-span check may only verify quoted evidence. `persona/guard.rs` is the old approach and is to be replaced.
 
 ### 4.1 The judgements
 
@@ -507,7 +509,7 @@ can check them against committed state instead of reading prose.
 
 | Failure | Behaviour | Logged as |
 | --- | --- | --- |
-| Coverage cannot be judged (the Appraise call failed) | The turn has no decision: prepared fallback (7.8); no backfill | `CHAT failed stage=appraise reason=...` |
+| Coverage cannot be judged (the Appraise call failed) | The turn has no decision: ~~prepared fallback (7.8)~~ the line is offered back to the player ("Send it again"); no backfill ((superseded 2026-11-29, planning/pre-combat-play.md)) | `CHAT failed stage=appraise reason=...` |
 | Proposal call fails or is invalid | Leave blank for this turn | `NPC_FACT npc= status=left_blank reason=proposal_failed` |
 | Gate says leave blank | NPC answers from what exists, in character | `NPC_FACT ... decision=leave_blank reason=<closed>` |
 | Wait exceeds `backfill_wait_ms` | Leave blank now; the proposal continues | `reason=wait_expired` |
@@ -523,10 +525,10 @@ can check them against committed state instead of reading prose.
 | 1. Prompt scope | Appraise gets secret ids, sensitivities and conditions, no text. Word gets text only for the secrets approved this turn. Other NPCs' prompts get Listener briefs. | NEW views (O2); `Persona::brief` exists |
 | 2. Audience projection | The `ExpressionContext` is built per listener from claims the listener may receive; a claim hidden from a listener is dropped; a mismatch is `AudienceDenied`. A secret is a `SecretPolicy` with `permitted_audience`; a policy can only narrow a claim's audience. | **Built** (`df-knowledge::perceive_claims`, `df-interaction::project_expression_context`) |
 | 3. Disclosure gate | A claim linked to a secret is permitted in speech only with an explicit `SecretDisclosure{claim, policy}` naming that secret; otherwise `ImplicitDisclosure`. A numeric trust threshold alone never authorises (`interaction-engine.md`). | **Built** (`conversation.rs`, `validate_permission`); the source owner that decides is **not implemented** |
-| 4. Output checks | Claim-id check on the qualified envelope; a lexical guard on the model's line against the private-only terms of every *unapproved* secret and private field; a self-reported `uses` list must be a subset of the permitted ids. | claim ids **Built**; line guard **NEW** (generalises `persona/guard.rs`) |
+| 4. Output checks | Claim-id check on the qualified envelope; ~~a lexical guard on the model's line against the private-only terms of every *unapproved* secret and private field~~ (superseded 2026-11-29, planning/pre-combat-play.md) (a closed Jev disclosure judgement validated against secret ids replaces it); a self-reported `uses` list must be a subset of the permitted ids. | claim ids **Built**; ~~line guard **NEW** (generalises `persona/guard.rs`)~~ superseded: closed disclosure judgement |
 
-Layer 4's lexical guard is English-only (whole words of four letters or more, a fixed stop list)
-and misses paraphrase; it is the last backstop, not the defence. The defence is layers 1 to 3.
+~~Layer 4's lexical guard is English-only (whole words of four letters or more, a fixed stop list)
+and misses paraphrase; it is the last backstop, not the defence.~~ (superseded 2026-11-29, planning/pre-combat-play.md) The defence is layers 1 to 3 plus the closed disclosure judgement.
 
 ### 6.2 When a secret may be revealed
 
@@ -699,8 +701,8 @@ turn and lists what the code can and cannot do today.
 * **Input is the qualified line, nothing else.** `AudioOperation::Speak(ApprovedSpeech)` takes the
   immutable approved text and hash, speaker identity revision, voice reference, locale and caption
   binding. "Unchecked model tokens or arbitrary raw player text are not Speak inputs", so a
-  hero's typed or spoken line is never sent to TTS: heroes' lines are captions (and, in the room,
-  their own voices).
+  hero's typed or spoken line is never sent to TTS: ~~heroes' lines are captions (and, in the room,
+  their own voices)~~ (superseded 2026-11-29, planning/pre-combat-play.md): the spoken words of a hero's line, once validated as spoken words against the line (an exact-span check of the judge's `spoken`), may be voiced; actions and deeds are never voiced and the raw line is never sent as-is.
 * **What exists:** `NativeSpeechProvider::speak(&ElevenSpeechRequest, owner, cancellation)` in
   `df-providers/speech_adapter.rs` (**Built**, unused by the host). It posts `{text, model_id:
   "eleven_flash_v2_5", language_code: "en"}` to `/v1/text-to-speech/{voice}/stream?output_format=mp3_22050_32`,
@@ -826,7 +828,7 @@ authorised text, never to the group speaker.
 
 | Surface | Existing | Use in chat |
 | --- | --- | --- |
-| Thinking cue | `CueKind::Thinking` (wordless three dots, 1.4 s pulse, none under reduced motion) via `POST /dev/scene/cue` | From the moment the addressee is known until the line opens. Text-free, per the owner rule. |
+| Thinking cue | `CueKind::Thinking` (wordless three dots, 1.4 s pulse, ~~none under reduced motion~~ superseded 2026-11-29 (planning/pre-combat-play.md): no reduced-motion mode) via `POST /dev/scene/cue` | From the moment the addressee is known until the line opens. Text-free, per the owner rule. |
 | Caption | TV `caption{speaker?, text}` and the roleplay card `caption` (a plain string, no speaker field) | The default place a line appears, with the speaker's name. |
 | Bubble | `CueKind::Speaking{line}` (an anchored `BubbleTone::Npc` bubble, no expiry, replaced by the next cue) | The owner's "live cue can still speak" exception, kept for dev use and opt-in; not the chat default (O9). |
 | Camera | `scene camera-on <character>`; Director `camera focus <el> reason=speaker` (zoom 200 percent, 1200 ms glide, spacing 800 ms, hold 8000 ms) | Follows the speaker, cosmetic only. |
@@ -929,12 +931,12 @@ mode, and the line's audience is `[seat, npc]`. Everything else is public speech
 | Hero line on TV | Captioned with the hero's name | Not shown |
 | Interpretation and Appraise | Same pipeline | Same pipeline; the `WitnessRecord` is for that NPC only |
 | NPC reply | Public line to every present member, voice on the room track | Delivered to that seat only: phone text, private audio on that binding |
-| TV | Cue, caption, camera | A neutral marker ("Pip speaks quietly to Marta") for a **fixed** duration, then nothing |
+| TV | Cue, caption, camera | ~~A neutral marker ("Pip speaks quietly to Marta") for a **fixed** duration, then nothing~~ (superseded 2026-11-29, planning/pre-combat-play.md): no cue of any kind on the TV; the TV frame is the same as with no whisper |
 | Camera | Follows the speaker | Does not move |
 | Reveals | Only if every present member is in the secret's `permitted_audience` | May go to the permitted member alone |
 
-The fixed marker duration and identical cue sequence for any content keep the TV frame the same
-under paired hidden states (`g11-d02`, "the same public expression context is identical under
+~~The fixed marker duration and identical cue sequence for any content keep the TV frame the same
+under paired hidden states~~ (superseded 2026-11-29, planning/pre-combat-play.md) (no TV marker at all; the TV frame is unchanged by a whisper, which satisfies the same paired-state rule) (`g11-d02`, "the same public expression context is identical under
 paired irrelevant hidden-secret states"). The redesign plans this (J.3 K35: "the TV shows a marker
 with no content") and elsewhere records it as not built, and triage item MPX-26 records whisper
 delivery as not working (C8). A public reply to a private question is a leak: the reply audience is
@@ -947,7 +949,7 @@ never wider than the question's.
 | Public hero line | Caption | Echo, then caption state | Caption state |
 | Draft or transcript | Nothing, except the composing mark | The draft | Nothing |
 | NPC public line | Cue, caption, camera, voice | Same | Same |
-| Aside and reply | Marker only | Text and audio | Nothing |
+| Aside and reply | Nothing (no marker; (superseded 2026-11-29, planning/pre-combat-play.md)) | Text and audio | Nothing |
 | NPC standing toward me | Nothing | The perceived-standing line | Nothing |
 | Queue place | Nothing | Own place | Own place |
 
@@ -1204,13 +1206,11 @@ No document or code defines a moderation or age-safety hook for NPC chat. The ol
 policy (a rating that added forbidden words to the validator; both ratings banning sexual content
 involving minors or characters presented as underage, and sexual content about a real person)
 lived in the deleted gameplay engine (`adventure-generator.md`, `gameplay-tuning.md`). The
-documented pieces that remain: the player safety card (`MachineSafetyCard`, **Built** proto) that
-pauses the table, terminal provider refusal, and the instruction that player words are untrusted
-speech. Proposal (O15): add a closed `policy: ok | decline` verdict to the Hear output and to
+documented pieces that remain: the player safety card (`MachineSafetyCard`, **Built** proto; ~~pauses the table~~ (superseded 2026-11-29, planning/pre-combat-play.md): the X-card skips or reframes the moment, and only the host and co-hosts pause), terminal provider refusal, and the instruction that player words are untrusted
+speech. ~~Proposal (O15): add a closed `policy: ok | decline` verdict to the Hear output and to
 Appraise, carry the content rating as a versioned instruction `const`, treat a provider refusal as
 terminal with the `declines` template, log `CHAT declined reason=policy`, and decide with the owner
-whether a separate moderation call is wanted. Until then production chat has no age-safety gate,
-and this document does not claim one.
+whether a separate moderation call is wanted.~~ (superseded 2026-11-29, planning/pre-combat-play.md): it is an adult game with no filter on what players type, so no player input is declined for its content at the input boundary; lines and veils chosen at Play now steer the narrator, and a provider refusal is treated as an unreachable judge (the line is offered back). This document claims no age-safety gate.
 
 ### 13.4 Rate limits and abuse
 
@@ -1408,7 +1408,7 @@ Voice is the next step, not part of the definition.
 | C5 | Bubbles | Redesign K.16 ("up to three bubbles"), `client-presentation.md` (roleplay card with speech bubbles); owner rule (no bubbles by default); code: `persona say` / `ask` always send `CueKind::Speaking` (a bubble) and nothing gates it | Caption by default, bubble opt-in (O9) |
 | C6 | Thinking indicator | K.5 / H.15 name text stages ("Reading your move") against the owner's text-free thinking cue | Cue is text-free; the phone may still show its status words; the TV shows none |
 | C7 | Dwell numbers | `caption_dwell_ms`: `max(1800, 330 x words)` (also K.12) against `TVX-10`: 2.5 s + 65 ms per character, 4 to 14 s | The built function is the one formula (O10) |
-| C8 | Whisper on the TV | Redesign J.3 K35 plans a content-free marker; another passage says it "is not built because it would break the paired-state rule"; `issue-triage.md` MPX-26: whisper delivery does not work | Fixed-duration marker (10.3) |
+| C8 | Whisper on the TV | Redesign J.3 K35 plans a content-free marker; another passage says it "is not built because it would break the paired-state rule"; `issue-triage.md` MPX-26: whisper delivery does not work | ~~Fixed-duration marker (10.3)~~ no TV cue (owner, 2026-11-29) |
 | C9 | STT shape | Architecture and surface map: batch only; `rpc-api.md` `Talk` has partial and final transcripts; proto `DialogueFinality` has `PARTIAL`; K.16 says final-only; `asset-provider-research.md` prefers a streaming vendor | Batch, final-only, drafts (8.6) |
 | C10 | Replay of a chat reply | Redesign H.2: an input that committed nothing is remembered for the session only, "a model call may repeat"; `rpc-api.md`: never forget a key; coding-style 8.5: recovery never re-asks a model; the host uses `MemoryAttemptStore` | Commit the turn; durable attempts (11) |
 | C11 | Documents describing absent code | `client-architecture.md` says `stage_machines.rs` and `stage_conductor.rs` exist (they do not); the audio and text surface maps cite `df-tools/gameplay/*` (deleted by `14a2f715`); `issue-triage.md` VOICE-05 says the adapter forbids key terms (it supports them) | Treated as design history |
@@ -1438,11 +1438,11 @@ Voice is the next step, not part of the definition.
 | O8 | Evidence class for High/Critical reveals | A committed fact or rules-resolved check must back at least one condition | A player's assertion alone is not proof |
 | O9 | Line display | Caption with speaker name by default; bubble opt-in; give the roleplay caption a speaker field or prefix the name | Owner rule; `Speaking` bubbles have no expiry; roleplay caption lacks a speaker |
 | O10 | Pacing authority and tunables | Host conductor in dev, display Line machine in production; `caption_dwell_ms` is the only dwell formula; tunables in a validated file | Coding-style 8.9; one formula |
-| O11 | Hero lines are never voiced by TTS | Yes | "Raw player text" is not an input to `Speak` |
+| O11 | ~~Hero lines are never voiced by TTS~~ (superseded 2026-11-29, planning/pre-combat-play.md): validated spoken words of a hero line may be voiced; actions never | Yes | The `Speak` input is the validated spoken span, not the raw line |
 | O12 | First playback path | `HtmlAudioElement` bridge | Already allowed by the architecture and used for music |
 | O13 | Voice binding and delivery | Separate `VoiceCast` record; voice id only in phase 2; typed `Delivery` enum later | Persona has no gender/age; the adapter sends no settings and vendor parameters are unverified here |
 | O14 | Voice capture cap | 30 s in the UI | A table utterance; the 4096-character text limit (owner, 2026-11-06) bounds the draft |
-| O15 | Moderation and age safety | Closed `policy` verdict in Hear and Appraise; rating as a versioned instruction; provider refusal terminal; decide on a moderation call | No hook is defined anywhere |
+| O15 | Moderation and age safety | ~~Closed `policy` verdict in Hear and Appraise; rating as a versioned instruction; provider refusal terminal; decide on a moderation call~~ (superseded 2026-11-29, planning/pre-combat-play.md): no filter on what players type; lines and veils at Play now; X-card skips or reframes | No hook is defined anywhere |
 | O16 | Pacing authority without a display | The host's binding | A remote-only table needs one report that advances the sequence |
 | O17 | NPC-initiated speech | State always commits; words only when no turn is pending and no line is open; one per NPC per beat | Words are optional, player turns first |
 | O18 | Batching | Cap 3 lines within 4 s, only while the NPC is busy | `narration_batch_s` exists; avoids a pile-up of replies |

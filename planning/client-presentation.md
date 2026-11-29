@@ -80,8 +80,7 @@ essential information is degraded.
 Coalesce superseded view snapshots before rendering while preserving reliable
 control/cancel and audio semantics. A frame renders the newest accepted state;
 bounded heavy decode/render preparation must not monopolize input processing.
-Reduced-motion preferences remove nonessential motion while preserving outcomes,
-captions and usable navigation. Avoid mandatory flashing effects.
+~~Reduced-motion preferences remove nonessential motion while preserving outcomes, captions and usable navigation.~~ Superseded 2026-11-29 (planning/pre-combat-play.md): no reduced-motion mode; captions and usable navigation are kept. Avoid mandatory flashing effects.
 
 On hidden-tab suspension, stop unnecessary rendering and bound buffered work.
 On visibility return or reconnect, use the current permitted snapshot/timeline
@@ -102,7 +101,7 @@ S01 must demonstrate both roles updating and navigating in place, retained input
 focus/drafts across valid updates, and reconnect with no page reload or duplicated
 listeners. S03 adds actual timed audio/caption observation, blocked audio unlock,
 late asset fallback and interruption. S04/S07 exercise overlapping movement,
-scene/overlay transitions, reduced motion and supported renderer fallbacks.
+scene/overlay transitions and supported renderer fallbacks.
 
 Use controlled-clock boundary checks for ordering, cue dedupe/cancellation,
 visibility recovery and disposal, plus a frontier evaluator operating and visually

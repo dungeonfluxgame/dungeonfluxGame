@@ -1,5 +1,7 @@
 # Campaign bookends, critical cues and media continuity
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: optional video in the required bookend family without a launch deferral (about lines 38-47, 92-98; the Continue and session-end recaps are voiced with stills, and video recaps come later).
+
 Date: 2026-09-30
 Status: Planned F46 and refinements to F15/F20/F35/F44; runtime evidence pending
 
@@ -70,7 +72,7 @@ Presentation can slow cosmetic animation locally while state/input continue.
 If a genuine game pause is desired, it requires existing authorized host/session
 pause semantics and current pending reaction/source timer policy. A video may not
 silently freeze rules resources, hide legal actions, reorder reaction windows or
-delay input for all players. Skip/reduced-motion/mute preserves the same outcome.
+delay input for all players. Skip/mute preserves the same outcome. (Reduced motion superseded 2026-11-29 (planning/pre-combat-play.md): no reduced-motion mode.)
 One-shot identity and epoch stop repeated snapshots/reconnect from replaying a kill.
 
 ## Location and item continuity

@@ -1,7 +1,11 @@
 # Gameplay feel and tempo engine
 
+> **Precedence (2026-11-29).** For the hosted launch and all pre-combat play, `planning/pre-combat-play.md` governs. Where this document disagrees with it, this document is superseded. Superseded here: reduced-motion handling (about line 124; no reduced-motion mode); the planned-only status of the subsystem (lines 4-6).
+
 Date: 2026-09-30
-Status: First-class planned Rust subsystem; policies/device budgets uncalibrated
+Status: First-class Rust subsystem, partly built; policies/device budgets uncalibrated. Built today: the pure
+`advance_presentation` in `crates/df-tempo/src/presentation.rs`, called by the dev host's journey tempo in
+`crates/df-table-host/src/tempo/run.rs`. The `TempoEngine::advance` interface below is the broader planned target.
 
 `df-experience` recommends macro pacing. `df-tempo` controls moment intensity.
 `df-presentation` converts permitted semantic events/profiles into concrete plans;
@@ -117,10 +121,10 @@ that differ only in hidden data: unauthorized profile/cues/assets should match.
 Player-specific known danger can have a separately routed permitted profile.
 Projection filters before serialization/prefetch manifests, not just in a widget.
 
-SetPreferences stores authorized reduced-motion/flashing, audio limits/captions
+SetPreferences stores authorized flashing, audio limits/captions
 and readability preferences. Server plans honor these; clients clamp further to
-safe supported capability settings without changing mechanics. Reduced-motion
-means no screen shake/forced camera punches and an equivalent readable emphasis.
+safe supported capability settings without changing mechanics. ~~Reduced-motion
+means no screen shake/forced camera punches and an equivalent readable emphasis.~~ Superseded 2026-11-29: there is no reduced-motion mode; animations always run.
 User-selected volume/mute remains respected; avoid coercive loudness. Actual
 amplitude/contrast/flash/latency budgets need G12 device acceptance rather than
 invented numerical safety claims.
@@ -136,7 +140,7 @@ requires an authenticated explicit event and server validation under voice polic
 
 F42–F44/G12 validate calm/build/anticipation/reveal/conflict/peak/release, bounded
 shock/decay, fatigue/rotation, known versus hidden inputs, speech/music ducking,
-stale/repeated cue rejection, reduced motion, stable legal controls and present-time
+stale/repeated cue rejection, stable legal controls and present-time
 versus game-time separation. Test slow assets/provider failure/paused campaign,
 late join, sleeping phone, reconnect mid-crossfade and obsolete-buffer cancellation.
 Benchmark policy time, actor wakeups, snapshot bytes, frame timing/audio drift,

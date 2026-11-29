@@ -113,6 +113,48 @@ them; each names the principle it follows.
 - Players confirm they are adults at sign-up. Using the microphone asks for consent once (adult game).
 - No reduced-motion mode: the page never honours prefers-reduced-motion (owner decision, earlier).
 
+**The in-host runner** (planning/in-host-runner.md)
+- Each hero's persona and reference sheet are prepared during session zero, with the opening scene,
+  so Start is fast (4).
+- Only the four chosen adventures (explore, story quests, town-to-tomb, the painter's day) move to the
+  in-host runner. The beats-thread, `@flow` and dice-gauntlet scenarios stay on the bash runner for
+  development and are retired with it at cutover unless a later issue asks for them (5).
+- Until the combat stub (#1890) lands, a hostile line plays as it does today (an act, a check and a
+  damage roll); the slice that delivers #1889 and #1890 replaces it (5).
+- A judge that cannot be reached is never treated as an answer: the line is offered back ("Send it
+  again"). Only a line the judge did read, where no reading stands, is played as an act (1, 2).
+- The 100-action list from November was not kept in the repository; #1899 makes a new list and
+  tracker under `development/`.
+- The 30 s pass-over only moves the queue to the next seat; the ask stays open and nothing is answered
+  for the player (2, standing rule).
+- A picture that lands during a pause is held and shown at resume; nothing on the TV changes while
+  paused (4).
+- While one group has the TV, other groups' background work (designs, pictures) keeps running and
+  their phones can queue lines; their turns play when their group has the TV, and nothing of theirs is
+  shown or voiced meanwhile (2, 4).
+- Beats files stay the authoring format for now, read by a typed parser that refuses unknown
+  directives; moving to the campaign package format is later work (5).
+- A file store behind the same interface is acceptable until PostgreSQL storage (#1841) lands, as long
+  as it is scoped to the campaign (#1938) (5).
+- Parity between the bash runner and the in-host runner is judged on structure (intent, handler, place,
+  inventory, thing states, rolls, speech, who saw what); wording and pictures are judged on live
+  evidence by the adversarial judge (1, 4).
+- The painter's day's declared actions are not voiced; only spoken words in a declare line are said
+  (standing rule).
+- A safety check that cannot be reached fails closed: the line or picture is held, the check is
+  retried, and if it still fails the narrator moves on without the held content (safety first).
+- On resume, a line that was cut off by the pause is replayed from its start; resuming mid-word is
+  later polish (4, 5).
+- When the acting group has nothing queued and another group submits a line, the TV hands to that group
+  as soon as the acting group's current step finishes; the acting group's open ask stays open (2).
+- An unreached safety check is retried once; if it still cannot be reached, the held content is dropped
+  and the narrator moves on (safety first, 5).
+- The coordinator owns the shared runner contracts (the per-group queue types, the step commit and
+  effects, the runner and playout event names, the audience type) and freezes them in the first slice
+  that uses them.
+- Timed displays such as the quest board's 40 s are display holds only; nothing waiting on a player
+  ever ends by a timer (standing rule).
+
 ## Older plans this replaces
 
 Update these under #1917:
