@@ -1,0 +1,127 @@
+# Pre-combat play: the owner's decisions and principles
+
+Owner, 2026-11-29: "I want to make sure every feature works until we get to combat as this requires
+more research" and "lets plan deeper every thing before combat". This records every decision made
+for the two launch milestones on GitHub, **Website to first scene** (tracking #1864) and **First
+scene to combat** (tracking #1918), and the principles used to settle the questions the owner did
+not answer one by one. It governs those issues. Where it disagrees with an older plan, this wins
+and the older plan is updated under #1917.
+
+The game is df-table-host + df-playground, hosted in the browser. Combat is the next milestone; until
+then a fight stops at the combat stub (#1890).
+
+## The five principles
+
+The owner answered five overarching questions so that the rest could be decided in their style.
+
+1. **Rules, with DM rulings.** The 2024 SRD is enforced in code. Where it is silent or awkward, the
+   narrator makes a quick, consistent ruling, recorded so it is applied the same way next time.
+2. **The game decides.** A call that is not about one player's own hero is made by the game (Jev,
+   closed schema, validated in code) and play keeps moving. The host can override it.
+3. **Anything goes, real consequences.** Players can try anything. The world reacts honestly and
+   remembers, even when that is harsh.
+4. **Rich and cinematic.** Full pictures, voices and narration, even if a turn takes a little longer.
+5. **Core now, polish later.** Every chosen feature ships its core at launch and deepens later.
+
+Standing rules still apply: no string or keyword matching for gameplay decisions; only spoken words
+are voiced; play is driven entirely from the phones and a timeout default is a defect; it is an
+adult game with no filter on what players type.
+
+## Decisions the owner made directly (2026-11-29)
+
+| Area | Decision |
+| --- | --- |
+| Launch path | Players launch from the website and play hosted in the browser (#1823) |
+| AI costs | Paid from our metered credit (#1829, #1839) |
+| Hostile acts | Hand off to a combat stub: rolls and damage stay, people have hit points, a fight stops at "a fight breaks out"; town consequences are in (#1889-#1892) |
+| Party moves | The party can split up; groups take turns (#1868) |
+| Adventures | Free-roam explore, story quests, the town-to-tomb journey and the painter's day must all work (#1894, #1897-#1899) |
+| Safety | Full set: lines and veils at Play now, an X-card on every phone, a host pause (#1907, #1908) |
+| Rests and XP | Rests now (#1903); XP and level-up with combat |
+| Picture wait | A new picture within 60 s of the action, narration covering the wait (#1866) |
+| No images | Play continues on text with the last picture up and a small notice (#1867) |
+| World clock | A day clock, light and darkness, and SRD conditions outside combat (#1902, #1904, #1905) |
+| Jump in | The host approves a newcomer, who then joins any time with a narrated entrance (#1921) |
+| Jump out | A leaving player's hero is written out of the scene and returns the same way (#1922) |
+| Pause | Freeze everything behind a pause screen; phones browse but cannot act (#1919) |
+| Who pauses | Host and co-hosts (acting host) only; players use the X-card to skip a moment (#1919) |
+| Auto-pause | When the TV closes, every phone is away, or credit is nearly spent; not when only the host is away (#1920) |
+| Turns | Round-robin queue by seat, queue position on each phone (#1925) |
+| Session end | The host ends it any time; the narrator wraps up the moment (#1926) |
+| Backstory | Generated from the hero; the player rerolls or edits it (#1929) |
+| Backstory use | Flavour only: people react to it; it never drives quests or reveals secrets (#1930) |
+| Session zero | Tone and style, and novice help per player (#1933, #1934); content rating stays mature |
+| Onboarding | Learn in play: guided first turns, "What can I do?", hold-to-explain; no tutorial (#1934) |
+| Private play | Whisper to the DM, whisper to a character, secret rolls, party chat (#1939-#1942) |
+| Whisper cue | No cue on the TV at all (#1939) |
+| World scope | Overland travel, traps and hazards, companions and mounts, party stash and loot (#1943-#1948) |
+| Memory | People, factions and town reputation, all scoped to the campaign (#1936-#1938) |
+| Spectators | Not at launch |
+| Credit in play | Host-only meter, a warning at about 20% left, then auto-pause and top-up (#1927) |
+| Languages | Any language the table picks for narration and voices; main languages for UI text (#1950) |
+| Input filter | None: "its an adult game, no filters" |
+| Host leaves | The longest-seated player is auto-promoted to acting host (#1924) |
+| Downtime | Simple downtime between sessions, one activity per hero (#1949) |
+
+## Decisions derived from the principles
+
+These were open in the plans and were settled by the five principles. The owner can override any of
+them; each names the principle it follows.
+
+**Session lifecycle**
+- A newcomer's hero is built at the party's level (1: rules).
+- A hero at 0 hit points outside combat makes death saving throws from the phone; if the hero dies,
+  the player can make a new hero who joins through the newcomer flow (1, 3).
+- Timings, all settings with these defaults (2): the TV counts as closed after 30 s without its
+  link; every phone is away after 5 minutes; the host is replaced by the acting host after 3 minutes
+  away; a player counts as leaving after an explicit Leave tap or 10 minutes away.
+- A seat that holds the queue for 30 s is passed over: the turn moves to the next seat. The game never
+  acts or answers for the player (2, standing rule).
+- On pause, music fades to a quiet ambient bed under the pause screen and stops after 10 minutes
+  (4).
+- A rest is proposed by one player and offered to the others in the group; each hero joins or stays
+  out, since a rest is about that player's own hero (2).
+- The first scene is prepared during session zero, so the opening plate is ready when Start is pressed
+  (4).
+- Narration voice and music are on by default in hosted sessions and charged to credit; the host can
+  turn them off (4). The owner's rule that spending needs the toolbar switch stays for the dev host.
+
+**Story and people**
+- A backstory never gives a mechanical bonus, and claims in it never become world facts (1, owner's
+  flavour-only decision).
+- Evil alignments are allowed (3, adult game).
+- At most one callback to earlier events per scene, chosen by the narrator (2, 4).
+- The recap at Continue and at session end is narrated (voiced) with stills; video recaps come later
+  (4, 5).
+- The adventure's premise is shown before heroes are made, so players build heroes for it (4).
+- No difficulty slider: DCs come from the rules' ladder, with the narrator's rulings (1).
+- Rolls show on the TV for everyone, except secret checks, which stay on the player's phone (1, owner's
+  secret-rolls decision).
+
+**World and items**
+- Actions outside combat declare their time cost, and the day clock advances by it (1).
+- A theft victim keeps seeing their old purse until they notice the theft (3).
+- When two players claim the same loot, the game decides by who found it and who can use it; the host
+  can override (2).
+- A companion follows its owner's directions and otherwise acts on its own personality (2, 3).
+- Places only heard of go on the map as unvisited places that can be tapped (2, 4).
+- The painter's gallery shows only paintings the hero still owns, and paintings can be sold (3).
+
+**Table**
+- The table language defaults to the host's browser language and is set in session zero (2).
+- Plan-only notes stay on the phones, with a tap to show them on the table (secrecy).
+- Players confirm they are adults at sign-up. Using the microphone asks for consent once (adult game).
+- No reduced-motion mode: the page never honours prefers-reduced-motion (owner decision, earlier).
+
+## Older plans this replaces
+
+Update these under #1917:
+- `planning/character-backstory-creation.md`: story cards, tiers and personal hooks are replaced at
+  launch by a generated, editable backstory used as flavour only.
+- `planning/phone-and-creation.md`: open item 6 (party moves) is replaced by the split party; its
+  status line and feature table are stale.
+- `planning/gameplay-engine-redesign.md`: the late-join, AFK, pause and session-length sections must
+  match the table above (K.21 planned length is replaced by the host ending any time; anyone-can-pause
+  in F.7 is replaced by host-only pause plus the X-card).
+- `planning/g12-d02-tempo-accessibility-policy.md` and redesign K.19: no reduced-motion mode.
+- `planning/remote-play.md` and `planning/client-architecture.md`: the hosted launch path.
