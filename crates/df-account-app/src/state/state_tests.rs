@@ -11,6 +11,7 @@ mod admin;
 mod auth;
 mod campaign;
 mod customer;
+mod launcher;
 mod table;
 
 pub(super) fn anonymous() -> SessionView {
@@ -70,6 +71,24 @@ pub(super) fn booted(route: Route, session: SessionView) -> Model {
 pub(super) fn deliver(model: &mut Model, reply: Reply) -> Vec<Effect> {
     let generation = model.generation;
     model.update(Msg::Replied { generation, reply })
+}
+
+/// The game launcher's Play now tab, opened with `operation` that this device did not keep, so
+/// nothing is pressed until a test clicks.
+pub(super) fn launcher_tab(adventure: Option<&str>, operation: &str) -> Model {
+    let mut model = booted(
+        Route::launcher_new(
+            adventure.map(str::to_owned),
+            Some(operation.to_owned()),
+            None,
+        ),
+        signed_in(true),
+    );
+    model.update(Msg::LauncherKeyChecked {
+        operation: operation.to_owned(),
+        is_kept: false,
+    });
+    model
 }
 
 pub(super) fn issue(model: &mut Model, slot: OperationSlot, operation: &str) {

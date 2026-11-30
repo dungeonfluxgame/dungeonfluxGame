@@ -24,6 +24,8 @@ pub struct LiveSession {
 /// pause sessions, the session's phase and (in a phase that needs it) whether funding is ready.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TableScopeRows {
+    /// The session's campaign: the game launcher loads and saves its settings by it.
+    pub campaign: CampaignId,
     pub campaign_name: String,
     pub can_start: bool,
     pub phase: SessionPhase,
@@ -184,6 +186,7 @@ impl<P: Ports> CampaignService<P> {
             None
         };
         Ok(TableScopeRows {
+            campaign,
             campaign_name,
             can_start,
             phase: facts.phase,

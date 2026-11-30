@@ -1369,6 +1369,7 @@ const HEX: &str = "0123456789abcdef0123456789abcdef";
 
 fn scope(can_manage: bool) -> TableScope {
     TableScope {
+        campaign: CampaignId::from_hex("07070707070707070707070707070707").expect("campaign id"),
         campaign_name: "Friday".to_owned(),
         phase: TablePhase::Lobby,
         can_manage,

@@ -137,6 +137,7 @@ pub(super) fn launch_view(
     });
     let view = GameLaunchView {
         session_id: session_hex.to_owned(),
+        campaign_id: ids::hex(scope.campaign.as_bytes()),
         campaign_name: scope.campaign_name,
         has_started: scope.phase.has_started(),
         can_manage: scope.can_manage,

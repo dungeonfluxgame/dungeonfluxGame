@@ -1,5 +1,10 @@
 # P0: the session play page over a fake placement
 
+**Superseded in part (owner, 2026-11-30, #2021):** the session page is now the **game launcher**. Play now, an adventure's Play
+and Resume open it in a new tab (Play now through `/app/launcher/new`), it holds the game settings before the start, and it is
+titled "Game launcher". The "no launcher wording" rules below (section 6 panels, section 8 account-app test and click-through
+step 6) no longer apply; the price is approved in the lobby, not on the dashboard.
+
 Slice note for `planning/hosted-placement.md` (P0; 2.8, 3.1, 4.1, 8.1, 13 item 16) and #1832; style `planning/coding-style.md`
 ("Interface shape", "Single choke points"). Ready for one worker. A1 is the real placement; nothing here starts a process.
 **Parent rows this note supersedes (the coordinator edits the parent)**: R1's `PlacementCause` is the enum of section 2; A1 **deletes**

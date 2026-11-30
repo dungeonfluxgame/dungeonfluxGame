@@ -196,6 +196,11 @@ fn campaign_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApi
                 .put(campaign::save_campaign_settings::<S, M, P>),
         )
         .route(
+            "/app/api/campaigns/{campaign_id}/launcher-settings",
+            get(campaign::launcher_settings::<S, M, P>)
+                .put(campaign::save_launcher_settings::<S, M, P>),
+        )
+        .route(
             "/app/api/campaigns/{campaign_id}",
             get(campaign::campaign::<S, M, P>),
         )

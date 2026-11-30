@@ -11,6 +11,7 @@ mod auth_flow;
 mod campaign_flow;
 mod customer_flow;
 mod integration_flow;
+mod launcher_flow;
 mod table_flow;
 pub use integration_flow::{
     IntegrationField, IntegrationIntent, IntegrationScreen, SharingScreen, TokensScreen,
@@ -29,6 +30,7 @@ pub use customer_flow::{
     DashboardScreen, EXPORT_POLL_DELAYS_MS, ExportDownload, FundingScreen, MAXIMUM_STATEMENT_LINES,
     PaceEdit, PlaySessionsScreen, RangeError, SettingsScreen, StatementsScreen,
 };
+pub use launcher_flow::{LauncherForm, LauncherNewScreen};
 pub use table_flow::{
     ACTION_CLIENT_TIMEOUT_MS, ACTION_DEADLINE_MS, GIVE_UP_MS, PendingTableAction, PlayScreen,
     READ_CLIENT_TIMEOUT_MS, READ_DEADLINE_MS, ReplayBlock, SLOW_START_POLLS, STALE_LINK_MS,
@@ -181,6 +183,9 @@ pub enum Intent {
     CheckAgain,
     /// Drop, on this device only, a table action another account started here.
     DismissOtherAccountAction,
+    /// A link that opens the game launcher's Play now tab with this key was used: the key is kept
+    /// on this device for that tab, and the next link gets a fresh one.
+    LauncherOpened(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -206,6 +211,8 @@ pub enum Form {
     Action,
     CampaignSettings,
     CodeLookup,
+    /// The game launcher's settings (campaign settings and launcher settings, saved together).
+    LauncherSettings,
 }
 
 /// Every editable field. The DOM carries `name()`; nothing else identifies a field.
@@ -248,9 +255,26 @@ pub enum Field {
     StatementFrom,
     StatementTo,
     AssetKindFilter,
+    // The game launcher's settings.
+    ContentRatingChoice,
+    Storyteller,
+    StoryMemory,
+    NarrationVoices,
+    Music,
+    TalkToCharacters,
+    ChoiceHints,
+    ScenePictures,
+    PictureQualityChoice,
+    SceneVideo,
+    ToneChoice,
+    Humour,
+    ViolenceChoice,
+    NoviceHelp,
+    Lines,
+    Veils,
 }
 
-const FIELDS: [Field; 36] = [
+const FIELDS: [Field; 52] = [
     Field::Email,
     Field::Password,
     Field::Confirmation,
@@ -287,6 +311,22 @@ const FIELDS: [Field; 36] = [
     Field::StatementFrom,
     Field::StatementTo,
     Field::AssetKindFilter,
+    Field::ContentRatingChoice,
+    Field::Storyteller,
+    Field::StoryMemory,
+    Field::NarrationVoices,
+    Field::Music,
+    Field::TalkToCharacters,
+    Field::ChoiceHints,
+    Field::ScenePictures,
+    Field::PictureQualityChoice,
+    Field::SceneVideo,
+    Field::ToneChoice,
+    Field::Humour,
+    Field::ViolenceChoice,
+    Field::NoviceHelp,
+    Field::Lines,
+    Field::Veils,
 ];
 
 impl Field {
@@ -328,6 +368,22 @@ impl Field {
             Self::StatementFrom => "statement-from",
             Self::StatementTo => "statement-to",
             Self::AssetKindFilter => "asset-kind",
+            Self::ContentRatingChoice => "content-rating",
+            Self::Storyteller => "storyteller",
+            Self::StoryMemory => "story-memory",
+            Self::NarrationVoices => "narration-voices",
+            Self::Music => "music",
+            Self::TalkToCharacters => "talk-to-characters",
+            Self::ChoiceHints => "choice-hints",
+            Self::ScenePictures => "scene-pictures",
+            Self::PictureQualityChoice => "picture-quality",
+            Self::SceneVideo => "scene-video",
+            Self::ToneChoice => "tone",
+            Self::Humour => "humour",
+            Self::ViolenceChoice => "violence",
+            Self::NoviceHelp => "novice-help",
+            Self::Lines => "lines",
+            Self::Veils => "veils",
             Self::Integration(field) => field.name(),
         }
     }
@@ -398,6 +454,11 @@ pub enum Msg {
         own: Option<PendingTableAction>,
         /// Another account on this device kept an action for this table too.
         has_other_account: bool,
+    },
+    /// Whether the launcher tab's key is the one this device's dashboard kept (`CheckLauncherKey`).
+    LauncherKeyChecked {
+        operation: String,
+        is_kept: bool,
     },
     /// The language of the sign-in screens, chosen by `?lang=` or kept from earlier in the session.
     LanguageChosen(crate::copy::Lang),
@@ -501,6 +562,11 @@ pub enum Effect {
         session_id: String,
         account: String,
     },
+    /// Keep this Play now key on the device (shared by its tabs) for the launcher tab it opens.
+    KeepLauncherKey(String),
+    /// Whether this key is the one the dashboard kept (`Msg::LauncherKeyChecked`): only then does
+    /// the launcher tab press Play now by itself.
+    CheckLauncherKey(String),
     After {
         generation: u64,
         delay_ms: u32,
@@ -548,6 +614,8 @@ pub enum Screen {
     Campaign(CampaignScreen),
     Lobby(LobbyScreen),
     Play(PlayScreen),
+    /// The Play now tab of the game launcher, until the press is answered.
+    LauncherNew(LauncherNewScreen),
     Join(JoinScreen),
     Admin(AdminScreen),
     /// Signed in, but the server does not grant this account the operator console.
@@ -560,6 +628,8 @@ pub enum Screen {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum History {
     Push,
+    /// This page's address is replaced: Back skips it (the launcher's Play now tab).
+    Replace,
     /// The browser already moved (back or forward).
     Keep,
 }
@@ -662,7 +732,7 @@ impl Model {
                 result,
             } if generation == self.generation => {
                 self.operation_issued(slot, result.map(|view| view.operation));
-                Vec::new()
+                self.launcher_key_issued()
             }
             Msg::TimerFired { generation } if generation == self.generation => self.timer_fired(),
             Msg::ReferenceNotKept => {
@@ -685,6 +755,9 @@ impl Model {
                     Effect::SetLanguage(crate::copy::page_language(&self.screen, language)),
                     Effect::Title(crate::copy::title_in(&self.screen, language)),
                 ]
+            }
+            Msg::LauncherKeyChecked { operation, is_kept } => {
+                self.launcher_key_checked(&operation, is_kept)
             }
             Msg::LeaveRefused => self.credit_leave_refused(),
             Msg::FileSaveAttempted { is_started } => self.file_save_attempted(is_started),
@@ -715,11 +788,10 @@ impl Model {
                 self.notice = None;
                 self.navigate(route, History::Push)
             }
-            Intent::PlayNow => self.play_now_intent(None, false),
-            Intent::PlayAdventure(adventure_id) => self.play_now_intent(Some(adventure_id), false),
-            Intent::ReplaceTableWith(adventure_id) => {
-                self.play_now_intent(Some(adventure_id), true)
-            }
+            Intent::PlayNow => self.press_play_now(None, false),
+            Intent::PlayAdventure(adventure_id) => self.press_play_now(Some(adventure_id), false),
+            Intent::ReplaceTableWith(adventure_id) => self.press_play_now(Some(adventure_id), true),
+            Intent::LauncherOpened(operation) => self.launcher_opened(operation),
             Intent::Retry => {
                 if let Some(effects) = self.retry_filtered_list() {
                     return effects;
@@ -768,6 +840,7 @@ impl Model {
             | Form::Action
             | Form::CampaignSettings
             | Form::CodeLookup => self.submit_customer(form),
+            Form::LauncherSettings => self.submit_launcher(form),
         };
         if effects.is_empty() && self.has_refused_form() {
             effects.push(Effect::Focus(FocusTarget::ErrorSummary));
@@ -776,7 +849,7 @@ impl Model {
     }
 
     fn edit(&mut self, field: Field, value: String) {
-        if self.edit_integration(field, &value) {
+        if self.edit_integration(field, &value) || self.edit_launcher(field, &value) {
             return;
         }
         if !self.edit_auth(field, &value) && !self.edit_customer(field, &value) {
@@ -785,6 +858,9 @@ impl Model {
     }
 
     fn toggle(&mut self, field: Field, is_on: bool) {
+        if self.toggle_launcher(field, is_on) {
+            return;
+        }
         if let (Screen::Integration(screen), Field::Integration(field)) = (&mut self.screen, field)
         {
             if let IntegrationScreen::Share(s) = &mut **screen {
@@ -824,9 +900,10 @@ impl Model {
             // second checkout.
             (Screen::AddCredit(form), _) if form.locked_cents.is_some() => {}
             (Screen::AddCredit(form), _) => form.operation = operation,
-            (Screen::Dashboard(_) | Screen::PlaySessions(_), OperationSlot::Primary) => {
-                self.play_operation = operation
-            }
+            (
+                Screen::Dashboard(_) | Screen::PlaySessions(_) | Screen::LauncherNew(_),
+                OperationSlot::Primary,
+            ) => self.play_operation = operation,
             (Screen::Dashboard(screen), OperationSlot::Secondary) => {
                 screen.join_operation = operation
             }
@@ -961,6 +1038,7 @@ impl Model {
         let mut effects = vec![Effect::CancelPending];
         match history {
             History::Push => effects.push(Effect::PushUrl(route.path())),
+            History::Replace => effects.push(Effect::ReplaceUrl(route.path())),
             History::Keep if route != requested || requested.carries_token() => {
                 effects.push(Effect::ReplaceUrl(route.path()));
             }
@@ -1047,6 +1125,7 @@ impl Model {
             | Route::Campaign { .. }
             | Route::Lobby { .. }
             | Route::Play { .. }
+            | Route::LauncherNew(_)
             | Route::Join { .. } => self.enter_customer(route),
         }
     }
@@ -1104,6 +1183,7 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
         Reply::Dashboard(result) => of(result),
         Reply::PlayNow(result) => of(result),
         Reply::CampaignSettings(result) => of(result),
+        Reply::LauncherSettings(result) => of(result),
         Reply::Campaign(result) => of(result),
         Reply::JoinPending(result) => of(result),
         Reply::InvitationCreated(result) => of(result),

@@ -3,7 +3,8 @@
 
 use super::{empty, plural, section};
 use crate::view::{
-    ButtonKind, button, button_named, error_summary, failed, link, page_wide, remote, status_line,
+    ButtonKind, button, error_summary, failed, launcher_link, link, new_tab_link, page_wide,
+    remote, status_line,
 };
 use crate::{
     copy, money,
@@ -20,16 +21,7 @@ pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model) -> Nod
         content = content.child(verify_prompt(screen, &account.email));
     }
     content
-        // An unconfirmed replacement has its own one-step recovery below (repeat it); the shared
-        // "reload this page" advice would drop the pending replacement, so it is not shown.
-        .child(error_summary(
-            model
-                .play_now
-                .error()
-                .filter(|_| !replacement_unconfirmed(model)),
-        ))
         .child(play_panel(screen, model))
-        .child(replace_offer(screen, model))
         .child(invitation_section(screen, model.offset_east_minutes))
         .child(adventures_section(screen, model))
         // Your campaigns and your credit side by side on a wide screen, one after the other on a phone.
@@ -50,11 +42,6 @@ pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model) -> Nod
 fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
     let resumable = resumable_campaign(&screen.campaigns)
         .and_then(|card| card.live_session_id.as_ref().map(|id| (card, id)));
-    let is_blocked = model.play_now.is_sending()
-        || model.play_operation.ready().is_none()
-        || !model.account().is_some_and(|account| account.is_verified);
-    // A table that is already running is continued, never started again: only Resume is offered.
-    let is_running = matches!(&screen.resume_lobby, Remote::Ready(lobby) if lobby.has_started);
     let mut actions = el("div").class("actions play-actions");
     let mut heading = el("div").class("play-heading");
     match resumable {
@@ -67,14 +54,21 @@ fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
                         .class("play-name")
                         .text(card.name.clone()),
                 );
-            actions = actions.child(row_link(
-                "Resume",
-                format!("Resume {}", card.name),
-                Route::Play {
-                    session_id: session_id.clone(),
-                },
-                "btn btn-gilt",
-            ));
+            // The session's game launcher, in a tab of its own.
+            actions = actions.child(
+                new_tab_link(
+                    "Resume",
+                    &Route::Play {
+                        session_id: session_id.clone(),
+                    }
+                    .path(),
+                    "btn btn-gilt",
+                )
+                .attr(
+                    "aria-label",
+                    format!("Resume {} (opens a new tab)", card.name),
+                ),
+            );
         }
         None => {
             heading = heading
@@ -87,24 +81,15 @@ fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
                 .child(el("p").class("play-lede").text(copy::START_PLAYING_LEDE));
         }
     }
-    // With a table already open the one other action is approving its loaded price: it names that
-    // price, appears only while a valid quote is shown, and is never offered for a running table.
+    // Play now opens the game launcher in a new tab, which presses Play now with this page's key;
+    // the price is approved in the lobby, never here.
     if resumable.is_none() {
-        actions = actions.child(button(
+        actions = actions.child(launcher_link(
             "Play now",
-            Some(Intent::PlayNow),
-            ButtonKind::Primary,
-            is_blocked,
-        ));
-    } else if !is_running
-        && !is_price_approved(screen)
-        && let Some((hourly_micro_dollars, _, _)) = play_now_price(screen)
-    {
-        actions = actions.child(button(
-            &copy::approve_price(&money::charge(hourly_micro_dollars)),
-            Some(Intent::PlayNow),
-            ButtonKind::Secondary,
-            is_blocked,
+            "Play now (opens the game launcher in a new tab)",
+            None,
+            model,
+            "btn btn-gilt",
         ));
     }
     actions = actions.child(link(
@@ -135,9 +120,6 @@ fn adventures_section(screen: &DashboardScreen, model: &Model) -> Node {
     else {
         return Node::Text(String::new());
     };
-    let is_blocked = model.play_now.is_sending()
-        || model.play_operation.ready().is_none()
-        || !model.account().is_some_and(|account| account.is_verified);
     section("adventures-title", "Adventures")
         // The disclosure once, above the cards: pressing Play never approves or spends credit
         // (only the table's own price approval does).
@@ -174,82 +156,19 @@ fn adventures_section(screen: &DashboardScreen, model: &Model) -> Node {
                                 )
                                 .child(el("p").class("adventure-seats").text(seats)),
                         )
-                        .child(button_named(
+                        .child(launcher_link(
                             "Play",
-                            &format!("Play {}", adventure.name),
-                            Some(Intent::PlayAdventure(adventure.adventure_id.clone())),
-                            ButtonKind::Secondary,
-                            is_blocked,
+                            &format!(
+                                "Play {} (opens the game launcher in a new tab)",
+                                adventure.name
+                            ),
+                            Some(adventure.adventure_id.clone()),
+                            model,
+                            "btn btn-outline",
                         ))
                         .into()
                 })),
         )
-        .into()
-}
-
-/// Whether the last Play now was a replacement whose result is not known.
-fn replacement_unconfirmed(model: &Model) -> bool {
-    model.play_replace.is_some()
-        && model.play_now.error().is_some_and(|error| {
-            error.code == crate::wire::ErrorCode::UnknownOutcome && error.refusal.is_none()
-        })
-}
-
-/// After a named Play button met an open table: the choice to close that table (when it has not
-/// started) and start the named adventure. The resume link above stays the other choice.
-fn replace_offer(screen: &DashboardScreen, model: &Model) -> Node {
-    let conflict = model
-        .play_now
-        .error()
-        .is_some_and(|error| error.refusal == Some(crate::wire::Refusal::TableAlreadyOpen));
-    // Only a lobby that has not started, as re-read after the refusal, is offered for closing.
-    let offered = matches!(&screen.resume_lobby, Remote::Ready(lobby) if !lobby.has_started);
-    // After a replacement whose result is unknown the same confirmation is offered again, under
-    // the same operation key, so the server finishes it instead of starting another.
-    let unknown = replacement_unconfirmed(model);
-    let Some(adventure_id) = model
-        .play_adventure
-        .clone()
-        .filter(|_| unknown || (conflict && offered))
-    else {
-        return Node::Text(String::new());
-    };
-    let name = screen
-        .campaigns
-        .ready()
-        .and_then(|view| {
-            view.adventures
-                .iter()
-                .find(|adventure| adventure.adventure_id == adventure_id)
-                .map(|adventure| adventure.name.clone())
-        })
-        .unwrap_or_else(|| "this adventure".to_owned());
-    let repeat_note = if unknown {
-        el("p")
-            .class("play-now-repeat")
-            .text(concat!(
-                "We could not confirm whether the open table was closed. Repeat the same step ",
-                "to finish it; nothing happens twice."
-            ))
-            .into()
-    } else {
-        Node::Text(String::new())
-    };
-    el("div")
-        .child(repeat_note)
-        .child(button(
-            &format!(
-                "{} {name}",
-                if unknown {
-                    "Repeat: close the open table and start"
-                } else {
-                    "Close the open table and start"
-                }
-            ),
-            Some(Intent::ReplaceTableWith(adventure_id)),
-            ButtonKind::Destructive,
-            model.play_now.is_sending(),
-        ))
         .into()
 }
 
@@ -333,7 +252,7 @@ fn play_now_price_line(screen: &DashboardScreen) -> Node {
     } else {
         concat!(
             "Charged only while the game runs. ",
-            "Approving uses your credit at this price and spending limit."
+            "You approve this price and spending limit in the lobby before the game starts."
         )
     };
     let hourly = money::charge(hourly_micro_dollars);

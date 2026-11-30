@@ -178,3 +178,31 @@
   background: #fff;
   border-radius: var(--radius-control);
 }
+
+/* ---------------------------------------------------------------- the game launcher's settings */
+
+/* Each group of settings is a section under a rule; its choices sit side by side when there is room. */
+.launcher-section {
+  display: grid;
+  gap: var(--sp-4);
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--ash);
+}
+
+.launcher-section > h3 {
+  margin: 0;
+}
+
+@media (min-width: 760px) {
+  .launcher-section > .choices {
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  }
+
+  .launcher-section > .choices > legend {
+    grid-column: 1 / -1;
+  }
+}
+
+.launcher-section textarea {
+  min-height: 7.5rem;
+}

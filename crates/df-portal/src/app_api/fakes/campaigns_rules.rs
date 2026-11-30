@@ -70,6 +70,27 @@ pub(super) fn default_draft() -> CampaignDraft {
     }
 }
 
+/// The launcher settings a new campaign starts with in the fake: the full table, with video (the
+/// costly part) off until the host turns it on.
+pub(super) fn default_launcher_settings() -> df_account_app::wire_campaign::LauncherSettings {
+    use df_account_app::wire_campaign::{PictureQuality, StoryTone, ViolenceDescription};
+    df_account_app::wire_campaign::LauncherSettings {
+        storyteller: true,
+        story_memory: true,
+        music: true,
+        talk_to_characters: true,
+        choice_hints: true,
+        picture_quality: PictureQuality::Medium,
+        scene_video: false,
+        tone: StoryTone::Heroic,
+        humour: 1,
+        violence: ViolenceDescription::Implied,
+        novice_help: false,
+        lines: Vec::new(),
+        veils: Vec::new(),
+    }
+}
+
 impl State {
     pub(super) fn create_campaign(
         &mut self,
@@ -96,6 +117,7 @@ impl State {
                     seat_count: seats,
                     ..default_draft()
                 },
+                launcher: default_launcher_settings(),
                 members: vec![Member {
                     account: host.account,
                     name: host.display_name.clone(),
@@ -385,6 +407,7 @@ impl State {
         if let Some(campaign) = self.ended.get(&session) {
             let (found, me) = self.membership(who, *campaign)?;
             return Ok(TableScope {
+                campaign: found.id,
                 campaign_name: found.name.clone(),
                 phase: TablePhase::Ended,
                 can_manage: me.can_start(found),
@@ -393,6 +416,7 @@ impl State {
         }
         let (lobby, campaign, me) = self.lobby_for(who, session)?;
         Ok(TableScope {
+            campaign: campaign.id,
             campaign_name: campaign.name.clone(),
             phase: if lobby.has_started {
                 TablePhase::Playing

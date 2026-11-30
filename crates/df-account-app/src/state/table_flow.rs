@@ -169,6 +169,8 @@ pub struct PlayScreen {
     read_started_ms: u64,
     last_good_ms: u64,
     poll_due_ms: Option<u64>,
+    /// The game launcher's settings, once the first read named the campaign.
+    pub launcher: Option<Box<super::LauncherForm>>,
 }
 
 impl PlayScreen {
@@ -196,6 +198,7 @@ impl PlayScreen {
             read_started_ms: now_ms,
             last_good_ms: now_ms,
             poll_due_ms: None,
+            launcher: None,
         }
     }
 

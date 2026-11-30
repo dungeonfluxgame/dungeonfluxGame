@@ -17,6 +17,7 @@ fn view(table: PlacementView, revision: u64, poll_seconds: u32) -> GameLaunchVie
     let has_links = table.has_links();
     GameLaunchView {
         session_id: SESSION.to_owned(),
+        campaign_id: "ca".to_owned(),
         campaign_name: "The Drowned Lantern".to_owned(),
         has_started: false,
         can_manage: true,

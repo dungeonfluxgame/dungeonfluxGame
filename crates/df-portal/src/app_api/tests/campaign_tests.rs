@@ -1645,3 +1645,74 @@ async fn a_stale_quote_with_no_open_table_creates_nothing() {
         "{still}"
     );
 }
+
+#[tokio::test]
+async fn the_launcher_settings_are_kept_per_campaign_checked_and_only_for_its_members() {
+    use super::fixtures::Req;
+    use axum::http::Method;
+    let harness = Harness::new().await;
+    let mut host = harness.browser();
+    host.sign_up_verified("launcher-settings@example.test")
+        .await;
+    let operation = host.operation().await;
+    let created = host
+        .post(
+            "/app/api/campaigns/play-now",
+            &json!({"operation": operation}),
+        )
+        .await
+        .json();
+    let campaign = created["campaign_id"].as_str().unwrap();
+    let path = format!("/app/api/campaigns/{campaign}/launcher-settings");
+    let read = host.get(&path).await.json();
+    assert_eq!(read["can_edit"], true);
+    let mut settings = read["settings"].clone();
+    settings["tone"] = json!("grim");
+    settings["music"] = json!(false);
+    settings["lines"] = json!(["  spiders  "]);
+    settings["veils"] = json!(["torture"]);
+    let saved = host
+        .send(Req::new(Method::PUT, &path).json(&settings))
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let read = host.get(&path).await.json();
+    assert_eq!(read["settings"]["tone"], "grim");
+    assert_eq!(read["settings"]["music"], false);
+    // Kept trimmed.
+    assert_eq!(read["settings"]["lines"], json!(["spiders"]));
+    assert_eq!(read["settings"]["veils"], json!(["torture"]));
+
+    // Too many lines, or a humour level out of range, is refused and nothing changes.
+    let mut crowded = settings.clone();
+    crowded["lines"] = json!(vec!["x"; 21]);
+    let refused = host.send(Req::new(Method::PUT, &path).json(&crowded)).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
+    assert_eq!(
+        refused.json()["refusal"],
+        json!("safety_entries_out_of_range")
+    );
+    let mut loud = settings.clone();
+    loud["humour"] = json!(4);
+    let refused = host.send(Req::new(Method::PUT, &path).json(&loud)).await;
+    assert_eq!(refused.json()["refusal"], json!("humour_out_of_range"));
+    // A request missing a setting is refused, never filled in.
+    let mut partial = settings.clone();
+    partial.as_object_mut().unwrap().remove("scene_video");
+    let refused = host.send(Req::new(Method::PUT, &path).json(&partial)).await;
+    assert!(refused.status.is_client_error(), "{}", refused.body);
+    assert_eq!(host.get(&path).await.json()["settings"]["tone"], "grim");
+
+    // Someone who is not a member neither reads nor changes them.
+    let mut stranger = harness.browser();
+    stranger.sign_up_verified("stranger@example.test").await;
+    assert_eq!(stranger.get(&path).await.status, StatusCode::NOT_FOUND);
+    let changed = stranger
+        .send(Req::new(Method::PUT, &path).json(&settings))
+        .await;
+    assert_eq!(changed.status, StatusCode::NOT_FOUND);
+}

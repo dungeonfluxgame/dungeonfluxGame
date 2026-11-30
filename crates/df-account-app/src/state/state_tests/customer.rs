@@ -185,80 +185,6 @@ fn the_dashboard_loads_the_quote_for_its_live_game_before_play_now() {
 }
 
 #[test]
-fn play_now_carries_the_quote_the_dashboard_displayed_and_replacing_a_table_carries_none() {
-    let mut model = booted(Route::Dashboard, signed_in(true));
-    let quote = HostCreditView {
-        price_version: [1; 16],
-        hourly_micro_dollars: 8_000_000,
-        available_micro_dollars: 50_000_000,
-        cap_micro_dollars: 25_000_000,
-        terms_version: 1,
-        consented_at_ms: None,
-        is_fundable: true,
-    };
-    if let Screen::Dashboard(screen) = &mut model.screen {
-        screen.resume_lobby = Remote::Ready(LobbyView {
-            session_id: "5e".to_owned(),
-            campaign_id: "0c".to_owned(),
-            campaign_name: "The Drowned Lantern".to_owned(),
-            can_manage: true,
-            start_blockers: Vec::new(),
-            members: Vec::new(),
-            funding_note: FundingNote::HostCredit(quote),
-            has_started: false,
-            poll_seconds: 3,
-        });
-    }
-    model.play_operation = Remote::Ready("play-1".to_owned());
-    let effects = click(&mut model, Intent::PlayNow);
-    let Some(ApiCall::PlayNow(request)) = first_call(&effects) else {
-        panic!("Play now sends a request");
-    };
-    assert_eq!(
-        request.quote,
-        Some(crate::wire_campaign::SeenQuote {
-            session_id: "5e".to_owned(),
-            price_version: [1; 16],
-            hourly_micro_dollars: 8_000_000,
-            cap_micro_dollars: 25_000_000,
-            terms_version: 1,
-        })
-    );
-    model.play_now = Submit::Idle;
-    let effects = click(&mut model, Intent::ReplaceTableWith("explore".to_owned()));
-    let Some(ApiCall::PlayNow(request)) = first_call(&effects) else {
-        panic!("replacing sends a request");
-    };
-    assert_eq!(request.replace_session_id.as_deref(), Some("5e"));
-    assert!(request.quote.is_none());
-    assert_eq!(request.adventure_id.as_deref(), Some("explore"));
-    let operation = request.operation.clone();
-    // The reply never arrives: the same replacement can be confirmed again under the same key,
-    // naming the same lobby even though the screen no longer shows it.
-    deliver(
-        &mut model,
-        Reply::PlayNow(Err(ApiError::of(ErrorCode::UnknownOutcome))),
-    );
-    if let Screen::Dashboard(screen) = &mut model.screen {
-        screen.resume_lobby = Remote::Failed(ApiError::of(ErrorCode::NotFound));
-    }
-    let effects = click(&mut model, Intent::ReplaceTableWith("explore".to_owned()));
-    let Some(ApiCall::PlayNow(repeated)) = first_call(&effects) else {
-        panic!("the replacement can be repeated");
-    };
-    assert_eq!(repeated.replace_session_id.as_deref(), Some("5e"));
-    assert_eq!(repeated.operation, operation);
-    // A definite answer ends it: the next replacement starts from what the screen shows.
-    deliver(
-        &mut model,
-        Reply::PlayNow(Err(ApiError::refused(
-            crate::wire::Refusal::TableAlreadyOpen,
-        ))),
-    );
-    assert!(model.play_replace.is_none());
-}
-
-#[test]
 fn a_custom_amount_outside_the_offered_range_is_refused_before_any_request() {
     let mut model = credit_form();
     click(&mut model, Intent::ChooseCustomAmount);
@@ -1145,47 +1071,6 @@ fn a_withdrawn_play_now_asks_for_a_new_operation_and_a_table_conflict_reloads_th
         model.play_operation.ready().map(String::as_str),
         Some("same")
     );
-}
-
-#[test]
-fn only_play_nows_own_control_carries_the_price_it_displays() {
-    let mut model = booted(Route::Dashboard, signed_in(true));
-    let quote = HostCreditView {
-        price_version: [1; 16],
-        hourly_micro_dollars: 8_000_000,
-        available_micro_dollars: 50_000_000,
-        cap_micro_dollars: 25_000_000,
-        terms_version: 1,
-        consented_at_ms: None,
-        is_fundable: true,
-    };
-    if let Screen::Dashboard(screen) = &mut model.screen {
-        screen.resume_lobby = Remote::Ready(LobbyView {
-            session_id: "5e".to_owned(),
-            campaign_id: "0c".to_owned(),
-            campaign_name: "Free Roam".to_owned(),
-            can_manage: true,
-            start_blockers: Vec::new(),
-            members: Vec::new(),
-            funding_note: FundingNote::HostCredit(quote),
-            has_started: false,
-            poll_seconds: 3,
-        });
-    }
-    model.play_operation = Remote::Ready("op-card".to_owned());
-    let effects = click(&mut model, Intent::PlayAdventure("explore".to_owned()));
-    let Some(ApiCall::PlayNow(card)) = first_call(&effects) else {
-        panic!("a named adventure sends a request");
-    };
-    // A card press opens or resumes the table; it never asks the server to approve credit.
-    assert!(card.quote.is_none());
-    model.play_now = Submit::Idle;
-    model.play_operation = Remote::Ready("op-now".to_owned());
-    let effects = click(&mut model, Intent::PlayNow);
-    let Some(ApiCall::PlayNow(own)) = first_call(&effects) else {
-        panic!("Play now sends a request");
-    };
-    assert!(own.quote.is_some());
 }
 
 fn credit_form_after_submit() -> Model {

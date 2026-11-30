@@ -890,6 +890,75 @@ pub(super) async fn save_campaign_settings<S: AccountStore, M: EmailSender, P: P
     reply(view)
 }
 
+pub(super) async fn launcher_settings<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SignedIn(caller): SignedIn,
+    Path(campaign): Path<String>,
+) -> ApiResult<df_account_app::wire_campaign::LauncherSettingsView> {
+    reply(
+        state
+            .ports
+            .campaigns()
+            .launcher_settings(&actor(&caller), ids::campaign(&campaign)?)
+            .await?,
+    )
+}
+
+pub(super) async fn save_launcher_settings<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(campaign): Path<String>,
+    ApiBody(body): ApiBody<df_account_app::wire_campaign::LauncherSettings>,
+) -> ApiResult<df_account_app::wire_campaign::LauncherSettingsView> {
+    let campaign = ids::campaign(&campaign)?;
+    let settings = validate_launcher_settings(body)?;
+    let view = state
+        .ports
+        .campaigns()
+        .save_launcher_settings(&actor(&caller), campaign, settings)
+        .await?;
+    df_observe::record_audit_line(
+        "portal.launcher_settings_saved",
+        format!(
+            "CAMPAIGN launcher_settings_changed campaign={}",
+            ids::hex(campaign.as_bytes())
+        ),
+    );
+    reply(view)
+}
+
+/// The launcher settings as kept: each line and veil trimmed, none empty, at most
+/// `MAXIMUM_SAFETY_ENTRIES` of each and each at most `MAXIMUM_SAFETY_ENTRY_CHARS` characters
+/// without control characters, and a humour level of 0 to `MAXIMUM_HUMOUR`.
+pub(super) fn validate_launcher_settings(
+    mut settings: df_account_app::wire_campaign::LauncherSettings,
+) -> Result<df_account_app::wire_campaign::LauncherSettings, ApiFailure> {
+    use df_account_app::{
+        wire::{ApiError, Refusal},
+        wire_campaign::{MAXIMUM_HUMOUR, MAXIMUM_SAFETY_ENTRIES, MAXIMUM_SAFETY_ENTRY_CHARS},
+    };
+    if settings.humour > MAXIMUM_HUMOUR {
+        return Err(ApiError::refused(Refusal::HumourOutOfRange).into());
+    }
+    for entries in [&mut settings.lines, &mut settings.veils] {
+        let kept: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.trim().to_owned())
+            .collect();
+        if kept.len() > MAXIMUM_SAFETY_ENTRIES
+            || kept.iter().any(|entry| {
+                entry.is_empty()
+                    || entry.chars().count() > MAXIMUM_SAFETY_ENTRY_CHARS
+                    || entry.chars().any(char::is_control)
+            })
+        {
+            return Err(ApiError::refused(Refusal::SafetyEntriesOutOfRange).into());
+        }
+        *entries = kept;
+    }
+    Ok(settings)
+}
+
 fn launch_after_creation_failed(
     campaign: df_types::CampaignId,
     error: super::ports::PortError,

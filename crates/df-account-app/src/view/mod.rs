@@ -64,12 +64,13 @@ fn screen(model: &Model) -> Node {
         Screen::CreditReturn(screen) => customer::credit_return(screen),
         Screen::Funding(screen) => customer::funding(screen),
         Screen::Statements(screen) => customer::statements(screen, model.offset_east_minutes),
-        Screen::PlaySessions(screen) => customer::play_sessions(screen, model.offset_east_minutes),
+        Screen::PlaySessions(screen) => customer::play_sessions(screen, model),
         Screen::Assets(screen) => customer::assets(screen, model.offset_east_minutes),
         Screen::Settings(screen) => customer::settings(screen, model),
         Screen::Campaign(screen) => campaign::overview(screen, model.offset_east_minutes),
         Screen::Lobby(screen) => campaign::lobby(screen, model.offset_east_minutes),
         Screen::Play(screen) => campaign::play(screen),
+        Screen::LauncherNew(screen) => campaign::launcher_new(screen, model),
         Screen::Join(screen) => campaign::join(screen, model),
         Screen::Admin(screen) => admin::console(screen, model),
         Screen::NotPermitted => message_page(
@@ -322,6 +323,46 @@ pub(crate) fn link(label: &str, route: Route, class: &str) -> Node {
         .on_click(Intent::Go(route))
         .text(label)
         .into()
+}
+
+/// A link that opens in a new tab: the browser's to follow, never intercepted by the page.
+pub(crate) fn new_tab_link(label: &str, href: &str, class: &str) -> Element {
+    el("a")
+        .class(class)
+        .attr("href", href.to_owned())
+        .attr("target", "_blank")
+        .attr("rel", "noopener")
+        .text(label)
+}
+
+/// Play now, or an adventure's Play: the game launcher's Play now tab with this page's key, which
+/// the click keeps on the device for that tab (`Intent::LauncherOpened`). Until the key is here,
+/// and for an account that is not verified, it is drawn as an unavailable link.
+pub(crate) fn launcher_link(
+    label: &str,
+    accessible_name: &str,
+    adventure: Option<String>,
+    model: &Model,
+    class: &str,
+) -> Node {
+    let is_verified = model.account().is_some_and(|account| account.is_verified);
+    match model.play_operation.ready().filter(|_| is_verified) {
+        Some(operation) => new_tab_link(
+            label,
+            &Route::launcher_new(adventure, Some(operation.clone()), None).path(),
+            class,
+        )
+        .attr("aria-label", accessible_name.to_owned())
+        .on_click(Intent::LauncherOpened(operation.clone()))
+        .into(),
+        None => el("span")
+            .class(class)
+            .attr("role", "link")
+            .attr("aria-disabled", "true")
+            .attr("aria-label", accessible_name.to_owned())
+            .text(label)
+            .into(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

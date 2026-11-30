@@ -224,6 +224,10 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
             "That table was not opened because another opened first. Press Play now again."
         }
         Refusal::AdventureUnavailable => "That adventure is not available.",
+        Refusal::SafetyEntriesOutOfRange => {
+            "Keep to 20 lines and 20 veils, one per row, each at most 120 characters."
+        }
+        Refusal::HumourOutOfRange => "Choose how much humour the story has.",
     }
 }
 
@@ -241,6 +245,8 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         Refusal::TermsRequired => Field::AcceptsTerms,
         Refusal::DisplayNameTooLong | Refusal::DisplayNameControlCharacter => Field::DisplayName,
         Refusal::CeilingOutOfRange => Field::CustomCeiling,
+        Refusal::SafetyEntriesOutOfRange => Field::Lines,
+        Refusal::HumourOutOfRange => Field::Humour,
         Refusal::ConfirmationRequired => Field::CloseUnderstood,
         Refusal::ConsentRequired => Field::AllocateConsent,
         Refusal::AmountOutOfRange
@@ -296,7 +302,8 @@ pub fn refused_form_error(model: &Model) -> Option<ApiError> {
         Screen::PlaySessions(_) | Screen::Assets(_) => None,
         Screen::Campaign(screen) => screen.action.error(),
         Screen::Lobby(screen) => screen.action.error(),
-        Screen::Play(_) => None,
+        Screen::Play(screen) => screen.launcher.as_ref().and_then(|form| form.save.error()),
+        Screen::LauncherNew(_) => None,
         Screen::Join(screen) => screen.submit.error(),
         Screen::Admin(AdminScreen::Account(screen)) => screen
             .refund
@@ -361,7 +368,7 @@ pub fn title_in(screen: &Screen, lang: Lang) -> String {
         Screen::Settings(_) => ACCOUNT_TITLE,
         Screen::Campaign(_) => "Campaign",
         Screen::Lobby(_) => "Lobby",
-        Screen::Play(_) => "Start your game",
+        Screen::Play(_) | Screen::LauncherNew(_) => "Game launcher",
         Screen::Join(_) => "Join a table",
         Screen::Admin(_) => "Operator console",
         Screen::NotPermitted => "Not available",
@@ -753,11 +760,6 @@ pub const fn asset_kind_plural(kind: crate::wire::AssetKind) -> &'static str {
         crate::wire::AssetKind::Music => "music tracks",
         crate::wire::AssetKind::Video => "videos",
     }
-}
-
-/// The button that approves an open table's loaded quote and carries on to where play continues.
-pub fn approve_price(hourly: &str) -> String {
-    format!("Approve {hourly}/hour and continue")
 }
 
 pub const EXPORT_NOT_REQUESTED: &str = "No download requested yet.";

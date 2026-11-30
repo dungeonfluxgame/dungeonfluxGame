@@ -448,8 +448,7 @@ fn fundinghook_a_sponsored_player_cannot_submit_a_host_consent() {
 
 #[test]
 fn playing_a_catalog_adventure_sends_its_id_with_the_operation() {
-    let mut model = booted(Route::Dashboard, signed_in(true));
-    issue(&mut model, OperationSlot::Primary, "play-tomb");
+    let mut model = launcher_tab(Some("town-to-tomb"), "play-tomb");
     let effects = click(&mut model, Intent::PlayAdventure("town-to-tomb".to_owned()));
     assert_eq!(
         calls(&effects),
@@ -464,8 +463,7 @@ fn playing_a_catalog_adventure_sends_its_id_with_the_operation() {
 
 #[test]
 fn play_now_starts_with_one_request_and_reuses_its_operation_on_retry() {
-    let mut model = booted(Route::Dashboard, signed_in(true));
-    issue(&mut model, OperationSlot::Primary, "play-once");
+    let mut model = launcher_tab(None, "play-once");
     let effects = click(&mut model, Intent::PlayNow);
     assert_eq!(
         calls(&effects),
@@ -476,7 +474,7 @@ fn play_now_starts_with_one_request_and_reuses_its_operation_on_retry() {
             replace_session_id: None,
         })]
     );
-    assert!(matches!(model.screen, Screen::Dashboard(_)));
+    assert!(matches!(model.screen, Screen::LauncherNew(_)));
     assert!(click(&mut model, Intent::PlayNow).is_empty());
     deliver(
         &mut model,
@@ -489,8 +487,7 @@ fn play_now_starts_with_one_request_and_reuses_its_operation_on_retry() {
 #[test]
 fn play_now_goes_to_the_table_page_unless_the_credit_needs_consent() {
     for (blocked, to_play) in [(false, true), (true, false)] {
-        let mut model = booted(Route::Dashboard, signed_in(true));
-        issue(&mut model, OperationSlot::Primary, "play-once");
+        let mut model = launcher_tab(None, "play-once");
         click(&mut model, Intent::PlayNow);
         let mut lobby = lobby_view(5, false);
         if blocked {

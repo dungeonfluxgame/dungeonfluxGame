@@ -873,6 +873,7 @@ impl Model {
             Route::Campaign { .. }
             | Route::Lobby { .. }
             | Route::Play { .. }
+            | Route::LauncherNew(_)
             | Route::Join { .. } => self.enter_campaign(route),
             _ => Vec::new(),
         }
@@ -1498,6 +1499,7 @@ impl Model {
                     Vec::new()
                 }
             }
+            (Reply::Dashboard(result), Screen::LauncherNew(_)) => self.launcher_dashboard(result),
             (Reply::Lobby(result), Screen::Dashboard(screen)) => {
                 screen.resume_lobby = Remote::from_result(result);
                 Vec::new()

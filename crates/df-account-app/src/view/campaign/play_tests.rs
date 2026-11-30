@@ -32,6 +32,7 @@ fn model_with(screen: PlayScreen) -> Model {
 fn launch(table: PlacementView, can_manage: bool) -> GameLaunchView {
     GameLaunchView {
         session_id: "sess-1".to_owned(),
+        campaign_id: "ca".to_owned(),
         campaign_name: "Friday table".to_owned(),
         has_started: false,
         can_manage,
@@ -446,7 +447,7 @@ fn the_ten_minute_give_up_offers_try_again() {
 }
 
 #[test]
-fn the_word_launcher_appears_in_no_state() {
+fn the_session_page_is_the_game_launcher_in_every_state() {
     let mut views = vec![ready_links(true), ready_links(false)];
     for table in [
         PlacementView::NotOpened,
@@ -467,25 +468,21 @@ fn the_word_launcher_appears_in_no_state() {
     ] {
         views.push(launch(table, true));
     }
+    let heading = |tree: &Node| {
+        tree.elements()
+            .into_iter()
+            .find(|element| element.tag == "h1")
+            .map(|element| Node::Element(element.clone()).text_content())
+    };
     for view in views {
-        let text = page(view).text_content().to_lowercase();
-        assert!(!text.contains("launcher"), "{text}");
+        assert_eq!(heading(&page(view)).as_deref(), Some("Game launcher"));
     }
-    for screen in [
-        PlayScreen::new("s".to_owned(), 0),
-        {
-            let mut failed = PlayScreen::new("s".to_owned(), 0);
-            failed.launch = Remote::Failed(ApiError::of(ErrorCode::Unavailable));
-            failed
-        },
-        {
-            let mut missing = PlayScreen::new("s".to_owned(), 0);
-            missing.launch = Remote::Failed(ApiError::of(ErrorCode::NotFound));
-            missing
-        },
-    ] {
-        let text = page_of(screen).text_content().to_lowercase();
-        assert!(!text.contains("launcher"), "{text}");
+    for screen in [PlayScreen::new("s".to_owned(), 0), {
+        let mut failed = PlayScreen::new("s".to_owned(), 0);
+        failed.launch = Remote::Failed(ApiError::of(ErrorCode::Unavailable));
+        failed
+    }] {
+        assert_eq!(heading(&page_of(screen)).as_deref(), Some("Game launcher"));
     }
 }
 

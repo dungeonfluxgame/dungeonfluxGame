@@ -22,8 +22,8 @@ use df_account_app::{
     },
     wire_campaign::{
         CampaignDraft, CampaignOverview, DashboardView, FundingState, InvitationCreated,
-        InvitationKind, InvitePreview, JoinRequested, LobbyView, PlacementKind, PlacementView,
-        PolicyDenial, Reason, StartView,
+        InvitationKind, InvitePreview, JoinRequested, LauncherSettings, LauncherSettingsView,
+        LobbyView, PlacementKind, PlacementView, PolicyDenial, Reason, StartView,
     },
 };
 use df_customer::{
@@ -421,6 +421,8 @@ impl TablePhase {
 /// table, so one reply never mixes two moments' authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TableScope {
+    /// The session's campaign: the game launcher loads and saves its settings by it.
+    pub campaign: CampaignId,
     pub campaign_name: String,
     pub phase: TablePhase,
     /// Current authority: the host, or a co-host delegated to start and pause sessions.
@@ -637,6 +639,25 @@ pub trait CampaignDirectory: Send + Sync + 'static {
         campaign: CampaignId,
         draft: CampaignDraft,
     ) -> impl Future<Output = PortResult<df_account_app::wire_campaign::CampaignSettingsView>> + Send;
+
+    /// The game launcher's own settings for a campaign (#2021), for any member; only the host may
+    /// change them (`can_edit`). An implementation that does not keep them yet answers
+    /// `Unavailable`, never a made-up value.
+    fn launcher_settings(
+        &self,
+        who: &Actor,
+        campaign: CampaignId,
+    ) -> impl Future<Output = PortResult<LauncherSettingsView>> + Send;
+
+    /// Replaces the launcher settings, already checked by `validate_launcher_settings`. The host
+    /// only, and only before the campaign's game has started (`Forbidden` otherwise): which
+    /// settings may change mid-game is still the owner's decision (#2021).
+    fn save_launcher_settings(
+        &self,
+        who: &Actor,
+        campaign: CampaignId,
+        settings: LauncherSettings,
+    ) -> impl Future<Output = PortResult<LauncherSettingsView>> + Send;
 
     fn dashboard(&self, who: &Actor) -> impl Future<Output = PortResult<DashboardView>> + Send;
 

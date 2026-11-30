@@ -75,6 +75,8 @@ pub(super) struct Campaign {
     pub id: CampaignId,
     pub name: String,
     pub settings: CampaignDraft,
+    /// The game launcher's settings (#2021).
+    pub launcher: df_account_app::wire_campaign::LauncherSettings,
     pub members: Vec<Member>,
     pub invitations: Vec<Invitation>,
     pub requests: Vec<JoinRequest>,
@@ -193,11 +195,29 @@ impl FakeCampaigns {
         }
     }
 
-    /// Creates an active campaign hosted by `host` and returns its id.
+    /// Creates an active campaign of `SEEDED_SEATS` seats hosted by `host` and returns its id.
+    /// Like every campaign Play now creates, it plays a catalog adventure: the first that seats
+    /// that many, so its settings are valid as seeded.
     pub fn seed_campaign(&self, host: &Actor, name: &str) -> CampaignId {
+        const SEEDED_SEATS: u8 = 4;
         let now_ms = self.clock.now_ms();
+        let adventure = super::campaigns_rules::bundled_catalog()
+            .expect("the bundled adventure catalog loads")
+            .adventures()
+            .iter()
+            .find(|adventure| {
+                u32::from(SEEDED_SEATS) >= adventure.seats.minimum
+                    && u32::from(SEEDED_SEATS) <= adventure.seats.maximum
+            })
+            .map(|adventure| adventure.id.clone())
+            .expect("a bundled adventure seats the seeded campaign");
         let mut state = lock(&self.state);
-        state.create_campaign(host, name, 4, ContentRating::Teen, false, now_ms)
+        let campaign =
+            state.create_campaign(host, name, SEEDED_SEATS, ContentRating::Teen, false, now_ms);
+        if let Some(created) = state.campaigns.get_mut(&campaign) {
+            created.settings.adventure_id = Some(adventure);
+        }
+        campaign
     }
 
     pub fn seed_member(&self, campaign: CampaignId, member: &Actor, role: CampaignRole) {
@@ -448,6 +468,46 @@ impl CampaignDirectory for FakeCampaigns {
             Ok(())
         })?;
         self.campaign_settings(who, campaign).await
+    }
+
+    async fn launcher_settings(
+        &self,
+        who: &Actor,
+        campaign: CampaignId,
+    ) -> PortResult<df_account_app::wire_campaign::LauncherSettingsView> {
+        self.run(|state, _, _| {
+            let (found, me) = state.membership(who, campaign)?;
+            Ok(df_account_app::wire_campaign::LauncherSettingsView {
+                settings: found.launcher.clone(),
+                can_edit: me.role == CampaignRole::Host,
+            })
+        })
+    }
+
+    async fn save_launcher_settings(
+        &self,
+        who: &Actor,
+        campaign: CampaignId,
+        settings: df_account_app::wire_campaign::LauncherSettings,
+    ) -> PortResult<df_account_app::wire_campaign::LauncherSettingsView> {
+        self.run(|state, _, _| {
+            let (found, me) = state.membership(who, campaign)?;
+            if me.role != CampaignRole::Host {
+                return Err(PortError::Forbidden);
+            }
+            // Before the game only: which settings may change mid-game is the owner's open
+            // question (#2021), so none do yet.
+            let has_started = found
+                .live_session
+                .and_then(|session| state.lobbies.get(&session))
+                .is_some_and(|lobby| lobby.has_started);
+            if has_started {
+                return Err(PortError::Forbidden);
+            }
+            state.managed(who, campaign)?.launcher = settings;
+            Ok(())
+        })?;
+        self.launcher_settings(who, campaign).await
     }
 
     async fn dashboard(&self, who: &Actor) -> PortResult<DashboardView> {

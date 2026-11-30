@@ -99,6 +99,10 @@ pub enum Refusal {
     /// The adventure is not in the catalog.
     AdventureUnavailable,
     CodeRequired,
+    /// More lines or veils than a table keeps, or one that is empty or too long.
+    SafetyEntriesOutOfRange,
+    /// A humour level outside 0 to 3.
+    HumourOutOfRange,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

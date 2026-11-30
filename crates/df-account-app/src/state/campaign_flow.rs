@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     api::{ApiCall, JoinDecision, Reply},
-    route::Route,
+    route::{LauncherPress, Route},
     wire::{ApiError, Refusal},
     wire_campaign::{
         ApproveRequestBody, CampaignDraft, CampaignOverview, CreateInvitationRequest, FundingModel,
@@ -106,6 +106,14 @@ impl Model {
                 ]
             }
             Route::Play { session_id } => self.enter_play(session_id),
+            Route::LauncherNew(press) => {
+                let LauncherPress {
+                    adventure,
+                    operation,
+                    replace,
+                } = *press;
+                self.enter_launcher_new(adventure, operation, replace)
+            }
             Route::Join { token } => {
                 let mut effects = Vec::new();
                 if let Some(token) = &token {
@@ -136,6 +144,17 @@ impl Model {
         match &self.screen {
             Screen::Join(_) => self.join_intent(intent),
             Screen::Lobby(_) => self.lobby_intent(intent),
+            // Opening, restarting or checking again drops the replies still out: a settings save
+            // finishes first.
+            Screen::Play(_)
+                if self.is_saving_launcher()
+                    && matches!(
+                        intent,
+                        Intent::OpenTable | Intent::RestartTable | Intent::CheckAgain
+                    ) =>
+            {
+                Vec::new()
+            }
             Screen::Play(_) => self.play_intent(intent),
             Screen::Campaign(_) => self.overview_intent(intent),
             Screen::Dashboard(_) => match intent {
@@ -432,6 +451,11 @@ impl Model {
     pub(super) fn campaign_reply(&mut self, reply: Reply) -> Vec<Effect> {
         match reply {
             Reply::PlayNow(result) => return self.play_now_reply(result),
+            reply @ (Reply::CampaignSettings(_) | Reply::LauncherSettings(_))
+                if matches!(self.screen, Screen::Play(_)) =>
+            {
+                return self.launcher_reply(reply);
+            }
             Reply::CampaignSettings(result) => {
                 if let Screen::Campaign(screen) = &mut self.screen {
                     screen.action = Submit::Idle;
@@ -464,7 +488,11 @@ impl Model {
                 _,
             ) => self.overview_reply(reply),
             (reply @ Reply::Lobby(_), _) => self.lobby_reply(reply),
-            (reply @ (Reply::GameLaunch(_) | Reply::Table(_)), _) => self.play_reply(reply),
+            (reply @ (Reply::GameLaunch(_) | Reply::Table(_)), _) => {
+                let mut effects = self.play_reply(reply);
+                effects.extend(self.load_launcher_settings());
+                effects
+            }
             (
                 reply @ (Reply::JoinPreview(_)
                 | Reply::JoinHeld(_)
@@ -702,35 +730,16 @@ fn refused(submit: &mut Submit, error: ApiError) -> Vec<Effect> {
 }
 
 impl Model {
-    /// The price the dashboard shows beside Play now: the quote of the host's open table, if one
-    /// is loaded. Consent is recorded only for this quote.
-    fn displayed_quote(&self) -> Option<crate::wire_campaign::SeenQuote> {
-        let Screen::Dashboard(screen) = &self.screen else {
-            return None;
-        };
-        match &screen.resume_lobby {
-            Remote::Ready(lobby) => match lobby.funding_note {
-                crate::wire_campaign::FundingNote::HostCredit(quote) => {
-                    Some(crate::wire_campaign::SeenQuote {
-                        session_id: lobby.session_id.clone(),
-                        price_version: quote.price_version,
-                        hourly_micro_dollars: quote.hourly_micro_dollars,
-                        cap_micro_dollars: quote.cap_micro_dollars,
-                        terms_version: quote.terms_version,
-                    })
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     pub(super) fn play_now_intent(
         &mut self,
         adventure_id: Option<String>,
         replace_open_table: bool,
     ) -> Vec<Effect> {
-        // Replacing names the exact lobby the dashboard offered to close, or, when the same
+        // Play now is pressed only on the game launcher's Play now tab.
+        if !matches!(self.screen, Screen::LauncherNew(_)) {
+            return Vec::new();
+        }
+        // Replacing names the exact lobby the launcher tab offered to close, or, when the same
         // replacement was sent and its result is unknown, that same lobby again (the old lobby may
         // be closed by now, so the open table cannot be read from the screen).
         let repeated = self
@@ -751,11 +760,10 @@ impl Model {
         let replace_session_id = match (replace_open_table, &self.screen) {
             (false, _) => None,
             (true, _) if repeated.is_some() => repeated,
-            (true, Screen::Dashboard(screen)) => match &screen.resume_lobby {
-                Remote::Ready(lobby) => Some(lobby.session_id.clone()),
-                _ => return Vec::new(),
+            (true, _) => match self.launcher_open_table() {
+                Some(session_id) => Some(session_id),
+                None => return Vec::new(),
             },
-            (true, _) => return Vec::new(),
         };
         if !self.account().is_some_and(|account| account.is_verified) || self.play_now.is_sending()
         {
@@ -767,17 +775,11 @@ impl Model {
         self.play_now = Submit::Sending;
         self.play_adventure.clone_from(&adventure_id);
         self.play_replace.clone_from(&replace_session_id);
-        // Only Play now's own control carries the price and limit it displays; a named adventure
-        // card or a replacement opens the table and never approves credit.
-        let quote = if replace_open_table || adventure_id.is_some() {
-            None
-        } else {
-            self.displayed_quote()
-        };
         vec![self.api(ApiCall::PlayNow(PlayNowRequest {
             operation,
             adventure_id,
-            quote,
+            // The launcher tab opens the table; its price is approved in the lobby.
+            quote: None,
             replace_session_id,
         }))]
     }
@@ -794,13 +796,14 @@ impl Model {
                 let session_id = view.lobby.session_id.clone();
                 // The table page, unless the new session's credit still needs the host's consent: a
                 // first-time host approves it on the lobby, which then goes on to the table page.
+                let history = self.play_now_history();
                 self.navigate(
                     if is_funding_blocked(&view.lobby) {
                         Route::Lobby { session_id }
                     } else {
                         Route::Play { session_id }
                     },
-                    History::Push,
+                    history,
                 )
             }
             Err(error) => {

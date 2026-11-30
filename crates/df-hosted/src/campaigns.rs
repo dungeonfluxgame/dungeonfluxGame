@@ -164,6 +164,7 @@ impl<S: crate::campaign_media::CampaignStorage> Campaigns<S> {
             .map_err(failure)?;
         Ok((
             TableScope {
+                campaign: rows.campaign,
                 campaign_name: rows.campaign_name,
                 phase: match rows.phase {
                     SessionPhase::Lobby => TablePhase::Lobby,
@@ -369,6 +370,25 @@ impl<S: crate::campaign_media::CampaignStorage> CampaignDirectory for Campaigns<
             .await
             .map_err(failure)?;
         self.campaign_settings(who, campaign).await
+    }
+
+    /// Hosted campaigns do not keep launcher settings yet (#2021 needs a df-campaign column and
+    /// migration): the read and the save say so instead of answering with values nobody stored.
+    async fn launcher_settings(
+        &self,
+        _who: &Actor,
+        _campaign: CampaignId,
+    ) -> PortResult<df_account_app::wire_campaign::LauncherSettingsView> {
+        Err(PortError::Unavailable)
+    }
+
+    async fn save_launcher_settings(
+        &self,
+        _who: &Actor,
+        _campaign: CampaignId,
+        _settings: df_account_app::wire_campaign::LauncherSettings,
+    ) -> PortResult<df_account_app::wire_campaign::LauncherSettingsView> {
+        Err(PortError::Unavailable)
     }
 
     async fn dashboard(&self, who: &Actor) -> PortResult<DashboardView> {

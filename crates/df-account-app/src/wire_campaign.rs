@@ -438,6 +438,8 @@ pub enum StartBlocker {
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GameLaunchView {
     pub session_id: String,
+    /// The session's campaign (hex): the game launcher loads and saves its settings by it.
+    pub campaign_id: String,
     pub campaign_name: String,
     pub has_started: bool,
     pub can_manage: bool,
@@ -518,5 +520,108 @@ pub struct PlayNowView {
 pub struct CampaignSettingsView {
     pub draft: CampaignDraft,
     pub catalog: WizardCatalog,
+    pub can_edit: bool,
+}
+
+/// The most lines, and the most veils, a table keeps.
+pub const MAXIMUM_SAFETY_ENTRIES: usize = 20;
+/// The longest line or veil, in characters.
+pub const MAXIMUM_SAFETY_ENTRY_CHARS: usize = 120;
+/// The most humour a story takes (`planning/gameplay-engine-redesign.md` K.22: 0 to 3).
+pub const MAXIMUM_HUMOUR: u8 = 3;
+
+/// The game launcher's settings for a campaign that `CampaignDraft` does not already hold: how the
+/// story is told, pictures and video, session zero and the table's lines and veils. Content rating,
+/// narration voices, scene pictures, pace, spending limit and who funds stay in `CampaignDraft`
+/// (`GET/PUT campaigns/:id/settings`); these are `GET/PUT campaigns/:id/launcher-settings`.
+///
+/// Every field is required: a request that leaves one out is refused, never filled in. The server
+/// validates them (`df_portal` `validate_launcher_settings`); the page only edits them.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LauncherSettings {
+    /// An AI narrator tells the story in its own words; without it, the written lines.
+    pub storyteller: bool,
+    /// The storyteller remembers earlier scenes and characters.
+    pub story_memory: bool,
+    /// Music made for each place, on the table display.
+    pub music: bool,
+    /// Players can hold to speak on their phones instead of typing.
+    pub talk_to_characters: bool,
+    /// The numbered choice chips on the table display.
+    pub choice_hints: bool,
+    /// How sharp the scene pictures are.
+    pub picture_quality: PictureQuality,
+    /// Short clips for story moments and the last hit of a fight.
+    pub scene_video: bool,
+    /// Session zero: the story's tone.
+    pub tone: StoryTone,
+    /// Session zero: how much humour, 0 (none) to `MAXIMUM_HUMOUR`.
+    pub humour: u8,
+    /// Session zero: how violence is described.
+    pub violence: ViolenceDescription,
+    /// Session zero: fewer choices and a guided prompt on a new player's first turns.
+    pub novice_help: bool,
+    /// Content the table will not play.
+    pub lines: Vec<String>,
+    /// Content the table plays off-screen.
+    pub veils: Vec<String>,
+}
+
+impl std::fmt::Debug for LauncherSettings {
+    /// Lines and veils can be personal, so only their counts are printed.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LauncherSettings")
+            .field("storyteller", &self.storyteller)
+            .field("story_memory", &self.story_memory)
+            .field("music", &self.music)
+            .field("talk_to_characters", &self.talk_to_characters)
+            .field("choice_hints", &self.choice_hints)
+            .field("picture_quality", &self.picture_quality)
+            .field("scene_video", &self.scene_video)
+            .field("tone", &self.tone)
+            .field("humour", &self.humour)
+            .field("violence", &self.violence)
+            .field("novice_help", &self.novice_help)
+            .field("lines", &format_args!("{} entries", self.lines.len()))
+            .field("veils", &format_args!("{} entries", self.veils.len()))
+            .finish()
+    }
+}
+
+/// How sharp the pictures made for the story are: sharper ones take longer and cost more.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureQuality {
+    Low,
+    Medium,
+    High,
+}
+
+/// Session zero: the story's tone (`planning/gameplay-engine-redesign.md` K.22).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoryTone {
+    Heroic,
+    Grim,
+    Whimsical,
+}
+
+/// Session zero: how violence is described.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViolenceDescription {
+    /// Told around, not shown.
+    Implied,
+    /// Described plainly.
+    Plain,
+}
+
+/// `GET/PUT campaigns/:id/launcher-settings`: the settings and whether this person may change them
+/// (the host only).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LauncherSettingsView {
+    pub settings: LauncherSettings,
     pub can_edit: bool,
 }

@@ -2,6 +2,7 @@
 //! state; the server decides every permission and the page only shows what S1 returns.
 
 mod join;
+mod launcher;
 mod lobby;
 mod overview;
 mod play;
@@ -13,6 +14,7 @@ use crate::{
     state::{Intent, Remote, Submit},
 };
 pub(super) use join::join;
+pub(super) use launcher::launcher_new;
 pub(super) use lobby::lobby;
 pub(super) use overview::overview;
 pub(super) use play::play;

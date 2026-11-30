@@ -174,6 +174,15 @@ pub enum ApiCall {
         campaign_id: String,
         request: SaveDraftRequest,
     },
+    /// `GET campaigns/:id/launcher-settings`: the game launcher's own settings.
+    LauncherSettings {
+        campaign_id: String,
+    },
+    /// `PUT campaigns/:id/launcher-settings`: the whole launcher settings, the host only.
+    SaveLauncherSettings {
+        campaign_id: String,
+        settings: crate::wire_campaign::LauncherSettings,
+    },
     JoinPending,
     Campaign {
         campaign_id: String,
@@ -299,6 +308,7 @@ pub enum Reply {
     Dashboard(Result<DashboardView, ApiError>),
     PlayNow(Result<crate::wire_campaign::PlayNowView, ApiError>),
     CampaignSettings(Result<CampaignSettingsView, ApiError>),
+    LauncherSettings(Result<crate::wire_campaign::LauncherSettingsView, ApiError>),
     JoinPending(Result<PendingInvitation, ApiError>),
     Campaign(Result<CampaignOverview, ApiError>),
     InvitationCreated(Result<InvitationCreated, ApiError>),
@@ -531,6 +541,17 @@ impl ApiCall {
                 at(&format!("campaigns/{campaign_id}/settings")),
                 request,
             ),
+            Self::LauncherSettings { campaign_id } => {
+                get(at(&format!("campaigns/{campaign_id}/launcher-settings")))
+            }
+            Self::SaveLauncherSettings {
+                campaign_id,
+                settings,
+            } => send(
+                Method::Put,
+                at(&format!("campaigns/{campaign_id}/launcher-settings")),
+                settings,
+            ),
             Self::JoinPending => get(at("join/pending")),
             Self::Campaign { campaign_id } => get(at(&format!("campaigns/{campaign_id}"))),
             Self::CreateInvitation {
@@ -683,6 +704,9 @@ impl ApiCall {
             Self::PlayNow(_) => Reply::PlayNow(read!()),
             Self::CampaignSettings { .. } | Self::SaveCampaignSettings { .. } => {
                 Reply::CampaignSettings(read!())
+            }
+            Self::LauncherSettings { .. } | Self::SaveLauncherSettings { .. } => {
+                Reply::LauncherSettings(read!())
             }
             Self::JoinPending => Reply::JoinPending(read!()),
             Self::Campaign { .. }

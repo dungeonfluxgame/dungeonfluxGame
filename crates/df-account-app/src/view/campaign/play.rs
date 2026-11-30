@@ -1,6 +1,7 @@
-//! The session page at `/app/sessions/:id/play`: what the table is doing, the television link and
-//! the phone QR code (`planning/placement-slices/P0-session-page.md` section 6). The server
-//! decides every state, link and offered action; this only draws them.
+//! The session page at `/app/sessions/:id/play`, the game launcher: what the table is doing, the
+//! settings before the game starts, the television link and the phone QR code
+//! (`planning/placement-slices/P0-session-page.md` section 6, #2021). The server decides every
+//! state, link and offered action; this only draws them.
 
 use super::{actions, lit_panel, panel, qr::qr_svg_data_url};
 use crate::{
@@ -18,7 +19,7 @@ use crate::{
 pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
     let view = match &screen.launch {
         Remote::Loading => {
-            return page_wide("Your table", None)
+            return page_wide("Game launcher", None)
                 .child(loading("Getting your table ready"))
                 .into();
         }
@@ -31,11 +32,14 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
                     .child(back_to_games())
                     .into();
             }
-            return page_wide("Your table", None).child(failed(*error)).into();
+            return page_wide("Game launcher", None)
+                .child(failed(*error))
+                .into();
         }
         Remote::Ready(view) => view,
     };
-    let mut page = page_wide(&view.campaign_name, None).child(error_summary(screen.refusal));
+    let mut page =
+        page_wide("Game launcher", Some(&view.campaign_name)).child(error_summary(screen.refusal));
     if screen.other_account_action {
         page = page.child(
             el("div")
@@ -79,7 +83,21 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
         table_panel(screen, view)
     };
     // What the table is doing is the page's one lit surface (every status panel is lit).
-    page = page.child(body);
+    let is_saving = screen
+        .launcher
+        .as_ref()
+        .is_some_and(|launcher| launcher.save.is_sending());
+    // Before the game starts the host sets it up, then opens the table; once it has started, what
+    // the table is doing comes first and the settings follow.
+    page = if view.has_started {
+        page.child(body)
+    } else {
+        page.child(super::launcher::settings_panel(
+            screen.launcher.as_deref(),
+            false,
+        ))
+        .child(body)
+    };
     if let TableSync::Unconfirmed(_) = screen.sync {
         let mut unconfirmed = panel("We couldn't confirm that.");
         if let Some(block) = screen.replay_block {
@@ -93,11 +111,18 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
             "Check again",
             Some(Intent::CheckAgain),
             ButtonKind::Secondary,
-            false,
+            // Checking again drops the replies still out, a save's among them: it waits.
+            is_saving,
         )])));
     }
     if view.table == PlacementView::Ready {
         page = page.child(start_panel(&view.start, view.is_simulated));
+    }
+    if view.has_started {
+        page = page.child(super::launcher::settings_panel(
+            screen.launcher.as_deref(),
+            true,
+        ));
     }
     page.into()
 }
@@ -111,8 +136,14 @@ fn back_to_games() -> Node {
 }
 
 fn table_panel(screen: &PlayScreen, view: &GameLaunchView) -> Element {
-    // One action at a time: while one is being kept, sent or unresolved, the offered action waits.
-    let is_busy = screen.sync != TableSync::Idle || screen.operation.ready().is_none();
+    // One action at a time: while one is being kept, sent or unresolved, the offered action waits,
+    // and the table is not opened while its settings are being saved.
+    let is_busy = screen.sync != TableSync::Idle
+        || screen.operation.ready().is_none()
+        || screen
+            .launcher
+            .as_ref()
+            .is_some_and(|launcher| launcher.save.is_sending());
     match &view.table {
         PlacementView::NotOpened => not_opened(screen, view, is_busy),
         PlacementView::Queued { position } => {

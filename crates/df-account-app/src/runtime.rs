@@ -321,13 +321,20 @@ impl App {
         let hit = {
             let state = self.state.borrow();
             state.tree.as_ref().and_then(|tree| {
-                patch::click_target(tree, &path).map(|hit| (hit.value, hit.element.tag == "a"))
+                patch::click_target(tree, &path).map(|hit| {
+                    let is_link = hit.element.tag == "a";
+                    let opens_new_tab =
+                        is_link && hit.element.attribute("target") == Some("_blank");
+                    (hit.value, is_link, opens_new_tab)
+                })
             })
         };
-        let Some((intent, is_link)) = hit else {
+        let Some((intent, is_link, opens_new_tab)) = hit else {
             return;
         };
-        if is_link {
+        // A link that opens a new tab is always the browser's to follow; the page only hears that
+        // it was used (the dashboard takes a fresh Play now key for its next press).
+        if is_link && !opens_new_tab {
             // A modified click means "open in a new tab or window": the browser's job.
             if !is_plain_left_click(mouse) {
                 return;
@@ -674,6 +681,16 @@ impl App {
                     has_other_account,
                 });
             }
+            Effect::KeepLauncherKey(operation) => {
+                if keep_launcher_key(&self.window, &operation).is_err() {
+                    refused("launcher key storage");
+                }
+            }
+            Effect::CheckLauncherKey(operation) => {
+                // A key that cannot be read back counts as not kept: the host presses Start.
+                let is_kept = kept_launcher_key(&self.window).is_ok_and(|kept| kept == operation);
+                self.dispatch(Msg::LauncherKeyChecked { operation, is_kept });
+            }
             Effect::After {
                 generation,
                 delay_ms,
@@ -907,6 +924,29 @@ impl App {
 /// The value is `operation|amount_cents|checkout_id|method|account`, the checkout empty until the
 /// server issued it.
 const PENDING_CHECKOUT_KEY: &str = "dungeonflux.credit.pending";
+
+/// Where the dashboard keeps the Play now key of the launcher tab it opens. It is the device's
+/// (the new tab shares it; a tab's own storage would not), one key at a time, so only the latest
+/// link the dashboard opened presses Play now by itself. A key is an operation id, not a secret.
+const LAUNCHER_KEY: &str = "dungeonflux.launcher.key";
+
+fn launcher_storage(window: &Window) -> Result<web_sys::Storage, StorageRefused> {
+    window.local_storage().ok().flatten().ok_or(StorageRefused)
+}
+
+fn keep_launcher_key(window: &Window, operation: &str) -> Result<(), StorageRefused> {
+    launcher_storage(window)?
+        .set_item(LAUNCHER_KEY, operation)
+        .map_err(|_| StorageRefused)
+}
+
+fn kept_launcher_key(window: &Window) -> Result<String, StorageRefused> {
+    launcher_storage(window)?
+        .get_item(LAUNCHER_KEY)
+        .ok()
+        .flatten()
+        .ok_or(StorageRefused)
+}
 
 /// Where a table's action whose answer may be lost is kept until its replay is answered; per tab,
 /// so a reload finds it, per table, so another table's action never replaces it, and per account,

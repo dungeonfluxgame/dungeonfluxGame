@@ -1,16 +1,17 @@
 //! Play history and generated assets.
 
 use super::{inline_problem, plural};
-use crate::view::{ButtonKind, button, page_wide, remote, toggle_button};
+use crate::view::{ButtonKind, button, launcher_link, page_wide, remote, toggle_button};
 use crate::{
     copy, money,
     node::{Node, el},
     route::Route,
-    state::{AssetsScreen, Intent, PlaySessionsScreen, Submit},
+    state::{AssetsScreen, Intent, Model, PlaySessionsScreen, Submit},
     wire::{AssetHoldState, AssetKind, AssetRow, PlaySessionRow},
 };
 
-pub(in crate::view) fn play_sessions(screen: &PlaySessionsScreen, offset: i32) -> Node {
+pub(in crate::view) fn play_sessions(screen: &PlaySessionsScreen, model: &Model) -> Node {
+    let offset = model.offset_east_minutes;
     page_wide(
         copy::PLAY_HISTORY_TITLE,
         Some("Every table session you took part in, newest first."),
@@ -18,21 +19,27 @@ pub(in crate::view) fn play_sessions(screen: &PlaySessionsScreen, offset: i32) -
     .child(remote(
         &screen.sessions,
         "Loading your play history",
-        |rows| sessions_content(screen, rows, offset),
+        |rows| sessions_content(screen, rows, offset, model),
     ))
     .into()
 }
 
-fn sessions_content(screen: &PlaySessionsScreen, rows: &[PlaySessionRow], offset: i32) -> Node {
+fn sessions_content(
+    screen: &PlaySessionsScreen,
+    rows: &[PlaySessionRow],
+    offset: i32,
+    model: &Model,
+) -> Node {
     if rows.is_empty() {
         return el("div")
             .class("empty")
             .child(el("p").text("You have not played a session yet."))
-            .child(button(
+            .child(launcher_link(
                 "Play now",
-                Some(Intent::PlayNow),
-                ButtonKind::Primary,
-                false,
+                "Play now (opens the game launcher in a new tab)",
+                None,
+                model,
+                "btn btn-gilt",
             ))
             .into();
     }

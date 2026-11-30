@@ -686,15 +686,16 @@ fn dashboard_puts_resume_first_and_shows_the_catalog_price_and_limit() {
     let resume = node
         .elements()
         .into_iter()
-        .find(|element| element.attribute("aria-label") == Some("Resume Keep"))
+        .find(|element| element.attribute("aria-label") == Some("Resume Keep (opens a new tab)"))
         .expect("top resume action");
     assert_eq!(element_text(resume), "Resume");
+    // The session's game launcher, in a new tab the browser opens: never intercepted.
     assert_eq!(
-        resume.on_click,
-        Some(Intent::Go(Route::Play {
-            session_id: "session-1".to_owned()
-        }))
+        resume.attribute("href"),
+        Some("/app/sessions/session-1/play")
     );
+    assert_eq!(resume.attribute("target"), Some("_blank"));
+    assert_eq!(resume.on_click, None);
     assert!(
         node.text_content()
             .contains("Table price: up to $8.00 per active hour")
@@ -706,18 +707,16 @@ fn dashboard_puts_resume_first_and_shows_the_catalog_price_and_limit() {
                 .contains("Charged only while the game runs")
             && node
                 .text_content()
-                .contains("Approving uses your credit at this price and spending limit")
+                .contains("You approve this price and spending limit in the lobby")
     );
-    let links = node.elements();
-    let resume_position = links
-        .iter()
-        .position(|element| element.attribute("aria-label") == Some("Resume Keep"))
-        .expect("resume link position");
-    let play_position = links
-        .iter()
-        .position(|element| element.on_click == Some(Intent::PlayNow))
-        .expect("play button position");
-    assert!(resume_position < play_position);
+    // With a table open, Resume is the one way in: no second Play now.
+    assert!(
+        !node
+            .elements()
+            .iter()
+            .any(|element| element.attribute("aria-label")
+                == Some("Play now (opens the game launcher in a new tab)"))
+    );
 }
 
 #[test]
@@ -787,12 +786,21 @@ fn dashboard_lists_the_catalog_adventures_with_titles_pictures_and_a_play_button
     let play = node
         .elements()
         .into_iter()
-        .find(|element| element.attribute("aria-label") == Some("Play Town to Tomb"))
-        .expect("a play button");
+        .find(|element| {
+            element.attribute("aria-label")
+                == Some("Play Town to Tomb (opens the game launcher in a new tab)")
+        })
+        .expect("a play link");
     assert_eq!(element_text(play), "Play");
+    // The game launcher's Play now tab, with this page's key; the click only takes a fresh key.
+    assert_eq!(
+        play.attribute("href"),
+        Some("/app/launcher/new?adventure=town-to-tomb&operation=play")
+    );
+    assert_eq!(play.attribute("target"), Some("_blank"));
     assert_eq!(
         play.on_click,
-        Some(Intent::PlayAdventure("town-to-tomb".to_owned()))
+        Some(Intent::LauncherOpened("play".to_owned()))
     );
     // The disclosure is said once, above the cards: pressing Play approves nothing.
     assert_eq!(text.matches(crate::copy::ADVENTURE_DISCLOSURE).count(), 1);
@@ -817,9 +825,10 @@ fn dashboard_keeps_play_now_available_without_a_wizard_catalog() {
         });
     }
     let node = view(&model);
-    assert!(
-        find_button(&node, "Play now").is_some_and(|button| button.attribute("disabled").is_none())
-    );
+    assert!(find_link(&node, "Play now").is_some_and(|link| {
+        link.attribute("href") == Some("/app/launcher/new?operation=play")
+            && link.attribute("target") == Some("_blank")
+    }));
     assert!(node.text_content().contains("shown first"));
 }
 
@@ -916,15 +925,32 @@ fn dashboard_with_no_campaigns_shows_the_empty_state_and_a_room_code_link() {
 
 #[test]
 fn dashboard_offers_play_now_only_when_the_account_is_verified() {
-    let mut model = model_with(Screen::Dashboard(dashboard_screen()), true);
+    // No table open, so Play now is offered.
+    let mut screen = dashboard_screen();
+    screen.campaigns = Remote::Ready(DashboardView {
+        adventures: Vec::new(),
+        campaigns: Vec::new(),
+        can_create: true,
+    });
+    let mut model = model_with(Screen::Dashboard(screen), true);
     model.play_operation = Remote::Ready("play".to_owned());
     let tree = view(&model);
-    let play = tree
-        .elements()
-        .into_iter()
-        .find(|element| element.on_click == Some(Intent::PlayNow))
-        .unwrap();
-    assert!(play.attribute("disabled").is_none());
+    let play_now = |tree: &Node| {
+        tree.elements()
+            .into_iter()
+            .find(|element| {
+                element.attribute("aria-label")
+                    == Some("Play now (opens the game launcher in a new tab)")
+            })
+            .cloned()
+            .expect("Play now")
+    };
+    let play = play_now(&tree);
+    assert_eq!(play.tag, "a");
+    assert_eq!(
+        play.on_click,
+        Some(Intent::LauncherOpened("play".to_owned()))
+    );
     model.session = Remote::Ready(SessionView {
         account: Some(AccountView {
             email: "ana@example.com".to_owned(),
@@ -937,13 +963,12 @@ fn dashboard_offers_play_now_only_when_the_account_is_verified() {
         google_enabled: false,
         dev_sign_in: None,
     });
-    let tree = view(&model);
-    let play = tree
-        .elements()
-        .into_iter()
-        .find(|element| element.on_click == Some(Intent::PlayNow))
-        .unwrap();
-    assert!(play.attribute("disabled").is_some());
+    // An unverified account sees Play now as an unavailable link that goes nowhere.
+    let play = play_now(&view(&model));
+    assert_eq!(play.tag, "span");
+    assert_eq!(play.attribute("role"), Some("link"));
+    assert_eq!(play.attribute("aria-disabled"), Some("true"));
+    assert_eq!(play.attribute("href"), None);
 }
 
 #[test]
@@ -2183,23 +2208,54 @@ fn customer_screens_use_no_jargon_for_credit() {
 }
 
 #[test]
-fn the_replace_offer_shows_only_for_a_lobby_that_has_not_started() {
-    let conflict = |started: bool| {
+fn the_launcher_tab_offers_to_close_only_a_table_that_has_not_started() {
+    // The tab opened from an adventure's Play, its press refused because a table is open; the
+    // dashboard read after the refusal names that table.
+    let offer = |refusal: crate::wire::Refusal| {
         let mut model = model_with(Screen::Dashboard(dashboard_screen()), true);
-        model.play_operation = Remote::Ready("play".to_owned());
-        model.play_adventure = Some("town-to-tomb".to_owned());
-        model.play_now = crate::state::Submit::Refused(crate::wire::ApiError::refused(
-            crate::wire::Refusal::TableAlreadyOpen,
-        ));
-        if let Screen::Dashboard(screen) = &mut model.screen
-            && let Remote::Ready(lobby) = &mut screen.resume_lobby
-        {
-            lobby.has_started = started;
-        }
-        view(&model).text_content()
+        model.update(crate::state::Msg::LocationChanged(Route::launcher_new(
+            Some("town-to-tomb".to_owned()),
+            Some("0a".to_owned()),
+            None,
+        )));
+        model.update(crate::state::Msg::LauncherKeyChecked {
+            operation: "0a".to_owned(),
+            is_kept: false,
+        });
+        model.play_now = Submit::Refused(crate::wire::ApiError::refused(refusal));
+        let mut dashboard = match &dashboard_screen().campaigns {
+            Remote::Ready(view) => view.clone(),
+            _ => unreachable!("the sample dashboard is loaded"),
+        };
+        dashboard.adventures = vec![crate::wire_campaign::AdventureOption {
+            adventure_id: "town-to-tomb".to_owned(),
+            name: "Town to Tomb".to_owned(),
+            summary: String::new(),
+            picture_url: String::new(),
+            min_seats: 1,
+            max_seats: 2,
+            is_default: false,
+            ratings: Vec::new(),
+            rules_text: String::new(),
+        }];
+        model.update(crate::state::Msg::Replied {
+            generation: model.generation,
+            reply: crate::api::Reply::Dashboard(Ok(dashboard)),
+        });
+        view(&model)
     };
-    assert!(conflict(false).contains("Close the open table and start"));
-    assert!(!conflict(true).contains("Close the open table and start"));
+    let open = offer(crate::wire::Refusal::TableAlreadyOpen);
+    let close =
+        find_button(&open, "Close the open table and start Town to Tomb").expect("the close offer");
+    assert_eq!(
+        close.on_click,
+        Some(Intent::ReplaceTableWith("town-to-tomb".to_owned()))
+    );
+    assert!(find_link(&open, "Resume your open table").is_some());
+    // A running table is resumed, never closed.
+    let running = offer(crate::wire::Refusal::TableRunning);
+    assert!(!running.text_content().contains("Close the open table"));
+    assert!(find_link(&running, "Resume your open table").is_some());
 }
 
 #[test]
@@ -2270,63 +2326,33 @@ fn a_running_table_is_continued_not_started_again_and_a_waiting_one_says_what_pl
     let mut model = model_with(Screen::Dashboard(dashboard_screen()), true);
     model.play_operation = Remote::Ready("play".to_owned());
     let node = view(&model);
-    // The campaign's name is the heading; the one primary action is Resume.
+    // The campaign's name is the heading; the one primary action is Resume, in a new tab.
     let heading = node
         .elements()
         .into_iter()
         .find(|element| element.attribute("id") == Some("play-title"))
         .expect("the panel heading");
     assert_eq!(element_text(heading), "Keep");
-    assert!(aria_labelled(&node, "Resume Keep").is_some());
-    // A table that has not started and has a loaded quote: the button names the price it
-    // approves, and its click sends that exact quote for approval.
-    let approve = find_button(&node, "Approve $8.00/hour and continue").expect("approve button");
-    assert_eq!(approve.on_click, Some(Intent::PlayNow));
+    assert!(aria_labelled(&node, "Resume Keep (opens a new tab)").is_some());
+    // A table that has not started: its price is stated, and approved in the lobby, not here.
     assert!(
         node.text_content()
             .contains("Table price: up to $8.00 per active hour")
     );
-    assert!(find_button(&node, "Play now").is_none());
-    let effects = model.update(crate::state::Msg::Intent(Intent::PlayNow));
-    let request = effects
-        .iter()
-        .find_map(|effect| match effect {
-            crate::state::Effect::Api {
-                call: crate::api::ApiCall::PlayNow(request),
-                ..
-            } => Some(request),
-            _ => None,
-        })
-        .expect("the approval is sent");
-    let quote = request
-        .quote
-        .as_ref()
-        .expect("the displayed quote is approved");
-    assert_eq!(quote.hourly_micro_dollars, 8_000_000);
-    assert_eq!(quote.cap_micro_dollars, 25_000_000);
-    assert_eq!(quote.session_id, "session-1");
-    assert!(request.adventure_id.is_none() && request.replace_session_id.is_none());
-    model.play_now = Submit::Idle;
-
-    // No quote loaded: nothing to approve, so no approve button at all.
-    let mut quoteless = model.clone();
-    if let Screen::Dashboard(screen) = &mut quoteless.screen
-        && let Remote::Ready(lobby) = &mut screen.resume_lobby
-    {
-        lobby.funding_note = FundingNote::NoChargeUntilHostStarts;
-    }
-    let node = view(&quoteless);
-    assert!(!node.text_content().contains("Approve"));
-
+    assert!(!node.text_content().contains("Approve $"));
+    assert!(find_link(&node, "Play now").is_none());
     if let Screen::Dashboard(screen) = &mut model.screen
         && let Remote::Ready(lobby) = &mut screen.resume_lobby
     {
         lobby.has_started = true;
     }
     let node = view(&model);
-    assert!(!node.text_content().contains("Approve $"));
-    assert!(find_button(&node, "Play now").is_none());
-    assert!(aria_labelled(&node, "Resume Keep").is_some());
+    assert!(
+        node.text_content()
+            .contains("This table is already running at this price and limit")
+    );
+    assert!(find_link(&node, "Play now").is_none());
+    assert!(aria_labelled(&node, "Resume Keep (opens a new tab)").is_some());
 }
 
 #[test]
@@ -2516,7 +2542,7 @@ fn an_already_approved_price_is_not_offered_for_approval_again() {
     let node = view(&model);
     assert!(!node.text_content().contains("Approve $"));
     assert!(node.text_content().contains("You have approved this price"));
-    assert!(aria_labelled(&node, "Resume Keep").is_some());
+    assert!(aria_labelled(&node, "Resume Keep (opens a new tab)").is_some());
 }
 
 #[test]

@@ -45,6 +45,12 @@ pub enum Route {
     Play {
         session_id: String,
     },
+    /// The game launcher's Play now tab, opened from the dashboard: it presses Play now with the
+    /// key the dashboard kept for it (so a reload repeats the same press, never a second table)
+    /// and then replaces its address with the session's launcher (`Play`) or, when the host must
+    /// still approve the price, the lobby. A key the dashboard did not keep (a link from anywhere
+    /// else) is never pressed by itself: the host presses Start.
+    LauncherNew(Box<LauncherPress>),
     /// An invitation link (token in the fragment) or, without a token, the room-code form.
     Join {
         token: Option<String>,
@@ -52,6 +58,32 @@ pub enum Route {
 
     Admin(AdminRoute),
     NotFound,
+}
+
+/// The press a launcher tab makes (`Route::LauncherNew`), boxed so every route stays small.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LauncherPress {
+    /// The catalog adventure to start; the catalog default when absent.
+    pub adventure: Option<String>,
+    /// The press's key; a fresh one is taken when absent.
+    pub operation: Option<String>,
+    /// The open table this press closes, while a replacement's answer is not known.
+    pub replace: Option<String>,
+}
+
+impl Route {
+    /// The launcher tab's route for this press.
+    pub fn launcher_new(
+        adventure: Option<String>,
+        operation: Option<String>,
+        replace: Option<String>,
+    ) -> Self {
+        Self::LauncherNew(Box::new(LauncherPress {
+            adventure,
+            operation,
+            replace,
+        }))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,6 +152,11 @@ impl Route {
             ["sessions", id, "play"] if is_identifier(id) => Self::Play {
                 session_id: (*id).to_owned(),
             },
+            ["launcher", "new"] => Self::launcher_new(
+                list_value(query, "adventure").filter(|value| is_slug(value)),
+                parameter(query, "operation"),
+                parameter(query, "replace"),
+            ),
             ["join"] => Self::Join { token: token() },
             ["display"] => Self::NotFound,
             ["admin"] => Self::Admin(AdminRoute::Summary),
@@ -162,6 +199,21 @@ impl Route {
             Self::Campaign { campaign_id } => return format!("{APP_BASE}/campaigns/{campaign_id}"),
             Self::Lobby { session_id } => return format!("{APP_BASE}/sessions/{session_id}/lobby"),
             Self::Play { session_id } => return format!("{APP_BASE}/sessions/{session_id}/play"),
+            Self::LauncherNew(press) => {
+                let query: Vec<String> = [
+                    ("adventure", &press.adventure),
+                    ("operation", &press.operation),
+                    ("replace", &press.replace),
+                ]
+                .into_iter()
+                .filter_map(|(key, value)| value.as_ref().map(|value| format!("{key}={value}")))
+                .collect();
+                return if query.is_empty() {
+                    format!("{APP_BASE}/launcher/new")
+                } else {
+                    format!("{APP_BASE}/launcher/new?{}", query.join("&"))
+                };
+            }
             Self::Join { .. } => "join",
             Self::Admin(admin) => return format!("{APP_BASE}/admin{}", admin.tail()),
         };
@@ -195,6 +247,7 @@ impl Route {
             Self::Campaign { .. } => "campaign",
             Self::Lobby { .. } => "lobby",
             Self::Play { .. } => "play",
+            Self::LauncherNew(_) => "launcher_new",
             Self::Join { .. } => "join",
             Self::Admin(_) => "admin",
             Self::NotFound => "not_found",
@@ -233,7 +286,8 @@ impl Route {
             | Self::Share { .. }
             | Self::Campaign { .. }
             | Self::Lobby { .. }
-            | Self::Play { .. } => Audience::Customer,
+            | Self::Play { .. }
+            | Self::LauncherNew(_) => Audience::Customer,
             Self::Admin(_) => Audience::Operator,
         }
     }
@@ -259,14 +313,26 @@ pub(crate) fn is_identifier(text: &str) -> bool {
     !text.is_empty() && text.len() <= 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// One `key=value` from a `&`-separated list, accepted only when the value is an identifier.
-fn parameter(list: &str, key: &str) -> Option<String> {
+/// A catalog adventure id: lowercase letters, digits and single hyphens (`town-to-tomb`).
+fn is_slug(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// One `key=value` from a `&`-separated list, as written.
+fn list_value(list: &str, key: &str) -> Option<String> {
     list.split('&')
         .filter_map(|pair| pair.split_once('='))
         .find(|(name, _)| *name == key)
-        .map(|(_, value)| value)
-        .filter(|value| is_identifier(value))
-        .map(str::to_owned)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// One `key=value` from a `&`-separated list, accepted only when the value is an identifier.
+fn parameter(list: &str, key: &str) -> Option<String> {
+    list_value(list, key).filter(|value| is_identifier(value))
 }
 
 #[cfg(test)]
@@ -300,6 +366,16 @@ mod tests {
                 session_id: "5e".to_owned(),
             },
             Route::Join { token: None },
+            Route::Play {
+                session_id: "5e".to_owned(),
+            },
+            Route::launcher_new(None, None, None),
+            Route::launcher_new(
+                Some("town-to-tomb".to_owned()),
+                Some("0a1b".to_owned()),
+                Some("5e".to_owned()),
+            ),
+            Route::launcher_new(None, Some("0a1b".to_owned()), None),
             Route::Admin(AdminRoute::Summary),
             Route::Admin(AdminRoute::Accounts),
             Route::Admin(AdminRoute::Account {
@@ -316,6 +392,18 @@ mod tests {
             let (path_only, query) = path.split_once('?').unwrap_or((&path, ""));
             assert_eq!(Route::parse(path_only, query, ""), route, "{path}");
         }
+    }
+
+    #[test]
+    fn a_launcher_link_keeps_only_a_catalog_slug_and_a_hex_key() {
+        assert_eq!(
+            Route::parse(
+                "/app/launcher/new",
+                "adventure=Town%20Tomb&operation=zz&replace=../x",
+                ""
+            ),
+            Route::launcher_new(None, None, None)
+        );
     }
 
     #[test]
