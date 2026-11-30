@@ -629,7 +629,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
     }
 
     /// The refusal of a suspended account, logged.
-    fn refuse_suspended(&self, account: df_types::AccountId) -> ServiceError {
+    pub(crate) fn refuse_suspended(&self, account: df_types::AccountId) -> ServiceError {
         audit(
             "account.suspended_refused",
             format!(

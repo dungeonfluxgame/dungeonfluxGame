@@ -376,6 +376,12 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         if attempt.intent == OAuthIntent::Link {
             return Ok(OAuthOutcome::Linked);
         }
+        // Google proved who this is, so the person may be told the account is suspended; no
+        // session is issued and a closing account is not reopened.
+        if account.is_suspended {
+            self.refuse_suspended(account.id);
+            return Ok(OAuthOutcome::Refused(OAuthRefusal::AccountSuspended));
+        }
         if account.status == AccountStatus::Closing {
             if !self.reopen(account.id).await? {
                 return Ok(OAuthOutcome::Refused(OAuthRefusal::AccountUnavailable));

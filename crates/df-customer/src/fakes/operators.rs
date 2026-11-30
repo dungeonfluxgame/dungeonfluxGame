@@ -607,6 +607,13 @@ impl OperatorStore for MemoryOperatorStore {
             return Err(OperatorError::CodeRefused);
         }
         mfa.last_used_step = Some(proof.step);
+        state.reasons.entry(proof.operation).or_insert((
+            proof.target_account,
+            StoredReason {
+                text: proof.reason.as_str().to_owned(),
+                is_redacted: false,
+            },
+        ));
         state.action_proofs.push(OperatorActionProof {
             id: proof.proof,
             basis: proof.basis,

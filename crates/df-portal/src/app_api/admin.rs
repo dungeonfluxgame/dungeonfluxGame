@@ -159,15 +159,42 @@ fn reference(id: &str) -> Result<OperatorAuditTarget, ApiFailure> {
         .map_err(|_| ApiFailure::of(ErrorCode::NotFound))
 }
 
+/// A billing read for the console: its value, or `None` (and `missing` set) when finance answers
+/// unavailable, so the account part still shows and the page says billing data is unavailable
+/// (`planning/admin-controls.md` section 3). Any other error stands.
+fn billing<T>(
+    read: Result<T, super::ports::PortError>,
+    missing: &mut bool,
+) -> Result<Option<T>, ApiFailure> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(super::ports::PortError::Unavailable) => {
+            *missing = true;
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 async fn account_row<S: AccountStore, M: EmailSender, P: Ports>(
     state: &AppApiState<S, M, P>,
     recent: &RecentAccount,
 ) -> Result<AdminAccountRow, ApiFailure> {
-    let (topups, spend, last_activity) = state
-        .ports
-        .finance()
-        .operator_account_totals(recent.id)
-        .await?;
+    let mut billing_unavailable = false;
+    let (topups, spend, last_activity) = billing(
+        state
+            .ports
+            .finance()
+            .operator_account_totals(recent.id)
+            .await,
+        &mut billing_unavailable,
+    )?
+    .unwrap_or((0, 0, None));
+    let balance = billing(
+        state.ports.finance().operator_balance(recent.id).await,
+        &mut billing_unavailable,
+    )?
+    .unwrap_or(0);
     let targets = state
         .ports
         .campaigns()
@@ -183,11 +210,12 @@ async fn account_row<S: AccountStore, M: EmailSender, P: Ports>(
         display_name: None,
         is_verified: recent.is_verified,
         standing: standing_of(recent.status, recent.is_suspended),
-        balance_micro_dollars: state.ports.finance().operator_balance(recent.id).await?,
+        balance_micro_dollars: balance,
         last_activity_at_ms: last_activity,
         lifetime_topups_micro_dollars: topups,
         lifetime_spend_micro_dollars: spend,
         campaign_names: targets.iter().map(|target| target.name.clone()).collect(),
+        billing_unavailable,
     })
 }
 
@@ -293,8 +321,13 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
         last_event: None,
         is_suspended: record.is_suspended,
     };
-    let (ledger, refundable_lots) = state.ports.finance().operator_ledger(id).await?;
     let row = account_row(&state, recent).await?;
+    let mut billing_unavailable = row.billing_unavailable;
+    let (ledger, refundable_lots) = billing(
+        state.ports.finance().operator_ledger(id).await,
+        &mut billing_unavailable,
+    )?
+    .unwrap_or_default();
     let suspension = match state.service.staff_suspension(id).await? {
         Some(open) => {
             let by = state
@@ -307,12 +340,7 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
                 operation: ids::hex(open.operation.as_bytes()),
                 suspended_at_ms: open.suspended_at_ms,
                 suspended_by: by,
-                reason: state
-                    .ports
-                    .operators()
-                    .reason(open.operation)
-                    .await?
-                    .unwrap_or_default(),
+                reason: state.ports.operators().reason(open.operation).await?,
             })
         }
         None => None,
@@ -337,18 +365,20 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
             })
             .await?;
     }
-    let overview = state
-        .ports
-        .finance()
-        .overview(id, recent.is_verified)
-        .await?;
+    let overview = billing(
+        state.ports.finance().overview(id, recent.is_verified).await,
+        &mut billing_unavailable,
+    )?;
     let targets = state
         .ports
         .campaigns()
         .funding_targets(id)
         .await
         .unwrap_or_default();
-    let funding = state.ports.finance().funding(id, &targets).await?;
+    let funding = billing(
+        state.ports.finance().funding(id, &targets).await,
+        &mut billing_unavailable,
+    )?;
     let play = state
         .ports
         .campaigns()
@@ -368,24 +398,38 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
             next_cursor: None,
             total: 0,
         });
-    let statements = state
-        .ports
-        .finance()
-        .statements_filtered(id, df_account_app::wire::StatementFilter::All, &[], None)
-        .await?;
-    let all_audit = state.ports.operators().audit().await?;
-    let account_audit: Vec<AuditRow> = all_audit
-        .into_iter()
-        .filter(|row| row.target.contains(&account_id))
-        .collect();
-    let disputes: Vec<df_account_app::wire::DisputeRow> = state
-        .ports
-        .finance()
-        .disputes()
-        .await?
-        .into_iter()
-        .filter(|dispute| dispute.account_id == account_id)
-        .collect();
+    let statements = billing(
+        state
+            .ports
+            .finance()
+            .statements_filtered(id, df_account_app::wire::StatementFilter::All, &[], None)
+            .await,
+        &mut billing_unavailable,
+    )?;
+    // The account's audit rows (with their reasons) only for staff who may read the audit log.
+    let account_audit: Vec<AuditRow> = if operator
+        .capabilities
+        .contains(&OperatorCapability::AuditInspect)
+    {
+        state
+            .ports
+            .operators()
+            .audit()
+            .await?
+            .into_iter()
+            .filter(|row| row.target.contains(&account_id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let disputes: Vec<df_account_app::wire::DisputeRow> = billing(
+        state.ports.finance().disputes().await,
+        &mut billing_unavailable,
+    )?
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|dispute| dispute.account_id == account_id)
+    .collect();
     reply(AdminAccountDetail {
         account: row,
         ledger,
@@ -418,21 +462,37 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
             .collect(),
         play_sessions: play.sessions,
         assets: assets.assets,
-        balance: Some(overview.balance),
-        campaign_funding: funding.campaigns,
+        balance: overview.map(|overview| overview.balance),
+        campaign_funding: funding.map(|funding| funding.campaigns).unwrap_or_default(),
         disputes,
         audit: account_audit,
-        statement_totals: statements.totals,
-        monthly: statements.monthly,
+        statement_totals: statements
+            .as_ref()
+            .map(|statements| statements.totals)
+            .unwrap_or_default(),
+        monthly: statements
+            .map(|statements| statements.monthly)
+            .unwrap_or_default(),
         suspension,
+        billing_unavailable,
     })
 }
 
 /// What a staff action's effect did (`planning/admin-controls.md` section 3, step 4).
 enum Effect {
     Applied(ActionOutcome),
-    /// Nothing changed and nothing is recorded; the proof expires unused.
+    /// Nothing changed; recorded as refused.
     Refused(ApiFailure),
+}
+
+/// What an effect acts on: the target, the operation id, who acts, and whether an earlier
+/// attempt of this operation was admitted and did not finish (its effect may have applied).
+#[derive(Clone, Copy)]
+struct ActionScope {
+    target: AccountId,
+    operation: OperationId,
+    by: AccountId,
+    is_retry: bool,
 }
 
 /// One staff action as the request gave it.
@@ -459,7 +519,7 @@ async fn staff_action<S: AccountStore, M: EmailSender, P: Ports, F, Fut>(
     effect: F,
 ) -> ApiResult<AdminActionView>
 where
-    F: FnOnce(AccountId, OperationId, AccountId) -> Fut,
+    F: FnOnce(ActionScope) -> Fut,
     Fut: std::future::Future<Output = Result<Effect, ServiceError>>,
 {
     let (capability, power) = spec.capability;
@@ -490,7 +550,13 @@ where
         }
         ActionAdmission::Ready(ticket) => ticket,
     };
-    match effect(target, operation, operator.account).await {
+    let scope = ActionScope {
+        target,
+        operation,
+        by: operator.account,
+        is_retry: ticket.is_retry(),
+    };
+    match effect(scope).await {
         Ok(Effect::Applied(outcome)) => {
             let audit_id = operators
                 .finish_action(ticket, OperatorAuditOutcome::Applied)
@@ -498,7 +564,14 @@ where
                 .map_err(|_| ApiFailure::of(ErrorCode::UnknownOutcome))?;
             reply(AdminActionView { audit_id, outcome })
         }
-        Ok(Effect::Refused(failure)) => Err(failure),
+        Ok(Effect::Refused(failure)) => {
+            // Recorded as refused, which uses up the admission: the same request is not run
+            // again later without a code.
+            let _recorded = operators
+                .finish_action(ticket, OperatorAuditOutcome::Refused)
+                .await;
+            Err(failure)
+        }
         Err(ServiceError::Unknown) => {
             // Recorded as unknown (final): staff check the account before a new operation.
             let _recorded = operators
@@ -532,7 +605,13 @@ pub(super) async fn suspend<S: AccountStore, M: EmailSender, P: Ports>(
             code: Some(&body.code),
             inputs: Vec::new(),
         },
-        |target, operation, by| async move {
+        |scope| async move {
+            let ActionScope {
+                target,
+                operation,
+                by,
+                ..
+            } = scope;
             Ok(match service.staff_suspend(target, operation, by).await? {
                 SuspendOutcome::Suspended { .. } | SuspendOutcome::Replayed => {
                     Effect::Applied(ActionOutcome::Done)
@@ -570,7 +649,13 @@ pub(super) async fn unsuspend<S: AccountStore, M: EmailSender, P: Ports>(
             code: Some(&body.code),
             inputs: suspension.as_bytes().to_vec(),
         },
-        |target, operation, by| async move {
+        |scope| async move {
+            let ActionScope {
+                target,
+                operation,
+                by,
+                ..
+            } = scope;
             Ok(
                 match service
                     .staff_unsuspend(target, suspension, operation, by)
@@ -612,11 +697,17 @@ pub(super) async fn sign_out_everywhere<S: AccountStore, M: EmailSender, P: Port
             code: Some(&body.code),
             inputs: vec![u8::from(send_reset)],
         },
-        |target, _, by| async move {
-            service
-                .staff_sign_out_everywhere(target, by, send_reset)
-                .await?;
-            Ok(Effect::Applied(ActionOutcome::Done))
+        |scope| async move {
+            let (target, by) = (scope.target, scope.by);
+            Ok(Effect::Applied(
+                match service
+                    .staff_sign_out_everywhere(target, by, send_reset)
+                    .await?
+                {
+                    None | Some(StaffResend::Sent) => ActionOutcome::Done,
+                    Some(_) => ActionOutcome::DoneLinkNotSent,
+                },
+            ))
         },
     )
     .await
@@ -645,7 +736,8 @@ pub(super) async fn resend_link<S: AccountStore, M: EmailSender, P: Ports>(
             code: None,
             inputs: vec![u8::from(link == StaffLink::PasswordReset)],
         },
-        |target, _, _| async move {
+        |scope| async move {
+            let target = scope.target;
             Ok(match service.staff_resend(target, link).await? {
                 StaffResend::Sent => Effect::Applied(ActionOutcome::Done),
                 StaffResend::AlreadyVerified => {
@@ -683,11 +775,13 @@ pub(super) async fn revoke_account_session<S: AccountStore, M: EmailSender, P: P
             code: Some(&body.code),
             inputs: session.as_bytes().to_vec(),
         },
-        |target, _, by| async move {
-            // Another account's session id matches nothing: not found, as for any other.
+        |scope| async move {
+            let (target, by) = (scope.target, scope.by);
+            // Another account's session id matches nothing: not found, as for any other. A retry
+            // of an admitted attempt that finds nothing left to end applied the first time.
             Ok(
                 match service.staff_revoke_session(target, session, by).await? {
-                    0 => Effect::Refused(ApiFailure::of(ErrorCode::NotFound)),
+                    0 if !scope.is_retry => Effect::Refused(ApiFailure::of(ErrorCode::NotFound)),
                     _ => Effect::Applied(ActionOutcome::Done),
                 },
             )
@@ -723,7 +817,13 @@ async fn set_asset_hold<S: AccountStore, M: EmailSender, P: Ports>(
             code: Some(&body.code),
             inputs: asset_id.into_bytes(),
         },
-        |target, operation, by| async move {
+        |scope| async move {
+            let ActionScope {
+                target,
+                operation,
+                by,
+                ..
+            } = scope;
             let act = OperatorAct {
                 operator: by,
                 reason: reason_text,

@@ -35,7 +35,10 @@ pub(super) fn suspension_banner(
             suspension.suspended_by,
             money::date_time(suspension.suspended_at_ms, offset_east_minutes)
         )))
-        .child(el("p").text(format!("Reason: {}", suspension.reason)));
+        .child(el("p").text(match &suspension.reason {
+            Some(reason) => format!("Reason: {reason}"),
+            None => "No reason was recorded.".to_owned(),
+        }));
     if can(operator, OperatorCapability::AccountRestriction) {
         banner = banner.child(button(
             "End the suspension",

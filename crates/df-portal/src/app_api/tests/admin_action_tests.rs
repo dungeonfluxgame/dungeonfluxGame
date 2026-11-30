@@ -317,3 +317,91 @@ async fn self_staff_and_unallowed_actions_are_refused_and_links_resend_without_a
         .await;
     assert_eq!(mine.json()["refusal"], json!("staff_action_on_self"));
 }
+
+#[tokio::test]
+async fn a_refused_action_is_recorded_and_its_retry_is_not_run_without_a_code() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let first = console.staff.operation().await;
+    let code = console.code().await;
+    let done = console
+        .act(
+            "suspend",
+            json!({"operation": first, "reason": "Spam", "code": code}),
+        )
+        .await;
+    assert_eq!(done.json()["outcome"], json!("done"), "{}", done.body);
+    // A second suspension (another page) is refused: already suspended.
+    let second = console.staff.operation().await;
+    let code = console.code().await;
+    let body = json!({"operation": second, "reason": "Spam again", "code": code});
+    let refused = console.act("suspend", body).await;
+    assert_eq!(refused.json()["refusal"], json!("suspension_changed"));
+    // Its retry without a code does not run again.
+    let retry = console
+        .act(
+            "suspend",
+            json!({"operation": second, "reason": "Spam again", "code": ""}),
+        )
+        .await;
+    assert_eq!(
+        retry.json()["refusal"],
+        json!("staff_action_refused_before"),
+        "{}",
+        retry.body
+    );
+    let log = console.staff.get("/app/api/admin/audit").await.json();
+    assert!(
+        log.as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["reason"] == "Spam again")
+    );
+}
+
+#[tokio::test]
+async fn a_session_revoke_admitted_before_a_crash_finishes_on_retry() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let detail = console.detail().await;
+    let session_id = detail["sessions"][0]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let body = json!({"session_id": session_id, "operation": operation,
+                      "reason": "Lost phone", "code": code});
+    let done = console.act("sessions/revoke", body).await;
+    assert_eq!(done.json()["outcome"], json!("done"), "{}", done.body);
+    // The same request again (as after a lost answer) returns the first row, without a code.
+    let again = console
+        .act(
+            "sessions/revoke",
+            json!({"session_id": session_id, "operation": operation,
+                   "reason": "Lost phone", "code": ""}),
+        )
+        .await;
+    assert_eq!(again.json()["audit_id"], done.json()["audit_id"]);
+}
+
+#[tokio::test]
+async fn the_account_page_works_without_billing_data_and_says_so() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    harness.ports.finance.fail_operator_reads(true);
+    let detail = console.detail().await;
+    assert_eq!(detail["billing_unavailable"], json!(true), "{detail}");
+    assert_eq!(detail["account"]["billing_unavailable"], json!(true));
+    assert_eq!(detail["account"]["standing"], json!("active"));
+    // Staff actions still work.
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let done = console
+        .act(
+            "suspend",
+            json!({"operation": operation, "reason": "Spam", "code": code}),
+        )
+        .await;
+    assert_eq!(done.json()["outcome"], json!("done"), "{}", done.body);
+}

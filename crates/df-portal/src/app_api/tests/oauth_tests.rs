@@ -335,3 +335,73 @@ async fn google_callback_signs_up_verified_clears_cookie_and_refuses_replay_or_b
         assert_eq!(refused.headers[header::CACHE_CONTROL], "no-store");
     }
 }
+
+/// Google sign-in of a suspended account is refused as suspended and issues no session
+/// (`planning/admin-controls.md` section 4).
+#[tokio::test]
+async fn google_sign_in_of_a_suspended_account_is_refused_without_a_session() {
+    use df_customer::AccountStore;
+    let harness = Harness::with_google().await;
+    async fn google_round(harness: &Harness) -> Reply {
+        {
+            let session = harness
+                .send(
+                    Request::builder()
+                        .uri("/app/api/session")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await;
+            let csrf = session.json()["csrf"].as_str().unwrap().to_owned();
+            let started = start(harness, &csrf, &cookies(&session), ORIGIN, true).await;
+            let callback = started.headers[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .strip_prefix(ORIGIN)
+                .unwrap()
+                .to_owned();
+            harness
+                .send(
+                    Request::builder()
+                        .uri(callback)
+                        .header(header::COOKIE, cookies(&started))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+        }
+    }
+    let first = google_round(&harness).await;
+    let signed_in = harness
+        .send(
+            Request::builder()
+                .uri("/app/api/session")
+                .header(header::COOKIE, cookies(&first))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    let email = signed_in.json()["account"]["email"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let account = harness
+        .accounts
+        .account_by_email(&email)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let staff = df_types::AccountId::from_bytes(&[0x5a; 16]).unwrap();
+    harness
+        .service
+        .staff_suspend(account, harness.service.new_operation().unwrap(), staff)
+        .await
+        .unwrap();
+    let again = google_round(&harness).await;
+    assert_eq!(
+        again.headers[header::LOCATION],
+        "/app/oauth/error/account_suspended"
+    );
+    assert!(again.set_cookie("__Host-df_session").is_none());
+}

@@ -385,6 +385,10 @@ pub async fn begin_staff_action<A: AccountStore, S: df_customer::operator_ports:
         ActionStart::Replayed(record) if record.event.outcome == OperatorAuditOutcome::Unknown => {
             Err(PortError::UnknownOutcome)
         }
+        // Refused before, recorded as refused: nothing changed, and nothing runs again.
+        ActionStart::Replayed(record) if record.event.outcome == OperatorAuditOutcome::Refused => {
+            Err(PortError::Refused(Refusal::StaffActionRefusedBefore))
+        }
         ActionStart::Replayed(record) => Ok(ActionAdmission::Replayed {
             audit_id: record.id.0.to_string(),
         }),

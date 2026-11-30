@@ -127,6 +127,8 @@ pub enum Refusal {
     SuspensionChanged,
     /// Re-send: the address is already verified.
     AlreadyVerifiedAddress,
+    /// Staff action: this request was refused before and nothing changed; start a new one.
+    StaffActionRefusedBefore,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -895,6 +897,9 @@ pub struct AdminAccountRow {
     pub lifetime_spend_micro_dollars: u64,
     #[serde(default)]
     pub campaign_names: Vec<String>,
+    /// The billing reads answered unavailable: the amounts above are not known (shown as such).
+    #[serde(default)]
+    pub billing_unavailable: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -948,6 +953,10 @@ pub struct AdminAccountDetail {
     /// The open staff suspension, if any.
     #[serde(default)]
     pub suspension: Option<SuspensionView>,
+    /// The billing reads answered unavailable: ledger, balance, funding, statements and disputes
+    /// are empty because they are not known, not because there are none.
+    #[serde(default)]
+    pub billing_unavailable: bool,
 }
 
 /// An account's open suspension, for the console banner.
@@ -958,8 +967,8 @@ pub struct SuspensionView {
     pub suspended_at_ms: u64,
     /// The staff member, masked.
     pub suspended_by: String,
-    /// From the reason store.
-    pub reason: String,
+    /// From the reason store; `None` if it was never recorded.
+    pub reason: Option<String>,
 }
 
 /// `POST admin/accounts/{id}/suspend` and `.../sign-out-everywhere`: a staff action with its
@@ -1106,6 +1115,9 @@ pub enum ActionOutcome {
     Done,
     /// Sent to the processor; the final status arrives by webhook.
     Pending,
+    /// Signed out everywhere, but the reset link was not sent (the account's own sending limit,
+    /// or no address).
+    DoneLinkNotSent,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

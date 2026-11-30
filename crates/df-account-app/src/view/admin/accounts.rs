@@ -184,13 +184,25 @@ fn account_table(rows: &[AdminAccountRow]) -> Node {
                 text(row.display_name.as_deref().unwrap_or("Not set")),
                 verified_pill(row.is_verified),
                 standing_pill(row.standing),
-                text(money::balance(row.balance_micro_dollars)),
-                text(money::balance(row.lifetime_topups_micro_dollars)),
-                text(money::charge(row.lifetime_spend_micro_dollars)),
+                text(billed(row, money::balance(row.balance_micro_dollars))),
+                text(billed(
+                    row,
+                    money::balance(row.lifetime_topups_micro_dollars),
+                )),
+                text(billed(row, money::charge(row.lifetime_spend_micro_dollars))),
             ]
         })
         .collect();
     data_table("Accounts found", &columns, body)
+}
+
+/// An amount, or "Unavailable" when the billing reads were (never a made-up zero).
+fn billed(row: &AdminAccountRow, amount: String) -> String {
+    if row.billing_unavailable {
+        "Unavailable".to_owned()
+    } else {
+        amount
+    }
 }
 
 fn section(title: &str) -> Element {
@@ -295,6 +307,16 @@ fn account_body(
             screen.tab,
         ));
     let mut body = el("div").class("stack");
+    if detail.billing_unavailable {
+        body = body.child(
+            el("div")
+                .class("panel panel-warn")
+                .attr("role", "status")
+                .child(el("p").text(
+                    "Billing data unavailable: the balance, ledger, funding, statements and                      disputes could not be read, so they are not shown. The account details and                      staff actions below are current.",
+                )),
+        );
+    }
     if let Some(banner) = super::actions::suspension_banner(detail, operator, offset_east_minutes) {
         body = body.child(banner);
     }
@@ -323,7 +345,10 @@ fn account_body(
                     },
                 ),
                 fact("Standing", standing_words(account.standing)),
-                fact("Balance", money::balance(account.balance_micro_dollars)),
+                fact(
+                    "Balance",
+                    billed(account, money::balance(account.balance_micro_dollars)),
+                ),
                 fact(
                     "Account created",
                     if detail.created_at_ms == 0 {

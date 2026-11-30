@@ -75,6 +75,37 @@ pub(super) async fn record_action_proof(
         )
         .await
         .map_err(storage_error)?;
+    insert_reason(
+        transaction,
+        proof.operation,
+        proof.target_account,
+        &proof.reason,
+        now_ms,
+    )
+    .await
+}
+
+/// Keeps an action's reason under its operation id; a repeat keeps the first.
+async fn insert_reason(
+    transaction: &Transaction<'_>,
+    operation: OperationId,
+    target_account: AccountId,
+    reason: &OperatorReason,
+    now_ms: u64,
+) -> Result<(), OperatorError> {
+    transaction
+        .execute(
+            "INSERT INTO accounts.operator_reason (operation_id, target_account, reason, \
+            recorded_at_ms) VALUES ($1, $2, $3, $4) ON CONFLICT (operation_id) DO NOTHING",
+            &[
+                &&operation.as_bytes()[..],
+                &&target_account.as_bytes()[..],
+                &reason.as_str(),
+                &signed(now_ms)?,
+            ],
+        )
+        .await
+        .map_err(storage_error)?;
     Ok(())
 }
 
@@ -181,19 +212,14 @@ pub(super) async fn finish_action(
         )
         .await
         .map_err(storage_error)?;
-    transaction
-        .execute(
-            "INSERT INTO accounts.operator_reason (operation_id, target_account, reason, \
-            recorded_at_ms) VALUES ($1, $2, $3, $4) ON CONFLICT (operation_id) DO NOTHING",
-            &[
-                &operation,
-                &&finish.target_account.as_bytes()[..],
-                &finish.reason.as_str(),
-                &signed(now_ms)?,
-            ],
-        )
-        .await
-        .map_err(storage_error)?;
+    insert_reason(
+        transaction,
+        finish.audit.operation,
+        finish.target_account,
+        &finish.reason,
+        now_ms,
+    )
+    .await?;
     let id = append_operator_audit(transaction, finish.operator, &finish.audit).await?;
     Ok(OperatorAuditRecord {
         id,

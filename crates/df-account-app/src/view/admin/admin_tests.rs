@@ -139,6 +139,7 @@ fn account_row() -> AdminAccountRow {
         lifetime_topups_micro_dollars: 20_000_000,
         lifetime_spend_micro_dollars: 7_650_001,
         campaign_names: vec!["The Sunken Keep".to_owned()],
+        billing_unavailable: false,
     }
 }
 
@@ -189,6 +190,7 @@ fn detail() -> AdminAccountDetail {
         statement_totals: crate::wire::StatementTotals::default(),
         monthly: Vec::new(),
         suspension: None,
+        billing_unavailable: false,
     }
 }
 

@@ -724,7 +724,8 @@ pub const REASON_IN_STORE: &str = "recorded in the reason store";
 
 /// A staff action's accepted code: under the authenticator row's lock the code's step must be
 /// later than the last one used (`CodeRefused` otherwise); it becomes the last used step and the
-/// proof is stored, unconsumed, until `expires_at_ms`.
+/// proof is stored, unconsumed, until `expires_at_ms`, with the reason in the reason store under
+/// the operation id (so the effect's rows can refer to it before the audit row exists).
 #[derive(Clone, Debug)]
 pub struct NewActionProof {
     pub proof: OperationId,
@@ -735,6 +736,8 @@ pub struct NewActionProof {
     pub fingerprint: OperatorFingerprint,
     pub step: u64,
     pub expires_at_ms: u64,
+    pub target_account: AccountId,
+    pub reason: OperatorReason,
 }
 
 /// The end of a staff action, in one transaction: its proof (if any) consumed, its audit row

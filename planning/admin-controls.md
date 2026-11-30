@@ -175,3 +175,27 @@ first outcome without a code; a crash between effect and audit finishes on retry
 sign-in on all three paths, existing sessions at once and the second step; reasons redacted on delete;
 reverse refuses a superseded state; audit rows for each with session basis. Browser: each phase's
 actions at 1280 and 375 px.
+
+## 11. As built: phase A (2026-11-30)
+
+Differences from the text above, after the critic review of the build:
+- Suspension is checked by the customer service wherever a session is issued (password,
+  provider, verify-and-set-password, Google) and before a closing account is reopened, and on
+  every authenticated request; the store does not refuse the insert itself, so a session created
+  in a race with a suspension is unusable at once rather than never created.
+- The reason is kept with the action proof when the code is accepted (step 3), so an effect's rows
+  can refer to it; re-send links keeps it with the audit row.
+- A refused effect (for example "already suspended" from a stale page) is recorded with outcome
+  `Refused`, which uses up the admission; its retry answers "refused before" and runs nothing.
+- A retry of an admitted single-session revoke that finds the session already ended counts as
+  applied (the first attempt ended it).
+- The account page reads billing data optionally: when finance answers unavailable (hosted today)
+  it shows the account part, the staff actions and "Billing data unavailable".
+- An account's audit rows on its page need `AuditInspect`, like the audit log.
+
+Known gaps, tracked: sign out everywhere is idempotent by nature, not by operation id (a retry
+after a crash also ends sessions created since and mails the reset again); its confirm step does
+not yet show the last email-change date or say what a Google-only account receives; the hourly
+cap's lock is per process (each action still needs its own code step); two concurrent re-sends
+under one operation id both send; the account page's audit rows come from the newest 100 across
+all accounts; portrait hold on hosted uses up a code before answering unavailable.

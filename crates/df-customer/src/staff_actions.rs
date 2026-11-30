@@ -77,9 +77,17 @@ pub struct ActionTicket {
     request: StaffActionRequest,
     basis: OperatorSessionBasis,
     fingerprint: OperatorFingerprint,
+    /// An earlier attempt was admitted and did not finish: its effect may already have applied.
+    is_retry: bool,
 }
 
 impl ActionTicket {
+    /// Whether an earlier attempt of this operation was admitted and did not finish, so the
+    /// effect may already have applied (an effect that finds nothing left to do then applied).
+    pub fn is_retry(&self) -> bool {
+        self.is_retry
+    }
+
     pub fn target(&self) -> AccountId {
         self.request.target
     }
@@ -125,6 +133,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             request,
             basis,
             fingerprint,
+            is_retry: false,
         };
         if !ticket.request.needs_code() {
             return Ok(ActionStart::Ready(ticket));
@@ -178,6 +187,8 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
                     fingerprint,
                     step,
                     expires_at_ms: now_ms + STAFF_ACTION_PROOF_MS,
+                    target_account: ticket.request.target,
+                    reason: ticket.request.reason.clone(),
                 },
                 now_ms,
             )
@@ -262,6 +273,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             request: request.clone(),
             basis: proof.basis,
             fingerprint,
+            is_retry: true,
         })))
     }
 

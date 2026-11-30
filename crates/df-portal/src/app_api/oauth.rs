@@ -277,6 +277,7 @@ pub(super) async fn error(Path(reason): Path<String>) -> Response {
             "Confirm it is you again with Google before continuing. A fresh authentication within five minutes is required."
         }
         "last_sign_in_method" => "Google is your only sign-in method, so it cannot be removed.",
+        "account_suspended" => "This account is suspended. Contact support.",
         "unavailable" | "disabled" | "throttled" => {
             "Google sign-in is temporarily unavailable. Please try again later."
         }

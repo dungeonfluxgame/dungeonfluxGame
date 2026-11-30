@@ -22,6 +22,7 @@ fn account_row() -> AdminAccountRow {
         lifetime_topups_micro_dollars: 20_000_000,
         lifetime_spend_micro_dollars: 0,
         campaign_names: Vec::new(),
+        billing_unavailable: false,
     }
 }
 
@@ -60,6 +61,7 @@ fn account_model() -> Model {
             statement_totals: crate::wire::StatementTotals::default(),
             monthly: Vec::new(),
             suspension: None,
+            billing_unavailable: false,
         })),
     );
     issue(&mut model, OperationSlot::Primary, "op-refund");

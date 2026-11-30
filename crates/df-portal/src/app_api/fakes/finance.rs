@@ -73,6 +73,8 @@ pub(super) struct Pace {
 const MAXIMUM_CANCELLED_SESSIONS: usize = 1_024;
 
 pub(super) struct State {
+    /// The operator billing reads answer unavailable, as hosted's do today (tests only).
+    operator_reads_unavailable: bool,
     cancelled_host_sessions: HashSet<SessionId>,
     cancelled_order: std::collections::VecDeque<SessionId>,
     pub host_sessions:
@@ -109,6 +111,18 @@ impl State {
 }
 
 impl FakeFinance {
+    /// Makes the operator billing reads (totals, balance, ledger, disputes) answer unavailable.
+    pub fn fail_operator_reads(&self, fail: bool) {
+        lock(&self.state).operator_reads_unavailable = fail;
+    }
+
+    fn operator_reads(&self) -> PortResult<()> {
+        if lock(&self.state).operator_reads_unavailable {
+            return Err(crate::app_api::ports::PortError::Unavailable);
+        }
+        Ok(())
+    }
+
     /// Installs a customer-safe host quote in a local fixture, without moving credit.
     pub fn seed_host_credit(
         &self,
@@ -183,6 +197,7 @@ impl FakeFinance {
             ledger: Arc::default(),
             clock,
             state: Arc::new(Mutex::new(State {
+                operator_reads_unavailable: false,
                 cancelled_host_sessions: HashSet::new(),
                 cancelled_order: std::collections::VecDeque::new(),
                 host_sessions: HashMap::new(),
@@ -939,6 +954,7 @@ impl FinancePort for FakeFinance {
         &self,
         account: AccountId,
     ) -> PortResult<(u64, u64, Option<u64>)> {
+        self.operator_reads()?;
         let mut state = lock(&self.state);
         let wallet = state.wallet(account);
         let totals = totals_of(&wallet.lines);
@@ -959,6 +975,7 @@ impl FinancePort for FakeFinance {
     }
 
     async fn operator_balance(&self, account: AccountId) -> PortResult<u64> {
+        self.operator_reads()?;
         Ok(self.balance_now(account))
     }
 
@@ -966,6 +983,7 @@ impl FinancePort for FakeFinance {
         &self,
         account: AccountId,
     ) -> PortResult<(Vec<LedgerEntry>, Vec<RefundableLot>)> {
+        self.operator_reads()?;
         Ok(self.ledger_now(account))
     }
 
@@ -990,6 +1008,7 @@ impl FinancePort for FakeFinance {
     }
 
     async fn disputes(&self) -> PortResult<Vec<DisputeRow>> {
+        self.operator_reads()?;
         Ok(lock(&self.state).disputes.clone())
     }
 

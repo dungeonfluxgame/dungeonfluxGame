@@ -256,6 +256,9 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
             "The suspension has changed since you opened this page. Reload it and check again."
         }
         Refusal::AlreadyVerifiedAddress => "This address is already verified. Nothing was sent.",
+        Refusal::StaffActionRefusedBefore => {
+            "This request was refused before and nothing changed. Reload the page and start again."
+        }
     }
 }
 
@@ -307,7 +310,8 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::StaffActionOnStaff
         | Refusal::StaffHourlyLimit
         | Refusal::SuspensionChanged
-        | Refusal::AlreadyVerifiedAddress => return None,
+        | Refusal::AlreadyVerifiedAddress
+        | Refusal::StaffActionRefusedBefore => return None,
     })
 }
 

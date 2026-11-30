@@ -79,6 +79,8 @@ pub enum OAuthRefusal {
     LastSignInMethod,
     Unavailable,
     Throttled,
+    /// Staff suspended the account (`planning/admin-controls.md` section 4).
+    AccountSuspended,
 }
 
 impl OAuthRefusal {
@@ -97,6 +99,7 @@ impl OAuthRefusal {
             Self::LastSignInMethod => "last_sign_in_method",
             Self::Unavailable => "unavailable",
             Self::Throttled => "throttled",
+            Self::AccountSuspended => "account_suspended",
         }
     }
 }

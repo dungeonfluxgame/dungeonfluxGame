@@ -142,13 +142,13 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
     }
 
     /// Signs the account out everywhere; with `send_reset`, queues the reset the person's own
-    /// "forgot password" would send. Returns how many sessions ended.
+    /// "forgot password" would send. Returns what happened to the reset link (`None`: not asked).
     pub async fn staff_sign_out_everywhere(
         &self,
         account: AccountId,
         by: AccountId,
         send_reset: bool,
-    ) -> Result<u64, ServiceError> {
+    ) -> Result<Option<StaffResend>, ServiceError> {
         let revoked = write(self.shared.store.revoke_sessions(
             account,
             RevokeScope::All,
@@ -158,9 +158,9 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         ))
         .await?;
         let reset = if send_reset {
-            self.staff_resend(account, StaffLink::PasswordReset).await?
+            Some(self.staff_resend(account, StaffLink::PasswordReset).await?)
         } else {
-            StaffResend::Sent
+            None
         };
         audit(
             "account.signed_out_by_staff",
@@ -168,14 +168,10 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                 "ACCOUNT signed_out_by_staff account={} by={} revoked={revoked} reset={}",
                 account_label(account),
                 account_label(by),
-                if send_reset {
-                    format!("{reset:?}")
-                } else {
-                    "none".to_owned()
-                }
+                reset.map_or_else(|| "none".to_owned(), |reset| format!("{reset:?}"))
             ),
         );
-        Ok(revoked)
+        Ok(reset)
     }
 
     /// Sends a link again, under the account's own resend limits.
