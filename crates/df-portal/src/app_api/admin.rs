@@ -7,14 +7,25 @@ use axum::extract::{Path, Query, State, rejection::QueryRejection};
 use df_account_app::{
     api::ProviderSwitch,
     wire::{
-        AccountReviewView, ActionOutcome, AdminAccountDetail, AdminAccountRow, AdminActionView,
-        AdminAssetHoldRequest, AdminRevokeSessionRequest, AdminSummary, ApiError, AuditAction,
-        AuditRow, ClosureState, DisputeRow, ErrorCode, GoodwillCreditRequest, MAXIMUM_REASON_CHARS,
+        AccountReviewView, ActionOutcome, AdminAccountDetail, AdminAccountRow, AdminActionRequest,
+        AdminActionView, AdminAssetHoldRequest, AdminResendRequest, AdminRevokeSessionRequest,
+        AdminSummary, AdminUnsuspendRequest, ApiError, AuditAction, AuditRow, ClosureState,
+        DeviceSession, DisputeRow, ErrorCode, GoodwillCreditRequest, MAXIMUM_REASON_CHARS,
         OperatorCapability, ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, Refusal,
-        ReviewDecision, ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
+        ResendLink, ReviewDecision, ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
+        SuspensionView,
     },
 };
-use df_customer::{AccountStatus, AccountStore, Authenticated, EmailSender, RecentAccount};
+use df_customer::operator_contract::{
+    OperatorAuditAction, OperatorAuditOutcome, OperatorAuditTarget, OperatorCapability as Power,
+    OperatorReason, OperatorTargetReference,
+};
+use df_customer::staff::StaffCaller;
+use df_customer::staff_actions::StaffActionRequest;
+use df_customer::{
+    AccountStatus, AccountStore, Authenticated, EmailSender, RecentAccount, ServiceError,
+    StaffLink, StaffResend, SuspendOutcome, UnsuspendOutcome,
+};
 use df_types::{AccountId, OperationId};
 use serde::Deserialize;
 
@@ -22,8 +33,8 @@ use super::{
     guard::{ApiBody, ApiFailure, ApiResult, SessionPost, SignedIn, reply},
     ids,
     ports::{
-        AccountReviewSearch, AssetsPort, AuditEntry, CampaignDirectory, FinancePort, OperatorAct,
-        OperatorDirectory, Ports, ReviewQueue,
+        AccountReviewSearch, ActionAdmission, AssetsPort, AuditEntry, CampaignDirectory,
+        FinancePort, OperatorAct, OperatorDirectory, Ports, ReviewQueue,
     },
     state::AppApiState,
 };
@@ -31,6 +42,8 @@ use super::{
 /// An operator who passed every check for one route.
 struct Operator {
     account: AccountId,
+    /// The session the staff checks bind to.
+    caller: StaffCaller,
     label: String,
     /// Everything the operator's grant allows (some routes vary on a second capability).
     capabilities: Vec<OperatorCapability>,
@@ -55,6 +68,7 @@ async fn operator<S: AccountStore, M: EmailSender, P: Ports>(
         .ok_or_else(|| ApiFailure::of(ErrorCode::Forbidden))?;
     Ok(Operator {
         account: caller.account.id,
+        caller: super::staff::staff_caller(caller),
         label: caller
             .account
             .email
@@ -90,7 +104,7 @@ async fn audited<S: AccountStore, M: EmailSender, P: Ports>(
     state: &AppApiState<S, M, P>,
     operator: &Operator,
     action: AuditAction,
-    target: String,
+    target: OperatorAuditTarget,
     reason: String,
     operation: OperationId,
     outcome: ActionOutcome,
@@ -99,7 +113,7 @@ async fn audited<S: AccountStore, M: EmailSender, P: Ports>(
         .ports
         .operators()
         .append_audit(AuditEntry {
-            operator: operator.account,
+            caller: operator.caller,
             operator_label: operator.label.clone(),
             action,
             target,
@@ -130,11 +144,19 @@ pub(super) async fn summary<S: AccountStore, M: EmailSender, P: Ports>(
     })
 }
 
-const fn standing_of(status: AccountStatus) -> Standing {
+const fn standing_of(status: AccountStatus, is_suspended: bool) -> Standing {
     match status {
+        AccountStatus::Active if is_suspended => Standing::Suspended,
         AccountStatus::Active => Standing::Active,
         AccountStatus::Closing | AccountStatus::Closed => Standing::Closing,
     }
+}
+
+/// An outside owner's id (a dispute, provider or review item) as an audit target.
+fn reference(id: &str) -> Result<OperatorAuditTarget, ApiFailure> {
+    OperatorTargetReference::parse(id)
+        .map(OperatorAuditTarget::Content)
+        .map_err(|_| ApiFailure::of(ErrorCode::NotFound))
 }
 
 async fn account_row<S: AccountStore, M: EmailSender, P: Ports>(
@@ -160,7 +182,7 @@ async fn account_row<S: AccountStore, M: EmailSender, P: Ports>(
             .map_or_else(|| "closed".to_owned(), |email| email.masked()),
         display_name: None,
         is_verified: recent.is_verified,
-        standing: standing_of(recent.status),
+        standing: standing_of(recent.status, recent.is_suspended),
         balance_micro_dollars: state.ports.finance().operator_balance(recent.id).await?,
         last_activity_at_ms: last_activity,
         lifetime_topups_micro_dollars: topups,
@@ -212,6 +234,7 @@ pub(super) async fn accounts<S: AccountStore, M: EmailSender, P: Ports>(
             Some("active") => row.standing == Standing::Active,
             Some("restricted") => row.standing == Standing::Restricted,
             Some("closing") => row.standing == Standing::Closing,
+            Some("suspended") => row.standing == Standing::Suspended,
             Some(_) => return Err(ApiFailure::of(ErrorCode::Invalid)),
         };
         let verified_ok = match query.verified.as_deref() {
@@ -254,14 +277,46 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
 ) -> ApiResult<AdminAccountDetail> {
     let operator = operator(&state, &caller, OperatorCapability::SupportInspect).await?;
     let id = ids::account(&account_id)?;
-    let summary = state.service.dev_summary().await?;
-    let recent = summary
-        .recent
-        .iter()
-        .find(|recent| recent.id == id)
+    // Any account by its exact id, not only the recent ones the list shows.
+    let record = state
+        .service
+        .account_for_staff(id)
+        .await?
         .ok_or_else(|| ApiFailure::of(ErrorCode::NotFound))?;
+    let sessions = state.service.staff_sessions(id).await?;
+    let recent = &RecentAccount {
+        id: record.id,
+        email: record.email.clone(),
+        status: record.status,
+        is_verified: record.is_verified,
+        active_sessions: sessions.len() as u64,
+        last_event: None,
+        is_suspended: record.is_suspended,
+    };
     let (ledger, refundable_lots) = state.ports.finance().operator_ledger(id).await?;
     let row = account_row(&state, recent).await?;
+    let suspension = match state.service.staff_suspension(id).await? {
+        Some(open) => {
+            let by = state
+                .service
+                .account_for_staff(open.suspended_by)
+                .await?
+                .and_then(|staff| staff.email)
+                .map_or_else(|| "closed account".to_owned(), |email| email.masked());
+            Some(SuspensionView {
+                operation: ids::hex(open.operation.as_bytes()),
+                suspended_at_ms: open.suspended_at_ms,
+                suspended_by: by,
+                reason: state
+                    .ports
+                    .operators()
+                    .reason(open.operation)
+                    .await?
+                    .unwrap_or_default(),
+            })
+        }
+        None => None,
+    };
     // The full email only with `EmailReveal`, and only once its read is audited: a view whose
     // audit cannot be written is refused, never shown.
     let reveals_email = operator
@@ -273,10 +328,10 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
             .ports
             .operators()
             .append_audit(AuditEntry {
-                operator: operator.account,
                 operator_label: operator.label.clone(),
+                caller: operator.caller,
                 action: AuditAction::EmailViewed,
-                target: account_id.clone(),
+                target: OperatorAuditTarget::Account(id),
                 reason: "account detail viewed".to_owned(),
                 operation,
             })
@@ -342,7 +397,7 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
                 email.masked()
             }
         }),
-        created_at_ms: 0,
+        created_at_ms: record.created_at_ms,
         terms_version: None,
         terms_accepted_at_ms: None,
         adult_attested_at_ms: None,
@@ -351,7 +406,16 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
             AccountStatus::Closing | AccountStatus::Closed => ClosureState::Closing,
         },
         sign_in_methods: vec![SignInMethod::Password],
-        sessions: Vec::new(),
+        sessions: sessions
+            .iter()
+            .map(|session| DeviceSession {
+                session_id: ids::hex(session.id.as_bytes()),
+                device: super::customer::device_kind(session.device),
+                signed_in_at_ms: session.created_at_ms,
+                last_seen_at_ms: session.last_seen_at_ms,
+                is_current: false,
+            })
+            .collect(),
         play_sessions: play.sessions,
         assets: assets.assets,
         balance: Some(overview.balance),
@@ -360,7 +424,239 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
         audit: account_audit,
         statement_totals: statements.totals,
         monthly: statements.monthly,
+        suspension,
     })
+}
+
+/// What a staff action's effect did (`planning/admin-controls.md` section 3, step 4).
+enum Effect {
+    Applied(ActionOutcome),
+    /// Nothing changed and nothing is recorded; the proof expires unused.
+    Refused(ApiFailure),
+}
+
+/// One staff action as the request gave it.
+struct ActionSpec<'a> {
+    /// What the console checks the grant for, and the store's name for it.
+    capability: (OperatorCapability, Power),
+    action: OperatorAuditAction,
+    account_id: &'a str,
+    operation: &'a str,
+    reason: &'a str,
+    /// `None` for re-send links (no code step).
+    code: Option<&'a str>,
+    /// The request's other fields, fixed-encoded for the replay fingerprint.
+    inputs: Vec<u8>,
+}
+
+/// Runs one staff action: admission (replay, refusals, the fresh code), the effect through its
+/// owner, then the proof consumed and the audit row and reason written together. An effect whose
+/// outcome is unknown is recorded as unknown, which is final.
+async fn staff_action<S: AccountStore, M: EmailSender, P: Ports, F, Fut>(
+    state: &AppApiState<S, M, P>,
+    caller: &Authenticated,
+    spec: ActionSpec<'_>,
+    effect: F,
+) -> ApiResult<AdminActionView>
+where
+    F: FnOnce(AccountId, OperationId, AccountId) -> Fut,
+    Fut: std::future::Future<Output = Result<Effect, ServiceError>>,
+{
+    let (capability, power) = spec.capability;
+    let operator = operator(state, caller, capability).await?;
+    let reason = reason_of(spec.reason)?;
+    let target = ids::account(spec.account_id)?;
+    let operation = ids::operation(spec.operation)?;
+    let request = StaffActionRequest {
+        action: spec.action,
+        capability: power,
+        target,
+        operation,
+        reason: OperatorReason::parse(&reason).map_err(|_| refused(Refusal::ReasonRequired))?,
+        inputs: spec.inputs,
+    };
+    // An empty code is no code (a replay needs none; otherwise it is refused).
+    let code = spec.code.map(str::trim).filter(|code| !code.is_empty());
+    let operators = state.ports.operators();
+    let ticket = match operators
+        .begin_action(operator.caller, request, code)
+        .await?
+    {
+        ActionAdmission::Replayed { audit_id } => {
+            return reply(AdminActionView {
+                audit_id,
+                outcome: ActionOutcome::Done,
+            });
+        }
+        ActionAdmission::Ready(ticket) => ticket,
+    };
+    match effect(target, operation, operator.account).await {
+        Ok(Effect::Applied(outcome)) => {
+            let audit_id = operators
+                .finish_action(ticket, OperatorAuditOutcome::Applied)
+                .await
+                .map_err(|_| ApiFailure::of(ErrorCode::UnknownOutcome))?;
+            reply(AdminActionView { audit_id, outcome })
+        }
+        Ok(Effect::Refused(failure)) => Err(failure),
+        Err(ServiceError::Unknown) => {
+            // Recorded as unknown (final): staff check the account before a new operation.
+            let _recorded = operators
+                .finish_action(ticket, OperatorAuditOutcome::Unknown)
+                .await;
+            Err(ApiFailure::of(ErrorCode::UnknownOutcome))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) async fn suspend<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminActionRequest>,
+) -> ApiResult<AdminActionView> {
+    let service = &state.service;
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (
+                OperatorCapability::AccountRestriction,
+                Power::AccountRestriction,
+            ),
+            action: OperatorAuditAction::RestrictAccount,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: Vec::new(),
+        },
+        |target, operation, by| async move {
+            Ok(match service.staff_suspend(target, operation, by).await? {
+                SuspendOutcome::Suspended { .. } | SuspendOutcome::Replayed => {
+                    Effect::Applied(ActionOutcome::Done)
+                }
+                SuspendOutcome::AlreadySuspended => {
+                    Effect::Refused(refused(Refusal::SuspensionChanged))
+                }
+                SuspendOutcome::NoAccount => Effect::Refused(ApiFailure::of(ErrorCode::NotFound)),
+            })
+        },
+    )
+    .await
+}
+
+pub(super) async fn unsuspend<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminUnsuspendRequest>,
+) -> ApiResult<AdminActionView> {
+    let suspension = ids::operation(&body.suspension)?;
+    let service = &state.service;
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (
+                OperatorCapability::AccountRestriction,
+                Power::AccountRestriction,
+            ),
+            action: OperatorAuditAction::Unsuspend,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: suspension.as_bytes().to_vec(),
+        },
+        |target, operation, by| async move {
+            Ok(
+                match service
+                    .staff_unsuspend(target, suspension, operation, by)
+                    .await?
+                {
+                    UnsuspendOutcome::Unsuspended | UnsuspendOutcome::Replayed => {
+                        Effect::Applied(ActionOutcome::Done)
+                    }
+                    UnsuspendOutcome::NotOpen => {
+                        Effect::Refused(refused(Refusal::SuspensionChanged))
+                    }
+                },
+            )
+        },
+    )
+    .await
+}
+
+pub(super) async fn sign_out_everywhere<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminActionRequest>,
+) -> ApiResult<AdminActionView> {
+    let service = &state.service;
+    let send_reset = body.send_reset;
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (
+                OperatorCapability::SessionTerminate,
+                Power::SessionTerminate,
+            ),
+            action: OperatorAuditAction::SignOutEverywhere,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: vec![u8::from(send_reset)],
+        },
+        |target, _, by| async move {
+            service
+                .staff_sign_out_everywhere(target, by, send_reset)
+                .await?;
+            Ok(Effect::Applied(ActionOutcome::Done))
+        },
+    )
+    .await
+}
+
+pub(super) async fn resend_link<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminResendRequest>,
+) -> ApiResult<AdminActionView> {
+    let service = &state.service;
+    let link = match body.link {
+        ResendLink::Verification => StaffLink::Verification,
+        ResendLink::PasswordReset => StaffLink::PasswordReset,
+    };
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (OperatorCapability::LinkResend, Power::LinkResend),
+            action: OperatorAuditAction::ResendLink,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: None,
+            inputs: vec![u8::from(link == StaffLink::PasswordReset)],
+        },
+        |target, _, _| async move {
+            Ok(match service.staff_resend(target, link).await? {
+                StaffResend::Sent => Effect::Applied(ActionOutcome::Done),
+                StaffResend::AlreadyVerified => {
+                    Effect::Refused(refused(Refusal::AlreadyVerifiedAddress))
+                }
+                StaffResend::Throttled => Effect::Refused(ApiFailure::of(ErrorCode::Throttled)),
+                StaffResend::NoAccount => Effect::Refused(ApiFailure::of(ErrorCode::NotFound)),
+            })
+        },
+    )
+    .await
 }
 
 pub(super) async fn revoke_account_session<S: AccountStore, M: EmailSender, P: Ports>(
@@ -369,27 +665,33 @@ pub(super) async fn revoke_account_session<S: AccountStore, M: EmailSender, P: P
     Path(account_id): Path<String>,
     ApiBody(body): ApiBody<AdminRevokeSessionRequest>,
 ) -> ApiResult<AdminActionView> {
-    let operator = operator(&state, &caller, OperatorCapability::SupportInspect).await?;
-    let reason = reason_of(&body.reason)?;
-    let account = ids::account(&account_id)?;
-    let operation = ids::operation(&body.operation)?;
-    let outcome = state
-        .ports
-        .operators()
-        .revoke_account_session(
-            act_of(&operator, &reason, operation),
-            account,
-            &body.session_id,
-        )
-        .await?;
-    audited(
+    let session = df_types::WebSessionId::from_hex(&body.session_id)
+        .map_err(|_| ApiFailure::of(ErrorCode::NotFound))?;
+    let service = &state.service;
+    staff_action(
         &state,
-        &operator,
-        AuditAction::SignInSessionRevoked,
-        format!("{account_id}:{}", body.session_id),
-        reason,
-        operation,
-        outcome,
+        &caller,
+        ActionSpec {
+            capability: (
+                OperatorCapability::SessionTerminate,
+                Power::SessionTerminate,
+            ),
+            action: OperatorAuditAction::TerminateSession,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: session.as_bytes().to_vec(),
+        },
+        |target, _, by| async move {
+            // Another account's session id matches nothing: not found, as for any other.
+            Ok(
+                match service.staff_revoke_session(target, session, by).await? {
+                    0 => Effect::Refused(ApiFailure::of(ErrorCode::NotFound)),
+                    _ => Effect::Applied(ActionOutcome::Done),
+                },
+            )
+        },
     )
     .await
 }
@@ -402,32 +704,38 @@ async fn set_asset_hold<S: AccountStore, M: EmailSender, P: Ports>(
     body: AdminAssetHoldRequest,
     held: bool,
 ) -> ApiResult<AdminActionView> {
-    let operator = operator(&state, &caller, OperatorCapability::SupportInspect).await?;
-    let reason = reason_of(&body.reason)?;
-    let account = ids::account(&account_id)?;
-    let operation = ids::operation(&body.operation)?;
-    let outcome = state
-        .ports
-        .assets()
-        .set_hold(
-            act_of(&operator, &reason, operation),
-            account,
-            &asset_id,
-            held,
-        )
-        .await?;
-    audited(
+    let assets = state.ports.assets();
+    let reason_text = body.reason.clone();
+    let asset = asset_id.clone();
+    staff_action(
         &state,
-        &operator,
-        if held {
-            AuditAction::AssetHeld
-        } else {
-            AuditAction::AssetReleased
+        &caller,
+        ActionSpec {
+            capability: (OperatorCapability::ProfileReset, Power::ProfileReset),
+            action: if held {
+                OperatorAuditAction::AssetHeld
+            } else {
+                OperatorAuditAction::AssetReleased
+            },
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: asset_id.into_bytes(),
         },
-        format!("{account_id}:{asset_id}"),
-        reason,
-        operation,
-        outcome,
+        |target, operation, by| async move {
+            let act = OperatorAct {
+                operator: by,
+                reason: reason_text,
+                operation,
+            };
+            match assets.set_hold(act, target, &asset, held).await {
+                Ok(outcome) => Ok(Effect::Applied(outcome)),
+                Err(super::ports::PortError::UnknownOutcome) => Err(ServiceError::Unknown),
+                Err(super::ports::PortError::Unavailable) => Err(ServiceError::Unavailable),
+                Err(error) => Ok(Effect::Refused(error.into())),
+            }
+        },
     )
     .await
 }
@@ -476,7 +784,7 @@ pub(super) async fn refund<S: AccountStore, M: EmailSender, P: Ports>(
         &state,
         &operator,
         AuditAction::Refund,
-        format!("{}:{}", body.account_id, body.lot_id),
+        OperatorAuditTarget::Account(account),
         reason,
         operation,
         outcome,
@@ -513,7 +821,7 @@ pub(super) async fn goodwill_credit<S: AccountStore, M: EmailSender, P: Ports>(
         &state,
         &operator,
         AuditAction::GoodwillCredit,
-        body.account_id,
+        OperatorAuditTarget::Account(account),
         reason,
         operation,
         outcome,
@@ -599,7 +907,7 @@ pub(super) async fn dispute_evidence<S: AccountStore, M: EmailSender, P: Ports>(
         &state,
         &operator,
         AuditAction::DisputeEvidence,
-        dispute_id,
+        reference(&dispute_id)?,
         reason,
         operation,
         outcome,
@@ -646,7 +954,7 @@ async fn switch_provider<S: AccountStore, M: EmailSender, P: Ports>(
         &state,
         &operator,
         action,
-        provider_id,
+        reference(&provider_id)?,
         reason,
         operation,
         outcome,
@@ -702,8 +1010,9 @@ pub(super) async fn decide_review<S: AccountStore, M: EmailSender, P: Ports>(
         ReviewDecision::Approve => AuditAction::ReviewApproved,
         ReviewDecision::Reject => AuditAction::ReviewRejected,
     };
+    let target = reference(&item_id)?;
     audited(
-        &state, &operator, action, item_id, reason, operation, outcome,
+        &state, &operator, action, target, reason, operation, outcome,
     )
     .await
 }

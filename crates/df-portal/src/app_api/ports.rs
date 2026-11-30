@@ -811,14 +811,25 @@ pub struct OperatorGrant {
     pub has_second_factor: bool,
 }
 
+/// One console action to record (`planning/admin-controls.md` section 3): who, on their live
+/// second step, did what to which target, why, under which operation id.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AuditEntry {
-    pub operator: AccountId,
+    pub caller: df_customer::staff::StaffCaller,
     pub operator_label: String,
     pub action: AuditAction,
-    pub target: String,
+    pub target: df_customer::operator_contract::OperatorAuditTarget,
     pub reason: String,
     pub operation: OperationId,
+}
+
+/// Where a staff action stands once admitted.
+#[derive(Debug)]
+pub enum ActionAdmission {
+    /// This operation finished before: its audit row's id. Nothing runs again.
+    Replayed { audit_id: String },
+    /// Apply the effect, then `finish_action`.
+    Ready(df_customer::staff_actions::ActionTicket),
 }
 
 /// Operator grants, staff two-step (`planning/staff-access.md`) and the audit log.
@@ -859,15 +870,30 @@ pub trait OperatorDirectory: Send + Sync + 'static {
     /// Appends the entry; a repeated operation id returns the first entry's id.
     fn append_audit(&self, entry: AuditEntry) -> impl Future<Output = PortResult<String>> + Send;
 
+    /// The newest audit rows, newest first.
     fn audit(&self) -> impl Future<Output = PortResult<Vec<AuditRow>>> + Send;
 
-    /// Revokes one sign-in session of another account (B owns the real session store).
-    fn revoke_account_session(
+    /// Admits a staff action: replay, refusals, then the fresh code
+    /// (`planning/admin-controls.md` section 3). `code` is `None` only for re-send links.
+    fn begin_action(
         &self,
-        act: OperatorAct,
-        account: AccountId,
-        session_id: &str,
-    ) -> impl Future<Output = PortResult<ActionOutcome>> + Send;
+        caller: df_customer::staff::StaffCaller,
+        request: df_customer::staff_actions::StaffActionRequest,
+        code: Option<&str>,
+    ) -> impl Future<Output = PortResult<ActionAdmission>> + Send;
+
+    /// Consumes the action's proof and records its audit row and reason; returns the row's id.
+    fn finish_action(
+        &self,
+        ticket: df_customer::staff_actions::ActionTicket,
+        outcome: df_customer::operator_contract::OperatorAuditOutcome,
+    ) -> impl Future<Output = PortResult<String>> + Send;
+
+    /// The reason kept for an operation (a suspension's banner).
+    fn reason(
+        &self,
+        operation: OperationId,
+    ) -> impl Future<Output = PortResult<Option<String>>> + Send;
 }
 
 /// Generated media of an account (O2's media catalog owns the data; see `df-assets`

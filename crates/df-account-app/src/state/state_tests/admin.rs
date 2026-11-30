@@ -59,6 +59,7 @@ fn account_model() -> Model {
             audit: Vec::new(),
             statement_totals: crate::wire::StatementTotals::default(),
             monthly: Vec::new(),
+            suspension: None,
         })),
     );
     issue(&mut model, OperationSlot::Primary, "op-refund");

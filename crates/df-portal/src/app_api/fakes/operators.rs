@@ -75,6 +75,14 @@ impl FakeOperators {
         *lock(&self.staff) = Some((Arc::new(service), store, accounts));
     }
 
+    /// The staff service for an account that is not one of the tests' plain grants.
+    fn staff_for(&self, account: AccountId) -> Option<Arc<StaffService>> {
+        if lock(&self.state).grants.contains_key(&account) {
+            return None;
+        }
+        self.staff_service().ok()
+    }
+
     fn staff_service(&self) -> PortResult<Arc<StaffService>> {
         lock(&self.staff)
             .as_ref()
@@ -266,8 +274,12 @@ impl OperatorDirectory for FakeOperators {
     }
 
     async fn append_audit(&self, entry: AuditEntry) -> PortResult<String> {
+        // A staff member of the staff service records through it, as hosted does.
+        if let Some(service) = self.staff_for(entry.caller.account) {
+            return super::super::staff::append_console_audit(&service, entry).await;
+        }
         let mut state = lock(&self.state);
-        let key = (entry.operator, entry.operation);
+        let key = (entry.caller.account, entry.operation);
         if let Some(first) = state.audited.get(&key) {
             return Ok(first.clone());
         }
@@ -279,7 +291,7 @@ impl OperatorDirectory for FakeOperators {
                 at_ms: self.clock.now_ms(),
                 operator: entry.operator_label,
                 action: entry.action,
-                target: entry.target,
+                target: super::super::staff::target_text(&entry.target),
                 reason: entry.reason,
             },
         );
@@ -288,17 +300,42 @@ impl OperatorDirectory for FakeOperators {
     }
 
     async fn audit(&self) -> PortResult<Vec<AuditRow>> {
-        Ok(lock(&self.state).audit.clone())
+        let mut rows = lock(&self.state).audit.clone();
+        let service = lock(&self.staff)
+            .as_ref()
+            .map(|(service, _, _)| Arc::clone(service));
+        if let Some(service) = service {
+            rows.extend(super::super::staff::console_audit_rows(&service).await?);
+            rows.sort_by_key(|row| std::cmp::Reverse(row.at_ms));
+        }
+        Ok(rows)
     }
 
-    async fn revoke_account_session(
+    async fn begin_action(
         &self,
-        _act: crate::app_api::ports::OperatorAct,
-        _account: AccountId,
-        _session_id: &str,
-    ) -> PortResult<ActionOutcome> {
-        // The fake has no cross-account session store; the handler's audit entry is the record.
-        Ok(ActionOutcome::Done)
+        caller: df_customer::staff::StaffCaller,
+        request: df_customer::staff_actions::StaffActionRequest,
+        code: Option<&str>,
+    ) -> PortResult<crate::app_api::ports::ActionAdmission> {
+        // A test grant has no authenticator to check a code against: unavailable, never a pass.
+        let service = self
+            .staff_for(caller.account)
+            .ok_or(PortError::Unavailable)?;
+        super::super::staff::begin_staff_action(&service, caller, request, code).await
+    }
+
+    async fn finish_action(
+        &self,
+        ticket: df_customer::staff_actions::ActionTicket,
+        outcome: df_customer::operator_contract::OperatorAuditOutcome,
+    ) -> PortResult<String> {
+        let service = self.staff_service()?;
+        super::super::staff::finish_staff_action(&service, ticket, outcome).await
+    }
+
+    async fn reason(&self, operation: OperationId) -> PortResult<Option<String>> {
+        let service = self.staff_service()?;
+        super::super::staff::kept_reason(&service, operation).await
     }
 }
 

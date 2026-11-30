@@ -125,6 +125,8 @@ pub enum Refusal {
     StaffHourlyLimit,
     /// Staff action: the account is already suspended, or the suspension shown has ended.
     SuspensionChanged,
+    /// Re-send: the address is already verified.
+    AlreadyVerifiedAddress,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -221,6 +223,22 @@ pub enum OperatorCapability {
     AuditInspect,
     /// See a customer's full email address; everyone else sees it masked.
     EmailReveal,
+    /// Suspend and unsuspend accounts (`planning/admin-controls.md`).
+    AccountRestriction,
+    /// Sign an account out of one session or everywhere.
+    SessionTerminate,
+    /// Clear profile data and hold portraits.
+    ProfileReset,
+    /// Delete an account's data (30-day window).
+    AccountDeletion,
+    /// Restore a closing account at its holder's request.
+    AccountRestore,
+    /// Reverse an earlier staff action.
+    ActionReverse,
+    /// Send a verification or reset link again.
+    LinkResend,
+    /// Delete a child's account at once (admin only).
+    ChildDeletion,
 }
 
 /// A fresh idempotency key for one form, issued by the server.
@@ -885,6 +903,8 @@ pub enum Standing {
     Active,
     Restricted,
     Closing,
+    /// Staff suspended the account: it cannot sign in (`planning/admin-controls.md` section 4).
+    Suspended,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -925,6 +945,62 @@ pub struct AdminAccountDetail {
     pub statement_totals: StatementTotals,
     #[serde(default)]
     pub monthly: Vec<MonthlySummary>,
+    /// The open staff suspension, if any.
+    #[serde(default)]
+    pub suspension: Option<SuspensionView>,
+}
+
+/// An account's open suspension, for the console banner.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SuspensionView {
+    /// The suspending operation's id (unsuspend names it).
+    pub operation: String,
+    pub suspended_at_ms: u64,
+    /// The staff member, masked.
+    pub suspended_by: String,
+    /// From the reason store.
+    pub reason: String,
+}
+
+/// `POST admin/accounts/{id}/suspend` and `.../sign-out-everywhere`: a staff action with its
+/// reason and a fresh 6-digit code (`planning/admin-controls.md` section 3).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminActionRequest {
+    pub operation: String,
+    pub reason: String,
+    pub code: String,
+    /// Sign out everywhere only: also send a password reset link.
+    #[serde(default)]
+    pub send_reset: bool,
+}
+
+/// `POST admin/accounts/{id}/unsuspend`: ends the named suspension.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminUnsuspendRequest {
+    pub operation: String,
+    pub reason: String,
+    pub code: String,
+    /// `SuspensionView.operation` as shown.
+    pub suspension: String,
+}
+
+/// Which link staff send again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResendLink {
+    Verification,
+    PasswordReset,
+}
+
+/// `POST admin/accounts/{id}/resend-link`: no code (`planning/admin-controls.md` section 3).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminResendRequest {
+    pub operation: String,
+    pub reason: String,
+    pub link: ResendLink,
 }
 
 /// Tabs of the operator account page (client-side selection only).
@@ -948,6 +1024,8 @@ pub struct AdminRevokeSessionRequest {
     pub session_id: String,
     pub reason: String,
     pub operation: String,
+    /// A fresh 6-digit code (`planning/admin-controls.md` section 3).
+    pub code: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -956,6 +1034,8 @@ pub struct AdminAssetHoldRequest {
     pub held: bool,
     pub reason: String,
     pub operation: String,
+    /// A fresh 6-digit code (`planning/admin-controls.md` section 3).
+    pub code: String,
 }
 
 /// A journal line with the full breakdown, for operators only.
@@ -1193,6 +1273,16 @@ pub enum AuditAction {
     SignInSessionRevoked,
     AssetHeld,
     AssetReleased,
+    Suspended,
+    Unsuspended,
+    SignedOutEverywhere,
+    LinkResent,
+    StaffGranted,
+    StaffRevoked,
+    StaffEnrolment,
+    StaffSecondStep,
+    /// Any other recorded staff read or action.
+    Other,
 }
 
 /// `POST staff/enrolment`: the set-up link's token (from the address fragment).

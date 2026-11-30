@@ -137,6 +137,22 @@ fn admin_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiSta
             post(admin::revoke_account_session::<S, M, P>),
         )
         .route(
+            "/app/api/admin/accounts/{account_id}/suspend",
+            post(admin::suspend::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/accounts/{account_id}/unsuspend",
+            post(admin::unsuspend::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/accounts/{account_id}/sign-out-everywhere",
+            post(admin::sign_out_everywhere::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/accounts/{account_id}/resend-link",
+            post(admin::resend_link::<S, M, P>),
+        )
+        .route(
             "/app/api/admin/accounts/{account_id}/assets/{asset_id}/hold",
             post(admin::hold_asset::<S, M, P>),
         )

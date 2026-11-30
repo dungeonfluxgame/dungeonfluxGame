@@ -188,6 +188,7 @@ fn detail() -> AdminAccountDetail {
         audit: Vec::new(),
         statement_totals: crate::wire::StatementTotals::default(),
         monthly: Vec::new(),
+        suspension: None,
     }
 }
 

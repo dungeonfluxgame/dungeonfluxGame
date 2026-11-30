@@ -255,6 +255,7 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
         Refusal::SuspensionChanged => {
             "The suspension has changed since you opened this page. Reload it and check again."
         }
+        Refusal::AlreadyVerifiedAddress => "This address is already verified. Nothing was sent.",
     }
 }
 
@@ -305,7 +306,8 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::StaffActionOnSelf
         | Refusal::StaffActionOnStaff
         | Refusal::StaffHourlyLimit
-        | Refusal::SuspensionChanged => return None,
+        | Refusal::SuspensionChanged
+        | Refusal::AlreadyVerifiedAddress => return None,
     })
 }
 
@@ -681,6 +683,14 @@ pub const fn capability_name(capability: OperatorCapability) -> &'static str {
         OperatorCapability::ContentReview => "Review",
         OperatorCapability::AuditInspect => "Audit log",
         OperatorCapability::EmailReveal => "Full emails",
+        OperatorCapability::AccountRestriction => "Suspend",
+        OperatorCapability::SessionTerminate => "Sign out",
+        OperatorCapability::ProfileReset => "Reset profile",
+        OperatorCapability::AccountDeletion => "Delete accounts",
+        OperatorCapability::AccountRestore => "Restore accounts",
+        OperatorCapability::ActionReverse => "Reverse actions",
+        OperatorCapability::LinkResend => "Re-send links",
+        OperatorCapability::ChildDeletion => "Child deletion",
     }
 }
 
@@ -743,6 +753,15 @@ pub const fn audit_action(action: AuditAction) -> &'static str {
         AuditAction::SignInSessionRevoked => "Sign-in session revoked",
         AuditAction::AssetHeld => "Asset held",
         AuditAction::AssetReleased => "Asset released",
+        AuditAction::Suspended => "Account suspended",
+        AuditAction::Unsuspended => "Suspension ended",
+        AuditAction::SignedOutEverywhere => "Signed out everywhere",
+        AuditAction::LinkResent => "Link sent again",
+        AuditAction::StaffGranted => "Staff access granted",
+        AuditAction::StaffRevoked => "Staff access revoked",
+        AuditAction::StaffEnrolment => "Authenticator set-up",
+        AuditAction::StaffSecondStep => "Staff second step",
+        AuditAction::Other => "Other staff action",
     }
 }
 

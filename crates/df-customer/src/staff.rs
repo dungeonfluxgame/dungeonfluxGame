@@ -46,7 +46,7 @@ impl std::fmt::Debug for StaffEnrolmentSecret {
 }
 
 /// Who is asking, from their signed-in session.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StaffCaller {
     pub account: AccountId,
     pub session: WebSessionId,

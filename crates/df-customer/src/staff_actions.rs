@@ -129,6 +129,10 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         if !ticket.request.needs_code() {
             return Ok(ActionStart::Ready(ticket));
         }
+        // No code typed: refused without counting toward the wait or the lock.
+        let Some(code) = code else {
+            return Err(OperatorError::CodeRefused);
+        };
         // 3. The code, under the account's staff lock (the cap is counted inside it too, from the
         // proofs it records, so parallel actions cannot both pass the limit).
         let _check = self.account_lock(caller.account).await;
@@ -157,8 +161,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         let secret = sealer
             .open(caller.account, mfa.record.generation, &mfa.record.sealed)
             .map_err(|_| OperatorError::Unavailable)?;
-        let Some(step) = code
-            .and_then(TotpCode::parse)
+        let Some(step) = TotpCode::parse(code)
             .and_then(|code| accepted_step(&secret, code, now_ms, mfa.record.last_used_step))
         else {
             return Err(self.refuse_code(caller.account, floor).await);
@@ -276,4 +279,128 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         }
         Ok(false)
     }
+
+    /// Records one console action that has no code step (refunds, credits, reviews, provider
+    /// switches, an email shown): on the caller's live second step, keyed by `operation`. A
+    /// repeat by the same operator returns the first row; another operator's is
+    /// `PayloadConflict`. A reason about a customer account goes to the reason store.
+    pub async fn record_console_event(
+        &self,
+        caller: StaffCaller,
+        action: OperatorAuditAction,
+        target: OperatorAuditTarget,
+        reason: OperatorReason,
+        operation: OperationId,
+    ) -> Result<OperatorAuditRecord, OperatorError> {
+        let (_, basis) = self
+            .session_grant(caller)
+            .await?
+            .ok_or(OperatorError::ConfirmedMfaRequired)?;
+        if let Some(first) = self.store.audit_for_operation(operation).await? {
+            return match first.event.basis {
+                OperatorAuditBasis::Session(known) if known.account == caller.account => Ok(first),
+                _ => Err(OperatorError::PayloadConflict),
+            };
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"dungeonflux.console-event/1");
+        hash.update((action as i16).to_be_bytes());
+        hash.update(operation.as_bytes());
+        let now_ms = self.clock.now_ms();
+        let account_reason = match target {
+            OperatorAuditTarget::Account(account) => Some(account),
+            _ => None,
+        };
+        let audit = NewOperatorAudit {
+            basis: OperatorAuditBasis::Session(basis),
+            action,
+            target,
+            reason: if account_reason.is_some() {
+                OperatorReason::parse(crate::operator_contract::REASON_IN_STORE)?
+            } else {
+                reason.clone()
+            },
+            operation,
+            fingerprint: OperatorFingerprint(hash.finalize().into()),
+            outcome: OperatorAuditOutcome::Applied,
+            correlation: operation,
+            at_ms: now_ms,
+        };
+        match account_reason {
+            Some(target_account) => {
+                self.store
+                    .finish_action(
+                        FinishAction {
+                            operator: caller.account,
+                            target_account,
+                            reason,
+                            audit,
+                        },
+                        now_ms,
+                    )
+                    .await
+            }
+            None => {
+                let id = self
+                    .store
+                    .record_audit(caller.account, audit.clone())
+                    .await?;
+                Ok(OperatorAuditRecord { id, event: audit })
+            }
+        }
+    }
+
+    /// The reason kept for an operation (a suspension's banner).
+    pub async fn kept_reason(
+        &self,
+        operation: OperationId,
+    ) -> Result<Option<String>, OperatorError> {
+        Ok(self.store.reason(operation).await?.map(|kept| kept.text))
+    }
+
+    /// The newest audit rows for the console log, with the acting account's masked email and
+    /// the reason (from the reason store when the row's reason is there).
+    pub async fn audit_log(&self, limit: u16) -> Result<Vec<AuditLogRow>, OperatorError> {
+        let rows = self
+            .store
+            .recent_audit(OperatorPageSize::new(limit)?)
+            .await?;
+        let mut log = Vec::with_capacity(rows.len());
+        for (operator, record) in rows {
+            let operator_email = self
+                .accounts
+                .account(operator)
+                .await
+                .map_err(|_| OperatorError::Unavailable)?
+                .and_then(|account| account.email)
+                .map(|email| email.masked());
+            let reason =
+                if record.event.reason.as_str() == crate::operator_contract::REASON_IN_STORE {
+                    self.store
+                        .reason(record.event.operation)
+                        .await?
+                        .map_or_else(|| record.event.reason.as_str().to_owned(), |kept| kept.text)
+                } else {
+                    record.event.reason.as_str().to_owned()
+                };
+            log.push(AuditLogRow {
+                operator,
+                operator_email,
+                record,
+                reason,
+            });
+        }
+        Ok(log)
+    }
+}
+
+/// One row of the console's audit log.
+#[derive(Clone, Debug)]
+pub struct AuditLogRow {
+    pub operator: AccountId,
+    /// Masked; `None` once the staff account is closed.
+    pub operator_email: Option<String>,
+    pub record: OperatorAuditRecord,
+    /// The reason as kept (redacted after the target's deletion).
+    pub reason: String,
 }

@@ -31,6 +31,7 @@ fn standing_words(standing: Standing) -> &'static str {
         Standing::Active => "Active",
         Standing::Restricted => "Restricted: no new credit or paid play",
         Standing::Closing => "Closing",
+        Standing::Suspended => "Suspended: cannot sign in",
     }
 }
 
@@ -39,6 +40,7 @@ fn standing_pill(standing: Standing) -> Node {
         Standing::Active => pill(Tone::Ok, "Active"),
         Standing::Restricted => pill(Tone::Warn, "Restricted"),
         Standing::Closing => pill(Tone::Wait, "Closing"),
+        Standing::Suspended => pill(Tone::Warn, "Suspended"),
     }
 }
 

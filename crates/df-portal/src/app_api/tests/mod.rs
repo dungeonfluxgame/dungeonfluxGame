@@ -2,6 +2,7 @@
 //! fake ports: the request guard, sign in and out, the customer and operator endpoints, the
 //! campaign and display routes, and the bundle.
 
+mod admin_action_tests;
 mod admin_tests;
 mod auth_tests;
 mod campaign_tests;

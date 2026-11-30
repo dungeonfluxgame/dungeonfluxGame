@@ -10,16 +10,19 @@ use df_account_app::wire::{
     StaffConfirmRequest, StaffEnrolmentRequest, StaffEnrolmentView, StaffMemberView, StaffTwoStep,
     StaffView,
 };
+use df_account_app::wire::{AuditAction, AuditRow};
 use df_customer::operator_contract::{
-    OperatorCapabilities, OperatorCapability, OperatorError, OperatorMfaState, StaffMember,
-    StaffRoles,
+    OperatorAuditAction, OperatorAuditOutcome, OperatorAuditTarget, OperatorCapabilities,
+    OperatorCapability, OperatorError, OperatorMfaState, OperatorReason, StaffMember, StaffRoles,
 };
 use df_customer::staff::StaffCaller;
+use df_customer::staff_actions::{ActionStart, ActionTicket, StaffActionRequest};
 use df_customer::{AccountStore, Authenticated, EmailSender};
+use df_types::OperationId;
 
 use super::{
     guard::{ApiBody, ApiFailure, ApiResult, SessionPost, SignedIn, reply},
-    ports::{OperatorDirectory, OperatorGrant, PortError, Ports},
+    ports::{ActionAdmission, AuditEntry, OperatorDirectory, OperatorGrant, PortError, Ports},
     state::AppApiState,
 };
 
@@ -110,17 +113,17 @@ pub fn console_capabilities(capabilities: &OperatorCapabilities) -> Vec<ConsoleC
             OperatorCapability::ContentReview => Some(ConsoleCapability::ContentReview),
             OperatorCapability::AuditInspect => Some(ConsoleCapability::AuditInspect),
             OperatorCapability::EmailReveal => Some(ConsoleCapability::EmailReveal),
-            OperatorCapability::AccountRestriction
-            | OperatorCapability::SessionInspect
-            | OperatorCapability::SessionTerminate
+            OperatorCapability::AccountRestriction => Some(ConsoleCapability::AccountRestriction),
+            OperatorCapability::SessionTerminate => Some(ConsoleCapability::SessionTerminate),
+            OperatorCapability::ProfileReset => Some(ConsoleCapability::ProfileReset),
+            OperatorCapability::AccountDeletion => Some(ConsoleCapability::AccountDeletion),
+            OperatorCapability::AccountRestore => Some(ConsoleCapability::AccountRestore),
+            OperatorCapability::ActionReverse => Some(ConsoleCapability::ActionReverse),
+            OperatorCapability::LinkResend => Some(ConsoleCapability::LinkResend),
+            OperatorCapability::ChildDeletion => Some(ConsoleCapability::ChildDeletion),
+            OperatorCapability::SessionInspect
             | OperatorCapability::SupportTriage
-            | OperatorCapability::SupportContent
-            | OperatorCapability::ProfileReset
-            | OperatorCapability::AccountDeletion
-            | OperatorCapability::AccountRestore
-            | OperatorCapability::ActionReverse
-            | OperatorCapability::LinkResend
-            | OperatorCapability::ChildDeletion => None,
+            | OperatorCapability::SupportContent => None,
         })
         .collect()
 }
@@ -235,4 +238,179 @@ pub fn enrolment_view(
 /// A token as typed in the link: unknown text is the same answer as an unknown token.
 pub fn parse_token(token: &str) -> Result<df_customer::SecretToken, PortError> {
     df_customer::SecretToken::parse(token).ok_or(PortError::Refused(Refusal::StaffLinkInvalid))
+}
+
+/// The store code a console audit action is recorded under (`planning/admin-controls.md`
+/// section 2).
+pub const fn audit_action_code(action: AuditAction) -> OperatorAuditAction {
+    match action {
+        AuditAction::Refund => OperatorAuditAction::Refund,
+        AuditAction::GoodwillCredit => OperatorAuditAction::GoodwillCredit,
+        AuditAction::DisputeEvidence => OperatorAuditAction::DisputeEvidence,
+        AuditAction::ProviderPaused => OperatorAuditAction::ProviderPaused,
+        AuditAction::ProviderResumed => OperatorAuditAction::ProviderResumed,
+        AuditAction::ReviewApproved => OperatorAuditAction::ReviewApproved,
+        AuditAction::ReviewRejected => OperatorAuditAction::ReviewRejected,
+        AuditAction::EmailViewed => OperatorAuditAction::RevealEmail,
+        AuditAction::SignInSessionRevoked => OperatorAuditAction::TerminateSession,
+        AuditAction::AssetHeld => OperatorAuditAction::AssetHeld,
+        AuditAction::AssetReleased => OperatorAuditAction::AssetReleased,
+        AuditAction::Suspended => OperatorAuditAction::RestrictAccount,
+        AuditAction::Unsuspended => OperatorAuditAction::Unsuspend,
+        AuditAction::SignedOutEverywhere => OperatorAuditAction::SignOutEverywhere,
+        AuditAction::LinkResent => OperatorAuditAction::ResendLink,
+        AuditAction::StaffGranted => OperatorAuditAction::Grant,
+        AuditAction::StaffRevoked => OperatorAuditAction::Revoke,
+        AuditAction::StaffEnrolment => OperatorAuditAction::ConfirmEnrolment,
+        AuditAction::StaffSecondStep => OperatorAuditAction::VerifyMfa,
+        AuditAction::Other => OperatorAuditAction::InspectAudit,
+    }
+}
+
+/// How the console log names a stored audit action.
+pub const fn console_audit_action(action: OperatorAuditAction) -> AuditAction {
+    match action {
+        OperatorAuditAction::Grant => AuditAction::StaffGranted,
+        OperatorAuditAction::Revoke | OperatorAuditAction::RevokeProof => AuditAction::StaffRevoked,
+        OperatorAuditAction::PrepareEnrolment | OperatorAuditAction::ConfirmEnrolment => {
+            AuditAction::StaffEnrolment
+        }
+        OperatorAuditAction::VerifyMfa => AuditAction::StaffSecondStep,
+        OperatorAuditAction::RevealEmail => AuditAction::EmailViewed,
+        OperatorAuditAction::RestrictAccount => AuditAction::Suspended,
+        OperatorAuditAction::TerminateSession => AuditAction::SignInSessionRevoked,
+        OperatorAuditAction::Refund => AuditAction::Refund,
+        OperatorAuditAction::GoodwillCredit => AuditAction::GoodwillCredit,
+        OperatorAuditAction::Unsuspend => AuditAction::Unsuspended,
+        OperatorAuditAction::SignOutEverywhere => AuditAction::SignedOutEverywhere,
+        OperatorAuditAction::ResendLink => AuditAction::LinkResent,
+        OperatorAuditAction::DisputeEvidence => AuditAction::DisputeEvidence,
+        OperatorAuditAction::ProviderPaused => AuditAction::ProviderPaused,
+        OperatorAuditAction::ProviderResumed => AuditAction::ProviderResumed,
+        OperatorAuditAction::ReviewApproved => AuditAction::ReviewApproved,
+        OperatorAuditAction::ReviewRejected => AuditAction::ReviewRejected,
+        OperatorAuditAction::AssetHeld => AuditAction::AssetHeld,
+        OperatorAuditAction::AssetReleased => AuditAction::AssetReleased,
+        OperatorAuditAction::InspectAccount
+        | OperatorAuditAction::InspectSession
+        | OperatorAuditAction::TriageSupport
+        | OperatorAuditAction::ReadSupport
+        | OperatorAuditAction::ReviewContent
+        | OperatorAuditAction::InspectAudit
+        | OperatorAuditAction::ResetProfile
+        | OperatorAuditAction::CloseAccount
+        | OperatorAuditAction::RestoreAccount
+        | OperatorAuditAction::ReverseAction
+        | OperatorAuditAction::DeleteChildAccount => AuditAction::Other,
+    }
+}
+
+/// How the console shows a target: an account by its hex id (the account page filters on it).
+pub fn target_text(target: &OperatorAuditTarget) -> String {
+    match target {
+        OperatorAuditTarget::Account(id) => super::ids::account_text(*id),
+        OperatorAuditTarget::Grant(id) => format!("grant {}", super::ids::hex(id.0.as_bytes())),
+        OperatorAuditTarget::WebSession(id) => {
+            format!("session {}", super::ids::hex(id.as_bytes()))
+        }
+        OperatorAuditTarget::RuntimeSession(id) => {
+            format!("table {}", super::ids::hex(id.as_bytes()))
+        }
+        OperatorAuditTarget::Payment(id) => format!("payment {}", super::ids::hex(id.as_bytes())),
+        OperatorAuditTarget::SupportTicket(reference) | OperatorAuditTarget::Content(reference) => {
+            reference.as_str().to_owned()
+        }
+        OperatorAuditTarget::Audit => "audit log".to_owned(),
+    }
+}
+
+/// `append_audit` over the staff service (hosted, and the fake with staff on).
+pub async fn append_console_audit<
+    A: AccountStore,
+    S: df_customer::operator_ports::OperatorStore,
+>(
+    service: &df_customer::OperatorService<A, S>,
+    entry: AuditEntry,
+) -> Result<String, PortError> {
+    let reason = OperatorReason::parse(&entry.reason).map_err(staff_port_error)?;
+    service
+        .record_console_event(
+            entry.caller,
+            audit_action_code(entry.action),
+            entry.target,
+            reason,
+            entry.operation,
+        )
+        .await
+        .map(|record| record.id.0.to_string())
+        .map_err(staff_port_error)
+}
+
+/// The console log over the staff service: the newest 100 rows.
+pub async fn console_audit_rows<A: AccountStore, S: df_customer::operator_ports::OperatorStore>(
+    service: &df_customer::OperatorService<A, S>,
+) -> Result<Vec<AuditRow>, PortError> {
+    Ok(service
+        .audit_log(100)
+        .await
+        .map_err(staff_port_error)?
+        .into_iter()
+        .map(|row| AuditRow {
+            audit_id: row.record.id.0.to_string(),
+            at_ms: row.record.event.at_ms,
+            operator: row
+                .operator_email
+                .unwrap_or_else(|| "closed account".to_owned()),
+            action: console_audit_action(row.record.event.action),
+            target: target_text(&row.record.event.target),
+            reason: row.reason,
+        })
+        .collect())
+}
+
+/// `begin_action` over the staff service.
+pub async fn begin_staff_action<A: AccountStore, S: df_customer::operator_ports::OperatorStore>(
+    service: &df_customer::OperatorService<A, S>,
+    caller: StaffCaller,
+    request: StaffActionRequest,
+    code: Option<&str>,
+) -> Result<ActionAdmission, PortError> {
+    match service
+        .begin_action(caller, request, code)
+        .await
+        .map_err(staff_port_error)?
+    {
+        ActionStart::Ready(ticket) => Ok(ActionAdmission::Ready(ticket)),
+        // A recorded unknown outcome is final: the operator checks the account and starts again.
+        ActionStart::Replayed(record) if record.event.outcome == OperatorAuditOutcome::Unknown => {
+            Err(PortError::UnknownOutcome)
+        }
+        ActionStart::Replayed(record) => Ok(ActionAdmission::Replayed {
+            audit_id: record.id.0.to_string(),
+        }),
+    }
+}
+
+/// `finish_action` over the staff service.
+pub async fn finish_staff_action<A: AccountStore, S: df_customer::operator_ports::OperatorStore>(
+    service: &df_customer::OperatorService<A, S>,
+    ticket: ActionTicket,
+    outcome: OperatorAuditOutcome,
+) -> Result<String, PortError> {
+    service
+        .finish_action(ticket, outcome)
+        .await
+        .map(|record| record.id.0.to_string())
+        .map_err(staff_port_error)
+}
+
+/// The reason kept for an operation, over the staff service.
+pub async fn kept_reason<A: AccountStore, S: df_customer::operator_ports::OperatorStore>(
+    service: &df_customer::OperatorService<A, S>,
+    operation: OperationId,
+) -> Result<Option<String>, PortError> {
+    service
+        .kept_reason(operation)
+        .await
+        .map_err(staff_port_error)
 }

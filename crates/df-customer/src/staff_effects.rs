@@ -43,6 +43,44 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         read(self.shared.store.account(account)).await
     }
 
+    /// The account's live sign-in sessions, for the console.
+    pub async fn staff_sessions(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<crate::SessionSummary>, ServiceError> {
+        let now_ms = self.now_ms();
+        let idle_before_ms =
+            crate::retention::idle_before_ms(now_ms, self.shared.tunables.sessions.idle);
+        read(self.shared.store.sessions(account, now_ms, idle_before_ms)).await
+    }
+
+    /// Ends one sign-in session of the account (another account's session id matches nothing).
+    /// Returns how many ended (0 or 1).
+    pub async fn staff_revoke_session(
+        &self,
+        account: AccountId,
+        session: df_types::WebSessionId,
+        by: AccountId,
+    ) -> Result<u64, ServiceError> {
+        let revoked = write(self.shared.store.revoke_sessions(
+            account,
+            RevokeScope::One(session),
+            RevokeReason::SignOutEverywhere,
+            self.now_ms(),
+            None,
+        ))
+        .await?;
+        audit(
+            "account.session_revoked_by_staff",
+            format!(
+                "ACCOUNT session_revoked_by_staff account={} by={} revoked={revoked}",
+                account_label(account),
+                account_label(by)
+            ),
+        );
+        Ok(revoked)
+    }
+
     /// The account's open suspension, if any.
     pub async fn staff_suspension(
         &self,

@@ -479,7 +479,7 @@ fn utc_month_start_ms(at_ms: u64) -> u64 {
     u64::try_from(first).unwrap_or(0) * 86_400_000
 }
 
-const fn device_kind(label: DeviceLabel) -> DeviceKind {
+pub(super) const fn device_kind(label: DeviceLabel) -> DeviceKind {
     match label {
         DeviceLabel::Phone => DeviceKind::Phone,
         DeviceLabel::Tablet => DeviceKind::Tablet,

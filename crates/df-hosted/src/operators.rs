@@ -4,24 +4,27 @@
 //! grant (`df_portal::app_api::staff::session_operator_grant`); before the second step the
 //! account's single current grant is reported with `has_second_factor: false`, so the console
 //! asks for the code and refuses every operator route. Without seal keys
-//! (`DF_PORTAL_OPERATOR_SEAL_KEYS`) staff steps answer unavailable. Audit and session revocation
-//! stay with their owner (B) and refuse.
+//! (`DF_PORTAL_OPERATOR_SEAL_KEYS`) staff steps answer unavailable. The console's audit log and
+//! staff actions (`planning/admin-controls.md`) run on the same service and tables.
 
 use std::sync::Arc;
 
-use df_account_app::wire::{ActionOutcome, AuditRow, StaffEnrolmentView, StaffView};
+use df_account_app::wire::{AuditRow, StaffEnrolmentView, StaffView};
 use df_customer::SystemClock;
-use df_customer::operator_contract::StaffRoles;
+use df_customer::operator_contract::{OperatorAuditOutcome, StaffRoles};
 use df_customer::staff::StaffCaller;
+use df_customer::staff_actions::{ActionTicket, StaffActionRequest};
 use df_persistence::account_store::PostgresAccountStore;
 use df_persistence::operator_store::PostgresOperatorStore;
 use df_portal::app_api::ports::{
-    AuditEntry, OperatorAct, OperatorDirectory, OperatorGrant, PortResult,
+    ActionAdmission, AuditEntry, OperatorDirectory, OperatorGrant, PortResult,
 };
 use df_portal::app_api::staff::{
-    enrolment_view, parse_token, session_operator_grant, staff_port_error, staff_view,
+    append_console_audit, begin_staff_action, console_audit_rows, enrolment_view,
+    finish_staff_action, kept_reason, parse_token, session_operator_grant, staff_port_error,
+    staff_view,
 };
-use df_types::AccountId;
+use df_types::OperationId;
 
 #[derive(Clone)]
 pub(crate) struct HostedOperators {
@@ -127,20 +130,32 @@ impl OperatorDirectory for HostedOperators {
         staff_view(members, self.roles.as_deref())
     }
 
-    async fn append_audit(&self, _entry: AuditEntry) -> PortResult<String> {
-        crate::ports::unavailable("B")
+    async fn append_audit(&self, entry: AuditEntry) -> PortResult<String> {
+        append_console_audit(&self.service, entry).await
     }
 
     async fn audit(&self) -> PortResult<Vec<AuditRow>> {
-        crate::ports::unavailable("B")
+        console_audit_rows(&self.service).await
     }
 
-    async fn revoke_account_session(
+    async fn begin_action(
         &self,
-        _act: OperatorAct,
-        _account: AccountId,
-        _session_id: &str,
-    ) -> PortResult<ActionOutcome> {
-        crate::ports::unavailable("B")
+        caller: StaffCaller,
+        request: StaffActionRequest,
+        code: Option<&str>,
+    ) -> PortResult<ActionAdmission> {
+        begin_staff_action(&self.service, caller, request, code).await
+    }
+
+    async fn finish_action(
+        &self,
+        ticket: ActionTicket,
+        outcome: OperatorAuditOutcome,
+    ) -> PortResult<String> {
+        finish_staff_action(&self.service, ticket, outcome).await
+    }
+
+    async fn reason(&self, operation: OperationId) -> PortResult<Option<String>> {
+        kept_reason(&self.service, operation).await
     }
 }
