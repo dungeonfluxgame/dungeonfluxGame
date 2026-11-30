@@ -14,6 +14,34 @@ commit into the next block: keep the recorded ending revision as the next
 baseline and capture baseline..HEAD, which includes the bookkeeping commit.
 Do not invent a self-hash or silently discard metadata commits.
 
+## 2026-11-30T11:20:46-05:00 to 2026-11-30T13:54:00-05:00
+
+Range: 2551917d..0c700fbd (session paused by the owner; this is a shorter final block)
+
+- cfc79a0d - Account logic round 9, F2 round 4, refund hold-back and hosted rounds in progress
+- 71719068 - Signed-in pages redesign (frontend-design skill), public site round 8, hosted account round 4, T0 round 4
+- 208a0195 - Site close-out: redesign fixes, account logic round 10, public site round 9, hosted account blockers, refund hold-back round 5
+- 81f52660 - Account site logic: Opus final pass (round 11) PASS; H1/D0/F2 in progress
+- 8c175067 - Hosted placement H1 (host production start); hosted export follow-up; D0 and F2 in progress
+- bae9fa8b - D0 table directory, F2 round 5, #1974 round 6, H2 in progress
+- 1a2504f3 - D0 round 2 (table directory race and safety fixes); H1/H2, F2, #1974 in progress
+- 1e1708ba - Hosted placement H2 (credentials and boot module) and H1 round-1 fixes; F2 round 6
+- 0c700fbd - Pause checkpoint: partial rounds for #1974 (8), D0 (3), F2 (7), H2 test fixes
+
+## 2026-11-30T05:22:21-05:00 to 2026-11-30T11:20:46-05:00
+
+Range: 23e8d337..2551917d (the bookkeeping commit 0ac43bae is carried here)
+
+- 0ac43bae - CHANGELOG: record the F1, production build and hero creation commit
+- 887c4ba1 - Website and account site redesign, hosted account pages, session page, refund hold-back, runner F0/F2 (checkpoint)
+- 0b80d945 - Public site: restore the truncated pricing pages
+- 58b680f9 - Account site round 7, export admission and proof, hosted export adapters, refund hold-back round 3
+- aa693420 - Runner F2 round 3 (world truth) and self-hosted fonts
+- 51f49994 - Account site round 8, hosted account pages round 3, refund hold-back round 4 (in progress)
+- 21d18519 - Hosted placement T0 shared contracts; public site round 7 in progress
+- 77d6210a - T0 round 2, plus in-progress rounds (site 7, hosted 4, refund 5, F2 4, account 9)
+- 2551917d - Hosted placement T0 round 3
+
 ## 2026-11-30T03:49:44-05:00 to 2026-11-30T05:22:21-05:00
 
 Range: 70daf3a0..23e8d337 (the bookkeeping commits 88a9d99f and 999d1bf8 are carried here)
