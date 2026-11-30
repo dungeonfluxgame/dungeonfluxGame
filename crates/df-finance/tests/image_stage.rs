@@ -318,7 +318,7 @@ async fn fixture_with(tag: u8, config: Option<FinanceConfig>) -> Option<(Fixture
         None => world.service().await,
     };
     service
-        .grant_trial(payer(1), [tag; 32], CURRENCY)
+        .grant_trial_to_account(payer(1), [tag; 32], CURRENCY)
         .await
         .expect("trial")
         .expect("granted");

@@ -175,6 +175,13 @@ old_previous=
 for value in "$old_current" "$old_previous"; do
   [[ -z "$value" || "$value" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Recorded portal digest is malformed.' >&2; exit 1; }
 done
+# The identity fence (versioning-policy 5.4): a release that carries the marker file in its bundle
+# probes for other sessions at every start. A release without it deletes provider users without
+# the database's deletion claim, so once any fenced release has run, no script starts one again,
+# whether as a deploy, an explicit rollback or the automatic restore after a failed health check.
+fence_marker='.df-identity-fence'
+fence_required="$directory/fence-required"
+bundle_is_fenced() { [[ -f "$1/$fence_marker" ]]; }
 portal_is_healthy() {
   local body
   body=$(curl --fail --silent --show-error --connect-timeout 2 --max-time 3 \
@@ -209,6 +216,14 @@ rollback_on_error() {
     rm -f "$previous_file" || return 1
   fi
   systemctl daemon-reload || return 1
+  if [[ -e "$fence_required" && -n "$old_current" ]] && ! bundle_is_fenced "$bundle"; then
+    # The new release may have migrated the schema; the previous one would delete provider users
+    # without the fence. It stays stopped, and is not started at boot, until a fenced release is
+    # deployed.
+    systemctl disable df-portal-hosted.service || return 1
+    echo 'Previous release lacks the identity fence: the portal stays stopped.' >&2
+    return 1
+  fi
   if [[ -n "$old_current" ]]; then
     systemctl restart df-portal-hosted.service || return 1
     portal_is_healthy || return 1
@@ -250,14 +265,27 @@ docker rm -f "$container" >/dev/null
   exit 1
 }
 chmod -R a+rX "$staging/app.next"
+new_fenced=false
+if bundle_is_fenced "$staging/app.next"; then new_fenced=true; fi
+if [[ -e "$fence_required" && "$new_fenced" != true ]]; then
+  echo 'Refused: this release lacks the identity fence and a fenced release has already run.' >&2
+  exit 1
+fi
 
 changed=true
+# Stop before start is required, never a rolling overlap: a previous release's retention and
+# sign-up cleanup call the identity provider without the deletion claim (versioning-policy 5.4).
+# The new release refuses to start while a session of its logins carries no application name.
 systemctl stop df-portal-hosted.service
 install -m 0755 "$staging/binary.next" "$binary.next"
 mv -f "$binary.next" "$binary"
 rm -rf "$bundle"
 mv "$staging/app.next" "$bundle"
 install -m 0644 "$incoming_unit" "$unit"
+# A fenced release may migrate the schema as soon as it starts, so the marker is written before it
+# starts: from then on no unfenced release is deployed, restored or rolled back to, even when this
+# start fails its health check.
+if [[ "$new_fenced" == true ]]; then : > "$fence_required"; fi
 # Portal startup applies pending migrations as the migrator, then serves.
 systemctl daemon-reload
 systemctl enable df-portal-hosted.service >/dev/null

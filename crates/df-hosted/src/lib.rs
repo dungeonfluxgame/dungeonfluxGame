@@ -4,6 +4,7 @@
 
 mod campaign_accounts;
 mod campaign_funding;
+mod campaign_media;
 mod campaign_sessions;
 mod campaign_views;
 mod campaigns;

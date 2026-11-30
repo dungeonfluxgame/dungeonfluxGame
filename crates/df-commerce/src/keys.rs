@@ -53,6 +53,11 @@ impl Keys {
             .processor(processor)
     }
 
+    /// The expense a refund of service already consumed is booked to (the global key).
+    pub fn refunds_of_consumed_service(&self) -> AccountKey {
+        self.key(AccountCode::RefundsOfConsumedService)
+    }
+
     pub fn chargeback_loss(&self, processor: &str) -> AccountKey {
         self.key(AccountCode::ChargebackLoss).processor(processor)
     }

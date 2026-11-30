@@ -30,7 +30,7 @@ const INDEX_FILE: &str = "index.html";
 const ASSETS_PREFIX: &str = "assets/";
 const API_PREFIX: &str = "api";
 /// A bundle file larger than this is not served; the wasm module is far below it.
-const MAXIMUM_FILE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAXIMUM_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The content type of a bundle file, by extension; `None` for anything the bundle never holds.
 fn content_type(path: &str) -> Option<&'static str> {

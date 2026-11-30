@@ -161,6 +161,10 @@ pub fn store_word(error: StoreError) -> &'static str {
         StoreError::FenceStale => "fence_stale",
         StoreError::TimeoutNotSet => "timeout_not_set",
         StoreError::RandomUnavailable => "random_unavailable",
+        StoreError::TableOpen => "table_open",
+        StoreError::PriceChanged => "price_changed",
+        StoreError::InsufficientCredit => "insufficient_credit",
+        StoreError::ConsentRequired => "consent_required",
     }
 }
 

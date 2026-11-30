@@ -6,6 +6,10 @@ rust-version = "1.98"
 license = "MIT"
 publish = false
 
+[features]
+# Test-only entry points the finance suites use; product code does not enable it.
+test-support = []
+
 [dependencies]
 df-types = { path = "../df-types" }
 df-commerce = { path = "../df-commerce" }
@@ -18,3 +22,4 @@ tokio-postgres = { version = "=0.7.15", default-features = true }
 tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+df-finance = { path = ".", features = ["test-support"] }

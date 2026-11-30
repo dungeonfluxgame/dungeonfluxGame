@@ -37,6 +37,8 @@ verb, error, module or file:
   call for. If the task seems to need one, say so in the report and use the closest existing
   surface.
 - Name things the way the surrounding code already names them, and match its existing patterns.
+- Check [Built interfaces](planning/built-interfaces.md), the index of what exists, and keep it
+  current in the same change (see "Document every interface" under Application architecture).
   Duplicated code and parallel interfaces are defects, even when they pass the tests.
 
 ## 2. Simplicity First
@@ -146,6 +148,26 @@ reveals a secret. Those are Jev's (a model classification against a closed schem
 answer validated in code against ids and enums). String matching stays only for protocol, ids,
 file formats and command-line grammar. Owner decision 2026-11-07; it supersedes any older
 whole-word guard or word-table stand-in.
+
+Keep the code swappable at its edges (owner decision 2026-11-29: "make sure the code is flexible
+so we can swap other code, libraries and assets in"). Reach every external service (text, image,
+voice, music and speech-to-text models, payments, identity, email, storage, hosting) through a
+port the owning crate defines: a trait with a production adapter and a faithful fake, with the
+provider chosen by config, never by a name hard-coded in logic. Keep a third-party library's
+types inside the module that wraps it; public APIs between crates use our own types. The
+exceptions are the shared vocabulary every crate uses on purpose: the async runtime's types (such as
+`tokio::time::Instant` for deadlines and its channels) and the transport framework's composition
+types at a transport boundary (an HTTP router or status code, a gRPC channel, body or status). Find assets
+and content (pictures, voices, music, fonts, styles, adventure packs, catalogs) by id through a
+manifest, pack or config entry, never a path written in code. Model instructions are the one
+deliberate exception: they are specifications reviewed as code, kept in named `const`s. Game logic itself stays
+concrete: no trait without two real implementations. Details: "Swappable boundaries" in
+`planning/coding-style.md`.
+
+Document every interface other code is meant to build on as you create it (owner decision
+2026-11-29), so later code finds and reuses it: its contract goes where it is defined, and it is
+listed in `planning/built-interfaces.md`. That file's rules are the single procedure (what gets an
+entry, where the contract lives, removal, renames and moves).
 
 Each subsystem is a separate Rust crate with a small public interface and private
 implementation. Read `planning/subsystem-architecture.md`,
@@ -259,6 +281,10 @@ capacity promises; selected bounds and payment/usage models require verified gat
   cannot approve work. Map every required criterion to current observed evidence;
   missing capabilities or unperformed checks keep review pending. Audio needs an
   appropriate playback observation; vision alone cannot verify it.
+- A feature gets at most 10 adversarial evaluator (Sol) rounds (owner decision 2026-11-30). The
+  11th round is a final pass by an Opus agent: it reads the last verdict, fixes what is genuinely
+  needed, runs the checks and gives its own verdict; on its PASS the coordinator commits and
+  pushes. A feature already past 10 rounds goes straight to that final pass.
 - After two unsuccessful implementation/repair attempts on the same task by
   Luna-, Terra-, or Muse-class workers, the coordinator spawns Sol for logic,
   interfaces, or computer-use work; Sol or Opus for UI/UX/gameplay experience.

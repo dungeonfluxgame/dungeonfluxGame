@@ -21,7 +21,7 @@ use df_campaign::{
         RouteSpec, TICKET_COOKIE, Verb, router,
     },
     secrets::hex,
-    service::{CampaignService, Ports, ServiceKeys},
+    service::{CampaignService, Ports, ServiceKeys, ServiceSettings},
     store::{CampaignStore, SessionPhase},
 };
 use df_types::{AccountId, CampaignId, MemberId, SessionId};
@@ -140,8 +140,11 @@ impl Site {
             sessions.clone(),
             funding.clone(),
             world.clock.clone(),
-            tunables,
-            shared_keys(),
+            ServiceSettings {
+                tunables,
+                catalog: df_campaign::fakes::fixture_catalog(),
+                keys: shared_keys(),
+            },
         );
         let app = App {
             service: service.clone(),
@@ -162,6 +165,17 @@ impl Site {
     /// A second service over the same database with its own store pool and the given keys: a
     /// second replica (or a restart).
     pub async fn another_service(&self, keys: ServiceKeys) -> CampaignService<TestPorts> {
+        self.service_with_catalog(keys, df_campaign::fakes::fixture_catalog())
+            .await
+    }
+
+    /// Like [`Self::another_service`], over a different adventure catalog (the catalog changed
+    /// between a draft being saved and finished).
+    pub async fn service_with_catalog(
+        &self,
+        keys: ServiceKeys,
+        catalog: df_campaign::catalog::AdventureCatalog,
+    ) -> CampaignService<TestPorts> {
         let tunables = self.service.tunables().clone();
         let store = PgCampaignStore::open(
             self.world.db.connector(&self.world.role),
@@ -178,8 +192,11 @@ impl Site {
             self.sessions.clone(),
             self.funding.clone(),
             self.world.clock.clone(),
-            tunables,
-            keys,
+            ServiceSettings {
+                tunables,
+                catalog,
+                keys,
+            },
         )
     }
 
@@ -336,7 +353,7 @@ pub(crate) fn operation() -> String {
 
 pub(crate) fn create_body(name: &str) -> Value {
     json!({
-        "name": name, "seat_count": 6, "content_rating": "standard", "room_codes": true,
+        "name": name, "seat_count": 6, "content_rating": "mature", "room_codes": true,
         "default_co_host": {"invite_players": false, "start_or_pause_session": false, "export_campaign": false},
         "operation": operation(),
     })
@@ -417,7 +434,7 @@ fn sample_body(route: &RouteSpec, campaign_name: &str) -> Option<Value> {
         StartDraft => json!({}),
         OpenLobby | LobbyStart => json!({}),
         SaveDraftStep => {
-            json!({"name": "Another", "adventure_kind": "bundled", "content_rating": "standard", "seat_count": 4})
+            json!({"name": "Another", "adventure_kind": "bundled", "content_rating": "mature", "seat_count": 4})
         }
         FinishDraft => json!({"operation": operation()}),
         Archive | RequestDelete => json!({"typed_name": campaign_name}),
@@ -1416,33 +1433,126 @@ async fn campaign_ids_are_validated_through_the_ports_at_creation() {
 }
 
 #[tokio::test]
-async fn archive_and_delete_refuse_with_session_in_progress_only_past_the_lobby() {
+async fn archive_refuses_a_session_past_the_lobby_and_allows_an_idle_lobby() {
     let site = Site::new("pastlobby").await;
     let table = table(&site).await;
     let campaign = id_text(table.campaign.as_bytes());
     let body = json!({"typed_name": "The Sunken Bell"});
-    for (phase, expected) in [
-        (SessionPhase::Playing, StatusCode::CONFLICT),
-        (SessionPhase::PreparingFundingOpen, StatusCode::CONFLICT),
-    ] {
-        site.sessions.set(session_id(1), table.campaign, phase);
+    let set_phase = async |phase: &str| {
+        site.world
+            .db
+            .admin
+            .client
+            .execute(
+                concat!(
+                    "INSERT INTO df_runtime.table_sessions (session_id, campaign_id, phase) ",
+                    "VALUES ($1, $2, $3) ON CONFLICT (session_id) DO UPDATE SET phase = $3"
+                ),
+                &[
+                    &[1_u8; 16].as_slice(),
+                    &table.campaign.as_bytes().as_slice(),
+                    &phase,
+                ],
+            )
+            .await
+            .unwrap();
+    };
+    // A session past the lobby (preparing with its funding open, or playing), read inside the
+    // store's transaction, blocks; an idle lobby does not lock out an owner who is not the host.
+    site.world
+        .db
+        .admin
+        .client
+        .execute(
+            "INSERT INTO finance.session_funding (session_id, status) VALUES ($1, 'open') \
+             ON CONFLICT DO NOTHING",
+            &[&[1_u8; 16].as_slice()],
+        )
+        .await
+        .unwrap();
+    for phase in ["preparing", "active"] {
+        set_phase(phase).await;
         let response = site
             .post(&format!("/campaigns/{campaign}/archive"), table.host, &body)
             .await;
-        assert_eq!(response.status, expected);
+        assert_eq!(response.status, StatusCode::CONFLICT, "{phase}");
         assert_eq!(response.body, json!({"reason": "session_in_progress"}));
     }
-    // A lobby, or preparing without funding, does not block.
-    site.sessions.set(
-        session_id(1),
-        table.campaign,
-        SessionPhase::PreparingFundingClosed,
-    );
+    set_phase("lobby").await;
+    site.sessions
+        .set(session_id(2), table.campaign, SessionPhase::Lobby);
     assert_eq!(
         site.post(&format!("/campaigns/{campaign}/archive"), table.host, &body)
             .await
             .status,
         StatusCode::OK
     );
+    // The idle lobby was ended (and its credit released) by the session owner's step first.
+    assert_eq!(site.funding.ended_lobbies(), [session_id(2)]);
+    site.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_unauthorized_archive_or_delete_ends_no_lobby_and_releases_no_credit() {
+    let site = Site::new("authbeforeend").await;
+    let table = table(&site).await;
+    let campaign = id_text(table.campaign.as_bytes());
+    site.sessions
+        .set(session_id(4), table.campaign, SessionPhase::Lobby);
+    // A co-host, a player and an outsider are not the owner; the host's wrong confirmation name
+    // is refused too. None of them ends the lobby.
+    for (who, name) in [
+        (table.cohost_all, "The Sunken Bell"),
+        (table.player, "The Sunken Bell"),
+        (table.outsider, "The Sunken Bell"),
+        (table.host, "not the name"),
+    ] {
+        for action in ["archive", "delete"] {
+            let response = site
+                .post(
+                    &format!("/campaigns/{campaign}/{action}"),
+                    who,
+                    &json!({"typed_name": name}),
+                )
+                .await;
+            assert!(!response.status.is_success(), "{action} {}", response.text);
+            assert!(
+                site.funding.ended_lobbies().is_empty(),
+                "{action} by a caller who may not ended a lobby"
+            );
+        }
+    }
+    // The owner's correct request ends the idle lobby first, then archives.
+    let archived = site
+        .post(
+            &format!("/campaigns/{campaign}/archive"),
+            table.host,
+            &json!({"typed_name": "The Sunken Bell"}),
+        )
+        .await;
+    assert_eq!(archived.status, StatusCode::OK, "{}", archived.text);
+    assert_eq!(site.funding.ended_lobbies(), [session_id(4)]);
+    site.cleanup().await;
+}
+
+#[tokio::test]
+async fn an_owner_deletes_an_archived_campaign() {
+    let site = Site::new("deletearchived").await;
+    let table = table(&site).await;
+    let campaign = id_text(table.campaign.as_bytes());
+    let body = json!({"typed_name": "The Sunken Bell"});
+    let archived = site
+        .post(&format!("/campaigns/{campaign}/archive"), table.host, &body)
+        .await;
+    assert_eq!(archived.status, StatusCode::OK, "{}", archived.text);
+    // Delete takes an archived campaign, as the store does; archiving it again does not.
+    let again = site
+        .post(&format!("/campaigns/{campaign}/archive"), table.host, &body)
+        .await;
+    assert!(!again.status.is_success(), "{}", again.text);
+    let deleted = site
+        .post(&format!("/campaigns/{campaign}/delete"), table.host, &body)
+        .await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.text);
     site.cleanup().await;
 }

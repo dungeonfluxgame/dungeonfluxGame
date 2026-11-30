@@ -4,7 +4,7 @@
 
 use df_types::saturating_millis;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -32,11 +32,11 @@ use crate::{
     records::{
         AccountEvent, AccountRecord, AccountStatus, AccountsSummary, ConfirmChangeOutcome,
         CreateOutcome, DeviceLabel, DisplayName, EmailAddress, EmailChangeDecision,
-        EmailChangeOutcome, EmailChangeRequest, EventKind, NewAccount, NewIdentityAccount,
-        NewSession, NewToken, OperationClaim, OperationKey, PasswordChange, PasswordChangeOutcome,
-        PurgeCounts, ReceiptOutcome, RecentAccount, ResetOutcome, ResetSnapshot, RetentionCutoffs,
-        RevokeReason, RevokeScope, SessionRecord, SessionSummary, TokenPurpose, VerificationTarget,
-        VerifyOutcome,
+        EmailChangeOutcome, EmailChangeRequest, EventKind, IdentityDeletion, LinkOutcome,
+        NewAccount, NewIdentityAccount, NewSession, NewToken, OperationClaim, OperationKey,
+        PasswordChange, PasswordChangeOutcome, PurgeCounts, ReceiptOutcome, RecentAccount,
+        ResetOutcome, ResetSnapshot, RetentionCutoffs, RevokeReason, RevokeScope, SessionRecord,
+        SessionSummary, TokenPurpose, VerificationTarget, VerifyOutcome,
     },
     tokens::{PasswordHash, TokenDigest},
 };
@@ -71,13 +71,25 @@ struct ReceiptRow {
     created_at_ms: u64,
 }
 
+/// A deletion claim in the fake store.
+struct FakeClaim {
+    claimant: Option<AccountId>,
+    at_ms: u64,
+    generation: u64,
+    is_confirmed: bool,
+}
+
 #[derive(Default)]
 struct State {
+    claim_generations: u64,
     oauth_attempts: HashMap<TokenDigest, crate::OAuthAttempt>,
     google_links: HashMap<String, AccountId>,
     google_proofs: HashMap<WebSessionId, Option<u64>>,
     google_consents: HashMap<AccountId, (u64, String, u64)>,
     identities: HashMap<(IdentityProviderKind, String), AccountId>,
+    deleting: HashMap<(IdentityProviderKind, String), FakeClaim>,
+    /// Accounts whose closure completion has begun; they never reopen.
+    completing: HashSet<AccountId>,
     accounts: HashMap<AccountId, AccountRecord>,
     tenants: HashMap<AccountId, TenantId>,
     by_email: HashMap<String, AccountId>,
@@ -347,9 +359,17 @@ fn receipt_key(key: &OperationKey) -> (&'static str, [u8; 32], [u8; 16]) {
 pub struct MemoryAccountStore {
     state: Arc<Mutex<State>>,
     event_write_delay_ms: Arc<AtomicU64>,
+    link_gate: Option<Arc<tokio::sync::Barrier>>,
 }
 
 impl MemoryAccountStore {
+    /// Makes every `link_identity` call wait until `parties` calls have arrived, so a test can
+    /// hold concurrent sign-ins at the instant before they link and release them together.
+    pub fn with_link_barrier(mut self, parties: usize) -> Self {
+        self.link_gate = Some(Arc::new(tokio::sync::Barrier::new(parties)));
+        self
+    }
+
     /// Delays account-event writes so timing behavior can be tested against a slow store.
     pub fn set_event_write_delay(&self, delay: Duration) {
         let millis = saturating_millis(delay);
@@ -419,12 +439,15 @@ impl AccountStore for MemoryAccountStore {
         if state.by_email.contains_key(account.email.normalized()) {
             return Ok(CreateOutcome::EmailTaken);
         }
+        let subject = (account.provider, account.subject);
+        // The real store refuses a subject that is linked or being deleted.
+        if state.identities.contains_key(&subject) || state.deleting.contains_key(&subject) {
+            return Err(crate::StoreError::Unavailable);
+        }
         state
             .by_email
             .insert(account.email.normalized().to_owned(), account.id);
-        state
-            .identities
-            .insert((account.provider, account.subject), account.id);
+        state.identities.insert(subject, account.id);
         if account.is_verified {
             state.issue_tenant(account.id, tenant);
         }
@@ -502,18 +525,125 @@ impl AccountStore for MemoryAccountStore {
         Ok(found)
     }
 
+    async fn reconciled_identities_of(
+        &self,
+        _account: AccountId,
+    ) -> StoreResult<Vec<(IdentityProviderKind, String)>> {
+        Ok(Vec::new())
+    }
+
+    async fn claim_identity_deletion(
+        &self,
+        account: Option<AccountId>,
+        provider: IdentityProviderKind,
+        subject: &str,
+        now_ms: u64,
+    ) -> StoreResult<IdentityDeletion> {
+        let mut state = self.state();
+        let key = (provider, subject.to_owned());
+        if let Some(account) = account {
+            let is_due = state.accounts.get(&account).is_some_and(|record| {
+                record.status == AccountStatus::Closing
+                    && record.delete_after_ms.is_some_and(|at| at <= now_ms)
+            });
+            if !is_due {
+                return Ok(IdentityDeletion::NotDue);
+            }
+        }
+        let recorded = state.identities.get(&key).copied();
+        let is_ours = match account {
+            Some(account) => recorded == Some(account),
+            None => recorded.is_none(),
+        };
+        if !is_ours {
+            return Ok(IdentityDeletion::HeldByAnother);
+        }
+        if let Some(held) = state.deleting.get(&key)
+            && (held.is_confirmed
+                || held.claimant != account
+                || held.at_ms.saturating_add(crate::IDENTITY_CLAIM_LEASE_MS) > now_ms)
+        {
+            return Ok(IdentityDeletion::Busy);
+        }
+        // Generations never repeat, as the real store's sequence guarantees.
+        state.claim_generations += 1;
+        let generation = state.claim_generations;
+        state.deleting.insert(
+            key,
+            FakeClaim {
+                claimant: account,
+                at_ms: now_ms,
+                generation,
+                is_confirmed: false,
+            },
+        );
+        Ok(IdentityDeletion::Ours { generation })
+    }
+
+    async fn lapsed_orphan_claims(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> StoreResult<Vec<(IdentityProviderKind, String)>> {
+        let state = self.state();
+        let mut lapsed: Vec<_> = state
+            .deleting
+            .iter()
+            .filter(|(_, held)| {
+                held.claimant.is_none()
+                    && !held.is_confirmed
+                    && held.at_ms.saturating_add(crate::IDENTITY_CLAIM_LEASE_MS) <= now_ms
+            })
+            .map(|((provider, subject), held)| (held.at_ms, *provider, subject.clone()))
+            .collect();
+        lapsed.sort_by_key(|entry| (entry.0, entry.2.clone()));
+        lapsed.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(lapsed
+            .into_iter()
+            .map(|(_, provider, subject)| (provider, subject))
+            .collect())
+    }
+
+    async fn confirm_identity_deletion(
+        &self,
+        provider: IdentityProviderKind,
+        subject: &str,
+        generation: u64,
+    ) -> StoreResult<bool> {
+        let mut state = self.state();
+        let key = (provider, subject.to_owned());
+        Ok(state.deleting.get_mut(&key).is_some_and(|held| {
+            let ours = held.claimant.is_none() && held.generation == generation;
+            held.is_confirmed |= ours;
+            ours
+        }))
+    }
+
     async fn unlink_identity(
         &self,
         account: AccountId,
         provider: IdentityProviderKind,
         subject: &str,
-    ) -> StoreResult<()> {
+        claim: Option<u64>,
+    ) -> StoreResult<bool> {
         let mut state = self.state();
         let key = (provider, subject.to_owned());
+        if let Some(generation) = claim {
+            let Some(held) = state.deleting.get_mut(&key) else {
+                return Ok(false);
+            };
+            if held.claimant != Some(account) || held.generation != generation || held.is_confirmed
+            {
+                return Ok(false);
+            }
+            // A tombstone: the provider user is gone and the subject stays unlinkable.
+            held.claimant = None;
+            held.is_confirmed = true;
+        }
         if state.identities.get(&key) == Some(&account) {
             state.identities.remove(&key);
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn link_identity(
@@ -521,12 +651,43 @@ impl AccountStore for MemoryAccountStore {
         account: AccountId,
         provider: IdentityProviderKind,
         subject: &str,
+        verified_email: &str,
         _now_ms: u64,
-    ) -> StoreResult<()> {
-        self.state()
+    ) -> StoreResult<LinkOutcome> {
+        let gate = self.link_gate.clone();
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
+        let mut state = self.state();
+        let still_verified = state.accounts.get(&account).is_some_and(|record| {
+            record.is_verified
+                && record.status == AccountStatus::Active
+                && record
+                    .email
+                    .as_ref()
+                    .is_some_and(|email| email.normalized() == verified_email)
+        });
+        if !still_verified {
+            return Ok(LinkOutcome::Stale);
+        }
+        let key = (provider, subject.to_owned());
+        if state.deleting.contains_key(&key) {
+            return Ok(LinkOutcome::Conflict);
+        }
+        match state.identities.get(&key) {
+            Some(linked) if *linked == account => return Ok(LinkOutcome::Linked),
+            Some(_) => return Ok(LinkOutcome::Conflict),
+            None => {}
+        }
+        if state
             .identities
-            .insert((provider, subject.to_owned()), account);
-        Ok(())
+            .iter()
+            .any(|((kind, _), linked)| *kind == provider && *linked == account)
+        {
+            return Ok(LinkOutcome::Conflict);
+        }
+        state.identities.insert(key, account);
+        Ok(LinkOutcome::Linked)
     }
 
     async fn account_by_email(&self, normalized_email: &str) -> StoreResult<Option<AccountRecord>> {
@@ -977,6 +1138,16 @@ impl AccountStore for MemoryAccountStore {
 
     async fn reopen_account(&self, account: AccountId, now_ms: u64) -> StoreResult<bool> {
         let mut state = self.state();
+        // Once its completion has begun (and so before its provider users are deleted), the
+        // account cannot come back.
+        if state.completing.contains(&account)
+            || state
+                .deleting
+                .values()
+                .any(|held| held.claimant == Some(account))
+        {
+            return Ok(false);
+        }
         let Some(record) = state.accounts.get_mut(&account).filter(|record| {
             record.status == AccountStatus::Closing
                 && record.delete_after_ms.is_some_and(|at| at > now_ms)
@@ -994,22 +1165,28 @@ impl AccountStore for MemoryAccountStore {
         Ok(true)
     }
 
-    async fn due_closures(&self, now_ms: u64, limit: u32) -> StoreResult<Vec<AccountId>> {
+    async fn due_closures(
+        &self,
+        now_ms: u64,
+        limit: u32,
+        after: Option<AccountId>,
+    ) -> StoreResult<Vec<AccountId>> {
         let state = self.state();
-        let mut due: Vec<(u64, AccountId)> = state
+        let mut due: Vec<(AccountId, u64)> = state
             .accounts
             .values()
             .filter(|account| account.status == AccountStatus::Closing)
+            .filter(|account| after.is_none_or(|after| account.id.as_bytes() > after.as_bytes()))
             .filter_map(|account| {
                 account
                     .delete_after_ms
                     .filter(|at| *at <= now_ms)
-                    .map(|at| (at, account.id))
+                    .map(|at| (account.id, at))
             })
             .collect();
-        due.sort();
+        due.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         due.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        Ok(due.into_iter().map(|(_, id)| id).collect())
+        Ok(due.into_iter().map(|(id, _)| id).collect())
     }
 
     async fn complete_closure(
@@ -1033,6 +1210,7 @@ impl AccountStore for MemoryAccountStore {
         for entry in &mut state.campaigns {
             entry.seed.members.retain(|member| *member != account);
         }
+        state.completing.insert(account);
         Ok(CompletionOutcome::Completed)
     }
 

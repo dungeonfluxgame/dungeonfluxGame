@@ -790,3 +790,24 @@ async fn signing_out_one_device_and_everywhere_revokes_those_sessions() {
     assert!(all.json()["revoked"].as_u64().unwrap() >= 1);
     assert_eq!(first.get("/app/api/overview").await.code(), "signed_out");
 }
+
+#[tokio::test]
+async fn a_test_mode_purchase_and_the_trial_grant_both_show_in_the_dashboard_balance() {
+    let harness = Harness::new().await;
+    let mut browser = harness.browser();
+    browser.sign_up_verified("robin@example.test").await;
+    let (id, _) = checkout(&mut browser, 2_000).await;
+    harness
+        .ports
+        .checkout
+        .deliver_webhook(checkout_id(&id), CheckoutStatus::Paid);
+    let balance = balance(&mut browser).await;
+    assert_eq!(
+        balance["promotional_available_micro_dollars"],
+        json!(10_000_000)
+    );
+    assert_eq!(
+        balance["purchased_available_micro_dollars"],
+        json!(20_000_000)
+    );
+}

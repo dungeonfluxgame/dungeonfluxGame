@@ -26,6 +26,16 @@ pub enum StoreError {
     TimeoutNotSet,
     /// The random source failed; nothing secret was issued.
     RandomUnavailable,
+    /// The host already has another campaign's table open; one table at a time per host.
+    TableOpen,
+    /// The price the host consented to is not the current one when funding opens; the host sees
+    /// the new quote and consents again. Nothing changed.
+    PriceChanged,
+    /// The host's credit no longer covers the spending limit when funding opens; nothing changed
+    /// and the host adds credit or lowers the limit.
+    InsufficientCredit,
+    /// Funding opens only after the host consented to the shown price; nothing changed.
+    ConsentRequired,
 }
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -82,6 +92,12 @@ pub enum Refusal {
     DraftIncomplete,
     /// Ready was asked before a character was chosen.
     CharacterNotChosen,
+    /// The campaign's adventure, rating or seat count is not one the current catalog offers (a
+    /// stored draft finished after the catalog changed).
+    AdventureUnavailable,
+    /// Play now's earlier campaign for this operation was withdrawn because another table opened
+    /// first; the host presses Play now again (a new operation).
+    PlayNowWithdrawn,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -89,6 +89,7 @@ pub(super) struct State {
 pub struct FakeFinance {
     pub(super) clock: Arc<dyn Clock>,
     pub(super) state: Arc<Mutex<State>>,
+    ledger: super::Ledger,
 }
 
 impl State {
@@ -114,8 +115,37 @@ impl FakeFinance {
             .host_sessions
             .insert(session, (host, quote));
     }
+    pub(super) fn ledger(&self) -> super::Ledger {
+        Arc::clone(&self.ledger)
+    }
+
+    /// Registers the preview quote of every session the campaign fake has opened since.
+    fn sync_opened(&self) {
+        let opened = std::mem::take(&mut lock(&self.ledger).opened);
+        for (account, session) in opened {
+            let overview = self.overview_now(account, true);
+            let available = overview
+                .balance
+                .purchased_available_micro_dollars
+                .saturating_add(overview.balance.promotional_available_micro_dollars);
+            lock(&self.state).host_sessions.entry(session).or_insert((
+                account,
+                df_account_app::wire_campaign::HostCreditView {
+                    price_version: [1; 16],
+                    hourly_micro_dollars: 8_000_000,
+                    available_micro_dollars: available,
+                    cap_micro_dollars: 8_000_000,
+                    terms_version: 1,
+                    consented_at_ms: None,
+                    is_fundable: false,
+                },
+            ));
+        }
+    }
+
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
+            ledger: Arc::default(),
             clock,
             state: Arc::new(Mutex::new(State {
                 cancelled_host_sessions: HashSet::new(),
@@ -687,6 +717,7 @@ fn per_campaign_of(lines: &[StatementLine]) -> Vec<CampaignSpend> {
 
 impl FinancePort for FakeFinance {
     async fn host_credit_readiness(&self, session: SessionId) -> PortResult<Option<bool>> {
+        self.sync_opened();
         let state = lock(&self.state);
         if state.cancelled_host_sessions.contains(&session) {
             return Ok(Some(false));
@@ -697,28 +728,8 @@ impl FinancePort for FakeFinance {
             .map(|(_, quote)| quote.is_fundable))
     }
 
-    async fn prepare_host_session(&self, account: AccountId, session: SessionId) -> PortResult<()> {
-        let overview = self.overview_now(account, true);
-        let available = overview
-            .balance
-            .purchased_available_micro_dollars
-            .saturating_add(overview.balance.promotional_available_micro_dollars);
-        lock(&self.state).host_sessions.entry(session).or_insert((
-            account,
-            df_account_app::wire_campaign::HostCreditView {
-                price_version: [1; 16],
-                hourly_micro_dollars: 8_000_000,
-                available_micro_dollars: available,
-                cap_micro_dollars: 8_000_000,
-                terms_version: 1,
-                consented_at_ms: None,
-                is_fundable: false,
-            },
-        ));
-        Ok(())
-    }
-
     async fn cancel_host_lobby(&self, account: AccountId, session: SessionId) -> PortResult<()> {
+        self.sync_opened();
         let mut state = lock(&self.state);
         let (host, _) = state
             .host_sessions
@@ -728,6 +739,7 @@ impl FinancePort for FakeFinance {
             return Err(PortError::NotFound);
         }
         state.cancelled_host_sessions.insert(session);
+        lock(&self.ledger).ended.insert(session);
         Ok(())
     }
 
@@ -736,6 +748,7 @@ impl FinancePort for FakeFinance {
         account: AccountId,
         session: SessionId,
     ) -> PortResult<Option<df_account_app::wire_campaign::HostCreditView>> {
+        self.sync_opened();
         let state = lock(&self.state);
         if state.cancelled_host_sessions.contains(&session) {
             return Ok(None);
@@ -754,6 +767,7 @@ impl FinancePort for FakeFinance {
         request: df_account_app::wire_campaign::HostConsentRequest,
         _operation: OperationId,
     ) -> PortResult<()> {
+        self.sync_opened();
         let mut state = lock(&self.state);
         if state.cancelled_host_sessions.contains(&session) {
             return Err(PortError::Forbidden);
@@ -765,6 +779,12 @@ impl FinancePort for FakeFinance {
             .ok_or(PortError::NotFound)?;
         if *host != account {
             return Err(PortError::Forbidden);
+        }
+        if request.hourly_micro_dollars != quote.hourly_micro_dollars {
+            return Err(PortError::Because(
+                df_account_app::wire::ErrorCode::StaleForm,
+                df_account_app::wire_campaign::Reason::StaleRevision,
+            ));
         }
         if request.price_version != quote.price_version
             || request.terms_version != quote.terms_version

@@ -7,7 +7,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use df_account_app::wire::{CheckoutCreated, CheckoutStatus, CheckoutView, CreditOffers};
+use df_account_app::wire::{
+    CheckoutCreated, CheckoutStatus, CheckoutView, CreditOffers, PaymentMethod,
+};
 use df_types::{AccountId, CheckoutId, OperationId};
 
 use super::{Receipts, finance::FakeFinance, fresh_hex, lock};
@@ -67,6 +69,10 @@ impl CheckoutPort for FakeCheckout {
     fn offers(&self) -> CreditOffers {
         CreditOffers {
             is_test_mode: true,
+            methods: vec![PaymentMethod {
+                id: "fake".to_owned(),
+                label: "Test payment".to_owned(),
+            }],
             preset_amounts_cents: vec![1_000, 2_000, 5_000],
             custom_minimum_cents: 500,
             custom_maximum_cents: 50_000,
@@ -78,7 +84,11 @@ impl CheckoutPort for FakeCheckout {
         account: AccountId,
         amount_cents: u32,
         operation: OperationId,
+        method: Option<&str>,
     ) -> PortResult<CheckoutCreated> {
+        if method.is_some_and(|method| method != "fake") {
+            return Err(PortError::Forbidden);
+        }
         let mut state = lock(&self.state);
         if let Some(first) = state.receipts.replay(account, operation) {
             return Ok(first);
@@ -111,6 +121,7 @@ impl CheckoutPort for FakeCheckout {
                 checkout_id: hex(checkout.as_bytes()),
                 amount_cents: record.amount_cents,
                 status: record.status,
+                taken_back_cents: 0,
             })
             .ok_or(PortError::NotFound)
     }

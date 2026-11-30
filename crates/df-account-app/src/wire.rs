@@ -68,6 +68,13 @@ pub enum Refusal {
     DisplayNameTooLong,
     DisplayNameControlCharacter,
     AmountOutOfRange,
+    /// The host's credit does not cover the table's spending limit; adding credit recovers it.
+    InsufficientCredit,
+    /// More than one way to pay is offered and none was chosen, or the one named is not offered.
+    MethodNotChosen,
+    /// The payment page of this attempt can no longer be used: it expired, was closed, or was
+    /// never issued and its window passed. A new attempt starts from a fresh operation.
+    CheckoutEnded,
     ReasonRequired,
     ReasonTooLong,
     SupportCaseRequired,
@@ -79,6 +86,18 @@ pub enum Refusal {
     AdventureRequired,
     ContentRatingRequired,
     SeatsOutOfRange,
+    /// Play now's price or spending limit is no longer the one the customer was shown.
+    PriceChanged,
+    /// Another table (an unstarted lobby) is open, so a different adventure was not started; the
+    /// host may close it and start the other.
+    TableAlreadyOpen,
+    /// The open table has started, so it cannot be replaced; the host resumes it.
+    TableRunning,
+    /// This Play now's table was not opened because another opened first and was withdrawn; the
+    /// host presses Play now again.
+    TableWithdrawn,
+    /// The adventure is not in the catalog.
+    AdventureUnavailable,
     CodeRequired,
 }
 
@@ -273,7 +292,14 @@ pub enum TrialView {
     Spent {
         granted_micro_dollars: u64,
     },
-    /// This address already received a trial on another account.
+    /// The address is verified and eligible; the credit is being added and appears shortly.
+    Pending,
+    /// The credit could not be added yet and no refusal applies; support can help if it stays
+    /// missing.
+    Delayed,
+    /// An address this account has used already received a trial, on another account or on one
+    /// that was deleted. One trial per verified address, even after deletion; changing address
+    /// does not undo it.
     NotEligible,
 }
 
@@ -281,9 +307,20 @@ pub enum TrialView {
 pub struct CreditOffers {
     /// B's processor port is in test mode: nobody is charged a real amount (plan 17, PAY).
     pub is_test_mode: bool,
+    /// How the customer can pay, one entry per configured processor. The customer chooses; none
+    /// means checkout is unavailable.
+    #[serde(default)]
+    pub methods: Vec<PaymentMethod>,
     pub preset_amounts_cents: Vec<u32>,
     pub custom_minimum_cents: u32,
     pub custom_maximum_cents: u32,
+}
+
+/// One way to pay: the processor's name as the server knows it, and what the customer reads.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PaymentMethod {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -291,6 +328,10 @@ pub struct CreditOffers {
 pub struct CreateCheckoutRequest {
     pub amount_cents: u32,
     pub operation: String,
+    /// The method the customer chose (`PaymentMethod::id`). Required when more than one is
+    /// offered; a replay of an issued checkout ignores it.
+    #[serde(default)]
+    pub method: Option<String>,
 }
 
 /// Where the browser goes to pay. The return URL never credits anything (PAY-01).
@@ -306,8 +347,12 @@ pub enum CheckoutStatus {
     /// Paid or not, the processor has not told us yet.
     Pending,
     Paid,
+    /// The card company opened a dispute: the credit is held, not lost, until it closes.
+    OnHold,
     Failed,
     Cancelled,
+    /// The payment page timed out (or was never issued and its window passed): nothing was
+    /// charged.
     Expired,
 }
 
@@ -316,6 +361,10 @@ pub struct CheckoutView {
     pub checkout_id: String,
     pub amount_cents: u32,
     pub status: CheckoutStatus,
+    /// How much of the credit a refund or a lost dispute has already taken back. Zero for a
+    /// payment nothing was taken from.
+    #[serde(default)]
+    pub taken_back_cents: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

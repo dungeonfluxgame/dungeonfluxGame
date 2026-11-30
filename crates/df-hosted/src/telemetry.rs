@@ -295,12 +295,42 @@ impl HostedTelemetry {
             if let Some((key, value)) = field.split_once('=')
                 && matches!(
                     key,
-                    "ms" | "elapsed_ms" | "duration_ms" | "count" | "pending" | "capacity"
+                    "ms" | "elapsed_ms"
+                        | "duration_ms"
+                        | "count"
+                        | "pending"
+                        | "capacity"
+                        | "attempt"
                 )
                 && let Ok(number) = value.parse::<i64>()
             {
                 attributes.push((format!("audit.{key}"), AnyValue::Int(number)));
             }
+        }
+        // The trial decision and its failure cause are closed vocabularies chosen by the
+        // emitting code, so they are exported as typed values; any other text stays redacted.
+        if event == "hosted.trial_decision" {
+            attributes.push(closed_value(
+                line,
+                "outcome",
+                "trial.outcome",
+                TRIAL_OUTCOMES,
+            ));
+        } else if event == "account.provider_user_deleted" {
+            attributes.push(closed_value(
+                line,
+                "provider_user",
+                "account.provider_user",
+                PROVIDER_USERS,
+            ));
+            attributes.push(closed_value(
+                line,
+                "unlinked",
+                "account.unlinked",
+                &["true", "false"],
+            ));
+        } else if event == "hosted.trial_worker_failed" {
+            attributes.push(closed_value(line, "error", "trial.error", TRIAL_ERRORS));
         }
         let severity = if event.ends_with("_failed")
             || event.ends_with("_unavailable")
@@ -318,7 +348,7 @@ impl HostedTelemetry {
                 "payment.purchase",
                 match line.split_ascii_whitespace().nth(1) {
                     Some("purchase") => "posted",
-                    Some("purchase_replayed") => "replayed",
+                    Some("purchase_replayed" | "purchase_replayed_legacy_key") => "replayed",
                     _ => "unclassified",
                 },
             )),
@@ -545,6 +575,44 @@ fn without_trace_state(context: &SpanContext) -> SpanContext {
         TraceState::default(),
     )
 }
+/// The trial decisions `hosted.trial_decision` may report (`finance.rs` `trial_outcome_label`).
+const TRIAL_OUTCOMES: &[&str] = &[
+    "granted",
+    "ledger_refused_account",
+    "ledger_refused_email",
+    "ledger_refused_other",
+    "account_refused",
+];
+/// What retention found at the provider (`df-customer` `retention.rs`).
+const PROVIDER_USERS: &[&str] = &["deleted", "unknown", "not_ours", "busy"];
+/// The failure causes `hosted.trial_worker_failed` may report (`finance.rs` `TrialFailure::label`).
+const TRIAL_ERRORS: &[&str] = &[
+    "unavailable",
+    "unknown_outcome",
+    "forbidden",
+    "not_found",
+    "deadline",
+    "account_refused",
+    "other",
+];
+
+/// The value of `key=` in an audit line when it is one of `allowed`, else `unclassified`, as
+/// the attribute `name`. Free text never passes through.
+fn closed_value(
+    line: &str,
+    key: &str,
+    name: &str,
+    allowed: &'static [&'static str],
+) -> (String, AnyValue) {
+    let value = line
+        .split_ascii_whitespace()
+        .filter_map(|field| field.split_once('='))
+        .find(|(field, _)| *field == key)
+        .and_then(|(_, value)| allowed.iter().copied().find(|known| *known == value))
+        .unwrap_or("unclassified");
+    (name.to_owned(), AnyValue::String(value.into()))
+}
+
 fn forward_audit(event: &'static str, line: String) {
     if let Some(context) = CURRENT.with_borrow(Clone::clone) {
         context

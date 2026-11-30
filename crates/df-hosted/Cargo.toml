@@ -40,7 +40,9 @@ hmac = "=0.13.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 df-assets = { path = "../df-assets", features = ["test-fakes"] }
+df-customer = { path = "../df-customer", features = ["test-fakes"] }
 df-support = { path = "../df-support", features = ["fakes"] }
 tower = { version = "=0.5.3", features = ["util"] }
+tokio = { version = "=1.53.1", default-features = false, features = ["test-util"] }
 http-body-util.workspace = true
 futures.workspace = true

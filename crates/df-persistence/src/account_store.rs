@@ -7,11 +7,11 @@ use df_customer::{
     AccountEvent, AccountRecord, AccountStatus, AccountStore, AccountsSummary, CloseOutcome,
     CompletionOutcome, ConfirmChangeOutcome, CreateOutcome, CsrfSecret, DeviceLabel, DisplayName,
     EmailAddress, EmailChangeDecision, EmailChangeOutcome, EmailChangeRequest, EventKind,
-    IdentityProviderKind, NewAccount, NewIdentityAccount, NewSession, NewToken, OperationClaim,
-    OperationKey, PasswordChange, PasswordChangeOutcome, PasswordHash, PurgeCounts, ReceiptOutcome,
-    RecentAccount, ResetOutcome, ResetPolicy, RetentionCutoffs, RevokeReason, RevokeScope,
-    SessionRecord, SessionSummary, StoreError, StoreResult, TokenDigest, TokenPurpose,
-    VerificationTarget, VerifyOutcome,
+    IDENTITY_CLAIM_LEASE_MS, IdentityDeletion, IdentityProviderKind, LinkOutcome, NewAccount,
+    NewIdentityAccount, NewSession, NewToken, OperationClaim, OperationKey, PasswordChange,
+    PasswordChangeOutcome, PasswordHash, PurgeCounts, ReceiptOutcome, RecentAccount, ResetOutcome,
+    ResetPolicy, RetentionCutoffs, RevokeReason, RevokeScope, SessionRecord, SessionSummary,
+    StoreError, StoreResult, TokenDigest, TokenPurpose, VerificationTarget, VerifyOutcome,
 };
 use df_types::{AccountId, TenantId, WebSessionId};
 
@@ -21,7 +21,13 @@ mod pool;
 mod resets;
 mod rows;
 
-pub use pool::{AccountStoreOpenError, PostgresAccountStore, account_migrations};
+pub use pool::{
+    AccountStoreOpenError, PostgresAccountStore, TrialStanding, account_migrations,
+    previous_release_running,
+};
+/// How long a claim on a subject no account records is kept before retention sweeps it.
+const ORPHAN_CLAIM_KEPT_MS: u64 = 24 * 60 * 60_000;
+
 use pool::{UNIQUE_VIOLATION, begin_transaction, with_client};
 use rows::*;
 
@@ -98,6 +104,12 @@ impl AccountStore for PostgresAccountStore {
     ) -> StoreResult<CreateOutcome> {
         with_client!(self, client => {
             let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            lock_identity(&transaction, account.provider.label(), &account.subject).await?;
+            if identity_is_being_deleted(&transaction, account.provider.label(), &account.subject)
+                .await?
+            {
+                return Err(StoreError::Unavailable);
+            }
             let created = to_i64(account.created_at_ms)?;
             let verified_at = account.is_verified.then_some(created);
             let inserted = transaction
@@ -125,6 +137,7 @@ impl AccountStore for PostgresAccountStore {
             }
             if account.is_verified {
                 issue_tenant(&transaction, account.id).await?;
+                self.record_verified_address(&transaction, account.id).await?;
             }
             if let Some(token) = &account.verification {
                 insert_token(&transaction, token).await?;
@@ -227,17 +240,216 @@ impl AccountStore for PostgresAccountStore {
         account: AccountId,
         provider: IdentityProviderKind,
         subject: &str,
-    ) -> StoreResult<()> {
+        claim: Option<u64>,
+    ) -> StoreResult<bool> {
         with_client!(self, client => {
-            client
-                .execute(
-                    "DELETE FROM identity_link WHERE account_id = $1 AND provider = $2 \
-                     AND subject = $3",
-                    &[&&account.as_bytes()[..], &provider.label(), &subject],
+            let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            lock_identity(&transaction, provider.label(), subject).await?;
+            if let Some(generation) = claim {
+                // The claim becomes a tombstone: the provider user is gone, and the subject stays
+                // unlinkable for anyone still holding it from before the deletion.
+                let held = transaction
+                    .execute(
+                        "UPDATE identity_deletion_claim SET account_id = NULL, \
+                         confirmed_at_ms = claimed_at_ms WHERE account_id = $1 \
+                         AND provider = $2 AND subject = $3 AND generation = $4 \
+                         AND confirmed_at_ms IS NULL",
+                        &[
+                            &&account.as_bytes()[..],
+                            &provider.label(),
+                            &subject,
+                            &to_i64(generation)?,
+                        ],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                if held == 0 {
+                    return Ok(false);
+                }
+            }
+            for table in ["identity_link", "identity_link_reconciled"] {
+                transaction
+                    .execute(
+                        &format!(
+                            "DELETE FROM {table} WHERE account_id = $1 AND provider = $2 \
+                             AND subject = $3"
+                        ),
+                        &[&&account.as_bytes()[..], &provider.label(), &subject],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+            }
+            commit(transaction).await?;
+            Ok(true)
+        })
+    }
+
+    async fn claim_identity_deletion(
+        &self,
+        account: Option<AccountId>,
+        provider: IdentityProviderKind,
+        subject: &str,
+        now_ms: u64,
+    ) -> StoreResult<IdentityDeletion> {
+        with_client!(self, client => {
+            let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            lock_identity(&transaction, provider.label(), subject).await?;
+            if let Some(account) = account {
+                // The account must still be closing and due, and stays so until this claim
+                // commits: the share lock makes a concurrent reopening wait, and reopening
+                // refuses once the claim is visible.
+                let due = transaction
+                    .query_opt(
+                        "SELECT 1 FROM account WHERE account_id = $1 AND status = 'closing' \
+                         AND delete_after_ms <= $2 FOR SHARE",
+                        &[&&account.as_bytes()[..], &to_i64(now_ms)?],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                if due.is_none() {
+                    return Ok(IdentityDeletion::NotDue);
+                }
+            }
+            let mut recorded: Vec<Vec<u8>> = Vec::new();
+            for table in ["identity_link", "identity_link_reconciled"] {
+                let rows = transaction
+                    .query(
+                        &format!(
+                            "SELECT account_id FROM {table} WHERE provider = $1 AND subject = $2"
+                        ),
+                        &[&provider.label(), &subject],
+                    )
+                    .await
+                    .map_err(unavailable)?;
+                for row in rows {
+                    recorded.push(row.try_get(0).map_err(unavailable)?);
+                }
+            }
+            let mine: Option<Vec<u8>> = account.map(|account| account.as_bytes().to_vec());
+            let is_ours = match &mine {
+                Some(mine) => !recorded.is_empty() && recorded.iter().all(|row| row == mine),
+                None => recorded.is_empty(),
+            };
+            if !is_ours {
+                return Ok(IdentityDeletion::HeldByAnother);
+            }
+            let now = to_i64(now_ms)?;
+            let lease = i64::try_from(IDENTITY_CLAIM_LEASE_MS).unwrap_or(i64::MAX);
+            // One statement each way, under the subject's lock that every completion also takes:
+            // the generation comes back only with a claim that exists, and a takeover that finds
+            // the claim gone or changed answers `Busy`, never `Ours`.
+            let inserted = transaction
+                .query_opt(
+                    "INSERT INTO identity_deletion_claim \
+                     (provider, subject, account_id, claimed_at_ms) VALUES ($1, $2, $3, $4) \
+                     ON CONFLICT DO NOTHING RETURNING generation",
+                    &[&provider.label(), &subject, &mine, &now],
                 )
                 .await
-                .map_err(|_| StoreError::Unknown)?;
-            Ok(())
+                .map_err(unavailable)?;
+            let generation: i64 = match inserted {
+                Some(row) => row.try_get(0).map_err(unavailable)?,
+                None => {
+                    // The same claimant's earlier worker stopped without finishing: after the
+                    // lease its claim is taken over under a new generation; within it, that
+                    // worker may still be at the provider. A confirmed claim is never taken.
+                    let taken = transaction
+                        .query_opt(
+                            "UPDATE identity_deletion_claim \
+                             SET claimed_at_ms = $3, \
+                                 generation = nextval('accounts.identity_claim_generation') \
+                             WHERE provider = $1 AND subject = $2 \
+                             AND account_id IS NOT DISTINCT FROM $4 \
+                             AND confirmed_at_ms IS NULL AND claimed_at_ms + $5 <= $3 \
+                             RETURNING generation",
+                            &[&provider.label(), &subject, &now, &mine, &lease],
+                        )
+                        .await
+                        .map_err(unavailable)?;
+                    match taken {
+                        Some(row) => row.try_get(0).map_err(unavailable)?,
+                        None => return Ok(IdentityDeletion::Busy),
+                    }
+                }
+            };
+            commit(transaction).await?;
+            Ok(IdentityDeletion::Ours { generation: to_u64(generation)? })
+        })
+    }
+
+    async fn lapsed_orphan_claims(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> StoreResult<Vec<(IdentityProviderKind, String)>> {
+        with_client!(self, client => {
+            let lease = i64::try_from(IDENTITY_CLAIM_LEASE_MS).unwrap_or(i64::MAX);
+            let rows = client
+                .query(
+                    "SELECT provider, subject FROM identity_deletion_claim \
+                     WHERE account_id IS NULL AND confirmed_at_ms IS NULL \
+                     AND claimed_at_ms + $2 <= $1 ORDER BY claimed_at_ms LIMIT $3",
+                    &[&to_i64(now_ms)?, &lease, &i64::from(limit)],
+                )
+                .await
+                .map_err(unavailable)?;
+            rows.iter()
+                .map(|row| {
+                    let provider: String = row.try_get(0).map_err(unavailable)?;
+                    Ok((
+                        IdentityProviderKind::parse(&provider).ok_or(StoreError::InvalidRecord)?,
+                        row.try_get(1).map_err(unavailable)?,
+                    ))
+                })
+                .collect()
+        })
+    }
+
+    async fn confirm_identity_deletion(
+        &self,
+        provider: IdentityProviderKind,
+        subject: &str,
+        generation: u64,
+    ) -> StoreResult<bool> {
+        with_client!(self, client => {
+            let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            lock_identity(&transaction, provider.label(), subject).await?;
+            let confirmed = transaction
+                .execute(
+                    "UPDATE identity_deletion_claim SET confirmed_at_ms = claimed_at_ms \
+                     WHERE provider = $1 AND subject = $2 AND account_id IS NULL \
+                     AND generation = $3 AND confirmed_at_ms IS NULL",
+                    &[&provider.label(), &subject, &to_i64(generation)?],
+                )
+                .await
+                .map_err(unavailable)?;
+            commit(transaction).await?;
+            Ok(confirmed > 0)
+        })
+    }
+
+    async fn reconciled_identities_of(
+        &self,
+        account: AccountId,
+    ) -> StoreResult<Vec<(IdentityProviderKind, String)>> {
+        with_client!(self, client => {
+            let rows = client
+                .query(
+                    "SELECT provider, subject FROM identity_link_reconciled WHERE account_id = $1 \
+                     ORDER BY provider, subject",
+                    &[&&account.as_bytes()[..]],
+                )
+                .await
+                .map_err(unavailable)?;
+            rows.iter()
+                .map(|row| {
+                    let provider: String = row.try_get(0).map_err(unavailable)?;
+                    Ok((
+                        IdentityProviderKind::parse(&provider).ok_or(StoreError::InvalidRecord)?,
+                        row.try_get(1).map_err(unavailable)?,
+                    ))
+                })
+                .collect()
         })
     }
 
@@ -246,23 +458,62 @@ impl AccountStore for PostgresAccountStore {
         account: AccountId,
         provider: IdentityProviderKind,
         subject: &str,
+        verified_email: &str,
         now_ms: u64,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<LinkOutcome> {
         with_client!(self, client => {
-            client
+            let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            lock_identity(&transaction, provider.label(), subject).await?;
+            if identity_is_being_deleted(&transaction, provider.label(), subject).await? {
+                return Ok(LinkOutcome::Conflict);
+            }
+            let inserted = transaction
                 .execute(
-                    "INSERT INTO identity_link (provider, subject, account_id, linked_at_ms) \
-                     VALUES ($1, $2, $3, $4) ON CONFLICT (provider, subject) DO NOTHING",
+                    concat!(
+                        "INSERT INTO identity_link (provider, subject, account_id, linked_at_ms) ",
+                        "SELECT $1, $2, a.account_id, $4 FROM account a ",
+                        "WHERE a.account_id = $3 AND a.status = 'active' ",
+                        "AND a.email_verified_at_ms IS NOT NULL AND a.email_normalized = $5 ",
+                        "FOR SHARE OF a"
+                    ),
                     &[
                         &provider.label(),
                         &subject,
                         &&account.as_bytes()[..],
                         &to_i64(now_ms)?,
+                        &verified_email,
                     ],
                 )
-                .await
-                .map_err(|_| StoreError::Unknown)?;
-            Ok(())
+                .await;
+            match inserted {
+                Ok(1) => {
+                    commit(transaction).await?;
+                    Ok(LinkOutcome::Linked)
+                }
+                // The guarded insert selected no row: the account is not active, verified and at
+                // this address any more.
+                Ok(_) => Ok(LinkOutcome::Stale),
+                Err(error) if error.code().map(|code| code.code()) == Some(UNIQUE_VIOLATION) => {
+                    // The failed insert aborted the transaction; the question is asked afresh.
+                    drop(transaction);
+                    let same_pair = client
+                        .query_opt(
+                            concat!(
+                                "SELECT 1 FROM identity_link WHERE provider = $1 AND subject = $2 ",
+                                "AND account_id = $3"
+                            ),
+                            &[&provider.label(), &subject, &&account.as_bytes()[..]],
+                        )
+                        .await
+                        .map_err(unavailable)?;
+                    Ok(if same_pair.is_some() {
+                        LinkOutcome::Linked
+                    } else {
+                        LinkOutcome::Conflict
+                    })
+                }
+                Err(_) => Err(StoreError::Unknown),
+            }
         })
     }
 
@@ -421,6 +672,7 @@ impl AccountStore for PostgresAccountStore {
                 .await
                 .map_err(unavailable)?;
             issue_tenant(&transaction, account).await?;
+            self.record_verified_address(&transaction, account).await?;
             if let Some(hash) = &replacement {
                 transaction
                     .execute(
@@ -867,6 +1119,7 @@ impl AccountStore for PostgresAccountStore {
                 }
                 return Err(StoreError::Unavailable);
             }
+            self.record_verified_address(&transaction, account).await?;
             revoke(
                 &transaction,
                 account,
@@ -927,8 +1180,13 @@ impl AccountStore for PostgresAccountStore {
         self.reopen(account, now_ms).await
     }
 
-    async fn due_closures(&self, now_ms: u64, limit: u32) -> StoreResult<Vec<AccountId>> {
-        self.due(now_ms, limit).await
+    async fn due_closures(
+        &self,
+        now_ms: u64,
+        limit: u32,
+        after: Option<AccountId>,
+    ) -> StoreResult<Vec<AccountId>> {
+        self.due(now_ms, limit, after).await
     }
 
     async fn complete_closure(
@@ -1072,6 +1330,16 @@ impl AccountStore for PostgresAccountStore {
         with_client!(self, client => {
             let transaction = begin_transaction(client).await.map_err(unavailable)?;
             oauth::purge_expired(&transaction, cutoffs.now_ms).await?;
+            // A confirmed claim no account owns (a provider user that is gone) only has to outlast
+            // any login that was already holding its subject.
+            transaction
+                .execute(
+                    "DELETE FROM identity_deletion_claim WHERE account_id IS NULL \
+                     AND confirmed_at_ms IS NOT NULL AND confirmed_at_ms < $1",
+                    &[&to_i64(cutoffs.now_ms.saturating_sub(ORPHAN_CLAIM_KEPT_MS))?],
+                )
+                .await
+                .map_err(unavailable)?;
             let sessions = transaction
                 .execute(
                     "DELETE FROM web_session WHERE revoked_at_ms < $1 \
@@ -1208,6 +1476,38 @@ mod tests;
 #[cfg(test)]
 #[path = "account_closure_tests.rs"]
 mod closure_tests;
+
+/// Serializes every claim and every link of one provider subject: a live link and a deletion
+/// claim take this lock first, so whichever runs second sees the other's committed row.
+async fn lock_identity(
+    transaction: &tokio_postgres::Transaction<'_>,
+    provider: &str,
+    subject: &str,
+) -> StoreResult<()> {
+    transaction
+        .execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))",
+            &[&provider, &subject],
+        )
+        .await
+        .map_err(unavailable)?;
+    Ok(())
+}
+
+async fn identity_is_being_deleted(
+    transaction: &tokio_postgres::Transaction<'_>,
+    provider: &str,
+    subject: &str,
+) -> StoreResult<bool> {
+    Ok(transaction
+        .query_opt(
+            "SELECT 1 FROM identity_deletion_claim WHERE provider = $1 AND subject = $2",
+            &[&provider, &subject],
+        )
+        .await
+        .map_err(unavailable)?
+        .is_some())
+}
 
 async fn issue_tenant(
     transaction: &tokio_postgres::Transaction<'_>,

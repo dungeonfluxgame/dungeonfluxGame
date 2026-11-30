@@ -119,6 +119,7 @@ fn identity_refusal(account: &AccountRecord, request: &GoogleResolution) -> Opti
 async fn resolve_identity(
     transaction: &Transaction<'_>,
     request: GoogleResolution,
+    tombstone: Option<[u8; 32]>,
 ) -> StoreResult<GoogleResolved> {
     lock_links(transaction).await?;
     if let Some(account) = account_for_subject(transaction, &request.subject).await? {
@@ -196,6 +197,15 @@ async fn resolve_identity(
                 ));
             }
             super::issue_tenant(transaction, request.new_account).await?;
+            let digest = tombstone.ok_or(StoreError::Unavailable)?;
+            super::pool::record_verified_address_key(
+                transaction,
+                request.new_account,
+                request.email.normalized(),
+                &digest,
+                super::pool::OnlyIfUnset::No,
+            )
+            .await?;
             transaction.execute("INSERT INTO google_identity(subject,account_id,linked_at_ms) VALUES ($1,$2,$3)",
                 &[&request.subject,&&request.new_account.as_bytes()[..],&to_i64(request.now_ms)?],
             ).await.map_err(unavailable)?;
@@ -289,9 +299,12 @@ impl GoogleStore for PostgresAccountStore {
 
     fn resolve(&self, request: GoogleResolution) -> GoogleStoreCall<'_, GoogleResolved> {
         Box::pin(async move {
+            let tombstone = matches!(request.intent, OAuthIntent::SignUp)
+                .then(|| self.grant_key_of(request.email.normalized()))
+                .transpose()?;
             with_client!(self, client => {
                 let transaction=begin_transaction(client).await.map_err(unavailable)?;
-                let outcome=resolve_identity(&transaction,request).await?;
+                let outcome=resolve_identity(&transaction,request,tombstone).await?;
                 commit(transaction).await?; Ok(outcome)
             })
         })

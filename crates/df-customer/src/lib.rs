@@ -96,16 +96,18 @@ pub use provider::{
 pub use records::{
     AccountEvent, AccountRecord, AccountStatus, AccountsSummary, ConfirmChangeOutcome,
     CreateOutcome, DeviceLabel, DisplayName, DisplayNameRefusal, EmailAddress, EmailChangeDecision,
-    EmailChangeOutcome, EmailChangeRequest, EmailRefusal, EventKind, NewAccount,
-    NewIdentityAccount, NewSession, NewToken, OperationClaim, OperationKey, OperationNamespace,
-    PasswordChange, PasswordChangeOutcome, PurgeCounts, ReceiptOutcome, RecentAccount,
-    ResetOutcome, ResetSnapshot, RetentionCutoffs, RevokeReason, RevokeScope, SessionRecord,
-    SessionSummary, TokenPurpose, VerificationTarget, VerifyOutcome,
+    EmailChangeOutcome, EmailChangeRequest, EmailRefusal, EventKind, IDENTITY_CLAIM_LEASE_MS,
+    IdentityDeletion, LinkOutcome, NewAccount, NewIdentityAccount, NewSession, NewToken,
+    OperationClaim, OperationKey, OperationNamespace, PasswordChange, PasswordChangeOutcome,
+    PurgeCounts, ReceiptOutcome, RecentAccount, ResetOutcome, ResetSnapshot, RetentionCutoffs,
+    RevokeReason, RevokeScope, SessionRecord, SessionSummary, TokenPurpose, VerificationTarget,
+    VerifyOutcome,
 };
 pub use service::{
     Client, CustomerConfig, CustomerService, ServiceError, ServiceTasks, StartError,
 };
-pub use tokens::{CsrfSecret, PasswordHash, SecretToken, TokenDigest};
+pub use throttle::ThrottleScope;
+pub use tokens::{CsrfSecret, EmailGrantKey, PasswordHash, SecretToken, TokenDigest};
 pub use tunables::{PORTAL_SCHEMA, Tunables};
 
 #[cfg(test)]
@@ -246,6 +248,50 @@ mod memory_contract {
                 .expect("owned worker records the known account refusal");
             }
         });
+    }
+
+    /// Two provider users with the same verified address sign in together, each past every check
+    /// and held at the instant before it links; only one may take the account.
+    #[tokio::test]
+    async fn two_provider_sign_ins_held_before_linking_cannot_both_take_one_account() {
+        let store = MemoryAccountStore::default().with_link_barrier(2);
+        let plain = crate::contract::Harness::start(store.clone()).await;
+        let (_, _) = plain.verified_account("robin@example.test").await;
+        let sessions_before = store.stored_session_digests().len();
+        let (harness, provider) = crate::contract::provider_harness(store.clone()).await;
+        provider.add_user("robin@example.test", "the first long password", true);
+        provider.add_user("robin@example.test", "the second long password", true);
+        let (first, second) = tokio::join!(
+            harness
+                .service
+                .login("robin@example.test", "the first long password", client(1)),
+            harness
+                .service
+                .login("robin@example.test", "the second long password", client(2)),
+        );
+        let outcomes = [first.unwrap(), second.unwrap()];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, LoginOutcome::SignedIn(_)))
+                .count(),
+            1,
+            "exactly one sign-in wins the account"
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, LoginOutcome::Refused))
+                .count(),
+            1
+        );
+        assert_eq!(store.stored_session_digests().len(), sessions_before + 1);
+        let account = store
+            .account_by_email("robin@example.test")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.identities_of(account.id).await.unwrap().len(), 1);
     }
 
     #[test]

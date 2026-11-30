@@ -454,6 +454,8 @@ pub enum EntryKind {
     DisputeWithheld,
     DisputeWon,
     DisputeLost,
+    /// A compensating entry for a dispute loss that was corrected after it was booked.
+    DisputeCorrection,
     ChargebackRecovery,
     PromotionalExpiry,
     PromotionalForfeit,
@@ -495,6 +497,7 @@ impl EntryKind {
             Self::DisputeWithheld => "dispute_withheld",
             Self::DisputeWon => "dispute_won",
             Self::DisputeLost => "dispute_lost",
+            Self::DisputeCorrection => "dispute_correction",
             Self::ChargebackRecovery => "chargeback_recovery",
             Self::PromotionalExpiry => "promotional_expiry",
             Self::PromotionalForfeit => "promotional_forfeit",

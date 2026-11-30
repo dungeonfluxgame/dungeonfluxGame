@@ -5,8 +5,7 @@ use crate::{
     wire_campaign::{
         ApproveRequestBody, CampaignOverview, CampaignRole, ContentRating, FundingNote,
         InvitePreview, JoinAcceptRequest, JoinAccepted, LobbyOpened, LobbyView, MemberRow,
-        OperationRequest, PendingInvitation, Reason, RoomCodeLookupRequest, RoomCodeState,
-        TokenBody,
+        PendingInvitation, PlayNowRequest, Reason, RoomCodeLookupRequest, RoomCodeState, TokenBody,
     },
 };
 
@@ -27,6 +26,7 @@ fn overview() -> CampaignOverview {
         room_code: RoomCodeState::Off,
         live_session_id: None,
         last_saved_at_ms: None,
+        storage: crate::wire_campaign::StorageView::Unavailable,
     }
 }
 
@@ -447,14 +447,33 @@ fn fundinghook_a_sponsored_player_cannot_submit_a_host_consent() {
 }
 
 #[test]
+fn playing_a_catalog_adventure_sends_its_id_with_the_operation() {
+    let mut model = booted(Route::Dashboard, signed_in(true));
+    issue(&mut model, OperationSlot::Primary, "play-tomb");
+    let effects = click(&mut model, Intent::PlayAdventure("town-to-tomb".to_owned()));
+    assert_eq!(
+        calls(&effects),
+        vec![&ApiCall::PlayNow(PlayNowRequest {
+            operation: "play-tomb".to_owned(),
+            adventure_id: Some("town-to-tomb".to_owned()),
+            quote: None,
+            replace_session_id: None,
+        })]
+    );
+}
+
+#[test]
 fn play_now_starts_with_one_request_and_reuses_its_operation_on_retry() {
     let mut model = booted(Route::Dashboard, signed_in(true));
     issue(&mut model, OperationSlot::Primary, "play-once");
     let effects = click(&mut model, Intent::PlayNow);
     assert_eq!(
         calls(&effects),
-        vec![&ApiCall::PlayNow(OperationRequest {
-            operation: "play-once".to_owned()
+        vec![&ApiCall::PlayNow(PlayNowRequest {
+            operation: "play-once".to_owned(),
+            adventure_id: None,
+            quote: None,
+            replace_session_id: None,
         })]
     );
     assert!(matches!(model.screen, Screen::Dashboard(_)));

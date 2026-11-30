@@ -15,11 +15,11 @@ use crate::{
     provider::IdentityProviderKind,
     records::{
         AccountEvent, AccountRecord, AccountsSummary, ConfirmChangeOutcome, CreateOutcome,
-        DisplayName, EmailChangeDecision, EmailChangeOutcome, EmailChangeRequest, NewAccount,
-        NewIdentityAccount, NewSession, NewToken, OperationClaim, OperationKey, PasswordChange,
-        PasswordChangeOutcome, PurgeCounts, ReceiptOutcome, ResetOutcome, ResetSnapshot,
-        RetentionCutoffs, RevokeReason, RevokeScope, SessionRecord, SessionSummary,
-        VerificationTarget, VerifyOutcome,
+        DisplayName, EmailChangeDecision, EmailChangeOutcome, EmailChangeRequest, IdentityDeletion,
+        LinkOutcome, NewAccount, NewIdentityAccount, NewSession, NewToken, OperationClaim,
+        OperationKey, PasswordChange, PasswordChangeOutcome, PurgeCounts, ReceiptOutcome,
+        ResetOutcome, ResetSnapshot, RetentionCutoffs, RevokeReason, RevokeScope, SessionRecord,
+        SessionSummary, VerificationTarget, VerifyOutcome,
     },
     tokens::{PasswordHash, TokenDigest},
 };
@@ -63,14 +63,19 @@ pub trait AccountStore: Send + Sync + 'static {
         subject: &str,
     ) -> impl Future<Output = StoreResult<Option<AccountRecord>>> + Send;
 
-    /// Links a provider subject to an existing account (idempotent for the same pair).
+    /// Links a provider subject to an existing account, atomically and only while the account
+    /// still has `verified_email` as its verified address and is active (else
+    /// [`LinkOutcome::Stale`]). Idempotent for the same pair; [`LinkOutcome::Conflict`] when the
+    /// account already has another identity for this provider or the subject belongs to
+    /// another account.
     fn link_identity(
         &self,
         account: AccountId,
         provider: IdentityProviderKind,
         subject: &str,
+        verified_email: &str,
         now_ms: u64,
-    ) -> impl Future<Output = StoreResult<()>> + Send;
+    ) -> impl Future<Output = StoreResult<LinkOutcome>> + Send;
 
     /// The provider subject linked to an account, if any.
     fn identity_for_account(
@@ -85,13 +90,59 @@ pub trait AccountStore: Send + Sync + 'static {
         account: AccountId,
     ) -> impl Future<Output = StoreResult<Vec<(IdentityProviderKind, String)>>> + Send;
 
-    /// Drops a provider link after the provider's user was deleted.
+    /// Provider identities a database upgrade set aside because the account held several for one
+    /// provider. They still name provider users, so closing the account deletes them at the
+    /// provider too ([`Self::unlink_identity`] drops them). Stores that never reconcile return
+    /// none.
+    fn reconciled_identities_of(
+        &self,
+        account: AccountId,
+    ) -> impl Future<Output = StoreResult<Vec<(IdentityProviderKind, String)>>> + Send;
+
+    /// Claims `(provider, subject)` for deletion at the provider. `account` is the account whose
+    /// record of the subject (live or set aside) is being cleaned up, or `None` for a provider
+    /// user no account records. For an account the claim is taken under a share lock on its row
+    /// and only while it is `closing` with its window ended at `now_ms` ([`IdentityDeletion::NotDue`]
+    /// otherwise), and reopening takes the same row lock and refuses while the account holds a
+    /// claim, so a reopened customer's login is never deleted. The answer is [`IdentityDeletion::Ours`] only when this call
+    /// took the claim, or took over the same claimant's claim after
+    /// [`crate::IDENTITY_CLAIM_LEASE_MS`]: the subject is recorded for that claimant alone and
+    /// nobody else holds a claim on it. While a claim exists the store refuses to link the
+    /// subject or sign it up, whichever writer asks. The claim stays until it is removed by
+    /// [`Self::unlink_identity`] or [`Self::confirm_identity_deletion`] confirms the deletion;
+    /// a confirmed claim stays as a tombstone until retention sweeps it as old.
+    fn claim_identity_deletion(
+        &self,
+        account: Option<AccountId>,
+        provider: IdentityProviderKind,
+        subject: &str,
+        now_ms: u64,
+    ) -> impl Future<Output = StoreResult<IdentityDeletion>> + Send;
+
+    /// Marks the claim of `generation` on a subject no account records as confirmed: its provider
+    /// user is gone. The claim stays as a tombstone (retention sweeps it a day later), so no
+    /// login that was already holding the subject can persist it. `false` when the claim is no
+    /// longer that generation's. A deletion whose outcome is not known is never confirmed and the
+    /// claim stays until the lease passes and the same cleanup runs again.
+    fn confirm_identity_deletion(
+        &self,
+        provider: IdentityProviderKind,
+        subject: &str,
+        generation: u64,
+    ) -> impl Future<Output = StoreResult<bool>> + Send;
+
+    /// Drops a provider link and a set-aside link of the account in one transaction after the
+    /// provider's user was deleted (or was never ours). With `claim` (the generation of the
+    /// account's claim) the claim becomes a confirmed tombstone in the same transaction, and
+    /// `false` means the claim is no longer that generation's (a successor holds it) and nothing
+    /// was removed.
     fn unlink_identity(
         &self,
         account: AccountId,
         provider: IdentityProviderKind,
         subject: &str,
-    ) -> impl Future<Output = StoreResult<()>> + Send;
+        claim: Option<u64>,
+    ) -> impl Future<Output = StoreResult<bool>> + Send;
 
     fn account_by_email(
         &self,
@@ -239,17 +290,30 @@ pub trait AccountStore: Send + Sync + 'static {
     /// Reopens a closing account whose window has not passed (its owner logged in) and cancels
     /// the deletions its closing scheduled, in one transaction. `true` only when exactly one
     /// account row changed; `false` leaves everything as it was and no session may be issued.
+    /// Once [`Self::complete_closure`] has begun for the account it is `false` for any `now_ms`
+    /// (a login reads the clock before it waits for the account).
     fn reopen_account(
         &self,
         account: AccountId,
         now_ms: u64,
     ) -> impl Future<Output = StoreResult<bool>> + Send;
 
-    /// Closing accounts whose window has passed, oldest first, at most `limit`.
+    /// Provider subjects no account records whose deletion was claimed and never confirmed, and
+    /// whose lease has passed (a worker stopped, or the provider's answer was lost): the cleanup
+    /// is repeated for them (deleting a user that is already gone is a success). At most `limit`.
+    fn lapsed_orphan_claims(
+        &self,
+        now_ms: u64,
+        limit: u32,
+    ) -> impl Future<Output = StoreResult<Vec<(IdentityProviderKind, String)>>> + Send;
+
+    /// Closing accounts whose window has passed, in account order after `after` (`None` starts
+    /// from the first), at most `limit`, so a caller can walk a long list in steps.
     fn due_closures(
         &self,
         now_ms: u64,
         limit: u32,
+        after: Option<AccountId>,
     ) -> impl Future<Output = StoreResult<Vec<AccountId>>> + Send;
 
     /// The completion check and the campaign side of closure for one account that is due: under

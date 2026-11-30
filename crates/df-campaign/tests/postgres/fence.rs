@@ -127,13 +127,7 @@ async fn session_started_refuses_a_campaign_that_is_not_active() {
     own(&world, campaign.id).await;
     world
         .store
-        .archive_campaign(
-            host,
-            campaign.id,
-            "The Sunken Bell".into(),
-            false,
-            world.now(),
-        )
+        .archive_campaign(host, campaign.id, "The Sunken Bell".into(), world.now())
         .await
         .unwrap();
     assert_eq!(

@@ -28,7 +28,7 @@ pub mod world;
 /// Never these ports: the game's and the other owned test servers.
 const FORBIDDEN_PORTS: [u16; 4] = [0, 55517, 55439, 63309];
 
-pub const MIGRATIONS: [(&str, &str); 7] = [
+pub const MIGRATIONS: [(&str, &str); 9] = [
     (
         "0020",
         include_str!("../../../df-persistence/migrations/0020_finance_journal.sql"),
@@ -56,10 +56,27 @@ pub const MIGRATIONS: [(&str, &str); 7] = [
         ),
     ),
     (
+        "0065",
+        include_str!("../../../df-persistence/migrations/0065_external_refund_event.sql"),
+    ),
+    (
+        "0071",
+        include_str!("../../../df-persistence/migrations/0071_dispute_correction_event.sql"),
+    ),
+    (
         "0050",
         include_str!("../../../df-persistence/migrations/0050_imagery_campaign_release_guard.sql"),
     ),
 ];
+
+/// The accounts store lives in another schema; its trial claim is stubbed to agree unless the
+/// account is the one with tag 29, so these tests exercise the ledger's own rules and the
+/// claim's refusal.
+const ACCOUNTS_STUB: &str = concat!(
+    "CREATE SCHEMA accounts; ",
+    "CREATE FUNCTION accounts.claim_trial(bytea, bytea) RETURNS boolean ",
+    "LANGUAGE sql AS 'SELECT get_byte($1, 0) <> 189'",
+);
 
 /// Roles are cluster-wide, so concurrent test databases apply the migrations one at a time.
 static MIGRATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -111,7 +128,17 @@ impl Scratch {
             .await
             .expect("migration gate");
         let mut outcome = Ok(());
-        for (name, sql) in MIGRATIONS {
+        for (name, sql) in MIGRATIONS.iter().copied().chain([
+            ("accounts stub", ACCOUNTS_STUB),
+            (
+                "0102",
+                include_str!("../../../df-hosted/migrations/0102_trial_claim_grant.sql"),
+            ),
+            (
+                "0108",
+                include_str!("../../../df-hosted/migrations/0108_trial_claim_in_trigger.sql"),
+            ),
+        ]) {
             if let Err(error) = client.batch_execute(sql).await {
                 outcome = Err((name, error));
                 break;

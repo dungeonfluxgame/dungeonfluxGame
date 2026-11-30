@@ -19,6 +19,7 @@ mod fence;
 mod fixture;
 mod integrity;
 mod membership;
+mod open_table;
 mod races;
 mod route_limits;
 mod routes;

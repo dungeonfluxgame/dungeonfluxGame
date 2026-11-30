@@ -29,6 +29,7 @@ pub mod roles;
 pub mod short_code;
 
 pub mod audit;
+pub mod catalog;
 pub mod clock;
 pub mod config;
 pub mod draft;

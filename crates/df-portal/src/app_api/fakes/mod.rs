@@ -22,7 +22,7 @@ use std::{
 };
 
 use df_customer::{Clock, SecretToken};
-use df_types::{AccountId, OperationId};
+use df_types::{AccountId, OperationId, SessionId};
 
 pub use assets::FakeAssets;
 pub use campaigns::FakeCampaigns;
@@ -68,6 +68,16 @@ impl<T> Default for Receipts<T> {
     }
 }
 
+/// The lobbies the campaign fake opened and the sessions the finance fake ended, shared by both so
+/// the one cancellation path (the finance port) is also what removes the fake's lobby.
+#[derive(Default)]
+pub(super) struct SessionLedger {
+    pub opened: Vec<(AccountId, SessionId)>,
+    pub ended: std::collections::HashSet<SessionId>,
+}
+
+pub(super) type Ledger = Arc<Mutex<SessionLedger>>;
+
 /// All five fakes, wired together: the checkout fake's webhook credits the finance fake.
 pub struct FakePorts {
     pub finance: FakeFinance,
@@ -83,9 +93,11 @@ impl FakePorts {
     /// `origin` is the configured public origin: checkout and invitation links are built on it.
     pub fn new(origin: &str, clock: Arc<dyn Clock>) -> Self {
         let finance = FakeFinance::new(Arc::clone(&clock));
+        let campaigns = FakeCampaigns::new(origin, Arc::clone(&clock));
+        campaigns.share_ledger(finance.ledger());
         Self {
             checkout: FakeCheckout::new(finance.clone()),
-            campaigns: FakeCampaigns::new(origin, Arc::clone(&clock)),
+            campaigns,
             operators: FakeOperators::new(Arc::clone(&clock)),
             review: FakeReview::new(Arc::clone(&clock)),
             assets: FakeAssets::new(Arc::clone(&clock)),

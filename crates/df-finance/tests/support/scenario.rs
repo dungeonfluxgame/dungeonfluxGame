@@ -132,7 +132,7 @@ impl Sim {
                 self.note(
                     "trial",
                     service
-                        .grant_trial(who, [n as u8 ^ 0x5a; 32], CURRENCY)
+                        .grant_trial_to_account(who, [n as u8 ^ 0x5a; 32], CURRENCY)
                         .await,
                 )?;
             }

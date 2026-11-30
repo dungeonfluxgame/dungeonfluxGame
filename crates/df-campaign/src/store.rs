@@ -79,6 +79,28 @@ pub struct SessionFacts {
     pub phase: SessionPhase,
 }
 
+/// What a Play now replacement is bound to: the campaign it created and, once opened, the lobby it
+/// opened. The operation closes one old lobby for one adventure and opens at most one new lobby.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReplacementBinding {
+    /// The campaign the replacement created; its retry opens this campaign, never another.
+    pub campaign: CampaignId,
+    /// The lobby the replacement recorded as opened, if it got that far.
+    pub opened: Option<SessionId>,
+    /// Whether the campaign has ever had a session in any phase. A replacement that stopped after
+    /// opening its lobby but before recording it has `had_session` and no `opened`; it never opens
+    /// a second lobby.
+    pub had_session: bool,
+}
+
+/// A host's one live table: the campaign they host, its non-ended session and where it stands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostTable {
+    pub campaign: CampaignId,
+    pub session: SessionId,
+    pub phase: SessionPhase,
+}
+
 /// O1's session directory. A read that fails is `Err`; callers treat an unreadable session as
 /// ended (fail closed).
 ///
@@ -95,6 +117,14 @@ pub trait SessionDirectory: Send + Sync + 'static {
         campaign: CampaignId,
     ) -> impl Future<Output = StoreResult<Option<(SessionId, SessionPhase)>>> + Send;
 
+    /// The account's live table as host: the non-ended session of an active campaign it hosts (its
+    /// active `host` member), a started table before an open lobby. One exact lookup, never read
+    /// through a capped list of campaigns, so a table is found however many campaigns the host has.
+    fn host_live_table(
+        &self,
+        host: AccountId,
+    ) -> impl Future<Output = StoreResult<Option<HostTable>>> + Send;
+
     /// Opens the campaign's single non-ended session in the lobby state, or returns the one that
     /// exists. Idempotent.
     ///
@@ -103,6 +133,15 @@ pub trait SessionDirectory: Send + Sync + 'static {
         &self,
         campaign: CampaignId,
     ) -> impl Future<Output = StoreResult<(SessionId, SessionPhase)>> + Send;
+
+    /// Opens the campaign's first session, as [`Self::open_session`] does, or returns its live one;
+    /// `None`, with nothing opened, when the campaign already had a session that ended. Whether it
+    /// had one is decided under the same lock that every session insert of the campaign takes, so
+    /// a Play now operation never opens its campaign again after the host ended its table.
+    fn open_first_session(
+        &self,
+        campaign: CampaignId,
+    ) -> impl Future<Output = StoreResult<Option<(SessionId, SessionPhase)>>> + Send;
 
     /// O1's `Start`, with the seated, authorized members; O1 re-checks authority from the
     /// database. Called after the funding owner has opened funding (decision 29: finance, then O1).
@@ -137,6 +176,16 @@ pub trait FundingDirectory: Send + Sync + 'static {
         campaign: CampaignId,
         session: SessionId,
     ) -> impl Future<Output = StoreResult<StartReadiness>> + Send;
+
+    /// Ends the campaign's unstarted lobby and returns its credit in one step (the host's
+    /// cancellation, run for `actor`, the owner who archives or deletes over an idle lobby and was
+    /// authorized for that before this is called). A lobby that already ended is not an error.
+    fn end_lobby(
+        &self,
+        actor: AccountId,
+        campaign: CampaignId,
+        session: SessionId,
+    ) -> impl Future<Output = StoreResult<()>> + Send;
 
     /// F's `open_session_funding`, called before O1's `Start`.
     fn open_session_funding(
@@ -263,6 +312,14 @@ pub struct ChangeKey {
 
 // ---- The store ------------------------------------------------------------------------------
 
+/// Lock order. Every transaction that takes more than one of these takes them in this order, so
+/// two paths can wait on each other but never deadlock: (1) the account's status row, shared
+/// (`accounts.lock_account_status`, or `FOR SHARE` / `FOR UPDATE` on `accounts.account` for the
+/// roster at Start; accounts in ascending id order); (2) the owner's advisory locks (campaign
+/// creation, open table); (3) campaign rows (`FOR UPDATE`, one campaign at a time, ascending id
+/// when more than one); (4) runtime session rows (`df_runtime.table_sessions`). A campaign row is
+/// locked before any insert that references it, never upgraded after. A path that needs an
+/// account lock after a campaign lock first releases the campaign lock by ending its transaction.
 pub trait CampaignStore: Send + Sync + 'static {
     // Feed and snapshot reads.
     fn member_snapshot(
@@ -310,6 +367,44 @@ pub trait CampaignStore: Send + Sync + 'static {
         fingerprint: [u8; 32],
         now_ms: u64,
     ) -> impl Future<Output = Outcome<CampaignRow>> + Send;
+
+    /// Whether the campaign has ever had a session, in any phase.
+    fn campaign_had_session(
+        &self,
+        campaign: CampaignId,
+    ) -> impl Future<Output = Outcome<bool>> + Send;
+
+    /// Binds a Play now replacement durably: this operation, for this request (`request`, a digest
+    /// of the lobby it closes and the adventure it asks for), made `campaign`. A repeat of the same
+    /// request returns the first binding; a different request under the same operation is
+    /// `Refusal::OperationConflict`. Never touches a table.
+    fn bind_replacement(
+        &self,
+        account: AccountId,
+        operation: OperationId,
+        request: [u8; 32],
+        campaign: CampaignId,
+        now_ms: u64,
+    ) -> impl Future<Output = Outcome<ReplacementBinding>> + Send;
+
+    /// The binding of this operation and request, if the operation made one.
+    fn replacement(
+        &self,
+        account: AccountId,
+        operation: OperationId,
+        request: [u8; 32],
+        now_ms: u64,
+    ) -> impl Future<Output = Outcome<Option<ReplacementBinding>>> + Send;
+
+    /// Records the lobby a bound replacement opened; the first record stands.
+    fn replacement_opened(
+        &self,
+        account: AccountId,
+        operation: OperationId,
+        request: [u8; 32],
+        session: SessionId,
+        now_ms: u64,
+    ) -> impl Future<Output = Outcome<()>> + Send;
 
     // Reads for the dashboard and the campaign tabs. Each is one statement on the read pool.
 
@@ -418,21 +513,27 @@ pub trait CampaignStore: Send + Sync + 'static {
 
     /// Flips the draft to an active campaign with the owner as host and appends `joined`; the
     /// operation id makes a repeat return the same campaign.
+    /// The draft's adventure, rating and seat count are checked against `catalog` under the same
+    /// lock that activates it (`Refusal::AdventureUnavailable`).
     fn finish_draft(
         &self,
         owner: AccountId,
         draft: CampaignId,
         operation: OperationId,
         fingerprint: [u8; 32],
+        catalog: &crate::catalog::AdventureCatalog,
         now_ms: u64,
     ) -> impl Future<Output = Outcome<CampaignRow>> + Send;
 
+    /// The owner, with the typed name, archives an active campaign and revokes its displays. A
+    /// session past the lobby (preparing with its funding open, or playing), read under the
+    /// campaign lock, refuses with `SessionInProgress`; an idle lobby does not block (the service
+    /// ends it first).
     fn archive_campaign(
         &self,
         actor: AccountId,
         campaign: CampaignId,
         typed_name: String,
-        session_past_lobby: bool,
         now_ms: u64,
     ) -> impl Future<Output = Outcome<()>> + Send;
 
@@ -449,7 +550,17 @@ pub trait CampaignStore: Send + Sync + 'static {
         actor: AccountId,
         campaign: CampaignId,
         typed_name: String,
-        session_past_lobby: bool,
+        now_ms: u64,
+    ) -> impl Future<Output = Outcome<()>> + Send;
+
+    /// Marks `deleting` a campaign that has never had a session, as [`Self::request_delete`] does.
+    /// The absence of any session row is decided under the campaign lock that `open_session` also
+    /// takes, so a lobby that opened first is never withdrawn (`SessionInProgress`).
+    fn discard_unopened_campaign(
+        &self,
+        actor: AccountId,
+        campaign: CampaignId,
+        typed_name: String,
         now_ms: u64,
     ) -> impl Future<Output = Outcome<()>> + Send;
 

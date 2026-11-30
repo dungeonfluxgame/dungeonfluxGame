@@ -12,7 +12,7 @@ use df_commerce::finance_ids::{
     AllocationId, CampaignKey, EntryId, EventId, LotId, OperationKey, PayerId, PriceVersionId,
     SessionKey, TenantKey,
 };
-use df_commerce::funding::TrialPolicy;
+use df_commerce::funding::{TrialDecision, TrialPolicy};
 use df_commerce::funding_flows::{
     AllocateRequest, Consent, FundingRefusal, OpenSession, PurchaseRequest, PurchaseSnapshot,
     SessionPolicy, TrialRequest, WithdrawRequest, WithdrawalRefusal, plan_allocation,
@@ -30,6 +30,41 @@ use crate::ports::{Clock, FencePort, FenceVerdict, IdSource, MediaPort, MediaVer
 use crate::wire::{
     WireError, event_json, parse_allocate_snapshot, parse_trial_snapshot, parse_withdrawal_snapshot,
 };
+
+/// The SQLSTATE the database raises when the account store refuses a trial claim in the posting
+/// transaction (migration 108 of the hosted ledger).
+pub const TRIAL_CLAIM_REFUSED: &str = "FN007";
+
+/// A payer's trial credit lot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TrialLot {
+    pub granted_micro_dollars: u64,
+    pub remaining_micro_dollars: u64,
+}
+
+/// What the dashboard shows of a payer's money ([`FinanceService::account_overview`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccountOverview {
+    pub purchased_available_micro_dollars: u64,
+    pub promotional_available_micro_dollars: u64,
+    pub allocated_micro_dollars: u64,
+    pub reserved_micro_dollars: u64,
+    pub consumed_this_month_micro_dollars: u64,
+    /// The payer's trial lot, if one was granted.
+    pub trial_lot: Option<TrialLot>,
+}
+
+/// What a trial grant came to.
+#[derive(Debug)]
+pub enum TrialOutcome {
+    /// The grant was posted.
+    Granted(Committed),
+    /// The ledger refused: already granted to the account or to the address's key, or trials are
+    /// off.
+    LedgerRefused(TrialDecision),
+    /// The account refused its claim: not active, not verified at this address, or barred.
+    AccountRefused,
+}
 
 /// Everything a flow can fail with. A refusal holds nothing and writes nothing.
 #[derive(Debug)]
@@ -216,6 +251,67 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         }
     }
 
+    /// What the customer dashboard shows of the payer's money, read as one snapshot: the four
+    /// balances, this month's consumption and the trial lot, in micro-dollars.
+    pub async fn account_overview(&self, payer: PayerId) -> Result<AccountOverview, FinanceError> {
+        let row = self
+            .client
+            .query_one(
+                "WITH owned AS (SELECT k.code, b.natural_micro_dollars \
+                  FROM finance.account_balance b JOIN finance.account_key k USING(key_id) \
+                  LEFT JOIN finance.allocation a ON a.allocation_id = k.allocation_id \
+                  WHERE k.payer_account_id = $1 OR a.payer_account_id = $1), \
+                  spent AS (SELECT coalesce(sum(l.amount_micro_dollars),0)::bigint AS consumed \
+                  FROM finance.journal_entry e JOIN finance.journal_line l USING(entry_id) \
+                  JOIN finance.account_key k USING(key_id) \
+                  LEFT JOIN finance.allocation a ON a.allocation_id = k.allocation_id \
+                  WHERE (k.payer_account_id = $1 OR a.payer_account_id = $1) \
+                  AND e.kind IN ('settlement','meter_charge') \
+                  AND k.code IN (2110,2120,2130,2140,2210,2220,2230) \
+                  AND e.effective_at_ms >= (extract(epoch FROM date_trunc('month', \
+                  current_timestamp AT TIME ZONE 'UTC')) * 1000)::bigint), \
+                  trial AS (SELECT l.original_micro_dollars AS granted, \
+                  l.original_micro_dollars - l.consumed_micro_dollars \
+                  - l.expired_micro_dollars - l.forfeited_micro_dollars AS remaining \
+                  FROM finance.trial_grant t JOIN finance.funding_lot l USING(lot_id) \
+                  WHERE t.account_id = $1) \
+                  SELECT \
+                  (SELECT coalesce(sum(natural_micro_dollars) FILTER (WHERE code = 2110),0) \
+                  FROM owned)::bigint, \
+                  (SELECT coalesce(sum(natural_micro_dollars) FILTER (WHERE code = 2210),0) \
+                  FROM owned)::bigint, \
+                  (SELECT coalesce(sum(natural_micro_dollars) \
+                  FILTER (WHERE code IN (2120,2220)),0) FROM owned)::bigint, \
+                  (SELECT coalesce(sum(natural_micro_dollars) \
+                  FILTER (WHERE code IN (2130,2230)),0) FROM owned)::bigint, \
+                  (SELECT consumed FROM spent), \
+                  (SELECT granted FROM trial), (SELECT remaining FROM trial)",
+                &[&&payer.as_bytes()[..]],
+            )
+            .await?;
+        let amount = |index: usize| -> Result<u64, FinanceError> {
+            let number: i64 = row.try_get(index)?;
+            u64::try_from(number).map_err(|_| FinanceError::Stale)
+        };
+        let lot: (Option<i64>, Option<i64>) = (row.try_get(5)?, row.try_get(6)?);
+        let trial_lot = match lot {
+            (Some(granted), Some(remaining)) => Some(TrialLot {
+                granted_micro_dollars: u64::try_from(granted).map_err(|_| FinanceError::Stale)?,
+                remaining_micro_dollars: u64::try_from(remaining)
+                    .map_err(|_| FinanceError::Stale)?,
+            }),
+            _ => None,
+        };
+        Ok(AccountOverview {
+            purchased_available_micro_dollars: amount(0)?,
+            promotional_available_micro_dollars: amount(1)?,
+            allocated_micro_dollars: amount(2)?,
+            reserved_micro_dollars: amount(3)?,
+            consumed_this_month_micro_dollars: amount(4)?,
+            trial_lot,
+        })
+    }
+
     /// The underlying connection, for reads by tests and the dev view.
     pub fn client(&self) -> &Client {
         &self.client
@@ -364,13 +460,19 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         self.record_event(&plan).await
     }
 
-    /// 7.4: the trial grant. `Ok(None)` means it was refused (already granted, or off).
-    pub async fn grant_trial(
+    /// 7.4: the trial grant, the only way to post one. The payer is an account in the same
+    /// database. The database admits the account in the posting transaction itself: the
+    /// `trial_grant` insert runs the account store's claim (which must find the account active,
+    /// verified at the address `email_grant_key` names and not barred) and refuses the whole
+    /// posting with [`TRIAL_CLAIM_REFUSED`] otherwise, so the claim and the ledger rows commit or
+    /// roll back together whoever posts. The outcome says which rule refused when it did not
+    /// grant.
+    pub async fn grant_trial_decision(
         &mut self,
         payer: PayerId,
         email_grant_key: [u8; 32],
         currency: CurrencyTag,
-    ) -> Result<Option<Committed>, FinanceError> {
+    ) -> Result<TrialOutcome, FinanceError> {
         let request = TrialRequest {
             event_id: EventId::from_array(self.id()),
             lot: LotId::from_array(self.id()),
@@ -385,14 +487,48 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             "payer": payer.hex(),
             "email_grant_key": df_commerce::finance_ids::hex(&email_grant_key),
         });
-        self.run_flow("trial", args, |snapshot| {
-            match plan_trial(parse_trial_snapshot(snapshot), request) {
-                Ok(plan) => Ok(Some(plan)),
-                Err(FundingRefusal::Trial(_)) => Ok(None),
-                Err(refusal) => Err(FinanceError::Funding(refusal)),
+        let mut refused = None;
+        let committed = self
+            .run_flow("trial", args, |snapshot| {
+                match plan_trial(parse_trial_snapshot(snapshot), request) {
+                    Ok(plan) => Ok(Some(plan)),
+                    Err(FundingRefusal::Trial(decision)) => {
+                        refused = Some(decision);
+                        Ok(None)
+                    }
+                    Err(refusal) => Err(FinanceError::Funding(refusal)),
+                }
+            })
+            .await;
+        match (committed, refused) {
+            (Ok(Some(committed)), _) => Ok(TrialOutcome::Granted(committed)),
+            (Ok(None), Some(decision)) => Ok(TrialOutcome::LedgerRefused(decision)),
+            (Ok(None), None) => Err(FinanceError::Stale),
+            (Err(error), _) if error.sqlstate() == Some(TRIAL_CLAIM_REFUSED) => {
+                Ok(TrialOutcome::AccountRefused)
             }
-        })
-        .await
+            (Err(error), _) => Err(error),
+        }
+    }
+
+    /// [`Self::grant_trial_decision`] reduced to whether a grant was posted. Test support only
+    /// (feature `test-support`): product code uses the decision, which says who refused.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn grant_trial_to_account(
+        &mut self,
+        payer: PayerId,
+        email_grant_key: [u8; 32],
+        currency: CurrencyTag,
+    ) -> Result<Option<Committed>, FinanceError> {
+        Ok(
+            match self
+                .grant_trial_decision(payer, email_grant_key, currency)
+                .await?
+            {
+                TrialOutcome::Granted(committed) => Some(committed),
+                TrialOutcome::LedgerRefused(_) | TrialOutcome::AccountRefused => None,
+            },
+        )
     }
 
     /// 7.3: a purchase confirmed by an authoritative processor state. `Ok(None)` for a payment

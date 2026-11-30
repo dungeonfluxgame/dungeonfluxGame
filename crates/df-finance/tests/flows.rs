@@ -66,7 +66,7 @@ fn the_trial_is_granted_once_per_account_and_once_per_email_key() {
         let mut service = world.service().await;
         assert!(
             service
-                .grant_trial(payer(1), key(1), CURRENCY)
+                .grant_trial_to_account(payer(1), key(1), CURRENCY)
                 .await
                 .expect("trial")
                 .is_some()
@@ -78,7 +78,7 @@ fn the_trial_is_granted_once_per_account_and_once_per_email_key() {
         assert_eq!(world.line_sum(3910).await, TRIAL as i64);
         assert!(
             service
-                .grant_trial(payer(1), key(2), CURRENCY)
+                .grant_trial_to_account(payer(1), key(2), CURRENCY)
                 .await
                 .expect("again")
                 .is_none(),
@@ -86,7 +86,7 @@ fn the_trial_is_granted_once_per_account_and_once_per_email_key() {
         );
         assert!(
             service
-                .grant_trial(payer(2), key(1), CURRENCY)
+                .grant_trial_to_account(payer(2), key(1), CURRENCY)
                 .await
                 .expect("email")
                 .is_none(),
@@ -130,6 +130,349 @@ fn the_same_payment_applied_twice_posts_one_purchase() {
 }
 
 #[test]
+fn a_refund_the_processor_paid_takes_only_available_credit_and_leaves_a_funded_table_alone() {
+    use df_finance::settlement::{PaymentFacts, RefundFact};
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+        service
+            .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
+            .await
+            .expect("purchase");
+        service
+            .allocate(
+                payer(1),
+                world.session,
+                operation(1),
+                15_000_000,
+                world.consent(),
+            )
+            .await
+            .expect("allocate");
+        let refund = |micro| {
+            vec![RefundFact {
+                id: "re_1".to_owned(),
+                micro_dollars: micro,
+            }]
+        };
+        // A $5 refund takes the $5 available and nothing from the table's $15.
+        let settled = service
+            .settle_payment(
+                None,
+                &PaymentFacts {
+                    processors: &["fake"],
+                    payment_ref: "pay_1",
+                    disputes: &[],
+                    refunds: &refund(5_000_000),
+                },
+            )
+            .await
+            .expect("settle");
+        assert_eq!(settled.remaining_micro_dollars, 15_000_000);
+        assert_eq!(world.natural(2110, Some(payer(1)), None, None).await, 0);
+        assert_eq!(world.natural(2120, None, None, None).await, 15_000_000);
+        // A larger refund total finds no available credit: the table's credit is not swept, and
+        // the rest stays pending until it returns to the wallet.
+        service
+            .settle_payment(
+                None,
+                &PaymentFacts {
+                    processors: &["fake"],
+                    payment_ref: "pay_1",
+                    disputes: &[],
+                    refunds: &refund(10_000_000),
+                },
+            )
+            .await
+            .expect("settle again");
+        assert_eq!(world.natural(2120, None, None, None).await, 15_000_000);
+        assert_eq!(world.natural(2140, None, None, None).await, 0);
+        // The journal says what happened: the $5 available was taken, and the $5 more the
+        // processor returned for credit that is on a table is the company's cost, recorded once;
+        // no dispute entry, and the same facts again book nothing.
+        service
+            .settle_payment(
+                None,
+                &PaymentFacts {
+                    processors: &["fake"],
+                    payment_ref: "pay_1",
+                    disputes: &[],
+                    refunds: &refund(10_000_000),
+                },
+            )
+            .await
+            .expect("settle a third time");
+        assert_eq!(world.count("dispute").await, 0);
+        let booked: i64 = world
+            .admin
+            .query_one(
+                "SELECT count(*) FROM finance.journal_entry WHERE kind = 'external_refund'",
+                &[],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(booked, 2);
+        let cost: i64 = world
+            .admin
+            .query_one(
+                "SELECT coalesce(sum(abs(l.amount_micro_dollars)), 0)::bigint FROM finance.journal_line l                  JOIN finance.account_key k ON k.key_id = l.key_id                  JOIN finance.journal_entry e ON e.entry_id = l.entry_id                  WHERE e.kind = 'external_refund' AND k.code = 4190",
+                &[],
+            )
+            .await
+            .expect("cost")
+            .get(0);
+        assert_eq!(cost, 5_000_000);
+        assert_eq!(world.line_sum(1100).await, 20_000_000 - 10_000_000);
+        // A distinct later $3 refund, again with no available credit, is journaled on its own: it
+        // never shares the key of the earlier refund that left the lot unchanged.
+        let both = [
+            RefundFact {
+                id: "re_1".to_owned(),
+                micro_dollars: 10_000_000,
+            },
+            RefundFact {
+                id: "re_2".to_owned(),
+                micro_dollars: 3_000_000,
+            },
+        ];
+        for _ in 0..2 {
+            service
+                .settle_payment(
+                    None,
+                    &PaymentFacts {
+                        processors: &["fake"],
+                        payment_ref: "pay_1",
+                        disputes: &[],
+                        refunds: &both,
+                    },
+                )
+                .await
+                .expect("a second refund");
+        }
+        assert_eq!(world.line_sum(1100).await, 20_000_000 - 13_000_000);
+        assert_eq!(world.natural(2120, None, None, None).await, 15_000_000);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_refund_paid_during_an_open_dispute_is_never_spendable_and_is_booked_when_it_ends() {
+    use df_finance::settlement::{DisputeFact, DisputeStage, PaymentFacts, RefundFact};
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+        service
+            .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
+            .await
+            .expect("purchase");
+        let disputes = [DisputeFact {
+            id: "dp_1".to_owned(),
+            micro_dollars: 5_000_000,
+            stage: DisputeStage::Open,
+        }];
+        let refunds = [RefundFact {
+            id: "re_1".to_owned(),
+            micro_dollars: 8_000_000,
+        }];
+        let held = PaymentFacts {
+            processors: &["fake"],
+            payment_ref: "pay_1",
+            disputes: &disputes,
+            refunds: &[],
+        };
+        let refunded = PaymentFacts {
+            refunds: &refunds,
+            ..held
+        };
+        service.settle_payment(None, &held).await.expect("hold");
+        // The $8 refund during the dispute waits: the hold freezes the whole lot, so nothing of
+        // it can be spent meanwhile.
+        service
+            .settle_payment(None, &refunded)
+            .await
+            .expect("refund during the hold");
+        assert_eq!(world.natural(2110, Some(payer(1)), None, None).await, 0);
+        assert_eq!(world.natural(2140, None, None, None).await, 20_000_000);
+        // The dispute is decided for the seller: the refund is booked once as the hold ends.
+        let released = [DisputeFact {
+            stage: DisputeStage::Released,
+            ..disputes[0].clone()
+        }];
+        let ended = PaymentFacts {
+            disputes: &released,
+            ..refunded
+        };
+        for _ in 0..2 {
+            service
+                .settle_payment(None, &ended)
+                .await
+                .expect("dispute ends");
+            assert_eq!(
+                world.natural(2110, Some(payer(1)), None, None).await,
+                12_000_000
+            );
+            assert_eq!(world.natural(2140, None, None, None).await, 0);
+            assert_eq!(world.line_sum(1100).await, 20_000_000 - 8_000_000);
+        }
+        world.finish().await;
+    });
+}
+
+fn corrected_facts(
+    disputes: &[df_finance::settlement::DisputeFact],
+) -> df_finance::settlement::PaymentFacts<'_> {
+    df_finance::settlement::PaymentFacts {
+        processors: &["fake"],
+        payment_ref: "pay_1",
+        disputes,
+        refunds: &[],
+    }
+}
+
+async fn lot_totals(world: &World) -> (i64, i64) {
+    let row = world
+        .admin
+        .query_one(
+            "SELECT charged_back_micro_dollars, extinguished_micro_dollars FROM finance.funding_lot WHERE payment_ref = 'pay_1'",
+            &[],
+        )
+        .await
+        .expect("lot");
+    (row.get::<_, i64>(0), row.get::<_, i64>(1))
+}
+
+#[test]
+fn a_corrected_dispute_outcome_gives_back_what_the_loss_took_and_books_a_revised_loss() {
+    use df_finance::settlement::{DisputeFact, DisputeStage};
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+        service
+            .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
+            .await
+            .expect("purchase");
+        let dispute = |micro, stage| {
+            vec![DisputeFact {
+                id: "dp_1".to_owned(),
+                micro_dollars: micro,
+                stage,
+            }]
+        };
+        // A $5 loss takes $5 of the available credit.
+        let lost = dispute(5_000_000, DisputeStage::Lost);
+        service
+            .settle_payment(None, &corrected_facts(&lost))
+            .await
+            .expect("loss");
+        assert_eq!(
+            world.natural(2110, Some(payer(1)), None, None).await,
+            15_000_000
+        );
+        assert_eq!(lot_totals(&world).await, (5_000_000, 5_000_000));
+        // The loss is revised down to $3: $2 is given back, and the same facts again change nothing.
+        let revised = dispute(3_000_000, DisputeStage::Lost);
+        service
+            .settle_payment(None, &corrected_facts(&revised))
+            .await
+            .expect("revise");
+        service
+            .settle_payment(None, &corrected_facts(&revised))
+            .await
+            .expect("replay");
+        assert_eq!(
+            world.natural(2110, Some(payer(1)), None, None).await,
+            17_000_000
+        );
+        assert_eq!(lot_totals(&world).await, (3_000_000, 3_000_000));
+        // The loss is revised up to $4: the difference is booked once.
+        let larger = dispute(4_000_000, DisputeStage::Lost);
+        service
+            .settle_payment(None, &corrected_facts(&larger))
+            .await
+            .expect("raise");
+        service
+            .settle_payment(None, &corrected_facts(&larger))
+            .await
+            .expect("replay");
+        assert_eq!(
+            world.natural(2110, Some(payer(1)), None, None).await,
+            16_000_000
+        );
+        // The dispute is then released altogether: everything it took comes back.
+        let released = dispute(4_000_000, DisputeStage::Released);
+        service
+            .settle_payment(None, &corrected_facts(&released))
+            .await
+            .expect("release");
+        service
+            .settle_payment(None, &corrected_facts(&released))
+            .await
+            .expect("replay");
+        assert_eq!(
+            world.natural(2110, Some(payer(1)), None, None).await,
+            20_000_000
+        );
+        assert_eq!(lot_totals(&world).await, (0, 0));
+        world.finish().await;
+    });
+}
+
+#[test]
+fn releasing_one_dispute_gives_back_only_what_that_dispute_took() {
+    use df_finance::settlement::{DisputeFact, DisputeStage};
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+        service
+            .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
+            .await
+            .expect("purchase");
+        let fact = |id: &str, micro, stage| DisputeFact {
+            id: id.to_owned(),
+            micro_dollars: micro,
+            stage,
+        };
+        let both = [
+            fact("dp_a", 5_000_000, DisputeStage::Lost),
+            fact("dp_b", 3_000_000, DisputeStage::Lost),
+        ];
+        service
+            .settle_payment(None, &corrected_facts(&both))
+            .await
+            .expect("two losses");
+        assert_eq!(lot_totals(&world).await, (8_000_000, 8_000_000));
+        // The second dispute is decided for the seller: only its $3 comes back, never the first's.
+        let one = [
+            fact("dp_a", 5_000_000, DisputeStage::Lost),
+            fact("dp_b", 3_000_000, DisputeStage::Released),
+        ];
+        service
+            .settle_payment(None, &corrected_facts(&one))
+            .await
+            .expect("release one");
+        service
+            .settle_payment(None, &corrected_facts(&one))
+            .await
+            .expect("replay");
+        assert_eq!(lot_totals(&world).await, (5_000_000, 5_000_000));
+        assert_eq!(
+            world.natural(2110, Some(payer(1)), None, None).await,
+            15_000_000
+        );
+        world.finish().await;
+    });
+}
+
+#[test]
 fn an_allocation_draws_the_trial_credit_before_purchased_credit() {
     support::run(async {
         let Some(world) = World::open().await else {
@@ -137,7 +480,7 @@ fn an_allocation_draws_the_trial_credit_before_purchased_credit() {
         };
         let mut service = world.service().await;
         service
-            .grant_trial(payer(1), key(1), CURRENCY)
+            .grant_trial_to_account(payer(1), key(1), CURRENCY)
             .await
             .expect("trial");
         service
@@ -183,7 +526,7 @@ fn an_admission_holds_the_maximum_and_a_repeat_returns_the_stored_outcome() {
         };
         let mut service = world.service().await;
         service
-            .grant_trial(payer(1), key(1), CURRENCY)
+            .grant_trial_to_account(payer(1), key(1), CURRENCY)
             .await
             .expect("trial");
         service
@@ -264,7 +607,7 @@ fn a_refused_admission_holds_nothing_and_writes_nothing() {
         };
         let mut service = world.service().await;
         service
-            .grant_trial(payer(1), key(1), CURRENCY)
+            .grant_trial_to_account(payer(1), key(1), CURRENCY)
             .await
             .expect("trial");
         service
@@ -336,7 +679,7 @@ fn the_fence_and_the_media_catalog_are_asked_after_the_entry_and_a_refusal_rolls
         };
         let mut service = world.service().await;
         service
-            .grant_trial(payer(1), key(1), CURRENCY)
+            .grant_trial_to_account(payer(1), key(1), CURRENCY)
             .await
             .expect("trial");
         service
@@ -408,7 +751,7 @@ fn settlement_charges_the_actual_units_spends_trial_credit_first_and_releases_th
         };
         let mut service = world.service().await;
         service
-            .grant_trial(payer(1), key(1), CURRENCY)
+            .grant_trial_to_account(payer(1), key(1), CURRENCY)
             .await
             .expect("trial");
         service
@@ -582,7 +925,7 @@ fn a_cancel_before_dispatch_releases_the_hold_and_the_exposure_and_a_sent_attemp
         };
         let mut service = world.service().await;
         service
-            .grant_trial(payer(1), key(1), CURRENCY)
+            .grant_trial_to_account(payer(1), key(1), CURRENCY)
             .await
             .expect("trial");
         service
@@ -1027,7 +1370,7 @@ fn finance_only_schema_keeps_ordinary_attempt_protocol_and_record_event_cas() {
         ).await.unwrap().get::<_, bool>(0), "own-row xid comparison must retain low32 bits across xid epochs");
         let mut service = world.service().await;
         service
-            .grant_trial(payer(1), key(1), CURRENCY)
+            .grant_trial_to_account(payer(1), key(1), CURRENCY)
             .await
             .unwrap();
         service

@@ -55,7 +55,7 @@ macro_rules! migration {
 /// The whole hosted migration set in order (0004 needs pgvector and 0002 is local-only), so the
 /// catalog walk sees every owner's grants. `every_hosted_migration_file_is_in_the_harness`
 /// fails when a file is added to the directory and not listed here.
-pub const MIGRATIONS: [Migration; 50] = [
+pub const MIGRATIONS: [Migration; 70] = [
     migration!("0001", "0001_game_decisions.sql"),
     migration!("0003", "0003_story_memory.sql"),
     migration!("0005", "0005_accounts.sql", in "accounts"),
@@ -105,7 +105,27 @@ pub const MIGRATIONS: [Migration; 50] = [
     migration!("0052", "0052_imagery_authority_evidence.sql"),
     migration!("0053", "0053_imagery_source_facts.sql"),
     migration!("0055", "0055_imagery_submit_decline.sql"),
+    migration!("0056", "0056_email_tombstone_and_trial_claim.sql", in "accounts"),
+    migration!("0057", "0057_identity_link_unique.sql", in "accounts"),
+    migration!("0058", "0058_portal_runtime_media_read.sql"),
+    migration!("0059", "0059_host_lobby_cancel_to_finance.sql"),
+    migration!("0060", "0060_identity_deletion_claim_and_trial_assertion.sql", in "accounts"),
+    migration!("0061", "0061_host_table_checks.sql"),
+    migration!("0062", "0062_host_lock_order_and_table_state.sql"),
+    migration!("0063", "0063_identity_fence_and_trial_address.sql", in "accounts"),
     migration!("0064", "0064_hosted_authority_demo_guard.sql"),
+    migration!("0065", "0065_external_refund_event.sql"),
+    migration!("0071", "0071_dispute_correction_event.sql"),
+    migration!("0066", "0066_host_funding_context_pinned.sql"),
+    migration!("0069", "0069_campaign_operation_replacement_namespaces.sql"),
+    migration!("0070", "0070_campaign_session_past_lobby.sql"),
+    migration!("0074", "0074_campaigns_mature.sql"),
+    migration!("0067", "0067_identity_fence_and_claim_generation.sql", in "accounts"),
+    migration!("0068", "0068_exclusive_trial_claim.sql", in "accounts"),
+    migration!("0072", "0072_identity_claim_generation_sequence.sql", in "accounts"),
+    migration!("0073", "0073_trial_retry_state.sql", in "accounts"),
+    migration!("0075", "0075_identity_claim_generation_floor.sql", in "accounts"),
+    migration!("0076", "0076_closure_completion_started.sql", in "accounts"),
 ];
 
 /// Migration files that are deliberately not applied to the hosted database.

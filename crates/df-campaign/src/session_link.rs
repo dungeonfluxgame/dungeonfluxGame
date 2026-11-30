@@ -18,7 +18,7 @@ use crate::{
     audit::AuditLine,
     errors::{StoreError, StoreResult},
     lobby_state::SeatedMember,
-    store::{SessionDirectory, SessionFacts, SessionPhase},
+    store::{HostTable, SessionDirectory, SessionFacts, SessionPhase},
 };
 
 pub use routes::{App, router};
@@ -184,8 +184,19 @@ impl<D: SessionDirectory, L: RuntimeLauncher> SessionDirectory for SessionLaunch
         self.inner.directory.live_session_of(campaign).await
     }
 
+    async fn host_live_table(&self, host: df_types::AccountId) -> StoreResult<Option<HostTable>> {
+        self.inner.directory.host_live_table(host).await
+    }
+
     async fn open_session(&self, campaign: CampaignId) -> StoreResult<(SessionId, SessionPhase)> {
         self.inner.directory.open_session(campaign).await
+    }
+
+    async fn open_first_session(
+        &self,
+        campaign: CampaignId,
+    ) -> StoreResult<Option<(SessionId, SessionPhase)>> {
+        self.inner.directory.open_first_session(campaign).await
     }
 
     async fn start_session(

@@ -79,13 +79,9 @@ pub struct SharingScreen {
     pub submit: Submit,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one screen value per page; boxing would add a hop on every render"
-)]
 pub enum IntegrationScreen {
     Tokens(TokensScreen),
-    Share(SharingScreen),
+    Share(Box<SharingScreen>),
 }
 
 impl Model {
@@ -104,7 +100,7 @@ impl Model {
                 vec![Call::Tokens],
             ),
             Route::Share { session_id } => (
-                IntegrationScreen::Share(SharingScreen {
+                IntegrationScreen::Share(Box::new(SharingScreen {
                     session: session_id.clone(),
                     preview: Remote::Loading,
                     title: String::new(),
@@ -116,7 +112,7 @@ impl Model {
                     links: Remote::Loading,
                     reveal: None,
                     submit: Submit::Idle,
-                }),
+                })),
                 vec![Call::Preview(session_id)],
             ),
             _ => return Vec::new(),

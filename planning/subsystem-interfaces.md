@@ -3,6 +3,9 @@
 Date: 2026-09-29
 Status: Planned public boundaries; concrete Rust/protobuf definitions pending gates
 
+What is already built is indexed in [Built interfaces](built-interfaces.md); check it before adding
+a new interface.
+
 Read [Crate architecture](subsystem-architecture.md), [RPC API](rpc-api.md), and
 [Coding style](coding-style.md). Signatures below describe Rust-facing shapes;
 they are not compilable declarations or a choice of runtime/framework. Each owning

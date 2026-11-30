@@ -40,10 +40,20 @@ pub struct Config {
     pub(crate) trial_email_key: [u8; 32],
     pub(crate) campaign_keys: df_campaign::service::ServiceKeys,
     pub(crate) stripe: Option<crate::checkout::Settings>,
+    /// PayPal checkout settings (`DF_PAYPAL_*`); sandbox unless `DF_PAYPAL_ENV=live` and
+    /// `DF_PAYPAL_LIVE=true`.
+    pub(crate) paypal: Option<crate::checkout::PaypalSettings>,
+    /// Where the portal's owner-tunable values are read from (`DF_PORTAL_CONFIG`, default
+    /// `content/portal.json` relative to the working directory).
+    pub(crate) portal_config: PathBuf,
     /// The customer price file (`DF_CUSTOMER_PRICES`, default `customer-prices.json` beside the
     /// portal config).
     pub(crate) customer_prices: PathBuf,
     pub(crate) drafts: crate::draft_composition::Settings,
+    /// The adventure catalog file (`DF_ADVENTURE_CATALOG`, default `content/adventures.json`).
+    pub(crate) adventure_catalog: PathBuf,
+    /// The campaign storage adapter (`DF_CAMPAIGN_STORAGE`: `media` (default) or `off`).
+    pub(crate) campaign_storage: crate::campaign_media::StorageMode,
 }
 
 /// Configuration failures identify names only; they never retain an environment value.
@@ -86,6 +96,28 @@ impl Config {
         let accounts_open = profile == Profile::Development || configured_accounts_open;
         reject_development_ports(&get, profile)?;
         let stripe = crate::checkout::Settings::parse(&get)?;
+        let paypal = crate::checkout::PaypalSettings::parse(&get)?;
+        if profile == Profile::Production {
+            // Sandbox or test-mode money must never become spendable credit in production.
+            if stripe
+                .as_ref()
+                .is_some_and(|settings| settings.is_test_mode)
+            {
+                return Err(ConfigError::Invalid("DF_STRIPE_SECRET_KEY"));
+            }
+            if paypal
+                .as_ref()
+                .is_some_and(|settings| settings.is_test_mode)
+            {
+                return Err(ConfigError::Invalid("DF_PAYPAL_ENV"));
+            }
+        }
+        if let (Some(stripe), Some(paypal)) = (&stripe, &paypal)
+            && stripe.is_test_mode != paypal.is_test_mode
+        {
+            // One browser mode must fit every processor, so a replayed checkout of either shows.
+            return Err(ConfigError::Invalid("DF_PAYPAL_ENV"));
+        }
         let listen: SocketAddr = present(&get, "DF_PORTAL_LISTEN")
             .unwrap_or_else(|| "127.0.0.1:8099".to_owned())
             .parse()
@@ -221,6 +253,7 @@ impl Config {
             proxies,
             telemetry_dir,
             stripe,
+            paypal,
             // The price catalog is chosen on its own; unset, it is the file beside the portal
             // config.
             customer_prices: present(&get, "DF_CUSTOMER_PRICES").map_or_else(
@@ -233,7 +266,18 @@ impl Config {
                 },
                 PathBuf::from,
             ),
+            portal_config: PathBuf::from(
+                present(&get, "DF_PORTAL_CONFIG")
+                    .unwrap_or_else(|| "content/portal.json".to_owned()),
+            ),
             drafts,
+            campaign_storage: match present(&get, "DF_CAMPAIGN_STORAGE") {
+                Some(text) => crate::campaign_media::StorageMode::parse(&text)
+                    .ok_or(ConfigError::Invalid("DF_CAMPAIGN_STORAGE"))?,
+                None => crate::campaign_media::StorageMode::Media,
+            },
+            adventure_catalog: present(&get, "DF_ADVENTURE_CATALOG")
+                .map_or_else(|| PathBuf::from("content/adventures.json"), PathBuf::from),
         })
     }
 }

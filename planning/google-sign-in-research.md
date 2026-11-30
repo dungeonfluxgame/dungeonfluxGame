@@ -258,10 +258,11 @@ host-only, Path=/ and Max-Age=600. No arbitrary return destination is accepted.
 
 Exchange is server-only POST https://oauth2.googleapis.com/token with grant_type=
 authorization_code, code, exact redirect_uri, client_id, client_secret and code_verifier. Calls have
-connect/read/total deadlines, no redirects or retries and a bounded response. Per OpenID Connect
-Core 3.1.3.7, a token received directly from the token endpoint over authenticated TLS can use TLS
-validation in place of the token signature check. This exception is restricted to that direct
-response, never browser-supplied tokens. We still require Google issuer (https://accounts.google.com
+connect/read/total deadlines, no redirects or retries and a bounded response. OpenID Connect Core 3.1.3.7 allows
+a token received directly over TLS to skip the signature check, but we do not use that allowance:
+we verify the ID token's RS256 signature against Google's published signing keys (JWKS, fetched
+through a bounded port and cached no longer than the publisher allows, key chosen by kid; alg
+none and HMAC refused). We still require Google issuer (https://accounts.google.com
 or accounts.google.com), our exact audience and azp when present, future exp, sane iat, matching
 nonce and email_verified=true. Fresh re-authentication additionally checks auth_time. Google access,
 refresh and ID tokens are discarded immediately after use. We retain only sub and the email shown

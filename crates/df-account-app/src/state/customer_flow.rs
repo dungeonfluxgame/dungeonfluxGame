@@ -2,7 +2,8 @@
 //! return, pace presets, statements and settings (plan 9.4, 9.7-9.11, J14; decision 26).
 
 use super::{
-    Effect, Field, FocusTarget, Form, Intent, Model, Notice, OperationSlot, Remote, Screen, Submit,
+    Effect, Field, FocusTarget, Form, Intent, Model, Notice, OperationSlot, PendingCheckout,
+    Remote, Screen, Submit,
 };
 use crate::{
     api::{ApiCall, Reply},
@@ -24,10 +25,54 @@ pub const MAXIMUM_STATEMENT_LINES: usize = 500;
 /// Waits between payment-status reads after returning from checkout (plan 9.8: backoff).
 pub const CHECKOUT_POLL_DELAYS_MS: [u32; 8] =
     [1_000, 2_000, 3_000, 5_000, 8_000, 10_000, 10_000, 10_000];
+/// Waits between overview reads while the free play credit is still being added.
+pub const TRIAL_POLL_DELAYS_MS: [u32; 6] = [2_000, 3_000, 5_000, 8_000, 10_000, 10_000];
+/// After those the wait doubles from [`TRIAL_POLL_BACKOFF_FIRST_MS`] up to
+/// [`TRIAL_POLL_LONGEST_MS`] and stays there: the server retries a failed grant with a growing
+/// pause (up to fifteen minutes), so a later read may show it added or refused. Reads go on
+/// until the credit reaches a final state or the person leaves the dashboard.
+pub const TRIAL_POLL_BACKOFF_FIRST_MS: u32 = 15_000;
+/// The longest wait between overview reads while the free play credit may still change.
+pub const TRIAL_POLL_LONGEST_MS: u32 = 60_000;
+
+/// The wait before overview read number `polls` (counting from zero) while the credit is
+/// pending or delayed.
+fn trial_poll_delay(polls: usize) -> u32 {
+    TRIAL_POLL_DELAYS_MS.get(polls).copied().unwrap_or_else(|| {
+        let doublings = polls - TRIAL_POLL_DELAYS_MS.len();
+        TRIAL_POLL_BACKOFF_FIRST_MS
+            .saturating_mul(
+                1_u32
+                    .checked_shl(u32::try_from(doublings).unwrap_or(u32::MAX))
+                    .unwrap_or(u32::MAX),
+            )
+            .min(TRIAL_POLL_LONGEST_MS)
+    })
+}
+
+/// Whether a failed read is worth asking for again: the server was busy, unreachable or did not
+/// say what happened.
+fn is_transient(error: &crate::wire::ApiError) -> bool {
+    use crate::wire::ErrorCode;
+    matches!(
+        error.code,
+        ErrorCode::Unavailable | ErrorCode::Busy | ErrorCode::UnknownOutcome | ErrorCode::Throttled
+    )
+}
+
+/// Whether a later read can still change what the dashboard says about the free play credit.
+fn trial_may_change(trial: crate::wire::TrialView) -> bool {
+    matches!(
+        trial,
+        crate::wire::TrialView::Pending | crate::wire::TrialView::Delayed
+    )
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DashboardScreen {
     pub overview: Remote<OverviewView>,
+    /// Overview reads made while the free play credit was still being added.
+    pub trial_polls: usize,
     pub campaigns: Remote<DashboardView>,
     pub resume_lobby: Remote<LobbyView>,
     /// The invitation remembered in the join cookie, offered after signing in (S1 P-3).
@@ -71,6 +116,15 @@ pub struct CreditForm {
     pub custom: String,
     pub operation: Remote<String>,
     pub submit: Submit,
+    /// The amount of an attempt the server may already have seen (resumed after a reload, or sent
+    /// with an outcome not yet known): the server binds the operation to it, so it is shown
+    /// locked and a freshly issued operation id must not replace the kept one.
+    pub locked_cents: Option<u32>,
+    /// The browser would not keep, read or drop the attempt reference.
+    pub reference_not_kept: bool,
+    /// The way to pay the customer chose, among `offers.methods`. One method on offer is chosen
+    /// for them.
+    pub method: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -229,10 +283,19 @@ pub(super) fn preset_from_name(name: &str) -> Option<PacePreset> {
     .find(|preset| crate::copy::preset_value(*preset) == name)
 }
 
-/// Only our own pages or the processor's hosted checkout may receive the browser.
-fn is_checkout_destination(url: &str) -> bool {
-    (url.starts_with('/') && !url.starts_with("//"))
-        || url.starts_with("https://checkout.stripe.com/")
+/// Only our own pages or a processor's hosted checkout for the offers' mode may receive the
+/// browser.
+fn is_checkout_destination(url: &str, is_test_mode: bool) -> bool {
+    crate::patch::is_allowed_destination(url, is_test_mode)
+}
+
+impl Model {
+    /// Whether the loaded credit offers are in the processors' test mode; false until they load, so
+    /// only the live hosts are allowed then.
+    pub fn credit_is_test_mode(&self) -> bool {
+        matches!(&self.screen, Screen::AddCredit(form)
+            if form.offers.ready().is_some_and(|offers| offers.is_test_mode))
+    }
 }
 
 impl Model {
@@ -240,6 +303,7 @@ impl Model {
         match route {
             Route::Dashboard => {
                 self.screen = Screen::Dashboard(DashboardScreen {
+                    trial_polls: 0,
                     overview: Remote::Loading,
                     campaigns: Remote::Loading,
                     resume_lobby: Remote::Failed(ApiError::of(ErrorCode::NotFound)),
@@ -278,10 +342,14 @@ impl Model {
                     custom: String::new(),
                     operation: Remote::Loading,
                     submit: Submit::Idle,
+                    locked_cents: None,
+                    reference_not_kept: false,
+                    method: None,
                 });
                 vec![
                     self.api(ApiCall::CreditOffers),
                     self.issue_operation(OperationSlot::Primary),
+                    Effect::Recall { checkout: None },
                 ]
             }
             Route::CreditReturn { checkout } => {
@@ -406,6 +474,11 @@ impl Model {
     pub(super) fn customer_intent(&mut self, intent: Intent) -> Vec<Effect> {
         match (intent, &mut self.screen) {
             (Intent::ResendVerification, _) => self.resend_verification(),
+            (Intent::ChooseAmount(_) | Intent::ChooseCustomAmount, Screen::AddCredit(form))
+                if form.locked_cents.is_some() =>
+            {
+                Vec::new()
+            }
             (Intent::ChooseAmount(cents), Screen::AddCredit(form)) => {
                 form.choice = Some(AmountChoice::Preset(cents));
                 form.submit = Submit::Idle;
@@ -414,6 +487,33 @@ impl Model {
             (Intent::ChooseCustomAmount, Screen::AddCredit(form)) => {
                 form.choice = Some(AmountChoice::Custom);
                 form.submit = Submit::Idle;
+                Vec::new()
+            }
+            (Intent::StartOver, Screen::AddCredit(form)) => {
+                form.locked_cents = None;
+                form.submit = Submit::Idle;
+                form.operation = Remote::Loading;
+                // A create still in flight must not answer for the attempt left behind: the
+                // generation moves on, so its late reply is dropped, and the requests are aborted.
+                self.generation += 1;
+                vec![
+                    Effect::CancelPending,
+                    Effect::Forget { checkout: None },
+                    Effect::IssueOperation {
+                        generation: self.generation,
+                        slot: OperationSlot::Primary,
+                    },
+                ]
+            }
+            (Intent::ChooseMethod(method), Screen::AddCredit(form)) => {
+                if form
+                    .offers
+                    .ready()
+                    .is_some_and(|offers| offers.methods.iter().any(|offered| offered.id == method))
+                {
+                    form.method = Some(method);
+                    form.submit = Submit::Idle;
+                }
                 Vec::new()
             }
             (Intent::EditPace { campaign_id }, Screen::Funding(screen)) => {
@@ -576,6 +676,7 @@ impl Model {
 
     pub(super) fn edit_customer(&mut self, field: Field, value: &str) -> bool {
         match (&mut self.screen, field) {
+            (Screen::AddCredit(form), Field::CustomAmount) if form.locked_cents.is_some() => {}
             (Screen::AddCredit(form), Field::CustomAmount) => {
                 value.clone_into(&mut form.custom);
                 form.choice = Some(AmountChoice::Custom);
@@ -654,6 +755,12 @@ impl Model {
 
     pub(super) fn submit_customer(&mut self, form: Form) -> Vec<Effect> {
         let generation = self.generation;
+        let account_email = self
+            .session
+            .ready()
+            .and_then(|session| session.account.as_ref())
+            .map(|account| account.email.clone());
+        let mut remember = None;
         let call = match (&mut self.screen, form) {
             (Screen::AddCredit(form), Form::Credit) => {
                 let Some(offers) = form.offers.ready() else {
@@ -679,10 +786,31 @@ impl Model {
                     form.submit = Submit::Refused(ApiError::refused(Refusal::AmountOutOfRange));
                     return Vec::new();
                 };
+                // With several ways to pay the customer must have chosen one; none is guessed.
+                // A resumed attempt is already issued and replays from the server's own record, so
+                // it needs no choice (a record kept before the method was stored has none).
+                let needs_choice = offers.methods.len() > 1
+                    && form.method.is_none()
+                    && form.locked_cents.is_none();
+                if offers.methods.is_empty() || needs_choice {
+                    form.submit = Submit::Refused(ApiError::refused(Refusal::MethodNotChosen));
+                    return Vec::new();
+                }
                 form.submit = Submit::Sending;
+                form.locked_cents = Some(amount_cents);
+                // Kept until the outcome is known, so a reload can resume the same operation.
+                remember = Some(Effect::Remember {
+                    attempt: PendingCheckout {
+                        operation: operation.clone(),
+                        amount_cents,
+                        method: form.method.clone(),
+                        account: account_email.clone(),
+                    },
+                });
                 ApiCall::CreateCheckout(CreateCheckoutRequest {
                     amount_cents,
                     operation,
+                    method: form.method.clone(),
                 })
             }
             (Screen::Funding(screen), Form::Pace) => {
@@ -847,15 +975,100 @@ impl Model {
             }
             (_, form) => return self.submit_campaign(form),
         };
-        vec![Effect::Api { generation, call }]
+        let mut effects: Vec<Effect> = remember.into_iter().collect();
+        effects.push(Effect::Api { generation, call });
+        effects
+    }
+
+    /// A checkout attempt the browser kept across a reload: reuse its operation id and amount so
+    /// the server replays the same checkout instead of starting a second one.
+    pub(super) fn credit_recalled(&mut self, pending: Option<PendingCheckout>) -> Vec<Effect> {
+        let Some(PendingCheckout {
+            operation,
+            amount_cents,
+            method,
+            account,
+        }) = pending
+        else {
+            return Vec::new();
+        };
+        // Another person signed in on this tab never resumes someone else's attempt.
+        let current = self
+            .session
+            .ready()
+            .and_then(|session| session.account.as_ref())
+            .map(|account| account.email.as_str());
+        if account.as_deref().is_some_and(|kept| Some(kept) != current) {
+            return Vec::new();
+        }
+        if matches!(self.screen, Screen::CreditReturn(_)) {
+            // Back from the payment page and still waiting: replay the same operation.
+            // The checkout was issued: the server replays it from its own record, whatever method
+            // is named here.
+            return vec![self.api(ApiCall::CreateCheckout(CreateCheckoutRequest {
+                amount_cents,
+                operation,
+                method: None,
+            }))];
+        }
+        let Screen::AddCredit(form) = &mut self.screen else {
+            return Vec::new();
+        };
+        form.operation = Remote::Ready(operation);
+        // The way to pay comes back with the attempt, so a reload keeps the choice the amount was
+        // locked with.
+        if method.is_some() {
+            form.method = method;
+        }
+        form.choice = Some(AmountChoice::Custom);
+        form.custom = format!("{}.{:02}", amount_cents / 100, amount_cents % 100);
+        form.locked_cents = Some(amount_cents);
+        Vec::new()
+    }
+
+    /// The browser would not start the navigation to the payment page: the attempt is kept, the
+    /// form stops sending and says so, and the same submit replays the same checkout.
+    pub(super) fn credit_leave_refused(&mut self) -> Vec<Effect> {
+        if let Screen::AddCredit(form) = &mut self.screen {
+            form.submit = Submit::Refused(ApiError::of(ErrorCode::Unavailable));
+            return vec![Effect::Focus(FocusTarget::ErrorSummary)];
+        }
+        Vec::new()
+    }
+
+    /// The browser would not keep, read or drop the checkout reference: say so on the add-credit
+    /// screen.
+    pub(super) fn credit_reference_not_kept(&mut self) {
+        if let Screen::AddCredit(form) = &mut self.screen {
+            form.reference_not_kept = true;
+        }
     }
 
     pub(super) fn customer_reply(&mut self, reply: Reply) -> Vec<Effect> {
         let generation = self.generation;
         match (reply, &mut self.screen) {
             (Reply::Overview(result), Screen::Dashboard(screen)) => {
-                screen.overview = Remote::from_result(result);
-                Vec::new()
+                // A failed read keeps the overview already shown (and the polling it called for)
+                // instead of replacing a balance with an error.
+                let may_change = match (&result, &screen.overview) {
+                    (Ok(view), _) => trial_may_change(view.trial),
+                    (Err(_), Remote::Ready(held)) => trial_may_change(held.trial),
+                    // A first read that failed for a reason that passes is asked for again.
+                    (Err(error), _) => is_transient(error),
+                };
+                if result.is_ok() || !matches!(screen.overview, Remote::Ready(_)) {
+                    screen.overview = Remote::from_result(result);
+                }
+                if may_change {
+                    let delay_ms = trial_poll_delay(screen.trial_polls);
+                    screen.trial_polls = screen.trial_polls.saturating_add(1);
+                    vec![Effect::After {
+                        generation,
+                        delay_ms,
+                    }]
+                } else {
+                    Vec::new()
+                }
             }
             (Reply::Dashboard(result), Screen::Dashboard(screen)) => {
                 let resume_session_id = result.as_ref().ok().and_then(|view| {
@@ -883,19 +1096,65 @@ impl Model {
             }
             (Reply::CreditOffers(result), Screen::AddCredit(form)) => {
                 form.offers = Remote::from_result(result);
+                // Offered one way to pay, there is nothing to choose.
+                if let Some(offers) = form.offers.ready()
+                    && let [only] = offers.methods.as_slice()
+                {
+                    form.method = Some(only.id.clone());
+                }
                 Vec::new()
             }
             (Reply::CheckoutCreated(result), Screen::AddCredit(form)) => match result {
-                Ok(created) if is_checkout_destination(&created.redirect_url) => {
-                    vec![Effect::Leave(created.redirect_url)]
-                }
-                Ok(_) => {
-                    form.submit = Submit::Refused(ApiError::of(ErrorCode::Unavailable));
-                    vec![Effect::Focus(FocusTarget::ErrorSummary)]
-                }
-                Err(error) => {
+                // An outcome that is not known (or a busy reply while the first request may still be
+                // running, or a processor that is unavailable for now) keeps the remembered attempt
+                // and its amount; only a definite answer ends it. A good answer binds the attempt to
+                // its checkout, which stays kept until the return resolves it.
+                Err(error)
+                    if matches!(
+                        error.code,
+                        ErrorCode::UnknownOutcome | ErrorCode::Busy | ErrorCode::Unavailable
+                    ) =>
+                {
                     form.submit = Submit::Refused(error);
                     vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                }
+                Ok(created)
+                    if is_checkout_destination(
+                        &created.redirect_url,
+                        form.offers
+                            .ready()
+                            .is_some_and(|offers| offers.is_test_mode),
+                    ) =>
+                {
+                    vec![
+                        Effect::Bind {
+                            checkout: created.checkout_id.clone(),
+                        },
+                        Effect::Leave(created.redirect_url),
+                    ]
+                }
+                Ok(_) => {
+                    form.locked_cents = None;
+                    form.submit = Submit::Refused(ApiError::of(ErrorCode::Unavailable));
+                    vec![
+                        Effect::Forget { checkout: None },
+                        Effect::Focus(FocusTarget::ErrorSummary),
+                    ]
+                }
+                Err(error) => {
+                    // A definite refusal ends this attempt for good (a page that is over, an amount
+                    // that does not match): the next one starts from a fresh operation.
+                    form.locked_cents = None;
+                    form.submit = Submit::Refused(error);
+                    form.operation = Remote::Loading;
+                    vec![
+                        Effect::Forget { checkout: None },
+                        Effect::IssueOperation {
+                            generation,
+                            slot: OperationSlot::Primary,
+                        },
+                        Effect::Focus(FocusTarget::ErrorSummary),
+                    ]
                 }
             },
             (Reply::Checkout(result), Screen::CreditReturn(screen)) => {
@@ -910,14 +1169,42 @@ impl Model {
                             delay_ms: *delay_ms,
                         }]
                     }
-                    _ => {
-                        if is_pending {
-                            screen.polls = CHECKOUT_POLL_DELAYS_MS.len();
-                        }
-                        Vec::new()
+                    // Out of waiting: look at the kept attempt once so the same operation is
+                    // replayed alongside the status read ("Check again" lands here again).
+                    _ if is_pending => {
+                        screen.polls = CHECKOUT_POLL_DELAYS_MS.len();
+                        vec![Effect::Recall {
+                            checkout: screen.checkout_id.clone(),
+                        }]
                     }
+                    // A definite status ends the kept attempt; a failed read keeps it. A cancelled
+                    // payment keeps it too: the order may still be payable, and the same checkout is
+                    // what continuing resumes.
+                    _ if screen
+                        .status
+                        .ready()
+                        .is_some_and(|view| view.status != CheckoutStatus::Cancelled) =>
+                    {
+                        vec![Effect::Forget {
+                            checkout: screen.checkout_id.clone(),
+                        }]
+                    }
+                    _ => Vec::new(),
                 }
             }
+            // The replayed creation on the return screen only confirms the same checkout; a definite
+            // refusal ends the kept attempt, an unknown outcome or a good answer changes nothing.
+            (Reply::CheckoutCreated(Err(error)), Screen::CreditReturn(screen))
+                if !matches!(
+                    error.code,
+                    ErrorCode::UnknownOutcome | ErrorCode::Busy | ErrorCode::Unavailable
+                ) =>
+            {
+                vec![Effect::Forget {
+                    checkout: screen.checkout_id.clone(),
+                }]
+            }
+            (Reply::CheckoutCreated(_), Screen::CreditReturn(_)) => Vec::new(),
             (Reply::Funding(result), Screen::Funding(screen)) => {
                 screen.funding = Remote::from_result(result);
                 Vec::new()
@@ -1192,6 +1479,15 @@ impl Model {
             })],
             Screen::Lobby(_) => self.refresh_lobby(),
             Screen::Play(_) => self.refresh_play(),
+            Screen::Dashboard(screen)
+                if match &screen.overview {
+                    Remote::Ready(view) => trial_may_change(view.trial),
+                    Remote::Failed(error) => is_transient(error),
+                    Remote::Loading => false,
+                } =>
+            {
+                vec![self.api(ApiCall::Overview)]
+            }
             _ => Vec::new(),
         }
     }

@@ -26,6 +26,7 @@ case $1 in
       chmod +x "$3"
     elif [[ $FAILURE != bundle ]]; then
       printf 'NEXT BUNDLE\n' > "$3/index.html"
+      if [[ $FAILURE == fence_stays_stopped || $FAILURE == fence_started ]]; then : > "$3/.df-identity-fence"; fi
     fi ;;
   rm) exit 0 ;;
   *) exit 99 ;;
@@ -44,7 +45,7 @@ cat > "$temporary_dir/bin/curl" <<'FAKE'
 set -eu
 printf 'curl %s\n' "$*" >> "$CASE_ROOT/events"
 if [[ $FAILURE == rollback_health ]]; then exit 22; fi
-if [[ $FAILURE == health || $FAILURE == first_health ]] && grep -q NEXT "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted"; then
+if [[ $FAILURE == health || $FAILURE == first_health || $FAILURE == fence_stays_stopped ]] && grep -q NEXT "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted"; then
   exit 22
 fi
 if [[ $FAILURE == health_body ]] && grep -q NEXT "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted"; then
@@ -116,6 +117,7 @@ run_case() {
   if [[ $name == operator ]]; then
     printf 'DF_OPERATOR_TUNNEL=true\n' >> "$CASE_ROOT/etc/dungeonflux/portal.env"
   fi
+  if [[ $name == fence_refused ]]; then : > "$CASE_ROOT/opt/dungeonflux/demo/fence-required"; fi
   if [[ $name == first_health ]]; then
     rm -f "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted" \
       "$CASE_ROOT/etc/systemd/system/df-portal-hosted.service" \
@@ -152,7 +154,21 @@ run_case() {
     fi
   else
     [[ $result != 0 ]] || { echo "unexpected success: $name" >&2; return 1; }
-    if [[ $name == first_health ]]; then
+    if [[ $name == fence_refused ]]; then
+      # A fenced release has run: an unfenced one is refused before anything is stopped.
+      grep -Fq 'lacks the identity fence' "$CASE_ROOT/output"
+      ! grep -Fq 'systemctl stop' "$CASE_ROOT/events"
+      grep -Fxq OLD "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted"
+    elif [[ $name == fence_stays_stopped ]]; then
+      # The new, fenced release failed its health check; the previous release has no fence, so
+      # it is restored but never started again.
+      grep -Fq 'lacks the identity fence: the portal stays stopped' "$CASE_ROOT/output"
+      [[ $(grep -c 'systemctl restart' "$CASE_ROOT/events") == 1 ]]
+      grep -Fxq OLD "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted"
+      # Nor at the next boot, and no later deploy or rollback brings an unfenced release back.
+      [[ $(grep '^systemctl ' "$CASE_ROOT/events" | tail -n 1) == 'systemctl disable df-portal-hosted.service' ]]
+      [[ -e "$CASE_ROOT/opt/dungeonflux/demo/fence-required" ]]
+    elif [[ $name == first_health ]]; then
       [[ ! -e "$CASE_ROOT/opt/dungeonflux/bin/df-portal-hosted" ]]
       [[ ! -e "$CASE_ROOT/opt/dungeonflux/app" ]]
       [[ ! -e "$CASE_ROOT/etc/systemd/system/df-portal-hosted.service" ]]
@@ -174,7 +190,7 @@ run_case() {
     fi
   fi
   [[ ! -d "$CASE_ROOT/tmp/df-portal-upload.fixture" ]]
-  if [[ $name == rollback_health ]]; then
+  if [[ $name == rollback_health || $name == fence_stays_stopped ]]; then
     [[ -n $(find "$CASE_ROOT/opt/dungeonflux/demo" -name '.portal-deploy.*' -print) ]]
     grep -Fq 'Portal rollback failed; recovery files retained' "$CASE_ROOT/output"
   else
@@ -186,7 +202,11 @@ run_case() {
 run_case success success
 run_case same_digest success
 run_case rollback success rollback
-for failure in pull bundle restart health health_body operator concurrent first_health rollback_health; do
+for failure in pull bundle restart health health_body operator concurrent first_health rollback_health \
+  fence_refused fence_stays_stopped; do
   run_case "$failure" failure
 done
-printf 'portal lifecycle: 12 cases passed (all host commands faked)\n'
+# A fenced release that starts records that no unfenced one may run again.
+run_case fence_started success
+[[ -e "$temporary_dir/fence_started/opt/dungeonflux/demo/fence-required" ]]
+printf 'portal lifecycle: 14 cases passed (all host commands faked)\n'

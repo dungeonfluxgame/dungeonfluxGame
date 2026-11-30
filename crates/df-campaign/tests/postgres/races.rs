@@ -757,6 +757,7 @@ async fn two_creations_at_the_cap_let_exactly_one_through() {
                         tenant: crate::fixture::tenant_id(),
                         owner,
                         name: name.into(),
+                        adventure_kind: "bundled".to_owned(),
                         seat_count: 3,
                         content_rating: df_campaign::records::ContentRating::Standard,
                         room_codes: df_campaign::records::RoomCodes::Off,

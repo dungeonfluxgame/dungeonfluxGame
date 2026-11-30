@@ -138,6 +138,43 @@
   margin-top: 18px;
 }
 
+/* ---------------------------------------------------------------- adventures */
+
+.adventure-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.adventure-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--smoke-2);
+  border: 1px solid var(--ash);
+  border-radius: 4px;
+}
+
+.adventure-card > h3,
+.adventure-card > p {
+  margin: 0;
+}
+
+.adventure-card > .btn {
+  margin-top: auto;
+}
+
+.adventure-picture {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 2px;
+}
+
 /* ---------------------------------------------------------------- assets */
 
 .asset-thumb {

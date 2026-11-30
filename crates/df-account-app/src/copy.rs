@@ -47,7 +47,7 @@ pub fn problem(error: ApiError) -> Problem {
         ),
         ErrorCode::Throttled => (
             "Too many attempts in a short time.",
-            "Wait a few minutes, then try again.",
+            "Wait a while, then try again.",
         ),
         ErrorCode::NotFound => (
             "We could not find that.",
@@ -71,7 +71,7 @@ pub fn problem(error: ApiError) -> Problem {
         ),
         ErrorCode::UnknownOutcome => (
             "We could not confirm whether that went through.",
-            "Reload this page to see the current state before trying again, so nothing happens twice.",
+            "Reload this page to see the current state before trying again, so nothing happens twice. A payment you were starting is kept and resumes under the same reference.",
         ),
     };
     Problem { what, fix }
@@ -106,6 +106,16 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
             "Use letters, numbers and spaces in your display name."
         }
         Refusal::AmountOutOfRange => "Choose an amount, or enter one within the range shown.",
+        Refusal::InsufficientCredit => {
+            concat!(
+                "You do not have enough credit for this table's spending limit. ",
+                "Add credit, then press Play now again."
+            )
+        }
+        Refusal::MethodNotChosen => "Choose how you want to pay.",
+        Refusal::CheckoutEnded => {
+            "That payment page is no longer open. Nothing was charged; choose an amount to start again."
+        }
         Refusal::ReasonRequired => "Give a reason; it is kept in the audit log.",
         Refusal::ReasonTooLong => "Keep the reason under 500 characters.",
         Refusal::SupportCaseRequired => "Enter the support case this credit belongs to.",
@@ -120,6 +130,15 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
         | Refusal::ContentRatingRequired
         | Refusal::SeatsOutOfRange => "This request is no longer available.",
         Refusal::CodeRequired => "Enter the code shown on the screen.",
+        Refusal::PriceChanged => "The price changed. Check the price shown and try again.",
+        Refusal::TableAlreadyOpen => {
+            "You already have a table open. Resume it, or close it and start this adventure."
+        }
+        Refusal::TableRunning => "Your game is running. Resume it before starting another.",
+        Refusal::TableWithdrawn => {
+            "That table was not opened because another opened first. Press Play now again."
+        }
+        Refusal::AdventureUnavailable => "That adventure is not available.",
     }
 }
 
@@ -140,6 +159,9 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         Refusal::ConfirmationRequired => Field::CloseUnderstood,
         Refusal::ConsentRequired => Field::AllocateConsent,
         Refusal::AmountOutOfRange
+        | Refusal::InsufficientCredit
+        | Refusal::MethodNotChosen
+        | Refusal::CheckoutEnded
         | Refusal::ReauthenticationRequired
         | Refusal::ReasonRequired
         | Refusal::ReasonTooLong
@@ -149,6 +171,11 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::AdventureRequired
         | Refusal::ContentRatingRequired
         | Refusal::SeatsOutOfRange
+        | Refusal::PriceChanged
+        | Refusal::TableAlreadyOpen
+        | Refusal::TableRunning
+        | Refusal::TableWithdrawn
+        | Refusal::AdventureUnavailable
         | Refusal::CodeRequired => return None,
     })
 }
@@ -395,19 +422,39 @@ pub const fn line_status(status: LineStatus) -> &'static str {
     }
 }
 
+/// Shown on the add-credit screen when the browser would not keep, read or drop the payment
+/// reference: a reload cannot resume this payment, so the person must not start another.
+pub const CHECKOUT_REFERENCE_NOT_KEPT: Problem = Problem {
+    what: "Your browser would not keep a reference to this payment.",
+    fix: "Stay on this tab until the payment page opens. If you leave or reload, check your payment history before paying again so nothing is charged twice.",
+};
+
+/// Said under a paid checkout when a refund or a lost dispute took part of the credit back.
+pub fn checkout_partly_taken_back(taken_cents: u32, amount_cents: u32) -> String {
+    format!(
+        "{} of this payment was refunded or taken back by your card company or PayPal; {} of the credit remains.",
+        crate::money::cents(u64::from(taken_cents)),
+        crate::money::cents(u64::from(amount_cents.saturating_sub(taken_cents))),
+    )
+}
+
 pub const fn checkout_status(status: CheckoutStatus) -> Problem {
     let (what, fix) = match status {
         CheckoutStatus::Pending => (
-            "We are waiting for your card company to confirm the payment.",
+            "We're confirming your payment.",
             "This usually takes a few seconds. You can leave this page; the credit appears once.",
         ),
         CheckoutStatus::Paid => ("Your credit has been added.", ""),
+        CheckoutStatus::OnHold => (
+            "Your credit is on hold while this payment is under review.",
+            "The review is by your card company or PayPal. You cannot spend the credit until it ends; if it goes your way it is released.",
+        ),
         CheckoutStatus::Failed => (
-            "The payment did not go through, and nothing was charged.",
-            "Try again with the same or another card.",
+            "The payment was not completed, or it was taken back by your card company.",
+            "If your card shows a charge for this, contact support; this page cannot promise a refund. You can try again.",
         ),
         CheckoutStatus::Cancelled => (
-            "You cancelled the payment. Nothing was charged.",
+            "You cancelled the payment. Nothing has been charged.",
             "Choose an amount again whenever you are ready.",
         ),
         CheckoutStatus::Expired => (

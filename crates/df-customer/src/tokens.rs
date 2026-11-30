@@ -165,6 +165,25 @@ impl CsrfSecret {
     }
 }
 
+/// The service key behind the email grant key: HMAC-SHA256 of an address's normalized text.
+/// The finance ledger records the same value (hosted passes it the trial email key) when it
+/// grants the trial, and the account store compares addresses by it, so "the address that
+/// received a trial" is one value in both. It has no `Debug` or `Display`, so it cannot reach a
+/// log line.
+pub struct EmailGrantKey([u8; 32]);
+
+impl EmailGrantKey {
+    /// Wraps the service key (the hosted config supplies it).
+    pub fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// The grant key of `normalized_email`: stable for one service key, useless without it.
+    pub fn digest(&self, normalized_email: &str) -> [u8; 32] {
+        keyed_digest(&self.0, normalized_email.as_bytes())
+    }
+}
+
 /// HMAC-SHA256 of `data` under `key`.
 pub(crate) fn keyed_digest(key: &[u8], data: &[u8]) -> [u8; 32] {
     // HMAC accepts keys of any length, so construction cannot fail.

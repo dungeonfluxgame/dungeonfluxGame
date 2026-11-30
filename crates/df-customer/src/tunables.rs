@@ -20,7 +20,7 @@ const HOUR: u64 = 60 * MINUTE;
 const DAY: u64 = 24 * HOUR;
 
 /// Every throttled scope, in the order of the tunables file.
-pub const SCOPES: [ThrottleScope; 12] = [
+pub const SCOPES: [ThrottleScope; 13] = [
     ThrottleScope::LoginFailuresPerEmail,
     ThrottleScope::LoginPerIp,
     ThrottleScope::SignupPerIp,
@@ -33,6 +33,7 @@ pub const SCOPES: [ThrottleScope; 12] = [
     ThrottleScope::EmailChangePerAccount,
     ThrottleScope::ProfilePerAccount,
     ThrottleScope::DataPerAccount,
+    ThrottleScope::CheckoutPerAccount,
 ];
 
 /// Plan 6.2 and `service-operations.md` defaults.
@@ -50,6 +51,7 @@ pub const fn default_policy(scope: ThrottleScope) -> ThrottlePolicy {
         ThrottleScope::EmailChangePerAccount => (3, HOUR),
         ThrottleScope::ProfilePerAccount => (30, HOUR),
         ThrottleScope::DataPerAccount => (3, DAY),
+        ThrottleScope::CheckoutPerAccount => (10, HOUR),
     };
     ThrottlePolicy {
         limit,

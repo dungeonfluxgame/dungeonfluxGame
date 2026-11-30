@@ -7,21 +7,34 @@ use df_campaign::{
     lobby_state::StartReadiness,
     store::FundingDirectory,
 };
-use df_types::{CampaignId, SessionId};
+use df_finance::host_funding::HostFunding;
+use df_types::{AccountId, CampaignId, SessionId};
 use tokio::sync::Mutex;
 
 const FEED_BATCH: i64 = 256;
 
-pub(super) struct Funding(Mutex<Connection>);
+/// The funding adapter: the feed on one connection and host funding (readiness, opening, ending a
+/// lobby) through the finance owner's handle on another.
+pub(super) struct Funding {
+    feed: Mutex<Connection>,
+    host: Mutex<HostFunding>,
+    /// Keeps the host-funding connection's driver task alive for as long as the handle is used.
+    _host_driver: crate::database::Driver,
+}
 
 impl Funding {
-    pub(super) fn new(connection: Connection) -> Self {
-        Self(Mutex::new(connection))
+    pub(super) fn new(feed: Connection, host_funding: Connection) -> Self {
+        let Connection { client, driver } = host_funding;
+        Self {
+            feed: Mutex::new(feed),
+            host: Mutex::new(HostFunding::new(client)),
+            _host_driver: driver,
+        }
     }
 
     async fn consume(&self, campaign: CampaignId) -> StoreResult<()> {
         // The connection owns this bounded transaction; cancellation rolls it back on drop.
-        let mut connection = self.0.lock().await;
+        let mut connection = self.feed.lock().await;
         let tx = connection.client.transaction().await.map_err(failure)?;
         let head = tx
             .query_opt(
@@ -121,13 +134,16 @@ impl FundingDirectory for Funding {
     ) -> StoreResult<StartReadiness> {
         self.consume(campaign).await?;
         let ready = {
-            match df_finance::host_funding::start_fundable(
-                &self.0.lock().await.client,
-                df_commerce::finance_ids::CampaignKey::from_array(*campaign.as_bytes()),
-                df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
-                now_ms()?,
-            )
-            .await
+            match self
+                .host
+                .lock()
+                .await
+                .start_fundable(
+                    df_commerce::finance_ids::CampaignKey::from_array(*campaign.as_bytes()),
+                    df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
+                    now_ms()?,
+                )
+                .await
             {
                 Ok(ready) => ready,
                 Err(df_finance::host_funding::Error::Finance(error)) => {
@@ -150,40 +166,81 @@ impl FundingDirectory for Funding {
         })
     }
 
+    async fn end_lobby(
+        &self,
+        actor: AccountId,
+        campaign: CampaignId,
+        session: SessionId,
+    ) -> StoreResult<()> {
+        use df_finance::host_funding::Error;
+        let mut funding = self.host.lock().await;
+        let key = df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes());
+        let host = funding
+            .host_of(df_commerce::finance_ids::CampaignKey::from_array(
+                *campaign.as_bytes(),
+            ))
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
+        df_observe::record_audit_line(
+            "hosted.lobby_ended_for_owner",
+            format!(
+                "SPEND lobby_ended_for_owner session={} actor={}",
+                df_commerce::finance_ids::hex(session.as_bytes()),
+                df_commerce::finance_ids::hex(actor.as_bytes())
+            ),
+        );
+        match funding.cancel_lobby(key, host, now_ms()?).await {
+            // Ended by this or an earlier call, or ended on its own: nothing is left to end.
+            Ok(()) | Err(Error::Closed) => Ok(()),
+            Err(Error::Finance(_)) => Err(StoreError::Unknown),
+            Err(_) => Err(StoreError::Unavailable),
+        }
+    }
+
     async fn open_session_funding(
         &self,
         campaign: CampaignId,
         session: SessionId,
     ) -> StoreResult<()> {
         self.consume(campaign).await?;
-        df_finance::host_funding::open(
-            &mut self.0.lock().await.client,
-            df_commerce::finance_ids::CampaignKey::from_array(*campaign.as_bytes()),
-            df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
-            now_ms()?,
-        )
-        .await
-        .map_err(|error| {
-            let sqlstate = match &error {
-                df_finance::host_funding::Error::Finance(error) => {
-                    error.sqlstate().unwrap_or("connection")
+        self.host
+            .lock()
+            .await
+            .open(
+                df_commerce::finance_ids::CampaignKey::from_array(*campaign.as_bytes()),
+                df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
+                now_ms()?,
+            )
+            .await
+            .map_err(|error| {
+                let sqlstate = match &error {
+                    df_finance::host_funding::Error::Finance(error) => {
+                        error.sqlstate().unwrap_or("connection")
+                    }
+                    _ => "refused",
+                };
+                df_observe::record_audit_line(
+                    "hosted.host_funding_refused",
+                    format!(
+                        "SPEND host_funding_refused session={} sqlstate={sqlstate}",
+                        df_commerce::finance_ids::hex(session.as_bytes())
+                    ),
+                );
+                match error {
+                    df_finance::host_funding::Error::Finance(
+                        df_finance::service::FinanceError::Database(_),
+                    ) => StoreError::Unknown,
+                    df_finance::host_funding::Error::StalePriceVersion => StoreError::PriceChanged,
+                    df_finance::host_funding::Error::InsufficientCredit => {
+                        StoreError::InsufficientCredit
+                    }
+                    df_finance::host_funding::Error::ConsentRequired
+                    | df_finance::host_funding::Error::InvalidConsent => {
+                        StoreError::ConsentRequired
+                    }
+                    _ => StoreError::Unavailable,
                 }
-                _ => "refused",
-            };
-            df_observe::record_audit_line(
-                "hosted.host_funding_refused",
-                format!(
-                    "SPEND host_funding_refused session={} sqlstate={sqlstate}",
-                    df_commerce::finance_ids::hex(session.as_bytes())
-                ),
-            );
-            match error {
-                df_finance::host_funding::Error::Finance(
-                    df_finance::service::FinanceError::Database(_),
-                ) => StoreError::Unknown,
-                _ => StoreError::Unavailable,
-            }
-        })?;
+            })?;
         df_observe::record_audit_line(
             "hosted.host_funding_opened",
             format!(

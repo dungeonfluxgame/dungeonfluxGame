@@ -563,6 +563,14 @@ fn the_service_role_holds_exactly_the_table_privileges_the_store_needs() {
             ("account_token", "SELECT INSERT UPDATE DELETE"),
             ("operation_receipt", "SELECT INSERT UPDATE DELETE"),
             ("account_event", "SELECT INSERT DELETE"),
+            ("email_tombstone", "SELECT INSERT"),
+            ("google_identity", "SELECT INSERT DELETE"),
+            ("google_session_proof", "SELECT INSERT DELETE"),
+            ("oauth_attempt", "SELECT INSERT DELETE"),
+            ("personal_token", "SELECT INSERT UPDATE DELETE"),
+            ("tenant", "SELECT INSERT UPDATE"),
+            ("identity_link_reconciled", "SELECT DELETE"),
+            ("identity_deletion_claim", "SELECT INSERT UPDATE DELETE"),
             ("schema_migration", "SELECT"),
         ];
         let tables: Vec<String> = admin
@@ -654,6 +662,9 @@ async fn service_role_fixture() -> Option<(super::tests::PostgresFixture, Postgr
     )
     .await
     .expect("the service role opens the store")
+    .with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new(
+        [7; 32],
+    )))
     .with_closure_participant(std::sync::Arc::new(TestCampaigns));
     Some((fixture, store))
 }

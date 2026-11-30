@@ -184,7 +184,7 @@ async fn invalid_steps_are_refused_and_change_nothing() {
         about(&"x".repeat(81), 4),
         about("Fine", 0),
         about("Fine", 99),
-        json!({"name": "Fine", "adventure_kind": "homebrew", "content_rating": "standard", "seat_count": 4}),
+        json!({"name": "Fine", "adventure_kind": "homebrew", "content_rating": "mature", "seat_count": 4}),
     ] {
         let reply = save(&site, owner, &draft, 1, &body).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{body}");
@@ -388,7 +388,7 @@ async fn save_all_unlimited(site: &Site, owner: df_types::AccountId, draft: &str
         DraftStepData::About {
             name: "Full".into(),
             adventure_kind: "bundled".into(),
-            content_rating: ContentRating::Standard,
+            content_rating: ContentRating::Mature,
             seat_count: 4,
         },
         DraftStepData::Hero(HeroChoice::ChooseInLobby),
@@ -529,4 +529,40 @@ async fn lobbyfix_native_settings_are_durable_host_only_and_remember_the_hosts_o
         .get(0);
     assert_eq!(preference, "mature");
     world.cleanup().await;
+}
+
+#[tokio::test]
+async fn finishing_a_stored_draft_rechecks_the_current_catalog() {
+    let site = Site::new("wizardcatalog").await;
+    let owner = site.person(1).await;
+    let (draft, _) = start(&site, owner).await;
+    // Saved while the catalog offered `bundled`; the catalog the service runs now does not.
+    save_all_unlimited(&site, owner, &draft).await;
+    let changed = site
+        .service_with_catalog(
+            crate::routes::shared_keys(),
+            df_campaign::fakes::product_catalog(),
+        )
+        .await;
+    let refused = changed
+        .finish_draft(
+            owner,
+            df_types::CampaignId::from_hex(&draft).unwrap(),
+            df_types::OperationId::from_hex(&operation()).unwrap(),
+        )
+        .await;
+    assert_eq!(
+        refused.unwrap_err(),
+        df_campaign::errors::Failure::Refused(df_campaign::errors::Refusal::AdventureUnavailable)
+    );
+    // The unchanged catalog still finishes it.
+    let finish = site
+        .post(
+            &format!("/campaigns/drafts/{draft}/finish"),
+            owner,
+            &json!({"operation": operation()}),
+        )
+        .await;
+    assert_eq!(finish.status, StatusCode::OK, "{}", finish.text);
+    site.cleanup().await;
 }

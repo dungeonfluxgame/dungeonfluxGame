@@ -10,8 +10,15 @@ use df_finance::{
 };
 use tokio_postgres::{Client, NoTls};
 
-const NOW: i64 = 1_793_000_000_000;
 const HOUR: u64 = 3_000_000;
+
+/// The fixture instant: the wall clock read once per test process, so the service clock stays
+/// inside the ledger's one-minute tolerance of the database clock whatever month the suite runs in.
+fn now() -> i64 {
+    static START: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *START.get_or_init(support::attack::now_ms)
+}
+
 const SESSION: SessionKey = SessionKey::from_array([0x31; 16]);
 const CAMPAIGN: CampaignKey = CampaignKey::from_array([0x32; 16]);
 const HOST: PayerId = PayerId::from_array([0x33; 16]);
@@ -19,6 +26,7 @@ const HOST: PayerId = PayerId::from_array([0x33; 16]);
 struct Fixture {
     admin: Client,
     client: Client,
+    funding: funding::HostFunding,
     database: String,
     drivers: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -77,6 +85,26 @@ impl Fixture {
             ))
             .await
             .unwrap();
+        // Migration 0059 moves the cancellation function into finance (the rest of that file
+        // concerns schemas this fixture does not create).
+        client
+            .batch_execute(
+                "ALTER FUNCTION df_runtime.cancel_host_lobby(bytea,bytea) SET SCHEMA finance",
+            )
+            .await
+            .unwrap();
+        client
+            .batch_execute(include_str!(
+                "../../df-persistence/migrations/0062_host_lock_order_and_table_state.sql"
+            ))
+            .await
+            .unwrap();
+        client
+            .batch_execute(include_str!(
+                "../../df-persistence/migrations/0066_host_funding_context_pinned.sql"
+            ))
+            .await
+            .unwrap();
         client
             .execute(
                 "INSERT INTO accounts.account VALUES ($1,'active')",
@@ -115,7 +143,7 @@ impl Fixture {
             FakeFence::new(df_finance::ports::FenceVerdict::Current),
             FakeMedia::new(df_finance::ports::MediaVerdict::Admitted),
             FakeMembers::new(vec![HOST]),
-            Box::new(FakeClock::new(NOW)),
+            Box::new(FakeClock::new(now())),
             Box::new(SeededIds::new(90)),
             FinanceConfig::default(),
         );
@@ -149,11 +177,19 @@ impl Fixture {
             )
             .await
             .unwrap();
+        let (funding_client, funding_driver) = connect(&database).await;
+        funding_client
+            .batch_execute(
+                "SET ROLE df_finance; SET statement_timeout='10s'; SET lock_timeout='2s'",
+            )
+            .await
+            .unwrap();
         Self {
             admin,
             client,
+            funding: funding::HostFunding::new(funding_client),
             database,
-            drivers: vec![admin_driver, driver, posting_driver],
+            drivers: vec![admin_driver, driver, posting_driver, funding_driver],
         }
     }
 
@@ -201,9 +237,7 @@ impl Fixture {
     }
 
     async fn consent(&mut self) {
-        funding::record_consent(&mut self.client, command(), NOW)
-            .await
-            .unwrap();
+        self.funding.record_consent(command(), now()).await.unwrap();
     }
 
     async fn available(&self) -> i64 {
@@ -226,6 +260,7 @@ fn command() -> ConsentCommand {
         account: HOST,
         operation: OperationKey::from_array([0x44; 16]),
         price_version: PriceVersionId::from_array([0x70; 16]),
+        hourly_micro_dollars: HOUR,
         cap_micro_dollars: HOUR,
         terms_version: 1,
     }
@@ -236,25 +271,33 @@ fn fundinghook_consent_opens_once_and_cancel_returns_the_allocation() {
     support::run(async {
         let mut fixture = Fixture::new(2 * HOUR).await;
         assert!(
-            !funding::start_fundable(&fixture.client, CAMPAIGN, SESSION, NOW)
+            !fixture
+                .funding
+                .start_fundable(CAMPAIGN, SESSION, now())
                 .await
                 .unwrap()
         );
         assert!(matches!(
-            funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW).await,
+            fixture.funding.open(CAMPAIGN, SESSION, now()).await,
             Err(Error::ConsentRequired)
         ));
         fixture.consent().await;
         assert_eq!(fixture.available().await, i64::try_from(2 * HOUR).unwrap());
         assert!(
-            funding::start_fundable(&fixture.client, CAMPAIGN, SESSION, NOW)
+            fixture
+                .funding
+                .start_fundable(CAMPAIGN, SESSION, now())
                 .await
                 .unwrap()
         );
-        funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW)
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
             .await
             .unwrap();
-        funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW + 1)
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now() + 1)
             .await
             .unwrap();
         assert_eq!(fixture.available().await, i64::try_from(HOUR).unwrap());
@@ -266,19 +309,17 @@ fn fundinghook_consent_opens_once_and_cancel_returns_the_allocation() {
             .get(0);
         assert_eq!(allocations, 1);
         assert!(
-            funding::start_fundable(&fixture.client, CAMPAIGN, SESSION, NOW)
+            fixture
+                .funding
+                .start_fundable(CAMPAIGN, SESSION, now())
                 .await
                 .unwrap()
         );
-        funding::close(&mut fixture.client, SESSION, NOW + 2)
-            .await
-            .unwrap();
-        funding::close(&mut fixture.client, SESSION, NOW + 3)
-            .await
-            .unwrap();
+        fixture.funding.close(SESSION, now() + 2).await.unwrap();
+        fixture.funding.close(SESSION, now() + 3).await.unwrap();
         assert_eq!(fixture.available().await, i64::try_from(2 * HOUR).unwrap());
         assert!(matches!(
-            funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW + 4).await,
+            fixture.funding.open(CAMPAIGN, SESSION, now() + 4).await,
             Err(Error::Closed)
         ));
         fixture.finish().await;
@@ -291,12 +332,14 @@ fn fundinghook_insufficient_credit_never_partially_opens() {
         let mut fixture = Fixture::new(HOUR - 1).await;
         fixture.consent().await;
         assert!(
-            !funding::start_fundable(&fixture.client, CAMPAIGN, SESSION, NOW)
+            !fixture
+                .funding
+                .start_fundable(CAMPAIGN, SESSION, now())
                 .await
                 .unwrap()
         );
         assert!(matches!(
-            funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW).await,
+            fixture.funding.open(CAMPAIGN, SESSION, now()).await,
             Err(Error::InsufficientCredit)
         ));
         let count: i64 = fixture
@@ -317,7 +360,7 @@ fn fundinghook_restricted_account_and_stale_price_refuse_consent() {
         let mut stale = command();
         stale.price_version = PriceVersionId::from_array([0x71; 16]);
         assert!(matches!(
-            funding::record_consent(&mut fixture.client, stale, NOW).await,
+            fixture.funding.record_consent(stale, now()).await,
             Err(Error::StalePriceVersion)
         ));
         fixture
@@ -328,13 +371,129 @@ fn fundinghook_restricted_account_and_stale_price_refuse_consent() {
             .await
             .unwrap();
         assert!(matches!(
-            funding::record_consent(&mut fixture.client, command(), NOW).await,
+            fixture.funding.record_consent(command(), now()).await,
             Err(Error::RestrictedAccount)
         ));
         assert!(matches!(
-            funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW).await,
+            fixture.funding.open(CAMPAIGN, SESSION, now()).await,
             Err(Error::RestrictedAccount)
         ));
+        fixture.finish().await;
+    });
+}
+
+#[test]
+fn fundinghook_consent_for_a_rate_other_than_the_current_one_is_refused() {
+    support::run(async {
+        let mut fixture = Fixture::new(HOUR).await;
+        let mut shown = command();
+        shown.hourly_micro_dollars = HOUR - 1;
+        assert!(matches!(
+            fixture.funding.record_consent(shown, now()).await,
+            Err(Error::StalePriceVersion)
+        ));
+        let consents: i64 = fixture
+            .client
+            .query_one("SELECT count(*) FROM finance.host_session_consent", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(consents, 0);
+        fixture.finish().await;
+    });
+}
+
+#[test]
+fn fundinghook_a_price_published_after_the_allocation_never_strands_the_lobby() {
+    support::run(async {
+        let mut fixture = Fixture::new(4 * HOUR).await;
+        fixture.consent().await;
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
+            .await
+            .unwrap();
+        let mut service = fixture.service(92, now() + 1).await;
+        let mut version = support::world::price_version();
+        version.id = PriceVersionId::from_array([0x72; 16]);
+        version.label = "host-after-allocation".into();
+        service
+            .publish_host_price_version(
+                &version,
+                funding::HostPrices {
+                    story_micro_dollars: 2 * HOUR,
+                    immersive_micro_dollars: 2 * HOUR,
+                    cinematic_micro_dollars: 3 * HOUR,
+                },
+            )
+            .await
+            .unwrap();
+        // The allocation made at the old price is still held and still starts the table, and the
+        // quote shown is exactly the price version, rate and limit finance enforces for it.
+        let shown = fixture
+            .funding
+            .quote(SESSION, HOST, now() + 2)
+            .await
+            .unwrap();
+        assert_eq!(shown.price_version, PriceVersionId::from_array([0x70; 16]));
+        assert_eq!(
+            (shown.hourly_micro_dollars, shown.cap_micro_dollars),
+            (HOUR, HOUR)
+        );
+        let enforced: (i64, i64) = {
+            let row = fixture
+                .client
+                .query_one(
+                    "SELECT hourly_ceiling_micro_dollars, session_ceiling_micro_dollars \
+                     FROM finance.session_funding",
+                    &[],
+                )
+                .await
+                .unwrap();
+            (row.get(0), row.get(1))
+        };
+        assert_eq!(
+            enforced,
+            (
+                i64::try_from(shown.hourly_micro_dollars).unwrap(),
+                i64::try_from(shown.cap_micro_dollars).unwrap()
+            )
+        );
+        assert!(
+            fixture
+                .funding
+                .start_fundable(CAMPAIGN, SESSION, now() + 2)
+                .await
+                .unwrap()
+        );
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now() + 3)
+            .await
+            .unwrap();
+        // The consent already given is replayed after the newer price published, not refused.
+        fixture
+            .funding
+            .record_consent(command(), now() + 3)
+            .await
+            .unwrap();
+        // A consent for the newly published price is stale: the lobby is funded at the old one.
+        let mut consent = command();
+        consent.operation = OperationKey::from_array([0x46; 16]);
+        consent.price_version = version.id;
+        consent.hourly_micro_dollars = 2 * HOUR;
+        consent.cap_micro_dollars = 2 * HOUR;
+        assert!(matches!(
+            fixture.funding.record_consent(consent, now() + 4).await,
+            Err(Error::StalePriceVersion)
+        ));
+        assert!(
+            fixture
+                .funding
+                .start_fundable(CAMPAIGN, SESSION, now() + 5)
+                .await
+                .unwrap()
+        );
         fixture.finish().await;
     });
 }
@@ -346,25 +505,29 @@ fn fundinghook_nonhost_cannot_consent_and_replay_keeps_original_date() {
         let mut foreign = command();
         foreign.account = PayerId::from_array([0x55; 16]);
         assert!(matches!(
-            funding::record_consent(&mut fixture.client, foreign, NOW).await,
+            fixture.funding.record_consent(foreign, now()).await,
             Err(Error::NotHost)
         ));
         fixture.consent().await;
         let mut changed = command();
         changed.cap_micro_dollars = 2 * HOUR;
         assert!(matches!(
-            funding::record_consent(&mut fixture.client, changed, NOW + 1).await,
+            fixture.funding.record_consent(changed, now() + 1).await,
             Err(Error::InvalidConsent)
         ));
-        funding::record_consent(&mut fixture.client, command(), NOW + 1)
+        fixture
+            .funding
+            .record_consent(command(), now() + 1)
             .await
             .unwrap();
         assert_eq!(
-            funding::quote(&fixture.client, SESSION, HOST, NOW + 2)
+            fixture
+                .funding
+                .quote(SESSION, HOST, now() + 2)
                 .await
                 .unwrap()
                 .consented_at_ms,
-            Some(NOW)
+            Some(now())
         );
         fixture.finish().await;
     });
@@ -375,7 +538,7 @@ fn fundinghook_a_new_price_requires_new_consent_and_cancellation_before_start_is
     support::run(async {
         let mut fixture = Fixture::new(4 * HOUR).await;
         fixture.consent().await;
-        let mut service = fixture.service(91, NOW + 1).await;
+        let mut service = fixture.service(91, now() + 1).await;
         let mut version = support::world::price_version();
         version.id = PriceVersionId::from_array([0x71; 16]);
         version.label = "host-new-price".into();
@@ -391,26 +554,29 @@ fn fundinghook_a_new_price_requires_new_consent_and_cancellation_before_start_is
             .await
             .unwrap();
         assert!(matches!(
-            funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW + 2).await,
+            fixture.funding.open(CAMPAIGN, SESSION, now() + 2).await,
             Err(Error::StalePriceVersion)
         ));
         let mut consent = command();
         consent.operation = OperationKey::from_array([0x45; 16]);
         consent.price_version = version.id;
+        consent.hourly_micro_dollars = 2 * HOUR;
         consent.cap_micro_dollars = 2 * HOUR;
-        funding::record_consent(&mut fixture.client, consent, NOW + 3)
+        fixture
+            .funding
+            .record_consent(consent, now() + 3)
             .await
             .unwrap();
         assert!(
-            funding::start_fundable(&fixture.client, CAMPAIGN, SESSION, NOW + 4)
+            fixture
+                .funding
+                .start_fundable(CAMPAIGN, SESSION, now() + 4)
                 .await
                 .unwrap()
         );
-        funding::close(&mut fixture.client, SESSION, NOW + 5)
-            .await
-            .unwrap();
+        fixture.funding.close(SESSION, now() + 5).await.unwrap();
         assert!(matches!(
-            funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW + 6).await,
+            fixture.funding.open(CAMPAIGN, SESSION, now() + 6).await,
             Err(Error::Closed)
         ));
         assert_eq!(fixture.available().await, i64::try_from(4 * HOUR).unwrap());
@@ -424,18 +590,24 @@ fn fundinghook_concurrent_start_replays_allocate_the_first_hour_once() {
     support::run(async {
         let mut fixture = Fixture::new(HOUR).await;
         fixture.consent().await;
-        let (mut second, driver) = connect(&fixture.database).await;
+        let (second_client, driver) = connect(&fixture.database).await;
         fixture.drivers.push(driver);
-        second.batch_execute("SET ROLE df_finance").await.unwrap();
+        second_client
+            .batch_execute("SET ROLE df_finance")
+            .await
+            .unwrap();
+        let mut second = funding::HostFunding::new(second_client);
         let (first, replayed) = tokio::join!(
-            funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW),
-            funding::open(&mut second, CAMPAIGN, SESSION, NOW)
+            fixture.funding.open(CAMPAIGN, SESSION, now()),
+            second.open(CAMPAIGN, SESSION, now())
         );
         first.unwrap();
         replayed.unwrap();
         assert_eq!(fixture.available().await, 0);
         assert!(
-            funding::start_fundable(&fixture.client, CAMPAIGN, SESSION, NOW)
+            fixture
+                .funding
+                .start_fundable(CAMPAIGN, SESSION, now())
                 .await
                 .unwrap()
         );
@@ -450,10 +622,12 @@ fn fundinghook_close_preserves_reserved_credit_until_the_attempt_has_a_known_out
         use df_commerce::finance_ids::{AttemptId, EffectId, TenantKey};
         let mut fixture = Fixture::new(HOUR).await;
         fixture.consent().await;
-        funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW)
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
             .await
             .unwrap();
-        let mut service = fixture.service(92, NOW + 1000).await;
+        let mut service = fixture.service(92, now() + 1000).await;
         let command = df_finance::admit::AdmitCommand {
             operation: OperationKey::from_array([0x46; 16]),
             attempt: AttemptId::from_array([0x47; 16]),
@@ -484,9 +658,7 @@ fn fundinghook_close_preserves_reserved_credit_until_the_attempt_has_a_known_out
             .mark_attempt_sent(command.attempt, [0x51; 16], deadlines)
             .await
             .unwrap();
-        funding::close(&mut fixture.client, SESSION, NOW + 2000)
-            .await
-            .unwrap();
+        fixture.funding.close(SESSION, now() + 2000).await.unwrap();
         let status: String = fixture
             .client
             .query_one("SELECT status FROM finance.session_funding", &[])
@@ -500,9 +672,7 @@ fn fundinghook_close_preserves_reserved_credit_until_the_attempt_has_a_known_out
             fixture.available().await + held,
             i64::try_from(HOUR).unwrap()
         );
-        funding::close(&mut fixture.client, SESSION, NOW + 3000)
-            .await
-            .unwrap();
+        fixture.funding.close(SESSION, now() + 3000).await.unwrap();
         assert_eq!(
             fixture.available().await + held,
             i64::try_from(HOUR).unwrap()
@@ -517,12 +687,12 @@ fn fundinghook_the_posting_boundary_refuses_reopening_through_a_closure_event() 
     support::run(async {
         let mut fixture = Fixture::new(HOUR).await;
         fixture.consent().await;
-        funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW)
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
             .await
             .unwrap();
-        funding::close(&mut fixture.client, SESSION, NOW + 1)
-            .await
-            .unwrap();
+        fixture.funding.close(SESSION, now() + 1).await.unwrap();
         let tx = fixture.client.transaction().await.unwrap();
         let lock = serde_json::json!({"payer":HOST.hex(),"session":SESSION.hex()}).to_string();
         tx.query_one(
@@ -543,7 +713,7 @@ fn fundinghook_the_posting_boundary_refuses_reopening_through_a_closure_event() 
             serde_json::json!({"event_id":"99".repeat(16),"event_kind":"host_funding_closed",
             "payload_schema":1,"entries":[],"changes":[{"kind":"host_session_close_update",
             "expected_revision":revision,"row":{"session_id":format!(r"\x{}",SESSION.hex()),
-                "status":"open","settling_at_ms":NOW+1,"closed_at_ms":null}}]})
+                "status":"open","settling_at_ms":now()+1,"closed_at_ms":null}}]})
             .to_string();
         let error = tx
             .query_one("SELECT finance.commit_event($1::text::jsonb)", &[&event])
@@ -568,23 +738,27 @@ fn fundingwire_published_customer_prices_replay_and_refuse_changed_version_paylo
             immersive_micro_dollars: 8_000_000,
             cinematic_micro_dollars: 20_000_000,
         };
-        funding::publish_host_price_version(&mut fixture.client, &version, prices, NOW + 100)
+        funding::publish_host_price_version(&mut fixture.client, &version, prices, now() + 100)
             .await
             .unwrap();
-        funding::publish_host_price_version(&mut fixture.client, &version, prices, NOW + 100)
+        funding::publish_host_price_version(&mut fixture.client, &version, prices, now() + 100)
             .await
             .unwrap();
         let row = fixture.client.query_one("SELECT effective_from_ms, presets::text FROM finance.price_version WHERE price_version_id=$1", &[&version.id.as_bytes().as_slice()]).await.unwrap();
-        assert_eq!(row.get::<_, i64>(0), NOW + 100);
+        assert_eq!(row.get::<_, i64>(0), now() + 100);
         assert_eq!(
-            funding::quote(&fixture.client, SESSION, HOST, NOW)
+            fixture
+                .funding
+                .quote(SESSION, HOST, now())
                 .await
                 .unwrap()
                 .price_version,
             PriceVersionId::from_array([0x70; 16])
         );
         assert_eq!(
-            funding::quote(&fixture.client, SESSION, HOST, NOW + 100)
+            fixture
+                .funding
+                .quote(SESSION, HOST, now() + 100)
                 .await
                 .unwrap()
                 .price_version,
@@ -606,12 +780,17 @@ fn fundingwire_published_customer_prices_replay_and_refuse_changed_version_paylo
             ..prices
         };
         assert!(
-            funding::publish_host_price_version(&mut fixture.client, &version, changed, NOW + 100)
-                .await
-                .is_err()
+            funding::publish_host_price_version(
+                &mut fixture.client,
+                &version,
+                changed,
+                now() + 100
+            )
+            .await
+            .is_err()
         );
         assert!(
-            funding::publish_host_price_version(&mut fixture.client, &version, prices, NOW + 101)
+            funding::publish_host_price_version(&mut fixture.client, &version, prices, now() + 101)
                 .await
                 .is_err()
         );
@@ -624,7 +803,9 @@ fn fundingwire_durable_cancel_before_start_releases_credit_and_can_finish_after_
     support::run(async {
         let mut fixture = Fixture::new(2 * HOUR).await;
         fixture.consent().await;
-        funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW)
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
             .await
             .unwrap();
         assert_eq!(fixture.available().await, i64::try_from(HOUR).unwrap());
@@ -632,7 +813,7 @@ fn fundingwire_durable_cancel_before_start_releases_credit_and_can_finish_after_
             let cancelled = fixture
                 .client
                 .query_one(
-                    "SELECT df_runtime.cancel_host_lobby($1,$2)",
+                    "SELECT finance.cancel_host_lobby($1,$2)",
                     &[
                         &SESSION.as_bytes().as_slice(),
                         &account.as_bytes().as_slice(),
@@ -644,7 +825,7 @@ fn fundingwire_durable_cancel_before_start_releases_credit_and_can_finish_after_
             assert_eq!(cancelled, account == HOST);
         }
         // The lifecycle commit survives independently of the later finance transaction.
-        let mut reopened = fixture.service(234, NOW + 200).await;
+        let mut reopened = fixture.service(234, now() + 200).await;
         reopened.close_host_session(SESSION).await.unwrap();
         assert_eq!(fixture.available().await, i64::try_from(2 * HOUR).unwrap());
         reopened.close_host_session(SESSION).await.unwrap();
@@ -652,7 +833,7 @@ fn fundingwire_durable_cancel_before_start_releases_credit_and_can_finish_after_
             fixture
                 .client
                 .query_one(
-                    "SELECT df_runtime.cancel_host_lobby($1,$2)",
+                    "SELECT finance.cancel_host_lobby($1,$2)",
                     &[&SESSION.as_bytes().as_slice(), &HOST.as_bytes().as_slice()]
                 )
                 .await
@@ -660,10 +841,91 @@ fn fundingwire_durable_cancel_before_start_releases_credit_and_can_finish_after_
                 .get::<_, bool>(0)
         );
         assert!(matches!(
-            funding::open(&mut fixture.client, CAMPAIGN, SESSION, NOW + 201).await,
+            fixture.funding.open(CAMPAIGN, SESSION, now() + 201).await,
             Err(Error::Closed)
         ));
         drop(reopened);
+        fixture.finish().await;
+    });
+}
+
+async fn session_phase(admin: &tokio_postgres::Client) -> String {
+    admin
+        .query_one(
+            "SELECT phase FROM df_runtime.table_sessions WHERE session_id = $1",
+            &[&SESSION.as_bytes().as_slice()],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+#[test]
+fn fundingwire_cancel_lobby_ends_the_session_and_releases_credit_in_one_transaction() {
+    support::run(async {
+        let mut fixture = Fixture::new(2 * HOUR).await;
+        fixture.consent().await;
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
+            .await
+            .unwrap();
+        assert_eq!(fixture.available().await, i64::try_from(HOUR).unwrap());
+        // Not the host: refused, and neither the session nor the credit moved.
+        let mut service = fixture.service(301, now() + 1).await;
+        assert!(matches!(
+            service
+                .cancel_host_lobby(SESSION, PayerId::from_array([0x98; 16]))
+                .await,
+            Err(Error::NotHost)
+        ));
+        assert_eq!(fixture.available().await, i64::try_from(HOUR).unwrap());
+        let (admin, driver) = connect(&fixture.database).await;
+        assert_eq!(session_phase(&admin).await, "lobby");
+        // The host: the session ends and the credit returns together; a repeat changes nothing.
+        service.cancel_host_lobby(SESSION, HOST).await.unwrap();
+        assert_eq!(session_phase(&admin).await, "ended");
+        assert_eq!(fixture.available().await, i64::try_from(2 * HOUR).unwrap());
+        service.cancel_host_lobby(SESSION, HOST).await.unwrap();
+        assert_eq!(fixture.available().await, i64::try_from(2 * HOUR).unwrap());
+        drop(admin);
+        driver.abort();
+        let _ = driver.await;
+        fixture.finish().await;
+    });
+}
+
+#[test]
+fn fundingwire_cancel_tells_a_started_session_from_one_that_ended_on_its_own() {
+    support::run(async {
+        let mut fixture = Fixture::new(HOUR).await;
+        let (admin, driver) = connect(&fixture.database).await;
+        let mut service = fixture.service(303, now() + 1).await;
+        admin
+            .batch_execute("UPDATE df_runtime.table_sessions SET phase='preparing'")
+            .await
+            .unwrap();
+        assert!(matches!(
+            service.cancel_host_lobby(SESSION, HOST).await,
+            Err(Error::NotInLobby)
+        ));
+        admin
+            .batch_execute("UPDATE df_runtime.table_sessions SET phase='ended'")
+            .await
+            .unwrap();
+        assert!(matches!(
+            service.cancel_host_lobby(SESSION, HOST).await,
+            Err(Error::Closed)
+        ));
+        assert!(matches!(
+            service
+                .cancel_host_lobby(SESSION, PayerId::from_array([0x98; 16]))
+                .await,
+            Err(Error::NotHost)
+        ));
+        drop(admin);
+        driver.abort();
+        let _ = driver.await;
         fixture.finish().await;
     });
 }
@@ -681,7 +943,7 @@ fn fundingwire_cancel_refuses_started_sessions() {
             !fixture
                 .client
                 .query_one(
-                    "SELECT df_runtime.cancel_host_lobby($1,$2)",
+                    "SELECT finance.cancel_host_lobby($1,$2)",
                     &[&SESSION.as_bytes().as_slice(), &HOST.as_bytes().as_slice()]
                 )
                 .await
@@ -702,12 +964,14 @@ fn fundingwire_force_rls_definer_policies_are_required_for_quote_and_cancel() {
         let (admin, driver) = connect(&fixture.database).await;
         admin.batch_execute("DROP POLICY finance_host_funding_read ON df_runtime.table_sessions; DROP POLICY finance_host_lobby_end ON df_runtime.table_sessions").await.unwrap();
         assert!(matches!(
-            funding::quote(&fixture.client, SESSION, HOST, NOW).await,
+            fixture.funding.quote(SESSION, HOST, now()).await,
             Err(Error::NotHost)
         ));
         admin.batch_execute("CREATE POLICY finance_host_funding_read ON df_runtime.table_sessions FOR SELECT TO df_finance_definer USING (true)").await.unwrap();
         assert_eq!(
-            funding::quote(&fixture.client, SESSION, HOST, NOW)
+            fixture
+                .funding
+                .quote(SESSION, HOST, now())
                 .await
                 .unwrap()
                 .hourly_micro_dollars,
@@ -717,7 +981,7 @@ fn fundingwire_force_rls_definer_policies_are_required_for_quote_and_cancel() {
             !fixture
                 .client
                 .query_one(
-                    "SELECT df_runtime.cancel_host_lobby($1,$2)",
+                    "SELECT finance.cancel_host_lobby($1,$2)",
                     &[&SESSION.as_bytes().as_slice(), &HOST.as_bytes().as_slice()]
                 )
                 .await
@@ -729,13 +993,87 @@ fn fundingwire_force_rls_definer_policies_are_required_for_quote_and_cancel() {
             fixture
                 .client
                 .query_one(
-                    "SELECT df_runtime.cancel_host_lobby($1,$2)",
+                    "SELECT finance.cancel_host_lobby($1,$2)",
                     &[&SESSION.as_bytes().as_slice(), &HOST.as_bytes().as_slice()]
                 )
                 .await
                 .unwrap()
                 .get::<_, bool>(0)
         );
+        drop(admin);
+        driver.abort();
+        let _ = driver.await;
+        fixture.finish().await;
+    });
+}
+
+#[test]
+fn fundingwire_cancel_lobby_rolls_back_the_session_end_when_the_release_fails() {
+    support::run(async {
+        let mut fixture = Fixture::new(2 * HOUR).await;
+        fixture.consent().await;
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
+            .await
+            .unwrap();
+        let (admin, driver) = connect(&fixture.database).await;
+        let count = async |sql: &str| -> i64 { admin.query_one(sql, &[]).await.unwrap().get(0) };
+        // The release refuses a funded session whose consent record is gone (`not host funding`,
+        // FH003), which happens after the session row was updated inside the same transaction.
+        admin
+            .batch_execute(
+                "CREATE TABLE finance.consent_backup AS \
+                 SELECT * FROM finance.host_session_consent; \
+                 ALTER TABLE finance.host_session_consent DISABLE TRIGGER USER; \
+                 DELETE FROM finance.host_session_consent",
+            )
+            .await
+            .unwrap();
+        let mut service = fixture.service(302, now() + 1).await;
+        let failure = service.cancel_host_lobby(SESSION, HOST).await;
+        assert!(
+            matches!(&failure, Err(Error::Finance(error)) if error.sqlstate() == Some("FH003")),
+            "{failure:?}"
+        );
+        // Nothing moved: the session is still a lobby, no cancellation or finance-close marker was
+        // written, and the allocation is still active with its credit held.
+        assert_eq!(session_phase(&admin).await, "lobby");
+        assert_eq!(
+            count("SELECT count(*) FROM df_runtime.host_lobby_cancel").await,
+            0
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM finance.host_session_close").await,
+            0
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM finance.allocation WHERE status = 'active'").await,
+            1
+        );
+        assert_eq!(fixture.available().await, i64::try_from(HOUR).unwrap());
+        // Restoring the record lets the same cancellation succeed, and a repeat changes nothing.
+        admin
+            .batch_execute(
+                "INSERT INTO finance.host_session_consent SELECT * FROM finance.consent_backup; \
+                 ALTER TABLE finance.host_session_consent ENABLE TRIGGER USER; \
+                 DROP TABLE finance.consent_backup",
+            )
+            .await
+            .unwrap();
+        service.cancel_host_lobby(SESSION, HOST).await.unwrap();
+        assert_eq!(session_phase(&admin).await, "ended");
+        assert_eq!(
+            count("SELECT count(*) FROM df_runtime.host_lobby_cancel").await,
+            1
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM finance.host_session_close").await,
+            1
+        );
+        assert_eq!(fixture.available().await, i64::try_from(2 * HOUR).unwrap());
+        service.cancel_host_lobby(SESSION, HOST).await.unwrap();
+        assert_eq!(fixture.available().await, i64::try_from(2 * HOUR).unwrap());
         drop(admin);
         driver.abort();
         let _ = driver.await;

@@ -19,6 +19,7 @@ mod session;
 mod state;
 mod static_files;
 
+pub mod adventures;
 pub mod guard;
 pub mod ports;
 

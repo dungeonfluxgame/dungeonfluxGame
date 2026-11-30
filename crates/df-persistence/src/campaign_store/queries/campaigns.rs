@@ -67,13 +67,17 @@ pub(in super::super) async fn read_campaign(
         .transpose()
 }
 
-pub(in super::super) async fn insert_campaign(tx: &Tx<'_>, row: &CampaignRow) -> StoreResult<()> {
+pub(in super::super) async fn insert_campaign(
+    tx: &Tx<'_>,
+    row: &CampaignRow,
+    adventure_kind: &str,
+) -> StoreResult<()> {
     tx.execute(
         "INSERT INTO campaigns.campaign (campaign_id, tenant_id, owner_account_id, name, \
          seat_count, content_rating, room_codes, default_co_host_delegations, \
          display_summary_enabled, planned_session_at_ms, status, revision, event_seq, \
-         feed_epoch, last_event_at_ms, created_at_ms) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+         feed_epoch, last_event_at_ms, created_at_ms, adventure_kind) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
         &[
             &row.id.as_bytes().as_slice(),
             &row.tenant.as_bytes().as_slice(),
@@ -91,6 +95,7 @@ pub(in super::super) async fn insert_campaign(tx: &Tx<'_>, row: &CampaignRow) ->
             &row.feed_epoch.as_bytes().as_slice(),
             &to_i64(row.last_event_at_ms)?,
             &to_i64(row.created_at_ms)?,
+            &adventure_kind,
         ],
     )
     .await?;

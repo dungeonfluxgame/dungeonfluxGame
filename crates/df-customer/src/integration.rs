@@ -176,15 +176,17 @@ impl<S: AccountStore + PersonalTokenStore, M: EmailSender> CustomerService<S, M>
         after: Option<TokenId>,
         limit: u32,
     ) -> Result<Vec<SignInSession>, ServiceError> {
-        let mut sessions = read(
-            self.shared
-                .store
-                .integration_sessions(account, after, limit.min(101)),
-        )
+        let mut sessions = read(self.shared.store.integration_sessions(
+            account,
+            after,
+            limit.min(101),
+        ))
         .await?;
         let idle_ms = saturating_millis(self.shared.tunables.sessions.idle);
         for session in &mut sessions {
-            session.expires_at_ms = session.expires_at_ms.min(session.last_seen_at_ms.saturating_add(idle_ms));
+            session.expires_at_ms = session
+                .expires_at_ms
+                .min(session.last_seen_at_ms.saturating_add(idle_ms));
         }
         Ok(sessions)
     }

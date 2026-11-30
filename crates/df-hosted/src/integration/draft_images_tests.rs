@@ -158,7 +158,10 @@ impl Fixture {
         let accounts =
             PostgresAccountStore::open(db.clone(), transport.clone(), 2, TimeoutPolicy::NotChecked)
                 .await
-                .unwrap();
+                .unwrap()
+                .with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new(
+                    [7; 32],
+                )));
         let mut data = Connection::open(&db, &transport).await.unwrap();
         let catalog = if hosted_schema {
             crate::database::migrate(&mut data).await.unwrap();
@@ -1280,6 +1283,7 @@ async fn configured_composition_uses_the_writer_volume_and_two_read_roles() {
         "<!doctype html><title>Draft delivery</title>",
     )
     .unwrap();
+    crate::runtime::write_adventure_pictures(&fixture.root.join("bundle"));
     let url = |database: &tokio_postgres::Config| {
         format!(
             "host=127.0.0.1 port=55471 user={} dbname={}",

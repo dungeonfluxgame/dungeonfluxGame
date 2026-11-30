@@ -109,7 +109,9 @@ Rules:
 
 - Never restate the code, narrate a block, or add banners and section dividers.
 - A public or `pub(in ...)` item gets a doc comment of one or two lines: what it is, and why, or the
-  unit or guarantee, when that is not obvious. A plain getter or self-named variant gets none.
+  unit or guarantee, when that is not obvious. A plain getter or self-named variant gets none, unless it is part of a published contract
+  (named in `planning/built-interfaces.md`); then it gets its one-line contract in the commit that
+  introduces it.
 - No commented-out code; version control keeps it.
 - `TODO(ID)` only, where `ID` is a tracked item (`planning/issue-triage.md` or the plan database) and
   the line says what is deferred. Required current behaviour behind a TODO is a defect.
@@ -175,6 +177,23 @@ specification of a judgement and is reviewed as one.
   explicitly at their boundary. No SQL, serde wire types or `web_sys` in rules code (`df-rules` has none).
 - **Concrete first.** Plain functions and concrete types. A trait, generic or macro appears only with
   two real implementations (a provider and its fake qualify).
+- **Swappable boundaries** (owner, 2026-11-29: "make sure the code is flexible so we can swap other
+  code, libraries and assets in"). Flexibility lives at the edges, not everywhere:
+  - Every external service (text, image, voice, music and speech-to-text models, payments, identity,
+    email, storage, hosting) is reached through a port the crate owns: a trait with a production
+    adapter and a faithful fake. Swapping a provider means writing one adapter and changing config,
+    never editing callers. The provider is chosen by config, never by a hard-coded name in logic.
+  - A third-party library's types stay inside the module that wraps it. Public APIs between crates
+    use our own types, so a library can be replaced by changing one module. The exceptions are the shared
+    vocabulary every crate uses on purpose: the async runtime's types (such as `tokio::time::Instant`
+    for deadlines and its channels) and the transport framework's composition types at a transport
+    boundary (an HTTP router or status code, a gRPC channel, body or status).
+  - Assets and content (pictures, voices, music, fonts, styles, adventure packs, catalogs) are found
+    through a manifest, pack or config entry and an id, never a path or file name written in code.
+    Replacing an asset or a pack needs no code change. Model instructions are the one deliberate
+    exception: they are specifications reviewed as code, kept in named `const`s ("Model instructions").
+  - Inside the game's own logic, "Concrete first" above still applies: no trait without two real
+    implementations, no plugin layer nobody asked for.
 - **Dependencies** are added only for the assigned need and checked for wasm suitability. No upgrades
   in unrelated work.
 

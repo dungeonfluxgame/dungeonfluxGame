@@ -32,6 +32,7 @@ tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-t
 df-imagery = { path = "../df-imagery", features = ["test-support"] }
 df-rules = { path = "../df-rules" }
 df-customer = { path = "../df-customer", features = ["test-fakes"] }
+df-finance = { path = "../df-finance", features = ["test-support"] }
 df-assets = { path = "../df-assets", features = ["test-fakes"] }
 rcgen = { version = "=0.13.2", default-features = false, features = ["aws_lc_rs", "pem"] }
 sha2 = { version = "=0.10.9", default-features = false, features = ["std"] }

@@ -53,26 +53,47 @@ pub(super) async fn context(
             .try_into()
             .map_err(|_| invalid())
     };
-    let version: Option<Vec<u8>> = row.try_get("price_version_id")?;
+    // Funding that is already open enforces the price version, hourly rate and session limit it
+    // was opened with, so those (never the latest published price) are what the quote shows.
+    let pinned = client
+        .query_opt(
+            "SELECT price_version_id, hourly_ceiling_micro_dollars, session_ceiling_micro_dollars \
+             FROM finance.session_funding WHERE session_id=$1",
+            &[&session.as_bytes().as_slice()],
+        )
+        .await?;
+    let version: Option<Vec<u8>> = match &pinned {
+        Some(funding) => Some(funding.try_get(0)?),
+        None => row.try_get("price_version_id")?,
+    };
     let price_version = PriceVersionId::from_array(
         version
             .ok_or(Error::PriceUnavailable)?
             .try_into()
             .map_err(|_| invalid())?,
     );
-    let hourly: Option<i64> = row.try_get("hourly_micro_dollars")?;
+    let hourly: Option<i64> = match &pinned {
+        Some(funding) => Some(funding.try_get(1)?),
+        None => row.try_get("hourly_micro_dollars")?,
+    };
     let hourly_micro_dollars = hourly
         .and_then(|value| u64::try_from(value).ok())
         .filter(|value| *value > 0)
         .ok_or(Error::PriceUnavailable)?;
+    let enforced_cap: Option<i64> = match &pinned {
+        Some(funding) => funding.try_get(2)?,
+        None => None,
+    };
     let available: i64 = row.try_get("available_micro_dollars")?;
     let available_micro_dollars = u64::try_from(available).map_err(|_| invalid())?;
     let balances = client.query_one(
-        "SELECT coalesce(sum(b.natural_micro_dollars),0)::bigint,          EXISTS (SELECT 1 FROM finance.session_funding WHERE session_id=$1)          FROM finance.account_balance b JOIN finance.account_key k USING(key_id)          JOIN finance.allocation a ON a.allocation_id=k.allocation_id          JOIN finance.session_funding s ON s.session_id=a.session_id          WHERE a.session_id=$1 AND a.payer_account_id=$2 AND a.status='active'          AND s.status='open' AND s.price_version_id=$3 AND k.code IN (2120,2220)",
-        &[&session.as_bytes().as_slice(), &account.as_bytes().as_slice(), &price_version.as_bytes().as_slice()])
+        "SELECT coalesce(sum(b.natural_micro_dollars),0)::bigint,          EXISTS (SELECT 1 FROM finance.session_funding WHERE session_id=$1)          FROM finance.account_balance b JOIN finance.account_key k USING(key_id)          JOIN finance.allocation a ON a.allocation_id=k.allocation_id          JOIN finance.session_funding s ON s.session_id=a.session_id          WHERE a.session_id=$1 AND a.payer_account_id=$2 AND a.status='active'          AND s.status='open' AND k.code IN (2120,2220)",
+        &[&session.as_bytes().as_slice(), &account.as_bytes().as_slice()])
         .await?;
     let allocated: i64 = balances.try_get(0)?;
     let is_opened: bool = balances.try_get(1)?;
+    // Funding that is already open holds credit allocated at the price version it was consented
+    // to, whatever version is published now; a later price never strands that allocation.
     let drawable = if is_opened {
         u64::try_from(allocated).map_err(|_| invalid())?
     } else {
@@ -92,13 +113,18 @@ pub(super) async fn context(
             ],
         )
         .await?;
-    let (consented_at_ms, cap_micro_dollars) = match consent {
+    let (consented_at_ms, mut cap_micro_dollars) = match consent {
         Some(row) => (
             Some(row.try_get(0)?),
             u64::try_from(row.try_get::<_, i64>(1)?).map_err(|_| invalid())?,
         ),
         None => (None, hourly_micro_dollars),
     };
+    // The limit shown is the limit finance enforces: for open funding, the session limit it was
+    // opened with.
+    if let Some(cap) = enforced_cap {
+        cap_micro_dollars = u64::try_from(cap).map_err(|_| invalid())?;
+    }
     Ok(Context {
         campaign: CampaignKey::from_array(id("campaign_id")?),
         tenant: TenantKey::from_array(id("tenant_id")?),
@@ -109,13 +135,17 @@ pub(super) async fn context(
             available_micro_dollars,
             consented_at_ms,
             cap_micro_dollars,
-            is_fundable: consented_at_ms.is_some() && drawable >= cap_micro_dollars,
+            is_fundable: if is_opened {
+                drawable > 0
+            } else {
+                consented_at_ms.is_some() && drawable >= cap_micro_dollars
+            },
         },
     })
 }
 
 /// Reads current host authority, consent, published price and spendable credit without allocating.
-pub async fn quote(
+pub(super) async fn quote(
     client: &Client,
     session: SessionKey,
     account: PayerId,
@@ -142,7 +172,7 @@ pub(super) async fn host(client: &Client, campaign: CampaignKey) -> Result<Payer
 }
 
 /// Startup fundability checks consent and a full first hour before Start moves any credit.
-pub async fn start_fundable(
+pub(super) async fn start_fundable(
     client: &Client,
     campaign: CampaignKey,
     session: SessionKey,

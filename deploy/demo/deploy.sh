@@ -200,16 +200,23 @@ old_previous=
 for value in "$old_current" "$old_previous"; do
   [[ -z "$value" || "$value" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Recorded digest is malformed.' >&2; exit 1; }
 done
+# The portal deploy (deploy-portal.sh) installs the adventure catalog and card pictures into the same
+# app directory and holds this lock while it does. The lock is taken before anything is snapshotted
+# and held until this script exits (a rollback included), so no deploy or rollback restores a stale
+# bundle over a concurrent portal deployment.
+exec 8>"$directory/portal-deploy.lock"
+flock -w 120 8 || { echo 'A portal deployment is still active.' >&2; exit 1; }
 [[ ! -f "$compose_file" ]] || cp "$compose_file" "$staging/compose.old.yml"
 [[ ! -d /opt/dungeonflux/site ]] || cp -a /opt/dungeonflux/site "$staging/site.old"
-[[ ! -d /opt/dungeonflux/app ]] || cp -a /opt/dungeonflux/app "$staging/app.old"
 rollback_on_error() {
   result=$?
   trap - ERR
   set +e
-  rm -rf /opt/dungeonflux/site /opt/dungeonflux/app
+  # Only the public site is restored. The app directory belongs to the portal deploy and the
+  # running portal serves from it: this script only ever adds absent files to it, so there is
+  # nothing of ours to take back, and it is never removed or replaced here, whatever failed.
+  rm -rf /opt/dungeonflux/site
   [[ ! -d "$staging/site.old" ]] || mv "$staging/site.old" /opt/dungeonflux/site
-  [[ ! -d "$staging/app.old" ]] || mv "$staging/app.old" /opt/dungeonflux/app
   if [[ -f "$staging/compose.old.yml" ]]; then cp "$staging/compose.old.yml" "$compose_file"; else rm -f "$compose_file"; fi
   if [[ -n "$old_current" ]]; then
     printf '%s\n' "$old_current" > "$current_file"
@@ -241,12 +248,29 @@ for attempt in $(seq 1 36); do
   if [[ "$status" == healthy ]]; then healthy=true; break; fi
   sleep 5
 done
-[[ "$healthy" == true ]] || { echo 'Game container did not become healthy within three minutes.' >&2; exit 1; }
+if [[ "$healthy" != true ]]; then
+  # A failing command here (not an exit) so the ERR handler restores the previous deployment.
+  echo 'Game container did not become healthy within three minutes.' >&2
+  false
+fi
 
 if [[ "$mode" == deploy ]]; then
-  rm -rf /opt/dungeonflux/site /opt/dungeonflux/app
+  # The app directory belongs to the portal deploy (deploy-portal.sh): it holds the real
+  # index.html the portal serves, the catalog and the card pictures. This upload carries only the
+  # account placeholder pages, so it is merged in without overwriting anything that exists (the
+  # running portal's files win, the placeholders fill only what is absent on a first install), and
+  # the directory is never replaced.
+  rm -rf /opt/dungeonflux/site
   mv "$staging/site.next" /opt/dungeonflux/site
-  mv "$staging/app.next" /opt/dungeonflux/app
+  if [[ -d /opt/dungeonflux/app ]]; then
+    # `cp -n` exits non-zero when it skips an existing file on some coreutils releases (9.2 to
+    # 9.4) and zero on others, so its status is not the check: afterwards every file of the
+    # upload must be present in the app directory.
+    cp -an "$staging/app.next/." /opt/dungeonflux/app/ || true
+    (cd "$staging/app.next" && find . -type f -print0) | (cd /opt/dungeonflux/app && xargs -0 -r ls -d -- >/dev/null)
+  else
+    mv "$staging/app.next" /opt/dungeonflux/app
+  fi
 fi
 nginx -t
 systemctl reload nginx

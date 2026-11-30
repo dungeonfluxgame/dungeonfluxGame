@@ -34,7 +34,7 @@ use df_campaign::{
     records::{AccountStatus, DeviceLabel},
     routes::{AuthClass, Caller, Guard, GuardRefusal},
     secrets::hex,
-    service::{CampaignService, Ports, ServiceKeys, StartOutcome},
+    service::{CampaignService, Ports, ServiceKeys, ServiceSettings, StartOutcome},
     session_link::{
         self, Audience, Placement, Room, RuntimeError, RuntimeLauncher, SessionLauncher, Surface,
     },
@@ -162,8 +162,11 @@ impl Table {
             launcher.clone(),
             FakeFunding::new(),
             world.clock.clone(),
-            Tunables::default(),
-            ServiceKeys::from_hex(&"a1".repeat(32), &"b2".repeat(32)).unwrap(),
+            ServiceSettings {
+                tunables: Tunables::default(),
+                catalog: df_campaign::fakes::fixture_catalog(),
+                keys: ServiceKeys::from_hex(&"a1".repeat(32), &"b2".repeat(32)).unwrap(),
+            },
         );
         let (session, _) = service.open_lobby(host, campaign).await.unwrap();
         service

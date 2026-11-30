@@ -64,7 +64,7 @@ const MANUAL: &[AccountCode] = &[
 ];
 
 /// The allowlist of 17.6, in the order of the SQL seed.
-pub static RULES: [KindRule; 36] = [
+pub static RULES: [KindRule; 37] = [
     rule(
         EntryKind::TrialGrant,
         Some(StreamKind::Payer),
@@ -131,7 +131,12 @@ pub static RULES: [KindRule; 36] = [
     rule(
         EntryKind::AccountSettlement,
         Some(StreamKind::Payer),
-        &[AccountCode::PurchasedAccountReserved, Cost, Absorbed, ExpoOffset],
+        &[
+            AccountCode::PurchasedAccountReserved,
+            Cost,
+            Absorbed,
+            ExpoOffset,
+        ],
         &[RevenueAi, Available, Payable, ExpoOpen],
         false,
     ),
@@ -285,6 +290,13 @@ pub static RULES: [KindRule; 36] = [
         Some(StreamKind::Payer),
         &[Clearing, Frozen],
         &[Withheld, Available, Fees],
+        false,
+    ),
+    rule(
+        EntryKind::DisputeCorrection,
+        Some(StreamKind::Payer),
+        &[Clearing],
+        &[Available, ChargebackLoss],
         false,
     ),
     rule(

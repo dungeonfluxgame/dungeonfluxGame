@@ -17,6 +17,7 @@ mod glue;
 mod invites;
 mod lobby;
 mod members;
+pub mod open_table;
 mod queries;
 use self::queries as q;
 mod rows;
@@ -352,12 +353,13 @@ impl CampaignStore for PgCampaignStore {
         draft: CampaignId,
         operation: OperationId,
         fingerprint: [u8; 32],
+        catalog: &df_campaign::catalog::AdventureCatalog,
         now_ms: u64,
     ) -> Outcome<CampaignRow> {
         let tx = self.begin().await?;
         let result = drafts::finish_draft(
             &tx,
-            &self.tunables,
+            (&self.tunables, catalog),
             owner,
             draft,
             operation,
@@ -373,19 +375,70 @@ impl CampaignStore for PgCampaignStore {
         actor: AccountId,
         campaign: CampaignId,
         typed_name: String,
-        session_past_lobby: bool,
         now_ms: u64,
     ) -> Outcome<()> {
         let tx = self.begin().await?;
-        let result = campaigns::archive_campaign(
-            &tx,
-            actor,
-            campaign,
-            &typed_name,
-            session_past_lobby,
-            now_ms,
-        )
-        .await;
+        let result = campaigns::archive_campaign(&tx, actor, campaign, &typed_name, now_ms).await;
+        finish(tx, result).await
+    }
+
+    async fn campaign_had_session(&self, campaign: CampaignId) -> Outcome<bool> {
+        let tx = self.begin().await?;
+        let result = open_table::has_session(&tx, campaign)
+            .await
+            .map_err(Failure::Store);
+        finish(tx, result).await
+    }
+
+    async fn bind_replacement(
+        &self,
+        account: AccountId,
+        operation: OperationId,
+        request: [u8; 32],
+        campaign: CampaignId,
+        now_ms: u64,
+    ) -> Outcome<df_campaign::store::ReplacementBinding> {
+        let tx = self.begin().await?;
+        let result =
+            campaigns::bind_replacement(&tx, account, operation, request, campaign, now_ms).await;
+        finish(tx, result).await
+    }
+
+    async fn replacement(
+        &self,
+        account: AccountId,
+        operation: OperationId,
+        request: [u8; 32],
+        _now_ms: u64,
+    ) -> Outcome<Option<df_campaign::store::ReplacementBinding>> {
+        let tx = self.begin().await?;
+        let result = campaigns::replacement(&tx, account, operation, request).await;
+        finish(tx, result).await
+    }
+
+    async fn replacement_opened(
+        &self,
+        account: AccountId,
+        operation: OperationId,
+        request: [u8; 32],
+        session: SessionId,
+        now_ms: u64,
+    ) -> Outcome<()> {
+        let tx = self.begin().await?;
+        let result =
+            campaigns::replacement_opened(&tx, account, operation, request, session, now_ms).await;
+        finish(tx, result).await
+    }
+
+    async fn discard_unopened_campaign(
+        &self,
+        actor: AccountId,
+        campaign: CampaignId,
+        typed_name: String,
+        now_ms: u64,
+    ) -> Outcome<()> {
+        let tx = self.begin().await?;
+        let result = campaigns::discard_unopened(&tx, actor, campaign, &typed_name, now_ms).await;
         finish(tx, result).await
     }
 
@@ -405,19 +458,10 @@ impl CampaignStore for PgCampaignStore {
         actor: AccountId,
         campaign: CampaignId,
         typed_name: String,
-        session_past_lobby: bool,
         now_ms: u64,
     ) -> Outcome<()> {
         let tx = self.begin().await?;
-        let result = campaigns::request_delete(
-            &tx,
-            actor,
-            campaign,
-            &typed_name,
-            session_past_lobby,
-            now_ms,
-        )
-        .await;
+        let result = campaigns::request_delete(&tx, actor, campaign, &typed_name, now_ms).await;
         finish(tx, result).await
     }
 

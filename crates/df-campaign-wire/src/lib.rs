@@ -229,6 +229,9 @@ pub struct CampaignCreateBody {
     pub room_codes: bool,
     pub default_co_host: CoHostBody,
     pub operation: String,
+    /// An adventure id of the catalog; the catalog's default when absent.
+    #[serde(default)]
+    pub adventure_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

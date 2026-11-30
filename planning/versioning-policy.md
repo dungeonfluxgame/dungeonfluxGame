@@ -194,6 +194,35 @@ state. Expand/contract and rollback compatibility follow section 12.6 of the mas
 launch plan. Destructive or irreversible data operations require backup/restore
 rehearsal and an explicit downtime/rollback plan.
 
+Upgrade order and rollback for the account identity fence (#1358, account migrations 63 to 75,
+hosted 108 and 110). The database refuses a previous release's trial postings that skip the account
+claim and its provider-link inserts for a subject being deleted, but it cannot stop a previous
+release's account-closure retention or sign-up cleanup from deleting a provider user without the
+deletion claim: those calls leave the database. So the fence is a deploy and start invariant that
+holds at every start, rollback included:
+
+- Never two releases at once. Every start stops every instance first. `deploy/demo/deploy-portal.sh`
+  stops the unit before it installs or starts anything, in a deploy, an explicit rollback and the
+  automatic restore after a failed health check.
+- A fenced release carries the marker `.df-identity-fence` in its bundle. Once one has started
+  (the script records `fence-required` before its first start, since that start may migrate the
+  schema even if it then fails its health check), the script refuses to deploy or roll back to a
+  release without the marker, and after a failed health check it restores the previous files but
+  neither starts an unfenced previous release nor leaves its unit enabled for the next boot.
+  Rolling the fence back needs a
+  deliberate operator step (remove `fence-required` after reversing the schema), not a script.
+- Every start probes. Every connection made through `postgres_tls::connect` carries
+  `APPLICATION_NAME` (`df-fence-74`, changed whenever the fence changes); at each start, before any
+  migration, hosted startup asks `previous_release_running` of the runtime login and the migrator
+  login, and `PostgresAccountStore::open` asks it of its own, each within five seconds, and refuses
+  (`OpenError::PreviousReleaseRunning`) while any other session of the login carries a different
+  name or none. Under `TimeoutPolicy::NotChecked` (an isolated development or test database) the
+  probe is skipped.
+
+A previous release can still verify or confirm an address change in an overlap that did not follow
+this order; the trial worker and the dashboard repair such accounts (stored key or its address
+missing or stale) at the next attempt.
+
 Exception (#1952): migration 0052 was edited in place, and `development/scripts/check-version-compatibility.sh` records that one edit by path, base blob, destination blob and file mode (any other change fails the check). Before the edit 0052 could complete only on a database where it returned early (neither `campaigns.campaign` nor `df_runtime.table_sessions` exists, as on local-demo databases, so nothing was granted) or where `df_local_demo.grants` already existed. On the first kind the edited SQL still returns early; on the second it makes the same grants. A hosted database without `df_local_demo` failed at 0052 and recorded nothing. Release and deployment records of any other database that recorded 0052 are not verified.
 
 ### 5.5 Content, rules, and prices

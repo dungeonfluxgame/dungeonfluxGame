@@ -39,7 +39,7 @@ use crate::{
     node::Node,
     patch,
     route::Route,
-    state::{Effect, FocusTarget, Model, Msg, OperationSlot},
+    state::{Effect, FocusTarget, Model, Msg, OperationSlot, PendingCheckout},
     view,
 };
 
@@ -479,6 +479,27 @@ impl App {
             Effect::ReplaceUrl(path) => self.change_history(&path, false),
             Effect::Leave(url) => self.leave(&url),
             Effect::CancelPending => self.cancel_pending(),
+            Effect::Remember { attempt } => {
+                if remember_checkout(&self.window, &attempt).is_err() {
+                    self.dispatch(Msg::ReferenceNotKept);
+                }
+            }
+            Effect::Forget { checkout } => {
+                if forget_checkout(&self.window, checkout.as_deref()).is_err() {
+                    self.dispatch(Msg::ReferenceNotKept);
+                }
+            }
+            Effect::Bind { checkout } => {
+                if bind_checkout(&self.window, &checkout).is_err() {
+                    self.dispatch(Msg::ReferenceNotKept);
+                }
+            }
+            Effect::Recall { checkout } => {
+                match recall_checkout(&self.window, checkout.as_deref()) {
+                    Ok(pending) => self.dispatch(Msg::Recalled(pending)),
+                    Err(StorageRefused) => self.dispatch(Msg::ReferenceNotKept),
+                }
+            }
             Effect::After {
                 generation,
                 delay_ms,
@@ -660,10 +681,123 @@ impl App {
     }
 
     fn leave(&self, url: &str) {
-        if !patch::is_allowed_destination(url) || self.window.location().assign(url).is_err() {
+        if !patch::is_allowed_destination(url, self.state.borrow().model.credit_is_test_mode())
+            || self.window.location().assign(url).is_err()
+        {
             refused("navigation");
+            self.dispatch(Msg::LeaveRefused);
+        }
+        // The kept attempt stays: the return for this checkout finds it, and it is dropped only
+        // when that return resolves (a definite status).
+    }
+}
+
+/// Where a checkout attempt is kept until its outcome is resolved; per tab, gone when it closes.
+/// The value is `operation|amount_cents|checkout_id|method|account`, the checkout empty until the
+/// server issued it.
+const PENDING_CHECKOUT_KEY: &str = "dungeonflux.credit.pending";
+
+/// The tab's session storage is missing, refused the call, or held text that is not an attempt.
+struct StorageRefused;
+
+fn checkout_storage(window: &Window) -> Result<web_sys::Storage, StorageRefused> {
+    window
+        .session_storage()
+        .ok()
+        .flatten()
+        .ok_or(StorageRefused)
+}
+
+fn remember_checkout(window: &Window, attempt: &PendingCheckout) -> Result<(), StorageRefused> {
+    // Fields are `operation|amount|checkout|method|account`; the checkout is empty until issued.
+    checkout_storage(window)?
+        .set_item(
+            PENDING_CHECKOUT_KEY,
+            &format!(
+                "{}|{}||{}|{}",
+                attempt.operation,
+                attempt.amount_cents,
+                attempt.method.as_deref().unwrap_or_default(),
+                attempt.account.as_deref().unwrap_or_default()
+            ),
+        )
+        .map_err(|_| StorageRefused)
+}
+
+/// Ties the kept attempt to the checkout issued for it. An attempt already bound to another
+/// checkout is left alone.
+fn bind_checkout(window: &Window, checkout: &str) -> Result<(), StorageRefused> {
+    let storage = checkout_storage(window)?;
+    let Some(text) = storage
+        .get_item(PENDING_CHECKOUT_KEY)
+        .map_err(|_| StorageRefused)?
+    else {
+        return Ok(());
+    };
+    let mut fields: Vec<&str> = text.split('|').collect();
+    // Only an attempt not yet bound to a checkout is bound.
+    if fields.len() < 3 || !fields[2].is_empty() {
+        return Ok(());
+    }
+    fields[2] = checkout;
+    storage
+        .set_item(PENDING_CHECKOUT_KEY, &fields.join("|"))
+        .map_err(|_| StorageRefused)
+}
+
+/// Drops the kept attempt. With `only`, an attempt bound to a different checkout (or to none) is
+/// left alone, so resolving one return never erases another attempt.
+fn forget_checkout(window: &Window, only: Option<&str>) -> Result<(), StorageRefused> {
+    let storage = checkout_storage(window)?;
+    if let Some(only) = only {
+        let kept = storage
+            .get_item(PENDING_CHECKOUT_KEY)
+            .map_err(|_| StorageRefused)?;
+        if kept.as_deref().and_then(|text| text.split('|').nth(2)) != Some(only) {
+            return Ok(());
         }
     }
+    storage
+        .remove_item(PENDING_CHECKOUT_KEY)
+        .map_err(|_| StorageRefused)
+}
+
+/// The kept attempt. With `checkout`, only an attempt bound to exactly that checkout is returned,
+/// so a return never replays an unrelated attempt from the same tab.
+fn recall_checkout(
+    window: &Window,
+    checkout: Option<&str>,
+) -> Result<Option<PendingCheckout>, StorageRefused> {
+    let Some(text) = checkout_storage(window)?
+        .get_item(PENDING_CHECKOUT_KEY)
+        .map_err(|_| StorageRefused)?
+    else {
+        return Ok(None);
+    };
+    let fields: Vec<&str> = text.split('|').collect();
+    let operation = fields.first().ok_or(StorageRefused)?;
+    let amount_cents = fields
+        .get(1)
+        .ok_or(StorageRefused)?
+        .parse()
+        .map_err(|_| StorageRefused)?;
+    let bound = fields.get(2).copied().filter(|bound| !bound.is_empty());
+    if checkout.is_some_and(|wanted| bound != Some(wanted)) {
+        return Ok(None);
+    }
+    let text = |index: usize| {
+        fields
+            .get(index)
+            .copied()
+            .filter(|field| !field.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(Some(PendingCheckout {
+        operation: (*operation).to_owned(),
+        amount_cents,
+        method: text(3),
+        account: text(4),
+    }))
 }
 
 fn is_plain_left_click(event: &MouseEvent) -> bool {

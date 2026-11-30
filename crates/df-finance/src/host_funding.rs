@@ -22,8 +22,8 @@ use crate::{
 };
 
 mod reads;
-pub use reads::{Quote, quote, start_fundable};
-use reads::{context, host, invalid};
+pub use reads::Quote;
+use reads::{context, host, invalid, quote, start_fundable};
 
 /// Exact text version: "Use my credit for this session, up to $X" (USD).
 pub const CONSENT_TERMS_VERSION: i32 = 1;
@@ -63,6 +63,9 @@ pub struct ConsentCommand {
     pub account: PayerId,
     pub operation: OperationKey,
     pub price_version: PriceVersionId,
+    /// The hourly rate the host was shown; consent is refused with `StalePriceVersion` when the
+    /// campaign's rate is no longer this one, so the recorded rate is always the one displayed.
+    pub hourly_micro_dollars: u64,
     pub cap_micro_dollars: u64,
     pub terms_version: i32,
 }
@@ -79,8 +82,82 @@ async fn lock(tx: &Transaction<'_>, session: SessionKey, account: PayerId) -> Re
     Ok(())
 }
 
+/// The owned handle on one database connection through which host funding is read and changed.
+/// This is the only door: the quote, readiness, consent, opening and closing functions take no
+/// database type, so no caller outside this crate names one beyond handing over the connection
+/// once, here.
+pub struct HostFunding {
+    client: Client,
+}
+
+impl HostFunding {
+    /// Takes the connection host funding runs on; the connection's role is the finance role.
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+
+    /// The customer-safe quote of the host's session.
+    pub async fn quote(
+        &self,
+        session: SessionKey,
+        account: PayerId,
+        now_ms: i64,
+    ) -> Result<Quote, Error> {
+        quote(&self.client, session, account, now_ms).await
+    }
+
+    /// Whether the session is ready to start (see [`start_fundable`]).
+    pub async fn start_fundable(
+        &self,
+        campaign: CampaignKey,
+        session: SessionKey,
+        now_ms: i64,
+    ) -> Result<bool, Error> {
+        start_fundable(&self.client, campaign, session, now_ms).await
+    }
+
+    /// The current host of the campaign, from canonical membership.
+    pub async fn host_of(&self, campaign: CampaignKey) -> Result<PayerId, Error> {
+        host(&self.client, campaign).await
+    }
+
+    /// Records the host's consent ([`record_consent`]).
+    pub async fn record_consent(
+        &mut self,
+        command: ConsentCommand,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        record_consent(&mut self.client, command, now_ms).await
+    }
+
+    /// Opens the session's funding and allocates once ([`open`]).
+    pub async fn open(
+        &mut self,
+        campaign: CampaignKey,
+        session: SessionKey,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        open(&mut self.client, campaign, session, now_ms).await
+    }
+
+    /// Returns a durably ended session's unreserved credit ([`close`]).
+    pub async fn close(&mut self, session: SessionKey, now_ms: i64) -> Result<(), Error> {
+        close(&mut self.client, session, now_ms).await
+    }
+
+    /// Ends the host's unstarted lobby and returns its credit in one transaction.
+    pub async fn cancel_lobby(
+        &mut self,
+        session: SessionKey,
+        host: PayerId,
+        now_ms: i64,
+    ) -> Result<(), Error> {
+        cancel_lobby(&mut self.client, session, host, now_ms).await
+    }
+}
+
 /// Persists dated, versioned consent. Replay preserves its original date and moves no credit.
-pub async fn record_consent(
+async fn record_consent(
     client: &mut Client,
     command: ConsentCommand,
     now_ms: i64,
@@ -91,7 +168,9 @@ pub async fn record_consent(
     if !state.is_lobby {
         return Err(Error::NotInLobby);
     }
-    if command.price_version != state.quote.price_version {
+    if command.price_version != state.quote.price_version
+        || command.hourly_micro_dollars != state.quote.hourly_micro_dollars
+    {
         return Err(Error::StalePriceVersion);
     }
     if command.terms_version != CONSENT_TERMS_VERSION
@@ -115,10 +194,25 @@ pub async fn record_consent(
         )
         .await;
     if let Err(error) = recorded {
-        if error.code().is_some_and(|code| code.code() == "FH002") {
-            return Err(Error::InvalidConsent);
+        match error.code().map(|code| code.code()) {
+            Some("FH002") => return Err(Error::InvalidConsent),
+            // The database refused after the check above: if the price or rate it judged is no
+            // longer the one shown, that is a definitive stale price, not a failure.
+            Some("FH001") => {
+                drop(tx);
+                let current = context(&*client, command.session, command.account, now_ms).await?;
+                return Err(
+                    if current.quote.price_version != command.price_version
+                        || current.quote.hourly_micro_dollars != command.hourly_micro_dollars
+                    {
+                        Error::StalePriceVersion
+                    } else {
+                        Error::InvalidConsent
+                    },
+                );
+            }
+            _ => return Err(error.into()),
         }
-        return Err(error.into());
     }
     tx.commit().await?;
     Ok(())
@@ -154,7 +248,7 @@ async fn snapshot(tx: &Transaction<'_>, flow: &str, args: Value) -> Result<Value
 }
 
 /// Atomically pins the price and allocates the consent cap once. Any refusal rolls both back.
-pub async fn open(
+async fn open(
     client: &mut Client,
     campaign: CampaignKey,
     session: SessionKey,
@@ -290,8 +384,59 @@ pub async fn open(
 }
 
 /// Returns only unreserved credit on cancellation/end. Unknown paid work remains reserved.
-pub async fn close(client: &mut Client, session: SessionKey, now_ms: i64) -> Result<(), Error> {
+async fn close(client: &mut Client, session: SessionKey, now_ms: i64) -> Result<(), Error> {
+    close_with(client, session, now_ms, None).await
+}
+
+/// Ends the host's unstarted lobby and returns its unreserved credit in ONE transaction, so a
+/// failure leaves neither an ended session with credit still allocated nor the reverse. A repeat
+/// after success is idempotent. Refusals: `Error::NotInLobby` once the session has started,
+/// `Error::Closed` when it ended without this cancellation, `Error::NotHost` otherwise (not the
+/// host, or the host lost authority).
+///
+/// Lock order: the one order of `df-persistence` `campaign_store::open_table` (account rows, the
+/// campaign row, then the session row), after the session's funding flight lock. Migration 0062
+/// makes `finance.lock_host_funding` follow it, so a cancellation by a former host and a Start by
+/// the new one can never wait on each other's row locks.
+async fn cancel_lobby(
+    client: &mut Client,
+    session: SessionKey,
+    host: PayerId,
+    now_ms: i64,
+) -> Result<(), Error> {
+    close_with(client, session, now_ms, Some(host)).await
+}
+
+async fn close_with(
+    client: &mut Client,
+    session: SessionKey,
+    now_ms: i64,
+    ending_host: Option<PayerId>,
+) -> Result<(), Error> {
     let tx = client.transaction().await?;
+    if let Some(host) = ending_host {
+        let ended: bool = tx
+            .query_one(
+                "SELECT finance.cancel_host_lobby($1,$2)",
+                &[&session.as_bytes().as_slice(), &host.as_bytes().as_slice()],
+            )
+            .await?
+            .try_get(0)?;
+        if !ended {
+            let state: String = tx
+                .query_one(
+                    "SELECT finance.host_lobby_cancel_state($1,$2)",
+                    &[&session.as_bytes().as_slice(), &host.as_bytes().as_slice()],
+                )
+                .await?
+                .try_get(0)?;
+            return Err(match state.as_str() {
+                "ended" => Error::Closed,
+                "started" => Error::NotInLobby,
+                _ => Error::NotHost,
+            });
+        }
+    }
     tx.execute(
         "SELECT finance.lock_host_session($1)",
         &[&session.as_bytes().as_slice()],
@@ -440,6 +585,21 @@ impl<F: crate::ports::FencePort, M: crate::ports::MediaPort, S: crate::ports::Me
     /// Releases a durably ended/cancelled session; unresolved provider holds remain protected.
     pub async fn close_host_session(&mut self, session: SessionKey) -> Result<(), Error> {
         close(&mut self.client, session, self.clock.now_ms()).await
+    }
+
+    /// Ends the host's unstarted lobby and releases its credit in one transaction
+    /// ([`cancel_lobby`]).
+    pub async fn cancel_host_lobby(
+        &mut self,
+        session: SessionKey,
+        host: PayerId,
+    ) -> Result<(), Error> {
+        cancel_lobby(&mut self.client, session, host, self.clock.now_ms()).await
+    }
+
+    /// The customer-safe quote of the host's session, read on this service's own connection.
+    pub async fn host_quote(&self, session: SessionKey, account: PayerId) -> Result<Quote, Error> {
+        quote(&self.client, session, account, self.clock.now_ms()).await
     }
 
     /// Records the authenticated host's consent through this service's owned connection and clock.

@@ -1,0 +1,57 @@
+{
+  "schema": "dungeonflux.adventures/1",
+  "pictures": {
+    "explore-card": "docs/assets/scene-mountain-ruins-snowy-ridge-trek.webp",
+    "story-quests-card": "docs/assets/scene-flooded-hall-party-wading-torchlit.webp",
+    "town-to-tomb-card": "docs/assets/establishing-harbor-canal-rowboat-bridge.webp",
+    "painters-day-card": "docs/assets/scene-campfire-under-stars.webp"
+  },
+  "packs": {
+    "explore": "development/market-threads/explore.beats",
+    "story-quests": "development/market-threads/drowned-archive.beats",
+    "town-to-tomb": "development/market-threads/town-to-tomb.beats",
+    "painters-day": "development/market-threads/free-roam.beats"
+  },
+  "adventures": [
+    {
+      "id": "explore",
+      "title": "Free Roam",
+      "pitch": "Build a hero and wander a living town and the road beyond. Say what you do and the world answers.",
+      "picture": "explore-card",
+      "seats": {"min": 1, "max": 1},
+      "ratings": ["mature", "standard"],
+      "default": true,
+      "pack": "explore"
+    },
+    {
+      "id": "story-quests",
+      "title": "The Charter Beneath the Hill",
+      "pitch": "A dying abbot's charter lies in a flooded archive. Follow your own plan through the quest board, the clues and the reward.",
+      "picture": "story-quests-card",
+      "seats": {"min": 1, "max": 4},
+      "ratings": ["mature", "standard"],
+      "default": false,
+      "pack": "story-quests"
+    },
+    {
+      "id": "town-to-tomb",
+      "title": "Town to Tomb",
+      "pitch": "Take the richest quest at the adventurers' guild, stock up, travel five stops and open an old tomb with a riddle built from three clues.",
+      "picture": "town-to-tomb-card",
+      "seats": {"min": 1, "max": 2},
+      "ratings": ["mature", "standard"],
+      "default": false,
+      "pack": "town-to-tomb"
+    },
+    {
+      "id": "painters-day",
+      "title": "The Painter's Day",
+      "pitch": "A traveller moves from town to town, paints what catches the eye, sells the work and ends the day at a show.",
+      "picture": "painters-day-card",
+      "seats": {"min": 1, "max": 1},
+      "ratings": ["mature", "standard"],
+      "default": false,
+      "pack": "painters-day"
+    }
+  ]
+}

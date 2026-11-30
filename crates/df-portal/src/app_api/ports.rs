@@ -80,6 +80,27 @@ pub struct Actor {
     pub is_verified: bool,
 }
 
+/// A host's one live table: the campaign, its non-ended session and whether play has started.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostedTable {
+    pub campaign: CampaignId,
+    pub session: SessionId,
+    /// `true` once the table is past its lobby; a started table is never closed or replaced.
+    pub has_started: bool,
+}
+
+/// What a Play now replacement is bound to: the campaign it made and, once opened, its lobby.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReplacementBinding {
+    /// The campaign the replacement created; its retry opens this campaign, never another.
+    pub campaign: CampaignId,
+    /// The lobby the replacement recorded as opened.
+    pub opened: Option<SessionId>,
+    /// Whether the campaign has ever had a session; with no `opened` record it means the
+    /// replacement stopped after opening its lobby, and it never opens a second one.
+    pub had_session: bool,
+}
+
 /// The finance owner's headline numbers for the operator console.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FinanceSummary {
@@ -99,15 +120,6 @@ pub struct OperatorAct {
 
 /// Finance (F): balances, the trial, funding, statements and the operator ledger.
 pub trait FinancePort: Send + Sync + 'static {
-    /// Registers the host's new session in adapters that need a preview quote.
-    fn prepare_host_session(
-        &self,
-        _account: AccountId,
-        _session: SessionId,
-    ) -> impl Future<Output = PortResult<()>> + Send {
-        async { Ok(()) }
-    }
-
     /// Durably cancels a host's unstarted lobby, then returns its unreserved credit.
     fn cancel_host_lobby(
         &self,
@@ -258,16 +270,33 @@ pub trait FinancePort: Send + Sync + 'static {
     ) -> impl Future<Output = PortResult<ActionOutcome>> + Send;
 }
 
-/// The processor's hosted checkout (B). Creating a checkout never credits; only the processor's
-/// webhook does, and `status` only reports what the webhook recorded.
+/// The portal's owned boundary for buying credit: a processor's hosted checkout (B). Creating a
+/// checkout never credits; only verified processor evidence does (a signed webhook, or for PayPal
+/// the
+/// return handler's server-side capture), and `status` only reports what that evidence recorded.
+/// The hosted composition implements it with private Stripe and PayPal adapters chosen by
+/// configuration; `FakeCheckout` implements it for tests and the preview. Replaying an issued
+/// operation id returns the stored checkout.
 pub trait CheckoutPort: Send + Sync + 'static {
+    /// The amounts offered and whether checkouts run in the processor's test mode; the amount
+    /// bounds are what `create` accepts.
     fn offers(&self) -> CreditOffers;
 
+    /// Starts the checkout `operation` names for `amount_cents` with the offered `method` the
+    /// customer chose (`None` only when exactly one is offered), or returns the one it already
+    /// started (never a second charge, never new quota). `Forbidden` when the operation was
+    /// started for another amount or the amount is outside the offered bounds, `Busy` while the
+    /// same operation is being dispatched or lost a race to another processor (retry), `Throttled`
+    /// at the account's creation limit, `Refused(CheckoutEnded)` when the attempt is over (its page
+    /// expired, was closed or paid, or was never issued and its window passed; start again with a
+    /// fresh operation) and `UnknownOutcome` when the processor's answer is unknown (retry replays
+    /// it).
     fn create(
         &self,
         account: AccountId,
         amount_cents: u32,
         operation: OperationId,
+        method: Option<&str>,
     ) -> impl Future<Output = PortResult<CheckoutCreated>> + Send;
 
     /// Another account's checkout is `NotFound`, the same as a missing one.
@@ -288,12 +317,68 @@ pub enum RequestDecision {
 /// Campaigns, invitations, the lobby and display pairing (S1). Every id from the caller is
 /// checked against the caller's membership; a foreign id is `NotFound`.
 pub trait CampaignDirectory: Send + Sync + 'static {
-    /// Creates one campaign per operation using the current catalog and the host's last rating.
+    /// Creates one campaign per operation from the adventure catalog: the adventure the host chose
+    /// (`adventure`, a catalog id; an id the catalog does not list is `Forbidden`) or the catalog's
+    /// default, rated Mature when the adventure allows it (the host's saved rating plays no part).
     fn play_now_campaign(
         &self,
         who: &Actor,
         operation: OperationId,
+        adventure: Option<&str>,
     ) -> impl Future<Output = PortResult<CampaignId>> + Send;
+
+    /// Binds a replacement durably: this operation closes `old_session` for `adventure_id` and
+    /// made `campaign`. A repeat of the same request returns the first binding; a different
+    /// request under the same operation is `Forbidden`. Touches no table.
+    fn bind_replacement(
+        &self,
+        who: &Actor,
+        operation: OperationId,
+        old_session: SessionId,
+        adventure_id: &str,
+        campaign: CampaignId,
+    ) -> impl Future<Output = PortResult<ReplacementBinding>> + Send;
+
+    /// The binding this operation made for exactly this request; a different request under the
+    /// same operation is `Forbidden`.
+    fn replacement(
+        &self,
+        who: &Actor,
+        operation: OperationId,
+        old_session: SessionId,
+        adventure_id: &str,
+    ) -> impl Future<Output = PortResult<Option<ReplacementBinding>>> + Send;
+
+    /// Records the lobby a bound replacement opened, so its replay never opens a second one.
+    fn replacement_opened(
+        &self,
+        who: &Actor,
+        operation: OperationId,
+        old_session: SessionId,
+        adventure_id: &str,
+        session: SessionId,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// Whether the adventure catalog lists `adventure_id`, answered without loading the dashboard.
+    fn lists_adventure(&self, adventure_id: &str) -> impl Future<Output = PortResult<bool>> + Send;
+
+    /// The host's live table (a started table before an open lobby), found by one exact lookup
+    /// that does not depend on the dashboard's bounded campaign list; `None` when the host has
+    /// none. An unreadable answer is an error, never `None`.
+    fn hosted_table(
+        &self,
+        who: &Actor,
+    ) -> impl Future<Output = PortResult<Option<HostedTable>>> + Send;
+
+    /// Withdraws a campaign that Play now just created and could not give a lobby (another table
+    /// opened first), so it never shows on the host's dashboard. Only the host of a campaign that
+    /// has never had a session may discard it; a lobby that opens at the same moment keeps the
+    /// campaign (`Forbidden` for the discard), decided atomically by the owner.
+    fn discard_new_campaign(
+        &self,
+        who: &Actor,
+        campaign: CampaignId,
+    ) -> impl Future<Output = PortResult<()>> + Send;
 
     fn campaign_settings(
         &self,
@@ -402,13 +487,15 @@ pub trait CampaignDirectory: Send + Sync + 'static {
         campaign: CampaignId,
     ) -> impl Future<Output = PortResult<SessionId>> + Send;
 
-    fn cancel_lobby(
+    /// Play now's open of the campaign its operation made: as [`Self::open_lobby`], but a campaign
+    /// that already had a session that ended is never opened again (`Refused(TableWithdrawn)`,
+    /// nothing opened), decided atomically by the owner, so no retry or replay of a Play now
+    /// operation reopens a table the host ended.
+    fn open_play_now_lobby(
         &self,
-        _who: &Actor,
-        _session: SessionId,
-    ) -> impl Future<Output = PortResult<()>> + Send {
-        async { Ok(()) }
-    }
+        who: &Actor,
+        campaign: CampaignId,
+    ) -> impl Future<Output = PortResult<SessionId>> + Send;
 
     fn lobby(
         &self,

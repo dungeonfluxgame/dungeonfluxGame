@@ -95,6 +95,8 @@ pub struct NewCampaign {
     pub tenant: TenantId,
     pub owner: AccountId,
     pub name: String,
+    /// An adventure id of the catalog; the store keeps it as the campaign's `adventure_kind`.
+    pub adventure_kind: String,
     pub seat_count: u32,
     pub content_rating: ContentRating,
     pub room_codes: RoomCodes,
@@ -729,6 +731,9 @@ pub struct ChunkReport {
     pub late_hosts: Vec<CampaignId>,
     /// `closure_handover_skipped`: the owner was not active; the closing account kept the row.
     pub handover_skipped: Vec<CampaignId>,
+    /// The campaign had a live table, which stays with its host until it ends; the closing
+    /// account kept the host role.
+    pub handover_blocked: Vec<CampaignId>,
 }
 
 /// What reopening did to the scheduled deletions of an account's owned campaigns.

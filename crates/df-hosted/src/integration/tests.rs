@@ -79,7 +79,10 @@ impl Fixture {
         let accounts =
             PostgresAccountStore::open(db.clone(), transport.clone(), 2, TimeoutPolicy::NotChecked)
                 .await
-                .unwrap();
+                .unwrap()
+                .with_email_grant_key(std::sync::Arc::new(
+                    df_customer::EmailGrantKey::new([7; 32]),
+                ));
         let mut data = Connection::open(&db, &transport).await.unwrap();
         crate::database::migrate(&mut data).await.unwrap();
         // This owner migration is also registered in production composition.

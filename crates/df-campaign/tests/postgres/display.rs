@@ -760,7 +760,7 @@ async fn archive_and_session_end_revoke_tickets_and_record_the_fence_for_audit()
     pair(&world, host, campaign, session, 3).await;
     world
         .store
-        .archive_campaign(host, campaign, "The Sunken Bell".into(), false, world.now())
+        .archive_campaign(host, campaign, "The Sunken Bell".into(), world.now())
         .await
         .unwrap();
     assert_eq!(

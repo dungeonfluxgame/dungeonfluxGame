@@ -54,6 +54,9 @@ fn credit_form(screen: &CreditForm, offers: &CreditOffers) -> Node {
             ),
         );
     }
+    if let Some(cents) = screen.locked_cents {
+        return locked_form(screen, cents, body);
+    }
     let mut amounts = el("fieldset")
         .class("amounts")
         .child(el("legend").text("Choose an amount"));
@@ -63,6 +66,7 @@ fn credit_form(screen: &CreditForm, offers: &CreditOffers) -> Node {
             screen.choice == Some(AmountChoice::Preset(*cents)),
         ));
     }
+    let methods = payment_methods(screen, offers);
     let mut custom = el("div")
         .class(if is_custom {
             "custom-amount is-chosen"
@@ -98,8 +102,10 @@ fn credit_form(screen: &CreditForm, offers: &CreditOffers) -> Node {
     body.child(
         form(Form::Credit, "Add credit")
             .child(error_summary(screen.submit.error()))
+            .child(reference_warning(screen))
             .child(amounts)
             .child(custom)
+            .child(methods)
             .child(
                 el("p")
                     .class("receive")
@@ -121,6 +127,96 @@ fn credit_form(screen: &CreditForm, offers: &CreditOffers) -> Node {
             )),
     )
     .into()
+}
+
+/// The payment already started for this operation: the server bound it to this amount, so it is
+/// shown, not offered for editing, and sending again replays that same payment.
+fn locked_form(screen: &CreditForm, cents: u32, body: Element) -> Node {
+    body.child(
+        form(Form::Credit, "Add credit")
+            .child(error_summary(screen.submit.error()))
+            .child(reference_warning(screen))
+            .child(
+                el("p")
+                    .class("receive")
+                    .attr("role", "status")
+                    .attr("aria-live", "polite")
+                    .text(format!(
+                        "Your payment of {} is already started and its amount cannot change. You receive {} of DungeonFlux service credit.",
+                        money::price(cents),
+                        money::cents(u64::from(cents))
+                    )),
+            )
+            .child(submit_control(
+                &screen.operation,
+                "Continue to payment",
+                "Opening the payment page",
+                screen.submit.is_sending(),
+            ))
+            .child(
+                el("p").class("actions").child(
+                    el("button")
+                        .class("btn btn-outline")
+                        .attr("type", "button")
+                        .on_click(Intent::StartOver)
+                        .text("Choose a different amount"),
+                ),
+            ),
+    )
+    .into()
+}
+
+/// Said when the browser would not keep the payment reference, so a reload cannot resume it.
+fn reference_warning(screen: &CreditForm) -> Node {
+    if !screen.reference_not_kept {
+        return el("div").class("error-slot").into();
+    }
+    let problem = copy::CHECKOUT_REFERENCE_NOT_KEPT;
+    el("div")
+        .class("error-summary")
+        .attr("role", "alert")
+        .child(el("p").class("payment-what").text(problem.what))
+        .child(el("p").text(problem.fix))
+        .into()
+}
+
+/// How to pay: one button per configured processor when there is more than one to choose from, a
+/// plain sentence for one, and an honest "unavailable" for none.
+fn payment_methods(screen: &CreditForm, offers: &CreditOffers) -> Node {
+    match offers.methods.as_slice() {
+        [] => el("p")
+            .class("fine")
+            .attr("role", "alert")
+            .text("Payment is unavailable right now, so credit cannot be added. Try again later.")
+            .into(),
+        [only] => el("p")
+            .class("fine")
+            .text(format!("You will pay with {}.", only.label))
+            .into(),
+        methods => {
+            let mut group = el("fieldset")
+                .class("payment-methods")
+                .child(el("legend").text("Pay with"));
+            for method in methods {
+                let is_selected = screen.method.as_deref() == Some(method.id.as_str());
+                let mut control = el("button")
+                    .class(if is_selected {
+                        "btn btn-outline method is-selected"
+                    } else {
+                        "btn btn-outline method"
+                    })
+                    .attr("type", "button")
+                    .attr("aria-pressed", if is_selected { "true" } else { "false" })
+                    .on_click(Intent::ChooseMethod(method.id.clone()))
+                    .text(method.label.clone());
+                if is_selected {
+                    control = control.child(el("span").class("amount-state").text("Selected"));
+                }
+                group = group.child(control);
+            }
+            group.into()
+        }
+    }
 }
 
 fn amount_button(cents: u32, is_selected: bool) -> Node {
@@ -193,6 +289,10 @@ fn payment_result(view: &CheckoutView, has_stopped_waiting: bool) -> Element {
     let (pill_class, pill_words) = match view.status {
         CheckoutStatus::Pending => ("pill pill-wait", "Waiting for confirmation"),
         CheckoutStatus::Paid => ("pill pill-ok", "Paid"),
+        CheckoutStatus::OnHold => ("pill pill-warn", "On hold"),
+        CheckoutStatus::Failed if view.taken_back_cents >= view.amount_cents => {
+            ("pill pill-bad", "Taken back")
+        }
         CheckoutStatus::Failed => ("pill pill-bad", "Not paid"),
         CheckoutStatus::Cancelled => ("pill pill-warn", "Cancelled"),
         CheckoutStatus::Expired => ("pill pill-warn", "Timed out"),
@@ -204,10 +304,19 @@ fn payment_result(view: &CheckoutView, has_stopped_waiting: bool) -> Element {
     if !sentences.fix.is_empty() {
         result = result.child(el("p").text(sentences.fix));
     }
-    result = result.child(el("p").class("fine").text(format!(
-        "Credit amount: {}",
-        money::cents(u64::from(view.amount_cents))
-    )));
+    if view.taken_back_cents > 0 && view.status == CheckoutStatus::Paid {
+        result = result.child(el("p").text(copy::checkout_partly_taken_back(
+            view.taken_back_cents,
+            view.amount_cents,
+        )));
+    }
+    // A payment that was reversed in full has no credit to show.
+    if view.status != CheckoutStatus::Failed || view.taken_back_cents < view.amount_cents {
+        result = result.child(el("p").class("fine").text(format!(
+            "Credit amount: {}",
+            money::cents(u64::from(view.amount_cents))
+        )));
+    }
     let mut actions = el("p").class("actions");
     match view.status {
         CheckoutStatus::Pending => {
@@ -228,7 +337,7 @@ fn payment_result(view: &CheckoutView, has_stopped_waiting: bool) -> Element {
                 "btn btn-outline",
             ));
         }
-        CheckoutStatus::Paid => {
+        CheckoutStatus::Paid | CheckoutStatus::OnHold => {
             actions = actions
                 .child(link(
                     "Go to your dashboard",

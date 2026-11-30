@@ -24,12 +24,12 @@ use crate::{
     },
     records::{
         AccountEvent, AccountRecord, AccountStatus, CreateOutcome, EmailAddress, EventKind,
-        NewIdentityAccount, NewToken, ResetOutcome, TokenPurpose,
+        IdentityDeletion, LinkOutcome, NewIdentityAccount, NewToken, ResetOutcome, TokenPurpose,
     },
     reset_authority::apply_reset_policy,
     service::{
-        Client, CustomerService, MailJob, PROVIDER_DEADLINE, ServiceError, account_label, audit,
-        provider_call, read, write,
+        Client, CustomerService, MailJob, PROVIDER_DEADLINE, ProviderDeletion, ServiceError,
+        account_label, audit, delete_provider_user, provider_call, read, write,
     },
     throttle::{Subject, ThrottleScope},
     tokens::{SecretToken, TokenDigest, new_account_id, new_record_id, tagged_digest},
@@ -108,8 +108,11 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                 .is_none()
         {
             let found = provider_call(false, provider.find_user(email)).await?;
-            if let Some(leftover) = found.filter(|user| !user.email_verified) {
-                provider_call(true, provider.delete_user(&leftover.subject)).await?;
+            if let Some(leftover) = found.filter(|user| !user.email_verified)
+                && self
+                    .remove_unrecorded_provider_user(provider, &leftover.subject)
+                    .await?
+            {
                 audit(
                     "account.orphan_reclaimed",
                     format!(
@@ -173,7 +176,8 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                     CreateOutcome::EmailTaken => {
                         // An account here already uses the address (a race, or an account made
                         // before the provider): the user just created has no account. Remove it.
-                        if provider_call(true, provider.delete_user(&user.subject))
+                        if self
+                            .remove_unrecorded_provider_user(provider, &user.subject)
                             .await
                             .is_err()
                         {
@@ -187,6 +191,50 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                 }
                 Ok(ProviderSignup::Created)
             }
+        }
+    }
+
+    /// Deletes a provider user no account records. The subject is claimed first, so no sign-up
+    /// can link it meanwhile, and the claim then stays: after a confirmed deletion it keeps a
+    /// sign-up that was handed this subject from persisting a link to a user that is gone
+    /// (retention
+    /// sweeps old confirmed claims), and after an unknown outcome it keeps the subject fenced until
+    /// its lease passes and the same cleanup runs again: no provider answer proves the user is
+    /// still there.
+    /// `Ok(true)` when the user was deleted, `Ok(false)` when it was not ours to delete (an
+    /// account now records it, or another worker holds it).
+    async fn remove_unrecorded_provider_user(
+        &self,
+        provider: &dyn ErasedProvider,
+        subject: &str,
+    ) -> Result<bool, ServiceError> {
+        let claim = write(self.shared.store.claim_identity_deletion(
+            None,
+            provider.kind(),
+            subject,
+            self.now_ms(),
+        ))
+        .await?;
+        let IdentityDeletion::Ours { generation } = claim else {
+            return Ok(false);
+        };
+        match delete_provider_user(provider, subject).await {
+            ProviderDeletion::Done => {
+                // A confirmation that finds the claim changed leaves it unconfirmed: retention
+                // repeats the deletion, which settles it.
+                let confirmed = write(self.shared.store.confirm_identity_deletion(
+                    provider.kind(),
+                    subject,
+                    generation,
+                ))
+                .await?;
+                if confirmed {
+                    Ok(true)
+                } else {
+                    Err(ServiceError::Unknown)
+                }
+            }
+            ProviderDeletion::Unknown => Err(ServiceError::Unknown),
         }
     }
 
@@ -336,7 +384,29 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                         );
                         return Ok(None);
                     }
-                    write(store.link_identity(existing.id, kind, &user.subject, now_ms)).await?;
+                    let linked = write(store.link_identity(
+                        existing.id,
+                        kind,
+                        &user.subject,
+                        user.email.normalized(),
+                        now_ms,
+                    ))
+                    .await?;
+                    if linked != LinkOutcome::Linked {
+                        let reason = if linked == LinkOutcome::Stale {
+                            "address_changed"
+                        } else {
+                            "account_already_linked"
+                        };
+                        audit(
+                            "account.sign_in_refused",
+                            format!(
+                                "ACCOUNT sign_in_refused provider={} reason={reason}",
+                                kind.label()
+                            ),
+                        );
+                        return Ok(None);
+                    }
                     audit(
                         "account.identity_linked",
                         format!(

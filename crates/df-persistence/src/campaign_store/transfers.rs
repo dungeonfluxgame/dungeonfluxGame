@@ -4,7 +4,7 @@
 
 use df_campaign::{
     config::Tunables,
-    errors::{Outcome, Refusal, StoreError},
+    errors::{Failure, Outcome, Refusal, StoreError},
     ids::ProposalId,
     records::{
         CampaignRow, EventKind, MemberRow, MemberStatus, NewEvent, OldHostBecomes, ProposalRow,
@@ -18,7 +18,7 @@ use df_types::{AccountId, CampaignId};
 
 use super::{
     conn::Tx,
-    queries as q,
+    open_table, queries as q,
     shared::{
         Standing, active_actor, drop_authority, emit, locked_campaign, refuse, require_active,
         revoke_tickets, save_campaign, save_member,
@@ -158,6 +158,12 @@ pub(super) async fn accept_transfer(
     }
     match pending.kind {
         TransferKind::Host => {
+            // A table that is open (a lobby with credit allocated to its host, or a running game)
+            // stays with its host until it ends: the campaign lock held here keeps a lobby from
+            // opening between this check and the swap.
+            if open_table::has_live_session(tx, campaign).await? {
+                return Err(Failure::Store(StoreError::TableOpen));
+            }
             host_swap(
                 tx,
                 &row,

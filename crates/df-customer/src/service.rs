@@ -157,6 +157,8 @@ pub(crate) struct Shared<S, M> {
     pub(crate) login_event_queue: mpsc::Sender<LoginRefusalJob>,
     pub(crate) login_event_queue_dropped: AtomicU64,
     login_event_overflow_audit_at: Mutex<Option<Instant>>,
+    /// Where the next closure pass continues (the last account of a full batch).
+    pub(crate) closure_cursor: Mutex<Option<AccountId>>,
 }
 
 /// The account service. Cheap to clone; every clone shares one state.
@@ -243,6 +245,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                 login_event_queue,
                 login_event_queue_dropped: AtomicU64::new(0),
                 login_event_overflow_audit_at: Mutex::new(None),
+                closure_cursor: Mutex::new(None),
             }),
         };
         let mut tasks = JoinSet::new();
@@ -414,6 +417,28 @@ pub(crate) async fn provider_call<T>(
             Err(ServiceError::Unavailable)
         }
         Err(_) => Err(late),
+    }
+}
+
+/// What deleting a provider user came to, as far as it is known. There is no "refused" outcome:
+/// no provider answer proves the user is still there (a 503 can follow a committed delete), so
+/// anything but a confirmation leaves the subject fenced until a later attempt confirms it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProviderDeletion {
+    /// The provider confirmed the user is gone.
+    Done,
+    /// No confirmation: the user may be gone or not.
+    Unknown,
+}
+
+/// Deletes a provider user under the deadline and says whether the provider confirmed it.
+pub(crate) async fn delete_provider_user(
+    provider: &dyn crate::provider::ErasedProvider,
+    subject: &str,
+) -> ProviderDeletion {
+    match tokio::time::timeout(PROVIDER_DEADLINE, provider.delete_user(subject)).await {
+        Ok(Ok(())) => ProviderDeletion::Done,
+        Ok(Err(_)) | Err(_) => ProviderDeletion::Unknown,
     }
 }
 

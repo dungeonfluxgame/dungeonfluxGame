@@ -159,6 +159,39 @@ CREATE TABLE df_runtime.campaign_owners (
     PRIMARY KEY (tenant_id, campaign_id));
 CREATE FUNCTION df_meta.service_lock_key() RETURNS bigint
     LANGUAGE sql IMMUTABLE AS $$ SELECT 7283410100::bigint $$;
+CREATE TABLE df_runtime.table_sessions (
+    session_id bytea PRIMARY KEY, campaign_id bytea NOT NULL, phase text NOT NULL);
+CREATE FUNCTION df_runtime.host_has_other_live_table(p_host bytea, p_campaign bytea) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+    AS $$ BEGIN RETURN EXISTS (
+        SELECT 1 FROM df_runtime.table_sessions s
+        JOIN campaigns.campaign_member m ON m.campaign_id = s.campaign_id
+            AND m.role = 'host' AND m.status = 'active'
+        JOIN campaigns.campaign c ON c.campaign_id = s.campaign_id AND c.status = 'active'
+        WHERE m.account_id = p_host AND s.campaign_id <> p_campaign AND s.phase <> 'ended');
+    END $$;
+CREATE FUNCTION df_runtime.campaign_has_live_session(p_campaign bytea) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+    AS $$ BEGIN RETURN EXISTS (
+        SELECT 1 FROM df_runtime.table_sessions
+        WHERE campaign_id = p_campaign AND phase <> 'ended');
+    END $$;
+CREATE SCHEMA finance;
+CREATE TABLE finance.session_funding (session_id bytea PRIMARY KEY, status text NOT NULL);
+CREATE FUNCTION df_runtime.campaign_session_past_lobby(p_campaign bytea) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+    AS $$ BEGIN RETURN EXISTS (
+        SELECT 1 FROM df_runtime.table_sessions s
+        WHERE s.campaign_id = p_campaign
+          AND (s.phase NOT IN ('scheduled', 'lobby', 'preparing', 'ended')
+               OR (s.phase = 'preparing' AND EXISTS (SELECT 1 FROM finance.session_funding f
+                    WHERE f.session_id = s.session_id AND f.status = 'open'))));
+    END $$;
+CREATE FUNCTION df_runtime.campaign_has_session(p_campaign bytea) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+    AS $$ BEGIN RETURN EXISTS (
+        SELECT 1 FROM df_runtime.table_sessions WHERE campaign_id = p_campaign);
+    END $$;
 CREATE TYPE df_runtime.fence_path AS ENUM ('game', 'paid');
 CREATE FUNCTION df_runtime.enter_service() RETURNS void
     LANGUAGE sql VOLATILE SECURITY DEFINER
@@ -192,6 +225,11 @@ CREATE FUNCTION df_runtime.fence_current(
 GRANT USAGE ON SCHEMA df_runtime, df_meta TO df_campaigns;
 GRANT EXECUTE ON FUNCTION df_runtime.enter_service(), df_runtime.fence_current(
     bytea, bytea, bigint, bigint, bytea, df_runtime.fence_path) TO df_campaigns;
+GRANT USAGE ON SCHEMA df_runtime TO df_accounts;
+GRANT EXECUTE ON FUNCTION df_runtime.host_has_other_live_table(bytea, bytea),
+    df_runtime.campaign_has_session(bytea), df_runtime.campaign_has_live_session(bytea),
+    df_runtime.campaign_session_past_lobby(bytea)
+    TO df_campaigns, df_accounts;
 ";
 
 /// At most this many test databases are live at once, so the scratch server's connection limit
@@ -293,6 +331,13 @@ impl TestDb {
             ))
             .await
             .expect("migration 0037");
+        admin
+            .client
+            .batch_execute(include_str!(
+                "../../../df-persistence/migrations/0069_campaign_operation_replacement_namespaces.sql"
+            ))
+            .await
+            .expect("migration 0069");
         Self {
             name,
             admin,
@@ -524,19 +569,25 @@ impl World {
 
     /// A campaign owned and hosted by `owner`, with `seats` seats.
     pub async fn campaign(&self, owner: AccountId, seats: u32) -> CampaignRow {
+        self.campaign_named(owner, seats, "The Sunken Bell").await
+    }
+
+    /// As [`World::campaign`], with its own name (and so its own creation operation).
+    pub async fn campaign_named(&self, owner: AccountId, seats: u32, name: &str) -> CampaignRow {
         self.store
             .create_campaign(
                 NewCampaign {
                     tenant: tenant_id(),
                     owner,
-                    name: "The Sunken Bell".to_owned(),
+                    name: name.to_owned(),
+                    adventure_kind: "bundled".to_owned(),
                     seat_count: seats,
-                    content_rating: ContentRating::Standard,
+                    content_rating: ContentRating::Mature,
                     room_codes: RoomCodes::WithApproval,
                     default_co_host_delegations: Delegations::NONE,
                 },
                 operation_id(),
-                digest_of("create"),
+                digest_of(name),
                 self.now(),
             )
             .await

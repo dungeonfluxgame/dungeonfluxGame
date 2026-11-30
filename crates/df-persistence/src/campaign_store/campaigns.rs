@@ -18,7 +18,7 @@ use df_types::{AccountId, CampaignId, OperationId, SessionId};
 use super::{
     conn::Tx,
     invites::replay,
-    queries as q,
+    open_table, queries as q,
     shared::{
         active_actor, emit, locked_campaign, new_member_id, refuse, revoke_tickets, save_campaign,
     },
@@ -79,6 +79,7 @@ pub(super) async fn create_campaign(
     let id_bytes = random_identity().map_err(|_| StoreError::RandomUnavailable)?;
     let id = CampaignId::from_bytes(&id_bytes).map_err(|_| StoreError::InvalidRecord)?;
     let epoch = FeedEpoch::generate().map_err(|_| StoreError::RandomUnavailable)?;
+    let adventure_kind = new.adventure_kind;
     let row = CampaignRow {
         id,
         tenant: new.tenant,
@@ -99,7 +100,7 @@ pub(super) async fn create_campaign(
         archived_at_ms: None,
         scheduled_delete_at_ms: None,
     };
-    q::insert_campaign(tx, &row).await?;
+    q::insert_campaign(tx, &row, &adventure_kind).await?;
     finish_creation(tx, id, new.owner, operation, fingerprint, now_ms).await
 }
 
@@ -159,6 +160,105 @@ pub(super) async fn finish_creation(
     }
 }
 
+const REPLACEMENT_NAMESPACE: &str = "play_now_replacement";
+const REPLACEMENT_OPENED_NAMESPACE: &str = "play_now_replacement_opened";
+
+fn binding_of(
+    campaign: &[u8],
+    opened: Option<Vec<u8>>,
+    had_session: bool,
+) -> Outcome<df_campaign::store::ReplacementBinding> {
+    Ok(df_campaign::store::ReplacementBinding {
+        campaign: CampaignId::from_bytes(campaign).map_err(|_| StoreError::InvalidRecord)?,
+        had_session,
+        opened: opened
+            .map(|bytes| SessionId::from_bytes(&bytes).map_err(|_| StoreError::InvalidRecord))
+            .transpose()?,
+    })
+}
+
+/// A replacement's binding under its operation receipt: `request` is the receipt's fingerprint, so
+/// the same operation asking for a different lobby or adventure is a conflict, never a replay.
+pub(super) async fn replacement(
+    tx: &Tx<'_>,
+    account: AccountId,
+    operation: OperationId,
+    request: [u8; 32],
+) -> Outcome<Option<df_campaign::store::ReplacementBinding>> {
+    let Some((stored, campaign)) =
+        q::operation_result(tx, REPLACEMENT_NAMESPACE, account, operation.as_bytes()).await?
+    else {
+        return Ok(None);
+    };
+    if stored != request {
+        return refuse(Refusal::OperationConflict);
+    }
+    let opened = q::operation_result(
+        tx,
+        REPLACEMENT_OPENED_NAMESPACE,
+        account,
+        operation.as_bytes(),
+    )
+    .await?
+    .map(|(_, session)| session);
+    let id = CampaignId::from_bytes(&campaign).map_err(|_| StoreError::InvalidRecord)?;
+    let had_session = open_table::has_session(tx, id).await?;
+    binding_of(&campaign, opened, had_session).map(Some)
+}
+
+pub(super) async fn bind_replacement(
+    tx: &Tx<'_>,
+    account: AccountId,
+    operation: OperationId,
+    request: [u8; 32],
+    campaign: CampaignId,
+    now_ms: u64,
+) -> Outcome<df_campaign::store::ReplacementBinding> {
+    if let Some(bound) = replacement(tx, account, operation, request).await? {
+        return Ok(bound);
+    }
+    q::insert_operation(
+        tx,
+        REPLACEMENT_NAMESPACE,
+        account,
+        operation.as_bytes(),
+        request,
+        campaign.as_bytes(),
+        now_ms,
+    )
+    .await?;
+    replacement(tx, account, operation, request)
+        .await?
+        .ok_or(Failure::Store(StoreError::InvalidRecord))
+}
+
+pub(super) async fn replacement_opened(
+    tx: &Tx<'_>,
+    account: AccountId,
+    operation: OperationId,
+    request: [u8; 32],
+    session: SessionId,
+    now_ms: u64,
+) -> Outcome<()> {
+    if replacement(tx, account, operation, request)
+        .await?
+        .is_none()
+    {
+        return refuse(Refusal::NotFound);
+    }
+    q::insert_operation(
+        tx,
+        REPLACEMENT_OPENED_NAMESPACE,
+        account,
+        operation.as_bytes(),
+        request,
+        session.as_bytes(),
+        now_ms,
+    )
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn existing_campaign(tx: &Tx<'_>, result: &[u8]) -> Outcome<CampaignRow> {
     let id = CampaignId::from_bytes(result).map_err(|_| StoreError::InvalidRecord)?;
     match q::read_campaign(tx, id).await? {
@@ -199,7 +299,6 @@ pub(super) async fn archive_campaign(
     actor: AccountId,
     campaign: CampaignId,
     typed_name: &str,
-    session_past_lobby: bool,
     now_ms: u64,
 ) -> Outcome<()> {
     let mut row = locked_campaign(tx, campaign).await?;
@@ -212,7 +311,11 @@ pub(super) async fn archive_campaign(
             return refuse(Refusal::CampaignUnavailable);
         }
     }
-    if session_past_lobby {
+    // Only a session past the lobby blocks (preparing or playing): an idle lobby never locks out
+    // an owner who is not the host. The service ends an idle lobby (and releases its credit)
+    // before this runs. Read here, under the campaign lock a lobby opening also takes, never
+    // trusted from the caller.
+    if open_table::session_past_lobby(tx, campaign).await? {
         return refuse(Refusal::SessionInProgress);
     }
     row.status = CampaignStatus::Archived;
@@ -242,7 +345,6 @@ pub(super) async fn request_delete(
     actor: AccountId,
     campaign: CampaignId,
     typed_name: &str,
-    session_past_lobby: bool,
     now_ms: u64,
 ) -> Outcome<()> {
     let mut row = locked_campaign(tx, campaign).await?;
@@ -253,7 +355,8 @@ pub(super) async fn request_delete(
         CampaignStatus::Deleting => return refuse(Refusal::AlreadyDeleting),
         CampaignStatus::Draft => return refuse(Refusal::CampaignUnavailable),
     }
-    if session_past_lobby {
+    // Only a session past the lobby blocks, as for archive; read under the campaign lock.
+    if open_table::session_past_lobby(tx, campaign).await? {
         return refuse(Refusal::SessionInProgress);
     }
     row.status = CampaignStatus::Deleting;
@@ -275,6 +378,23 @@ pub(super) async fn request_delete(
     )
     .await?;
     Ok(())
+}
+
+/// Withdraws a campaign that has never had a session: [`request_delete`] with the absence of any
+/// session row decided under the campaign lock (the lock `open_session` takes before it inserts
+/// one), so a lobby that opened first keeps its campaign.
+pub(super) async fn discard_unopened(
+    tx: &Tx<'_>,
+    actor: AccountId,
+    campaign: CampaignId,
+    typed_name: &str,
+    now_ms: u64,
+) -> Outcome<()> {
+    locked_campaign(tx, campaign).await?;
+    if open_table::has_session(tx, campaign).await? {
+        return refuse(Refusal::SessionInProgress);
+    }
+    request_delete(tx, actor, campaign, typed_name, now_ms).await
 }
 
 /// `unarchive`: refused while the host's or the owner's account is not active. The order is: read
@@ -314,6 +434,8 @@ pub(super) async fn unarchive_campaign(
             .find(|(candidate, _)| *candidate == account)
             .map_or(AccountStatus::Missing, |(_, status)| *status)
     };
+    // The host's open-table lock, after the account locks and before the campaign lock.
+    open_table::lock(tx, host_account).await?;
     let mut row = locked_campaign(tx, campaign).await?;
     let acting = active_actor(tx, campaign, actor).await?;
     owner_check(&row, actor, OwnerAction::TransferOwnership, "")?;
@@ -338,6 +460,12 @@ pub(super) async fn unarchive_campaign(
     }
     if !status_of(owner_account).is_active() {
         return refuse(Refusal::OwnerAccountNotActive);
+    }
+    // An archived campaign can keep an unended lobby; the host may have opened another table
+    // since, and reviving this one would give them two. A campaign with no live table gives
+    // them none and is restored whatever else they host.
+    if open_table::has_live_session(tx, campaign).await? {
+        open_table::require_free(tx, host_account, campaign).await?;
     }
     row.status = CampaignStatus::Active;
     row.archived_at_ms = None;
@@ -430,7 +558,7 @@ pub(super) async fn update_settings(
     update: df_campaign::draft::SettingsUpdate,
     now_ms: u64,
 ) -> Outcome<()> {
-    update.validate(tunables).map_err(Failure::Refused)?;
+    update.validate_values(tunables).map_err(Failure::Refused)?;
     if q::lock_account(tx, actor).await? != AccountStatus::Active {
         return refuse(Refusal::AccountClosing);
     }

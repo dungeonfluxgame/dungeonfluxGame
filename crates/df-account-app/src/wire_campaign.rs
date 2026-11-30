@@ -36,6 +36,9 @@ pub enum Reason {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DashboardView {
     pub campaigns: Vec<CampaignCard>,
+    /// The catalog adventures Play now can start, the default first-listed by the catalog's order.
+    #[serde(default)]
+    pub adventures: Vec<AdventureOption>,
     /// Creating needs a verified email (S1 decision 12); joining does not.
     pub can_create: bool,
 }
@@ -140,6 +143,14 @@ pub struct AdventureOption {
     pub adventure_id: String,
     pub name: String,
     pub summary: String,
+    /// The card picture, a path the app bundle serves.
+    pub picture_url: String,
+    /// The fewest seats the adventure plays with.
+    pub min_seats: u8,
+    /// The most seats the adventure plays with.
+    pub max_seats: u8,
+    /// The adventure Play now starts when none is chosen.
+    pub is_default: bool,
     pub ratings: Vec<ContentRating>,
     pub rules_text: String,
 }
@@ -206,6 +217,60 @@ pub struct OperationRequest {
     pub operation: String,
 }
 
+/// The price and spending limit a customer was shown beside Play now. Credit consent is recorded
+/// only for exactly this quote; the server refuses a different one with `PriceChanged`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SeenQuote {
+    /// The table (session) the quote was shown for; a quote is valid for that table only.
+    pub session_id: String,
+    /// The price version of the quote shown.
+    pub price_version: [u8; 16],
+    /// The hourly rate shown, in micro-dollars; the server refuses the quote with `PriceChanged`
+    /// when the table's rate is no longer this one.
+    pub hourly_micro_dollars: u64,
+    /// The spending limit shown, in micro-dollars.
+    pub cap_micro_dollars: u64,
+    /// The terms version shown.
+    pub terms_version: i32,
+}
+
+/// `POST campaigns/play-now`: the operation, the catalog adventure to start (the default when none
+/// is chosen) and the quote the customer saw. Without a quote the table opens and its lobby shows
+/// the price for approval; nothing is consented.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlayNowRequest {
+    /// The idempotency key of this click; a repeat returns the same campaign.
+    pub operation: String,
+    /// The catalog adventure to start; the catalog default when absent.
+    #[serde(default)]
+    pub adventure_id: Option<String>,
+    /// The price the host was shown for the table; credit is consented only for exactly this quote.
+    #[serde(default)]
+    pub quote: Option<SeenQuote>,
+    /// The id of the open, unstarted lobby the host was offered to close in favour of
+    /// `adventure_id`. Without it a different adventure than the open table's is refused with
+    /// `TableAlreadyOpen`; if the open lobby is no longer this one it is refused too, and a table
+    /// that has started is never closed (`TableRunning`).
+    #[serde(default)]
+    pub replace_session_id: Option<String>,
+}
+
+/// A campaign's stored media as the media service reports it. `Unavailable` means the read failed
+/// or was late; it is never shown as zero.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum StorageView {
+    Known {
+        /// Bytes of finished media kept for the campaign.
+        committed_bytes: u64,
+        /// Bytes set aside for media still being made or uploaded.
+        reserved_bytes: u64,
+    },
+    #[default]
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CampaignOverview {
     pub campaign_id: String,
@@ -219,6 +284,9 @@ pub struct CampaignOverview {
     pub room_code: RoomCodeState,
     pub live_session_id: Option<String>,
     pub last_saved_at_ms: Option<u64>,
+    /// The campaign's stored media totals from the media service.
+    #[serde(default)]
+    pub storage: StorageView,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -333,6 +401,8 @@ pub struct HostCreditView {
 #[serde(deny_unknown_fields)]
 pub struct HostConsentRequest {
     pub price_version: [u8; 16],
+    /// The hourly rate the host was shown; consent is refused as stale when the rate differs.
+    pub hourly_micro_dollars: u64,
     pub cap_micro_dollars: u64,
     pub terms_version: i32,
     pub operation: String,

@@ -552,8 +552,76 @@ pub async fn retention_deletes_a_closed_accounts_personal_data_after_the_window<
     assert_eq!(
         harness.sign_up("robin@example.test").await,
         SignupOutcome::CheckYourEmail,
-        "the address can sign up again"
+        "a sign-up for the deleted address looks like any other"
     );
+    let fresh = store
+        .account_by_email("robin@example.test")
+        .await
+        .unwrap()
+        .expect("the deleted address can register a new account");
+    assert_ne!(fresh.id, caller.account.id, "the old record is not revived");
+    assert_eq!(fresh.status, crate::AccountStatus::Active);
+    assert!(!fresh.is_verified);
+}
+
+/// Contract scenario for [`AccountStore::link_identity`]: two links for one account and
+/// provider started together yield exactly one winner, repeating the winner is idempotent, an
+/// identity cannot move to another account, and a link naming an address the account no longer
+/// has is [`LinkOutcome::Stale`].
+pub async fn a_provider_identity_links_once_per_account_and_provider_even_when_linked_at_once<
+    S: AccountStore + Clone,
+>(
+    store: S,
+) {
+    use crate::{IdentityProviderKind::WorkOs, LinkOutcome};
+    let harness = Harness::start(store.clone()).await;
+    let (first, _) = harness.verified_account("robin@example.test").await;
+    let (second, _) = harness.verified_account("sam@example.test").await;
+    let (first, second) = (first.account.id, second.account.id);
+    let now = START_MS;
+    let robin = "robin@example.test";
+    let rival = store.clone();
+    let (one, other) = tokio::join!(
+        store.link_identity(first, WorkOs, "subject-one", robin, now),
+        rival.link_identity(first, WorkOs, "subject-two", robin, now),
+    );
+    let outcomes = [one.unwrap(), other.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| **outcome == LinkOutcome::Linked)
+            .count(),
+        1,
+        "exactly one of two concurrent links wins: {outcomes:?}"
+    );
+    let linked = store.identity_for_account(first, WorkOs).await.unwrap();
+    let winner = linked.expect("the winner is linked");
+    assert_eq!(
+        store
+            .link_identity(first, WorkOs, &winner, robin, now)
+            .await
+            .unwrap(),
+        LinkOutcome::Linked,
+        "linking the same pair again is idempotent"
+    );
+    assert_eq!(
+        store
+            .link_identity(second, WorkOs, &winner, "sam@example.test", now)
+            .await
+            .unwrap(),
+        LinkOutcome::Conflict,
+        "an identity belongs to one account"
+    );
+    assert_eq!(
+        store
+            .link_identity(second, WorkOs, "subject-three", robin, now)
+            .await
+            .unwrap(),
+        LinkOutcome::Stale,
+        "the account does not have the address the sign-in verified"
+    );
+    assert_eq!(store.identities_of(first).await.unwrap().len(), 1);
+    assert!(store.identities_of(second).await.unwrap().is_empty());
 }
 
 pub async fn an_export_holds_the_account_and_its_security_history_and_no_secrets<
@@ -1130,6 +1198,37 @@ pub async fn a_login_after_the_closing_window_does_not_reopen_the_account<
     );
 }
 
+/// A login that read the clock inside the window but reaches the store only after completion
+/// began (campaigns left, provider users about to go) never reopens the account.
+pub async fn a_login_that_read_the_clock_in_the_window_cannot_reopen_a_completing_account<
+    S: AccountStore + Clone,
+>(
+    store: S,
+) {
+    let harness = Harness::start(store.clone()).await;
+    let (caller, _) = harness.verified_account("robin@example.test").await;
+    let account = caller.account.id;
+    harness
+        .service
+        .close(&caller, crate::Reauthentication::Password(PASSWORD))
+        .await
+        .unwrap();
+    let read_in_window = crate::Clock::now_ms(&harness.clock) + MINUTE_MS;
+    harness.clock.advance_ms(30 * 24 * 60 * MINUTE_MS);
+    assert!(matches!(
+        store
+            .complete_closure(account, crate::Clock::now_ms(&harness.clock))
+            .await
+            .unwrap(),
+        crate::CompletionOutcome::Completed
+    ));
+    assert!(
+        !store.reopen_account(account, read_in_window).await.unwrap(),
+        "a completing account came back"
+    );
+    assert_eq!(harness.service.dev_summary().await.unwrap().closing, 1);
+}
+
 pub async fn closing_needs_a_fresh_proof_within_five_minutes<S: AccountStore + Clone>(store: S) {
     let harness = Harness::start(store).await;
     let (caller, _) = harness.verified_account("robin@example.test").await;
@@ -1242,6 +1341,12 @@ pub async fn a_provider_failure_keeps_one_account_and_the_pass_goes_on<S: Accoun
         (1, 1),
         "the failing account is kept, the other one is closed out"
     );
+    // No provider answer proves the user is still there, so the subject stays fenced until the
+    // claim's lease has passed; then the same cleanup runs again.
+    harness.service.run_retention_pass().await;
+    let waiting = harness.service.dev_summary().await.unwrap();
+    assert_eq!((waiting.closing, waiting.closed), (1, 1));
+    harness.clock.advance_ms(crate::IDENTITY_CLAIM_LEASE_MS);
     harness.service.run_retention_pass().await;
     let after_two = harness.service.dev_summary().await.unwrap();
     assert_eq!((after_two.closing, after_two.closed), (0, 2));
@@ -1599,6 +1704,7 @@ macro_rules! store_contract_tests {
             one_account_cannot_revoke_or_see_another_accounts_sessions,
             closing_an_account_signs_out_and_logging_in_within_the_window_reopens_it,
             retention_deletes_a_closed_accounts_personal_data_after_the_window,
+            a_provider_identity_links_once_per_account_and_provider_even_when_linked_at_once,
             an_export_holds_the_account_and_its_security_history_and_no_secrets,
             provider_signup_verify_login_and_logout_work_end_to_end,
             a_registered_address_signs_up_like_a_new_one_and_warns_its_owner_at_the_provider,
@@ -1615,6 +1721,7 @@ macro_rules! store_contract_tests {
         verifying_replaces_the_sign_up_password_issues_a_session_and_revokes_earlier_sessions,
             verifying_at_the_provider_replaces_its_password_and_a_refused_password_leaves_the_link,
             a_login_after_the_closing_window_does_not_reopen_the_account,
+            a_login_that_read_the_clock_in_the_window_cannot_reopen_a_completing_account,
             closing_needs_a_fresh_proof_within_five_minutes,
             two_sign_ins_for_an_address_run_at_once_and_a_third_waits,
             a_pass_closes_out_a_bounded_batch_and_the_next_pass_continues,

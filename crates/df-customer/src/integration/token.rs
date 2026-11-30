@@ -40,7 +40,11 @@ pub struct PersonalToken {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenParseRefusal { Shape, SecretEncoding, Checksum }
+pub enum TokenParseRefusal {
+    Shape,
+    SecretEncoding,
+    Checksum,
+}
 
 impl PersonalToken {
     pub fn generate() -> Result<Self, ServiceError> {
@@ -50,7 +54,7 @@ impl PersonalToken {
         })
     }
 
-    pub fn parse(text: &str) -> Result<Self,TokenParseRefusal> {
+    pub fn parse(text: &str) -> Result<Self, TokenParseRefusal> {
         // Fixed byte offsets: base64url itself contains underscores.
         if text.len() != 95 || !text.is_ascii() || !text.starts_with("df_pat_v1_") {
             return Err(TokenParseRefusal::Shape);
@@ -61,9 +65,9 @@ impl PersonalToken {
         let id = TokenId::parse(&text[10..42]).ok_or(TokenParseRefusal::Shape)?;
         let secret: [u8; 32] = URL_SAFE_NO_PAD
             .decode(&text[43..86])
-            .map_err(|_|TokenParseRefusal::SecretEncoding)?
+            .map_err(|_| TokenParseRefusal::SecretEncoding)?
             .try_into()
-            .map_err(|_|TokenParseRefusal::SecretEncoding)?;
+            .map_err(|_| TokenParseRefusal::SecretEncoding)?;
         let check = hex(&Sha256::digest(secret)[..4]);
         // The complete format is 10 + 32 + 1 + 43 + 1 + 8 bytes.
         if !bool::from(check.as_bytes().ct_eq(text[87..].as_bytes())) {
@@ -177,12 +181,22 @@ impl Peppers {
             return None;
         }
         let context = format!("df_cursor_v1:{}:{endpoint}:{body}", hex(account));
-        let active=bool::from(
+        let active = bool::from(
             hex(&keyed_digest(&self.active.key, context.as_bytes()))
                 .as_bytes()
                 .ct_eq(mac.as_bytes()),
         );
-        let retiring=self.retiring.as_ref().filter(|p|p.expires_at_ms.is_some_and(|expires|now_ms<expires)).is_some_and(|p|bool::from(hex(&keyed_digest(&p.key,context.as_bytes())).as_bytes().ct_eq(mac.as_bytes())));
+        let retiring = self
+            .retiring
+            .as_ref()
+            .filter(|p| p.expires_at_ms.is_some_and(|expires| now_ms < expires))
+            .is_some_and(|p| {
+                bool::from(
+                    hex(&keyed_digest(&p.key, context.as_bytes()))
+                        .as_bytes()
+                        .ct_eq(mac.as_bytes()),
+                )
+            });
         if !(active | retiring) {
             return None;
         }

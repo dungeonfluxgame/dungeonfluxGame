@@ -176,6 +176,10 @@ fn overview_data() -> CampaignOverview {
         },
         live_session_id: None,
         last_saved_at_ms: Some(1_790_000_000_000),
+        storage: crate::wire_campaign::StorageView::Known {
+            committed_bytes: 2_500_000,
+            reserved_bytes: 0,
+        },
     }
 }
 
@@ -229,6 +233,7 @@ fn the_overview_shows_the_name_role_last_save_and_members_with_a_you_tag() {
     let text = tree.text_content();
     assert!(text.contains("Your role Host"));
     assert!(text.contains("Last saved"));
+    assert!(text.contains("2.5 MB kept"));
     assert!(text.contains("Ana You"));
     assert!(text.contains("Ben Player"));
 }

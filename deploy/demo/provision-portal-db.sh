@@ -143,6 +143,12 @@ BEGIN
     EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA %I GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO $portal_runtime_role', v_schema);
     EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA %I GRANT EXECUTE ON FUNCTIONS TO $portal_runtime_role', v_schema);
   END LOOP;
+  -- The campaign overview reads media totals (read only; migration 0058 grants the same on an
+  -- existing database).
+  CREATE SCHEMA IF NOT EXISTS media AUTHORIZATION $portal_migrator_role;
+  GRANT USAGE ON SCHEMA media TO $portal_runtime_role;
+  GRANT SELECT ON ALL TABLES IN SCHEMA media TO $portal_runtime_role;
+  ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA media GRANT SELECT ON TABLES TO $portal_runtime_role;
 END
 \$\$;
 SQL

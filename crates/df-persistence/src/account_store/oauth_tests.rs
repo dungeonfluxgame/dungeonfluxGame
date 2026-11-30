@@ -92,7 +92,10 @@ impl Fixture {
             TimeoutPolicy::NotChecked,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new(
+            [7; 32],
+        )));
         privileged
             .test_batch(super::super::closure_tests::SCHEMA_SQL)
             .await;
@@ -110,6 +113,9 @@ impl Fixture {
         )
         .await
         .unwrap()
+        .with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new(
+            [7; 32],
+        )))
         .with_closure_participant(Arc::new(super::super::closure_tests::TestCampaigns));
         Self {
             admin,

@@ -133,7 +133,7 @@ fn a_real_login_that_is_only_a_member_of_the_service_role_runs_the_flows_and_not
         ));
         assert!(
             service
-                .grant_trial(payer(2), [2; 32], CURRENCY)
+                .grant_trial_to_account(payer(2), [2; 32], CURRENCY)
                 .await
                 .expect("trial")
                 .is_some()

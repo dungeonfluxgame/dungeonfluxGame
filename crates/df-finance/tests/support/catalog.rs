@@ -601,7 +601,10 @@ pub async fn forbidden_account(world: &World) -> Refusal {
 /// trial_grant row: the plan for another payer, rewritten to name the victim.
 pub async fn second_trial(world: &World, service: &mut Service) -> Refusal {
     let victim = payer(9);
-    if let Err(error) = service.grant_trial(victim, [0x77; 32], CURRENCY).await {
+    if let Err(error) = service
+        .grant_trial_to_account(victim, [0x77; 32], CURRENCY)
+        .await
+    {
         return Err(failure("setup trial", error));
     }
     refused(

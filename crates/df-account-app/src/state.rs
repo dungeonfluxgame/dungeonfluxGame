@@ -107,6 +107,10 @@ pub enum Intent {
     UseDevSignIn(usize),
     ResendVerification,
     ChooseAmount(u32),
+    /// The way to pay the customer chose (`PaymentMethod::id`).
+    ChooseMethod(String),
+    /// Give up a locked payment attempt and choose again, with a fresh operation.
+    StartOver,
     ChooseCustomAmount,
     EditPace {
         campaign_id: String,
@@ -157,6 +161,10 @@ pub enum Intent {
     LeaveCampaign,
     OpenLobby,
     PlayNow,
+    /// Play now with this catalog adventure instead of the default.
+    PlayAdventure(String),
+    /// Close the open unstarted table and start this catalog adventure.
+    ReplaceTableWith(String),
     CancelLobby,
     CopyText(String),
     StartSession,
@@ -359,6 +367,13 @@ pub enum Msg {
     TimerFired {
         generation: u64,
     },
+    /// The checkout attempt the browser kept (operation id and amount in cents), if any.
+    Recalled(Option<PendingCheckout>),
+    /// The browser would not start the navigation to the payment page: the form is retryable.
+    LeaveRefused,
+    /// The browser would not keep, read back or drop the checkout attempt (storage refused or the
+    /// kept text was unreadable): a reload cannot be trusted to resume it.
+    ReferenceNotKept,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -369,6 +384,19 @@ pub enum FocusTarget {
     ErrorSummary,
     /// The one-time notice at the top of the page.
     Notice,
+}
+
+/// A checkout attempt the browser keeps while its outcome is unknown: enough to resume the same
+/// operation with the same amount and the way to pay the customer chose, for the same person.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingCheckout {
+    pub operation: String,
+    pub amount_cents: u32,
+    /// The way to pay chosen (`PaymentMethod::id`), when more than one was offered.
+    pub method: Option<String>,
+    /// Who the attempt belongs to (the signed-in email), so another person in the same tab never
+    /// resumes it.
+    pub account: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -387,6 +415,27 @@ pub enum Effect {
     Leave(String),
     /// Abort every request still in flight and clear timers (navigation).
     CancelPending,
+    /// Keep this checkout attempt in the browser until its outcome is known, so a reload resumes
+    /// the same operation (and so the same server-side checkout) instead of starting another.
+    Remember {
+        attempt: PendingCheckout,
+    },
+    /// Drop the kept checkout attempt: its outcome is known. With `checkout`, only an attempt
+    /// bound to exactly that checkout is dropped, so resolving one return never erases another
+    /// attempt; without, whichever is kept (the attempt just refused for good).
+    Forget {
+        checkout: Option<String>,
+    },
+    /// Tie the kept checkout attempt to the checkout the server issued for it, so a return for
+    /// that checkout (and no other) finds it.
+    Bind {
+        checkout: String,
+    },
+    /// Read the kept checkout attempt back (`Msg::Recalled`). With `checkout`, only an attempt
+    /// bound to that checkout comes back; without, whichever attempt is kept.
+    Recall {
+        checkout: Option<String>,
+    },
     After {
         generation: u64,
         delay_ms: u32,
@@ -460,6 +509,11 @@ pub struct Model {
     sent_to: Option<String>,
     pub play_now: Submit,
     pub play_operation: Remote<String>,
+    /// The adventure the last named Play button asked for, kept to offer replacing an open table.
+    pub play_adventure: Option<String>,
+    /// The open lobby the last Play now asked to close for `play_adventure`, kept after an unknown
+    /// result so the host can repeat that destructive confirmation under the same operation key.
+    pub play_replace: Option<String>,
 }
 
 impl Default for Model {
@@ -476,6 +530,8 @@ impl Default for Model {
             sent_to: None,
             play_now: Submit::Idle,
             play_operation: Remote::Loading,
+            play_adventure: None,
+            play_replace: None,
         }
     }
 }
@@ -531,6 +587,12 @@ impl Model {
                 Vec::new()
             }
             Msg::TimerFired { generation } if generation == self.generation => self.timer_fired(),
+            Msg::ReferenceNotKept => {
+                self.credit_reference_not_kept();
+                Vec::new()
+            }
+            Msg::Recalled(pending) => self.credit_recalled(pending),
+            Msg::LeaveRefused => self.credit_leave_refused(),
             Msg::Replied { .. } | Msg::OperationIssued { .. } | Msg::TimerFired { .. } => {
                 Vec::new()
             }
@@ -558,7 +620,11 @@ impl Model {
                 self.notice = None;
                 self.navigate(route, History::Push)
             }
-            Intent::PlayNow => self.play_now_intent(),
+            Intent::PlayNow => self.play_now_intent(None, false),
+            Intent::PlayAdventure(adventure_id) => self.play_now_intent(Some(adventure_id), false),
+            Intent::ReplaceTableWith(adventure_id) => {
+                self.play_now_intent(Some(adventure_id), true)
+            }
             Intent::Retry => {
                 if matches!(self.screen, Screen::BootFailed(_)) {
                     self.screen = Screen::Booting;
@@ -655,6 +721,9 @@ impl Model {
         let operation = Remote::from_result(result);
         match (&mut self.screen, slot) {
             (Screen::SignUp(form), _) => form.operation = operation,
+            // A resumed attempt keeps its remembered operation id; a fresh one would start a
+            // second checkout.
+            (Screen::AddCredit(form), _) if form.locked_cents.is_some() => {}
             (Screen::AddCredit(form), _) => form.operation = operation,
             (Screen::Dashboard(_) | Screen::PlaySessions(_), OperationSlot::Primary) => {
                 self.play_operation = operation

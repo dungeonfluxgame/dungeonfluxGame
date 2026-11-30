@@ -183,26 +183,14 @@ async fn an_ownership_transfer_revokes_the_old_owner_principal_and_leaves_the_ho
         refusal_of(
             world
                 .store
-                .archive_campaign(
-                    owner,
-                    campaign.id,
-                    "The Sunken Bell".into(),
-                    false,
-                    world.now()
-                )
+                .archive_campaign(owner, campaign.id, "The Sunken Bell".into(), world.now())
                 .await
         ),
         Refusal::OwnerOnly
     );
     world
         .store
-        .archive_campaign(
-            guest,
-            campaign.id,
-            "The Sunken Bell".into(),
-            false,
-            world.now(),
-        )
+        .archive_campaign(guest, campaign.id, "The Sunken Bell".into(), world.now())
         .await
         .unwrap();
     world.cleanup().await;
@@ -369,13 +357,7 @@ async fn acceptance_reverifies_revision_expiry_and_the_account() {
     let stale = propose().await.unwrap();
     world
         .store
-        .archive_campaign(
-            owner,
-            campaign.id,
-            "The Sunken Bell".into(),
-            false,
-            world.now(),
-        )
+        .archive_campaign(owner, campaign.id, "The Sunken Bell".into(), world.now())
         .await
         .unwrap();
     world

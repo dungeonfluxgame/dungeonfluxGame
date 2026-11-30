@@ -344,22 +344,52 @@ pub fn control(element: &Element) -> Control {
     }
 }
 
-/// The checkout page of the payment provider; the only address outside the app the person is sent
-/// to.
-const CHECKOUT_PREFIX: &str = "https://checkout.stripe.com/";
+/// Which modes of the app a checkout host may be reached in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CheckoutModes {
+    Live,
+    Test,
+    Both,
+}
 
-/// Whether the app may navigate the whole page to `url`: a path inside this site or the hosted
-/// checkout page. A second slash, a backslash or any control character could turn a path into
-/// another site (`//host`, `/\host`, a tab inside `//`), so they are refused.
-pub fn is_allowed_destination(url: &str) -> bool {
+/// The hosted checkout pages of the payment processors: the only hosts outside the app the person
+/// is sent to. One row per host; adding a processor is adding a row. Stripe uses one host in both
+/// modes; PayPal has a sandbox host (test mode) and a live one.
+pub const CHECKOUT_HOSTS: &[(&str, CheckoutModes)] = &[
+    ("checkout.stripe.com", CheckoutModes::Both),
+    ("www.paypal.com", CheckoutModes::Live),
+    ("www.sandbox.paypal.com", CheckoutModes::Test),
+];
+
+/// Whether the app may navigate the whole page to `url`: a path inside this site, or a page on a
+/// host of [`CHECKOUT_HOSTS`] that serves the current mode (`https`, the exact host, no port or
+/// user info, and a path). A second slash, a backslash or any control character could turn a path
+/// into another site (`//host`, `/\host`, a tab inside `//`), so they are refused.
+pub fn is_allowed_destination(url: &str, is_test_mode: bool) -> bool {
     if url
         .chars()
         .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
     {
         return false;
     }
-    let is_site_path = url.starts_with('/') && !url.starts_with("//");
-    is_site_path || (url.starts_with(CHECKOUT_PREFIX) && url.len() > CHECKOUT_PREFIX.len())
+    if url.starts_with('/') {
+        return !url.starts_with("//");
+    }
+    let Some((host, path)) = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    !path.is_empty()
+        && CHECKOUT_HOSTS.iter().any(|(allowed, modes)| {
+            *allowed == host
+                && match modes {
+                    CheckoutModes::Both => true,
+                    CheckoutModes::Live => !is_test_mode,
+                    CheckoutModes::Test => is_test_mode,
+                }
+        })
 }
 
 #[cfg(test)]

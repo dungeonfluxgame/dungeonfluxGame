@@ -108,8 +108,10 @@ fn invitation() -> PendingInvitation {
 
 fn dashboard_screen() -> DashboardScreen {
     DashboardScreen {
+        trial_polls: 0,
         overview: Remote::Ready(overview(active_trial())),
         campaigns: Remote::Ready(DashboardView {
+            adventures: Vec::new(),
             campaigns: vec![
                 card("Keep", Some("session-1"), false),
                 card("Mines", None, true),
@@ -153,6 +155,10 @@ fn dashboard_screen() -> DashboardScreen {
 fn offers() -> CreditOffers {
     CreditOffers {
         is_test_mode: false,
+        methods: vec![crate::wire::PaymentMethod {
+            id: "stripe".to_owned(),
+            label: "Card".to_owned(),
+        }],
         preset_amounts_cents: vec![1000, 2000, 5000],
         custom_minimum_cents: 500,
         custom_maximum_cents: 50_000,
@@ -161,11 +167,14 @@ fn offers() -> CreditOffers {
 
 fn credit_screen() -> CreditForm {
     CreditForm {
+        locked_cents: None,
+        reference_not_kept: false,
         offers: Remote::Ready(offers()),
         choice: None,
         custom: String::new(),
         operation: Remote::Ready("op-credit".to_owned()),
         submit: Submit::Idle,
+        method: Some("stripe".to_owned()),
     }
 }
 
@@ -176,6 +185,7 @@ fn checkout(status: CheckoutStatus) -> CreditReturn {
             checkout_id: "checkout-1".to_owned(),
             amount_cents: 2000,
             status,
+            taken_back_cents: 0,
         }),
         polls: 0,
     }
@@ -506,10 +516,12 @@ fn dashboard_says_the_trial_state_in_plain_words() {
             },
             "You have used all $10.00 of your free play credit.",
         ),
+        (TrialView::Pending, "Your free play credit is being added."),
         (
-            TrialView::NotEligible,
-            "This email address already received free play credit on another account",
+            TrialView::Delayed,
+            "Your free play credit could not be added yet",
         ),
+        (TrialView::NotEligible, "already received free play credit"),
     ];
     for (trial, expected) in cases {
         let mut screen = dashboard_screen();
@@ -675,6 +687,9 @@ fn dashboard_puts_resume_first_and_shows_the_catalog_price_and_limit() {
             && node
                 .text_content()
                 .contains("Charged only while the game runs")
+            && node.text_content().contains(
+                "Pressing Play now approves using your credit at this price and spending limit"
+            )
     );
     let links = node.elements();
     let resume_position = links
@@ -694,6 +709,7 @@ fn dashboard_reserves_the_top_resume_action_for_the_host() {
     campaign.role = CampaignRole::Player;
     let mut screen = dashboard_screen();
     screen.campaigns = Remote::Ready(DashboardView {
+        adventures: Vec::new(),
         campaigns: vec![campaign],
         can_create: true,
     });
@@ -702,16 +718,61 @@ fn dashboard_reserves_the_top_resume_action_for_the_host() {
 }
 
 #[test]
-fn new_play_now_uses_game_defaults_and_leaves_game_settings_in_the_launcher() {
+fn new_play_now_points_to_the_funds_page_for_price_and_approval() {
     let mut screen = dashboard_screen();
     screen.campaigns = Remote::Ready(DashboardView {
+        adventures: Vec::new(),
         campaigns: Vec::new(),
         can_create: true,
     });
     let node = render(Screen::Dashboard(screen));
     let text = node.text_content();
-    assert!(text.contains("Play now starts or resumes your campaign."));
-    assert!(text.contains("Game settings live in the launcher."));
+    assert!(text.contains("Play now opens a table."));
+    assert!(text.contains("Funds page"));
+}
+
+#[test]
+fn dashboard_lists_the_catalog_adventures_with_titles_pictures_and_a_play_button() {
+    let adventure = |id: &str, name: &str, max_seats: u8| crate::wire_campaign::AdventureOption {
+        adventure_id: id.to_owned(),
+        name: name.to_owned(),
+        summary: format!("About {name}."),
+        picture_url: format!("/app/assets/adventures/{id}.webp"),
+        min_seats: 1,
+        max_seats,
+        is_default: id == "explore",
+        ratings: Vec::new(),
+        rules_text: String::new(),
+    };
+    let mut model = model_with(Screen::Dashboard(dashboard_screen()), true);
+    model.play_operation = Remote::Ready("play".to_owned());
+    if let Screen::Dashboard(screen) = &mut model.screen {
+        screen.campaigns = Remote::Ready(DashboardView {
+            adventures: vec![
+                adventure("explore", "Free Roam", 1),
+                adventure("town-to-tomb", "Town to Tomb", 2),
+            ],
+            campaigns: Vec::new(),
+            can_create: true,
+        });
+    }
+    let node = view(&model);
+    let text = node.text_content();
+    assert!(text.contains("Free Roam") && text.contains("About Town to Tomb."));
+    assert!(text.contains("1 to 2 players") && text.contains("1 player"));
+    assert!(node.elements().iter().any(|element| element.tag == "img"
+        && element.attribute("src") == Some("/app/assets/adventures/town-to-tomb.webp")));
+    let play = find_button(&node, "Play Town to Tomb").expect("a play button");
+    assert_eq!(
+        play.on_click,
+        Some(Intent::PlayAdventure("town-to-tomb".to_owned()))
+    );
+    // Each card says, beside its own button, that pressing it approves nothing.
+    assert_eq!(
+        text.matches("Opens this table. No credit is used until you approve its price.")
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -727,6 +788,7 @@ fn dashboard_keeps_play_now_available_without_a_wizard_catalog() {
     model.play_operation = Remote::Ready("play".to_owned());
     if let Screen::Dashboard(screen) = &mut model.screen {
         screen.campaigns = Remote::Ready(DashboardView {
+            adventures: Vec::new(),
             campaigns: Vec::new(),
             can_create: true,
         });
@@ -735,10 +797,7 @@ fn dashboard_keeps_play_now_available_without_a_wizard_catalog() {
     assert!(
         find_button(&node, "Play now").is_some_and(|button| button.attribute("disabled").is_none())
     );
-    assert!(
-        node.text_content()
-            .contains("Game settings live in the launcher.")
-    );
+    assert!(node.text_content().contains("Funds page"));
 }
 
 fn asset_row(kind: crate::wire::AssetKind, thumbnail_url: Option<&str>) -> crate::wire::AssetRow {
@@ -845,6 +904,7 @@ fn asset_thumbnail_styles_stack_the_image_over_the_fallback() {
 fn dashboard_with_no_campaigns_shows_the_empty_state_and_a_room_code_link() {
     let mut screen = dashboard_screen();
     screen.campaigns = Remote::Ready(DashboardView {
+        adventures: Vec::new(),
         campaigns: Vec::new(),
         can_create: true,
     });
@@ -1069,18 +1129,19 @@ fn add_credit_refusal_shows_the_summary_and_keeps_what_was_typed() {
 #[test]
 fn payment_return_says_each_status_with_the_shared_sentences() {
     let cases = [
-        (
-            CheckoutStatus::Pending,
-            "We are waiting for your card company to confirm the payment.",
-        ),
+        (CheckoutStatus::Pending, "We're confirming your payment."),
         (CheckoutStatus::Paid, "Your credit has been added."),
         (
+            CheckoutStatus::OnHold,
+            "Your credit is on hold while this payment is under review.",
+        ),
+        (
             CheckoutStatus::Failed,
-            "The payment did not go through, and nothing was charged.",
+            "The payment was not completed, or it was taken back by your card company.",
         ),
         (
             CheckoutStatus::Cancelled,
-            "You cancelled the payment. Nothing was charged.",
+            "You cancelled the payment. Nothing has been charged.",
         ),
         (
             CheckoutStatus::Expired,
@@ -1092,6 +1153,19 @@ fn payment_return_says_each_status_with_the_shared_sentences() {
         assert!(has_text(&node, sentence), "missing: {sentence}");
         assert_one_heading(&node);
     }
+}
+
+#[test]
+fn a_paid_checkout_part_of_which_was_taken_back_says_how_much_remains() {
+    let mut screen = checkout(CheckoutStatus::Paid);
+    if let Remote::Ready(view) = &mut screen.status {
+        view.taken_back_cents = 500;
+    }
+    let node = render(Screen::CreditReturn(screen));
+    assert!(has_text(
+        &node,
+        "$5.00 of this payment was refunded or taken back by your card company or PayPal; $15.00 of the credit remains."
+    ));
 }
 
 #[test]
@@ -2104,4 +2178,79 @@ fn customer_screens_use_no_jargon_for_credit() {
             assert!(!words.contains(word), "a screen says {word}");
         }
     }
+}
+
+#[test]
+fn the_replace_offer_shows_only_for_a_lobby_that_has_not_started() {
+    let conflict = |started: bool| {
+        let mut model = model_with(Screen::Dashboard(dashboard_screen()), true);
+        model.play_operation = Remote::Ready("play".to_owned());
+        model.play_adventure = Some("town-to-tomb".to_owned());
+        model.play_now = crate::state::Submit::Refused(crate::wire::ApiError::refused(
+            crate::wire::Refusal::TableAlreadyOpen,
+        ));
+        if let Screen::Dashboard(screen) = &mut model.screen
+            && let Remote::Ready(lobby) = &mut screen.resume_lobby
+        {
+            lobby.has_started = started;
+        }
+        view(&model).text_content()
+    };
+    assert!(conflict(false).contains("Close the open table and start"));
+    assert!(!conflict(true).contains("Close the open table and start"));
+}
+
+#[test]
+fn a_locked_credit_attempt_shows_its_original_amount_without_amount_choices() {
+    let mut screen = credit_screen();
+    screen.locked_cents = Some(2000);
+    let node = render(Screen::AddCredit(screen));
+    assert!(has_text(&node, "Your payment of $20 is already started"));
+    assert!(input_for(&node, Field::CustomAmount).is_none());
+}
+
+#[test]
+fn a_credit_form_says_when_the_browser_would_not_keep_the_reference() {
+    let mut screen = credit_screen();
+    assert!(!has_text(
+        &render(Screen::AddCredit(screen.clone())),
+        "would not keep a reference"
+    ));
+    screen.reference_not_kept = true;
+    assert!(has_text(
+        &render(Screen::AddCredit(screen)),
+        "would not keep a reference"
+    ));
+}
+
+#[test]
+fn failed_payment_copy_promises_no_refund_and_cancelled_says_nothing_was_charged() {
+    let failed = crate::copy::checkout_status(CheckoutStatus::Failed);
+    assert!(!failed.fix.contains("is returned"));
+    assert!(failed.fix.contains("contact support"));
+    assert!(
+        crate::copy::checkout_status(CheckoutStatus::Cancelled)
+            .what
+            .contains("Nothing has been charged")
+    );
+}
+
+#[test]
+fn the_credit_form_offers_each_way_to_pay_and_says_when_there_is_none() {
+    let mut screen = credit_screen();
+    let mut two = offers();
+    two.methods.push(crate::wire::PaymentMethod {
+        id: "paypal".to_owned(),
+        label: "PayPal".to_owned(),
+    });
+    screen.offers = Remote::Ready(two);
+    screen.method = None;
+    let node = render(Screen::AddCredit(screen.clone()));
+    assert!(has_text(&node, "Pay with"));
+    assert!(has_text(&node, "PayPal"));
+    let mut none = offers();
+    none.methods.clear();
+    screen.offers = Remote::Ready(none);
+    let node = render(Screen::AddCredit(screen));
+    assert!(has_text(&node, "Payment is unavailable right now"));
 }

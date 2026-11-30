@@ -347,17 +347,10 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             fee_micro_dollars,
             now_ms: self.clock.now_ms(),
         };
-        self.run_flow(
-            "dispute_open",
-            json!({"lot": lot.hex(), "processor": processor, "dispute_ref": dispute_ref}),
-            |document| {
-                let Some(snapshot) = parse_dispute_snapshot(document)? else {
-                    return Err(FinanceError::Stale);
-                };
-                plan_dispute_open(&snapshot, &request).map_err(FinanceError::Dispute)
-            },
-        )
-        .await
+        let transaction = Self::start(&mut self.client).await?;
+        let committed = Self::open_dispute_in(&transaction, lot, &request).await?;
+        transaction.commit().await?;
+        Ok(committed)
     }
 
     /// 14.2: closes an open dispute as won or lost for the given taken amount.
@@ -376,22 +369,139 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             outcome,
             now_ms: self.clock.now_ms(),
         };
-        self.run_flow(
-            "dispute_close",
-            json!({"lot": lot.hex(), "processor": processor, "dispute_ref": dispute_ref}),
-            |document| {
-                let Some(snapshot) = parse_dispute_snapshot(document)? else {
-                    return Err(FinanceError::Stale);
-                };
-                let mut plan =
-                    plan_dispute_close(&snapshot, &request).map_err(FinanceError::Dispute)?;
-                if let Some(plan) = &mut plan {
-                    restore_manual_refunds(document, plan)?;
-                }
-                Ok(plan)
-            },
+        let transaction = Self::start(&mut self.client).await?;
+        let committed = Self::close_dispute_in(&transaction, lot, &request).await?;
+        transaction.commit().await?;
+        Ok(committed)
+    }
+
+    /// [`Self::open_dispute`] inside a transaction the caller owns, so a purchase and its
+    /// restrictions can commit together.
+    pub(crate) async fn open_dispute_in(
+        transaction: &tokio_postgres::Transaction<'_>,
+        lot: LotId,
+        request: &DisputeOpenRequest,
+    ) -> Result<Option<Committed>, FinanceError> {
+        let document = Self::lock(
+            transaction,
+            "dispute_open",
+            json!({"lot": lot.hex(), "processor": request.processor, "dispute_ref": request.dispute_ref}),
         )
-        .await
+        .await?;
+        let Some(snapshot) = parse_dispute_snapshot(&document)? else {
+            return Err(FinanceError::Stale);
+        };
+        match plan_dispute_open(&snapshot, request).map_err(FinanceError::Dispute)? {
+            Some(plan) => Ok(Some(Self::commit_plan(transaction, &plan).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Books a refund the processor already paid, inside a transaction the caller owns: debits
+    /// what the lot's available credit can cover and records it on the lot. `Ok(None)` when the
+    /// observation was already booked or nothing is available to take. The lock is the lot's
+    /// dispute flow (the same rows), so no other flow changes the lot meanwhile.
+    pub(crate) async fn external_refund_in(
+        transaction: &tokio_postgres::Transaction<'_>,
+        lot: LotId,
+        request: &df_commerce::external_refund::ExternalRefundRequest,
+    ) -> Result<Option<Committed>, FinanceError> {
+        let key = business_key(
+            "external_refund",
+            &[request.processor.as_bytes(), request.refund_ref.as_bytes()],
+        );
+        let document = Self::lock(
+            transaction,
+            "dispute_open",
+            json!({"lot": lot.hex(), "processor": request.processor, "dispute_ref": request.refund_ref}),
+        )
+        .await?;
+        let booked = transaction
+            .query_opt(
+                "SELECT 1 FROM finance.journal_entry WHERE business_key = $1",
+                &[&&key[..]],
+            )
+            .await?
+            .is_some();
+        if booked {
+            return Ok(None);
+        }
+        let Some(snapshot) = parse_dispute_snapshot(&document)? else {
+            return Err(FinanceError::Stale);
+        };
+        match df_commerce::external_refund::plan_external_refund(&snapshot, request)
+            .map_err(FinanceError::Dispute)?
+        {
+            Some(plan) => Ok(Some(Self::commit_plan(transaction, &plan).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Returns what a corrected dispute outcome gives back, inside a transaction the caller owns:
+    /// books the compensating entry against the loss's own dispute. `Ok(None)` when it was
+    /// already booked or the loss took no credit that can be returned.
+    pub(crate) async fn correct_dispute_in(
+        transaction: &tokio_postgres::Transaction<'_>,
+        lot: LotId,
+        request: &df_commerce::dispute_correction::DisputeCorrectionRequest,
+    ) -> Result<Option<Committed>, FinanceError> {
+        let key = business_key(
+            "dispute_correction",
+            &[
+                request.processor.as_bytes(),
+                request.dispute_ref.as_bytes(),
+                request.correction_key.as_bytes(),
+            ],
+        );
+        let document = Self::lock(
+            transaction,
+            "dispute_close",
+            json!({"lot": lot.hex(), "processor": request.processor, "dispute_ref": request.dispute_ref}),
+        )
+        .await?;
+        let booked = transaction
+            .query_opt(
+                "SELECT 1 FROM finance.journal_entry WHERE business_key = $1",
+                &[&&key[..]],
+            )
+            .await?
+            .is_some();
+        if booked {
+            return Ok(None);
+        }
+        let Some(snapshot) = parse_dispute_snapshot(&document)? else {
+            return Err(FinanceError::Stale);
+        };
+        match df_commerce::dispute_correction::plan_dispute_correction(&snapshot, request)
+            .map_err(FinanceError::Dispute)?
+        {
+            Some(plan) => Ok(Some(Self::commit_plan(transaction, &plan).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::close_dispute`] inside a transaction the caller owns.
+    pub(crate) async fn close_dispute_in(
+        transaction: &tokio_postgres::Transaction<'_>,
+        lot: LotId,
+        request: &DisputeCloseRequest,
+    ) -> Result<Option<Committed>, FinanceError> {
+        let document = Self::lock(
+            transaction,
+            "dispute_close",
+            json!({"lot": lot.hex(), "processor": request.processor, "dispute_ref": request.dispute_ref}),
+        )
+        .await?;
+        let Some(snapshot) = parse_dispute_snapshot(&document)? else {
+            return Err(FinanceError::Stale);
+        };
+        let Some(mut plan) =
+            plan_dispute_close(&snapshot, request).map_err(FinanceError::Dispute)?
+        else {
+            return Ok(None);
+        };
+        restore_manual_refunds(&document, &mut plan)?;
+        Ok(Some(Self::commit_plan(transaction, &plan).await?))
     }
 }
 

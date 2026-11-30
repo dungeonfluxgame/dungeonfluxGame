@@ -155,6 +155,7 @@ pub(in crate::view) fn overview(screen: &CampaignScreen, offset_east_minutes: i3
         .child(facts(vec![
             fact("Your role", copy::role_name(overview.my_role)),
             fact("Last saved", last_saved),
+            fact("Stored media", storage_text(overview.storage)),
         ]))
         .child(sections.child(leave_panel(screen, &overview.name, is_busy)))
         .into()
@@ -411,4 +412,19 @@ fn leave_panel(screen: &CampaignScreen, campaign_name: &str, is_busy: bool) -> E
                 false,
             ),
         ]))
+}
+
+/// The media storage fact: totals from the media service, or that they cannot be read now.
+fn storage_text(storage: crate::wire_campaign::StorageView) -> String {
+    match storage {
+        crate::wire_campaign::StorageView::Known {
+            committed_bytes,
+            reserved_bytes,
+        } => format!(
+            "{:.1} MB kept, {:.1} MB being made",
+            committed_bytes as f64 / 1_000_000.0,
+            reserved_bytes as f64 / 1_000_000.0
+        ),
+        crate::wire_campaign::StorageView::Unavailable => "Not available right now".to_owned(),
+    }
 }

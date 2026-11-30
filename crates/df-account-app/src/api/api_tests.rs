@@ -39,6 +39,7 @@ fn an_unreadable_failure_maps_by_status_and_a_lost_mutation_is_unknown() {
     let checkout = ApiCall::CreateCheckout(CreateCheckoutRequest {
         amount_cents: 2000,
         operation: "op".to_owned(),
+        method: None,
     });
     assert_eq!(
         checkout.lost(),

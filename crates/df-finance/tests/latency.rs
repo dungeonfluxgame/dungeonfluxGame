@@ -89,7 +89,7 @@ fn lock_flow_and_admission_and_settlement_stay_within_the_budget() {
                     .expect("purchase");
             }
             service
-                .grant_trial(payer(tag), [tag; 32], support::world::CURRENCY)
+                .grant_trial_to_account(payer(tag), [tag; 32], support::world::CURRENCY)
                 .await
                 .expect("trial");
             service

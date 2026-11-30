@@ -9,11 +9,15 @@ use df_types::{AccountId, saturating_millis};
 use crate::{
     closure::CompletionOutcome,
     ports::AccountStore,
-    records::RetentionCutoffs,
+    records::{IdentityDeletion, RetentionCutoffs},
     service::{
-        PROVIDER_DEADLINE, RETENTION_INTERVAL, STORE_DEADLINE, Shared, account_label, audit,
+        ProviderDeletion, RETENTION_INTERVAL, STORE_DEADLINE, Shared, account_label, audit,
+        delete_provider_user,
     },
 };
+
+/// Unconfirmed orphan deletions retried per retention pass.
+const ORPHANS_PER_PASS: u32 = 20;
 
 /// Due accounts closed out per retention pass; the rest wait for the next.
 const ACCOUNTS_PER_PASS: u32 = 20;
@@ -54,6 +58,7 @@ pub(crate) async fn run<S: AccountStore, M>(shared: Arc<Shared<S, M>>) {
 /// general cleanup. Failures are per account: it is audited and skipped, and the pass goes on.
 pub(crate) async fn pass<S: AccountStore, M>(shared: &Shared<S, M>) {
     close_out_due_accounts(shared).await;
+    recover_orphan_deletions(shared).await;
     let cutoffs = cutoffs(shared.clock.now_ms(), shared.tunables.sessions.idle);
     match tokio::time::timeout(STORE_DEADLINE, shared.store.purge(cutoffs)).await {
         Ok(Ok(counts)) => audit(
@@ -75,23 +80,23 @@ pub(crate) async fn pass<S: AccountStore, M>(shared: &Shared<S, M>) {
 /// provider's user (deleted, and its link dropped, only for an account that passed), then the
 /// account's personal data.
 async fn close_out_due_accounts<S: AccountStore, M>(shared: &Shared<S, M>) {
-    let due = match tokio::time::timeout(
-        STORE_DEADLINE,
-        shared
-            .store
-            .due_closures(shared.clock.now_ms(), ACCOUNTS_PER_PASS),
-    )
-    .await
-    {
-        Ok(Ok(due)) => due,
-        Ok(Err(_)) | Err(_) => {
-            audit(
-                "account.closure_completion",
-                "ACCOUNT closure_completion_failed reason=store_unavailable".to_owned(),
-            );
-            return;
-        }
+    let after = shared.closure_cursor.lock().map_or(None, |cursor| *cursor);
+    let mut due = match due_closures(shared, after).await {
+        Some(due) => due,
+        None => return,
     };
+    if due.is_empty() && after.is_some() {
+        due = match due_closures(shared, None).await {
+            Some(due) => due,
+            None => return,
+        };
+    }
+    // The next pass continues after this batch, so a blocked account cannot hold up the rest.
+    if let Ok(mut cursor) = shared.closure_cursor.lock() {
+        *cursor = (due.len() == ACCOUNTS_PER_PASS as usize)
+            .then(|| due.last().copied())
+            .flatten();
+    }
     for account in due {
         let outcome = close_out(shared, account).await;
         audit(
@@ -128,6 +133,27 @@ async fn close_out<S: AccountStore, M>(shared: &Shared<S, M>, account: AccountId
     }
 }
 
+/// What retention found for one provider subject of a closing account.
+#[derive(Clone, Copy)]
+enum Found {
+    Deleted,
+    Unknown,
+    NotOurs,
+    Busy,
+}
+
+impl Found {
+    /// The audit value (`telemetry.rs` `PROVIDER_USERS`).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Deleted => "deleted",
+            Self::Unknown => "unknown",
+            Self::NotOurs => "not_ours",
+            Self::Busy => "busy",
+        }
+    }
+}
+
 /// Deletes the account's provider users and drops their links. `false` when any is kept (a
 /// provider failure, or a store failure dropping the link): the account is retried next pass.
 async fn delete_provider_users<S: AccountStore, M>(
@@ -137,28 +163,72 @@ async fn delete_provider_users<S: AccountStore, M>(
     let Some(provider) = shared.identity.erased() else {
         return true;
     };
-    let identities =
+    let mut identities =
         match tokio::time::timeout(STORE_DEADLINE, shared.store.identities_of(account)).await {
             Ok(Ok(identities)) => identities,
             Ok(Err(_)) | Err(_) => return false,
         };
+    match tokio::time::timeout(
+        STORE_DEADLINE,
+        shared.store.reconciled_identities_of(account),
+    )
+    .await
+    {
+        Ok(Ok(set_aside)) => identities.extend(set_aside),
+        Ok(Err(_)) | Err(_) => return false,
+    }
     for (kind, subject) in identities {
-        let deleted = tokio::time::timeout(PROVIDER_DEADLINE, provider.delete_user(&subject)).await;
-        let unlinked = matches!(deleted, Ok(Ok(())))
+        // The claim fences the subject against every writer before the provider user is deleted.
+        // A subject another account now holds (one an upgrade set aside, linked since) is not
+        // ours to delete, so only our record of it is dropped; one another worker is deleting is
+        // left to that worker and retried next pass.
+        let claim = tokio::time::timeout(
+            STORE_DEADLINE,
+            shared.store.claim_identity_deletion(
+                Some(account),
+                kind,
+                &subject,
+                shared.clock.now_ms(),
+            ),
+        )
+        .await;
+        let (outcome, generation) = match claim {
+            Ok(Ok(IdentityDeletion::Ours { generation })) => (
+                match delete_provider_user(provider.as_ref(), &subject).await {
+                    ProviderDeletion::Done => Found::Deleted,
+                    ProviderDeletion::Unknown => Found::Unknown,
+                },
+                Some(generation),
+            ),
+            Ok(Ok(IdentityDeletion::HeldByAnother)) => (Found::NotOurs, None),
+            Ok(Ok(IdentityDeletion::Busy)) => (Found::Busy, None),
+            // Reopened, or not yet due: nothing of this account is deleted, and its records stay.
+            Ok(Ok(IdentityDeletion::NotDue)) => return false,
+            Ok(Err(_)) | Err(_) => return false,
+        };
+        // Only a confirmed deletion (or a subject that was never ours) drops the record, and the
+        // claim then stays as a tombstone for any login still holding the subject. A completion
+        // whose claim a successor took over is stale and removes nothing. An unknown outcome
+        // keeps the fence until the lease passes and a later pass asks again.
+        let unlinked = matches!(outcome, Found::Deleted | Found::NotOurs)
             && matches!(
                 tokio::time::timeout(
                     STORE_DEADLINE,
-                    shared.store.unlink_identity(account, kind, &subject),
+                    shared
+                        .store
+                        .unlink_identity(account, kind, &subject, generation),
                 )
                 .await,
-                Ok(Ok(()))
+                Ok(Ok(true))
             );
         audit(
             "account.provider_user_deleted",
             format!(
-                "ACCOUNT provider_user_deleted account={} provider={} done={unlinked}",
+                "ACCOUNT provider_user_deleted account={} provider={} provider_user={} \
+                 unlinked={unlinked}",
                 account_label(account),
-                kind.label()
+                kind.label(),
+                outcome.label()
             ),
         );
         if !unlinked {
@@ -166,4 +236,78 @@ async fn delete_provider_users<S: AccountStore, M>(
         }
     }
     true
+}
+
+/// The next batch of accounts due to close out after `after`; `None` when the store failed.
+async fn due_closures<S: AccountStore, M>(
+    shared: &Shared<S, M>,
+    after: Option<AccountId>,
+) -> Option<Vec<AccountId>> {
+    match tokio::time::timeout(
+        STORE_DEADLINE,
+        shared
+            .store
+            .due_closures(shared.clock.now_ms(), ACCOUNTS_PER_PASS, after),
+    )
+    .await
+    {
+        Ok(Ok(due)) => Some(due),
+        Ok(Err(_)) | Err(_) => {
+            audit(
+                "account.closure_completion",
+                "ACCOUNT closure_completion_failed reason=store_unavailable".to_owned(),
+            );
+            None
+        }
+    }
+}
+
+/// Provider users no account records whose deletion was claimed and never confirmed (the answer
+/// was lost, or the worker stopped) are deleted again; deleting a user that is already gone
+/// succeeds, which confirms the claim.
+async fn recover_orphan_deletions<S: AccountStore, M>(shared: &Shared<S, M>) {
+    let Some(provider) = shared.identity.erased() else {
+        return;
+    };
+    let now_ms = shared.clock.now_ms();
+    let lapsed = match tokio::time::timeout(
+        STORE_DEADLINE,
+        shared.store.lapsed_orphan_claims(now_ms, ORPHANS_PER_PASS),
+    )
+    .await
+    {
+        Ok(Ok(lapsed)) => lapsed,
+        Ok(Err(_)) | Err(_) => return,
+    };
+    for (kind, subject) in lapsed {
+        let claim = tokio::time::timeout(
+            STORE_DEADLINE,
+            shared
+                .store
+                .claim_identity_deletion(None, kind, &subject, now_ms),
+        )
+        .await;
+        let Ok(Ok(IdentityDeletion::Ours { generation })) = claim else {
+            continue;
+        };
+        let confirmed = delete_provider_user(provider.as_ref(), &subject).await
+            == ProviderDeletion::Done
+            && matches!(
+                tokio::time::timeout(
+                    STORE_DEADLINE,
+                    shared
+                        .store
+                        .confirm_identity_deletion(kind, &subject, generation),
+                )
+                .await,
+                Ok(Ok(true))
+            );
+        audit(
+            "account.orphan_deletion_recovered",
+            format!(
+                "ACCOUNT orphan_deletion_recovered provider={} confirmed={confirmed}",
+                kind.label()
+            ),
+        );
+    }
 }

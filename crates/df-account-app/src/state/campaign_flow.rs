@@ -11,8 +11,8 @@ use crate::{
     wire_campaign::{
         ApproveRequestBody, CampaignDraft, CampaignOverview, CreateInvitationRequest, FundingModel,
         InvitationCreated, InvitationKind, InvitePreview, JoinAcceptRequest, JoinMode,
-        JoinRequested, LobbyView, OperationRequest, RoomCodeJoinRequest, RoomCodeLookupRequest,
-        SaveDraftRequest, TokenBody,
+        JoinRequested, LobbyView, OperationRequest, PlayNowRequest, RoomCodeJoinRequest,
+        RoomCodeLookupRequest, SaveDraftRequest, TokenBody,
     },
 };
 
@@ -441,6 +441,7 @@ impl Model {
                     session_id: screen.session_id.clone(),
                     request: crate::wire_campaign::HostConsentRequest {
                         price_version: quote.price_version,
+                        hourly_micro_dollars: quote.hourly_micro_dollars,
                         cap_micro_dollars: quote.cap_micro_dollars,
                         terms_version: quote.terms_version,
                         operation,
@@ -736,7 +737,61 @@ fn refused(submit: &mut Submit, error: ApiError) -> Vec<Effect> {
 }
 
 impl Model {
-    pub(super) fn play_now_intent(&mut self) -> Vec<Effect> {
+    /// The price the dashboard shows beside Play now: the quote of the host's open table, if one
+    /// is loaded. Consent is recorded only for this quote.
+    fn displayed_quote(&self) -> Option<crate::wire_campaign::SeenQuote> {
+        let Screen::Dashboard(screen) = &self.screen else {
+            return None;
+        };
+        match &screen.resume_lobby {
+            Remote::Ready(lobby) => match lobby.funding_note {
+                crate::wire_campaign::FundingNote::HostCredit(quote) => {
+                    Some(crate::wire_campaign::SeenQuote {
+                        session_id: lobby.session_id.clone(),
+                        price_version: quote.price_version,
+                        hourly_micro_dollars: quote.hourly_micro_dollars,
+                        cap_micro_dollars: quote.cap_micro_dollars,
+                        terms_version: quote.terms_version,
+                    })
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(super) fn play_now_intent(
+        &mut self,
+        adventure_id: Option<String>,
+        replace_open_table: bool,
+    ) -> Vec<Effect> {
+        // Replacing names the exact lobby the dashboard offered to close, or, when the same
+        // replacement was sent and its result is unknown, that same lobby again (the old lobby may
+        // be closed by now, so the open table cannot be read from the screen).
+        let repeated = self
+            .play_replace
+            .clone()
+            .filter(|_| self.play_adventure == adventure_id);
+        // A different press while a replacement's result is unknown never reuses its key: the
+        // pending replacement is dropped and a new key is issued (the press is made again).
+        if self.play_replace.is_some()
+            && !self.play_now.is_sending()
+            && !(replace_open_table && repeated.is_some())
+        {
+            self.play_replace = None;
+            self.play_now = Submit::Idle;
+            self.play_operation = Remote::Loading;
+            return vec![self.issue_operation(OperationSlot::Primary)];
+        }
+        let replace_session_id = match (replace_open_table, &self.screen) {
+            (false, _) => None,
+            (true, _) if repeated.is_some() => repeated,
+            (true, Screen::Dashboard(screen)) => match &screen.resume_lobby {
+                Remote::Ready(lobby) => Some(lobby.session_id.clone()),
+                _ => return Vec::new(),
+            },
+            (true, _) => return Vec::new(),
+        };
         if !self.account().is_some_and(|account| account.is_verified) || self.play_now.is_sending()
         {
             return Vec::new();
@@ -745,7 +800,21 @@ impl Model {
             return Vec::new();
         };
         self.play_now = Submit::Sending;
-        vec![self.api(ApiCall::PlayNow(OperationRequest { operation }))]
+        self.play_adventure.clone_from(&adventure_id);
+        self.play_replace.clone_from(&replace_session_id);
+        // Only Play now's own control carries the price and limit it displays; a named adventure
+        // card or a replacement opens the table and never approves credit.
+        let quote = if replace_open_table || adventure_id.is_some() {
+            None
+        } else {
+            self.displayed_quote()
+        };
+        vec![self.api(ApiCall::PlayNow(PlayNowRequest {
+            operation,
+            adventure_id,
+            quote,
+            replace_session_id,
+        }))]
     }
 
     fn play_reply(&mut self, reply: Reply) -> Vec<Effect> {
@@ -814,6 +883,7 @@ impl Model {
         match result {
             Ok(view) => {
                 self.play_now = Submit::Idle;
+                self.play_replace = None;
                 self.play_operation = Remote::Loading;
                 let session_id = view.lobby.session_id.clone();
                 // Started: the pre-game launcher. Still waiting for funding: the session page.
@@ -827,9 +897,41 @@ impl Model {
                 )
             }
             Err(error) => {
+                use crate::wire::Refusal;
+                let refusal = error.refusal;
                 self.play_now = Submit::Refused(error);
                 // Keep the same operation for an unknown outcome: retry cannot create another campaign.
-                vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                let mut effects = vec![Effect::Focus(FocusTarget::ErrorSummary)];
+                match refusal {
+                    // What is on screen is stale (the quote, or which table is open): reload the
+                    // dashboard, whose reply reloads the open table, so the next press (or the
+                    // replace offer) is built from what is open now.
+                    Some(
+                        Refusal::PriceChanged | Refusal::TableAlreadyOpen | Refusal::TableRunning,
+                    ) => {
+                        // A definite answer: the screen is reloaded and the next press gets a
+                        // fresh key, so a conflicting earlier binding can never block it.
+                        self.play_replace = None;
+                        self.play_operation = Remote::Loading;
+                        effects.push(self.issue_operation(OperationSlot::Primary));
+                        effects.push(self.api(ApiCall::Dashboard));
+                    }
+                    // The host's credit does not cover the limit: the dashboard is reloaded so the
+                    // balance shown is current, and the copy says to add credit.
+                    Some(Refusal::InsufficientCredit) => {
+                        effects.push(self.api(ApiCall::Dashboard));
+                    }
+                    // The operation's table was withdrawn: it never replays, so ask for a new one,
+                    // and reload the dashboard, whose open table may be the one that ended.
+                    Some(Refusal::TableWithdrawn) => {
+                        self.play_replace = None;
+                        self.play_operation = Remote::Loading;
+                        effects.push(self.issue_operation(OperationSlot::Primary));
+                        effects.push(self.api(ApiCall::Dashboard));
+                    }
+                    _ => {}
+                }
+                effects
             }
         }
     }

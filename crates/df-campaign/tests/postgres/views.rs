@@ -113,7 +113,6 @@ async fn a_left_campaign_and_a_deleting_one_are_not_listed() {
             host,
             campaign.id,
             "The Sunken Bell".into(),
-            false,
             site.world.now(),
         )
         .await
@@ -305,7 +304,7 @@ async fn the_settings_tab_shows_the_wizards_values_and_only_the_host_may_edit() 
     for (step, body) in [
         (
             1,
-            json!({"name": "Ember Court", "adventure_kind": "bundled", "content_rating": "gentle", "seat_count": 3}),
+            json!({"name": "Ember Court", "adventure_kind": "bundled", "content_rating": "mature", "seat_count": 3}),
         ),
         (2, json!({"hero": "choose_in_lobby"})),
         (
@@ -344,7 +343,7 @@ async fn the_settings_tab_shows_the_wizards_values_and_only_the_host_may_edit() 
     assert_eq!(settings.status, StatusCode::OK, "{}", settings.text);
     let body = &settings.body;
     assert_eq!(body["name"], "Ember Court");
-    assert_eq!(body["content_rating"], "gentle");
+    assert_eq!(body["content_rating"], "mature");
     assert_eq!(body["seat_count"], 3);
     assert_eq!(body["voice_default"], "off");
     assert_eq!(body["picture_default"], "automatic");

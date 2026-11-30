@@ -20,6 +20,7 @@
     "password_change_per_account": {"limit": 5, "window_minutes": 15},
     "email_change_per_account": {"limit": 3, "window_minutes": 60},
     "profile_per_account": {"limit": 30, "window_minutes": 60},
-    "data_per_account": {"limit": 3, "window_minutes": 1440}
+    "data_per_account": {"limit": 3, "window_minutes": 1440},
+    "checkout_per_account": {"limit": 10, "window_minutes": 60}
   }
 }

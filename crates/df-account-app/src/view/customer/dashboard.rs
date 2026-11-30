@@ -22,7 +22,14 @@ pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model) -> Nod
         content = content.child(resume_action(card));
     }
     content
-        .child(error_summary(model.play_now.error()))
+        // An unconfirmed replacement has its own one-step recovery below (repeat it); the shared
+        // "reload this page" advice would drop the pending replacement, so it is not shown.
+        .child(error_summary(
+            model
+                .play_now
+                .error()
+                .filter(|_| !replacement_unconfirmed(model)),
+        ))
         .child(button(
             "Play now",
             Some(Intent::PlayNow),
@@ -36,6 +43,8 @@ pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model) -> Nod
                 || !model.account().is_some_and(|account| account.is_verified),
         ))
         .child(play_now_price_line(screen))
+        .child(replace_offer(screen, model))
+        .child(adventures_section(screen, model))
         .child(stats_section(screen))
         .child(credit_section(&screen.overview))
         .child(funds_section(screen))
@@ -45,6 +54,123 @@ pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model) -> Nod
         .child(campaigns_section(
             &screen.campaigns,
             model.offset_east_minutes,
+        ))
+        .into()
+}
+
+/// The catalog adventures, each with its picture and a button that starts that adventure. Nothing
+/// is drawn until the dashboard has loaded; a catalog the service did not send draws no section.
+fn adventures_section(screen: &DashboardScreen, model: &Model) -> Node {
+    let Some(view) = screen
+        .campaigns
+        .ready()
+        .filter(|view| !view.adventures.is_empty())
+    else {
+        return Node::Text(String::new());
+    };
+    let is_blocked = model.play_now.is_sending()
+        || model.play_operation.ready().is_none()
+        || !model.account().is_some_and(|account| account.is_verified);
+    section("adventures-title", "Adventures")
+        .child(
+            el("ul")
+                .class("adventure-cards")
+                .children(view.adventures.iter().map(|adventure| {
+                    let seats = if adventure.min_seats == adventure.max_seats {
+                        plural(u32::from(adventure.max_seats), "player")
+                    } else {
+                        format!("{} to {} players", adventure.min_seats, adventure.max_seats)
+                    };
+                    el("li")
+                        .class("adventure-card")
+                        .child(
+                            el("img")
+                                .class("adventure-picture")
+                                .attr("src", adventure.picture_url.clone())
+                                .attr("alt", ""),
+                        )
+                        .child(el("h3").text(adventure.name.clone()))
+                        .child(el("p").text(adventure.summary.clone()))
+                        .child(el("p").class("hint").text(seats))
+                        // The disclosure at the control that opens the table: this press never
+                        // approves or spends credit (only Play now's own price line does).
+                        .child(el("p").class("hint adventure-disclosure").text(
+                            "Opens this table. No credit is used until you approve its price.",
+                        ))
+                        .child(button(
+                            &format!("Play {}", adventure.name),
+                            Some(Intent::PlayAdventure(adventure.adventure_id.clone())),
+                            ButtonKind::Secondary,
+                            is_blocked,
+                        ))
+                        .into()
+                })),
+        )
+        .into()
+}
+
+/// Whether the last Play now was a replacement whose result is not known.
+fn replacement_unconfirmed(model: &Model) -> bool {
+    model.play_replace.is_some()
+        && model.play_now.error().is_some_and(|error| {
+            error.code == crate::wire::ErrorCode::UnknownOutcome && error.refusal.is_none()
+        })
+}
+
+/// After a named Play button met an open table: the choice to close that table (when it has not
+/// started) and start the named adventure. The resume link above stays the other choice.
+fn replace_offer(screen: &DashboardScreen, model: &Model) -> Node {
+    let conflict = model
+        .play_now
+        .error()
+        .is_some_and(|error| error.refusal == Some(crate::wire::Refusal::TableAlreadyOpen));
+    // Only a lobby that has not started, as re-read after the refusal, is offered for closing.
+    let offered = matches!(&screen.resume_lobby, Remote::Ready(lobby) if !lobby.has_started);
+    // After a replacement whose result is unknown the same confirmation is offered again, under
+    // the same operation key, so the server finishes it instead of starting another.
+    let unknown = replacement_unconfirmed(model);
+    let Some(adventure_id) = model
+        .play_adventure
+        .clone()
+        .filter(|_| unknown || (conflict && offered))
+    else {
+        return Node::Text(String::new());
+    };
+    let name = screen
+        .campaigns
+        .ready()
+        .and_then(|view| {
+            view.adventures
+                .iter()
+                .find(|adventure| adventure.adventure_id == adventure_id)
+                .map(|adventure| adventure.name.clone())
+        })
+        .unwrap_or_else(|| "this adventure".to_owned());
+    let repeat_note = if unknown {
+        el("p")
+            .class("play-now-repeat")
+            .text(concat!(
+                "We could not confirm whether the open table was closed. Repeat the same step ",
+                "to finish it; nothing happens twice."
+            ))
+            .into()
+    } else {
+        Node::Text(String::new())
+    };
+    el("div")
+        .child(repeat_note)
+        .child(button(
+            &format!(
+                "{} {name}",
+                if unknown {
+                    "Repeat: close the open table and start"
+                } else {
+                    "Close the open table and start"
+                }
+            ),
+            Some(Intent::ReplaceTableWith(adventure_id)),
+            ButtonKind::Destructive,
+            model.play_now.is_sending(),
         ))
         .into()
 }
@@ -137,19 +263,28 @@ fn play_now_price_line(screen: &DashboardScreen) -> Node {
         if resumable_campaign(&screen.campaigns).is_none() {
             return el("p")
                 .class("play-now-price")
-                .text(
-                    "Play now starts or resumes your campaign. Game settings live in the launcher.",
-                )
+                .text(concat!(
+                    "Play now opens a table. Its price, spending limit and pace are on the ",
+                    "table's Funds page, and credit is used only after you approve them there."
+                ))
                 .into();
         }
         if let Some(error) = play_now_price_error(screen) {
             return failed(error);
         }
+        // A table that answered with no quote has none to show; only an answer still on its way
+        // is "checking".
+        let answered = matches!(&screen.resume_lobby, Remote::Ready(_));
         return el("p")
             .class("hint")
-            .text("Checking the table price.")
+            .text(if answered {
+                "This table has no price on record yet; it is shown on the table's Funds page."
+            } else {
+                "Checking the table price."
+            })
             .into();
     };
+    let running = matches!(&screen.resume_lobby, Remote::Ready(lobby) if lobby.has_started);
     let limit = if is_session_limit {
         format!(
             "Spending limit: {} for this session.",
@@ -161,11 +296,22 @@ fn play_now_price_line(screen: &DashboardScreen) -> Node {
             money::charge(limit_micro_dollars)
         )
     };
+    let approval = if running {
+        concat!(
+            "Charged only while the game runs. ",
+            "This table is already running at this price and limit."
+        )
+    } else {
+        concat!(
+            "Charged only while the game runs. ",
+            "Pressing Play now approves using your credit at this price and spending limit."
+        )
+    };
+    let hourly = money::charge(hourly_micro_dollars);
     el("p")
         .class("play-now-price")
         .text(format!(
-            "Table price: up to {} per active hour. {limit} Charged only while the game runs.",
-            money::charge(hourly_micro_dollars)
+            "Table price: up to {hourly} per active hour. {limit} {approval}"
         ))
         .into()
 }
@@ -352,8 +498,13 @@ fn trial_line(trial: TrialView) -> String {
             "You have used all {} of your free play credit.",
             money::balance(granted_micro_dollars)
         ),
+        TrialView::Pending => "Your free play credit is being added.".to_owned(),
+        TrialView::Delayed => "Your free play credit could not be added yet. \
+                 If it does not appear soon, contact support."
+            .to_owned(),
         TrialView::NotEligible => {
-            "This email address already received free play credit on another account, so none is added here."
+            "An email address this account has used already received free play credit, \
+                 so none is added."
                 .to_owned()
         }
     }

@@ -6,8 +6,12 @@ mod claims;
 mod client;
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod fake;
+#[cfg(any(test, feature = "test-fakes"))]
+pub mod fake_keys;
+mod keys;
 
-pub use client::{Config, ConfigError, Google};
+pub use client::{Config, ConfigError, Google, KeySourceConfig};
+pub use keys::{FetchedKeys, KeyCall, KeySource};
 
 #[cfg(test)]
 mod tests;

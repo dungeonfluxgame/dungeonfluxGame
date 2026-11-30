@@ -261,6 +261,42 @@ pub struct NewIdentityAccount {
     pub verification: Option<NewToken>,
 }
 
+/// The result of linking a provider identity to an account.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkOutcome {
+    /// The identity is now (or already was) linked to this account.
+    Linked,
+    /// The account already has a different identity for this provider, or the identity belongs
+    /// to another account.
+    Conflict,
+    /// The account no longer has this verified address (it changed, or stopped being verified or
+    /// active) since the sign-in checked it, so nothing was linked.
+    Stale,
+}
+
+/// How long a deletion claim keeps every other worker off its subject before the same claimant
+/// may take it over (a worker that stopped after claiming), in milliseconds.
+pub const IDENTITY_CLAIM_LEASE_MS: u64 = 5 * 60_000;
+
+/// The result of claiming a provider subject for deletion at the provider
+/// ([`crate::AccountStore::claim_identity_deletion`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IdentityDeletion {
+    /// This call took the claim (`generation` identifies this holder: a takeover after the
+    /// lease starts a new one), and the subject is recorded for the claimant alone. The provider
+    /// user may be deleted, then the record dropped with the same `generation`.
+    Ours { generation: u64 },
+    /// The provider user is not the claimant's to delete: another account holds the subject, or
+    /// the claimant no longer records it. Only the claimant's own record, if any, is dropped.
+    HeldByAnother,
+    /// Another worker holds the claim and may be at the provider now: try again later.
+    Busy,
+    /// The claimant account is not closing and past its window (it was reopened, or its window
+    /// has not ended): nothing of it may be deleted at the provider.
+    NotDue,
+}
+
+/// The result of creating an account.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CreateOutcome {
     Created,

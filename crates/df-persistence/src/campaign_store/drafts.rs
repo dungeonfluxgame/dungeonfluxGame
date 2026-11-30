@@ -80,7 +80,7 @@ pub(super) async fn save_draft_step(
     data: DraftStepData,
     now_ms: u64,
 ) -> Outcome<DraftRow> {
-    data.validate(tunables).map_err(Failure::Refused)?;
+    data.validate_values(tunables).map_err(Failure::Refused)?;
     lock_active_owner(tx, owner).await?;
     let Some(row) = q::lock_draft(tx, draft, owner, now_ms).await? else {
         return refuse(Refusal::NotFound);
@@ -99,7 +99,7 @@ pub(super) async fn save_draft_step(
 
 pub(super) async fn finish_draft(
     tx: &Tx<'_>,
-    tunables: &Tunables,
+    (tunables, catalog): (&Tunables, &df_campaign::catalog::AdventureCatalog),
     owner: AccountId,
     draft: CampaignId,
     operation: OperationId,
@@ -123,6 +123,13 @@ pub(super) async fn finish_draft(
     };
     if !may_finish(row.step) {
         return refuse(Refusal::DraftIncomplete);
+    }
+    // The catalog as it is now, checked on the row this transaction holds locked.
+    if catalog
+        .admit(&row.adventure_kind, row.content_rating, row.seat_count)
+        .is_err()
+    {
+        return refuse(Refusal::AdventureUnavailable);
     }
     if q::owned_campaigns_up_to(tx, owner, tunables.campaigns_per_account).await?
         >= tunables.campaigns_per_account

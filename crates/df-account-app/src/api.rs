@@ -24,7 +24,7 @@ use crate::wire::{
 use crate::wire_campaign::{
     ApproveRequestBody, CampaignOverview, CampaignSettingsView, CreateInvitationRequest,
     DashboardView, InvitationCreated, InvitePreview, JoinAcceptRequest, JoinAccepted,
-    JoinRequested, LobbyOpened, LobbyView, OperationRequest, PendingInvitation,
+    JoinRequested, LobbyOpened, LobbyView, OperationRequest, PendingInvitation, PlayNowRequest,
     RoomCodeJoinRequest, RoomCodeLookupRequest, SaveDraftRequest, TokenBody,
 };
 
@@ -158,7 +158,9 @@ pub enum ApiCall {
     },
     Audit,
     Dashboard,
-    PlayNow(OperationRequest),
+    /// `POST campaigns/play-now`: open (or resume) the host's table for a catalog adventure; credit
+    /// is consented only for the quote the request carries.
+    PlayNow(PlayNowRequest),
     CampaignSettings {
         campaign_id: String,
     },

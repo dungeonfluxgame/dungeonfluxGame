@@ -356,10 +356,21 @@ are fraud and risk controls on buying credit, not company provider caps.
   verification, one per account and one per verified email address (ruling (b); stricter than D3's
   "every new verified account", confirmed), spent first, no expiry, no cash value, not refundable,
   never moved into purchased credit, not transferable (plan 3.1).
-- B's verification transaction calls `grant_trial(tx, account, email_grant_key)` as its **first**
-  statement (finance rows first, D25). `email_grant_key` is an HMAC-SHA256 of the normalized
-  address under a durable secret held by B (S2 secrets layout); B keeps that key past account
-  deletion, so a deleted and re-registered address gets nothing. It holds no address in clear.
+- `email_grant_key` is an HMAC-SHA256 of the normalized address under a durable secret held by B
+  (S2 secrets layout); B keeps that key past account deletion, so a deleted and re-registered
+  address gets nothing. It holds no address in clear.
+- **Amended (#1346, hosted build; coordinator to confirm).** B and F run on separate connections and database roles, so
+  B's verification transaction does not post the grant: it commits the durable request
+  (`trial_due`, the address's `verified_email_key` and the address it was made for), and F posts
+  the grant in its own transaction, locks first. The account's admission is decided inside that
+  posting transaction by the database itself: the `trial_grant` insert trigger runs
+  `accounts.claim_trial` (active, verified, not barred, the stored key made for the address the
+  account has now), records the claimed key on the account and refuses the whole posting
+  (`FN007`) otherwise. The claim and the ledger rows therefore commit or roll back together for
+  every writer, a previous release included, and no earlier committed claim can stand in for it.
+  A failed attempt keeps the request and is retried with a growing pause. The dashboard reads its
+  balance whatever the grant does. The `grant_trial(tx, account, email_grant_key)` entry of the
+  service interface list is realized as `grant_trial_decision` (hosted build).
 - Unique `trial_grant(account_id)` and unique `trial_grant(email_grant_key)`. A refused grant is
   `TrialDecision::AlreadyGrantedToAccount | AlreadyGrantedToEmail` with one audit line; it never
   fails verification. The `trial_grant` posting needs the `trial_grant` row as its anchor (17.6).
@@ -2093,7 +2104,7 @@ it can and **detects the rest**:
      administrator remains trusted for availability and for the time between the daily jobs.
    - *Self-written anchors.* The evidence rows an entry kind requires, `processor_payment_state`
      and `trial_grant`, reach the database through the same service channel as the entries
-     (`apply_processor_state` from B, `grant_trial` from B's verification). The allowlist and the
+     (`apply_processor_state` from B, `grant_trial_decision` from B's trial worker, 7.4). The allowlist and the
      anchor rule stop a defect from posting *without* evidence, but a defective or compromised
      service (F or B) can forge the evidence itself, for example a captured payment that never
      happened, and mint purchased credit within the allowlist. This is a residual risk, not
@@ -2246,8 +2257,8 @@ currency, captured, captured_micro_dollars, refunded_total_micro_dollars, refund
 amount)], dispute: Option<DisputeState>, fee_micro_dollars: Option, tax_evidence, object_revision })`
 -> `Applied { lot, posted: Vec<EntryKind> } | AlreadyCurrent` (7.3: serialized on the payer and
 payment-state rows; never raises on a stale state); `observe_refund_lot(refund_lot, outcome,
-processor_refund_ref, object_revision)`; `purchase_limits(account, amount)`; `grant_trial(tx,
-account, email_grant_key)`; `set_payer_standing(tx, account, standing)`; `closure_blockers(account)`
+processor_refund_ref, object_revision)`; `purchase_limits(account, amount)`; `grant_trial_decision(account,
+email_grant_key)` (hosted build, 7.4); `set_payer_standing(tx, account, standing)`; `closure_blockers(account)`
 (purchased credit of a cent or more, open holds, pending refunds, open disputes; a sub-cent remainder
 does not block), `release_account_allocations`, `round_closing_remainder`, `forfeit_promotional`
 (14.5), which B's closure and deletion paths call.

@@ -16,9 +16,11 @@ mod subscription;
 // The money core (planning/finance-ledger-research.md, F round 1): pure, no I/O, no clock.
 pub mod admission;
 pub mod digest;
-pub mod draft_image;
 pub mod dispute;
+pub mod dispute_correction;
+pub mod draft_image;
 pub mod entry_rules;
+pub mod external_refund;
 pub mod finance_ids;
 pub mod funding;
 pub mod funding_flows;

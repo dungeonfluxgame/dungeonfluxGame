@@ -1,6 +1,6 @@
 //! Exact Google endpoints and bounded, non-retrying token exchange.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use df_customer::{
@@ -9,15 +9,28 @@ use df_customer::{
 use reqwest::{Client, Url, redirect::Policy};
 use serde::Deserialize;
 
+use crate::keys::{CertsEndpoint, JwksFile, KeySource, Keys};
+
 const AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const MAXIMUM_RESPONSE_BYTES: usize = 64 * 1024;
 const EXCHANGE_DEADLINE: Duration = Duration::from_secs(10);
 
+/// Where Google's ID-token signing keys come from; hosted configuration chooses.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeySourceConfig {
+    /// Google's published certificate endpoint (the default).
+    GoogleCerts,
+    /// A JWKS document in a local file, re-read as the cache expires, for offline and staging
+    /// environments that mirror Google's keys.
+    JwksFile(std::path::PathBuf),
+}
+
 pub struct Config {
     client_id: String,
     client_secret: OAuthSecret,
     redirect_uri: String,
+    key_source: KeySourceConfig,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +56,14 @@ impl Config {
             client_id,
             client_secret,
             redirect_uri: format!("{}/app/api/oauth/google/callback", hosts.origin().as_str()),
+            key_source: KeySourceConfig::GoogleCerts,
         })
+    }
+
+    /// Chooses the key source adapter (default [`KeySourceConfig::GoogleCerts`]).
+    pub fn with_key_source(mut self, key_source: KeySourceConfig) -> Self {
+        self.key_source = key_source;
+        self
     }
 }
 
@@ -51,10 +71,26 @@ pub struct Google {
     config: Config,
     client: Client,
     token_url: Url,
+    pub(super) keys: Keys,
 }
 
 impl Google {
+    /// The provider with the key source adapter `config` names.
     pub fn new(config: Config) -> Result<Self, ConfigError> {
+        let source: Arc<dyn KeySource> = match &config.key_source {
+            KeySourceConfig::GoogleCerts => Arc::new(CertsEndpoint::new()?),
+            KeySourceConfig::JwksFile(path) => Arc::new(JwksFile::new(path.clone())),
+        };
+        Self::with_key_source(config, source)
+    }
+
+    /// A provider whose ID-token signing keys come from `key_source` instead of Google's
+    /// certificate endpoint. Tokens are accepted only when an RS256 signature verifies against
+    /// the key their `kid` names.
+    pub fn with_key_source(
+        config: Config,
+        key_source: Arc<dyn KeySource>,
+    ) -> Result<Self, ConfigError> {
         let client = Client::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
@@ -67,12 +103,18 @@ impl Google {
             config,
             client,
             token_url: Url::parse(TOKEN_URL).map_err(|_| ConfigError::Invalid)?,
+            keys: Keys::new(key_source),
         })
     }
 
     #[cfg(any(test, feature = "test-fakes"))]
-    pub fn loopback_fixture(config: Config, endpoint: &str) -> Result<Self, ConfigError> {
-        let mut google = Self::new(config)?;
+    /// A provider that exchanges codes at a loopback `endpoint` and takes keys from `key_source`.
+    pub fn loopback_fixture(
+        config: Config,
+        endpoint: &str,
+        key_source: Arc<dyn KeySource>,
+    ) -> Result<Self, ConfigError> {
+        let mut google = Self::with_key_source(config, key_source)?;
         let url = Url::parse(endpoint).map_err(|_| ConfigError::Invalid)?;
         if url.scheme() != "http"
             || url.host_str() != Some("127.0.0.1")
@@ -134,12 +176,16 @@ impl Google {
             id_token: String,
         }
         let tokens: Tokens = serde_json::from_slice(&bytes).map_err(|_| OAuthFailure::Malformed)?;
+        let key = self
+            .keys
+            .key_for(&super::claims::key_id(&tokens.id_token)?)
+            .await?;
         request.now_s = request.now_s.saturating_add(started.elapsed().as_secs());
-        super::claims::validate(&tokens.id_token, &self.config.client_id, &request)
+        super::claims::validate(&tokens.id_token, &self.config.client_id, &request, &key)
     }
 }
 
-fn transport_failure(error: reqwest::Error) -> OAuthFailure {
+pub(super) fn transport_failure(error: reqwest::Error) -> OAuthFailure {
     if error.is_timeout() {
         OAuthFailure::Timeout
     } else {

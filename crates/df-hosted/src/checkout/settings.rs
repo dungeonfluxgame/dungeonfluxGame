@@ -5,7 +5,7 @@ use crate::config::ConfigError;
 pub(crate) struct Settings {
     pub(super) secret_key: String,
     pub(super) webhook_secret: String,
-    pub(super) is_test_mode: bool,
+    pub(crate) is_test_mode: bool,
     #[cfg(test)]
     pub(super) endpoint: Option<String>,
 }

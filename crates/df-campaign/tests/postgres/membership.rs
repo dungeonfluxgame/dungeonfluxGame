@@ -352,6 +352,7 @@ async fn create_campaign_is_idempotent_and_refuses_a_changed_payload() {
         tenant: crate::fixture::tenant_id(),
         owner,
         name: name.to_owned(),
+        adventure_kind: "bundled".to_owned(),
         seat_count: 3,
         content_rating: df_campaign::records::ContentRating::Standard,
         room_codes: df_campaign::records::RoomCodes::Off,
@@ -411,13 +412,7 @@ async fn no_member_is_added_to_an_archived_campaign_or_by_a_closing_account() {
     assert_eq!(by_closing, Refusal::Join(JoinFailure::AccountClosing));
     world
         .store
-        .archive_campaign(
-            host,
-            campaign.id,
-            "The Sunken Bell".into(),
-            false,
-            world.now(),
-        )
+        .archive_campaign(host, campaign.id, "The Sunken Bell".into(), world.now())
         .await
         .unwrap();
     let archived = refusal_of(
@@ -995,13 +990,7 @@ async fn archive_needs_the_owner_and_the_typed_name_and_refuses_a_session_past_t
         refusal_of(
             world
                 .store
-                .archive_campaign(
-                    guest,
-                    campaign.id,
-                    "The Sunken Bell".into(),
-                    false,
-                    world.now()
-                )
+                .archive_campaign(guest, campaign.id, "The Sunken Bell".into(), world.now())
                 .await
         ),
         Refusal::OwnerOnly
@@ -1010,35 +999,58 @@ async fn archive_needs_the_owner_and_the_typed_name_and_refuses_a_session_past_t
         refusal_of(
             world
                 .store
-                .archive_campaign(host, campaign.id, "wrong".into(), false, world.now())
+                .archive_campaign(host, campaign.id, "wrong".into(), world.now())
                 .await
         ),
         Refusal::ConfirmationRequired
     );
+    // A session past the lobby (preparing with its funding open), read inside the store's own
+    // transaction, blocks archiving.
+    world
+        .db
+        .admin
+        .client
+        .execute(
+            "INSERT INTO finance.session_funding (session_id, status) VALUES ($1, 'open')",
+            &[&[0x51_u8; 16].as_slice()],
+        )
+        .await
+        .unwrap();
+    world
+        .db
+        .admin
+        .client
+        .execute(
+            concat!(
+                "INSERT INTO df_runtime.table_sessions (session_id, campaign_id, phase) ",
+                "VALUES ($1, $2, 'preparing')"
+            ),
+            &[
+                &[0x51_u8; 16].as_slice(),
+                &campaign.id.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
     assert_eq!(
         refusal_of(
             world
                 .store
-                .archive_campaign(
-                    host,
-                    campaign.id,
-                    "The Sunken Bell".into(),
-                    true,
-                    world.now()
-                )
+                .archive_campaign(host, campaign.id, "The Sunken Bell".into(), world.now())
                 .await
         ),
         Refusal::SessionInProgress
     );
     world
+        .db
+        .admin
+        .client
+        .execute("UPDATE df_runtime.table_sessions SET phase = 'ended'", &[])
+        .await
+        .unwrap();
+    world
         .store
-        .archive_campaign(
-            host,
-            campaign.id,
-            "The Sunken Bell".into(),
-            false,
-            world.now(),
-        )
+        .archive_campaign(host, campaign.id, "The Sunken Bell".into(), world.now())
         .await
         .unwrap();
     let snapshot = world
@@ -1247,6 +1259,7 @@ async fn an_account_cannot_own_more_campaigns_than_the_configured_bound() {
                 tenant: crate::fixture::tenant_id(),
                 owner,
                 name: "Third".into(),
+                adventure_kind: "bundled".to_owned(),
                 seat_count: 3,
                 content_rating: df_campaign::records::ContentRating::Standard,
                 room_codes: df_campaign::records::RoomCodes::Off,

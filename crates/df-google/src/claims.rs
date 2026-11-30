@@ -1,11 +1,13 @@
-//! OIDC Core 3.1.3.7: trusted token-endpoint TLS authenticates these directly received claims.
+//! ID-token validation: RS256 signature against Google's published key, then the OIDC claims.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use df_customer::{EmailAddress, OAuthExchange, OAuthFailure, OAuthIdentity};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
-/// Google token lifetime and clock skew are bounded even though claims arrive over trusted TLS.
+use crate::keys::SigningKey;
+
+/// Google token lifetime and clock skew are bounded.
 const MAXIMUM_TOKEN_AGE_S: u64 = 3600;
 const CLOCK_SKEW_S: u64 = 60;
 const FRESH_AUTHENTICATION_S: u64 = 300;
@@ -31,20 +33,74 @@ fn authorized_party<'de, D: serde::Deserializer<'de>>(
     String::deserialize(deserializer).map(Some)
 }
 
+#[derive(Deserialize)]
+struct Header {
+    alg: String,
+    kid: String,
+    /// RFC 7515 4.1.11: a token naming critical extensions we do not implement is refused.
+    #[serde(default, deserialize_with = "present")]
+    crit: Option<serde_json::Value>,
+}
+
+/// Distinguishes an absent member from an explicit `null`: any `crit` member is refused.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
+struct Segments<'a> {
+    header: &'a str,
+    payload: &'a str,
+    signature: &'a str,
+    signing_input: &'a str,
+}
+
+fn split(token: &str) -> Result<Segments<'_>, OAuthFailure> {
+    let mut segments = token.split('.');
+    let (Some(header), Some(payload), Some(signature), None) = (
+        segments.next().filter(|part| !part.is_empty()),
+        segments.next(),
+        segments.next().filter(|part| !part.is_empty()),
+        segments.next(),
+    ) else {
+        return Err(OAuthFailure::Malformed);
+    };
+    Ok(Segments {
+        header,
+        payload,
+        signature,
+        signing_input: &token[..header.len() + 1 + payload.len()],
+    })
+}
+
+/// The `kid` the token claims to be signed with. Only RS256 with no `crit` extension is
+/// accepted, so `none`, HMAC and unsupported critical extensions are refused before any key is
+/// fetched.
+pub(super) fn key_id(token: &str) -> Result<String, OAuthFailure> {
+    let header = URL_SAFE_NO_PAD
+        .decode(split(token)?.header)
+        .map_err(|_| OAuthFailure::Malformed)?;
+    let header: Header = serde_json::from_slice(&header).map_err(|_| OAuthFailure::Malformed)?;
+    if header.alg != "RS256" || header.crit.is_some() {
+        return Err(OAuthFailure::Rejected);
+    }
+    Ok(header.kid)
+}
+
 pub(super) fn validate(
     token: &str,
     client_id: &str,
     request: &OAuthExchange<'_>,
+    key: &SigningKey,
 ) -> Result<OAuthIdentity, OAuthFailure> {
-    let mut segments = token.split('.');
-    let header = segments.next().filter(|part| !part.is_empty());
-    let payload = segments.next().ok_or(OAuthFailure::Malformed)?;
-    let signature = segments.next().filter(|part| !part.is_empty());
-    if header.is_none() || signature.is_none() || segments.next().is_some() {
-        return Err(OAuthFailure::Malformed);
-    }
+    let segments = split(token)?;
+    let signature = URL_SAFE_NO_PAD
+        .decode(segments.signature)
+        .map_err(|_| OAuthFailure::Malformed)?;
+    key.verify(segments.signing_input.as_bytes(), &signature)?;
     let bytes = URL_SAFE_NO_PAD
-        .decode(payload)
+        .decode(segments.payload)
         .map_err(|_| OAuthFailure::Malformed)?;
     let claims: Claims = serde_json::from_slice(&bytes).map_err(|_| OAuthFailure::Malformed)?;
     if !matches!(

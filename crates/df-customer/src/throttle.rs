@@ -30,6 +30,8 @@ pub enum ThrottleScope {
     EmailChangePerAccount,
     ProfilePerAccount,
     DataPerAccount,
+    /// Checkout creations one account may start in a window, before any processor is called.
+    CheckoutPerAccount,
 }
 
 impl ThrottleScope {
@@ -47,6 +49,7 @@ impl ThrottleScope {
             Self::EmailChangePerAccount => "email_change_per_account",
             Self::ProfilePerAccount => "profile_per_account",
             Self::DataPerAccount => "data_per_account",
+            Self::CheckoutPerAccount => "checkout_per_account",
         }
     }
 }

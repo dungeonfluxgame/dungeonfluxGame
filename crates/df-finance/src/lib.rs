@@ -22,6 +22,7 @@ pub mod reconcile_bank;
 pub mod reconciliation;
 pub mod refunds;
 pub mod service;
+pub mod settlement;
 pub mod wire;
 
 mod image_stage;

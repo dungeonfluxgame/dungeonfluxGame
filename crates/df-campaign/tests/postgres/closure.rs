@@ -80,13 +80,7 @@ async fn status_of(bench: &Bench, account: AccountId) -> String {
 pub(crate) async fn archive(world: &World, owner: AccountId, campaign: CampaignId) {
     world
         .store
-        .archive_campaign(
-            owner,
-            campaign,
-            "The Sunken Bell".into(),
-            false,
-            world.now(),
-        )
+        .archive_campaign(owner, campaign, "The Sunken Bell".into(), world.now())
         .await
         .unwrap();
 }

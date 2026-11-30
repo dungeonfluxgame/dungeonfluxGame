@@ -42,11 +42,24 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     printf 'import init from "/app/assets/account_app.js";\ninit({ module_or_path: "/app/assets/account_app_bg.wasm" });\n' \
       > /opt/dungeonflux/app/assets/boot.js && \
     cp crates/df-account-app/web/index.html /opt/dungeonflux/app/index.html && \
-    cp docs/assets/establishing-harbor-canal-rowboat-bridge.webp /opt/dungeonflux/app/assets/landing.webp
+    cp docs/assets/establishing-harbor-canal-rowboat-bridge.webp /opt/dungeonflux/app/assets/landing.webp && \
+    install -D content/portal.json /opt/dungeonflux/app/content/portal.json && \
+    install -D content/customer-prices.json /opt/dungeonflux/app/content/customer-prices.json && \
+    install -D content/adventures.json /opt/dungeonflux/app/content/adventures.json && \
+    cargo run --locked --release -p df-campaign --example catalog_assets -- content/adventures.json . \
+      > /tmp/adventure-pictures.tsv && \
+    while IFS="$(printf '\t')" read -r id source published; do \
+      install -D "$source" "/opt/dungeonflux/app/$published"; \
+    done < /tmp/adventure-pictures.tsv && \
+    install -D /tmp/adventure-pictures.tsv /opt/dungeonflux/adventure-pictures.tsv && \
+    : > /opt/dungeonflux/app/.df-identity-fence
 
 FROM debian:bookworm-slim AS runtime
-ENV DF_PORTAL_LISTEN=127.0.0.1:8099 \
-    DF_PORTAL_BUNDLE_DIR=/opt/dungeonflux/app
+ENV DF_PORTAL_LISTEN=127.0.0.1:8099
+ENV DF_PORTAL_BUNDLE_DIR=/opt/dungeonflux/app
+ENV DF_ADVENTURE_CATALOG=/opt/dungeonflux/app/content/adventures.json
+ENV DF_PORTAL_CONFIG=/opt/dungeonflux/app/content/portal.json
+ENV DF_CUSTOMER_PRICES=/opt/dungeonflux/app/content/customer-prices.json
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && \
     rm -rf /var/lib/apt/lists/* && \
@@ -57,6 +70,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/bin/df-portal-hosted /usr/local/bin/df-portal-hosted
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/app /opt/dungeonflux/app
+COPY --from=build --chown=10001:10001 /opt/dungeonflux/adventure-pictures.tsv /opt/dungeonflux/adventure-pictures.tsv
 
 USER 10001:10001
 WORKDIR /opt/dungeonflux

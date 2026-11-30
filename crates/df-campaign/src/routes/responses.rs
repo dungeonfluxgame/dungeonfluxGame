@@ -91,6 +91,8 @@ pub fn refusal_reason(refusal: Refusal) -> (StatusCode, wire::Reason) {
         Refusal::DraftsFull => (StatusCode::CONFLICT, R::DraftsFull),
         Refusal::DraftIncomplete => (StatusCode::CONFLICT, R::DraftIncomplete),
         Refusal::CharacterNotChosen => (StatusCode::CONFLICT, R::InvalidInput),
+        Refusal::AdventureUnavailable => (StatusCode::CONFLICT, R::InvalidInput),
+        Refusal::PlayNowWithdrawn => (StatusCode::CONFLICT, R::InvalidInput),
         Refusal::Throttled => (StatusCode::TOO_MANY_REQUESTS, R::Throttled),
     }
 }
@@ -118,6 +120,12 @@ pub fn failure_reason(failure: Failure) -> (StatusCode, wire::Reason) {
             (StatusCode::SERVICE_UNAVAILABLE, R::ServiceHalting)
         }
         Failure::Store(StoreError::Unknown) => (StatusCode::SERVICE_UNAVAILABLE, R::OutcomeUnknown),
+        Failure::Store(
+            StoreError::TableOpen
+            | StoreError::PriceChanged
+            | StoreError::InsufficientCredit
+            | StoreError::ConsentRequired,
+        ) => (StatusCode::CONFLICT, R::InvalidInput),
         Failure::Store(
             StoreError::Unavailable
             | StoreError::Retryable

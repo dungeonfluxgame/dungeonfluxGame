@@ -115,12 +115,55 @@ impl<P: Ports> CampaignService<P> {
         }
     }
 
+    /// A stored campaign opens or starts a table only while the catalog still admits it: its
+    /// adventure is listed and its rating is Mature (hosted play stays Mature, whatever an older
+    /// row says). Anything else is `AdventureUnavailable`, with nothing changed.
+    async fn ensure_catalog_admits(
+        &self,
+        actor: df_types::AccountId,
+        campaign: CampaignId,
+    ) -> Outcome<()> {
+        let Some(rows) = self.inner.store.campaign_overview(actor, campaign).await? else {
+            return refuse(Refusal::NotFound);
+        };
+        self.inner
+            .catalog
+            .admit(
+                &rows.settings.adventure_kind,
+                rows.campaign.content_rating,
+                rows.campaign.seat_count,
+            )
+            .map(|_| ())
+            .map_err(|_| Failure::Refused(Refusal::AdventureUnavailable))
+    }
+
     /// Opens the campaign's single non-ended session in the lobby, or returns the one that
     /// exists. A campaign that is not active opens nothing.
     pub async fn open_lobby(
         &self,
         actor: df_types::AccountId,
         campaign: CampaignId,
+    ) -> Outcome<(SessionId, SessionPhase)> {
+        self.open(actor, campaign, false).await
+    }
+
+    /// Play now's open: as [`Self::open_lobby`], but a campaign that already had a session that
+    /// ended is never opened again (`PlayNowWithdrawn`, nothing opened), decided atomically by
+    /// [`SessionDirectory::open_first_session`]. A Play now operation's campaign has exactly one
+    /// table, so a retry or replay of the operation can never reopen a table the host ended.
+    pub async fn open_first_lobby(
+        &self,
+        actor: df_types::AccountId,
+        campaign: CampaignId,
+    ) -> Outcome<(SessionId, SessionPhase)> {
+        self.open(actor, campaign, true).await
+    }
+
+    async fn open(
+        &self,
+        actor: df_types::AccountId,
+        campaign: CampaignId,
+        first_only: bool,
     ) -> Outcome<(SessionId, SessionPhase)> {
         let snapshot = self
             .require_full_capability(actor, campaign, Capability::StartOrPauseSession)
@@ -129,7 +172,23 @@ impl<P: Ports> CampaignService<P> {
         if snapshot.campaign_status != CampaignStatus::Active {
             return refuse(Refusal::CampaignUnavailable);
         }
-        let opened = self.inner.sessions.open_session(campaign).await?;
+        self.ensure_catalog_admits(actor, campaign).await?;
+        let opened = if first_only {
+            match self.inner.sessions.open_first_session(campaign).await? {
+                Some(opened) => opened,
+                None => {
+                    let withdrawn = Failure::Refused(Refusal::PlayNowWithdrawn);
+                    AuditLine::new("LOBBY", "refused")
+                        .campaign(campaign)
+                        .actor(actor)
+                        .reason(failure_word(withdrawn))
+                        .emit("lobby.refused");
+                    return Err(withdrawn);
+                }
+            }
+        } else {
+            self.inner.sessions.open_session(campaign).await?
+        };
         AuditLine::new("LOBBY", "opened")
             .campaign(campaign)
             .session(opened.0)
@@ -371,6 +430,7 @@ impl<P: Ports> CampaignService<P> {
         self.require_full_capability(actor, campaign, Capability::StartOrPauseSession)
             .await?;
         self.lobby_host_allowed(actor)?;
+        self.ensure_catalog_admits(actor, campaign).await?;
         let phase = self.session_of(campaign, session).await?;
         let Some(rows) = self
             .inner

@@ -20,7 +20,8 @@ use df_types::{AccountId, CampaignId, OperationId, SessionId};
 
 use super::{Receipts, fresh_hex, lock};
 use crate::app_api::ports::{
-    Actor, CampaignDirectory, FundingTarget, PortError, PortResult, RequestDecision,
+    Actor, CampaignDirectory, FundingTarget, HostedTable, PortError, PortResult,
+    ReplacementBinding, RequestDecision,
 };
 
 #[derive(Clone)]
@@ -68,6 +69,8 @@ pub(super) struct Campaign {
     pub seats: u8,
     pub rating: ContentRating,
     pub live_session: Option<SessionId>,
+    /// Whether the campaign has ever had a session (Play now opens a campaign only once).
+    pub had_session: bool,
     pub last_saved_at_ms: Option<u64>,
 }
 
@@ -99,6 +102,8 @@ pub(super) struct State {
 }
 
 pub struct FakeCampaigns {
+    ledger: Mutex<super::Ledger>,
+    bindings: Mutex<HashMap<(AccountId, OperationId), (String, ReplacementBinding)>>,
     pub(super) origin: String,
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
@@ -109,6 +114,8 @@ pub struct FakeCampaigns {
 impl FakeCampaigns {
     pub fn new(origin: &str, clock: Arc<dyn Clock>) -> Self {
         Self {
+            ledger: Mutex::new(Arc::default()),
+            bindings: Mutex::default(),
             origin: origin.to_owned(),
             clock,
             state: Mutex::new(State::default()),
@@ -117,11 +124,27 @@ impl FakeCampaigns {
         }
     }
 
+    /// Shares the finance fake's ledger: its cancellations remove this fake's lobbies.
+    pub(super) fn share_ledger(&self, ledger: super::Ledger) {
+        *lock(&self.ledger) = ledger;
+    }
+
     pub(super) fn run<T>(
         &self,
         work: impl FnOnce(&mut State, &Self, u64) -> PortResult<T>,
     ) -> PortResult<T> {
-        work(&mut lock(&self.state), self, self.clock.now_ms())
+        let mut state = lock(&self.state);
+        let ended: Vec<SessionId> = lock(&lock(&self.ledger)).ended.iter().copied().collect();
+        for session in ended {
+            if state.lobbies.remove(&session).is_some() {
+                for campaign in state.campaigns.values_mut() {
+                    if campaign.live_session == Some(session) {
+                        campaign.live_session = None;
+                    }
+                }
+            }
+        }
+        work(&mut state, self, self.clock.now_ms())
     }
 
     pub fn fail_next_open(&self) {
@@ -235,22 +258,24 @@ impl CampaignDirectory for FakeCampaigns {
         &self,
         who: &Actor,
         operation: OperationId,
+        adventure: Option<&str>,
     ) -> PortResult<CampaignId> {
         self.run(|state, _, now_ms| {
             if let Some(Receipt::Joined(campaign)) = state.receipts.replay(who.account, operation) {
                 return Ok(campaign);
             }
+            let catalog = super::campaigns_rules::bundled_catalog()?;
+            let chosen = match adventure {
+                Some(id) => catalog.get(id).ok_or(PortError::Forbidden)?,
+                None => catalog.default_adventure(),
+            };
             let mut settings = super::campaigns_rules::default_draft();
-            settings.name = "The Broken Seal".to_owned();
-            settings.adventure_id = Some("harbor-journey".to_owned());
-            settings.content_rating = Some(
-                state
-                    .last_ratings
-                    .get(&who.account)
-                    .copied()
-                    .unwrap_or(ContentRating::Teen),
-            );
-            settings.seat_count = 6;
+            settings.name = chosen.title.clone();
+            settings.adventure_id = Some(chosen.id.clone());
+            // Hosted play stays Mature, as the real service does.
+            settings.content_rating = Some(ContentRating::Mature);
+            settings.seat_count =
+                u8::try_from(chosen.seats.maximum).map_err(|_| PortError::Unavailable)?;
             settings.pace = df_account_app::wire::PacePreset::Immersive;
             settings.join_mode = df_account_app::wire_campaign::JoinMode::LinkAndRoomCode;
             let campaign = state.create_campaign(
@@ -271,6 +296,116 @@ impl CampaignDirectory for FakeCampaigns {
         })
     }
 
+    async fn bind_replacement(
+        &self,
+        who: &Actor,
+        operation: OperationId,
+        old_session: SessionId,
+        adventure_id: &str,
+        campaign: CampaignId,
+    ) -> PortResult<ReplacementBinding> {
+        let request = format!(
+            "{adventure_id}|{}",
+            crate::app_api::ids::hex(old_session.as_bytes())
+        );
+        let mut bindings = lock(&self.bindings);
+        let (stored, binding) = bindings.entry((who.account, operation)).or_insert((
+            request.clone(),
+            ReplacementBinding {
+                campaign,
+                opened: None,
+                had_session: false,
+            },
+        ));
+        if *stored == request {
+            Ok(ReplacementBinding {
+                had_session: binding.opened.is_some(),
+                ..*binding
+            })
+        } else {
+            Err(PortError::Forbidden)
+        }
+    }
+
+    async fn replacement(
+        &self,
+        who: &Actor,
+        operation: OperationId,
+        old_session: SessionId,
+        adventure_id: &str,
+    ) -> PortResult<Option<ReplacementBinding>> {
+        let request = format!(
+            "{adventure_id}|{}",
+            crate::app_api::ids::hex(old_session.as_bytes())
+        );
+        match lock(&self.bindings).get(&(who.account, operation)) {
+            None => Ok(None),
+            Some((stored, binding)) if *stored == request => Ok(Some(ReplacementBinding {
+                had_session: binding.opened.is_some(),
+                ..*binding
+            })),
+            Some(_) => Err(PortError::Forbidden),
+        }
+    }
+
+    async fn replacement_opened(
+        &self,
+        who: &Actor,
+        operation: OperationId,
+        _old_session: SessionId,
+        _adventure_id: &str,
+        session: SessionId,
+    ) -> PortResult<()> {
+        match lock(&self.bindings).get_mut(&(who.account, operation)) {
+            Some((_, binding)) => {
+                binding.opened.get_or_insert(session);
+                Ok(())
+            }
+            None => Err(PortError::NotFound),
+        }
+    }
+
+    async fn lists_adventure(&self, adventure_id: &str) -> PortResult<bool> {
+        Ok(super::campaigns_rules::bundled_catalog()?
+            .get(adventure_id)
+            .is_some())
+    }
+
+    async fn hosted_table(&self, who: &Actor) -> PortResult<Option<HostedTable>> {
+        self.run(|state, _, _| {
+            let mut tables = Vec::new();
+            for found in state.campaigns.values() {
+                let hosts = found.members.iter().any(|member| {
+                    member.account == who.account && member.role == CampaignRole::Host
+                });
+                let Some(session) = found.live_session.filter(|_| hosts) else {
+                    continue;
+                };
+                tables.push(HostedTable {
+                    campaign: found.id,
+                    session,
+                    has_started: state
+                        .lobbies
+                        .get(&session)
+                        .is_some_and(|lobby| lobby.has_started),
+                });
+            }
+            tables.sort_by_key(|table| !table.has_started);
+            Ok(tables.first().copied())
+        })
+    }
+
+    async fn discard_new_campaign(&self, who: &Actor, campaign: CampaignId) -> PortResult<()> {
+        self.run(|state, _, _| {
+            let (found, me) = state.membership(who, campaign)?;
+            if !me.can_manage() || found.live_session.is_some() {
+                return Err(PortError::Forbidden);
+            }
+            state.campaigns.remove(&campaign);
+            Ok(())
+        })
+    }
+
     async fn campaign_settings(
         &self,
         who: &Actor,
@@ -280,7 +415,7 @@ impl CampaignDirectory for FakeCampaigns {
             let (found, me) = state.membership(who, campaign)?;
             Ok(df_account_app::wire_campaign::CampaignSettingsView {
                 draft: found.settings.clone(),
-                catalog: State::wizard_catalog(),
+                catalog: State::wizard_catalog()?,
                 can_edit: me.role == CampaignRole::Host,
             })
         })
@@ -325,7 +460,7 @@ impl CampaignDirectory for FakeCampaigns {
     }
 
     async fn dashboard(&self, who: &Actor) -> PortResult<DashboardView> {
-        self.run(|state, _, _| Ok(state.dashboard(who)))
+        self.run(|state, _, _| state.dashboard(who))
     }
 
     async fn play_sessions(
@@ -405,22 +540,32 @@ impl CampaignDirectory for FakeCampaigns {
     }
 
     async fn open_lobby(&self, who: &Actor, campaign: CampaignId) -> PortResult<SessionId> {
-        self.run(|state, _, _| state.open_lobby_as(who, campaign))
+        let session = self.run(|state, _, _| state.open_lobby_as(who, campaign))?;
+        lock(&lock(&self.ledger))
+            .opened
+            .push((who.account, session));
+        Ok(session)
     }
 
-    async fn cancel_lobby(&self, who: &Actor, session: SessionId) -> PortResult<()> {
-        self.run(|state, _, _| {
-            let (lobby, campaign, member) = state.lobby_for(who, session)?;
-            if !member.can_manage() || lobby.has_started {
-                return Err(PortError::Forbidden);
+    async fn open_play_now_lobby(
+        &self,
+        who: &Actor,
+        campaign: CampaignId,
+    ) -> PortResult<SessionId> {
+        // One decision under the state lock, as the owner decides it under the campaign lock.
+        let session = self.run(|state, _, _| {
+            let (found, _) = state.membership(who, campaign)?;
+            if found.live_session.is_none() && found.had_session {
+                return Err(PortError::Refused(
+                    df_account_app::wire::Refusal::TableWithdrawn,
+                ));
             }
-            let campaign = campaign.id;
-            state.lobbies.remove(&session);
-            if let Some(campaign) = state.campaigns.get_mut(&campaign) {
-                campaign.live_session = None;
-            }
-            Ok(())
-        })
+            state.open_lobby_as(who, campaign)
+        })?;
+        lock(&lock(&self.ledger))
+            .opened
+            .push((who.account, session));
+        Ok(session)
     }
 
     async fn lobby(&self, who: &Actor, session: SessionId) -> PortResult<LobbyView> {

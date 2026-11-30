@@ -294,7 +294,83 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
     (100, include_str!("../migrations/0100_stripe_checkout.sql")),
     (101, include_str!("../migrations/0101_paypal_checkout.sql")),
     (
+        102,
+        include_str!("../migrations/0102_trial_claim_grant.sql"),
+    ),
+    (
+        103,
+        include_str!("../migrations/0103_stripe_payment_intent.sql"),
+    ),
+    (
+        104,
+        include_str!("../migrations/0104_ledger_environment_and_reversals.sql"),
+    ),
+    (105, include_str!("../migrations/0105_stripe_on_hold.sql")),
+    (
+        107,
+        include_str!("../migrations/0107_checkout_settlement.sql"),
+    ),
+    (
+        109,
+        include_str!("../migrations/0109_checkout_recovery_and_fence.sql"),
+    ),
+    (
+        108,
+        include_str!("../migrations/0108_trial_claim_in_trigger.sql"),
+    ),
+    (
+        110,
+        include_str!("../migrations/0110_trial_claim_only_through_trigger.sql"),
+    ),
+    (
+        111,
+        include_str!("../migrations/0111_fact_provider_times.sql"),
+    ),
+    (112, include_str!("../migrations/0112_dispute_replaced.sql")),
+    (
+        58,
+        include_str!("../../df-persistence/migrations/0058_portal_runtime_media_read.sql"),
+    ),
+    (
+        59,
+        include_str!("../../df-persistence/migrations/0059_host_lobby_cancel_to_finance.sql"),
+    ),
+    (
+        61,
+        include_str!("../../df-persistence/migrations/0061_host_table_checks.sql"),
+    ),
+    (
+        62,
+        include_str!("../../df-persistence/migrations/0062_host_lock_order_and_table_state.sql"),
+    ),
+    (
+        66,
+        include_str!("../../df-persistence/migrations/0066_host_funding_context_pinned.sql"),
+    ),
+    (
+        69,
+        include_str!(
+            "../../df-persistence/migrations/0069_campaign_operation_replacement_namespaces.sql"
+        ),
+    ),
+    (
+        70,
+        include_str!("../../df-persistence/migrations/0070_campaign_session_past_lobby.sql"),
+    ),
+    (
+        74,
+        include_str!("../../df-persistence/migrations/0074_campaigns_mature.sql"),
+    ),
+    (
         64,
         include_str!("../../df-persistence/migrations/0064_hosted_authority_demo_guard.sql"),
+    ),
+    (
+        65,
+        include_str!("../../df-persistence/migrations/0065_external_refund_event.sql"),
+    ),
+    (
+        71,
+        include_str!("../../df-persistence/migrations/0071_dispute_correction_event.sql"),
     ),
 ];

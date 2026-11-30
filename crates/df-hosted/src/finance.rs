@@ -8,13 +8,13 @@ use df_account_app::{
         StatementFilter, StatementsView, TrialView,
     },
 };
+use df_commerce::funding::TrialDecision;
 use df_commerce::{finance_ids::PayerId, ledger::CurrencyTag};
 use df_customer::AccountStore;
+use df_finance::service::TrialOutcome;
 use df_persistence::account_store::PostgresAccountStore;
 use df_portal::app_api::ports::*;
 use df_types::{AccountId, CampaignId, OperationId, SessionId};
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
 use std::sync::Arc;
 
 #[path = "finance_service.rs"]
@@ -143,6 +143,92 @@ pub(crate) async fn publish_customer_prices(
     Ok(())
 }
 
+/// Failed trial attempts after which the dashboard says the credit is delayed. The worker keeps
+/// retrying, at a growing pause.
+const TRIAL_DELAYED_AFTER: u32 = 5;
+/// The pause after an account's first failed trial attempt; it doubles per failure.
+const TRIAL_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
+/// The longest pause between attempts for one account.
+const TRIAL_RETRY_LONGEST: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// One trial attempt, from the account read to the ledger commit, gives up after this long.
+const TRIAL_ATTEMPT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Opening a replacement finance connection, settings included, gives up after this long.
+const RECONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+/// After a failed opening, callers are refused at once for this long.
+const RECONNECT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Accounts one worker pass attempts; the next pass continues after the last one, so a long
+/// outage is worked through in fixed-size steps.
+const TRIAL_BATCH: u32 = 50;
+
+/// Why a trial attempt did not finish: the closed vocabulary of `hosted.trial_worker_failed`.
+#[derive(Clone, Copy)]
+enum TrialFailure {
+    Port(PortError),
+    /// The attempt, including its wait for the finance connection, ran out of time.
+    Deadline,
+    /// The account store refused the claim and the account is not barred (it may be closing, or
+    /// its address changed): the request stays and is tried again after a pause.
+    AccountRefused,
+}
+
+impl TrialFailure {
+    /// The audit value (`telemetry.rs` `TRIAL_ERRORS`).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Port(PortError::Unavailable) => "unavailable",
+            Self::Port(PortError::UnknownOutcome) => "unknown_outcome",
+            Self::Port(PortError::Forbidden) => "forbidden",
+            Self::Port(PortError::NotFound) => "not_found",
+            Self::Port(_) => "other",
+            Self::Deadline => "deadline",
+            Self::AccountRefused => "account_refused",
+        }
+    }
+}
+
+pub(crate) use df_finance::settlement::{DisputeFact, DisputeStage, RefundFact};
+
+/// The refunds and disputes a receipt recorded, as the ledger settles them.
+#[derive(Default)]
+pub(crate) struct Facts {
+    pub(crate) disputes: Vec<DisputeFact>,
+    pub(crate) refunds: Vec<RefundFact>,
+}
+
+/// What the ledger holds for a purchase after settling.
+pub(crate) struct Ledger {
+    /// Whether any lot was posted for the purchase.
+    pub(crate) found: bool,
+    /// What can still be spent or held, in micro-dollars, after refunds and lost disputes.
+    pub(crate) remaining_micro_dollars: u64,
+}
+
+/// The running trial worker; dropping it stops the worker.
+pub(crate) struct TrialWorker(tokio::task::JoinHandle<()>);
+
+impl Drop for TrialWorker {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Opens a fresh finance database connection.
+pub(crate) type Reconnect = Arc<
+    dyn Fn() -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            crate::database::Connection,
+                            crate::database::DatabaseError,
+                        >,
+                    > + Send,
+            >,
+        > + Send
+        + Sync,
+>;
+
 #[derive(Clone)]
 pub(crate) struct Finance {
     inner: Arc<Inner>,
@@ -150,25 +236,93 @@ pub(crate) struct Finance {
 
 struct Inner {
     service: tokio::sync::Mutex<backend::Service>,
-    _driver: crate::database::Driver,
+    /// The reader task of the finance connection; replaced with it when it is rebuilt.
+    driver: std::sync::Mutex<crate::database::Driver>,
+    /// Opens a new finance connection when the old one has closed.
+    reconnect: Option<Reconnect>,
+    /// Held while a replacement connection is being opened: one opener at a time.
+    reconnecting: tokio::sync::Mutex<()>,
+    /// When the last attempt to open a replacement failed.
+    reconnect_failed_at: std::sync::Mutex<Option<std::time::Instant>>,
     accounts: PostgresAccountStore,
-    trial_email_key: [u8; 32],
+    /// Where the next worker pass continues (the last account of a full batch).
+    trial_cursor: std::sync::Mutex<Option<AccountId>>,
 }
 
 impl Finance {
+    /// The ledger adapter over one finance connection and the account store. Without
+    /// [`Self::with_reconnect`] a closed connection stays closed and every ledger call fails
+    /// `Unavailable`. The trial key comes from the account store (`with_email_grant_key`).
     pub(crate) fn new(
         connection: crate::database::Connection,
         accounts: PostgresAccountStore,
-        trial_email_key: [u8; 32],
     ) -> PortResult<Self> {
         Ok(Self {
             inner: Arc::new(Inner {
                 service: tokio::sync::Mutex::new(backend::create(connection.client)?),
-                _driver: connection.driver,
+                driver: std::sync::Mutex::new(connection.driver),
+                reconnect: None,
+                reconnecting: tokio::sync::Mutex::new(()),
+                reconnect_failed_at: std::sync::Mutex::new(None),
                 accounts,
-                trial_email_key,
+                trial_cursor: std::sync::Mutex::default(),
             }),
         })
+    }
+
+    /// Lets the adapter open a new finance connection when the current one has closed (see
+    /// [`Self::ensure_connected`]). Call it before the adapter is cloned.
+    pub(crate) fn with_reconnect(mut self, reconnect: Reconnect) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.reconnect = Some(reconnect);
+        }
+        self
+    }
+
+    /// Replaces a closed finance connection with a new one. Run at the start of every worker
+    /// pass and every dashboard read, so a lost connection heals within one pass; every other
+    /// ledger call fails `Unavailable` until then. At most one connection is being opened at a
+    /// time (callers that find it closed wait for that one), it is opened within
+    /// [`RECONNECT_DEADLINE`] without holding the service lock, so a stalled reconnect never holds
+    /// up balance reads or the ledger calls that still can run, and after a failed opening further
+    /// callers are refused at once for [`RECONNECT_COOLDOWN`] instead of each trying again.
+    async fn ensure_connected(&self) -> PortResult<()> {
+        if !self.inner.service.lock().await.client().is_closed() {
+            return Ok(());
+        }
+        let Some(reconnect) = &self.inner.reconnect else {
+            return Err(PortError::Unavailable);
+        };
+        let _only_opener = self.inner.reconnecting.lock().await;
+        if !self.inner.service.lock().await.client().is_closed() {
+            // The caller that held the gate before this one reconnected.
+            return Ok(());
+        }
+        if self
+            .inner
+            .reconnect_failed_at
+            .lock()
+            .is_ok_and(|failed| failed.is_some_and(|at| at.elapsed() < RECONNECT_COOLDOWN))
+        {
+            return Err(PortError::Unavailable);
+        }
+        let opened = tokio::time::timeout(RECONNECT_DEADLINE, reconnect()).await;
+        let Ok(Ok(connection)) = opened else {
+            if let Ok(mut failed) = self.inner.reconnect_failed_at.lock() {
+                *failed = Some(std::time::Instant::now());
+            }
+            return Err(PortError::Unavailable);
+        };
+        let mut service = self.inner.service.lock().await;
+        *service = backend::create(connection.client)?;
+        if let Ok(mut driver) = self.inner.driver.lock() {
+            *driver = connection.driver;
+        }
+        df_observe::record_audit_line(
+            "hosted.finance_reconnected",
+            "HOSTED finance_reconnected".to_owned(),
+        );
+        Ok(())
     }
 
     pub(crate) async fn purchase(
@@ -177,28 +331,362 @@ impl Finance {
         cents: u32,
         reference: &str,
     ) -> PortResult<()> {
-        self.purchase_from(account, cents, "development", reference)
-            .await
+        self.purchase_from(
+            account,
+            cents,
+            "development",
+            None,
+            reference,
+            &Facts::default(),
+        )
+        .await
+        .map(|_| ())
     }
 
+    /// Posts a confirmed Stripe payment. A test-mode receipt posts under the processor key
+    /// `stripe_test`, never `stripe`, so test money cannot mix with the live ledger.
     pub(crate) async fn stripe_purchase(
         &self,
         account: AccountId,
         cents: u32,
         reference: &str,
-    ) -> PortResult<()> {
-        self.purchase_from(account, cents, "stripe", reference)
+        is_test_mode: bool,
+        facts: &Facts,
+    ) -> PortResult<Ledger> {
+        let (processor, legacy) = if is_test_mode {
+            ("stripe_test", Some("stripe"))
+        } else {
+            ("stripe", None)
+        };
+        self.purchase_from(account, cents, processor, legacy, reference, facts)
             .await
     }
 
+    /// Posts a confirmed PayPal capture. A sandbox receipt posts under the processor key
+    /// `paypal_sandbox`, never `paypal`, so sandbox money cannot mix with the live ledger.
     pub(crate) async fn paypal_purchase(
         &self,
         account: AccountId,
         cents: u32,
         reference: &str,
-    ) -> PortResult<()> {
-        self.purchase_from(account, cents, "paypal", reference)
+        is_test_mode: bool,
+        facts: &Facts,
+    ) -> PortResult<Ledger> {
+        let (processor, legacy) = if is_test_mode {
+            ("paypal_sandbox", Some("paypal"))
+        } else {
+            ("paypal", None)
+        };
+        self.purchase_from(account, cents, processor, legacy, reference, facts)
             .await
+    }
+
+    /// Posts straight to the ledger under `processor`, skipping this service's own preflight, and
+    /// returns the SQLSTATE the database refused it with, if it did.
+    #[cfg(test)]
+    pub(crate) async fn post_unchecked_for_test(
+        &self,
+        account: AccountId,
+        processor: &str,
+        reference: &str,
+    ) -> Option<String> {
+        self.inner
+            .service
+            .lock()
+            .await
+            .apply_purchase(df_finance::service::PurchaseCommand {
+                payer: PayerId::from_array(*account.as_bytes()),
+                processor,
+                payment_ref: reference,
+                currency: CurrencyTag::USD,
+                amount_micro_dollars: 20_000_000,
+            })
+            .await
+            .err()
+            .map(|error| error.sqlstate().unwrap_or("none").to_owned())
+    }
+
+    /// Opens a ledger dispute under `dispute_ref` on the lot of `payment_ref`, as an earlier build
+    /// held a processor dispute, so an upgrade can be tested against it.
+    #[cfg(test)]
+    pub(crate) async fn open_dispute_for_test(
+        &self,
+        processor: &str,
+        payment_ref: &str,
+        dispute_ref: &str,
+        micro_dollars: u64,
+    ) {
+        let mut service = self.inner.service.lock().await;
+        let lot: Vec<u8> = service
+            .client()
+            .query_one(
+                "SELECT lot_id FROM finance.funding_lot WHERE processor=$1 AND payment_ref=$2",
+                &[&processor, &payment_ref],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let lot = df_commerce::finance_ids::LotId::from_array(lot.try_into().unwrap());
+        service
+            .open_dispute(lot, processor, dispute_ref, micro_dollars, 0)
+            .await
+            .unwrap();
+    }
+
+    /// Closes the dispute `open_dispute_for_test` opened as lost for `micro_dollars`.
+    #[cfg(test)]
+    pub(crate) async fn lose_dispute_for_test(
+        &self,
+        processor: &str,
+        payment_ref: &str,
+        dispute_ref: &str,
+        micro_dollars: u64,
+    ) {
+        let mut service = self.inner.service.lock().await;
+        let lot: Vec<u8> = service
+            .client()
+            .query_one(
+                "SELECT lot_id FROM finance.funding_lot WHERE processor=$1 AND payment_ref=$2",
+                &[&processor, &payment_ref],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let lot = df_commerce::finance_ids::LotId::from_array(lot.try_into().unwrap());
+        service
+            .close_dispute(
+                lot,
+                processor,
+                dispute_ref,
+                df_commerce::dispute::DisputeOutcome::Lost {
+                    disputed_micro_dollars: micro_dollars,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Reconciles the ledger to the facts a receipt recorded, in one transaction, and says what
+    /// remains of the purchase. See `df_finance::settlement`: the result depends only on the set
+    /// of facts, never on the order they arrived in, and a replay changes nothing.
+    pub(crate) async fn settle_purchase(
+        &self,
+        processors: &[&str],
+        reference: &str,
+        facts: &Facts,
+    ) -> PortResult<Ledger> {
+        self.settle(None, processors, reference, facts).await
+    }
+
+    async fn settle(
+        &self,
+        purchase: Option<df_finance::service::PurchaseCommand<'_>>,
+        processors: &[&str],
+        reference: &str,
+        facts: &Facts,
+    ) -> PortResult<Ledger> {
+        let settled = self
+            .inner
+            .service
+            .lock()
+            .await
+            .settle_payment(
+                purchase,
+                &df_finance::settlement::PaymentFacts {
+                    processors,
+                    payment_ref: reference,
+                    disputes: &facts.disputes,
+                    refunds: &facts.refunds,
+                },
+            )
+            .await
+            .map_err(finance_error)?;
+        Ok(Ledger {
+            found: settled.found,
+            remaining_micro_dollars: settled.remaining_micro_dollars,
+        })
+    }
+
+    /// Grants the account its trial in one ledger transaction (`grant_trial_decision`): the
+    /// database admits the account in that same transaction, so the account's claim and the
+    /// ledger rows commit or roll back together. The finance connection is held only for that
+    /// transaction, never across the account reads or writes around it. The address key is first
+    /// made current (a release that verified or changed the address without recording the key is
+    /// repaired here; if one changes it again before the claim, the claim refuses and the request
+    /// stays). A refusal because the address's key already received a trial bars the account for
+    /// good. A claim refused for any other reason leaves the request in place: it may be closing,
+    /// or have moved to another address, and a later attempt decides.
+    async fn grant_trial(&self, account: AccountId) -> Result<(), TrialFailure> {
+        let unavailable = |_| TrialFailure::Port(PortError::Unavailable);
+        let Some(key) = self
+            .inner
+            .accounts
+            .ensure_verified_email_key(account)
+            .await
+            .map_err(unavailable)?
+        else {
+            return Ok(());
+        };
+        let outcome = {
+            let mut service = self.inner.service.lock().await;
+            service
+                .grant_trial_decision(
+                    PayerId::from_array(*account.as_bytes()),
+                    key,
+                    CurrencyTag::USD,
+                )
+                .await
+                .map_err(|error| TrialFailure::Port(finance_error(error)))?
+        };
+        df_observe::record_audit_line(
+            "hosted.trial_decision",
+            format!(
+                "SPEND trial_decision account={} outcome={}",
+                df_commerce::finance_ids::hex(account.as_bytes()),
+                trial_outcome_label(&outcome)
+            ),
+        );
+        let accounts = &self.inner.accounts;
+        match outcome {
+            // The claim recorded the grant and cleared the request in the posting transaction.
+            TrialOutcome::Granted(_) => Ok(()),
+            TrialOutcome::LedgerRefused(TrialDecision::AlreadyGrantedToEmail) => {
+                accounts.bar_trial(account).await.map_err(unavailable)
+            }
+            // The ledger already holds this account's grant: record it on the account.
+            TrialOutcome::LedgerRefused(TrialDecision::AlreadyGrantedToAccount) => accounts
+                .settle_trial_from_ledger(account)
+                .await
+                .map_err(unavailable)?
+                .then_some(())
+                .ok_or(TrialFailure::Port(PortError::Unavailable)),
+            TrialOutcome::LedgerRefused(_) => accounts
+                .finish_trial_due(account, &key)
+                .await
+                .map_err(unavailable),
+            TrialOutcome::AccountRefused => {
+                accounts
+                    .bar_trial_if_address_key_taken(account)
+                    .await
+                    .map_err(unavailable)?;
+                if accounts
+                    .is_trial_barred(account)
+                    .await
+                    .map_err(unavailable)?
+                {
+                    Ok(())
+                } else {
+                    Err(TrialFailure::AccountRefused)
+                }
+            }
+        }
+    }
+
+    /// One bounded trial attempt for `account`. A failure is counted, paused and audited; the
+    /// caller decides whether it matters.
+    async fn attempt_trial(&self, account: AccountId) -> Result<(), TrialFailure> {
+        let accounts = &self.inner.accounts;
+        // The failures the attempt begins with: its result applies only while they still stand.
+        let seen = accounts
+            .trial_standing(account)
+            .await
+            .map_or(0, |standing| standing.failures);
+        let result = tokio::time::timeout(TRIAL_ATTEMPT_DEADLINE, self.grant_trial(account))
+            .await
+            .unwrap_or(Err(TrialFailure::Deadline));
+        match result {
+            Ok(()) => {
+                let _ = accounts.clear_trial_failures(account, seen).await;
+            }
+            Err(failure) => {
+                // The count and the pause are recorded on the account, so they outlast this
+                // process and every replica agrees on them.
+                let count = accounts
+                    .record_trial_failure(
+                        account,
+                        seen,
+                        df_customer::Clock::now_ms(&df_customer::SystemClock),
+                        u64::try_from(TRIAL_RETRY_FIRST.as_millis()).unwrap_or(u64::MAX),
+                        u64::try_from(TRIAL_RETRY_LONGEST.as_millis()).unwrap_or(u64::MAX),
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(seen.saturating_add(1));
+                df_observe::record_audit_line(
+                    "hosted.trial_worker_failed",
+                    format!(
+                        "HOSTED trial_worker_failed account={} attempt={count} error={}",
+                        df_commerce::finance_ids::hex(account.as_bytes()),
+                        failure.label()
+                    ),
+                );
+            }
+        }
+        result
+    }
+
+    /// The durable step after verification: grants the trial to the accounts the account store
+    /// marked due, [`TRIAL_BATCH`] at a time, each pass continuing where the last stopped. One
+    /// account's failure is counted and paused, never aborting the others, and never ending its
+    /// retries (the pause grows to [`TRIAL_RETRY_LONGEST`]). Returns how many accounts got an
+    /// answer.
+    pub(crate) async fn grant_due_trials(&self) -> PortResult<usize> {
+        let unavailable = |_| PortError::Unavailable;
+        self.ensure_connected().await?;
+        let now_ms = df_customer::Clock::now_ms(&df_customer::SystemClock);
+        let after = self
+            .inner
+            .trial_cursor
+            .lock()
+            .map_or(None, |cursor| *cursor);
+        let mut due = self
+            .inner
+            .accounts
+            .accounts_due_for_trial(TRIAL_BATCH, after, now_ms)
+            .await
+            .map_err(unavailable)?;
+        if due.is_empty() && after.is_some() {
+            due = self
+                .inner
+                .accounts
+                .accounts_due_for_trial(TRIAL_BATCH, None, now_ms)
+                .await
+                .map_err(unavailable)?;
+        }
+        if let Ok(mut cursor) = self.inner.trial_cursor.lock() {
+            *cursor = (due.len() == TRIAL_BATCH as usize)
+                .then(|| due.last().copied())
+                .flatten();
+        }
+        let mut handled = 0;
+        for account in due {
+            if self.attempt_trial(account).await.is_ok() {
+                handled += 1;
+            }
+        }
+        Ok(handled)
+    }
+
+    /// Runs [`Self::grant_due_trials`] every `interval` until the handle is dropped.
+    pub(crate) fn spawn_trial_worker(&self, interval: std::time::Duration) -> TrialWorker {
+        let finance = self.clone();
+        TrialWorker(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                if let Err(error) = finance.grant_due_trials().await {
+                    df_observe::record_audit_line(
+                        "hosted.trial_worker_failed",
+                        format!(
+                            "HOSTED trial_worker_failed pass error={}",
+                            TrialFailure::Port(error).label()
+                        ),
+                    );
+                }
+            }
+        }))
     }
 
     async fn purchase_from(
@@ -206,8 +694,37 @@ impl Finance {
         account: AccountId,
         cents: u32,
         processor: &str,
+        legacy_processor: Option<&str>,
         reference: &str,
-    ) -> PortResult<()> {
+        facts: &Facts,
+    ) -> PortResult<Ledger> {
+        let processors: Vec<&str> = std::iter::once(processor).chain(legacy_processor).collect();
+        // A payment an older build already posted under the pre-mode key must not post again: the
+        // ledger deduplicates on processor plus reference, so the old key is checked explicitly.
+        // Its reversals are still settled.
+        if let Some(legacy) = legacy_processor {
+            let posted = self
+                .inner
+                .service
+                .lock()
+                .await
+                .client()
+                .query_opt(
+                    "SELECT 1 FROM finance.funding_lot WHERE processor = $1 AND payment_ref = $2",
+                    &[&legacy, &reference],
+                )
+                .await
+                .map_err(|_| PortError::Unavailable)?;
+            if posted.is_some() {
+                df_observe::record_audit_line(
+                    "hosted.purchase_posted",
+                    format!(
+                        "SPEND purchase_replayed_legacy_key processor={legacy} operation={reference}"
+                    ),
+                );
+                return self.settle(None, &processors, reference, facts).await;
+            }
+        }
         let record = self
             .inner
             .accounts
@@ -218,34 +735,91 @@ impl Finance {
         if !record.is_verified {
             return Err(PortError::Forbidden);
         }
-        let posting = self
+        // A production ledger never takes test-mode, sandbox or development money, whatever
+        // profile the posting process runs as. The database enforces it in the posting's own
+        // transaction (`hosted.refuse_test_money` on `finance.funding_lot`), so no process, older
+        // binary or direct posting goes around it; this read only names the refusal.
+        if is_test_processor(processor) {
+            let production = self
+                .inner
+                .service
+                .lock()
+                .await
+                .client()
+                .query_opt("SELECT is_production FROM hosted.ledger_environment", &[])
+                .await
+                .map_err(|_| PortError::Unavailable)?
+                .is_some_and(|row| row.try_get::<_, bool>(0).unwrap_or(true));
+            if production {
+                df_observe::record_audit_line(
+                    "hosted.test_credit_refused",
+                    format!("SPEND test_credit_refused processor={processor}"),
+                );
+                return Err(PortError::Forbidden);
+            }
+        }
+        let amount_micro_dollars = u64::from(cents) * 10_000;
+        let already_applied = self
             .inner
             .service
             .lock()
             .await
-            .apply_purchase(df_finance::service::PurchaseCommand {
-                payer: PayerId::from_array(*account.as_bytes()),
-                processor,
-                payment_ref: reference,
-                currency: CurrencyTag::USD,
-                amount_micro_dollars: u64::from(cents) * 10_000,
-            })
+            .client()
+            .query_opt(
+                "SELECT 1 FROM finance.funding_lot WHERE processor = $1 AND payment_ref = $2",
+                &[&processor, &reference],
+            )
             .await
-            .map_err(finance_error)?;
-        let outcome = if posting.is_some() {
-            "purchase"
-        } else {
+            .map_err(|_| PortError::Unavailable)?
+            .is_some();
+        // The posting and every restriction the facts already carry commit together, so the credit
+        // is never spendable before they apply, not even for an instant or across a crash.
+        let ledger = self
+            .settle(
+                Some(df_finance::service::PurchaseCommand {
+                    payer: PayerId::from_array(*account.as_bytes()),
+                    processor,
+                    payment_ref: reference,
+                    currency: CurrencyTag::USD,
+                    amount_micro_dollars,
+                }),
+                &processors,
+                reference,
+                facts,
+            )
+            .await?;
+        let outcome = if already_applied {
             "purchase_replayed"
+        } else {
+            "purchase"
         };
         df_observe::record_audit_line(
             "hosted.purchase_posted",
             format!(
-                "SPEND {outcome} account={} processor={processor} operation={reference} amount_micro_dollars={}",
+                "SPEND {outcome} account={} processor={processor} operation={reference} amount_micro_dollars={amount_micro_dollars}",
                 df_commerce::finance_ids::hex(account.as_bytes()),
-                u64::from(cents) * 10_000
             ),
         );
-        Ok(())
+        Ok(ledger)
+    }
+}
+
+/// Whether a ledger processor key names test, sandbox or development money: `development`, or any
+/// key ending `_test` or `_sandbox` (the database trigger uses the same rule).
+fn is_test_processor(processor: &str) -> bool {
+    processor == "development" || processor.ends_with("_test") || processor.ends_with("_sandbox")
+}
+
+/// The closed audit vocabulary of a trial decision (`telemetry.rs` `TRIAL_OUTCOMES`).
+fn trial_outcome_label(outcome: &TrialOutcome) -> &'static str {
+    match outcome {
+        TrialOutcome::Granted(_) => "granted",
+        TrialOutcome::LedgerRefused(TrialDecision::AlreadyGrantedToAccount) => {
+            "ledger_refused_account"
+        }
+        TrialOutcome::LedgerRefused(TrialDecision::AlreadyGrantedToEmail) => "ledger_refused_email",
+        TrialOutcome::LedgerRefused(_) => "ledger_refused_other",
+        TrialOutcome::AccountRefused => "account_refused",
     }
 }
 
@@ -260,11 +834,16 @@ fn finance_error(error: df_finance::service::FinanceError) -> PortError {
     }
 }
 
-fn cancel_error(error: df_campaign::errors::StoreError) -> PortError {
+/// The port error of ending an unstarted lobby. A started table is `TableRunning`, a lobby that
+/// ended without this cancellation is `TableAlreadyOpen` (the offer is stale), and not being the
+/// host is `Forbidden`.
+fn cancel_lobby_error(error: df_finance::host_funding::Error) -> PortError {
+    use df_account_app::wire::Refusal;
     match error {
-        df_campaign::errors::StoreError::InvalidRecord => PortError::Forbidden,
-        df_campaign::errors::StoreError::Unknown => PortError::UnknownOutcome,
-        _ => PortError::Unavailable,
+        df_finance::host_funding::Error::NotHost => PortError::Forbidden,
+        df_finance::host_funding::Error::NotInLobby => PortError::Refused(Refusal::TableRunning),
+        df_finance::host_funding::Error::Closed => PortError::Refused(Refusal::TableAlreadyOpen),
+        other => host_funding_error(other),
     }
 }
 
@@ -302,15 +881,22 @@ fn host_funding_error(error: df_finance::host_funding::Error) -> PortError {
 impl FinancePort for Finance {
     async fn cancel_host_lobby(&self, account: AccountId, session: SessionId) -> PortResult<()> {
         let mut service = self.inner.service.lock().await;
-        crate::campaign_sessions::Sessions::cancel_before_start(service.client(), account, session)
-            .await
-            .map_err(cancel_error)?;
+        // One transaction ends the session and releases its credit, so no failure strands credit.
         service
-            .close_host_session(df_commerce::finance_ids::SessionKey::from_array(
-                *session.as_bytes(),
-            ))
+            .cancel_host_lobby(
+                df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
+                PayerId::from_array(*account.as_bytes()),
+            )
             .await
-            .map_err(host_funding_error)
+            .map_err(cancel_lobby_error)?;
+        df_observe::record_audit_line(
+            "hosted.session_cancelled_before_start",
+            format!(
+                "SESSION cancelled_before_start session={}",
+                df_commerce::finance_ids::hex(session.as_bytes())
+            ),
+        );
+        Ok(())
     }
 
     async fn host_credit(
@@ -319,15 +905,12 @@ impl FinancePort for Finance {
         session: SessionId,
     ) -> PortResult<Option<df_account_app::wire_campaign::HostCreditView>> {
         let service = self.inner.service.lock().await;
-        let now = i64::try_from(df_customer::Clock::now_ms(&df_customer::SystemClock))
-            .map_err(|_| PortError::Unavailable)?;
-        match df_finance::host_funding::quote(
-            service.client(),
-            df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
-            PayerId::from_array(*account.as_bytes()),
-            now,
-        )
-        .await
+        match service
+            .host_quote(
+                df_commerce::finance_ids::SessionKey::from_array(*session.as_bytes()),
+                PayerId::from_array(*account.as_bytes()),
+            )
+            .await
         {
             Ok(quote) => Ok(Some(df_account_app::wire_campaign::HostCreditView {
                 price_version: *quote.price_version.as_bytes(),
@@ -373,6 +956,7 @@ impl FinancePort for Finance {
                 price_version: df_commerce::finance_ids::PriceVersionId::from_array(
                     request.price_version,
                 ),
+                hourly_micro_dollars: request.hourly_micro_dollars,
                 cap_micro_dollars: request.cap_micro_dollars,
                 terms_version: request.terms_version,
             })
@@ -388,80 +972,60 @@ impl FinancePort for Finance {
             .await
             .map_err(|_| PortError::Unavailable)?
             .ok_or(PortError::NotFound)?;
-        let mut service = self.inner.service.lock().await;
-        if is_verified && record.is_verified {
-            let email = record.email.as_ref().ok_or(PortError::Unavailable)?;
-            let email_key: [u8; 32] =
-                derive_email_key(&self.inner.trial_email_key, email.normalized())?;
-            service
-                .grant_trial(
-                    PayerId::from_array(*account.as_bytes()),
-                    email_key,
-                    CurrencyTag::USD,
-                )
-                .await
-                .map_err(finance_error)?;
+        // Showing the balance never depends on the trial: an attempt that fails or times out is
+        // recorded on the account and retried later by the worker, and the credit shows as
+        // pending or delayed. The connection is repaired first, so a lost one is not counted as
+        // the account's failure, and an attempt takes it only for its own ledger transaction.
+        let now_ms = df_customer::Clock::now_ms(&df_customer::SystemClock);
+        let standing = self.inner.accounts.trial_standing(account).await.ok();
+        let connected = self.ensure_connected().await;
+        if is_verified
+            && record.is_verified
+            && connected.is_ok()
+            && standing.is_some_and(|standing| {
+                !standing.is_settled && standing.retry_after_ms.is_none_or(|after| after <= now_ms)
+            })
+        {
+            let _ = self.attempt_trial(account).await;
         }
-        let row = service.client().query_one(
-            "SELECT coalesce(sum(b.natural_micro_dollars) FILTER (WHERE k.code = 2110),0)::bigint, \
-             coalesce(sum(b.natural_micro_dollars) FILTER (WHERE k.code = 2210),0)::bigint, \
-             coalesce(sum(b.natural_micro_dollars) FILTER (WHERE k.code IN (2120,2220)),0)::bigint, \
-             coalesce(sum(b.natural_micro_dollars) FILTER (WHERE k.code IN (2130,2230)),0)::bigint \
-             FROM finance.account_balance b JOIN finance.account_key k USING(key_id) \
-             LEFT JOIN finance.allocation a ON a.allocation_id = k.allocation_id \
-             WHERE k.payer_account_id = $1 OR a.payer_account_id = $1", &[&&account.as_bytes()[..]],
-        ).await.map_err(|_| PortError::Unavailable)?;
-        let amount = |index| -> PortResult<u64> {
-            let number: i64 = row.try_get(index).map_err(|_| PortError::Unavailable)?;
-            u64::try_from(number).map_err(|_| PortError::Unavailable)
+        connected?;
+        // Read again after the attempt; a failed read shows the credit as delayed, whichever
+        // read it was.
+        let standing = self.inner.accounts.trial_standing(account).await.ok();
+        // One typed read, so the balance and the trial lot come from one snapshot.
+        let overview = {
+            let service = self.inner.service.lock().await;
+            service
+                .account_overview(PayerId::from_array(*account.as_bytes()))
+                .await
+                .map_err(|_| PortError::Unavailable)?
         };
-        let consumed = service.client().query_one(
-            "SELECT coalesce(sum(l.amount_micro_dollars),0)::bigint \
-             FROM finance.journal_entry e JOIN finance.journal_line l USING(entry_id) \
-             JOIN finance.account_key k USING(key_id) \
-             LEFT JOIN finance.allocation a ON a.allocation_id = k.allocation_id \
-             WHERE (k.payer_account_id = $1 OR a.payer_account_id = $1) \
-             AND e.kind IN ('settlement','meter_charge') AND k.code IN (2110,2120,2130,2140,2210,2220,2230) \
-             AND e.effective_at_ms >= (extract(epoch FROM date_trunc('month', current_timestamp AT TIME ZONE 'UTC')) * 1000)::bigint",
-            &[&&account.as_bytes()[..]],
-        ).await.map_err(|_| PortError::Unavailable)?;
-        let consumed: i64 = consumed.try_get(0).map_err(|_| PortError::Unavailable)?;
-        let trial = service.client().query_opt(
-            "SELECT l.original_micro_dollars, l.original_micro_dollars - l.consumed_micro_dollars - l.expired_micro_dollars - l.forfeited_micro_dollars \
-             FROM finance.trial_grant t JOIN finance.funding_lot l USING(lot_id) WHERE t.account_id = $1",
-            &[&&account.as_bytes()[..]],
-        ).await.map_err(|_| PortError::Unavailable)?;
-        let trial = match trial {
-            Some(row) => {
-                let granted: i64 = row.try_get(0).map_err(|_| PortError::Unavailable)?;
-                let remaining: i64 = row.try_get(1).map_err(|_| PortError::Unavailable)?;
-                let granted = u64::try_from(granted).map_err(|_| PortError::Unavailable)?;
-                let remaining = u64::try_from(remaining).map_err(|_| PortError::Unavailable)?;
-                if remaining == 0 {
-                    TrialView::Spent {
-                        granted_micro_dollars: granted,
-                    }
-                } else {
-                    TrialView::Active {
-                        granted_micro_dollars: granted,
-                        remaining_micro_dollars: remaining,
-                    }
-                }
-            }
+        let trial = match overview.trial_lot {
+            Some(lot) if lot.remaining_micro_dollars == 0 => TrialView::Spent {
+                granted_micro_dollars: lot.granted_micro_dollars,
+            },
+            Some(lot) => TrialView::Active {
+                granted_micro_dollars: lot.granted_micro_dollars,
+                remaining_micro_dollars: lot.remaining_micro_dollars,
+            },
             None if !record.is_verified => TrialView::AwaitingVerification {
                 amount_micro_dollars: df_commerce::funding::TrialPolicy::default()
                     .amount_micro_dollars,
             },
-            None => TrialView::NotEligible,
+            None => match standing {
+                Some(standing) if standing.is_barred => TrialView::NotEligible,
+                Some(standing) if standing.failures >= TRIAL_DELAYED_AFTER => TrialView::Delayed,
+                Some(standing) if standing.failures > 0 || standing.is_due => TrialView::Pending,
+                _ => TrialView::Delayed,
+            },
         };
         Ok(OverviewView {
             balance: BalanceView {
-                purchased_available_micro_dollars: amount(0)?,
-                promotional_available_micro_dollars: amount(1)?,
-                allocated_micro_dollars: amount(2)?,
-                reserved_micro_dollars: amount(3)?,
-                consumed_this_month_micro_dollars: u64::try_from(consumed)
-                    .map_err(|_| PortError::Unavailable)?,
+                purchased_available_micro_dollars: overview.purchased_available_micro_dollars,
+                promotional_available_micro_dollars: overview.promotional_available_micro_dollars,
+                allocated_micro_dollars: overview.allocated_micro_dollars,
+                reserved_micro_dollars: overview.reserved_micro_dollars,
+                consumed_this_month_micro_dollars: overview.consumed_this_month_micro_dollars,
             },
             trial,
         })
@@ -595,13 +1159,6 @@ impl FinancePort for Finance {
     }
 }
 
-fn derive_email_key(key: &[u8], normalized_email: &str) -> PortResult<[u8; 32]> {
-    let mut hmac =
-        <Hmac<Sha256> as KeyInit>::new_from_slice(key).map_err(|_| PortError::Unavailable)?;
-    hmac.update(normalized_email.as_bytes());
-    Ok(hmac.finalize().into_bytes().into())
-}
-
 #[cfg(test)]
 mod tests {
     fn published_prices(page: &str) -> Vec<(super::CustomerPace, u64)> {
@@ -627,20 +1184,22 @@ mod tests {
     }
 
     #[test]
-    fn fundingwire_cancel_preserves_unknown_durable_outcomes() {
-        use df_campaign::errors::StoreError;
+    fn fundingwire_cancel_refuses_a_non_host_and_keeps_other_outcomes() {
+        use df_finance::host_funding::Error;
         use df_portal::app_api::ports::PortError;
+        // Not the host, or not a lobby, is a refusal, as it was when the session was cancelled
+        // first; every other outcome keeps the host-funding mapping.
         assert!(matches!(
-            super::cancel_error(StoreError::Unknown),
-            PortError::UnknownOutcome
-        ));
-        assert!(matches!(
-            super::cancel_error(StoreError::Unavailable),
-            PortError::Unavailable
-        ));
-        assert!(matches!(
-            super::cancel_error(StoreError::InvalidRecord),
+            super::cancel_lobby_error(Error::NotHost),
             PortError::Forbidden
+        ));
+        assert!(matches!(
+            super::cancel_lobby_error(Error::Closed),
+            PortError::Refused(df_account_app::wire::Refusal::TableAlreadyOpen)
+        ));
+        assert!(matches!(
+            super::cancel_lobby_error(Error::NotInLobby),
+            PortError::Refused(df_account_app::wire::Refusal::TableRunning)
         ));
     }
 
@@ -683,17 +1242,15 @@ mod tests {
     }
 
     #[test]
-    fn email_grant_key_matches_hmac_sha256_vector_and_is_stable() {
-        let key = [0x0b; 20];
-        let result = super::derive_email_key(&key, "Hi There").unwrap();
+    fn the_email_grant_key_is_hmac_sha256_of_the_normalized_address() {
+        let key = df_customer::EmailGrantKey::new([0x33; 32]);
         assert_eq!(
-            df_commerce::finance_ids::hex(&result),
-            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+            df_commerce::finance_ids::hex(&key.digest("robin@example.test")),
+            "38ca89bd0e9092d002de54e0f1320b0565ea6c111f2f0f7d071b21f77222d61b"
         );
-        assert_eq!(result, super::derive_email_key(&key, "Hi There").unwrap());
         assert_ne!(
-            result,
-            super::derive_email_key(&[0x0c; 20], "Hi There").unwrap()
+            key.digest("robin@example.test"),
+            df_customer::EmailGrantKey::new([0x34; 32]).digest("robin@example.test")
         );
     }
 }

@@ -17,6 +17,7 @@ use df_types::{AccountId, CampaignId};
 
 use crate::{
     audit::{AuditLine, failure_word},
+    catalog::AdventureCatalog,
     clock::Clock,
     config::Tunables,
     display_pairing::PairingState,
@@ -51,8 +52,21 @@ struct Inner<P: Ports> {
     funding: P::Funding,
     clock: P::Time,
     tunables: Tunables,
+    catalog: AdventureCatalog,
     keys: ServiceKeys,
     throttles: Throttles,
+}
+
+/// The settings the service is built with beside its ports: the bounds and limits, the adventure
+/// catalog drafts are checked against, and the keys that seed the throttles.
+pub struct ServiceSettings {
+    /// Seat, time and throttle bounds the service enforces.
+    pub tunables: Tunables,
+    /// The validated adventure catalog every draft, settings change and new campaign is checked
+    /// against.
+    pub catalog: AdventureCatalog,
+    /// The keys that seed the throttle layers.
+    pub keys: ServiceKeys,
 }
 
 pub struct CampaignService<P: Ports> {
@@ -118,15 +132,20 @@ impl DevCampaigns {
 }
 
 impl<P: Ports> CampaignService<P> {
+    /// Builds the service over its ports and its settings (tunables, catalog and throttle keys).
     pub fn new(
         store: P::Store,
         accounts: P::Accounts,
         sessions: P::Sessions,
         funding: P::Funding,
         clock: P::Time,
-        tunables: Tunables,
-        keys: ServiceKeys,
+        settings: ServiceSettings,
     ) -> Self {
+        let ServiceSettings {
+            tunables,
+            catalog,
+            keys,
+        } = settings;
         let throttles = Throttles::new(&tunables);
         Self {
             inner: Arc::new(Inner {
@@ -136,6 +155,7 @@ impl<P: Ports> CampaignService<P> {
                 funding,
                 clock,
                 tunables,
+                catalog,
                 keys,
                 throttles,
             }),
@@ -148,6 +168,11 @@ impl<P: Ports> CampaignService<P> {
 
     pub fn tunables(&self) -> &Tunables {
         &self.inner.tunables
+    }
+
+    /// The adventure catalog drafts, settings and new campaigns are validated against.
+    pub fn catalog(&self) -> &AdventureCatalog {
+        &self.inner.catalog
     }
 
     pub fn now_ms(&self) -> u64 {

@@ -241,9 +241,45 @@ pub(super) fn settings(view: &df_campaign::service::Overview) -> PortResult<wire
     })
 }
 
-pub(super) fn catalog() -> wire::WizardCatalog {
-    wire::WizardCatalog {
-        adventures: Vec::new(),
+/// A dashboard card from the durable dashboard row. The time shown is when the campaign's durable
+/// record last changed (its last event), labelled "last saved". No play record is read yet, so
+/// `last_played_at_ms` stays empty rather than showing a save, or a time that ending a game would
+/// erase, as play.
+pub(super) fn card(
+    row: df_campaign::records::DashboardRow,
+    host_name: String,
+    live: Option<(df_types::SessionId, df_campaign::store::SessionPhase)>,
+) -> PortResult<wire::CampaignCard> {
+    use df_campaign::roles::CampaignRole as Role;
+    Ok(wire::CampaignCard {
+        campaign_id: df_commerce::finance_ids::hex(row.id.as_bytes()),
+        name: row.name,
+        role: match row.role {
+            Role::Host => wire::CampaignRole::Host,
+            Role::CoHost => wire::CampaignRole::CoHost,
+            Role::Player => wire::CampaignRole::Player,
+            Role::Contributor => wire::CampaignRole::Contributor,
+            Role::PairedDisplay => return Err(PortError::Unavailable),
+        },
+        host_name,
+        party_size: u8::try_from(row.seats_in_use).map_err(|_| PortError::Unavailable)?,
+        last_played_at_ms: None,
+        last_saved_at_ms: saved_at(row.last_event_at_ms),
+        live_session_id: live.map(|(session, _)| df_commerce::finance_ids::hex(session.as_bytes())),
+        is_archived: row.status == df_campaign::records::CampaignStatus::Archived,
+    })
+}
+
+/// The last-saved time of a campaign row: its last event, or none for a campaign with no event yet.
+pub(super) fn saved_at(last_event_at_ms: u64) -> Option<u64> {
+    (last_event_at_ms != 0).then_some(last_event_at_ms)
+}
+
+pub(super) fn catalog(
+    adventures: &df_campaign::catalog::AdventureCatalog,
+) -> PortResult<wire::WizardCatalog> {
+    Ok(wire::WizardCatalog {
+        adventures: df_portal::app_api::adventures::options(adventures)?,
         maximum_seats: 6,
         presets: [
             PacePreset::Story,
@@ -260,5 +296,46 @@ pub(super) fn catalog() -> wire::WizardCatalog {
         is_proposed_pricing: true,
         custom_minimum_cents_per_hour: 100,
         custom_maximum_cents_per_hour: 5_000,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use df_campaign::records::{CampaignStatus, DashboardRow};
+
+    fn row(last_event_at_ms: u64) -> DashboardRow {
+        DashboardRow {
+            id: df_types::CampaignId::from_bytes(&[3; 16]).unwrap(),
+            name: "Free Roam".to_owned(),
+            status: CampaignStatus::Active,
+            content_rating: ContentRating::Standard,
+            seat_count: 1,
+            seats_in_use: 1,
+            planned_session_at_ms: None,
+            scheduled_delete_at_ms: None,
+            last_event_at_ms,
+            role: df_campaign::roles::CampaignRole::Host,
+            is_owner: true,
+        }
+    }
+
+    #[test]
+    fn a_dashboard_card_carries_the_durable_last_saved_time() {
+        let card = card(row(1_792_890_300_000), "Ana".to_owned(), None).unwrap();
+        assert_eq!(card.last_saved_at_ms, Some(1_792_890_300_000));
+        assert_eq!(card.last_played_at_ms, None);
+        assert_eq!(card.party_size, 1);
+    }
+
+    #[test]
+    fn a_campaign_with_no_event_yet_has_no_saved_time() {
+        assert_eq!(saved_at(0), None);
+        assert_eq!(
+            card(row(0), "Ana".to_owned(), None)
+                .unwrap()
+                .last_saved_at_ms,
+            None
+        );
     }
 }

@@ -339,6 +339,192 @@ async fn payment_and_webhook_measurements_are_exported_from_authoritative_events
     assert!(!bytes.iter().any(|bytes| contains(bytes, "secret")));
 }
 
+/// One attribute value of an exported log record.
+#[derive(Debug, Eq, PartialEq)]
+enum Attribute {
+    Text(String),
+    Bool(bool),
+    Int(i64),
+}
+
+/// The varint at the start of `bytes` and the rest.
+fn varint(bytes: &[u8]) -> (u64, &[u8]) {
+    let mut value = 0_u64;
+    for (index, byte) in bytes.iter().enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return (value, &bytes[index + 1..]);
+        }
+    }
+    panic!("a truncated varint");
+}
+
+/// The fields of one protobuf message as `(number, wire type, bytes or value)`.
+fn fields(mut bytes: &[u8]) -> Vec<(u64, Vec<u8>, u64)> {
+    let mut found = Vec::new();
+    while !bytes.is_empty() {
+        let (key, rest) = varint(bytes);
+        bytes = rest;
+        match key & 7 {
+            0 => {
+                let (value, rest) = varint(bytes);
+                bytes = rest;
+                found.push((key >> 3, Vec::new(), value));
+            }
+            2 => {
+                let (length, rest) = varint(bytes);
+                let length = usize::try_from(length).unwrap();
+                found.push((key >> 3, rest[..length].to_vec(), 0));
+                bytes = &rest[length..];
+            }
+            1 => {
+                found.push((key >> 3, bytes[..8].to_vec(), 0));
+                bytes = &bytes[8..];
+            }
+            5 => {
+                found.push((key >> 3, bytes[..4].to_vec(), 0));
+                bytes = &bytes[4..];
+            }
+            other => panic!("wire type {other}"),
+        }
+    }
+    found
+}
+
+/// Every log record of an OTLP logs export as its event name (`df.operation`) and attributes.
+fn log_records(export: &[u8]) -> Vec<(String, Vec<(String, Attribute)>)> {
+    let mut records = Vec::new();
+    for (_, resource_logs, _) in fields(export).into_iter().filter(|field| field.0 == 1) {
+        for (_, scope_logs, _) in fields(&resource_logs).into_iter().filter(|f| f.0 == 2) {
+            for (_, record, _) in fields(&scope_logs).into_iter().filter(|f| f.0 == 2) {
+                let mut attributes = Vec::new();
+                for (_, pair, _) in fields(&record).into_iter().filter(|f| f.0 == 6) {
+                    let parts = fields(&pair);
+                    let key = parts.iter().find(|part| part.0 == 1).unwrap();
+                    let value = parts.iter().find(|part| part.0 == 2).unwrap();
+                    let value = fields(&value.1);
+                    let value = value.first().unwrap();
+                    let attribute = match value.0 {
+                        1 => Attribute::Text(String::from_utf8(value.1.clone()).unwrap()),
+                        2 => Attribute::Bool(value.2 == 1),
+                        3 => Attribute::Int(i64::try_from(value.2).unwrap()),
+                        other => panic!("value kind {other}"),
+                    };
+                    attributes.push((String::from_utf8(key.1.clone()).unwrap(), attribute));
+                }
+                let event = attributes
+                    .iter()
+                    .find_map(|(key, value)| match (key.as_str(), value) {
+                        ("df.operation", Attribute::Text(text)) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                records.push((event, attributes));
+            }
+        }
+    }
+    records
+}
+
+fn attribute<'a>(attributes: &'a [(String, Attribute)], name: &str) -> Option<&'a Attribute> {
+    attributes
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+#[tokio::test]
+async fn trial_and_deletion_audit_lines_are_exported_as_typed_fields_on_their_own_records() {
+    let ingress = Arc::new(Collected::default());
+    let telemetry = pipeline(ingress.clone());
+    telemetry.record_audit(
+        "hosted.trial_decision",
+        "SPEND trial_decision account=secret outcome=ledger_refused_email",
+        None,
+    );
+    telemetry.record_audit(
+        "hosted.trial_worker_failed",
+        "HOSTED trial_worker_failed account=secret attempt=3 error=unavailable",
+        None,
+    );
+    telemetry.record_audit(
+        "hosted.trial_decision",
+        "SPEND trial_decision account=secret outcome=person@example.test",
+        None,
+    );
+    telemetry.record_audit(
+        "account.provider_user_deleted",
+        "ACCOUNT provider_user_deleted account=secret provider=workos provider_user=deleted \
+         unlinked=true",
+        None,
+    );
+    telemetry.record_audit(
+        "account.provider_user_deleted",
+        "ACCOUNT provider_user_deleted account=secret provider=workos provider_user=unknown \
+         unlinked=false",
+        None,
+    );
+    let exports = ingress.bytes.lock().unwrap();
+    let records: Vec<_> = exports
+        .iter()
+        .flat_map(|bytes| log_records(bytes))
+        .collect();
+    let of = |event: &str| -> Vec<&Vec<(String, Attribute)>> {
+        records
+            .iter()
+            .filter(|(name, _)| name == event)
+            .map(|(_, attributes)| attributes)
+            .collect()
+    };
+    let text = |value: &str| Some(Attribute::Text(value.to_owned()));
+    let decisions = of("hosted.trial_decision");
+    assert_eq!(decisions.len(), 2);
+    assert_eq!(
+        attribute(decisions[0], "trial.outcome"),
+        text("ledger_refused_email").as_ref()
+    );
+    assert_eq!(
+        attribute(decisions[1], "trial.outcome"),
+        text("unclassified").as_ref(),
+        "free text never passes through"
+    );
+    let failed = of("hosted.trial_worker_failed");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(
+        attribute(failed[0], "audit.attempt"),
+        Some(&Attribute::Int(3))
+    );
+    assert_eq!(
+        attribute(failed[0], "trial.error"),
+        text("unavailable").as_ref()
+    );
+    assert!(attribute(decisions[0], "audit.attempt").is_none());
+    let deletions = of("account.provider_user_deleted");
+    assert_eq!(deletions.len(), 2);
+    assert_eq!(
+        attribute(deletions[0], "account.provider_user"),
+        text("deleted").as_ref()
+    );
+    assert_eq!(
+        attribute(deletions[0], "account.unlinked"),
+        text("true").as_ref()
+    );
+    assert_eq!(
+        attribute(deletions[1], "account.provider_user"),
+        text("unknown").as_ref()
+    );
+    assert_eq!(
+        attribute(deletions[1], "account.unlinked"),
+        text("false").as_ref()
+    );
+    assert!(!exports.iter().any(|bytes| contains(bytes, "secret")));
+    assert!(
+        !exports
+            .iter()
+            .any(|bytes| contains(bytes, "person@example.test"))
+    );
+}
+
 async fn async_audit(
     Extension(id): Extension<CorrelationId>,
     Extension(context): Extension<RequestContext>,

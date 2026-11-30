@@ -73,6 +73,8 @@ jobs:
           SHORT_SHA: ${{ github.sha }}
         run: |
           short_sha="${SHORT_SHA:0:12}"
+          bash deploy/scripts/tests/test-demo-deploy-remote-syntax.sh
+          docker buildx build --check --file deploy/demo/Dockerfile.portal .
           docker buildx build \
             --file deploy/demo/Dockerfile.portal \
             --platform linux/amd64 \
@@ -93,6 +95,17 @@ jobs:
           test -x "$RUNNER_TEMP/df-portal-hosted"
           docker cp "$container:/opt/dungeonflux/app/index.html" "$RUNNER_TEMP/portal-index.html"
           test -s "$RUNNER_TEMP/portal-index.html"
+          # Hosted startup refuses a bundle without the adventure catalog and its card pictures.
+          docker cp "$container:/opt/dungeonflux/app/content/adventures.json" "$RUNNER_TEMP/portal-adventures.json"
+          test -s "$RUNNER_TEMP/portal-adventures.json"
+          # The image names its own published picture files (the catalog's published directory is
+          # written once, by the build); every one must be present and non-empty in the bundle the
+          # entrypoint serves, and the entrypoint's environment must name files the image holds.
+          docker cp "$container:/opt/dungeonflux/adventure-pictures.tsv" "$RUNNER_TEMP/portal-pictures.tsv"
+          test -s "$RUNNER_TEMP/portal-pictures.tsv"
+          test "$(wc -l < "$RUNNER_TEMP/portal-pictures.tsv")" -eq "$(jq '.adventures | length' "$RUNNER_TEMP/portal-adventures.json")"
+          docker run --rm --entrypoint sh -v "$RUNNER_TEMP/portal-pictures.tsv:/pictures.tsv:ro" "$IMAGE@$digest" -c \
+            'test -s "$DF_ADVENTURE_CATALOG" && test -s "$DF_PORTAL_CONFIG" && test -s "$DF_CUSTOMER_PRICES" && while IFS="$(printf "\t")" read -r id source published; do test -s "$DF_PORTAL_BUNDLE_DIR/$published" || exit 1; done < /pictures.tsv'
           printf '%s\n' "$digest" > "$RUNNER_TEMP/portal-digest.txt"
           printf 'Portal image: `%s@%s`\n\n' "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"

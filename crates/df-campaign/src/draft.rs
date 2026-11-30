@@ -6,29 +6,12 @@
 use df_types::{AccountId, CampaignId, TenantId};
 
 use crate::{
+    catalog::AdventureCatalog,
     config::Tunables,
     errors::Refusal,
     records::{ContentRating, RoomCodes},
     roles::Delegations,
 };
-
-/// The adventure kinds at launch: one bounded adventure bundled with the product.
-///
-/// TODO(S1-08): the validated `AdventureCatalog` (content owner) replaces this list and
-/// supplies each adventure's allowed ratings.
-pub const ADVENTURE_KINDS: [&str; 1] = ["bundled"];
-
-/// The ratings an adventure kind allows. An unknown kind allows none.
-pub fn allowed_ratings(kind: &str) -> &'static [ContentRating] {
-    match kind {
-        "bundled" => &[
-            ContentRating::Gentle,
-            ContentRating::Standard,
-            ContentRating::Mature,
-        ],
-        _ => &[],
-    }
-}
 
 /// The last step; a draft whose `step` is this one has every step before it saved.
 pub const LAST_STEP: u8 = 5;
@@ -228,19 +211,32 @@ impl DraftStepData {
         }
     }
 
-    /// The values a step may save: the closed sets, the lengths and the seat bound.
-    pub fn validate(&self, tunables: &Tunables) -> Result<(), Refusal> {
+    /// The values a step may save: [`Self::validate_values`], and the adventure must be in
+    /// `catalog` and allow the rating and the seat count.
+    pub fn validate(&self, tunables: &Tunables, catalog: &AdventureCatalog) -> Result<(), Refusal> {
+        self.validate_values(tunables)?;
         match self {
             Self::About {
-                name,
                 adventure_kind,
                 content_rating,
                 seat_count,
+                ..
+            } => catalog
+                .admit(adventure_kind, *content_rating, *seat_count)
+                .map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The catalog-free checks: the closed sets, the lengths and the seat bound. The store repeats
+    /// these under its transaction; the service has already checked the catalog.
+    pub fn validate_values(&self, tunables: &Tunables) -> Result<(), Refusal> {
+        match self {
+            Self::About {
+                name, seat_count, ..
             } => {
                 let length = name.trim().chars().count();
                 if !(1..=80).contains(&length)
-                    || !ADVENTURE_KINDS.contains(&adventure_kind.as_str())
-                    || !allowed_ratings(adventure_kind).contains(content_rating)
                     || *seat_count == 0
                     || *seat_count > tunables.maximum_seats
                 {
@@ -307,8 +303,8 @@ mod tests {
     fn about(name: &str, seats: u32) -> DraftStepData {
         DraftStepData::About {
             name: name.to_owned(),
-            adventure_kind: "bundled".to_owned(),
-            content_rating: ContentRating::Standard,
+            adventure_kind: "story-quests".to_owned(),
+            content_rating: ContentRating::Mature,
             seat_count: seats,
         }
     }
@@ -316,35 +312,71 @@ mod tests {
     #[test]
     fn step_one_checks_the_name_the_adventure_the_rating_and_the_seat_bound() {
         let tunables = Tunables::default();
-        assert_eq!(about("The Sunken Bell", 4).validate(&tunables), Ok(()));
+        let catalog = crate::fakes::product_catalog();
         assert_eq!(
-            about("   ", 4).validate(&tunables),
+            about("The Sunken Bell", 4).validate(&tunables, &catalog),
+            Ok(())
+        );
+        assert_eq!(
+            about("   ", 4).validate(&tunables, &catalog),
             Err(Refusal::InvalidInput)
         );
         assert_eq!(
-            about(&"x".repeat(81), 4).validate(&tunables),
+            about(&"x".repeat(81), 4).validate(&tunables, &catalog),
             Err(Refusal::InvalidInput)
         );
         assert_eq!(
-            about("A", 0).validate(&tunables),
+            about("A", 0).validate(&tunables, &catalog),
             Err(Refusal::InvalidInput)
         );
         assert_eq!(
-            about("A", tunables.maximum_seats + 1).validate(&tunables),
+            about("A", tunables.maximum_seats + 1).validate(&tunables, &catalog),
             Err(Refusal::InvalidInput)
         );
         let unknown = DraftStepData::About {
             name: "A".to_owned(),
             adventure_kind: "homebrew".to_owned(),
+            content_rating: ContentRating::Mature,
+            seat_count: 4,
+        };
+        assert_eq!(
+            unknown.validate(&tunables, &catalog),
+            Err(Refusal::InvalidInput)
+        );
+        // Hosted play stays Mature: a draft cannot be saved as Standard.
+        let standard = DraftStepData::About {
+            name: "A".to_owned(),
+            adventure_kind: "story-quests".to_owned(),
             content_rating: ContentRating::Standard,
             seat_count: 4,
         };
-        assert_eq!(unknown.validate(&tunables), Err(Refusal::InvalidInput));
+        assert_eq!(
+            standard.validate(&tunables, &catalog),
+            Err(Refusal::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn step_one_refuses_a_seat_count_the_chosen_adventure_does_not_play_with() {
+        let tunables = Tunables::default();
+        let catalog = crate::fakes::product_catalog();
+        let solo = |seats| DraftStepData::About {
+            name: "A".to_owned(),
+            adventure_kind: "explore".to_owned(),
+            content_rating: ContentRating::Mature,
+            seat_count: seats,
+        };
+        assert_eq!(solo(1).validate(&tunables, &catalog), Ok(()));
+        assert_eq!(
+            solo(2).validate(&tunables, &catalog),
+            Err(Refusal::InvalidInput)
+        );
     }
 
     #[test]
     fn a_custom_spend_preset_needs_both_figures_inside_the_bounds_and_a_named_preset_none() {
         let tunables = Tunables::default();
+        let catalog = crate::fakes::product_catalog();
         let table = |preset, hourly, ceiling| DraftStepData::Table {
             voice_default: VoiceDefault::On,
             picture_default: PictureDefault::ExistingArt,
@@ -353,11 +385,12 @@ mod tests {
             session_ceiling_micro_dollars: ceiling,
         };
         assert_eq!(
-            table(SpendPreset::Story, None, None).validate(&tunables),
+            table(SpendPreset::Story, None, None).validate(&tunables, &catalog),
             Ok(())
         );
         assert_eq!(
-            table(SpendPreset::Custom, Some(2_000_000), Some(10_000_000)).validate(&tunables),
+            table(SpendPreset::Custom, Some(2_000_000), Some(10_000_000))
+                .validate(&tunables, &catalog),
             Ok(())
         );
         for bad in [
@@ -374,7 +407,7 @@ mod tests {
             table(SpendPreset::Story, Some(1), Some(1)),
         ] {
             assert_eq!(
-                bad.validate(&tunables),
+                bad.validate(&tunables, &catalog),
                 Err(Refusal::InvalidInput),
                 "{bad:?}"
             );
@@ -452,21 +485,35 @@ pub struct SettingsUpdate {
 }
 
 impl SettingsUpdate {
-    pub fn validate(&self, tunables: &Tunables) -> Result<(), Refusal> {
-        DraftStepData::About {
-            name: self.name.clone(),
-            adventure_kind: self.settings.adventure_kind.clone(),
-            content_rating: self.content_rating,
-            seat_count: self.seat_count,
-        }
-        .validate(tunables)?;
-        DraftStepData::Table {
-            voice_default: self.settings.voice_default,
-            picture_default: self.settings.picture_default,
-            spend_preset: self.settings.spend_preset,
-            custom_hourly_micro_dollars: self.settings.custom_hourly_micro_dollars,
-            session_ceiling_micro_dollars: self.settings.session_ceiling_micro_dollars,
-        }
-        .validate(tunables)
+    /// The wizard's checks on the settings the host saved, against `catalog`.
+    pub fn validate(&self, tunables: &Tunables, catalog: &AdventureCatalog) -> Result<(), Refusal> {
+        self.steps()
+            .into_iter()
+            .try_for_each(|step| step.validate(tunables, catalog))
+    }
+
+    /// The catalog-free checks of [`DraftStepData::validate_values`].
+    pub fn validate_values(&self, tunables: &Tunables) -> Result<(), Refusal> {
+        self.steps()
+            .into_iter()
+            .try_for_each(|step| step.validate_values(tunables))
+    }
+
+    fn steps(&self) -> [DraftStepData; 2] {
+        [
+            DraftStepData::About {
+                name: self.name.clone(),
+                adventure_kind: self.settings.adventure_kind.clone(),
+                content_rating: self.content_rating,
+                seat_count: self.seat_count,
+            },
+            DraftStepData::Table {
+                voice_default: self.settings.voice_default,
+                picture_default: self.settings.picture_default,
+                spend_preset: self.settings.spend_preset,
+                custom_hourly_micro_dollars: self.settings.custom_hourly_micro_dollars,
+                session_ceiling_micro_dollars: self.settings.session_ceiling_micro_dollars,
+            },
+        ]
     }
 }

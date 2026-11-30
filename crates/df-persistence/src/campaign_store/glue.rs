@@ -78,6 +78,13 @@ impl PgClosureParticipant {
                 .reason("host_of_active_campaign")
                 .emit("campaign.closure_late_host");
         }
+        for campaign in &report.handover_blocked {
+            AuditLine::new("FEED", "handover_skipped")
+                .campaign(*campaign)
+                .actor(account)
+                .reason("table_open")
+                .emit("feed.handover_skipped");
+        }
         for campaign in &report.handover_skipped {
             AuditLine::new("FEED", "handover_skipped")
                 .campaign(*campaign)
@@ -230,6 +237,12 @@ impl ClosureParticipant for PgClosureParticipant {
     ) -> ParticipantCall<'a, CustomerChunk> {
         Box::pin(async move {
             let report = self.leave_all_chunk(transaction, account, after).await?;
+            // A table that is open stays with its host, so the chunk cannot finish for this
+            // account yet: it is refused (and audited above) so the closure retries later instead
+            // of reporting progress.
+            if !report.handover_blocked.is_empty() {
+                return Err(CustomerError::Unavailable);
+            }
             match report.outcome {
                 LeaveChunk::Done => Ok(CustomerChunk::Done),
                 LeaveChunk::Continue(last) => Ok(CustomerChunk::Continue(last)),

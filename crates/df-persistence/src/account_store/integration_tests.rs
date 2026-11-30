@@ -65,7 +65,10 @@ impl Fixture {
             TimeoutPolicy::NotChecked,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new(
+            [7; 32],
+        )));
         let data = connect(&config).await;
         (
             Self {
@@ -83,12 +86,25 @@ impl Fixture {
             database,
         } = self;
         drop(data);
-        tokio::time::timeout(std::time::Duration::from_secs(5),async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let count:i64=admin.client.query_one("SELECT count(*) FROM pg_stat_activity WHERE datname=$1",&[&database]).await.unwrap().get(0);
-                if count==0 {break;}tokio::task::yield_now().await;
+                let count: i64 = admin
+                    .client
+                    .query_one(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname=$1",
+                        &[&database],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+                if count == 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
             }
-        }).await.expect("owned scratch connection closure");
+        })
+        .await
+        .expect("owned scratch connection closure");
         admin
             .client
             .batch_execute(&format!("DROP DATABASE {database}"))
@@ -280,14 +296,29 @@ fn pat_expiry_is_exact_and_closure_irreversibly_revokes_before_reopen() {
             store.create_personal_token(second).await.unwrap(),
             CreateTokenOutcome::Created
         );
-        assert!(matches!(store.close_account(caller.account.id,START_MS+7*DAY_MS,START_MS+8*DAY_MS).await.unwrap(),df_customer::CloseOutcome::Closed { .. }));
+        assert!(matches!(
+            store
+                .close_account(
+                    caller.account.id,
+                    START_MS + 7 * DAY_MS,
+                    START_MS + 8 * DAY_MS
+                )
+                .await
+                .unwrap(),
+            df_customer::CloseOutcome::Closed { .. }
+        ));
         let revoked = store
             .personal_token(TokenId([99; 16]))
             .await
             .unwrap()
             .unwrap();
         assert!(revoked.metadata.revoked_at_ms.is_some());
-        assert!(store.reopen_account(caller.account.id,START_MS+7*DAY_MS).await.unwrap());
+        assert!(
+            store
+                .reopen_account(caller.account.id, START_MS + 7 * DAY_MS)
+                .await
+                .unwrap()
+        );
         assert!(
             store
                 .personal_token(TokenId([99; 16]))
@@ -357,29 +388,107 @@ fn pat_creation_and_revocation_require_a_five_minute_proof_and_rotation_rekeys_o
 }
 
 #[test]
-fn pat_concurrent_creation_serializes_the_last_available_slot(){run(async{
-    let(f,store)=Fixture::open().await;let h=Harness::start(store.clone()).await;let(caller,_)=h.verified_account("race@example.test").await;
-    for _ in 0..9{issue(&h,&caller).await;}
-    let peppers=peppers();
-    let(a,b)=tokio::join!(h.service.issue_personal_token(&caller,Reauthentication::RecentSignIn,&peppers,"race one",vec![Scope::Account],7),h.service.issue_personal_token(&caller,Reauthentication::RecentSignIn,&peppers,"race two",vec![Scope::Account],7));
-    let outcomes=[a.unwrap(),b.unwrap()];assert_eq!(outcomes.iter().filter(|o|matches!(o,IssueToken::Issued(_))).count(),1);assert_eq!(outcomes.iter().filter(|o|matches!(o,IssueToken::Refused(TokenRefusal::LimitReached))).count(),1);
-    assert_eq!(h.service.personal_tokens(&caller).await.unwrap().len(),10);
-    drop(h);drop(store);f.finish().await;
-});}
+fn pat_concurrent_creation_serializes_the_last_available_slot() {
+    run(async {
+        let (f, store) = Fixture::open().await;
+        let h = Harness::start(store.clone()).await;
+        let (caller, _) = h.verified_account("race@example.test").await;
+        for _ in 0..9 {
+            issue(&h, &caller).await;
+        }
+        let peppers = peppers();
+        let (a, b) = tokio::join!(
+            h.service.issue_personal_token(
+                &caller,
+                Reauthentication::RecentSignIn,
+                &peppers,
+                "race one",
+                vec![Scope::Account],
+                7
+            ),
+            h.service.issue_personal_token(
+                &caller,
+                Reauthentication::RecentSignIn,
+                &peppers,
+                "race two",
+                vec![Scope::Account],
+                7
+            )
+        );
+        let outcomes = [a.unwrap(), b.unwrap()];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|o| matches!(o, IssueToken::Issued(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|o| matches!(o, IssueToken::Refused(TokenRefusal::LimitReached)))
+                .count(),
+            1
+        );
+        assert_eq!(h.service.personal_tokens(&caller).await.unwrap().len(), 10);
+        drop(h);
+        drop(store);
+        f.finish().await;
+    });
+}
 
 #[test]
-fn pat_revocation_rolls_back_with_an_uncommitted_account_closure(){run(async{
-    let(mut f,store)=Fixture::open().await;let h=Harness::start(store.clone()).await;let(caller,_)=h.verified_account("rollback@example.test").await;let issued=issue(&h,&caller).await;
-    let transaction=f.data.client.transaction().await.unwrap();transaction.execute("UPDATE accounts.account SET status='closing',delete_after_ms=$2 WHERE account_id=$1",&[&caller.account.id.as_bytes().as_slice(),&i64::try_from(START_MS+DAY_MS).unwrap()]).await.unwrap();
-    assert!(transaction.query_one("SELECT revoked_at_ms IS NOT NULL FROM accounts.personal_token WHERE token_id=$1",&[&issued.metadata.id.0.as_slice()]).await.unwrap().get::<_,bool>(0));transaction.rollback().await.unwrap();
-    assert!(h.service.integration_principal(&issued.secret.reveal(),&peppers()).await.unwrap().is_some());drop(h);drop(store);f.finish().await;
-});}
+fn pat_revocation_rolls_back_with_an_uncommitted_account_closure() {
+    run(async {
+        let (mut f, store) = Fixture::open().await;
+        let h = Harness::start(store.clone()).await;
+        let (caller, _) = h.verified_account("rollback@example.test").await;
+        let issued = issue(&h, &caller).await;
+        let transaction = f.data.client.transaction().await.unwrap();
+        transaction.execute("UPDATE accounts.account SET status='closing',delete_after_ms=$2 WHERE account_id=$1",&[&caller.account.id.as_bytes().as_slice(),&i64::try_from(START_MS+DAY_MS).unwrap()]).await.unwrap();
+        assert!(transaction.query_one("SELECT revoked_at_ms IS NOT NULL FROM accounts.personal_token WHERE token_id=$1",&[&issued.metadata.id.0.as_slice()]).await.unwrap().get::<_,bool>(0));
+        transaction.rollback().await.unwrap();
+        assert!(
+            h.service
+                .integration_principal(&issued.secret.reveal(), &peppers())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        drop(h);
+        drop(store);
+        f.finish().await;
+    });
+}
 
 #[test]
-fn pat_concurrent_rotation_accepts_a_token_already_rekeyed_by_another_request(){run(async{
-    let(f,store)=Fixture::open().await;let h=Harness::start(store.clone()).await;let(caller,_)=h.verified_account("rotation-race@example.test").await;let issued=issue(&h,&caller).await;
-    let original=store.personal_token(issued.metadata.id).await.unwrap().unwrap();let active=Peppers::new(8,[81;32],Some((7,[73;32],START_MS+DAY_MS))).unwrap();let digest=active.digest(&issued.secret);
-    assert!(store.used_personal_token(issued.metadata.id,original.digest,8,digest,START_MS).await.unwrap());
-    assert!(store.used_personal_token(issued.metadata.id,original.digest,8,digest,START_MS).await.unwrap());
-    drop(h);drop(store);f.finish().await;
-});}
+fn pat_concurrent_rotation_accepts_a_token_already_rekeyed_by_another_request() {
+    run(async {
+        let (f, store) = Fixture::open().await;
+        let h = Harness::start(store.clone()).await;
+        let (caller, _) = h.verified_account("rotation-race@example.test").await;
+        let issued = issue(&h, &caller).await;
+        let original = store
+            .personal_token(issued.metadata.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let active = Peppers::new(8, [81; 32], Some((7, [73; 32], START_MS + DAY_MS))).unwrap();
+        let digest = active.digest(&issued.secret);
+        assert!(
+            store
+                .used_personal_token(issued.metadata.id, original.digest, 8, digest, START_MS)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .used_personal_token(issued.metadata.id, original.digest, 8, digest, START_MS)
+                .await
+                .unwrap()
+        );
+        drop(h);
+        drop(store);
+        f.finish().await;
+    });
+}

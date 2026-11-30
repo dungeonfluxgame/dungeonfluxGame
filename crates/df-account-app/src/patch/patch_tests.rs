@@ -562,23 +562,79 @@ fn a_control_is_read_by_its_tag_and_type() {
 
 #[test]
 fn the_app_may_leave_for_its_own_paths_and_the_hosted_checkout_only() {
-    assert!(is_allowed_destination("/app/dashboard"));
-    assert!(is_allowed_destination("/"));
+    assert!(is_allowed_destination("/app/dashboard", false));
+    assert!(is_allowed_destination("/", false));
     assert!(is_allowed_destination(
-        "https://checkout.stripe.com/c/pay/cs_test_1#frag"
+        "https://checkout.stripe.com/c/pay/cs_test_1#frag",
+        false
     ));
 
-    assert!(!is_allowed_destination(""));
-    assert!(!is_allowed_destination("//evil.example/app"));
-    assert!(!is_allowed_destination("/\\evil.example"));
-    assert!(!is_allowed_destination("/\t/evil.example"));
-    assert!(!is_allowed_destination("/app/a b"));
-    assert!(!is_allowed_destination("https://evil.example/"));
-    assert!(!is_allowed_destination("http://checkout.stripe.com/c/pay"));
+    assert!(!is_allowed_destination("", false));
+    assert!(!is_allowed_destination("//evil.example/app", false));
+    assert!(!is_allowed_destination("/\\evil.example", false));
+    assert!(!is_allowed_destination("/\t/evil.example", false));
+    assert!(!is_allowed_destination("/app/a b", false));
+    assert!(!is_allowed_destination("https://evil.example/", false));
     assert!(!is_allowed_destination(
-        "https://checkout.stripe.com.evil.example/"
+        "http://checkout.stripe.com/c/pay",
+        false
     ));
-    assert!(!is_allowed_destination("https://checkout.stripe.com/"));
-    assert!(!is_allowed_destination("javascript:alert(1)"));
-    assert!(!is_allowed_destination("app/dashboard"));
+    assert!(!is_allowed_destination(
+        "https://checkout.stripe.com.evil.example/",
+        false
+    ));
+    assert!(!is_allowed_destination(
+        "https://checkout.stripe.com/",
+        false
+    ));
+    assert!(!is_allowed_destination("javascript:alert(1)", false));
+    assert!(!is_allowed_destination("app/dashboard", false));
+}
+
+#[test]
+fn paypal_approval_pages_are_allowed_only_on_the_host_of_the_configured_mode() {
+    let sandbox = "https://www.sandbox.paypal.com/checkoutnow?token=O1";
+    let live = "https://www.paypal.com/checkoutnow?token=O1";
+    assert!(is_allowed_destination(sandbox, true));
+    assert!(!is_allowed_destination(live, true));
+    assert!(is_allowed_destination(live, false));
+    assert!(!is_allowed_destination(sandbox, false));
+    assert!(!is_allowed_destination(
+        "https://www.paypal.com.evil.example/",
+        false
+    ));
+    assert!(!is_allowed_destination(
+        "http://www.paypal.com/checkoutnow",
+        false
+    ));
+    assert!(!is_allowed_destination("https://www.paypal.com/", false));
+}
+
+#[test]
+fn the_checkout_host_table_is_the_only_list_and_the_check_stays_strict() {
+    for (host, modes) in CHECKOUT_HOSTS {
+        let url = format!("https://{host}/pay/1");
+        let (live, test) = match modes {
+            CheckoutModes::Live => (true, false),
+            CheckoutModes::Test => (false, true),
+            CheckoutModes::Both => (true, true),
+        };
+        assert_eq!(is_allowed_destination(&url, false), live, "{host} live");
+        assert_eq!(is_allowed_destination(&url, true), test, "{host} test");
+        assert!(!is_allowed_destination(&format!("http://{host}/pay"), true));
+        assert!(!is_allowed_destination(
+            &format!("https://{host}:8443/pay"),
+            true
+        ));
+        assert!(!is_allowed_destination(
+            &format!("https://user@{host}/pay"),
+            true
+        ));
+        assert!(!is_allowed_destination(
+            &format!("https://{host}.evil.example/pay"),
+            true
+        ));
+        assert!(!is_allowed_destination(&format!("https://{host}/"), true));
+        assert!(!is_allowed_destination(&format!("https://{host}"), true));
+    }
 }

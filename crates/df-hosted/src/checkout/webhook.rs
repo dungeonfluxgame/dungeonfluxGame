@@ -56,6 +56,9 @@ pub(super) struct PaidSession {
     pub(super) livemode: bool,
     pub(super) mode: String,
     pub(super) metadata: Metadata,
+    /// The payment intent, kept so a later refund or dispute event finds this receipt.
+    #[serde(default)]
+    pub(super) payment_intent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -71,14 +74,7 @@ async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Byt
     let signature = headers
         .get("stripe-signature")
         .and_then(|value| value.to_str().ok());
-    if !signature.is_some_and(|signature| {
-        verify(
-            &stripe.provider.settings.webhook_secret,
-            signature,
-            &body,
-            now_s,
-        )
-    }) {
+    if !signature.is_some_and(|signature| stripe.gateway.verifies(signature, &body, now_s)) {
         df_observe::record_audit_line(
             "hosted.stripe_signature_refused",
             "SPEND stripe_refused error=signature".to_owned(),
@@ -88,12 +84,66 @@ async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Byt
     let Ok(event) = serde_json::from_slice::<Event>(&body) else {
         return StatusCode::BAD_REQUEST;
     };
-    if event.kind != "checkout.session.completed" {
+    // A well-signed event this handler does not act on is acknowledged so the processor stops
+    // retrying it; only the events it acts on must carry an object.
+    // A refund that failed or was canceled lowers what was taken back: the payment is read again.
+    if matches!(
+        event.kind.as_str(),
+        "charge.refund.updated" | "refund.updated" | "refund.failed"
+    ) {
+        let Some(object) = event.data.get("object") else {
+            return StatusCode::BAD_REQUEST;
+        };
+        return match stripe.refresh_from_refund(&checkout.finance, object).await {
+            Ok(()) => StatusCode::OK,
+            Err(error) => {
+                error.audit();
+                match error {
+                    Error::Mismatch => StatusCode::BAD_REQUEST,
+                    _ => StatusCode::SERVICE_UNAVAILABLE,
+                }
+            }
+        };
+    }
+    if !matches!(
+        event.kind.as_str(),
+        "checkout.session.completed"
+            | "checkout.session.expired"
+            | "charge.refunded"
+            | "charge.dispute.created"
+            | "charge.dispute.closed"
+    ) {
         return StatusCode::OK;
     }
     let Some(object) = event.data.get("object") else {
         return StatusCode::BAD_REQUEST;
     };
+    if matches!(
+        event.kind.as_str(),
+        "charge.refunded" | "charge.dispute.created" | "charge.dispute.closed"
+    ) {
+        return take_back(stripe, &checkout.finance, &event.kind, object).await;
+    }
+    if event.kind == "checkout.session.expired" {
+        let Some(operation) = object
+            .get("metadata")
+            .and_then(|metadata| metadata.get("operation_id"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|operation| df_types::CheckoutId::from_hex(operation).ok())
+        else {
+            return StatusCode::OK;
+        };
+        return match stripe.expire(operation).await {
+            Ok(()) => StatusCode::OK,
+            Err(error) => {
+                error.audit();
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        };
+    }
+    if event.kind != "checkout.session.completed" {
+        return StatusCode::OK;
+    }
     if object
         .get("payment_status")
         .and_then(serde_json::Value::as_str)
@@ -119,7 +169,33 @@ async fn receive(State(checkout): State<Checkout>, headers: HeaderMap, body: Byt
     }
 }
 
-fn verify(secret: &str, header: &str, body: &[u8], now_s: u64) -> bool {
+/// A refund, a dispute opening or a dispute closing reaches `Stripe::take_back`, which records it
+/// as a fact of the receipt and reconciles the ledger to the receipt's facts in one step, the same
+/// settlement a PayPal refund or dispute uses.
+async fn take_back(
+    stripe: &super::stripe::Stripe,
+    finance: &crate::finance::Finance,
+    kind: &str,
+    object: &serde_json::Value,
+) -> StatusCode {
+    let kind = match kind {
+        "charge.refunded" => "refunded",
+        "charge.dispute.created" => "dispute_created",
+        _ => "dispute_closed",
+    };
+    match stripe.take_back(finance, kind, object).await {
+        Ok(()) => StatusCode::OK,
+        Err(error) => {
+            error.audit();
+            match error {
+                Error::Mismatch => StatusCode::BAD_REQUEST,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            }
+        }
+    }
+}
+
+pub(super) fn verify(secret: &str, header: &str, body: &[u8], now_s: u64) -> bool {
     let mut timestamp = None;
     for field in header.split(',') {
         if let Some(value) = field.strip_prefix("t=") {

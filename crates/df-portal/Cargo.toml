@@ -9,7 +9,7 @@ publish = false
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 df-assets = { path = "../df-assets" }
 df-customer = { path = "../df-customer" }
-df-campaign = { path = "../df-campaign", features = ["routes"], optional = true }
+df-campaign = { path = "../df-campaign" }
 df-account-app = { path = "../df-account-app" }
 df-observe = { path = "../df-observe" }
 df-types = { path = "../df-types" }
@@ -26,13 +26,17 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
 df-assets = { path = "../df-assets", features = ["test-fakes"] }
 df-google = { path = "../df-google", features = ["test-fakes"] }
 df-customer = { path = "../df-customer", features = ["test-fakes"] }
+df-campaign = { path = "../df-campaign", features = ["test-fakes"] }
 http-body-util.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "net", "signal"] }
 tower = { version = "0.5", features = ["util"] }
 
 [features]
 dev-routes = []
-test-fakes = ["df-customer/test-fakes", "dep:df-campaign"]
+# The in-memory fake ports and preview data (the fake campaign directory serves the product
+# adventure catalog, `content/adventures.json`, through `df-campaign/test-fakes`). Never enabled
+# in a production build; the hosted service composes the real adapters instead.
+test-fakes = ["df-customer/test-fakes", "df-campaign/routes", "df-campaign/test-fakes"]
 
 [[example]]
 name = "account_app_preview"

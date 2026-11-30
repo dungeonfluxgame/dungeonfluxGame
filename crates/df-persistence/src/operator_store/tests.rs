@@ -67,7 +67,10 @@ impl Fixture {
             TimeoutPolicy::NotChecked,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .with_email_grant_key(std::sync::Arc::new(df_customer::EmailGrantKey::new(
+            [7; 32],
+        )));
         let mut owner = connection(&config).await;
         migrate_operator_access(&mut owner.client).await.unwrap();
         migrate_operator_access(&mut owner.client).await.unwrap();

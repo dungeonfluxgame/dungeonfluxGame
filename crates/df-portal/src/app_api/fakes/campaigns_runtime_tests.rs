@@ -23,18 +23,19 @@ async fn play_now_uses_the_shipped_campaign_defaults() {
     };
 
     let campaign = campaigns
-        .play_now_campaign(&who, df_types::OperationId::from_bytes(&[2; 16]).unwrap())
+        .play_now_campaign(
+            &who,
+            df_types::OperationId::from_bytes(&[2; 16]).unwrap(),
+            None,
+        )
         .await
         .unwrap();
     let settings = campaigns.campaign_settings(&who, campaign).await.unwrap();
 
-    assert_eq!(settings.draft.name, "The Broken Seal");
-    assert_eq!(
-        settings.draft.adventure_id.as_deref(),
-        Some("harbor-journey")
-    );
-    assert_eq!(settings.draft.content_rating, Some(ContentRating::Teen));
-    assert_eq!(settings.draft.seat_count, 6);
+    assert_eq!(settings.draft.name, "Free Roam");
+    assert_eq!(settings.draft.adventure_id.as_deref(), Some("explore"));
+    assert_eq!(settings.draft.content_rating, Some(ContentRating::Mature));
+    assert_eq!(settings.draft.seat_count, 1);
     assert!(settings.draft.has_voice);
     assert_eq!(settings.draft.pictures, PictureDefault::Automatic);
     assert_eq!(

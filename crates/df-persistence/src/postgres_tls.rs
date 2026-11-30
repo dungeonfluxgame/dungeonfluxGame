@@ -191,13 +191,25 @@ pub enum ConnectError {
     Postgres(tokio_postgres::Error),
 }
 
+/// The application name every connection made here carries unless the configuration names one.
+/// It names the release's identity-fence level: a start refuses while any other session of its
+/// login carries a different name (a previous release's, or none), see
+/// `AccountStoreOpenError::PreviousReleaseRunning`. It changes whenever the fence changes.
+pub const APPLICATION_NAME: &str = "df-fence-74";
+
 /// Connects under the transport policy. TLS connections require TLS (`sslmode=require`) and
-/// verify the chain and host name with rustls.
+/// verify the chain and host name with rustls. The connection is stamped with
+/// [`APPLICATION_NAME`] when the configuration has no application name.
 pub async fn connect(
     config: &Config,
     transport: &PostgresTransport,
 ) -> Result<(Client, Driver), ConnectError> {
     check_transport(config, transport).map_err(ConnectError::Refused)?;
+    let mut stamped = config.clone();
+    if stamped.get_application_name().is_none() {
+        stamped.application_name(APPLICATION_NAME);
+    }
+    let config = &stamped;
     match transport {
         PostgresTransport::VerifiedTls { ca_file } => {
             let connector =

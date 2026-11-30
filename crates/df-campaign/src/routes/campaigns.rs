@@ -26,6 +26,9 @@ pub(super) async fn create_campaign<P: Ports, G: Guard>(ctx: &Ctx<'_, P, G>) -> 
             account,
             CreateCampaign {
                 name: body.name,
+                adventure_kind: body
+                    .adventure_kind
+                    .unwrap_or_else(|| service.catalog().default_adventure().id.clone()),
                 seat_count: body.seat_count,
                 content_rating: body.content_rating,
                 room_codes: if body.room_codes {

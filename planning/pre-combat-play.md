@@ -33,6 +33,7 @@ adult game with no filter on what players type.
 | --- | --- |
 | Launch path | Players launch from the website and play hosted in the browser (#1823) |
 | AI costs | Paid from our metered credit (#1829, #1839) |
+| Payment processors | Launch with both Stripe and PayPal; the customer chooses one at checkout (#1829) |
 | Hostile acts | Hand off to a combat stub: rolls and damage stay, people have hit points, a fight stops at "a fight breaks out"; town consequences are in (#1889-#1892) |
 | Party moves | The party can split up; groups take turns (#1868) |
 | Adventures | Free-roam explore, story quests, the town-to-tomb journey and the painter's day must all work (#1894, #1897-#1899) |
@@ -117,8 +118,10 @@ them; each names the principle it follows.
 - Each hero's persona and reference sheet are prepared during session zero, with the opening scene,
   so Start is fast (4).
 - Only the four chosen adventures (explore, story quests, town-to-tomb, the painter's day) move to the
-  in-host runner. The beats-thread, `@flow` and dice-gauntlet scenarios stay on the bash runner for
-  development and are retired with it at cutover unless a later issue asks for them (5).
+  in-host runner. Story quests are the `@flow` storyteller quests the owner chose ("Lantern Bait"
+  style, with a quest board, clues and hints), so `@flow` moves with them. The beats-thread and
+  dice-gauntlet scenarios stay on the bash runner for development and are retired with it at cutover
+  unless a later issue asks for them (5).
 - Until the combat stub (#1890) lands, a hostile line plays as it does today (an act, a check and a
   damage roll); the slice that delivers #1889 and #1890 replaces it (5).
 - A judge that cannot be reached is never treated as an answer: the line is offered back ("Send it
@@ -149,11 +152,55 @@ them; each names the principle it follows.
   as soon as the acting group's current step finishes; the acting group's open ask stays open (2).
 - An unreached safety check is retried once; if it still cannot be reached, the held content is dropped
   and the narrator moves on (safety first, 5).
+- When "a fight breaks out" (#1890), play stops for the heroes in that fight until the host ends the
+  stub; other groups keep playing (2, 3).
+- Automatic pauses: the TV coming back resumes play by itself; a phone coming back after every phone
+  was away waits for the host's Resume; a credit pause waits for the host's top-up or continue-on-text
+  choice (#1920) (2).
+- An answer that arrives for an ask that has already closed is not silently dropped: the phone is told
+  the moment passed and its line is offered back (4).
 - The coordinator owns the shared runner contracts (the per-group queue types, the step commit and
   effects, the runner and playout event names, the audience type) and freezes them in the first slice
   that uses them.
 - Timed displays such as the quest board's 40 s are display holds only; nothing waiting on a player
   ever ends by a timer (standing rule).
+
+**Hosted placement** (planning/hosted-placement.md)
+- At launch a placed game holds its session's provider keys in memory only, received at start and
+  never written to disk or logs; an egress-only key holder is later hardening (5).
+- At launch each session runs as a native child process in its own systemd slice; one container per
+  session is later hardening (5).
+- How many live tables and on what machine is the owner's call (#1825, spending); until then the
+  design uses 4 hosts on one machine and one placed session per account as placeholders.
+- A table with every phone away is released after 15 minutes and abandoned after 12 hours, as the
+  hosted research proposes; a released table's saved state is kept for the campaign's life so
+  Continue works (2).
+- Real-phone microphone tests use the staging domain over HTTPS; a development tunnel is also allowed
+  for the coordinator's tests (2).
+- A campaign never has two live tables at once (5).
+- Phones join with the signed join link and their seat key; only the host needs an account, and
+  players may sign in to keep their heroes (#1848) (2).
+- The placement owner holds the host-side fence through a dedicated database role (`df_table_placer`)
+  in the portal process; a separate placement daemon is later hardening (5).
+- If the portal is silent for more than 120 seconds, signed-in seats pause (fail closed) until it is
+  back; guests keep their seats (safety first).
+- The launch edge is nginx on the hosted machine; another edge can be swapped in later behind the same
+  route file (5, swappable boundaries).
+- The hosted image provider is fal at launch, chosen by config and swappable (5, swappable
+  boundaries).
+- Start may go ahead when a signed-in campaign member never joins the table; the seats at the table
+  are the party (2).
+- **Transport at launch (flagged for the owner).** AGENTS.md calls for generated RPC contracts over the
+  planned gRPC-over-WebSocket bridge. The game the owner chose (df-table-host + df-playground) talks
+  over HTTP long polls with JSON. At launch it keeps the long poll, behind an edge that is
+  transport-neutral; moving the game to the RPC bridge is later work with its own issue. This follows
+  "core now, polish later" (5); the owner can override it.
+- Start is a host (or acting host) control: only the host or a controller the host delegated starts the
+  game, as #1849 already states; other seats see who can start (2).
+- At launch the host's media library is the single resource choke point for generated media; the
+  style guide's `Hub` (in `df-rpc-bridge`) takes over when the game moves to the RPC bridge (#1955) (5).
+- A placed but idle table charges nothing; only paid work (text, pictures, voice, music) spends credit
+  (2).
 
 ## Older plans this replaces
 

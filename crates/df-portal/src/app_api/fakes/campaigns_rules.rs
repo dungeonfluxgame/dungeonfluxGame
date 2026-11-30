@@ -4,10 +4,9 @@ use df_account_app::wire_campaign::FundingNote;
 use df_account_app::{
     wire::{ErrorCode, PacePreset, PresetOffer, Refusal},
     wire_campaign::{
-        AdventureOption, CampaignCard, CampaignDraft, CampaignOverview, CampaignRole,
-        ContentRating, DashboardView, FundingModel, HeroChoice, InvitationRow, JoinMode,
-        JoinRequestRow, LobbyMember, LobbyView, MemberRow, PictureDefault, Reason, RoomCodeState,
-        StartBlocker, WizardCatalog,
+        CampaignCard, CampaignDraft, CampaignOverview, CampaignRole, ContentRating, DashboardView,
+        FundingModel, HeroChoice, InvitationRow, JoinMode, JoinRequestRow, LobbyMember, LobbyView,
+        MemberRow, PictureDefault, Reason, RoomCodeState, StartBlocker, WizardCatalog,
     },
 };
 use df_types::{AccountId, CampaignId, SessionId};
@@ -105,6 +104,7 @@ impl State {
                 seats,
                 rating,
                 live_session: None,
+                had_session: false,
                 last_saved_at_ms: Some(now_ms),
             },
         );
@@ -138,7 +138,7 @@ impl State {
         self.campaigns.get_mut(&campaign).ok_or(PortError::NotFound)
     }
 
-    pub(super) fn dashboard(&self, who: &Actor) -> DashboardView {
+    pub(super) fn dashboard(&self, who: &Actor) -> PortResult<DashboardView> {
         let mut campaigns: Vec<CampaignCard> = self
             .campaigns
             .values()
@@ -161,10 +161,11 @@ impl State {
             })
             .collect();
         campaigns.sort_by(|left, right| left.name.cmp(&right.name));
-        DashboardView {
+        Ok(DashboardView {
             campaigns,
+            adventures: crate::app_api::adventures::options(&bundled_catalog()?)?,
             can_create: who.is_verified,
-        }
+        })
     }
 
     pub(super) fn funding_targets(&self, account: AccountId) -> Vec<FundingTarget> {
@@ -201,20 +202,9 @@ impl State {
             .collect()
     }
 
-    pub(super) fn wizard_catalog() -> WizardCatalog {
-        let option = |id: &str, name: &str, summary: &str| AdventureOption {
-            adventure_id: id.to_owned(),
-            name: name.to_owned(),
-            summary: summary.to_owned(),
-            ratings: vec![ContentRating::Teen, ContentRating::Mature],
-            rules_text: "Plays by the fifth edition SRD 5.2.1 rules.".to_owned(),
-        };
-        WizardCatalog {
-            adventures: vec![option(
-                "harbor-journey",
-                "The Broken Seal",
-                "A harbor mystery about a missing courier and a broken seal.",
-            )],
+    pub(super) fn wizard_catalog() -> PortResult<WizardCatalog> {
+        Ok(WizardCatalog {
+            adventures: crate::app_api::adventures::options(&bundled_catalog()?)?,
             maximum_seats: MAXIMUM_SEATS,
             presets: [
                 (PacePreset::Story, Some(300)),
@@ -230,7 +220,7 @@ impl State {
             is_proposed_pricing: true,
             custom_minimum_cents_per_hour: CUSTOM_MINIMUM_CENTS_PER_HOUR,
             custom_maximum_cents_per_hour: CUSTOM_MAXIMUM_CENTS_PER_HOUR,
-        }
+        })
     }
 
     pub(super) fn overview(
@@ -290,6 +280,10 @@ impl State {
             },
             live_session_id: found.live_session.map(|id| hex(id.as_bytes())),
             last_saved_at_ms: found.last_saved_at_ms,
+            storage: df_account_app::wire_campaign::StorageView::Known {
+                committed_bytes: 0,
+                reserved_bytes: 0,
+            },
         })
     }
 
@@ -313,6 +307,7 @@ impl State {
         }
         let session = SessionId::from_hex(&fresh_hex()).ok()?;
         found.live_session = Some(session);
+        found.had_session = true;
         self.lobbies.insert(
             session,
             Lobby {
@@ -408,6 +403,11 @@ pub(super) fn seated(campaign: &Campaign) -> u8 {
     u8::try_from(count).unwrap_or(u8::MAX)
 }
 
+/// The product catalog, which the preview fakes offer and validate against.
+pub(super) fn bundled_catalog() -> PortResult<df_campaign::catalog::AdventureCatalog> {
+    Ok(df_campaign::fakes::product_catalog())
+}
+
 pub(super) fn host_name(campaign: &Campaign) -> String {
     campaign
         .members
@@ -417,7 +417,7 @@ pub(super) fn host_name(campaign: &Campaign) -> String {
 }
 
 pub(super) fn validate_settings(draft: &CampaignDraft) -> PortResult<()> {
-    let catalog = State::wizard_catalog();
+    let catalog = State::wizard_catalog()?;
     let adventure = catalog
         .adventures
         .iter()
@@ -435,7 +435,7 @@ pub(super) fn validate_settings(draft: &CampaignDraft) -> PortResult<()> {
     if draft.name.trim().chars().count() > 60 {
         return Err(PortError::Refused(Refusal::CampaignNameTooLong));
     }
-    if !(1..=MAXIMUM_SEATS).contains(&draft.seat_count) {
+    if !(adventure.min_seats..=adventure.max_seats.min(MAXIMUM_SEATS)).contains(&draft.seat_count) {
         return Err(PortError::Refused(Refusal::SeatsOutOfRange));
     }
     if draft.pace == PacePreset::Custom {

@@ -76,6 +76,19 @@ cp $APP/web/index.html "$stage/index.html"
 cp $APP/web/google-g.svg "$stage/assets/google-g.svg"
 cp docs/assets/establishing-harbor-canal-rowboat-bridge.webp "$stage/assets/landing.webp"
 
+# The adventure card pictures. The list comes from the service's own catalog parser (never a
+# second reader), and the build fails if the catalog is invalid or a picture is missing.
+catalog="${DF_ADVENTURE_CATALOG:-content/adventures.json}"
+pictures=$(cargo run --quiet -p df-campaign --example catalog_assets -- "$catalog" .) || {
+  echo "build-web: the adventure catalog $catalog is invalid or names a missing picture" >&2
+  exit 1
+}
+while IFS=$'	' read -r id source published; do
+  [ -n "$id" ] || continue
+  mkdir -p "$stage/$(dirname "$published")"
+  cp "$source" "$stage/$published"
+done <<< "$pictures"
+
 echo "build-web: account_app_bg.wasm $(stat -c %s "$stage/assets/account_app_bg.wasm") bytes"
 
 # 4. Publish atomically.

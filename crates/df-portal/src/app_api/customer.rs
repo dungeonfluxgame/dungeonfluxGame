@@ -82,7 +82,12 @@ pub(super) async fn create_checkout<S: AccountStore, M: EmailSender, P: Ports>(
     let created = state
         .ports
         .checkout()
-        .create(caller.account.id, body.amount_cents, operation)
+        .create(
+            caller.account.id,
+            body.amount_cents,
+            operation,
+            body.method.as_deref(),
+        )
         .await?;
     reply(created)
 }

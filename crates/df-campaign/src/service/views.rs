@@ -10,7 +10,7 @@ use crate::{
     errors::{Outcome, Refusal},
     records::{CampaignRow, DashboardRow, MemberRow, MemberStatus},
     roles::{Authorized, Capability, authorize},
-    store::{AccountDirectory, CampaignStore, SessionDirectory, SessionPhase},
+    store::{AccountDirectory, CampaignStore, HostTable, SessionDirectory, SessionPhase},
 };
 
 /// A campaign's live session as O1 reports it.
@@ -94,6 +94,49 @@ impl<P: Ports> CampaignService<P> {
             Ok(None) => SessionReading::None,
             Err(_) => SessionReading::Unknown,
         }
+    }
+
+    /// The display name of a campaign's host for one of its members, with one roster read and one
+    /// profile read (the overview reads a profile for every member and the live session too).
+    /// `None` when the host has no display name.
+    pub async fn host_display_name(
+        &self,
+        account: AccountId,
+        campaign: CampaignId,
+    ) -> Outcome<Option<String>> {
+        let Some(snapshot) = self.inner.store.member_snapshot(account, campaign).await? else {
+            return refuse(Refusal::NotFound);
+        };
+        if snapshot.status != MemberStatus::Active {
+            return refuse(Refusal::NotFound);
+        }
+        if !snapshot.authorized {
+            return refuse(Refusal::NotAllowed);
+        }
+        let Some(rows) = self
+            .inner
+            .store
+            .campaign_overview(account, campaign)
+            .await?
+        else {
+            return refuse(Refusal::NotFound);
+        };
+        let Some(host) = rows
+            .members
+            .iter()
+            .find(|member| member.role == crate::roles::CampaignRole::Host)
+        else {
+            return refuse(Refusal::NotFound);
+        };
+        Ok(match self.inner.accounts.profile(host.account).await {
+            Ok(Some(profile)) => profile.display_name,
+            _ => None,
+        })
+    }
+
+    /// The host's live table, found by one exact lookup (not through the dashboard's capped list).
+    pub async fn hosted_table(&self, account: AccountId) -> Outcome<Option<HostTable>> {
+        Ok(self.inner.sessions.host_live_table(account).await?)
     }
 
     /// The campaigns the account plays in or runs, and its unfinished drafts. The live session is

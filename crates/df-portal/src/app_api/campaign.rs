@@ -253,14 +253,17 @@ async fn lobby_reply<S: AccountStore, M: EmailSender, P: Ports>(
         }
         view.funding_note = df_account_app::wire_campaign::FundingNote::WaitingForSponsor;
     }
-    if !view.has_started
-        && let Some(quote) = state
-            .ports
-            .finance()
-            .host_credit(caller.account.id, session)
-            .await?
+    // The quote shows for a running table too (what the table is funded at), never as "checking".
+    if let Some(quote) = state
+        .ports
+        .finance()
+        .host_credit(caller.account.id, session)
+        .await?
     {
         view.funding_note = df_account_app::wire_campaign::FundingNote::HostCredit(quote);
+        if view.has_started {
+            return reply(view);
+        }
         if quote.is_fundable {
             view.start_blockers.retain(|blocker| {
                 *blocker != df_account_app::wire_campaign::StartBlocker::FundingNotReady
@@ -286,15 +289,12 @@ pub(super) async fn cancel_host_lobby<S: AccountStore, M: EmailSender, P: Ports>
 ) -> ApiResult<Accepted> {
     let session = ids::session(&session_id)?;
     ids::operation(&body.operation)?;
+    // The one place a lobby ends: finance ends the session and releases its credit in one
+    // transaction; nothing else keeps lobby state to cancel.
     state
         .ports
         .finance()
         .cancel_host_lobby(caller.account.id, session)
-        .await?;
-    state
-        .ports
-        .campaigns()
-        .cancel_lobby(&actor(&caller), session)
         .await?;
     reply(ACCEPTED)
 }
@@ -451,73 +451,311 @@ pub(super) async fn code_request<S: AccountStore, M: EmailSender, P: Ports>(
     )
 }
 
-/// The host's live table, a started session first, else an open lobby; `None` when they host none.
-async fn hosted_live_table<S: AccountStore, M: EmailSender, P: Ports>(
+/// The finance operation id of a Play now consent: derived from the request's operation, the
+/// session and the quote consented to (price version, hourly rate, cap, terms), so the same click
+/// replays, a repriced click is a new command, and one click never collides with another
+/// session's consent (finance deduplicates by account and operation across sessions).
+fn consent_operation(
+    operation: df_types::OperationId,
+    session: df_types::SessionId,
+    quote: &df_account_app::wire_campaign::HostCreditView,
+) -> df_types::OperationId {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"df-portal play-now consent v2");
+    hash.update(operation.as_bytes());
+    hash.update(session.as_bytes());
+    hash.update(quote.price_version);
+    hash.update(quote.hourly_micro_dollars.to_le_bytes());
+    hash.update(quote.cap_micro_dollars.to_le_bytes());
+    hash.update(quote.terms_version.to_le_bytes());
+    let digest = hash.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    df_types::OperationId::from_bytes(&bytes).unwrap_or(operation)
+}
+
+/// Withdraws a campaign Play now created and could not give a lobby, so it never shows on the
+/// dashboard; a failure to withdraw is audited and the caller's answer stands.
+async fn discard_unopened<S: AccountStore, M: EmailSender, P: Ports>(
     state: &AppApiState<S, M, P>,
     who: &super::ports::Actor,
-) -> Result<Option<(df_types::CampaignId, df_types::SessionId)>, ApiFailure> {
-    let dashboard = state.ports.campaigns().dashboard(who).await?;
-    let mut open_lobby = None;
-    for card in dashboard.campaigns {
-        if card.is_archived || card.role != df_account_app::wire_campaign::CampaignRole::Host {
-            continue;
-        }
-        let Some(live) = card.live_session_id.as_deref() else {
-            continue;
-        };
-        let (campaign, session) = (ids::campaign(&card.campaign_id)?, ids::session(live)?);
-        if state
-            .ports
-            .campaigns()
-            .lobby(who, session)
-            .await?
-            .has_started
-        {
-            return Ok(Some((campaign, session)));
-        }
-        open_lobby.get_or_insert((campaign, session));
+    campaign: df_types::CampaignId,
+) {
+    if state
+        .ports
+        .campaigns()
+        .discard_new_campaign(who, campaign)
+        .await
+        .is_err()
+    {
+        df_observe::record_audit_line(
+            "portal.play_now_partial",
+            format!(
+                "SESSION play_now_discard_failed campaign={}",
+                ids::hex(campaign.as_bytes())
+            ),
+        );
     }
-    Ok(open_lobby)
 }
 
 pub(super) async fn play_now<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
     SessionPost(caller): SessionPost,
-    ApiBody(body): ApiBody<OperationRequest>,
+    ApiBody(body): ApiBody<df_account_app::wire_campaign::PlayNowRequest>,
 ) -> ApiResult<df_account_app::wire_campaign::PlayNowView> {
     let who = verified_actor(&caller)?;
     let operation = ids::operation(&body.operation)?;
-    // One table at a time: Play now returns to the host's running (or still open) table instead of
-    // starting a second one that would also spend.
-    let (campaign, session) = match hosted_live_table(&state, &who).await? {
+    let refuse = |refusal| -> ApiFailure { super::ports::PortError::Refused(refusal).into() };
+    // An adventure that is not in the catalog is refused whichever branch would have run (a
+    // replacement's own retry is judged by its durable record first, below).
+    let requested = body.adventure_id.as_deref();
+    let ensure_listed = async |id: &str| -> Result<(), ApiFailure> {
+        if state.ports.campaigns().lists_adventure(id).await? {
+            Ok(())
+        } else {
+            Err(refuse(df_account_app::wire::Refusal::AdventureUnavailable))
+        }
+    };
+    // One table at a time. A table of the requested adventure (or any table, when none was named)
+    // is resumed; a different named adventure is never silently swapped for the open game: the host
+    // chooses to resume it or, if it has not started, to close it and start the named one. The
+    // table is found by one exact lookup, never through the dashboard's bounded list.
+    let mut open_table = state.ports.campaigns().hosted_table(&who).await?;
+    // A quote is the price of the open table the page showed. A press whose table is gone (it
+    // closed since) or is being replaced is stale: nothing is created, closed or consented, and
+    // the page reloads what is open now.
+    if let Some(seen) = &body.quote
+        && (body.replace_session_id.is_some()
+            || open_table.is_none_or(|open| seen.session_id != ids::hex(open.session.as_bytes())))
+    {
+        return Err(refuse(df_account_app::wire::Refusal::PriceChanged));
+    }
+    let mut replaced_lobby = None;
+    let mut bound_campaign = None;
+    if let Some(offered_text) = body.replace_session_id.as_deref() {
+        let (Some(id), Ok(offered)) = (requested, ids::session(offered_text)) else {
+            return Err(refuse(df_account_app::wire::Refusal::TableAlreadyOpen));
+        };
+        // The durable record of this operation's replacement binds the host, the lobby it closes,
+        // the adventure asked for and the campaign it created. A request that matches it is the
+        // operation's own retry (or replay); a changed request under the same key conflicts.
+        let bound = state
+            .ports
+            .campaigns()
+            .replacement(&who, operation, offered, id)
+            .await
+            .map_err(|error| match error {
+                super::ports::PortError::Forbidden | super::ports::PortError::NotFound => {
+                    refuse(df_account_app::wire::Refusal::TableAlreadyOpen)
+                }
+                other => ApiFailure::from(other),
+            })?;
+        if let Some(binding) = bound {
+            // A replacement that opened its lobby (recorded, or opened without the record) never
+            // opens another: it resumes that table or answers that it was withdrawn.
+            let opened = binding.opened.is_some() || binding.had_session;
+            bound_campaign = Some(binding.campaign);
+            match (opened, open_table) {
+                // Only the lobby this replacement opened is replayed: a recorded lobby must be the
+                // open table, whatever else the campaign has had.
+                (true, Some(open))
+                    if open.campaign == binding.campaign
+                        && binding.opened.is_none_or(|session| session == open.session) =>
+                {
+                    if binding.opened.is_none() {
+                        state
+                            .ports
+                            .campaigns()
+                            .replacement_opened(&who, operation, offered, id, open.session)
+                            .await?;
+                    }
+                }
+                (true, _) => return Err(refuse(df_account_app::wire::Refusal::TableWithdrawn)),
+                // Stopped between the binding and the cancellation: the old lobby is still the
+                // open table. It is closed now (unless it started) and the new one opens.
+                (false, Some(open)) if open.session == offered => {
+                    if open.has_started {
+                        return Err(refuse(df_account_app::wire::Refusal::TableRunning));
+                    }
+                    replaced_lobby = Some(offered);
+                    open_table = None;
+                }
+                (false, Some(_)) => {
+                    return Err(refuse(df_account_app::wire::Refusal::TableAlreadyOpen));
+                }
+                // The old lobby may be closed already; closing it is repeated as a no-op and the
+                // new lobby opens below.
+                (false, None) => replaced_lobby = Some(offered),
+            }
+        } else {
+            ensure_listed(id).await?;
+            // A replace request is valid for exactly the lobby it names: if the open table is that
+            // lobby it is closed for the named adventure, unless it already is that adventure or
+            // has started.
+            let Some(open) = open_table.filter(|open| open.session == offered) else {
+                return Err(refuse(df_account_app::wire::Refusal::TableAlreadyOpen));
+            };
+            let open_adventure = state
+                .ports
+                .campaigns()
+                .campaign_settings(&who, open.campaign)
+                .await?
+                .draft
+                .adventure_id;
+            if open_adventure.as_deref() == Some(id) {
+                return Err(refuse(df_account_app::wire::Refusal::TableAlreadyOpen));
+            }
+            if open.has_started {
+                return Err(refuse(df_account_app::wire::Refusal::TableRunning));
+            }
+            replaced_lobby = Some(open.session);
+            open_table = None;
+        }
+    } else {
+        if let Some(id) = requested {
+            ensure_listed(id).await?;
+        }
+        if let (Some(open), Some(id)) = (open_table, requested) {
+            let open_adventure = state
+                .ports
+                .campaigns()
+                .campaign_settings(&who, open.campaign)
+                .await?
+                .draft
+                .adventure_id;
+            if open_adventure.as_deref() != Some(id) {
+                return Err(refuse(if open.has_started {
+                    df_account_app::wire::Refusal::TableRunning
+                } else {
+                    df_account_app::wire::Refusal::TableAlreadyOpen
+                }));
+            }
+        }
+    }
+    let (campaign, session) = match open_table {
         Some(table) => {
             df_observe::record_audit_line(
                 "portal.play_now",
                 format!(
                     "SESSION play_now_resumed session={}",
-                    ids::hex(table.1.as_bytes())
+                    ids::hex(table.session.as_bytes())
                 ),
             );
-            table
+            (table.campaign, table.session)
         }
         None => {
-            let campaign = state
+            // The campaign is the operation's own: a retry finds the same one. A bound
+            // replacement uses the campaign it was bound to, whatever the catalog says today.
+            let campaign = match bound_campaign {
+                Some(campaign) => campaign,
+                None => {
+                    state
+                        .ports
+                        .campaigns()
+                        .play_now_campaign(&who, operation, requested)
+                        .await?
+                }
+            };
+            // Replacing runs in this order: (1) the new campaign is created, so any refusal (a
+            // restriction, the catalog, the rating, seats) leaves the host's table untouched;
+            // (2) the operation is bound durably to the lobby it closes, the adventure and the new
+            // campaign; (3) the old lobby is closed and its credit released in one finance
+            // transaction; (4) the new lobby opens and is recorded on the binding. A failure after
+            // (3) leaves a campaign without a lobby and no old table; the identical retry finds the
+            // binding and completes (4). If Start won in between (the old lobby is no longer
+            // cancellable) the answer is `TableRunning`, and nothing else changes.
+            if let Some(old_session) = replaced_lobby {
+                let adventure = requested.unwrap_or_default();
+                let bound = state
+                    .ports
+                    .campaigns()
+                    .bind_replacement(&who, operation, old_session, adventure, campaign)
+                    .await
+                    .map_err(|error| launch_after_creation_failed(campaign, error))?;
+                if bound.campaign != campaign {
+                    return Err(refuse(df_account_app::wire::Refusal::TableAlreadyOpen));
+                }
+                // A sibling retry may have opened this replacement's lobby since the first read:
+                // never open another. The host's table is theirs to resume; if it ended, the
+                // operation is over.
+                if bound.opened.is_some() || bound.had_session {
+                    let live = state.ports.campaigns().hosted_table(&who).await?;
+                    return Err(refuse(
+                        if live.is_some_and(|open| {
+                            open.campaign == campaign
+                                && bound.opened.is_none_or(|session| session == open.session)
+                        }) {
+                            df_account_app::wire::Refusal::TableAlreadyOpen
+                        } else {
+                            df_account_app::wire::Refusal::TableWithdrawn
+                        },
+                    ));
+                }
+                let closed = state
+                    .ports
+                    .finance()
+                    .cancel_host_lobby(who.account, old_session)
+                    .await;
+                match closed {
+                    Ok(()) => {}
+                    Err(super::ports::PortError::Refused(
+                        df_account_app::wire::Refusal::TableRunning,
+                    )) => {
+                        // The lobby is not cancellable any more: it started.
+                        discard_unopened(&state, &who, campaign).await;
+                        return Err(refuse(df_account_app::wire::Refusal::TableRunning));
+                    }
+                    Err(
+                        super::ports::PortError::Forbidden
+                        | super::ports::PortError::Refused(
+                            df_account_app::wire::Refusal::TableAlreadyOpen,
+                        ),
+                    ) => {
+                        // The lobby ended on its own, or is no longer this host's: stale offer.
+                        discard_unopened(&state, &who, campaign).await;
+                        return Err(refuse(df_account_app::wire::Refusal::TableAlreadyOpen));
+                    }
+                    Err(other) => return Err(launch_after_creation_failed(campaign, other)),
+                }
+            }
+            // A concurrent request opened a table first: this campaign never gets a lobby, so it is
+            // withdrawn (atomically, only while it has never had a session) and never shows on the
+            // dashboard; the host's answer is the refusal. The operation's campaign opens only
+            // once: if it already had a table, which has ended (a sibling retry opened it and the
+            // host closed it), nothing opens and the answer is `TableWithdrawn`. Any other failure
+            // leaves the campaign for a retry with the same operation.
+            let session = match state
                 .ports
                 .campaigns()
-                .play_now_campaign(&who, operation)
-                .await?;
-            let session = state
-                .ports
-                .campaigns()
-                .open_lobby(&who, campaign)
+                .open_play_now_lobby(&who, campaign)
                 .await
-                .map_err(|error| launch_after_creation_failed(campaign, error))?;
-            state
-                .ports
-                .finance()
-                .prepare_host_session(who.account, session)
-                .await
-                .map_err(|error| launch_after_creation_failed(campaign, error))?;
+            {
+                Ok(session) => session,
+                Err(
+                    error @ super::ports::PortError::Refused(
+                        df_account_app::wire::Refusal::TableAlreadyOpen,
+                    ),
+                ) => {
+                    discard_unopened(&state, &who, campaign).await;
+                    return Err(ApiFailure::from(error));
+                }
+                Err(other) => return Err(launch_after_creation_failed(campaign, other)),
+            };
+            if let Some(old_session) = replaced_lobby {
+                state
+                    .ports
+                    .campaigns()
+                    .replacement_opened(
+                        &who,
+                        operation,
+                        old_session,
+                        requested.unwrap_or_default(),
+                        session,
+                    )
+                    .await
+                    .map_err(|error| launch_after_creation_failed(campaign, error))?;
+            }
             (campaign, session)
         }
     };
@@ -535,12 +773,30 @@ pub(super) async fn play_now<S: AccountStore, M: EmailSender, P: Ports>(
         .await
         .map_err(|error| launch_after_creation_failed(campaign, error))?
     {
-        // Pressing Play now is the host's approval to use their credit at this quote (owner
-        // decision 2026-10-26); the dashboard says so beside the button. Only when the credit covers
-        // the quote's cap; otherwise the lobby asks for funding as before. A retry finds it recorded.
-        if quote.consented_at_ms.is_none()
+        // Credit is consented only for a quote the host was shown: the request carries the price
+        // version, cap and terms the page displayed, and any other quote is refused (the host
+        // checks the new price and presses again). Without one the table opens and its lobby shows
+        // the price for approval. The credit must also cover the cap; a retry finds it recorded.
+        if let Some(seen) = &body.quote
+            && (seen.session_id != ids::hex(session.as_bytes())
+                || seen.price_version != quote.price_version
+                || seen.hourly_micro_dollars != quote.hourly_micro_dollars
+                || seen.cap_micro_dollars != quote.cap_micro_dollars
+                || seen.terms_version != quote.terms_version)
+        {
+            return Err(super::ports::PortError::Refused(
+                df_account_app::wire::Refusal::PriceChanged,
+            )
+            .into());
+        }
+        if body.quote.is_some()
+            && quote.consented_at_ms.is_none()
             && quote.available_micro_dollars >= quote.cap_micro_dollars
         {
+            // The consent operation belongs to the price it consents to: a retry after a
+            // repricing (the old consent committed, Start did not finish) is a new command, not a
+            // replay of the old one with different terms.
+            let consent_operation = consent_operation(operation, session, &quote);
             state
                 .ports
                 .finance()
@@ -549,14 +805,25 @@ pub(super) async fn play_now<S: AccountStore, M: EmailSender, P: Ports>(
                     session,
                     df_account_app::wire_campaign::HostConsentRequest {
                         price_version: quote.price_version,
+                        hourly_micro_dollars: quote.hourly_micro_dollars,
                         cap_micro_dollars: quote.cap_micro_dollars,
                         terms_version: quote.terms_version,
-                        operation: body.operation.clone(),
+                        operation: ids::hex(consent_operation.as_bytes()),
                     },
-                    operation,
+                    consent_operation,
                 )
                 .await
-                .map_err(|error| launch_after_creation_failed(campaign, error))?;
+                .map_err(|error| match error {
+                    // The price changed between the check and the write: the same recovery as a
+                    // stale quote, so the browser reloads the quote and the host can accept it.
+                    super::ports::PortError::Because(
+                        df_account_app::wire::ErrorCode::StaleForm,
+                        _,
+                    ) => ApiFailure::from(super::ports::PortError::Refused(
+                        df_account_app::wire::Refusal::PriceChanged,
+                    )),
+                    other => launch_after_creation_failed(campaign, other),
+                })?;
             df_observe::record_audit_line(
                 "portal.host_credit_consented",
                 format!(
@@ -581,12 +848,18 @@ pub(super) async fn play_now<S: AccountStore, M: EmailSender, P: Ports>(
             }
         }
         view.funding_note = df_account_app::wire_campaign::FundingNote::HostCredit(quote);
-        if !quote.is_fundable {
+        if !quote.is_fundable
+            && !view
+                .start_blockers
+                .contains(&df_account_app::wire_campaign::StartBlocker::FundingNotReady)
+        {
             view.start_blockers
                 .push(df_account_app::wire_campaign::StartBlocker::FundingNotReady);
         }
     }
-    if !view.has_started && view.start_blockers.is_empty() {
+    // The game starts only from a press that carried the price and limit the host saw (Play now's
+    // own control): a named adventure's card opens or resumes the table and never starts it.
+    if body.quote.is_some() && !view.has_started && view.start_blockers.is_empty() {
         view = state
             .ports
             .campaigns()
@@ -809,6 +1082,21 @@ fn launch_after_creation_failed(
     campaign: df_types::CampaignId,
     error: super::ports::PortError,
 ) -> ApiFailure {
+    // A definitive answer (the price changed, the table is running, ...) is returned as it is: it
+    // is not an unknown outcome and the host acts on it.
+    if matches!(
+        error,
+        super::ports::PortError::Refused(
+            df_account_app::wire::Refusal::PriceChanged
+                | df_account_app::wire::Refusal::InsufficientCredit
+                | df_account_app::wire::Refusal::ConsentRequired
+                | df_account_app::wire::Refusal::TableRunning
+                | df_account_app::wire::Refusal::TableAlreadyOpen
+                | df_account_app::wire::Refusal::TableWithdrawn
+        )
+    ) {
+        return ApiFailure::from(error);
+    }
     df_observe::record_audit_line(
         "portal.play_now_partial",
         format!(
@@ -817,4 +1105,36 @@ fn launch_after_creation_failed(
         ),
     );
     ApiFailure::of(ErrorCode::UnknownOutcome)
+}
+
+#[cfg(test)]
+mod consent_operation_tests {
+    use super::*;
+
+    fn quote(price: u8, cap: u64) -> df_account_app::wire_campaign::HostCreditView {
+        df_account_app::wire_campaign::HostCreditView {
+            price_version: [price; 16],
+            hourly_micro_dollars: 1,
+            available_micro_dollars: 1,
+            cap_micro_dollars: cap,
+            terms_version: 1,
+            consented_at_ms: None,
+            is_fundable: true,
+        }
+    }
+
+    #[test]
+    fn a_consent_operation_replays_for_the_same_quote_and_changes_with_the_terms_and_session() {
+        let operation = df_types::OperationId::from_bytes(&[9; 16]).unwrap();
+        let session = df_types::SessionId::from_bytes(&[3; 16]).unwrap();
+        let other = df_types::SessionId::from_bytes(&[4; 16]).unwrap();
+        let base = consent_operation(operation, session, &quote(1, 100));
+        assert_eq!(base, consent_operation(operation, session, &quote(1, 100)));
+        assert_ne!(base, consent_operation(operation, session, &quote(2, 100)));
+        assert_ne!(base, consent_operation(operation, session, &quote(1, 200)));
+        assert_ne!(base, consent_operation(operation, other, &quote(1, 100)));
+        let mut repriced = quote(1, 100);
+        repriced.hourly_micro_dollars = 2;
+        assert_ne!(base, consent_operation(operation, session, &repriced));
+    }
 }

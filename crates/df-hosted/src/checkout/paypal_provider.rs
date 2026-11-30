@@ -52,6 +52,18 @@ pub(super) struct PurchaseUnit {
 #[derive(Deserialize)]
 pub(super) struct Payments {
     pub(super) captures: Vec<Capture>,
+    /// What PayPal has refunded from the captures, as the order reports it.
+    #[serde(default)]
+    pub(super) refunds: Vec<OrderRefund>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct OrderRefund {
+    pub(super) id: String,
+    pub(super) status: String,
+    pub(super) amount: Amount,
+    #[serde(default)]
+    pub(super) create_time: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -61,6 +73,14 @@ pub(super) struct Capture {
     pub(super) amount: Amount,
     pub(super) custom_id: Option<String>,
     pub(super) supplementary_data: Option<SupplementaryData>,
+    /// Whether PayPal's seller protection covers this capture.
+    #[serde(default)]
+    pub(super) seller_protection: Option<SellerProtection>,
+}
+
+#[derive(Deserialize, Clone)]
+pub(super) struct SellerProtection {
+    pub(super) status: String,
 }
 
 #[derive(Deserialize, Clone, PartialEq, Eq)]
@@ -83,6 +103,82 @@ pub(super) struct RelatedIds {
 struct Link {
     rel: String,
     href: String,
+}
+
+/// A refund resource (`PAYMENT.CAPTURE.REFUNDED`): it names the refund, and the capture it
+/// refunds only through its `up` link.
+#[derive(Deserialize)]
+pub(super) struct Refund {
+    pub(super) id: String,
+    pub(super) status: String,
+    pub(super) amount: Amount,
+    #[serde(default)]
+    pub(super) create_time: Option<String>,
+    #[serde(default)]
+    links: Vec<Link>,
+}
+
+impl Refund {
+    /// The id of the capture this refund returns money from, read from the `up` link
+    /// (`.../v2/payments/captures/{id}`).
+    pub(super) fn capture_id(&self) -> Option<&str> {
+        let link = self.links.iter().find(|link| link.rel == "up")?;
+        let id = link.href.rsplit('/').next()?;
+        valid_id(id).then_some(id)
+    }
+}
+
+/// A dispute resource (`CUSTOMER.DISPUTE.*`).
+#[derive(Deserialize)]
+pub(super) struct Dispute {
+    pub(super) dispute_id: String,
+    #[serde(default)]
+    pub(super) create_time: Option<String>,
+    #[serde(default)]
+    pub(super) update_time: Option<String>,
+    pub(super) dispute_amount: Option<Amount>,
+    #[serde(default)]
+    pub(super) disputed_transactions: Vec<DisputedTransaction>,
+    pub(super) dispute_outcome: Option<DisputeOutcome>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct DisputedTransaction {
+    /// The merchant's transaction: the capture id of a checkout payment.
+    pub(super) seller_transaction_id: String,
+    /// What was charged in that transaction, when the dispute names it.
+    pub(super) gross_amount: Option<Amount>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct DisputeOutcome {
+    pub(super) outcome_code: String,
+    /// What PayPal paid the buyer out of the seller's funds, when the outcome says so.
+    pub(super) amount_refunded: Option<Amount>,
+}
+
+/// A decimal USD amount as whole cents: `"20.00"` is 2000. `None` for any other currency or shape.
+pub(super) fn cents(amount: &Amount) -> Option<u64> {
+    if amount.currency_code != "USD" {
+        return None;
+    }
+    let (whole, fraction) = amount.value.split_once('.').unwrap_or((&amount.value, "0"));
+    if whole.is_empty()
+        || fraction.is_empty()
+        || fraction.len() > 2
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let fraction: u64 = format!("{fraction:0<2}").parse().ok()?;
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(fraction)
 }
 
 pub(super) fn valid_id(value: &str) -> bool {
@@ -285,6 +381,19 @@ impl Provider {
         .await
     }
 
+    pub(super) async fn lookup_capture(&self, capture: &str) -> Result<Capture, Error> {
+        if !valid_id(capture) {
+            return Err(Error::Mismatch);
+        }
+        self.request(
+            reqwest::Method::GET,
+            &format!("v2/payments/captures/{capture}"),
+            None,
+            None,
+        )
+        .await
+    }
+
     pub(super) async fn verify(&self, headers: &HeaderMap, event: &Value) -> Result<(), Error> {
         let webhook_id = self.settings.webhook_id.as_ref().ok_or(Error::Mismatch)?;
         let header = |name| {
@@ -314,9 +423,21 @@ impl Provider {
                 None,
                 Some(&body),
             )
-            .await?;
-        if verified.verification_status != "SUCCESS" {
-            return Err(Error::Mismatch);
+            .await
+            // A reply that cannot be read says nothing about the signature: it is retried.
+            // Whatever the verifier answers that is not a verdict (an unreadable reply, a status
+            // refusing our request or credentials) is ours to fix and PayPal must retry.
+            .map_err(|error| match error {
+                Error::Response | Error::Rejected => Error::Unavailable,
+                other => other,
+            })?;
+        match verified.verification_status.as_str() {
+            "SUCCESS" => {}
+            // PayPal's own verdict that the signature does not match.
+            "FAILURE" => return Err(Error::Mismatch),
+            // Any other verdict says nothing about the signature: it is retried, never taken as a
+            // forgery or as a pass.
+            _ => return Err(Error::Unavailable),
         }
         Ok(())
     }
@@ -324,7 +445,7 @@ impl Provider {
 
 async fn decode<T: DeserializeOwned>(mut response: reqwest::Response) -> Result<T, Error> {
     if !response.status().is_success() {
-        return Err(Error::Rejected);
+        return Err(Error::from_status(response.status()));
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(Error::Transport)? {
@@ -334,4 +455,45 @@ async fn decode<T: DeserializeOwned>(mut response: reqwest::Response) -> Result<
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| Error::Response)
+}
+
+impl super::processor::OrderGateway for Provider {
+    fn is_test_mode(&self) -> bool {
+        self.settings.is_test_mode
+    }
+
+    fn create<'a>(
+        &'a self,
+        operation: &'a str,
+        cents: u32,
+    ) -> super::processor::Boxed<'a, Result<(String, String), Error>> {
+        Box::pin(Provider::create(self, operation, cents))
+    }
+
+    fn capture<'a>(
+        &'a self,
+        order: &'a str,
+        operation: &'a str,
+    ) -> super::processor::Boxed<'a, Result<Order, Error>> {
+        Box::pin(Provider::capture(self, order, operation))
+    }
+
+    fn inspect<'a>(&'a self, order: &'a str) -> super::processor::Boxed<'a, Result<Order, Error>> {
+        Box::pin(Provider::inspect(self, order))
+    }
+
+    fn lookup_capture<'a>(
+        &'a self,
+        capture: &'a str,
+    ) -> super::processor::Boxed<'a, Result<Capture, Error>> {
+        Box::pin(Provider::lookup_capture(self, capture))
+    }
+
+    fn verify<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        event: &'a Value,
+    ) -> super::processor::Boxed<'a, Result<(), Error>> {
+        Box::pin(Provider::verify(self, headers, event))
+    }
 }

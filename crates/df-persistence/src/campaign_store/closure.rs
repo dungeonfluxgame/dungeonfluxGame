@@ -15,7 +15,7 @@ use df_types::{AccountId, CampaignId};
 
 use super::{
     conn::Tx,
-    queries as q,
+    open_table, queries as q,
     shared::{emit, end_membership},
     transfers::host_swap,
 };
@@ -219,6 +219,7 @@ pub(super) async fn leave_all_chunk(
         skipped_owned: Vec::new(),
         late_hosts: Vec::new(),
         handover_skipped: Vec::new(),
+        handover_blocked: Vec::new(),
     };
     // B's statement that takes the account row came first; this reads the status it holds.
     if q::closure_account_status(tx, account).await? != AccountStatus::Closing {
@@ -273,6 +274,13 @@ async fn leave_one(
                 .is_active();
         if !owner_active {
             report.handover_skipped.push(campaign.id);
+            return Ok(());
+        }
+        // A table that is open stays with its host until it ends (the campaign is locked, so no
+        // lobby opens between this check and the swap): the handover is blocked, not skipped for
+        // want of an active owner.
+        if open_table::has_live_session(tx, campaign.id).await? {
+            report.handover_blocked.push(campaign.id);
             return Ok(());
         }
         // The same events as a host transfer; the owner may be seatless and stays so. The old

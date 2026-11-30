@@ -13,7 +13,10 @@ use df_customer::{
     BuiltInCommonPasswords, CustomerConfig, CustomerService, DevOutbox, HashingParameters,
     IdentitySource, ServiceTasks, SystemClock, Tunables,
 };
-use df_persistence::{account_closure::TimeoutPolicy, account_store::PostgresAccountStore};
+use df_persistence::{
+    account_closure::TimeoutPolicy,
+    account_store::{AccountStoreOpenError, PostgresAccountStore, previous_release_running},
+};
 use df_portal::{
     PortalOrigin,
     app_api::guard::{GuardState, SignedIn},
@@ -41,6 +44,14 @@ pub enum OpenError {
     Bundle,
     Port,
     DraftImages,
+    /// `content/adventures.json` did not validate.
+    Catalog,
+    /// A production profile found test-mode or sandbox credit in its ledger; it must not serve
+    /// until that credit is removed, because it would be spendable against production tables.
+    TestCreditInProductionLedger,
+    /// A session of a previous release is still connected: it must be stopped before this release
+    /// migrates or serves (`planning/versioning-policy.md` 5.4).
+    PreviousReleaseRunning,
 }
 
 #[derive(Clone)]
@@ -68,7 +79,109 @@ pub struct Hosted {
     listen: SocketAddr,
     tasks: ServiceTasks,
     support_worker: Option<(crate::support_ingest::WorkerHandle, crate::database::Driver)>,
+    _trial_worker: crate::finance::TrialWorker,
+    _sweep_worker: crate::checkout::SweepWorker,
     telemetry: Arc<crate::telemetry::HostedTelemetry>,
+}
+
+/// The owner-tunable portal values from `content/portal.json` (relative to the working directory,
+/// like the customer price file). An unreadable file falls back to the built-in defaults and is
+/// named in a `SETTING` audit line, exactly as a malformed file is.
+async fn portal_tunables(path: &std::path::Path) -> Tunables {
+    let text = match tokio::fs::read_to_string(path).await {
+        Ok(text) => text,
+        Err(_) => {
+            df_observe::record_audit_line(
+                "hosted.portal_config_unreadable",
+                "HOSTED portal_config_unreadable; using built-in limits".to_owned(),
+            );
+            String::new()
+        }
+    };
+    Tunables::parse(&text).0
+}
+
+/// Checks the ledger holds no test-mode money and marks it production, as one step, through
+/// `hosted.mark_ledger_production()` (the table refuses any other writer). The mark is taken first: its row lock waits for every in-flight test-mode write (each holds the row FOR
+/// SHARE until it commits) and refuses every later one (`hosted.refuse_test_money`, a trigger on
+/// both receipt tables and on `finance.funding_lot`, so no process, older binary or direct posting
+/// goes around it). The check then sees all test money ever committed; if it finds any, the
+/// transaction ends without the mark.
+pub(crate) async fn mark_ledger_production(
+    client: &mut tokio_postgres::Client,
+) -> Result<(), OpenError> {
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|_| OpenError::Database)?;
+    // The mark is written by the definer function alone: the runtime role cannot write the table.
+    transaction
+        .execute("SELECT hosted.mark_ledger_production()", &[])
+        .await
+        .map_err(|error| {
+            // Only the database's own refusal means test money is there; a failed call (a lost
+            // connection, a missing privilege) is a database failure, not a verdict on the ledger.
+            if error.code().is_some_and(|code| code.code() == "DF001") {
+                OpenError::TestCreditInProductionLedger
+            } else {
+                OpenError::Database
+            }
+        })?;
+    refuse_test_credit(&transaction).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| OpenError::Database)?;
+    Ok(())
+}
+
+/// Refuses to serve production when the database holds test-mode money: allocation draws on a
+/// payer's lots without a mode filter, so production must never share a ledger with it. The check
+/// goes by what was recorded, not by ledger key names: any receipt of either processor recorded in
+/// test mode (paid or not, so an unacknowledged posting is caught too), any development checkout
+/// that was paid, and any lot posted under a test, sandbox or development processor key.
+pub(crate) async fn refuse_test_credit(
+    client: &impl tokio_postgres::GenericClient,
+) -> Result<(), OpenError> {
+    const RECEIPTS: &str = "SELECT EXISTS(SELECT 1 FROM hosted.stripe_checkout WHERE is_test_mode)         OR EXISTS(SELECT 1 FROM hosted.paypal_checkout WHERE is_test_mode)         OR EXISTS(SELECT 1 FROM finance.funding_lot                   WHERE processor = 'development' OR processor ~ '_(test|sandbox)$' \
+                      OR (processor IN ('stripe','paypal') AND (payment_ref !~ '^[0-9a-f]{32}$' \
+                          OR (NOT EXISTS(SELECT 1 FROM hosted.stripe_checkout c WHERE c.operation_id = decode(CASE WHEN payment_ref ~ '^[0-9a-f]{32}$' THEN payment_ref END,'hex')) \
+                              AND NOT EXISTS(SELECT 1 FROM hosted.paypal_checkout c WHERE c.operation_id = decode(CASE WHEN payment_ref ~ '^[0-9a-f]{32}$' THEN payment_ref END,'hex'))))))";
+    let database = |_| OpenError::Database;
+    let mut found: bool = client
+        .query_one(RECEIPTS, &[])
+        .await
+        .map_err(database)?
+        .try_get(0)
+        .map_err(database)?;
+    let has_development: bool = client
+        .query_one(
+            "SELECT to_regclass('hosted.development_receipt') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map_err(database)?
+        .try_get(0)
+        .map_err(database)?;
+    if has_development && !found {
+        found = client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM hosted.development_receipt WHERE paid)",
+                &[],
+            )
+            .await
+            .map_err(database)?
+            .try_get(0)
+            .map_err(database)?;
+    }
+    if found {
+        df_observe::record_audit_line(
+            "hosted.test_credit_in_production",
+            "HOSTED test_credit_in_production".to_owned(),
+        );
+        return Err(OpenError::TestCreditInProductionLedger);
+    }
+    Ok(())
 }
 
 impl Hosted {
@@ -79,10 +192,12 @@ impl Hosted {
         let telemetry = crate::telemetry::HostedTelemetry::open(config.telemetry_dir.as_deref());
         let (accounts, campaign_store) = open_stores(&config).await?;
         telemetry.record_db_outcome(true);
-        let payment_mode = match (&config.stripe, config.profile) {
-            (Some(_), _) => "stripe",
-            (None, Profile::Development) => "development",
-            (None, _) => "unconfigured",
+        let payment_mode = match (&config.stripe, &config.paypal, config.profile) {
+            (Some(_), Some(_), _) => "stripe+paypal",
+            (Some(_), None, _) => "stripe",
+            (None, Some(_), _) => "paypal",
+            (None, None, Profile::Development) => "development",
+            (None, None, _) => "unconfigured",
         };
         let mut finance_connection = Connection::open(&config.database, &config.transport)
             .await
@@ -99,12 +214,18 @@ impl Hosted {
             );
             OpenError::Port
         })?;
-        let finance = crate::finance::Finance::new(
-            finance_connection,
-            accounts.clone(),
-            config.trial_email_key,
-        )
-        .map_err(|_| OpenError::Port)?;
+        if config.profile == Profile::Production {
+            mark_ledger_production(&mut finance_connection.client).await?;
+        }
+        let reconnect_to = (config.database.clone(), config.transport.clone());
+        let finance = crate::finance::Finance::new(finance_connection, accounts.clone())
+            .map_err(|_| OpenError::Port)?
+            .with_reconnect(Arc::new(move || {
+                let (database, transport) = reconnect_to.clone();
+                Box::pin(async move { Connection::open(&database, &transport).await })
+            }));
+        let trial_worker = finance.spawn_trial_worker(std::time::Duration::from_secs(30));
+        let tunables = portal_tunables(&config.portal_config).await;
         let checkout = crate::checkout::Checkout::configured(
             config.profile,
             Connection::open(&config.database, &config.transport)
@@ -113,9 +234,48 @@ impl Hosted {
             finance.clone(),
             config.stripe,
             &config.origin,
+            tunables.policy(df_customer::ThrottleScope::CheckoutPerAccount),
         )
         .await
+        .map_err(|_| OpenError::Port)?
+        .with_paypal(
+            Connection::open(&config.database, &config.transport)
+                .await
+                .map_err(|_| OpenError::Database)?,
+            config.paypal,
+            &config.origin,
+        )
         .map_err(|_| OpenError::Port)?;
+        let catalog = df_campaign::catalog::AdventureCatalog::load(&config.adventure_catalog)
+            .map_err(|error| {
+                df_observe::record_audit_line(
+                    "hosted.adventure_catalog_invalid",
+                    format!("SESSION adventure_catalog_invalid cause={error}"),
+                );
+                OpenError::Catalog
+            })?;
+        // A catalog the service could not play, or whose pictures are not in the bundle it serves,
+        // is refused here (the bundle build publishes them from the same catalog).
+        catalog
+            .ensure_playable(df_campaign::config::Tunables::default().maximum_seats)
+            .and_then(|()| catalog.check_published(&config.bundle))
+            .map_err(|error| {
+                df_observe::record_audit_line(
+                    "hosted.adventure_catalog_invalid",
+                    format!("SESSION adventure_catalog_unplayable_or_missing_asset cause={error}"),
+                );
+                OpenError::Catalog
+            })?;
+        // Campaign storage is optional: the media catalog is opened on first use and reopened
+        // after a failure, so a runtime login without read access (or a database that is down)
+        // never stops startup and a later fix is picked up without a restart.
+        let storage = crate::campaign_media::Storage::new(
+            config.campaign_storage,
+            crate::campaign_media::PostgresSource {
+                config: config.database.clone(),
+                transport: config.transport.clone(),
+            },
+        );
         let campaigns = crate::campaigns::Campaigns::new(
             campaign_store,
             crate::campaign_accounts::Accounts::new(
@@ -134,9 +294,13 @@ impl Hosted {
                 Connection::open(&config.database, &config.transport)
                     .await
                     .map_err(|_| OpenError::Database)?,
+                Connection::open(&config.database, &config.transport)
+                    .await
+                    .map_err(|_| OpenError::Database)?,
             ),
+            catalog,
+            storage,
         );
-        let tunables = Tunables::default();
         let sessions = tunables.sessions;
         let (service, tasks) = start_accounts(
             config.hosts,
@@ -154,6 +318,7 @@ impl Hosted {
         )
         .await
         .map_err(|_| OpenError::DraftImages)?;
+        let sweep_worker = checkout.spawn_sweep(std::time::Duration::from_secs(30));
         let ports = Arc::new(HostedPorts {
             finance,
             campaigns,
@@ -235,6 +400,8 @@ impl Hosted {
             listen: config.listen,
             tasks,
             support_worker,
+            _trial_worker: trial_worker,
+            _sweep_worker: sweep_worker,
             telemetry,
         })
     }
@@ -403,6 +570,16 @@ async fn open_stores(
     } else {
         TimeoutPolicy::AtMostMs(10_000)
     };
+    if timeout != TimeoutPolicy::NotChecked {
+        for login in std::iter::once(&config.database).chain(config.migrate_database.as_ref()) {
+            if previous_release_running(login, &config.transport)
+                .await
+                .map_err(|_| OpenError::AccountStore)?
+            {
+                return Err(OpenError::PreviousReleaseRunning);
+            }
+        }
+    }
     let accounts = PostgresAccountStore::open(
         config
             .migrate_database
@@ -413,7 +590,10 @@ async fn open_stores(
         timeout,
     )
     .await
-    .map_err(|_| OpenError::AccountStore)?;
+    .map_err(|error| match error {
+        AccountStoreOpenError::PreviousReleaseRunning => OpenError::PreviousReleaseRunning,
+        _ => OpenError::AccountStore,
+    })?;
     if let Some(migrator) = &config.migrate_database {
         let mut connection = Connection::open(migrator, &config.transport)
             .await
@@ -447,10 +627,20 @@ async fn open_stores(
         timeout,
     )
     .await
-    .map_err(|_| OpenError::AccountStore)?
+    .map_err(|error| match error {
+        AccountStoreOpenError::PreviousReleaseRunning => OpenError::PreviousReleaseRunning,
+        _ => OpenError::AccountStore,
+    })?
+    .with_email_grant_key(Arc::new(df_customer::EmailGrantKey::new(
+        config.trial_email_key,
+    )))
     .with_closure_participant(Arc::new(
         campaign_store.closure_participant(Arc::new(df_campaign::clock::SystemClock)),
     ));
+    accounts
+        .backfill_verified_email_keys()
+        .await
+        .map_err(|_| OpenError::AccountStore)?;
     Ok((accounts, campaign_store))
 }
 
@@ -488,4 +678,23 @@ pub(crate) async fn private_headers(
         axum::http::HeaderValue::from_static("no-referrer"),
     );
     response
+}
+
+/// Test fixtures' bundle directories hold a placeholder page; this adds a placeholder file for
+/// each adventure picture the catalog publishes, so `Hosted::open` accepts the bundle.
+#[cfg(test)]
+pub(crate) fn write_adventure_pictures(bundle: &std::path::Path) {
+    let directory = bundle.join(df_campaign::catalog::PUBLISHED_PICTURE_DIRECTORY);
+    std::fs::create_dir_all(&directory).unwrap();
+    let catalog = df_campaign::catalog::AdventureCatalog::parse(include_str!(
+        "../../../content/adventures.json"
+    ))
+    .unwrap();
+    for adventure in catalog.adventures() {
+        std::fs::write(
+            directory.join(adventure.picture_file()),
+            df_campaign::catalog::PLACEHOLDER_WEBP,
+        )
+        .unwrap();
+    }
 }

@@ -348,3 +348,122 @@ fn hosted_profiles_require_a_configured_telemetry_directory() {
         ));
     }
 }
+
+#[test]
+fn paypal_settings_load_in_sandbox_by_default_and_fail_typed_when_incomplete_or_live_unconfirmed() {
+    assert!(parse(&environment()).unwrap().paypal.is_none());
+    let mut values = environment();
+    values.insert("DF_PAYPAL_CLIENT_ID".to_owned(), "client".to_owned());
+    assert!(matches!(
+        parse(&values),
+        Err(ConfigError::Missing("DF_PAYPAL_CLIENT_SECRET"))
+    ));
+    values.insert("DF_PAYPAL_CLIENT_SECRET".to_owned(), "secret".to_owned());
+    assert!(matches!(
+        parse(&values),
+        Err(ConfigError::Missing("DF_PAYPAL_WEBHOOK_ID"))
+    ));
+    values.insert("DF_PAYPAL_WEBHOOK_ID".to_owned(), "webhook".to_owned());
+    let paypal = parse(&values).unwrap().paypal.expect("paypal configured");
+    assert!(paypal.is_test_mode);
+    values.insert("DF_PAYPAL_ENV".to_owned(), "bogus".to_owned());
+    assert!(matches!(
+        parse(&values),
+        Err(ConfigError::Invalid("DF_PAYPAL_ENV"))
+    ));
+    let mut hosted = hosted_profile("production", None);
+    hosted.insert("DF_PAYPAL_CLIENT_ID".to_owned(), "client".to_owned());
+    hosted.insert("DF_PAYPAL_CLIENT_SECRET".to_owned(), "secret".to_owned());
+    hosted.insert("DF_PAYPAL_WEBHOOK_ID".to_owned(), "webhook".to_owned());
+    hosted.insert("DF_PAYPAL_ENV".to_owned(), "live".to_owned());
+    assert!(matches!(
+        parse(&hosted),
+        Err(ConfigError::Invalid("DF_PAYPAL_LIVE"))
+    ));
+}
+
+#[test]
+fn production_refuses_sandbox_and_test_mode_processors_with_typed_errors() {
+    let mut paypal = hosted_profile("production", None);
+    for (key, value) in [
+        ("DF_PAYPAL_CLIENT_ID", "client"),
+        ("DF_PAYPAL_CLIENT_SECRET", "secret"),
+        ("DF_PAYPAL_WEBHOOK_ID", "webhook"),
+    ] {
+        paypal.insert(key.to_owned(), value.to_owned());
+    }
+    assert!(matches!(
+        parse(&paypal),
+        Err(ConfigError::Invalid("DF_PAYPAL_ENV"))
+    ));
+    let mut stripe = hosted_profile("production", None);
+    stripe.insert(
+        "DF_STRIPE_SECRET_KEY".to_owned(),
+        "sk_test_fixture".to_owned(),
+    );
+    stripe.insert(
+        "DF_STRIPE_WEBHOOK_SECRET".to_owned(),
+        "whsec_fixture".to_owned(),
+    );
+    assert!(matches!(
+        parse(&stripe),
+        Err(ConfigError::Invalid("DF_STRIPE_SECRET_KEY"))
+    ));
+    paypal.insert("DF_PROFILE".to_owned(), "demo".to_owned());
+    assert!(parse(&paypal).is_ok());
+}
+
+#[test]
+fn processors_of_different_modes_and_a_live_paypal_without_its_flag_are_refused() {
+    let mut values = environment();
+    for (key, value) in [
+        ("DF_PAYPAL_CLIENT_ID", "client"),
+        ("DF_PAYPAL_CLIENT_SECRET", "secret"),
+        ("DF_PAYPAL_WEBHOOK_ID", "webhook"),
+        ("DF_STRIPE_SECRET_KEY", "sk_live_fixture"),
+        ("DF_STRIPE_WEBHOOK_SECRET", "whsec_fixture"),
+        ("DF_STRIPE_LIVE", "true"),
+    ] {
+        values.insert(key.to_owned(), value.to_owned());
+    }
+    assert!(matches!(
+        parse(&values),
+        Err(ConfigError::Invalid("DF_PAYPAL_ENV"))
+    ));
+    // A live PayPal needs its own opt-in on every profile, development included.
+    values.insert("DF_PAYPAL_ENV".to_owned(), "live".to_owned());
+    assert!(matches!(
+        parse(&values),
+        Err(ConfigError::Invalid("DF_PAYPAL_LIVE"))
+    ));
+    values.insert("DF_PAYPAL_LIVE".to_owned(), "true".to_owned());
+    assert!(parse(&values).is_ok());
+}
+
+#[test]
+fn the_price_catalog_is_chosen_on_its_own_and_defaults_beside_the_portal_config() {
+    let mut values = environment();
+    let parsed = parse(&values).expect("config");
+    assert_eq!(
+        parsed.customer_prices,
+        PathBuf::from("content/customer-prices.json")
+    );
+    values.insert(
+        "DF_PORTAL_CONFIG".to_owned(),
+        "/etc/df/portal.json".to_owned(),
+    );
+    assert_eq!(
+        parse(&values).expect("config").customer_prices,
+        PathBuf::from("/etc/df/customer-prices.json")
+    );
+    values.insert(
+        "DF_CUSTOMER_PRICES".to_owned(),
+        "/srv/prices/book.json".to_owned(),
+    );
+    let parsed = parse(&values).expect("config");
+    assert_eq!(
+        parsed.customer_prices,
+        PathBuf::from("/srv/prices/book.json")
+    );
+    assert_eq!(parsed.portal_config, PathBuf::from("/etc/df/portal.json"));
+}

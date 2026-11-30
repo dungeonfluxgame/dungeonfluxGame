@@ -113,6 +113,32 @@ impl PostgresAccountStore {
         let participant = self.participant();
         with_client!(self, client => {
             let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            // The row lock first, then a fresh look at the claims: a deletion claim taken while
+            // this waited is visible now, and a claim is only ever taken under a share lock on
+            // this row, so the two cannot both go ahead. `now_ms` was read before the wait, so a
+            // completion that began meanwhile (it marks the row under the same lock) refuses
+            // too: its campaign departures and provider deletions are never undone by a reopening.
+            let locked = transaction
+                .query_opt(
+                    "SELECT 1 FROM account WHERE account_id = $1 AND status = 'closing' \
+                     AND NOT closure_completion_started FOR UPDATE",
+                    &[&&account.as_bytes()[..]],
+                )
+                .await
+                .map_err(unavailable)?;
+            if locked.is_none() {
+                return Ok(false);
+            }
+            let claimed = transaction
+                .query_opt(
+                    "SELECT 1 FROM identity_deletion_claim WHERE account_id = $1",
+                    &[&&account.as_bytes()[..]],
+                )
+                .await
+                .map_err(unavailable)?;
+            if claimed.is_some() {
+                return Ok(false);
+            }
             let reopened = transaction
                 .execute(
                     "UPDATE account SET status = 'active', delete_after_ms = NULL \
@@ -124,6 +150,16 @@ impl PostgresAccountStore {
             if reopened != 1 {
                 return Ok(false);
             }
+            // A trial request cleared while the account was closing is raised again.
+            transaction
+                .execute(
+                    "UPDATE account SET trial_due = true WHERE account_id = $1 \
+                     AND verified_email_key IS NOT NULL AND NOT trial_barred \
+                     AND trial_granted_key IS NULL AND email_verified_at_ms IS NOT NULL",
+                    &[&&account.as_bytes()[..]],
+                )
+                .await
+                .map_err(unavailable)?;
             account_closure::cancel(participant, &transaction, account).await?;
             insert_event(
                 &transaction,
@@ -140,13 +176,23 @@ impl PostgresAccountStore {
         })
     }
 
-    pub(super) async fn due(&self, now_ms: u64, limit: u32) -> StoreResult<Vec<AccountId>> {
+    pub(super) async fn due(
+        &self,
+        now_ms: u64,
+        limit: u32,
+        after: Option<AccountId>,
+    ) -> StoreResult<Vec<AccountId>> {
         with_client!(self, client => {
             let rows = client
                 .query(
                     "SELECT account_id FROM account WHERE status = 'closing' \
-                     AND delete_after_ms <= $1 ORDER BY delete_after_ms, account_id LIMIT $2",
-                    &[&to_i64(now_ms)?, &i64::from(limit)],
+                     AND delete_after_ms <= $1 AND account_id > $3 \
+                     ORDER BY account_id LIMIT $2",
+                    &[
+                        &to_i64(now_ms)?,
+                        &i64::from(limit),
+                        &after.as_ref().map_or(&[][..], |id| &id.as_bytes()[..]),
+                    ],
                 )
                 .await
                 .map_err(unavailable)?;
@@ -158,7 +204,8 @@ impl PostgresAccountStore {
 
     /// One completion chunk: its own transaction, which starts by locking the account row and
     /// checking the account is still `closing` and due. The first chunk also re-checks the
-    /// blockers (a transfer may have made the account a host since it closed).
+    /// blockers (a transfer may have made the account a host since it closed). A chunk that
+    /// commits marks the account's completion as started, after which it never reopens.
     async fn chunk(
         &self,
         account: AccountId,
@@ -188,6 +235,13 @@ impl PostgresAccountStore {
             }
             let step =
                 account_closure::leave_chunk(participant, &transaction, account, after).await?;
+            transaction
+                .execute(
+                    "UPDATE account SET closure_completion_started = true WHERE account_id = $1",
+                    &[&&account.as_bytes()[..]],
+                )
+                .await
+                .map_err(unavailable)?;
             commit(transaction).await?;
             Ok(Chunk::Step(step))
         })
@@ -220,6 +274,8 @@ impl PostgresAccountStore {
                     "SELECT 1 FROM account a WHERE a.account_id = $1 AND a.status = 'closing' \
                      AND a.delete_after_ms <= $2 AND NOT EXISTS \
                      (SELECT 1 FROM identity_link l WHERE l.account_id = a.account_id) \
+                     AND NOT EXISTS \
+                     (SELECT 1 FROM identity_link_reconciled r WHERE r.account_id = a.account_id) \
                      FOR UPDATE OF a",
                     &[&&account.as_bytes()[..], &to_i64(now_ms)?],
                 )
@@ -229,14 +285,31 @@ impl PostgresAccountStore {
                 return Ok(false);
             }
             let id = account.as_bytes().to_vec();
+            // The tombstone is the key the ledger granted the trial under, recorded on the
+            // account in the grant's own transaction (or read from the ledger for a grant a
+            // release without that record posted), not whatever address the account has now.
+            transaction
+                .execute(
+                    "INSERT INTO email_tombstone (email_digest, recorded_at_ms) \
+                     SELECT k, $2 FROM (SELECT COALESCE(trial_granted_key, \
+                     ledger_grant_key(account_id)) AS k FROM account WHERE account_id = $1) s \
+                     WHERE k IS NOT NULL ON CONFLICT (email_digest) DO NOTHING",
+                    &[&id, &to_i64(now_ms)?],
+                )
+                .await
+                .map_err(unavailable)?;
             for statement in [
                 "DELETE FROM web_session WHERE account_id = $1",
                 "DELETE FROM account_token WHERE account_id = $1",
                 "DELETE FROM email_change WHERE account_id = $1",
                 "DELETE FROM account_event WHERE account_id = $1",
                 "DELETE FROM password_credential WHERE account_id = $1",
+                "DELETE FROM identity_link_reconciled WHERE account_id = $1",
+                "DELETE FROM identity_deletion_claim WHERE account_id = $1",
                 "UPDATE account SET email_normalized = NULL, email_display = NULL, \
-                 display_name = NULL, email_verified_at_ms = NULL, status = 'closed', \
+                 display_name = NULL, email_verified_at_ms = NULL, verified_email_key = NULL, \
+                 verified_key_address = NULL, \
+                 trial_granted_key = NULL, status = 'closed', \
                  delete_after_ms = NULL WHERE account_id = $1",
             ] {
                 transaction

@@ -70,7 +70,7 @@ fn a_write_outside_commit_event_is_refused_even_for_the_superuser() {
         };
         let mut service = world.service().await;
         service
-            .grant_trial(payer(1), [1; 32], CURRENCY)
+            .grant_trial_to_account(payer(1), [1; 32], CURRENCY)
             .await
             .expect("trial")
             .expect("granted");
@@ -748,6 +748,47 @@ fn every_generated_apply_function_plans_with_a_minimal_row() {
             broken.is_empty(),
             "generated functions that do not plan: {broken:#?}"
         );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_trial_plan_posted_by_hand_still_needs_the_account_claim() {
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let error = forged_trial(&world, 29, |_| {})
+            .await
+            .expect_err("the account claim refuses this payer");
+        assert_eq!(
+            sqlstate(&error).as_deref(),
+            Some(df_finance::service::TRIAL_CLAIM_REFUSED),
+            "{error:?}"
+        );
+        assert_eq!(world.count("trial_grant").await, 0);
+        assert_eq!(world.count("funding_lot").await, 0);
+        forged_trial(&world, 1, |_| {})
+            .await
+            .expect("an eligible account's honest plan posts");
+        assert_eq!(world.count("trial_grant").await, 1);
+        // The service role holds no door to trial_grant but commit_event.
+        let privileges = world
+            .scratch
+            .connect()
+            .await
+            .query_one(
+                concat!(
+                    "SELECT has_table_privilege('df_finance', 'finance.trial_grant', 'INSERT'), ",
+                    "has_function_privilege('df_finance', ",
+                    "'finance.require_account_claim()', 'EXECUTE')"
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(!privileges.get::<_, bool>(0));
+        assert!(!privileges.get::<_, bool>(1));
         world.finish().await;
     });
 }

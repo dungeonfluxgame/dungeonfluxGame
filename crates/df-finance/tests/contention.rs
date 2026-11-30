@@ -202,8 +202,8 @@ fn two_first_grants_for_the_same_new_account_make_one_grant_and_no_raw_error() {
         };
         let (mut a, mut b) = (world.service().await, world.service().await);
         let (first, second) = tokio::join!(
-            a.grant_trial(payer(5), [5; 32], support::world::CURRENCY),
-            b.grant_trial(payer(5), [6; 32], support::world::CURRENCY)
+            a.grant_trial_to_account(payer(5), [5; 32], support::world::CURRENCY),
+            b.grant_trial_to_account(payer(5), [6; 32], support::world::CURRENCY)
         );
         let (first, second) = (first.expect("first"), second.expect("second"));
         assert_eq!(
