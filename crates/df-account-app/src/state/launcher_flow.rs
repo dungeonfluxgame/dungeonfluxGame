@@ -77,12 +77,31 @@ impl std::fmt::Debug for LauncherForm {
     }
 }
 
+/// The settings the host may still change once the game has started: sound and pictures (owner,
+/// 2026-11-30, #2021). Everything else is set before the game. `LauncherSettings::with_live_from`
+/// is the same set on the server.
+pub const LIVE_FIELDS: [Field; 4] = [
+    Field::NarrationVoices,
+    Field::Music,
+    Field::ScenePictures,
+    Field::PictureQualityChoice,
+];
+
 impl LauncherForm {
-    /// Whether this person may change the settings now: the host, before the game has started.
-    pub fn is_editable(&self, has_started: bool) -> bool {
-        !has_started
-            && self.campaign.ready().is_some_and(|view| view.can_edit)
+    /// Whether this person may change settings at all: the host, with both parts loaded.
+    pub fn can_edit(&self) -> bool {
+        self.campaign.ready().is_some_and(|view| view.can_edit)
             && self.launcher.ready().is_some_and(|view| view.can_edit)
+    }
+
+    /// Whether every setting may change now: the host, before the game has started.
+    pub fn is_editable(&self, has_started: bool) -> bool {
+        !has_started && self.can_edit()
+    }
+
+    /// Whether `field` may change now: anything before the start, sound and pictures after it.
+    pub fn may_change(&self, field: Field, has_started: bool) -> bool {
+        self.can_edit() && (!has_started || LIVE_FIELDS.contains(&field))
     }
 }
 
@@ -308,17 +327,23 @@ impl Model {
             if screen.launcher.as_ref().is_some_and(|form| form.save.is_sending()))
     }
 
-    fn launcher_form(&mut self) -> Option<&mut LauncherForm> {
+    /// The form, while nothing is being saved and the host may change `field` now (any field the
+    /// host may change, for Save).
+    fn launcher_form(&mut self, field: Option<Field>) -> Option<&mut LauncherForm> {
         let Screen::Play(screen) = &mut self.screen else {
             return None;
         };
         let has_started = screen.launch.ready().is_none_or(|view| view.has_started);
         let form = screen.launcher.as_deref_mut()?;
-        (form.is_editable(has_started) && !form.save.is_sending()).then_some(form)
+        let may_change = match field {
+            Some(field) => form.may_change(field, has_started),
+            None => form.can_edit(),
+        };
+        (may_change && !form.save.is_sending()).then_some(form)
     }
 
     pub(super) fn edit_launcher(&mut self, field: Field, value: &str) -> bool {
-        let Some(form) = self.launcher_form() else {
+        let Some(form) = self.launcher_form(Some(field)) else {
             return false;
         };
         let (Remote::Ready(campaign), Remote::Ready(launcher)) =
@@ -360,7 +385,7 @@ impl Model {
     }
 
     pub(super) fn toggle_launcher(&mut self, field: Field, is_on: bool) -> bool {
-        let Some(form) = self.launcher_form() else {
+        let Some(form) = self.launcher_form(Some(field)) else {
             return false;
         };
         let (Remote::Ready(campaign), Remote::Ready(launcher)) =
@@ -398,7 +423,7 @@ impl Model {
             return Vec::new();
         }
         let generation = self.generation;
-        let Some(form) = self.launcher_form() else {
+        let Some(form) = self.launcher_form(None) else {
             return Vec::new();
         };
         let Remote::Ready(campaign) = &form.campaign else {

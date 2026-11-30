@@ -495,13 +495,12 @@ impl CampaignDirectory for FakeCampaigns {
             if me.role != CampaignRole::Host {
                 return Err(PortError::Forbidden);
             }
-            // Before the game only: which settings may change mid-game is the owner's open
-            // question (#2021), so none do yet.
+            // Once the game has started only sound and pictures may change (#2021).
             let has_started = found
                 .live_session
                 .and_then(|session| state.lobbies.get(&session))
                 .is_some_and(|lobby| lobby.has_started);
-            if has_started {
+            if has_started && found.launcher.with_live_from(&settings) != settings {
                 return Err(PortError::Forbidden);
             }
             state.managed(who, campaign)?.launcher = settings;

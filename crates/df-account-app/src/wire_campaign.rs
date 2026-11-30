@@ -568,6 +568,20 @@ pub struct LauncherSettings {
     pub veils: Vec<String>,
 }
 
+impl LauncherSettings {
+    /// These settings with the ones that may change once the game has started (sound and
+    /// pictures: `music`, `picture_quality`; owner, 2026-11-30) taken from `requested`. A save
+    /// after the start is accepted only when it equals this, so nothing else changes mid-game.
+    #[must_use]
+    pub fn with_live_from(&self, requested: &Self) -> Self {
+        Self {
+            music: requested.music,
+            picture_quality: requested.picture_quality,
+            ..self.clone()
+        }
+    }
+}
+
 impl std::fmt::Debug for LauncherSettings {
     /// Lines and veils can be personal, so only their counts are printed.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

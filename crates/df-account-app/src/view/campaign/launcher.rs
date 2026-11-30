@@ -181,14 +181,37 @@ pub(super) fn settings_panel(launcher: Option<&LauncherForm>, has_started: bool)
         "Story, picture quality, video, session zero, and lines and veils are kept with your ",
         "campaign; tables do not use them yet."
     ));
-    if !launcher.is_editable(has_started) {
+    let error = launcher.save.error();
+    if has_started && launcher.can_edit() {
+        // Once the game has started, sound and pictures may still change; the rest is set.
+        let mut live = form(Form::LauncherSettings, "Sound and pictures").child(live_settings(
+            &campaign.draft,
+            &settings.settings,
+            error,
+        ));
+        if launcher.is_saved {
+            live = live.child(status_line("Saved for this campaign."));
+        }
         return section
+            .child(error_summary(error))
+            .child(live.child(submit_button(
+                "Save sound and pictures",
+                "Saving",
+                launcher.save.is_sending(),
+            )))
+            .child(el("h3").text("Set before the game"))
             .child(honesty)
-            .child(summary(&campaign.draft, &settings.settings))
+            .child(summary(&campaign.draft, &settings.settings, false))
             .child(spending(campaign, &launcher.campaign_id))
             .into();
     }
-    let error = launcher.save.error();
+    if !launcher.is_editable(has_started) {
+        return section
+            .child(honesty)
+            .child(summary(&campaign.draft, &settings.settings, true))
+            .child(spending(campaign, &launcher.campaign_id))
+            .into();
+    }
     let mut body = form(Form::LauncherSettings, "Game settings")
         .child(honesty)
         .child(story_and_sound(campaign, &settings.settings, error))
@@ -300,18 +323,8 @@ fn story_and_sound(
             settings.story_memory,
             error,
         ))
-        .child(checkbox(
-            Field::NarrationVoices,
-            "Narration voices: the story and characters are spoken aloud on the TV",
-            draft.has_voice,
-            error,
-        ))
-        .child(checkbox(
-            Field::Music,
-            "Music made for each place, on the TV",
-            settings.music,
-            error,
-        ))
+        .child(voices_box(draft, error))
+        .child(music_box(settings, error))
         .child(checkbox(
             Field::TalkToCharacters,
             "Talk to characters: players hold to speak on their phones",
@@ -332,44 +345,11 @@ fn pictures_and_video(
     settings: &LauncherSettings,
     error: Option<ApiError>,
 ) -> Node {
-    let quality = |value, title, detail, level| {
-        choice(
-            Field::PictureQualityChoice,
-            value,
-            title,
-            detail,
-            settings.picture_quality == level,
-        )
-    };
     el("section")
         .class("launcher-section")
         .child(el("h3").text("Pictures and video"))
-        .child(checkbox(
-            Field::ScenePictures,
-            "Scene pictures: new pictures of people and places as the story goes",
-            draft.pictures == PictureDefault::Automatic,
-            error,
-        ))
-        .child(radio_group(
-            "Picture quality",
-            Field::PictureQualityChoice,
-            vec![
-                quality("low", "Low", "Fastest and cheapest.", PictureQuality::Low),
-                quality(
-                    "medium",
-                    "Medium",
-                    "The usual balance.",
-                    PictureQuality::Medium,
-                ),
-                quality(
-                    "high",
-                    "High",
-                    "Sharper pictures that take longer and cost more.",
-                    PictureQuality::High,
-                ),
-            ],
-            error,
-        ))
+        .child(scene_pictures_box(draft, error))
+        .child(picture_quality_choice(settings, error))
         .child(checkbox(
             Field::SceneVideo,
             concat!(
@@ -380,6 +360,87 @@ fn pictures_and_video(
             error,
         ))
         .into()
+}
+
+/// Sound and pictures, the settings that may change once the game has started
+/// (`state::LIVE_FIELDS`).
+fn live_settings(
+    draft: &CampaignDraft,
+    settings: &LauncherSettings,
+    error: Option<ApiError>,
+) -> Node {
+    el("section")
+        .class("launcher-section")
+        .child(el("h3").text("Sound and pictures"))
+        .child(
+            el("p")
+                .class("hint")
+                .text("These can change while the game runs."),
+        )
+        .child(voices_box(draft, error))
+        .child(music_box(settings, error))
+        .child(scene_pictures_box(draft, error))
+        .child(picture_quality_choice(settings, error))
+        .into()
+}
+
+fn voices_box(draft: &CampaignDraft, error: Option<ApiError>) -> Node {
+    checkbox(
+        Field::NarrationVoices,
+        "Narration voices: the story and characters are spoken aloud on the TV",
+        draft.has_voice,
+        error,
+    )
+}
+
+fn music_box(settings: &LauncherSettings, error: Option<ApiError>) -> Node {
+    checkbox(
+        Field::Music,
+        "Music made for each place, on the TV",
+        settings.music,
+        error,
+    )
+}
+
+fn scene_pictures_box(draft: &CampaignDraft, error: Option<ApiError>) -> Node {
+    checkbox(
+        Field::ScenePictures,
+        "Scene pictures: new pictures of people and places as the story goes",
+        draft.pictures == PictureDefault::Automatic,
+        error,
+    )
+}
+
+fn picture_quality_choice(settings: &LauncherSettings, error: Option<ApiError>) -> Node {
+    let quality = |value, title, detail, level| {
+        choice(
+            Field::PictureQualityChoice,
+            value,
+            title,
+            detail,
+            settings.picture_quality == level,
+        )
+    };
+    radio_group(
+        "Picture quality",
+        Field::PictureQualityChoice,
+        vec![
+            quality("low", "Low", "Fastest and cheapest.", PictureQuality::Low),
+            quality(
+                "medium",
+                "Medium",
+                "The usual balance.",
+                PictureQuality::Medium,
+            ),
+            quality(
+                "high",
+                "High",
+                "Sharper pictures that take longer and cost more.",
+                PictureQuality::High,
+            ),
+        ],
+        error,
+    )
 }
 
 fn session_zero(settings: &LauncherSettings, error: Option<ApiError>) -> Node {
@@ -608,8 +669,9 @@ fn on_off(is_on: bool) -> &'static str {
     if is_on { "On" } else { "Off" }
 }
 
-/// What was set, for a game that has started or a person who is not the host.
-fn summary(draft: &CampaignDraft, settings: &LauncherSettings) -> Node {
+/// What was set, for a game that has started or a person who is not the host; sound and pictures
+/// only with `include_live` (the host changes them in the form above once the game has started).
+fn summary(draft: &CampaignDraft, settings: &LauncherSettings, include_live: bool) -> Node {
     let rating = match draft.content_rating {
         Some(ContentRating::Teen) => "Teen",
         Some(ContentRating::Mature) => "Mature",
@@ -625,20 +687,27 @@ fn summary(draft: &CampaignDraft, settings: &LauncherSettings) -> Node {
         PictureQuality::Medium => "Medium",
         PictureQuality::High => "High",
     };
-    facts(vec![
+    let mut rows = vec![
         fact("Content rating", rating),
         fact("Storyteller", on_off(settings.storyteller)),
-        fact("Narration voices", on_off(draft.has_voice)),
-        fact("Music", on_off(settings.music)),
-        fact(
-            "Scene pictures",
-            on_off(draft.pictures == PictureDefault::Automatic),
-        ),
-        fact("Picture quality", quality),
+    ];
+    if include_live {
+        rows.extend([
+            fact("Narration voices", on_off(draft.has_voice)),
+            fact("Music", on_off(settings.music)),
+            fact(
+                "Scene pictures",
+                on_off(draft.pictures == PictureDefault::Automatic),
+            ),
+            fact("Picture quality", quality),
+        ]);
+    }
+    rows.extend([
         fact("Scene video", on_off(settings.scene_video)),
         fact("Tone", tone),
         fact("Novice help", on_off(settings.novice_help)),
         fact("Lines", settings.lines.len().to_string()),
         fact("Veils", settings.veils.len().to_string()),
-    ])
+    ]);
+    facts(rows)
 }

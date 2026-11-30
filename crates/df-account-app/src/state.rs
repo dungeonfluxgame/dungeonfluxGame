@@ -30,7 +30,7 @@ pub use customer_flow::{
     DashboardScreen, EXPORT_POLL_DELAYS_MS, ExportDownload, FundingScreen, MAXIMUM_STATEMENT_LINES,
     PaceEdit, PlaySessionsScreen, RangeError, SettingsScreen, StatementsScreen,
 };
-pub use launcher_flow::{LauncherForm, LauncherNewScreen};
+pub use launcher_flow::{LIVE_FIELDS, LauncherForm, LauncherNewScreen};
 pub use table_flow::{
     ACTION_CLIENT_TIMEOUT_MS, ACTION_DEADLINE_MS, GIVE_UP_MS, PendingTableAction, PlayScreen,
     READ_CLIENT_TIMEOUT_MS, READ_DEADLINE_MS, ReplayBlock, SLOW_START_POLLS, STALE_LINK_MS,

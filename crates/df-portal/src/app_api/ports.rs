@@ -650,8 +650,8 @@ pub trait CampaignDirectory: Send + Sync + 'static {
     ) -> impl Future<Output = PortResult<LauncherSettingsView>> + Send;
 
     /// Replaces the launcher settings, already checked by `validate_launcher_settings`. The host
-    /// only, and only before the campaign's game has started (`Forbidden` otherwise): which
-    /// settings may change mid-game is still the owner's decision (#2021).
+    /// only; once the campaign's game has started, only sound and pictures may change
+    /// (`LauncherSettings::with_live_from`), anything else is `Forbidden`.
     fn save_launcher_settings(
         &self,
         who: &Actor,

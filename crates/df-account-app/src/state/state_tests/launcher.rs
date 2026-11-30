@@ -400,14 +400,70 @@ fn settings_that_cannot_be_kept_here_say_so_instead_of_inventing_values() {
 }
 
 #[test]
-fn a_game_that_has_started_keeps_its_settings_read_only() {
+fn a_game_that_has_started_changes_only_sound_and_pictures() {
     let (mut model, _) = launcher_page(true);
     deliver(&mut model, Reply::CampaignSettings(Ok(campaign_settings())));
     deliver(&mut model, Reply::LauncherSettings(Ok(launcher_settings())));
     tick(&mut model, Field::Music, false);
-    let Remote::Ready(view) = &form(&model).launcher else {
-        panic!("loaded");
+    tick(&mut model, Field::NarrationVoices, false);
+    type_into(&mut model, Field::PictureQualityChoice, "high");
+    // Set before the game: these do not change.
+    type_into(&mut model, Field::ToneChoice, "grim");
+    tick(&mut model, Field::NoviceHelp, true);
+    type_into(&mut model, Field::Lines, "spiders");
+    let effects = submit(&mut model, Form::LauncherSettings);
+    let Some(ApiCall::SaveCampaignSettings { request, .. }) = first_call(&effects) else {
+        panic!("sound and pictures are saved: {effects:?}");
     };
-    assert!(view.settings.music);
-    assert!(calls(&submit(&mut model, Form::LauncherSettings)).is_empty());
+    assert!(!request.draft.has_voice);
+    let effects = deliver(&mut model, Reply::CampaignSettings(Ok(campaign_settings())));
+    let Some(ApiCall::SaveLauncherSettings { settings, .. }) = first_call(&effects) else {
+        panic!("then the launcher part: {effects:?}");
+    };
+    assert!(!settings.music);
+    assert_eq!(settings.picture_quality, PictureQuality::High);
+    assert_eq!(settings.tone, StoryTone::Heroic);
+    assert!(!settings.novice_help && settings.lines.is_empty());
+    // The server's rule is the same set: only sound and pictures are taken from a request.
+    let stored = launcher_settings().settings;
+    assert_eq!(stored.with_live_from(settings), *settings);
+    let mut grim = settings.clone();
+    grim.tone = StoryTone::Grim;
+    assert_ne!(stored.with_live_from(&grim), grim);
+}
+
+#[test]
+fn a_started_game_shows_the_sound_and_pictures_form_and_the_rest_as_set() {
+    let (mut model, _) = launcher_page(true);
+    deliver(&mut model, Reply::CampaignSettings(Ok(campaign_settings())));
+    deliver(&mut model, Reply::LauncherSettings(Ok(launcher_settings())));
+    let tree = crate::view::view(&model);
+    let text = tree.text_content();
+    assert!(text.contains("Save sound and pictures"), "{text}");
+    assert!(text.contains("Set before the game"), "{text}");
+    let inputs: Vec<&str> = tree
+        .elements()
+        .into_iter()
+        .filter(|element| matches!(element.tag, "input" | "textarea"))
+        .filter_map(|element| element.attribute("name"))
+        .collect();
+    for live in [
+        "narration-voices",
+        "music",
+        "scene-pictures",
+        "picture-quality",
+    ] {
+        assert!(inputs.contains(&live), "{live} missing: {inputs:?}");
+    }
+    for set in [
+        "tone",
+        "humour",
+        "violence",
+        "novice-help",
+        "lines",
+        "veils",
+        "storyteller",
+    ] {
+        assert!(!inputs.contains(&set), "{set} is editable mid-game");
+    }
 }
