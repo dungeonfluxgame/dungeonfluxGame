@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::world::book::{WorldBook, WorldCommitError};
-use crate::world::document::{MAXIMUM_OPERATION_ID_CHARS, WorldDelta};
+use crate::world::document::{OperationKey, Replay, WorldDelta};
 
 use super::request::{InventoryError, OwnerSummary};
 use super::{Inventory, check_owner};
@@ -95,34 +95,35 @@ pub(super) struct Once<T> {
 /// record and the effect are never apart.
 pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
     book: &WorldBook,
-    operation: Option<&str>,
+    operation: Option<&OperationKey>,
     owners: &[&str],
     change: impl FnOnce(Vec<Option<Inventory>>) -> Result<(Vec<Inventory>, T), InventoryError>,
 ) -> Result<Once<T>, InventoryError> {
-    let Some(id) = operation else {
+    let Some(key) = operation else {
         return transact(book, owners, change).map(|value| Once {
             value,
             replayed: false,
         });
     };
-    if id.is_empty() || id.chars().count() > MAXIMUM_OPERATION_ID_CHARS {
-        return Err(InventoryError::InvalidOperation);
-    }
     let _writing = INVENTORY_WRITES.lock();
-    if let Some(applied) = book.snapshot().operations.get(id) {
-        let value = serde_json::from_value(applied.result.clone()).map_err(|_| {
-            InventoryError::NotSaved {
-                cause: WorldCommitError::Rejected,
-            }
-        })?;
-        return Ok(Once {
-            value,
-            replayed: true,
-        });
+    match book.snapshot().replay(key) {
+        Replay::Done(result) => {
+            let value = serde_json::from_value(result.clone()).map_err(|_| {
+                InventoryError::NotSaved {
+                    cause: WorldCommitError::Rejected,
+                }
+            })?;
+            return Ok(Once {
+                value,
+                replayed: true,
+            });
+        }
+        Replay::Reused => return Err(InventoryError::OperationReused),
+        Replay::New => {}
     }
     let value = transact_locked(book, owners, change, |value: &T| {
         serde_json::to_value(value)
-            .map(|result| Some(WorldDelta::operation(id, result)))
+            .map(|result| Some(WorldDelta::operation(key.id(), key.request(), result)))
             .map_err(|_| InventoryError::NotSaved {
                 cause: WorldCommitError::Rejected,
             })

@@ -1481,6 +1481,56 @@ async fn uncertain_creation_older_than_the_processor_idempotency_window_is_never
 }
 
 #[tokio::test]
+async fn a_new_purchase_waits_for_an_approved_price_version_but_an_issued_checkout_still_replays() {
+    with_fixture(async |fixture, fake| {
+        let checkout = fixture.checkout(fake).await;
+        let operation = OperationId::from_bytes(&[41; 16]).unwrap();
+        let issued = checkout.create(account(), 2000, operation, None).await.unwrap();
+        // A proposed pilot price version takes effect now.
+        let mut connection = fixture.connection().await;
+        let version = df_commerce::price_schedule::PriceVersion {
+            id: df_commerce::finance_ids::PriceVersionId::from_hex("c0572026113000010000000000000002")
+                .unwrap(),
+            label: "proposed-pilot".to_owned(),
+            currency: df_commerce::ledger::CurrencyTag::USD,
+            platform_rate_micro_dollars_per_hour: 0,
+            markup_numerator: 1,
+            markup_denominator: 1,
+            tariff: Vec::new(),
+            proposed_pilot: true,
+        };
+        let now_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        df_finance::host_funding::publish_host_price_version(
+            &mut connection.client,
+            &version,
+            df_finance::host_funding::HostPrices {
+                story_micro_dollars: 3_000_000,
+                immersive_micro_dollars: 8_000_000,
+                cinematic_micro_dollars: 20_000_000,
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+        let new_purchase = checkout
+            .create(account(), 2000, OperationId::from_bytes(&[42; 16]).unwrap(), None)
+            .await;
+        assert!(matches!(new_purchase, Err(PortError::Forbidden)));
+        // The checkout already issued replays, and the processor stays composed for settlement.
+        let replay = checkout.create(account(), 2000, operation, None).await.unwrap();
+        assert_eq!(replay.checkout_id, issued.checkout_id);
+        assert!(!checkout.offers().methods.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn slow_stripe_creation_does_not_block_status_or_webhook_credit() {
     with_controlled_fixture(async |fixture, fake| {
         let checkout = fixture.checkout(fake).await;

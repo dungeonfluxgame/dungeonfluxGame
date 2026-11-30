@@ -1,0 +1,468 @@
+//! Host-to-portal calls and the control listener's authentication (`planning/hosted-placement.md`
+//! 2.7, 3.5).
+//!
+//! - [`PortalCall`]: the closed list of `/internal/placement/<id>/<call>` routes and their paths.
+//! - [`HeartbeatReport`] and [`HeartbeatAnswer`]: the heartbeat. Everything the host must learn
+//!   travels in the answer, which is authenticated with the control key and echoes the report's
+//!   nonce ([`ControlKey::seal_answer`], [`ControlKey::open_answer`]).
+//! - [`ControlKey::sign_request`] and [`ControlKey::verify_request`]: `Authorization: HMAC
+//!   <ts>.<nonce>.<mac>` on the control listener, 30 s skew, a bounded nonce cache.
+//!
+//! Bodies of the lifecycle calls (`start_requested`, `ended`, ...) belong to the runner's outbox
+//! (S5, S3) and are not declared here.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use hmac::{Hmac, KeyInit, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::descriptor::{CreditSignal, MembershipSnapshot, SafetyProfile};
+use super::status::StartPhase;
+use super::token::{ControlKey, LinkKey, TokenNonce};
+use super::{PlacementId, SecretText, WireId, WireIdentity};
+use crate::clock::Clock;
+use crate::secrets::{hex, unhex};
+use df_types::OperationId;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// The largest clock difference, in seconds, a control request may show.
+pub const CONTROL_SKEW_S: u64 = 30;
+/// The default capacity of a [`ControlNonceCache`].
+pub const CONTROL_NONCE_CAPACITY: usize = 1_024;
+
+/// A call the host makes on the portal socket, the last path segment.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortalCall {
+    /// Lifecycle outbox: a Start was requested.
+    StartRequested,
+    /// Lifecycle outbox: preparation failed.
+    PrepareFailed,
+    /// Lifecycle outbox: the run is active.
+    Activated,
+    /// Lifecycle outbox: the Start was aborted.
+    StartAborted,
+    /// Lifecycle outbox: the run ended.
+    Ended,
+    /// Lifecycle outbox: a paid call's result.
+    DispatchResult,
+    /// Lifecycle outbox: usage.
+    Usage,
+    /// Ask commerce for a paid-call claim.
+    DispatchClaim,
+    /// Ask what became of a claim.
+    DispatchInspect,
+    /// The heartbeat.
+    Heartbeat,
+}
+
+impl PortalCall {
+    /// Every call.
+    pub const ALL: [Self; 10] = [
+        Self::StartRequested,
+        Self::PrepareFailed,
+        Self::Activated,
+        Self::StartAborted,
+        Self::Ended,
+        Self::DispatchResult,
+        Self::Usage,
+        Self::DispatchClaim,
+        Self::DispatchInspect,
+        Self::Heartbeat,
+    ];
+
+    /// The serde name and the path segment.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::StartRequested => "start_requested",
+            Self::PrepareFailed => "prepare_failed",
+            Self::Activated => "activated",
+            Self::StartAborted => "start_aborted",
+            Self::Ended => "ended",
+            Self::DispatchResult => "dispatch_result",
+            Self::Usage => "usage",
+            Self::DispatchClaim => "dispatch_claim",
+            Self::DispatchInspect => "dispatch_inspect",
+            Self::Heartbeat => "heartbeat",
+        }
+    }
+
+    /// The call with a serde name.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|call| call.key() == key)
+    }
+
+    /// `/internal/placement/<id>/<call>`.
+    pub fn path(self, placement: &PlacementId) -> String {
+        format!("/internal/placement/{}/{}", placement.to_wire(), self.key())
+    }
+
+    /// The call a path names, with its placement; `None` for any other path.
+    pub fn from_path(path: &str) -> Option<(PlacementId, Self)> {
+        let rest = path.strip_prefix("/internal/placement/")?;
+        let (placement, call) = rest.split_once('/')?;
+        Some((PlacementId::from_wire(placement)?, Self::from_key(call)?))
+    }
+}
+
+/// Who is connected to the table.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Presence {
+    /// Whether a display is connected.
+    pub tv_connected: bool,
+    /// The phones connected.
+    pub phones: u16,
+}
+
+/// What the host has applied of the portal's last answers.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppliedState {
+    /// The link generation in force.
+    pub link_generation: u64,
+    /// The join epoch in force.
+    pub join_epoch: u64,
+    /// The membership revision in force.
+    pub members_revision: u64,
+    /// The safety revision in force.
+    pub safety_revision: u64,
+}
+
+/// The heartbeat request: every second until the fence arrives, then every 15 s.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeartbeatReport {
+    /// The placement generation.
+    pub generation: u64,
+    /// Increases on every report.
+    pub hb_seq: u64,
+    /// The answer must echo it.
+    pub nonce: TokenNonce,
+    /// Who is connected.
+    pub presence: Presence,
+    /// The start progress.
+    pub start_phase: StartPhase,
+    /// The highest outbox sequence the portal acknowledged.
+    pub acked_seq: u64,
+    /// What the host applied.
+    pub applied: AppliedState,
+}
+
+/// The link state the portal wants the host to hold.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkState {
+    /// The link generation.
+    pub link_generation: u64,
+    /// The join epoch.
+    pub join_epoch: u64,
+    /// The key of that generation.
+    pub link_key: LinkKey,
+}
+
+/// What a drain asks for (6.5); `abandon` has no host drain.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrainIntent {
+    /// A host's End.
+    End,
+    /// Cancel a lobby.
+    Cancel,
+    /// Restart the host, staying active.
+    Restart,
+    /// Release an idle table, staying active.
+    Idle,
+}
+
+/// A pending drain.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrainOrder {
+    /// The durable intent's id; the host's `ended` echoes it.
+    pub intent_id: WireId<OperationId>,
+    /// What to do.
+    pub intent: DrainIntent,
+}
+
+/// The heartbeat answer: all the host learns from the portal.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeartbeatAnswer {
+    /// The report's nonce, echoed.
+    pub nonce: TokenNonce,
+    /// When the portal issued it; the host accepts it only inside `claim_retry_window`.
+    pub issued_at_ms: u64,
+    /// The claimed owner fence; absent until the portal claimed one.
+    pub fence: Option<u64>,
+    /// The owner lease's end.
+    pub lease_until_ms: Option<u64>,
+    /// The credit signal.
+    pub credit: CreditSignal,
+    /// The membership snapshot.
+    pub members: MembershipSnapshot,
+    /// The safety profile.
+    pub safety: SafetyProfile,
+    /// The link generation, join epoch and key.
+    pub links: LinkState,
+    /// The join token the TV pulls for its QR.
+    pub join_token: Option<SecretText>,
+    /// A pending drain.
+    pub drain: Option<DrainOrder>,
+}
+
+impl HeartbeatAnswer {
+    /// Whether the answer was issued no longer ago than `window_ms` and not in the future.
+    pub fn is_fresh(&self, now_ms: u64, window_ms: u64) -> bool {
+        self.issued_at_ms <= now_ms && now_ms - self.issued_at_ms <= window_ms
+    }
+}
+
+/// A heartbeat answer on the wire: the exact JSON text and the MAC over it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedAnswer {
+    /// The JSON of a [`HeartbeatAnswer`]; the MAC covers these exact bytes.
+    pub body: String,
+    /// 64 lowercase hexadecimal digits.
+    pub mac: String,
+}
+
+/// Why a control request or heartbeat answer is refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlAuthCause {
+    /// The header or answer is not in the documented shape.
+    Malformed,
+    /// The MAC does not verify.
+    BadMac,
+    /// The timestamp is more than [`CONTROL_SKEW_S`] from now.
+    Skewed,
+    /// The nonce was already used inside the window.
+    Replayed,
+    /// The nonce cache holds only live entries and is full; nothing else is admitted.
+    CacheFull,
+}
+
+/// A refused control request or heartbeat answer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ControlAuthError {
+    /// The closed reason.
+    pub cause: ControlAuthCause,
+}
+
+impl fmt::Display for ControlAuthError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.cause {
+            ControlAuthCause::Malformed => "the authorization is malformed",
+            ControlAuthCause::BadMac => "the authorization does not verify",
+            ControlAuthCause::Skewed => "the authorization is too old or too new",
+            ControlAuthCause::Replayed => "the authorization was already used",
+            ControlAuthCause::CacheFull => "too many recent authorizations",
+        })
+    }
+}
+
+impl std::error::Error for ControlAuthError {}
+
+/// The parts of a request the MAC covers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ControlRequest<'a> {
+    /// The HTTP method, as sent.
+    pub method: &'a str,
+    /// The request path, as sent.
+    pub path: &'a str,
+    /// The body; empty for a `GET`.
+    pub body: &'a [u8],
+}
+
+/// An `Authorization` header value, `HMAC <ts>.<nonce>.<mac>`.
+#[derive(Clone, Eq, PartialEq)]
+pub struct ControlAuthorization(String);
+
+impl ControlAuthorization {
+    /// The header value.
+    pub fn as_header_value(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ControlAuthorization {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ControlAuthorization(redacted)")
+    }
+}
+
+fn request_mac(
+    key: &ControlKey,
+    request: &ControlRequest<'_>,
+    ts_s: u64,
+    nonce: &TokenNonce,
+) -> HmacSha256 {
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key.expose())
+        .unwrap_or_else(|_| unreachable!("HMAC takes keys of any length"));
+    mac.update(request.method.as_bytes());
+    mac.update(&[0]);
+    mac.update(request.path.as_bytes());
+    mac.update(&[0]);
+    mac.update(&Sha256::digest(request.body));
+    mac.update(&ts_s.to_be_bytes());
+    mac.update(nonce.as_bytes());
+    mac
+}
+
+fn answer_mac(key: &ControlKey, nonce: &TokenNonce, body: &str) -> HmacSha256 {
+    let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key.expose())
+        .unwrap_or_else(|_| unreachable!("HMAC takes keys of any length"));
+    mac.update(b"df heartbeat answer v1");
+    mac.update(&[0]);
+    mac.update(nonce.as_bytes());
+    mac.update(body.as_bytes());
+    mac
+}
+
+fn mac_bytes(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    unhex(text)?.try_into().ok()
+}
+
+/// The nonces seen inside the skew window, bounded. A nonce is recorded only after its MAC
+/// verified, so an unauthenticated caller cannot fill it.
+#[derive(Debug)]
+pub struct ControlNonceCache {
+    capacity: usize,
+    seen: HashMap<[u8; 16], u64>,
+}
+
+impl ControlNonceCache {
+    /// An empty cache that holds at most `capacity` live nonces.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            seen: HashMap::new(),
+        }
+    }
+
+    fn admit(&mut self, nonce: &TokenNonce, ts_s: u64, now_s: u64) -> Result<(), ControlAuthCause> {
+        self.seen
+            .retain(|_, seen_ts| seen_ts.saturating_add(CONTROL_SKEW_S) >= now_s);
+        if self.seen.contains_key(nonce.as_bytes()) {
+            return Err(ControlAuthCause::Replayed);
+        }
+        if self.seen.len() >= self.capacity {
+            return Err(ControlAuthCause::CacheFull);
+        }
+        self.seen.insert(*nonce.as_bytes(), ts_s);
+        Ok(())
+    }
+}
+
+impl Default for ControlNonceCache {
+    fn default() -> Self {
+        Self::new(CONTROL_NONCE_CAPACITY)
+    }
+}
+
+impl ControlKey {
+    /// Authorizes a request: `mac = HMAC-SHA-256(control_key, method || 0x00 || path || 0x00 ||
+    /// SHA-256(body) || ts || nonce)`, `ts` and `nonce` as fixed-width bytes. The separators and
+    /// fixed widths make the input unambiguous (the design text lists the same fields).
+    pub fn sign_request(
+        &self,
+        request: &ControlRequest<'_>,
+        ts_s: u64,
+        nonce: &TokenNonce,
+    ) -> ControlAuthorization {
+        let mac: [u8; 32] = request_mac(self, request, ts_s, nonce)
+            .finalize()
+            .into_bytes()
+            .into();
+        ControlAuthorization(format!(
+            "HMAC {ts_s}.{}.{}",
+            hex(nonce.as_bytes()),
+            hex(&mac)
+        ))
+    }
+
+    /// Checks a request's `Authorization` header value: shape, MAC (constant time), skew, then
+    /// replay (recorded only now).
+    pub fn verify_request(
+        &self,
+        header: &str,
+        request: &ControlRequest<'_>,
+        clock: &dyn Clock,
+        cache: &mut ControlNonceCache,
+    ) -> Result<(), ControlAuthError> {
+        let fail = |cause| Err(ControlAuthError { cause });
+        let Some(rest) = header.strip_prefix("HMAC ") else {
+            return fail(ControlAuthCause::Malformed);
+        };
+        let fields: Vec<&str> = rest.split('.').collect();
+        let [ts, nonce, mac] = fields[..] else {
+            return fail(ControlAuthCause::Malformed);
+        };
+        let parsed = ts
+            .parse::<u64>()
+            .ok()
+            .filter(|value| value.to_string() == ts)
+            .zip(nonce.len().eq(&32).then(|| unhex(nonce)).flatten())
+            .zip(mac_bytes(mac));
+        let Some(((ts_s, nonce_bytes), mac)) = parsed else {
+            return fail(ControlAuthCause::Malformed);
+        };
+        let Ok(nonce_array) = <[u8; 16]>::try_from(nonce_bytes) else {
+            return fail(ControlAuthCause::Malformed);
+        };
+        let nonce = TokenNonce::from_bytes(nonce_array);
+        if request_mac(self, request, ts_s, &nonce)
+            .verify_slice(&mac)
+            .is_err()
+        {
+            return fail(ControlAuthCause::BadMac);
+        }
+        let now_s = clock.now_ms() / 1_000;
+        if now_s.abs_diff(ts_s) > CONTROL_SKEW_S {
+            return fail(ControlAuthCause::Skewed);
+        }
+        cache.admit(&nonce, ts_s, now_s).or_else(fail)
+    }
+
+    /// Seals an answer to the report that carried `report_nonce`.
+    pub fn seal_answer(&self, answer: &HeartbeatAnswer) -> Result<SealedAnswer, ControlAuthError> {
+        let body = serde_json::to_string(answer).map_err(|_| ControlAuthError {
+            cause: ControlAuthCause::Malformed,
+        })?;
+        let mac: [u8; 32] = answer_mac(self, &answer.nonce, &body)
+            .finalize()
+            .into_bytes()
+            .into();
+        Ok(SealedAnswer {
+            body,
+            mac: hex(&mac),
+        })
+    }
+
+    /// Opens an answer: the MAC over the exact body text and `report_nonce` first (an answer to
+    /// another report fails it), then the schema. Freshness is [`HeartbeatAnswer::is_fresh`].
+    pub fn open_answer(
+        &self,
+        report_nonce: &TokenNonce,
+        sealed: &SealedAnswer,
+    ) -> Result<HeartbeatAnswer, ControlAuthError> {
+        let fail = |cause| ControlAuthError { cause };
+        let mac = mac_bytes(&sealed.mac).ok_or(fail(ControlAuthCause::Malformed))?;
+        if answer_mac(self, report_nonce, &sealed.body)
+            .verify_slice(&mac)
+            .is_err()
+        {
+            return Err(fail(ControlAuthCause::BadMac));
+        }
+        let answer: HeartbeatAnswer =
+            serde_json::from_str(&sealed.body).map_err(|_| fail(ControlAuthCause::Malformed))?;
+        Ok(answer)
+    }
+}

@@ -95,23 +95,34 @@ catalog 2 3500000 true > "$work/catalog-v2.json"
 if grep -q approved "$root/content/site-assets.json"; then die 'the approval must live in the price catalog, not the assets file'; fi
 CATALOG=$work/catalog.json ASSETS=$root/content/site-assets.json build "$root/docs" "$work/real-closed" > /dev/null
 CATALOG=$work/catalog.json ASSETS=$root/content/site-assets.json build "$root/docs" "$work/real-open" DF_ACCOUNTS_OPEN=true DF_PURCHASES_OPEN=true > /dev/null
+CATALOG=$work/catalog-unapproved.json ASSETS=$root/content/site-assets.json build "$root/docs" "$work/real-unapproved" > /dev/null
+unapproved=$work/real-unapproved/pricing/index.html
 closed=$work/real-closed/pricing/index.html
 open=$work/real-open/pricing/index.html
 grep -Fq '<p class="sum-big">$3.50</p>' "$closed" || die 'real page: Story amount'
 grep -Fq '<p class="sum-big">$9</p>' "$closed" || die 'real page: Immersive amount'
 if grep -Fq 'Two hours and fifteen minutes' "$closed" "$open"; then die 'the fractional-hour maximum is still published'; fi
 grep -Fq 'rolling one' "$closed" || die 'the rolling-hour rule is missing'
-grep -Fq 'You cannot buy credit yet.' "$closed" || die 'closed copy: purchase sentence'
-grep -Fq 'have not been approved' "$closed" || die 'closed copy: approval note'
-grep -Fq 'Proposed pilot pricing' "$closed" || die 'closed copy: provisional pill'
-grep -Fq 'Pilot draft. No numbered version' "$closed" || die 'closed copy: draft version'
+# Purchases closed with an approved catalog: "not open yet", never "not approved".
+grep -Fq 'Buying credit isn&rsquo;t open yet.' "$closed" || die 'closed copy: purchase sentence'
+if grep -Eq 'have not been approved|Proposed pilot pricing|Pilot draft|counsel have not yet approved|None yet' "$closed"; then die 'an approved catalog with purchases closed still says the prices are not approved'; fi
+grep -Fq "<dd>$(version_id 1)</dd>" "$closed" || die 'an approved catalog should show its version even while purchases are closed'
+# An unapproved catalog says so.
+grep -Fq 'have not been approved' "$unapproved" || die 'unapproved copy: approval note'
+grep -Fq 'Proposed pilot pricing' "$unapproved" || die 'unapproved copy: provisional pill'
+grep -Fq 'Pilot draft. No numbered version' "$unapproved" || die 'unapproved copy: draft version'
+grep -Fq 'Buying credit isn&rsquo;t open yet.' "$unapproved" || die 'unapproved copy: purchase sentence'
+# Billing copy follows the hosted policy: a sent call is billed and never refunded; no automatic credit example.
+grep -Fq 'never sent is not charged' "$closed" || die 'billing copy: unsent work'
+grep -Fq 'not refunded' "$closed" || die 'billing copy: a sent call is not refunded'
+if grep -Eq '0\.00, credited|is credited, and play|Credited, not charged' "$closed"; then die 'the page still promises automatic failure credits'; fi
 grep -Fq 'You can add credit from your account page.' "$open" || die 'open copy: purchase sentence'
 if grep -Eq 'You cannot buy credit yet|have not been approved|Proposed pilot pricing|Pilot draft|counsel have not yet approved|None yet' "$open"; then die 'open page still carries the not-approved copy'; fi
 grep -Fq "<dd>$(version_id 1)</dd>" "$open" && grep -Fq '<dd>2026-10-25</dd>' "$open" || die 'open copy: the approved version and date are not shown'
 if grep -Eq 'noch nicht genehmigt|nicht gekauft' "$work/real-open/de/pricing/index.html"; then die 'open German page still carries the not-approved copy'; fi
 if grep -Eq 'aún no se han aprobado|Todavía no' "$work/real-open/es/pricing/index.html"; then die 'open Spanish page still carries the not-approved copy'; fi
 if grep -Eq 'pas été approuvés|pas encore disponible' "$work/real-open/fr/pricing/index.html"; then die 'open French page still carries the not-approved copy'; fi
-grep -Fq 'noch nicht genehmigt' "$work/real-closed/de/pricing/index.html" || die 'closed German copy is missing'
+grep -Fq 'noch nicht genehmigt' "$work/real-unapproved/de/pricing/index.html" || die 'unapproved German copy is missing'
 grep -Fq '<title>DungeonFlux pricing: proposed pilot rates by table-hour</title>' "$closed" || die 'closed title'
 grep -Fq '<title>DungeonFlux pricing: rates by table-hour</title>' "$open" || die 'open title'
 if grep -Eq '<title>[^<]*proposed|og:title" content="[^"]*proposed|"name": "[^"]*proposed|name="description" content="[^"]*proposed|name="robots"' "$open"; then die 'open head metadata still says proposed or noindex'; fi

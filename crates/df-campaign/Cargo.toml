@@ -11,7 +11,7 @@ publish = false
 # of this crate and its consumers. Never enabled in a production build.
 test-fakes = []
 # The JSON route module that B mounts under /app/api/.
-routes = ["dep:axum", "dep:http", "dep:serde", "dep:reqwest", "dep:tokio-tungstenite", "dep:futures"]
+routes = ["dep:axum", "dep:http", "dep:reqwest", "dep:tokio-tungstenite", "dep:futures"]
 
 # A server crate: nothing here builds for the browser, so the whole dependency set is native only
 # (like df-customer), and the library is empty on wasm32.
@@ -23,7 +23,8 @@ df-campaign-wire = { path = "../df-campaign-wire" }
 getrandom = "=0.3.4"
 hmac = "=0.13.0"
 sha2 = "=0.11.0"
-serde = { version = "=1.0.229", optional = true }
+serde = { version = "=1.0.229", features = ["derive"] }
+zeroize = "=1.9.1"
 serde_json = "=1.0.151"
 image = { version = "=0.25.10", default-features = false, features = ["webp"] }
 tokio = { version = "=1.53.1", default-features = false, features = ["rt", "time", "sync", "macros"] }

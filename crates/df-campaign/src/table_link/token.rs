@@ -56,7 +56,8 @@ fn derive(root: &KeyRoot, info: &[u8]) -> [u8; 32] {
     let mut extract = <HmacSha256 as KeyInit>::new_from_slice(DERIVATION_SALT)
         .unwrap_or_else(|_| unreachable!("HMAC takes keys of any length"));
     extract.update(root.expose());
-    let pseudo_random_key: Zeroizing<[u8; 32]> = Zeroizing::new(extract.finalize().into_bytes().into());
+    let pseudo_random_key: Zeroizing<[u8; 32]> =
+        Zeroizing::new(extract.finalize().into_bytes().into());
     let mut expand = <HmacSha256 as KeyInit>::new_from_slice(&*pseudo_random_key)
         .unwrap_or_else(|_| unreachable!("HMAC takes keys of any length"));
     expand.update(info);
@@ -85,17 +86,26 @@ impl KeyRoot {
     /// `HKDF(root, "df-link" || session || link_generation)`: per session and generation, so a
     /// display credential, a seat grant and every seat key survive a wake or re-placement.
     pub fn link_key(&self, session: &SessionId, link_generation: u64) -> LinkKey {
-        LinkKey::from_bytes(derive(self, &info("df-link", session.as_bytes(), link_generation)))
+        LinkKey::from_bytes(derive(
+            self,
+            &info("df-link", session.as_bytes(), link_generation),
+        ))
     }
 
     /// The control key of one placement generation.
     pub fn control_key(&self, placement: &PlacementId, generation: u64) -> ControlKey {
-        ControlKey::from_bytes(derive(self, &info("df-control", placement.as_bytes(), generation)))
+        ControlKey::from_bytes(derive(
+            self,
+            &info("df-control", placement.as_bytes(), generation),
+        ))
     }
 
     /// The edge token of one placement generation.
     pub fn edge_token(&self, placement: &PlacementId, generation: u64) -> EdgeToken {
-        EdgeToken::from_bytes(derive(self, &info("df-edge", placement.as_bytes(), generation)))
+        EdgeToken::from_bytes(derive(
+            self,
+            &info("df-edge", placement.as_bytes(), generation),
+        ))
     }
 
     /// The callback bearer of one placement generation.
@@ -124,8 +134,13 @@ pub enum LinkRole {
 
 impl LinkRole {
     /// Every role.
-    pub const ALL: [Self; 5] =
-        [Self::DisplayBoot, Self::Display, Self::Join, Self::Seat, Self::Probe];
+    pub const ALL: [Self; 5] = [
+        Self::DisplayBoot,
+        Self::Display,
+        Self::Join,
+        Self::Seat,
+        Self::Probe,
+    ];
 
     /// The token text of the role.
     pub fn key(self) -> &'static str {
@@ -173,6 +188,21 @@ impl TokenNonce {
     /// The nonce's bytes.
     pub fn as_bytes(&self) -> &[u8; 16] {
         &self.0
+    }
+}
+
+impl serde::Serialize for TokenNonce {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&hex(&self.0))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TokenNonce {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        fixed_hex::<16>(&text).map(Self).ok_or_else(|| {
+            <D::Error as serde::de::Error>::custom("expected 32 lowercase hexadecimal digits")
+        })
     }
 }
 
@@ -310,7 +340,10 @@ impl fmt::Debug for LinkToken {
 
 /// Appends the unsigned fields (everything but the MAC) of `claims`, each followed by a dot.
 fn signed_text(claims: &TokenClaims) -> String {
-    let member = claims.member.as_ref().map_or_else(|| "0".repeat(32), |member| hex(member.as_bytes()));
+    let member = claims
+        .member
+        .as_ref()
+        .map_or_else(|| "0".repeat(32), |member| hex(member.as_bytes()));
     format!(
         "{TOKEN_VERSION}.{}.{}.{}.{}.{}.{}.{member}",
         claims.role.key(),
@@ -414,7 +447,18 @@ fn parse(text: &str) -> Result<(TokenClaims, [u8; 32]), TokenCause> {
             TokenCause::Malformed
         });
     }
-    let [_, role, session, generation, epoch, expires, nonce, member, mac] = fields[..] else {
+    let [
+        _,
+        role,
+        session,
+        generation,
+        epoch,
+        expires,
+        nonce,
+        member,
+        mac,
+    ] = fields[..]
+    else {
         return Err(TokenCause::Malformed);
     };
     let malformed = || TokenCause::Malformed;

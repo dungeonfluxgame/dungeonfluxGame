@@ -157,8 +157,10 @@ use strict; use warnings; use JSON::PP;
 sub slurp { local $/; open my $h, '<', $_[0] or die "cannot read $_[0]\n"; return <$h>; }
 my $site_dir = $ENV{DF_SITE_DIR};
 my $purchase = $ENV{DF_PURCHASE_STATE};
+my $approval = 'unapproved';
 my $lang = '';
 my $catalog = decode_json(slurp($ENV{DF_PRICES_JSON}));
+$approval = $catalog->{approved} ? 'approved' : 'unapproved';
 my %micro = map { $_->{name} => $_->{micro_dollars_per_hour} } @{ $catalog->{prices} };
 my $site = decode_json(slurp($ENV{DF_ASSETS_JSON}));
 sub money {
@@ -193,6 +195,10 @@ if ($file =~ /\.webmanifest$/) {
   close $mout;
   next;
 }
+s{<(p|li|div) data-df="approval-copy" data-df-state="\Q$approval\E"(?: hidden)?>(.*?)</\1>}{<$1>$2</$1>}gs;
+s{<(p|li|div) data-df="approval-copy" data-df-state="(?:approved|unapproved)"(?: hidden)?>(.*?)</\1>}{}gs;
+s{<span data-df="approval-copy" data-df-state="\Q$approval\E"(?: hidden)?>(.*?)</span>}{$1}gs;
+s{<span data-df="approval-copy" data-df-state="(?:approved|unapproved)"(?: hidden)?>(.*?)</span>}{}gs;
 s{<(title|script) data-df="purchase-copy" data-df-state="\Q$purchase\E"(?: hidden)?([^>]*)>(.*?)</\1>}{<$1$2>$3</$1>}gs;
 s{<(?:title|script) data-df="purchase-copy" data-df-state="(?:open|closed)"(?: hidden)?[^>]*>.*?</(?:title|script)>\n?}{}gs;
 s{<meta data-df="purchase-copy" data-df-state="\Q$purchase\E"(?: hidden)?([^>]*)>}{<meta$1>}gs;

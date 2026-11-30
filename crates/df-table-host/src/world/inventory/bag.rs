@@ -34,7 +34,7 @@ use super::{
 use crate::blocking::run_blocking;
 use crate::engine::fence::FenceClaim;
 use crate::state::AppState;
-use crate::world::document::WorldDocument;
+use crate::world::document::{OperationKey, WorldDocument};
 
 /// The weight of one unit of `item`: a coin's, or its catalog unit weight; none when the catalog
 /// does not list it.
@@ -703,7 +703,7 @@ fn coin_terms(
 }
 
 /// What one payment came to: the payer's coins before and after, in copper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(super) struct Paid {
     pub(super) coins_before_cp: u64,
     pub(super) coins_after_cp: u64,
@@ -748,6 +748,7 @@ pub(super) async fn pay_coins(
     (payer, payee): (&str, &str),
     amount_cp: u64,
     why: &str,
+    operation: &OperationKey,
 ) -> Result<super::request::Changed, InventoryError> {
     let result = async {
         let capacity = match capacity_of(app, payer).await {
@@ -757,10 +758,12 @@ pub(super) async fn pay_coins(
         };
         let book = store::inventory_book(app);
         let (from, to, words) = (payer.to_owned(), payee.to_owned(), why.to_owned());
+        let key = operation.clone();
         run_blocking(
             move || {
                 operations::pay(
                     &book,
+                    Some(&key),
                     (&from, &to),
                     Price::from_copper(amount_cp),
                     &words,
@@ -773,7 +776,15 @@ pub(super) async fn pay_coins(
     }
     .await;
     match result {
-        Ok((changed, paid)) => {
+        // A repeat of a payment that was applied answers its first answer and records nothing.
+        Ok(store::Once {
+            value: (changed, _),
+            replayed: true,
+        }) => Ok(changed),
+        Ok(store::Once {
+            value: (changed, paid),
+            ..
+        }) => {
             record_changed(app, &changed);
             app.record_line(format!(
                 "INVENTORY pay owner={} to={} cp={amount_cp} coins_before={} coins_after={} \
@@ -1159,7 +1170,7 @@ pub(crate) async fn capacity_of(app: &AppState, owner: &str) -> Result<Weight, I
 /// buy_refused owner= item= qty= from= reason=` line.
 pub(crate) async fn buy(
     app: &AppState,
-    (claim, operation): (Option<FenceClaim>, Option<String>),
+    (claim, operation): (Option<FenceClaim>, Option<OperationKey>),
     buyer: &str,
     shop: &str,
     item: &str,
@@ -1173,7 +1184,7 @@ pub(crate) async fn buy(
             move || {
                 operations::buy(
                     &book,
-                    operation.as_deref(),
+                    operation.as_ref(),
                     (&buyer_id, &shop_id),
                     (&item_id, u64::from(qty)),
                     capacity,

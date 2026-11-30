@@ -90,8 +90,8 @@
   <div class="wrap">
     <h1 id="page-h">Tarifs</h1>
     <p class="page-lede">Un seul tarif pour toute la table, pas un tarif par joueur. Vous choisissez un rythme et ne payez que ce que votre groupe utilise, dans la limite du montant horaire correspondant.</p>
-    <p data-df="purchase-copy" data-df-state="closed"><span class="pill pill-proposed">Tarifs provisoires, susceptibles de changer</span></p>
-    <p class="fine"><span data-df="purchase-copy" data-df-state="closed">Ces tarifs n’ont pas été approuvés et cette page ne constitue pas un contrat. L’achat de crédit n’est pas encore disponible.</span><span data-df="purchase-copy" data-df-state="open" hidden>Vous pouvez ajouter du crédit depuis la page de votre compte.</span> Les rythmes, plafonds et quotas peuvent changer avant le lancement.</p>
+    <p data-df="approval-copy" data-df-state="unapproved"><span class="pill pill-proposed">Tarifs provisoires, susceptibles de changer</span></p>
+    <p class="fine"><span data-df="approval-copy" data-df-state="unapproved">Ces tarifs n’ont pas été approuvés et cette page ne constitue pas un contrat.</span><span data-df="purchase-copy" data-df-state="closed"> L’achat de crédit n’est pas encore ouvert.</span><span data-df="purchase-copy" data-df-state="open" hidden>Vous pouvez ajouter du crédit depuis la page de votre compte.</span> Les rythmes, plafonds et quotas peuvent changer avant le lancement.</p>
   </div>
 </section>
 
@@ -138,7 +138,7 @@
           <li>Vous ne payez que l’utilisation de la table, calculée à la durée exacte, sans dépasser le plafond horaire de votre rythme ni imposer une heure minimum.</li>
           <li>Avant de commencer, vous voyez une estimation et le montant maximal ; le montant réel est indiqué ensuite.</li>
           <li>Le tarif d’une séance est fixé à son démarrage. Une modification ultérieure ne change pas le prix d’une séance en cours.</li>
-          <li>Les pauses, échecs et erreurs ne sont pas facturés. Le tableau ci-dessous précise chaque situation.</li>
+          <li>Le salon et les pauses ne sont pas facturés. Un travail jamais envoyé n’est pas facturé. Un travail envoyé est facturé à son coût réel, y compris une tentative échouée ou régénérée que le fournisseur facture. Le tableau ci-dessous précise chaque cas.</li>
           <li>La sauvegarde, la consultation des personnages et des images déjà obtenues, ainsi qu’un export standard, n’entraînent aucun supplément. Une scène terminée n’est jamais refacturée lors de sa relecture.</li>
           <li>Un nouveau portrait, une nouvelle image de scène ou une régénération fait d’abord l’objet d’un devis, sauf si le réglage d’images automatiques que vous avez approuvé s’applique.</li>
           <li>Les séquences cinématiques premium sont désactivées par défaut. Le prix maximal et les personnes qui paient sont indiqués ; rien n’est produit avant approbation. Le bouton précise l’action : « Générer pour un maximum de X $ ».</li>
@@ -164,7 +164,7 @@
             <dl>
               <div><dt>Estimation</dt><dd>Notre prévision selon vos réglages, présentée sous forme de fourchette à partir de l’usage récent et du crédit disponible. Comme un plafond autorise des pics d’activité, le solde divisé par le tarif ne garantit pas un nombre d’heures restant.</dd></div>
               <div><dt>Maximum autorisé</dt><dd>Le maximum autorisé par vous et la table : plafond horaire, plafond de séance, limite personnelle et toute demande approuvée. Les dépenses restent en dessous de ce montant et les opérations en cours sont prises en compte.</dd></div>
-              <div><dt>Montant réellement facturé</dt><dd>Le relevé indique le montant après traitement : durée exacte et résultats fournis, sans dépasser le devis ; les échecs donnent lieu à un crédit.</dd></div>
+              <div><dt>Montant réellement facturé</dt><dd>Le relevé indique le montant après traitement : durée exacte et résultats fournis, sans dépasser le devis ; les tentatives échouées facturées par le fournisseur sont incluses.</dd></div>
             </dl>
           </div>
         </div>
@@ -205,7 +205,7 @@
             <li><b>Démarrage</b><span>L’hôte démarre la séance. Le chronomètre de la table se met en marche.</span></li>
             <li><b>Pause</b><span>L’hôte met la partie en pause pour manger. Le chronomètre s’arrête.</span></li>
             <li><b>Reprise</b><span>Le jeu reprend. Le chronomètre redémarre.</span></li>
-            <li><b>Échec</b><span>Une image de scène ne peut pas être générée. La demande est créditée et la partie continue.</span></li>
+            <li><b>Échec</b><span>Une image de scène ne peut pas être générée. Si l’appel n’a jamais été envoyé, il ne coûte rien ; un appel envoyé est facturé à son coût réel et n’est pas remboursé, et la partie continue.</span></li>
             <li><b>Fin</b><span>L’hôte met fin à la séance. Le chronomètre s’arrête.</span></li>
           </ol>
           <p>Chaque personne peut ensuite consulter le relevé de la soirée. En voici un pour le rythme Immersion.</p>
@@ -218,7 +218,6 @@
         <tr><th scope="row">Voix des personnages</th><td class="num" data-label="Montant">3,00 $</td></tr>
         <tr><th scope="row">Images de scène</th><td class="num" data-label="Montant">1,50 $</td></tr>
         <tr><th scope="row">Musique</th><td class="num" data-label="Montant">0,50 $</td></tr>
-        <tr><th scope="row">Une image dont la génération a échoué</th><td class="num" data-label="Montant">0,00 $, crédité</td></tr>
         </tbody>
       <tfoot>
         <tr><th scope="row">Total facturé</th><td class="num" data-label="Montant">7,50 $</td></tr>
@@ -241,11 +240,11 @@
         <tr><th scope="row">Dans le salon, avant le démarrage par l’hôte</th><td data-label="Montant facturé">Aucun coût de durée. Seules les opérations de configuration que vous avez approuvées sont facturées.</td></tr>
         <tr><th scope="row">L’hôte met la partie en pause</th><td data-label="Montant facturé">Rien pendant la pause. Aucune nouvelle opération en arrière-plan ne démarre.</td></tr>
         <tr><th scope="row">Un service d’IA est indisponible ou lent et la partie ne peut pas continuer</th><td data-label="Montant facturé">Rien tant que la partie est bloquée. Le groupe utilise les illustrations sauvegardées ou met la partie en pause.</td></tr>
-        <tr><th scope="row">Une image ou une voix échoue en raison d’un problème de notre côté ou d’un résultat invalide</th><td data-label="Montant facturé">Crédité, non facturé.</td></tr>
+        <tr><th scope="row">Une image ou une voix échoue en raison d’un problème de notre côté ou d’un résultat invalide</th><td data-label="Montant facturé">Avant l’envoi de la demande : non facturé. Après l’envoi : facturé au coût réel du fournisseur pour cette tentative et non remboursé. Une tentative régénérée que le fournisseur facture est ajoutée une fois.</td></tr>
         <tr><th scope="row">Tout le monde est déconnecté</th><td data-label="Montant facturé">La facturation doit s’arrêter rapidement et aucune nouvelle opération ne démarre.</td></tr>
         <tr><th scope="row">Le solde est faible</th><td data-label="Montant facturé">La facturation continue tant que le jeu peut se poursuivre utilement. Les options facultatives, comme les nouvelles images, sont réduites en premier.</td></tr>
         <tr><th scope="row">Le solde atteint zéro</th><td data-label="Montant facturé">Rien pendant la pause. Votre campagne est conservée et le jeu reprend lorsque la partie est financée.</td></tr>
-        <tr><th scope="row">Nous ne pouvons pas savoir si une demande a abouti</th><td data-label="Montant facturé">Le montant est temporairement réservé. Par défaut, cette réserve est libérée à l’expiration du délai indiqué (15 minutes sont proposées) et vous ne serez pas facturé ultérieurement.</td></tr>
+        <tr><th scope="row">Nous ne pouvons pas savoir si une demande a abouti</th><td data-label="Montant facturé">Le montant maximal complet reste réservé jusqu’au rapprochement de l’usage du fournisseur ; le temps seul ne le libère jamais. S’il s’avère que l’appel n’a pas eu lieu, la réserve est libérée ; s’il a eu lieu, son coût réel est facturé.</td></tr>
         <tr><th scope="row">Vous annulez une demande</th><td data-label="Montant facturé">Avant son envoi : rien. Après son envoi : la politique publiée s’applique, sans dépasser le devis.</td></tr>
         </tbody>
       </table>
@@ -291,7 +290,7 @@
           <li>Les montants prévus sont de 10 $, 20 $ et 50 $, ainsi qu’un montant personnalisé plafonné.</li>
           <li>Avant de payer, vous voyez le crédit reçu, les éventuelles taxes et le montant exact. Les coordonnées de carte bancaire sont saisies sur la page du prestataire de paiement et ne sont jamais transmises à DungeonFlux.</li>
           <li>Le crédit sert uniquement aux services DungeonFlux. Ce n’est pas de l’argent et il ne peut être transféré entre personnes ni retiré.</li>
-          <li data-df="purchase-copy" data-df-state="closed">Le prestataire de paiement et les conseillers juridiques n’ont pas encore approuvé cette structure de crédit. Elle peut évoluer, par exemple vers l’achat de séances à prix fixe ; cette page serait alors mise à jour.</li>
+          <li data-df="approval-copy" data-df-state="unapproved">Le prestataire de paiement et les conseillers juridiques n’ont pas encore approuvé cette structure de crédit. Elle peut évoluer, par exemple vers l’achat de séances à prix fixe ; cette page serait alors mise à jour.</li>
         </ul>
       </div>
     </section>
@@ -302,10 +301,10 @@
         <div class="disclose-body">
           <div class="prose">
             <dl>
-              <div data-df="purchase-copy" data-df-state="closed"><dt>Version</dt><dd>Projet pour le pilote. Aucune version numérotée n’a été publiée, car le propriétaire n’a pas approuvé ces tarifs.</dd></div>
-              <div data-df="purchase-copy" data-df-state="open" hidden><dt>Version</dt><dd><span data-df-catalog="price_version_id">-</span></dd></div>
-              <div data-df="purchase-copy" data-df-state="closed"><dt>Date d’entrée en vigueur</dt><dd>Aucune pour le moment. Projet daté du 24 octobre 2026. Lorsque les tarifs seront approuvés, cette page indiquera la version et sa date d’entrée en vigueur ; chaque séance affichera la version en vigueur à son démarrage.</dd></div>
-              <div data-df="purchase-copy" data-df-state="open" hidden><dt>Date d’entrée en vigueur</dt><dd><span data-df-catalog="effective_date">-</span></dd></div>
+              <div data-df="approval-copy" data-df-state="unapproved"><dt>Version</dt><dd>Projet pour le pilote. Aucune version numérotée n’a été publiée, car le propriétaire n’a pas approuvé ces tarifs.</dd></div>
+              <div data-df="approval-copy" data-df-state="approved" hidden><dt>Version</dt><dd><span data-df-catalog="price_version_id">-</span></dd></div>
+              <div data-df="approval-copy" data-df-state="unapproved"><dt>Date d’entrée en vigueur</dt><dd>Aucune pour le moment. Projet daté du 24 octobre 2026. Lorsque les tarifs seront approuvés, cette page indiquera la version et sa date d’entrée en vigueur ; chaque séance affichera la version en vigueur à son démarrage.</dd></div>
+              <div data-df="approval-copy" data-df-state="approved" hidden><dt>Date d’entrée en vigueur</dt><dd><span data-df-catalog="effective_date">-</span></dd></div>
               <div><dt>Devise</dt><dd>Dollars américains.</dd></div>
             </dl>
           </div>

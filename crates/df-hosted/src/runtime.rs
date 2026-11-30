@@ -236,29 +236,13 @@ impl Hosted {
             }));
         let trial_worker = finance.spawn_trial_worker(std::time::Duration::from_secs(30));
         let tunables = portal_tunables(&config.portal_config).await;
-        // Payment is offered only for an approved price version: without the approval no processor is
-        // composed, so no method is offered and no checkout can be created.
-        let prices_approved = crate::finance::customer_prices_summary(&config.customer_prices)
-            .is_ok_and(|summary| summary.approved);
-        if !prices_approved && config.profile != Profile::Development {
-            df_observe::record_audit_line(
-                "hosted.payments_withheld",
-                "SPEND payments_withheld reason=prices_not_approved".to_owned(),
-            );
-        }
-        let offers_payment = prices_approved || config.profile == Profile::Development;
-        let (stripe_settings, paypal_settings) = if offers_payment {
-            (config.stripe, config.paypal)
-        } else {
-            (None, None)
-        };
         let checkout = crate::checkout::Checkout::configured(
             config.profile,
             Connection::open(&config.database, &config.transport)
                 .await
                 .map_err(|_| OpenError::Database)?,
             finance.clone(),
-            stripe_settings,
+            config.stripe,
             &config.origin,
             tunables.policy(df_customer::ThrottleScope::CheckoutPerAccount),
         )
@@ -268,7 +252,7 @@ impl Hosted {
             Connection::open(&config.database, &config.transport)
                 .await
                 .map_err(|_| OpenError::Database)?,
-            paypal_settings,
+            config.paypal,
             &config.origin,
         )
         .map_err(|_| OpenError::Port)?;

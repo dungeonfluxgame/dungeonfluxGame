@@ -100,11 +100,17 @@ static MIGRATION_LOCK: Mutex<()> = Mutex::const_new(());
 /// `finance::DEFAULT_CUSTOMER_PRICES`, a path relative to the working directory.
 #[cfg(test)]
 pub(crate) async fn migrate(connection: &mut Connection) -> Result<(), DatabaseError> {
-    migrate_with_prices(
-        connection,
-        std::path::Path::new(crate::finance::DEFAULT_CUSTOMER_PRICES),
-    )
-    .await
+    // The tests exercise purchases and funding, which need an approved price version; the repository
+    // catalog is not approved yet, so they publish an approved copy of it.
+    let approved = std::fs::read_to_string(crate::finance::DEFAULT_CUSTOMER_PRICES)
+        .map_err(|_| DatabaseError::Connect)?
+        .replacen("\"approved\": false", "\"approved\": true", 1);
+    let path = std::env::temp_dir().join(format!(
+        "df-hosted-approved-prices-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(&path, approved).map_err(|_| DatabaseError::Connect)?;
+    migrate_with_prices(connection, &path).await
 }
 
 /// Applies the hosted migrations, then publishes the customer prices read from `prices` (found by

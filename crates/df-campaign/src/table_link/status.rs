@@ -71,7 +71,9 @@ impl StartExit {
 
     /// The exit for a process exit code; `None` for any other code.
     pub fn from_code(code: i32) -> Option<Self> {
-        Self::ALL.into_iter().find(|exit| i32::from(exit.code()) == code)
+        Self::ALL
+            .into_iter()
+            .find(|exit| i32::from(exit.code()) == code)
     }
 
     /// The serde name.
@@ -98,7 +100,12 @@ impl StartExit {
 
 impl fmt::Display for StartExit {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "the table host stopped starting: {} (exit {})", self.key(), self.code())
+        write!(
+            formatter,
+            "the table host stopped starting: {} (exit {})",
+            self.key(),
+            self.code()
+        )
     }
 }
 
@@ -179,8 +186,8 @@ pub enum RunState {
 }
 
 impl RunState {
-    /// The descriptor phase this state satisfies; `None` for `AwaitingClaim`, which satisfies
-    /// none (the table is not ready).
+    /// Whether this state is the descriptor's `phase`. `AwaitingClaim` is none of them, so a table
+    /// that has not been claimed is never ready.
     pub fn matches(&self, phase: SessionPhase) -> bool {
         matches!(
             (self, phase),

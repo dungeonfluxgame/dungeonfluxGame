@@ -72,6 +72,22 @@ pub(super) async fn context(
             .try_into()
             .map_err(|_| invalid())?,
     );
+    // New funding is admitted only against an approved price version: one published as a proposed pilot
+    // is refused. Funding already open keeps the version it was opened with.
+    if pinned.is_none() {
+        let proposed = client
+            .query_opt(
+                "SELECT proposed_pilot FROM finance.price_version WHERE price_version_id=$1",
+                &[&price_version.as_bytes().as_slice()],
+            )
+            .await?
+            .map(|version| version.try_get::<_, bool>(0))
+            .transpose()?
+            .unwrap_or(true);
+        if proposed {
+            return Err(Error::PriceUnavailable);
+        }
+    }
     let hourly: Option<i64> = match &pinned {
         Some(funding) => Some(funding.try_get(1)?),
         None => row.try_get("hourly_micro_dollars")?,

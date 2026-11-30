@@ -15,6 +15,7 @@ use super::{
     exchange,
 };
 use crate::event_log::EventLog;
+use crate::world::document::OperationKey;
 use crate::world::book::WorldBook;
 use df_rules::srd_equipment_prices::Weight;
 
@@ -119,13 +120,26 @@ pub(super) fn change(
     capacity: Option<Weight>,
     ground: Option<GroundMove<'_>>,
 ) -> Result<Changed, InventoryError> {
+    change_keyed(book, None, owner, changes, capacity, ground).map(|once| once.value)
+}
+
+/// [`change`] for a change a caller may send again: `operation` names it, and a repeat of one the
+/// world applied is answered with its first answer and changes nothing.
+pub(super) fn change_keyed(
+    book: &WorldBook,
+    operation: Option<&OperationKey>,
+    owner: &str,
+    changes: &[InventoryChange],
+    capacity: Option<Weight>,
+    ground: Option<GroundMove<'_>>,
+) -> Result<Once<Changed>, InventoryError> {
     check_owner(owner)?;
     let mut owners = vec![owner];
     if let Some(ground) = &ground {
         check_owner(ground.owner)?;
         owners.push(ground.owner);
     }
-    transact(book, &owners, |stored| {
+    transact_once(book, operation, &owners, |stored| {
         let mut stored = stored.into_iter();
         let Some(Some(inventory)) = stored.next() else {
             return Err(InventoryError::UnknownOwner {
@@ -233,6 +247,7 @@ pub(super) fn price(book: &WorldBook, request: &PriceRequest) -> Result<Priced, 
 /// `request.count` of `request.item` from one owner to another, both sides changed or neither.
 pub(super) fn move_between(
     book: &WorldBook,
+    operation: Option<&OperationKey>,
     request: &TransferRequest,
 ) -> Result<Once<Changed>, InventoryError> {
     check_owner(&request.from)?;
@@ -244,7 +259,7 @@ pub(super) fn move_between(
     }
     transact_once(
         book,
-        request.operation.as_deref(),
+        operation,
         &[&request.from, &request.to],
         |stored| {
             let mut stored = stored.into_iter();
@@ -361,7 +376,7 @@ fn both(
 /// written, or neither.
 pub(super) fn buy(
     book: &WorldBook,
-    operation: Option<&str>,
+    operation: Option<&OperationKey>,
     (buyer, shop): (&str, &str),
     (item, qty): (&str, u64),
     capacity: Weight,
@@ -394,11 +409,12 @@ pub(super) fn buy(
 /// neither.
 pub(super) fn pay(
     book: &WorldBook,
+    operation: Option<&OperationKey>,
     (payer, payee): (&str, &str),
     amount: df_rules::coins::Price,
     why: &str,
     capacity: Option<Weight>,
-) -> Result<(Changed, Paid), InventoryError> {
+) -> Result<Once<(Changed, Paid)>, InventoryError> {
     check_owner(payer)?;
     check_owner(payee)?;
     if payer == payee {
@@ -406,7 +422,7 @@ pub(super) fn pay(
             owner: payer.to_owned(),
         });
     }
-    transact(book, &[payer, payee], |stored| {
+    transact_once(book, operation, &[payer, payee], |stored| {
         let (from, to) = both(stored, payer, payee)?;
         let (paid_from, paid_to, applied, paid) = paying((&from, &to), amount, why, capacity)?;
         Ok((

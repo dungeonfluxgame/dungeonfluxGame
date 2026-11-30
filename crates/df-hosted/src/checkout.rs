@@ -363,6 +363,15 @@ impl CheckoutPort for Checkout {
                 }
                 return Ok(created);
             }
+            // A new purchase waits for an approved price version that is in effect; the replay above and
+            // the settlement of checkouts already issued (webhooks, returns, the sweep) never do.
+            if !self.finance.new_purchases_allowed().await? {
+                df_observe::record_audit_line(
+                    "hosted.checkout_prices_not_approved",
+                    "SPEND checkout_prices_not_approved".to_owned(),
+                );
+                return Err(PortError::Forbidden);
+            }
             // The customer chooses among the configured processors. A request stays with the
             // processor that first claimed it, in one cross-processor row, even after a
             // configuration change or across instances. A new receipt is admitted against the

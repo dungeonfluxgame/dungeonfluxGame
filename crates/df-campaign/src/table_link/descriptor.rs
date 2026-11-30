@@ -371,10 +371,7 @@ fn is_origin(text: &str) -> bool {
 
 impl StartDescriptor {
     /// Reads and checks a stdin frame for the placement the arguments name.
-    pub fn from_frame(
-        frame: &[u8],
-        expected: &ExpectedPlacement,
-    ) -> Result<Self, DescriptorError> {
+    pub fn from_frame(frame: &[u8], expected: &ExpectedPlacement) -> Result<Self, DescriptorError> {
         let refuse = |cause| Err(DescriptorError { cause });
         if frame.len() > MAXIMUM_FRAME_BYTES {
             return refuse(DescriptorCause::TooLarge);
@@ -397,12 +394,13 @@ impl StartDescriptor {
     /// The bytes hold secrets and are wiped on drop.
     pub fn to_frame(&self) -> Result<Zeroizing<Vec<u8>>, DescriptorError> {
         self.check()?;
-        let bytes = Zeroizing::new(
-            serde_json::to_vec(self)
-                .map_err(|_| DescriptorError { cause: DescriptorCause::Malformed })?,
-        );
+        let bytes = Zeroizing::new(serde_json::to_vec(self).map_err(|_| DescriptorError {
+            cause: DescriptorCause::Malformed,
+        })?);
         if bytes.len() > MAXIMUM_FRAME_BYTES {
-            return Err(DescriptorError { cause: DescriptorCause::TooLarge });
+            return Err(DescriptorError {
+                cause: DescriptorCause::TooLarge,
+            });
         }
         Ok(bytes)
     }
@@ -415,18 +413,34 @@ impl StartDescriptor {
         if self.max_seats == 0 {
             return refuse(DescriptorCause::NoSeats);
         }
-        if self.trace_parent.as_ref().is_some_and(|text| text.len() > MAXIMUM_TRACE_PARENT_CHARS) {
+        if self
+            .trace_parent
+            .as_ref()
+            .is_some_and(|text| text.len() > MAXIMUM_TRACE_PARENT_CHARS)
+        {
             return refuse(DescriptorCause::InvalidTraceParent);
         }
-        let providers = Zeroizing::new(
-            serde_json::to_vec(&self.providers)
-                .map_err(|_| DescriptorError { cause: DescriptorCause::Malformed })?,
-        );
+        let providers =
+            Zeroizing::new(
+                serde_json::to_vec(&self.providers).map_err(|_| DescriptorError {
+                    cause: DescriptorCause::Malformed,
+                })?,
+            );
         if providers.len() > MAXIMUM_PROVIDER_BYTES {
             return refuse(DescriptorCause::ProvidersTooLarge);
         }
-        let keyed = |provider: &str| self.providers.keys.iter().any(|key| key.provider == provider);
-        if !self.providers.selection.iter().all(|choice| keyed(&choice.provider)) {
+        let keyed = |provider: &str| {
+            self.providers
+                .keys
+                .iter()
+                .any(|key| key.provider == provider)
+        };
+        if !self
+            .providers
+            .selection
+            .iter()
+            .all(|choice| keyed(&choice.provider))
+        {
             return refuse(DescriptorCause::ProviderKeyMissing);
         }
         Ok(())

@@ -139,6 +139,16 @@ pub(crate) struct GallerySidecar {
     pub(crate) rows: u32,
 }
 
+/// Whether the place in the order of each operation is below the counter's end and none is twice:
+/// a decoded head with `u64::MAX` (which the next write could not follow) or a repeated place is
+/// corrupt.
+fn operation_orders_are_whole(operations: &BTreeMap<String, AppliedOperation>) -> bool {
+    let mut seen = BTreeSet::new();
+    operations
+        .values()
+        .all(|applied| applied.seq < u64::MAX && seen.insert(applied.seq))
+}
+
 /// A segment's name and its encoded bytes.
 pub(crate) type EncodedSegment = (&'static str, Arc<Vec<u8>>);
 
@@ -163,7 +173,73 @@ impl Eq for Encoded {}
 pub(crate) struct AppliedOperation {
     /// Its place in the order applied; the window forgets the lowest first.
     pub(crate) seq: u64,
+    /// The identity of the request it answered (kind, holder and body, hashed): the same id with
+    /// another request is a different request, never the old answer.
+    #[serde(default)]
+    pub(crate) request: String,
     pub(crate) result: serde_json::Value,
+}
+
+/// What names a world-changing request to the world: the id the caller keeps across its retries,
+/// and the identity of the request itself (its kind, who holds it and its body, hashed). The same
+/// id with another request is a different request, and is refused, never answered with the first
+/// request's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OperationKey {
+    id: String,
+    request: String,
+}
+
+/// An operation id that is empty or longer than the world keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InvalidOperationId;
+
+impl OperationKey {
+    /// The key of the request `kind` of `holder` with `body`, named `id`.
+    pub(crate) fn new(
+        id: &str,
+        kind: &str,
+        holder: &str,
+        body: &impl Serialize,
+    ) -> Result<Self, InvalidOperationId> {
+        if id.is_empty() || id.chars().count() > MAXIMUM_OPERATION_ID_CHARS {
+            return Err(InvalidOperationId);
+        }
+        let identity = serde_json::to_vec(&(kind, holder, body)).map_err(|_| InvalidOperationId)?;
+        Ok(Self {
+            id: id.to_owned(),
+            request: crate::engine::commit::Digest::of(&identity).to_string(),
+        })
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn request(&self) -> &str {
+        &self.request
+    }
+}
+
+/// What the world knows of an operation key.
+pub(crate) enum Replay<'a> {
+    /// Never applied (or forgotten by the window): it is new.
+    New,
+    /// Applied, for this request: what it answered.
+    Done(&'a serde_json::Value),
+    /// The id was applied for another request.
+    Reused,
+}
+
+impl WorldDocument {
+    /// Whether `key` was applied, and what it answered.
+    pub(crate) fn replay(&self, key: &OperationKey) -> Replay<'_> {
+        match self.operations.get(key.id()) {
+            None => Replay::New,
+            Some(applied) if applied.request == key.request() => Replay::Done(&applied.result),
+            Some(_) => Replay::Reused,
+        }
+    }
 }
 
 /// The host truth of one campaign that a checkpoint carries.
@@ -263,6 +339,7 @@ enum Write {
     },
     Operation {
         id: String,
+        request: String,
         result: serde_json::Value,
     },
 }
@@ -333,9 +410,10 @@ impl WorldDelta {
     /// Records the operation `id` as applied, with what it answered (`result`): in the same change
     /// as what it did, so the two are committed together or not at all. An id already recorded is a
     /// conflict.
-    pub(crate) fn operation(id: &str, result: serde_json::Value) -> Self {
+    pub(crate) fn operation(id: &str, request: &str, result: serde_json::Value) -> Self {
         Self::of(Write::Operation {
             id: id.to_owned(),
+            request: request.to_owned(),
             result,
         })
     }
@@ -450,16 +528,28 @@ impl WorldDocument {
                 }
                 self.changed(PERSONA);
             }
-            Write::Operation { id, result } => {
+            Write::Operation {
+                id,
+                request,
+                result,
+            } => {
                 if self.operations.contains_key(id) {
                     return conflict(WorldPart::Operations);
                 }
-                let held = Arc::make_mut(&mut self.operations);
-                let next = held
+                // The next place in the order: a counter that has run out is a full part, never a
+                // wrapped one.
+                let Some(next) = self
+                    .operations
                     .values()
                     .map(|applied| applied.seq)
                     .max()
-                    .map_or(0, |seq| seq + 1);
+                    .map_or(Some(0), |seq| seq.checked_add(1))
+                else {
+                    return Err(WorldRefusal::Full {
+                        part: WorldPart::Operations,
+                    });
+                };
+                let held = Arc::make_mut(&mut self.operations);
                 if held.len() >= MAXIMUM_OPERATIONS
                     && let Some(oldest) = held
                         .iter()
@@ -472,6 +562,7 @@ impl WorldDocument {
                     id.clone(),
                     AppliedOperation {
                         seq: next,
+                        request: request.clone(),
                         result: result.clone(),
                     },
                 );
@@ -698,6 +789,7 @@ impl WorldDocument {
                 .operations
                 .keys()
                 .any(|id| id.is_empty() || id.chars().count() > MAXIMUM_OPERATION_ID_CHARS)
+            || !operation_orders_are_whole(&inventories.operations)
         {
             return Err(invalid(SEGMENT_INVENTORY));
         }

@@ -89,8 +89,8 @@
   <div class="wrap">
     <h1 id="page-h">Precios</h1>
     <p class="page-lede">Un solo precio para toda la mesa, no para cada jugador. Elige un ritmo y solo pagas por lo que usa la mesa, sin superar el límite por hora de ese ritmo.</p>
-    <p data-df="purchase-copy" data-df-state="closed"><span class="pill pill-proposed">Precios propuestos para el piloto, sujetos a cambios</span></p>
-    <p class="fine"><span data-df="purchase-copy" data-df-state="closed">Estos precios aún no se han aprobado y nada de esta página constituye un contrato. Todavía no puedes comprar crédito.</span><span data-df="purchase-copy" data-df-state="open" hidden>Puedes añadir crédito desde la página de tu cuenta.</span> Los ritmos, los límites y las cantidades incluidas pueden cambiar antes del lanzamiento.</p>
+    <p data-df="approval-copy" data-df-state="unapproved"><span class="pill pill-proposed">Precios propuestos para el piloto, sujetos a cambios</span></p>
+    <p class="fine"><span data-df="approval-copy" data-df-state="unapproved">Estos precios aún no se han aprobado y nada de esta página constituye un contrato.</span><span data-df="purchase-copy" data-df-state="closed"> La compra de crédito aún no está abierta.</span><span data-df="purchase-copy" data-df-state="open" hidden>Puedes añadir crédito desde la página de tu cuenta.</span> Los ritmos, los límites y las cantidades incluidas pueden cambiar antes del lanzamiento.</p>
   </div>
 </section>
 
@@ -137,7 +137,7 @@
           <li>Se cobra lo que usa la mesa, calculado por el tiempo exacto, sin superar el límite por hora de tu ritmo y sin un mínimo de una hora.</li>
           <li>Antes de empezar, ves el importe estimado y el m&aacute;ximo autorizado; al terminar, ves el cargo real.</li>
           <li>El precio de una sesi&oacute;n queda fijado al comenzar. Un cambio posterior no modifica el precio de una sesión en curso.</li>
-          <li>Las pausas, fallos y errores no se cobran. La tabla siguiente explica qué ocurre en cada caso.</li>
+          <li>El vestíbulo y las pausas no se cobran. El trabajo que nunca se envió no se cobra. El trabajo enviado se cobra a su coste real, incluido un intento fallido o regenerado que el proveedor factura. La tabla siguiente explica cada caso.</li>
           <li>Guardar, ver personajes o imágenes que ya tienes y realizar exportaciones normales no tiene coste adicional. Volver a reproducir una escena terminada nunca se cobra otra vez.</li>
           <li>Antes de crear un retrato, una imagen de escena o una nueva versión, se te indica el precio; también puede aplicarse la configuración de imágenes automáticas que aprobaste.</li>
           <li>Las escenas cinematográficas avanzadas están desactivadas de forma predeterminada. Verás el precio máximo y quién paga; no se generar&aacute; nada hasta que alguien lo apruebe. El botón indica claramente la acción: «Generar por un máximo de X USD».</li>
@@ -163,7 +163,7 @@
             <dl>
               <div><dt>Estimado</dt><dd>Nuestra previsión para tu configuración, expresada como un intervalo basado en el uso reciente y los fondos disponibles. Como un límite permite picos de gasto, dividir el saldo por una tarifa no garantiza cuántas horas quedan.</dd></div>
               <div><dt>M&aacute;ximo autorizado</dt><dd>El m&aacute;ximo que t&uacute; y la mesa hayan autorizado: el límite por hora, el de la sesión, tu propio límite y cualquier solicitud que aprobaste. El gasto se mantiene por debajo de ese máximo, y el trabajo en curso cuenta para el límite.</dd></div>
-              <div><dt>Importe cobrado</dt><dd>Lo que muestra el informe de uso cuando se completa el trabajo: el tiempo exacto y los resultados entregados, sin superar el precio indicado y con los fallos abonados como crédito.</dd></div>
+              <div><dt>Importe cobrado</dt><dd>Lo que muestra el informe de uso cuando se completa el trabajo: el tiempo exacto y los resultados entregados, sin superar el precio indicado e incluidos los intentos fallidos que factura el proveedor.</dd></div>
             </dl>
           </div>
         </div>
@@ -204,7 +204,7 @@
             <li><b>Inicio</b><span>La persona anfitriona inicia la sesión. El reloj de la mesa comienza.</span></li>
             <li><b>Pausa</b><span>La persona anfitriona pausa la partida para comer y se detiene el reloj.</span></li>
             <li><b>Reanudar</b><span>La partida se reanuda. El reloj vuelve a ponerse en marcha.</span></li>
-            <li><b>Falla</b><span>No se puede generar una imagen de escena. La solicitud fallida se abona como cr&eacute;dito y la partida continúa.</span></li>
+            <li><b>Falla</b><span>No se puede generar una imagen de escena. Si la llamada nunca se envió no cuesta nada; una llamada enviada se cobra a su coste real y no se reembolsa, y la partida continúa.</span></li>
             <li><b>Fin</b><span>La persona anfitriona termina la sesi&oacute;n y se detiene el reloj de la mesa.</span></li>
           </ol>
           <p>Después, cada persona ve un informe de la sesión. Este es un ejemplo para el ritmo Inmersivo.</p>
@@ -217,7 +217,6 @@
         <tr><th scope="row">Voces de personajes</th><td class="num" data-label="Importe">3,00 USD</td></tr>
         <tr><th scope="row">Imágenes de escena</th><td class="num" data-label="Importe">1,50 USD</td></tr>
         <tr><th scope="row">Música</th><td class="num" data-label="Importe">0,50 USD</td></tr>
-        <tr><th scope="row">Una imagen que no se pudo generar</th><td class="num" data-label="Importe">0,00 USD, abonados como cr&eacute;dito</td></tr>
         </tbody>
       <tfoot>
         <tr><th scope="row">Total cobrado</th><td class="num" data-label="Importe">7,50 USD</td></tr>
@@ -240,11 +239,11 @@
         <tr><th scope="row">La sala de espera, antes de que comience la persona anfitriona</th><td data-label="Qu&eacute; se cobra">No se cobra el tiempo. Solo el trabajo de preparación que hayas aprobado.</td></tr>
         <tr><th scope="row">La persona anfitriona pausa la sesi&oacute;n</th><td data-label="Qu&eacute; se cobra">No se cobra durante la pausa. No se inicia ningún trabajo en segundo plano.</td></tr>
         <tr><th scope="row">Un servicio de IA no est&aacute; disponible o va lento y la mesa no puede continuar</th><td data-label="Qu&eacute; se cobra">No se cobra mientras la mesa está bloqueada. La mesa usa las im&aacute;genes guardadas o se pausa.</td></tr>
-        <tr><th scope="row">Falla una imagen o una voz por un error nuestro o un resultado inválido</th><td data-label="Qu&eacute; se cobra">Se abona como crédito; no se cobra.</td></tr>
+        <tr><th scope="row">Falla una imagen o una voz por un error nuestro o un resultado inválido</th><td data-label="Qu&eacute; se cobra">Antes de enviar la solicitud: no se cobra. Después de enviarla: se cobra al coste real del proveedor por ese intento y no se reembolsa. Un intento regenerado que el proveedor factura se añade una vez.</td></tr>
         <tr><th scope="row">Se desconectan todos</th><td data-label="Qu&eacute; se cobra">Está diseñado para detener pronto los cargos y no iniciar trabajo nuevo.</td></tr>
         <tr><th scope="row">El saldo es bajo</th><td data-label="Qu&eacute; se cobra">Se sigue cobrando mientras la partida continúe. Primero se reducen los extras opcionales, como las nuevas imágenes.</td></tr>
         <tr><th scope="row">El saldo llega a cero</th><td data-label="Qu&eacute; se cobra">No se cobra durante la pausa. La campaña se conserva y la partida se reanuda cuando haya fondos.</td></tr>
-        <tr><th scope="row">No podemos confirmar si terminó una solicitud</th><td data-label="Qu&eacute; se cobra">El importe se retiene brevemente. De forma predeterminada, la retención se libera al cumplirse un plazo breve anunciado (se proponen 15 minutos), y no se te cobra después.</td></tr>
+        <tr><th scope="row">No podemos confirmar si terminó una solicitud</th><td data-label="Qu&eacute; se cobra">El importe máximo completo permanece retenido hasta conciliar el uso del proveedor; el paso del tiempo por sí solo nunca lo libera. Si resulta que la llamada no se ejecutó, la retención se libera; si se ejecutó, se cobra su coste real.</td></tr>
         <tr><th scope="row">Cancelas una solicitud</th><td data-label="Qu&eacute; se cobra">Antes de enviarla: no se cobra nada. Después de enviarla: se aplica la política publicada, sin superar nunca el precio indicado.</td></tr>
         </tbody>
       </table>
@@ -290,7 +289,7 @@
           <li>Se prevén importes de 10 USD, 20 USD y 50 USD, además de un importe personalizado con límites.</li>
           <li>Antes de pagar, ver&aacute;s el cr&eacute;dito que recibes, los impuestos aplicables y el total exacto. Introducir&aacute;s los datos de la tarjeta en la p&aacute;gina del procesador de pagos; DungeonFlux nunca los recibe.</li>
           <li>El crédito solo sirve para los servicios de DungeonFlux. No es dinero en efectivo y no se puede transferir entre personas ni retirar.</li>
-          <li data-df="purchase-copy" data-df-state="closed">El procesador de pagos y el equipo legal a&uacute;n no han aprobado esta estructura de cr&eacute;dito. Podría cambiar, por ejemplo, a compras de precio fijo por sesión, y esta página se actualizaría.</li>
+          <li data-df="approval-copy" data-df-state="unapproved">El procesador de pagos y el equipo legal a&uacute;n no han aprobado esta estructura de cr&eacute;dito. Podría cambiar, por ejemplo, a compras de precio fijo por sesión, y esta página se actualizaría.</li>
         </ul>
       </div>
     </section>
@@ -301,10 +300,10 @@
         <div class="disclose-body">
           <div class="prose">
             <dl>
-              <div data-df="purchase-copy" data-df-state="closed"><dt>Versión</dt><dd>Borrador del programa piloto. No se ha publicado una versión numerada porque no se han aprobado estos precios.</dd></div>
-              <div data-df="purchase-copy" data-df-state="open" hidden><dt>Versión</dt><dd><span data-df-catalog="price_version_id">-</span></dd></div>
-              <div data-df="purchase-copy" data-df-state="closed"><dt>Fecha de entrada en vigor</dt><dd>Aún no hay ninguna. Borrador del 24 de octubre de 2026. Cuando se aprueben los precios, esta página mostrará la versión y su fecha de entrada en vigor, y cada sesión indicará con qué versión comenzó.</dd></div>
-              <div data-df="purchase-copy" data-df-state="open" hidden><dt>Fecha de entrada en vigor</dt><dd><span data-df-catalog="effective_date">-</span></dd></div>
+              <div data-df="approval-copy" data-df-state="unapproved"><dt>Versión</dt><dd>Borrador del programa piloto. No se ha publicado una versión numerada porque no se han aprobado estos precios.</dd></div>
+              <div data-df="approval-copy" data-df-state="approved" hidden><dt>Versión</dt><dd><span data-df-catalog="price_version_id">-</span></dd></div>
+              <div data-df="approval-copy" data-df-state="unapproved"><dt>Fecha de entrada en vigor</dt><dd>Aún no hay ninguna. Borrador del 24 de octubre de 2026. Cuando se aprueben los precios, esta página mostrará la versión y su fecha de entrada en vigor, y cada sesión indicará con qué versión comenzó.</dd></div>
+              <div data-df="approval-copy" data-df-state="approved" hidden><dt>Fecha de entrada en vigor</dt><dd><span data-df-catalog="effective_date">-</span></dd></div>
               <div><dt>Moneda</dt><dd>Dólares estadounidenses.</dd></div>
             </dl>
           </div>

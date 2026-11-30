@@ -271,6 +271,11 @@ pub enum InventoryError {
     },
     /// An operation id is empty or longer than the world keeps.
     InvalidOperation,
+    /// The route changes the world and the request carries no operation id: without one a retry
+    /// after a lost answer could change it twice.
+    OperationRequired,
+    /// The operation id was applied for another request (another body or another holder).
+    OperationReused,
     /// The change was not saved with the table (nothing was changed); `cause` says whether to try
     /// again.
     NotSaved {
@@ -357,6 +362,8 @@ impl InventoryError {
             Self::ScreenRefused { .. } => "screen_refused",
             Self::NotSaved { .. } => "not_saved",
             Self::InvalidOperation => "invalid_operation",
+            Self::OperationRequired => "operation_required",
+            Self::OperationReused => "operation_reused",
             Self::Stopped => "stopped",
             Self::CoinMismatch { .. } => "coin_mismatch",
             Self::NotInCatalog { .. } => "not_in_catalog",
@@ -488,6 +495,11 @@ impl fmt::Display for InventoryError {
             Self::InvalidOperation => {
                 formatter.write_str("an operation id is not empty and at most 128 characters")
             }
+            Self::OperationRequired => formatter
+                .write_str("this change needs an operation id, so a retry cannot change it twice"),
+            Self::OperationReused => {
+                formatter.write_str("that operation id was used for another request")
+            }
             Self::Stopped => formatter.write_str("the host stopped before the work finished"),
             Self::CoinMismatch { owner, item } => {
                 write!(
@@ -572,7 +584,8 @@ impl RouteError for InventoryError {
             | Self::OverCapacity { .. }
             | Self::NoCarryingCapacity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotSaved { cause } => cause.status(),
-            Self::InvalidOperation => StatusCode::BAD_REQUEST,
+            Self::InvalidOperation | Self::OperationRequired => StatusCode::BAD_REQUEST,
+            Self::OperationReused => StatusCode::CONFLICT,
             Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

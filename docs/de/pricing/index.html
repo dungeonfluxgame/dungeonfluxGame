@@ -89,8 +89,8 @@
   <div class="wrap">
     <h1 id="page-h">Preise</h1>
     <p class="page-lede">Ein Preis für die ganze Runde, nicht pro Person. Du wählst das Tempo. Berechnet wird nur, was deine Runde nutzt, und nie mehr als der Stundensatz dieses Tempos.</p>
-    <p data-df="purchase-copy" data-df-state="closed"><span class="pill pill-proposed">Geplante Pilotpreise, Änderungen vorbehalten</span></p>
-    <p class="fine"><span data-df="purchase-copy" data-df-state="closed">Diese Preise sind noch nicht genehmigt und nichts auf dieser Seite ist ein Vertrag. Guthaben kann noch nicht gekauft werden.</span><span data-df="purchase-copy" data-df-state="open" hidden>Du kannst Guthaben auf deiner Kontoseite aufladen.</span> Tempi, Limits und Kontingente können sich vor dem Start ändern.</p>
+    <p data-df="approval-copy" data-df-state="unapproved"><span class="pill pill-proposed">Geplante Pilotpreise, Änderungen vorbehalten</span></p>
+    <p class="fine"><span data-df="approval-copy" data-df-state="unapproved">Diese Preise sind noch nicht genehmigt und nichts auf dieser Seite ist ein Vertrag.</span><span data-df="purchase-copy" data-df-state="closed"> Das Aufladen von Guthaben ist noch nicht geöffnet.</span><span data-df="purchase-copy" data-df-state="open" hidden>Du kannst Guthaben auf deiner Kontoseite aufladen.</span> Tempi, Limits und Kontingente können sich vor dem Start ändern.</p>
   </div>
 </section>
 
@@ -137,7 +137,7 @@
           <li>Abgerechnet wird die tatsächliche Nutzungsdauer, höchstens zum Stundensatz deines Tempos und ohne Mindestdauer von einer Stunde.</li>
           <li>Vor dem Start siehst du eine Schätzung und den Höchstbetrag, danach den tatsächlich berechneten Betrag.</li>
           <li>Der Preis einer Spielsitzung steht mit ihrem Start fest. Eine spätere Preisänderung wirkt sich nicht auf eine bereits laufende Sitzung aus.</li>
-          <li>Pausen, Fehler und Störungen werden nicht berechnet. Die Tabelle zeigt, was jeweils geschieht.</li>
+          <li>Die Lobby und Pausen werden nicht berechnet. Arbeit, die nie gesendet wurde, wird nicht berechnet. Gesendete Arbeit wird zu ihren tatsächlichen Kosten berechnet, auch ein fehlgeschlagener oder neu erzeugter Versuch, den der Anbieter berechnet. Die Tabelle zeigt jeden Fall.</li>
           <li>Speichern, Figuren ansehen, vorhandene Bilder aufrufen und ein gewöhnlicher Export kosten nichts extra. Eine abgeschlossene Szene wird beim erneuten Abspielen nie wieder berechnet.</li>
           <li>Für ein neues Porträt, ein neues Szenenbild oder eine Überarbeitung erhältst du zuerst einen Preisvorschlag. Alternativ gilt die von dir genehmigte Einstellung für automatische Bilder.</li>
           <li>Aufwendige Filmsequenzen sind standardmäßig deaktiviert. Du siehst den Höchstpreis und wer zahlt. Erst nach einer Genehmigung wird etwas erstellt. Die Schaltfläche beschreibt die Aktion: „Für höchstens X USD erstellen.“</li>
@@ -163,7 +163,7 @@
             <dl>
               <div><dt>Geschätzt</dt><dd>Unsere Schätzung für deine Einstellungen, als Spanne auf Grundlage der letzten Nutzung und des verfügbaren Guthabens. Da ein Limit kurze Ausgabespitzen zulässt, ist der Guthabenstand geteilt durch den Stundensatz keine Zusage für die verbleibende Spielzeit.</dd></div>
               <div><dt>Maximal genehmigt</dt><dd>Der höchste Betrag, den du und die Runde genehmigt haben: Stundenlimit, Sitzungslimit, dein persönliches Limit und jede von dir genehmigte Anfrage. Die Ausgaben bleiben darunter; laufende Arbeit wird angerechnet.</dd></div>
-              <div><dt>Tatsächlich berechnet</dt><dd>Die Nutzungsübersicht nach Abschluss der Arbeiten: genaue Dauer und gelieferte Ergebnisse, nie über dem Preisvorschlag. Fehlgeschlagene Arbeiten werden gutgeschrieben.</dd></div>
+              <div><dt>Tatsächlich berechnet</dt><dd>Die Nutzungsübersicht nach Abschluss der Arbeiten: genaue Dauer und gelieferte Ergebnisse, nie über dem Preisvorschlag. Fehlgeschlagene Versuche, die der Anbieter berechnet, sind enthalten.</dd></div>
             </dl>
           </div>
         </div>
@@ -204,7 +204,7 @@
             <li><b>Start</b><span>Die Spielleitung startet die Spielsitzung. Die Zeitmessung beginnt.</span></li>
             <li><b>Pause</b><span>Die Spielleitung macht eine Pause. Die Zeitmessung stoppt.</span></li>
             <li><b>Fortsetzen</b><span>Das Spiel geht weiter. Die Zeitmessung startet erneut.</span></li>
-            <li><b>Fehler</b><span>Ein Szenenbild kann nicht erstellt werden. Die Anfrage wird gutgeschrieben und das Spiel geht weiter.</span></li>
+            <li><b>Fehler</b><span>Ein Szenenbild kann nicht erstellt werden. Wurde der Aufruf nie gesendet, kostet er nichts; ein gesendeter Aufruf wird zu seinen tatsächlichen Kosten berechnet und nicht erstattet, und das Spiel geht weiter.</span></li>
             <li><b>Ende</b><span>Die Spielleitung beendet die Spielsitzung. Die Zeitmessung stoppt.</span></li>
           </ol>
           <p>Danach sieht jede Person eine Übersicht für den Abend. Hier ist ein Beispiel im Tempo „Eintauchen“.</p>
@@ -217,7 +217,6 @@
         <tr><th scope="row">Figurenstimmen</th><td class="num" data-label="Betrag">3,00 USD</td></tr>
         <tr><th scope="row">Szenenbilder</th><td class="num" data-label="Betrag">1,50 USD</td></tr>
         <tr><th scope="row">Musik</th><td class="num" data-label="Betrag">0,50 USD</td></tr>
-        <tr><th scope="row">Ein Bild, das nicht erstellt werden konnte</th><td class="num" data-label="Betrag">0,00 USD, gutgeschrieben</td></tr>
         </tbody>
       <tfoot>
         <tr><th scope="row">Gesamtbetrag</th><td class="num" data-label="Betrag">7,50 USD</td></tr>
@@ -240,11 +239,11 @@
         <tr><th scope="row">Lobby vor dem Start durch die Spielleitung</th><td data-label="Was berechnet wird">Keine Berechnung für die Zeit. Nur genehmigte Einrichtungsarbeiten.</td></tr>
         <tr><th scope="row">Die Spielleitung pausiert</th><td data-label="Was berechnet wird">Während der Pause wird nichts berechnet. Es beginnen keine neuen Hintergrundarbeiten.</td></tr>
         <tr><th scope="row">Ein KI-Dienst ist ausgefallen oder langsam, die Runde kann nicht weiterspielen</th><td data-label="Was berechnet wird">Solange die Runde blockiert ist, wird nichts berechnet. Die Runde nutzt gespeicherte Bilder oder pausiert.</td></tr>
-        <tr><th scope="row">Ein Bild oder eine Stimme schlägt durch unseren Fehler oder ein ungültiges Ergebnis fehl</th><td data-label="Was berechnet wird">Wird gutgeschrieben, nicht berechnet.</td></tr>
+        <tr><th scope="row">Ein Bild oder eine Stimme schlägt durch unseren Fehler oder ein ungültiges Ergebnis fehl</th><td data-label="Was berechnet wird">Vor dem Senden der Anfrage: nicht berechnet. Nach dem Senden: zu den tatsächlichen Kosten des Anbieters für diesen Versuch berechnet und nicht erstattet. Ein neu erzeugter Versuch, den der Anbieter berechnet, wird einmal hinzugefügt.</td></tr>
         <tr><th scope="row">Alle verlieren die Verbindung</th><td data-label="Was berechnet wird">Die Berechnung soll zeitnah enden. Es beginnt keine neue Arbeit.</td></tr>
         <tr><th scope="row">Das Guthaben ist knapp</th><td data-label="Was berechnet wird">Solange sinnvolles Spielen möglich ist, läuft die Berechnung weiter. Zuerst werden optionale Extras wie neue Bilder reduziert.</td></tr>
         <tr><th scope="row">Das Guthaben ist aufgebraucht</th><td data-label="Was berechnet wird">Während der Pause wird nichts berechnet. Deine Kampagne bleibt erhalten; mit neuem Guthaben geht es weiter.</td></tr>
-        <tr><th scope="row">Der Abschluss einer Anfrage ist unklar</th><td data-label="Was berechnet wird">Der Betrag wird kurz reserviert. Standardmäßig wird die Reservierung nach einer kurzen, genannten Frist aufgehoben (15 Minuten sind geplant). Später wird dir der Betrag nicht berechnet.</td></tr>
+        <tr><th scope="row">Der Abschluss einer Anfrage ist unklar</th><td data-label="Was berechnet wird">Der volle ungünstigste Betrag bleibt reserviert, bis die Nutzung beim Anbieter abgeglichen ist; Zeit allein hebt die Reservierung nie auf. Stellt sich heraus, dass der Aufruf nicht lief, wird die Reservierung aufgehoben; lief er, werden die tatsächlichen Kosten berechnet.</td></tr>
         <tr><th scope="row">Du brichst eine Anfrage ab</th><td data-label="Was berechnet wird">Vor dem Versand: keine Berechnung. Danach gilt die veröffentlichte Richtlinie, höchstens bis zum Preisvorschlag.</td></tr>
         </tbody>
       </table>
@@ -290,7 +289,7 @@
           <li>Geplant sind Beträge von 10, 20 und 50 USD sowie ein begrenzter frei wählbarer Betrag.</li>
           <li>Vor der Zahlung siehst du das erhaltene Guthaben, mögliche Steuern und den genauen Gesamtbetrag. Kartendaten gibst du auf der Seite des Zahlungsdienstleisters ein; sie gelangen nie zu DungeonFlux.</li>
           <li>Guthaben kann nur für DungeonFlux-Dienste verwendet werden. Es ist kein Bargeld und kann weder zwischen Personen übertragen noch abgehoben werden.</li>
-          <li data-df="purchase-copy" data-df-state="closed">Der Zahlungsdienstleister und die Rechtsberatung haben dieses Guthabenmodell noch nicht genehmigt. Es kann sich ändern, etwa zu Festpreisen pro Spielsitzung; in diesem Fall wird auch diese Seite angepasst.</li>
+          <li data-df="approval-copy" data-df-state="unapproved">Der Zahlungsdienstleister und die Rechtsberatung haben dieses Guthabenmodell noch nicht genehmigt. Es kann sich ändern, etwa zu Festpreisen pro Spielsitzung; in diesem Fall wird auch diese Seite angepasst.</li>
         </ul>
       </div>
     </section>
@@ -301,10 +300,10 @@
         <div class="disclose-body">
           <div class="prose">
             <dl>
-              <div data-df="purchase-copy" data-df-state="closed"><dt>Preisversion</dt><dd>Pilot-Entwurf. Es gibt noch keine Preisversionsnummer, weil diese Preise noch nicht genehmigt wurden.</dd></div>
-              <div data-df="purchase-copy" data-df-state="open" hidden><dt>Preisversion</dt><dd><span data-df-catalog="price_version_id">-</span></dd></div>
-              <div data-df="purchase-copy" data-df-state="closed"><dt>Gültig ab</dt><dd>Noch kein Datum. Entwurf vom 24. Oktober 2026. Nach Genehmigung der Preise nennt diese Seite die Preisversion und ihr Gültigkeitsdatum. Für jede Spielsitzung wird die beim Start gültige Preisversion angezeigt.</dd></div>
-              <div data-df="purchase-copy" data-df-state="open" hidden><dt>Gültig ab</dt><dd><span data-df-catalog="effective_date">-</span></dd></div>
+              <div data-df="approval-copy" data-df-state="unapproved"><dt>Preisversion</dt><dd>Pilot-Entwurf. Es gibt noch keine Preisversionsnummer, weil diese Preise noch nicht genehmigt wurden.</dd></div>
+              <div data-df="approval-copy" data-df-state="approved" hidden><dt>Preisversion</dt><dd><span data-df-catalog="price_version_id">-</span></dd></div>
+              <div data-df="approval-copy" data-df-state="unapproved"><dt>Gültig ab</dt><dd>Noch kein Datum. Entwurf vom 24. Oktober 2026. Nach Genehmigung der Preise nennt diese Seite die Preisversion und ihr Gültigkeitsdatum. Für jede Spielsitzung wird die beim Start gültige Preisversion angezeigt.</dd></div>
+              <div data-df="approval-copy" data-df-state="approved" hidden><dt>Gültig ab</dt><dd><span data-df-catalog="effective_date">-</span></dd></div>
               <div><dt>Währung</dt><dd>US-Dollar.</dd></div>
             </dl>
           </div>

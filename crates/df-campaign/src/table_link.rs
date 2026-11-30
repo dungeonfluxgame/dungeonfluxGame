@@ -102,7 +102,9 @@ impl<'de, T: WireIdentity> Deserialize<'de> for WireId<T> {
             }
 
             fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
-                T::from_wire(text).map(WireId).ok_or_else(|| E::invalid_value(de::Unexpected::Str("an identity"), &self))
+                T::from_wire(text)
+                    .map(WireId)
+                    .ok_or_else(|| E::invalid_value(de::Unexpected::Str("an identity"), &self))
             }
         }
         deserializer.deserialize_str(Visitor(PhantomData))
@@ -130,7 +132,9 @@ impl Secret32 {
         self.0
             .iter()
             .zip(other.0.iter())
-            .fold(0_u8, |difference, (left, right)| difference | (left ^ right))
+            .fold(0_u8, |difference, (left, right)| {
+                difference | (left ^ right)
+            })
             == 0
     }
 
@@ -237,7 +241,11 @@ impl PartialEq for SecretText {
     fn eq(&self, other: &Self) -> bool {
         let (left, right) = (self.0.as_bytes(), other.0.as_bytes());
         left.len() == right.len()
-            && left.iter().zip(right).fold(0_u8, |difference, (a, b)| difference | (a ^ b)) == 0
+            && left
+                .iter()
+                .zip(right)
+                .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
+                == 0
     }
 }
 
@@ -255,3 +263,6 @@ impl<'de> Deserialize<'de> for SecretText {
             .ok_or_else(|| de::Error::custom("a secret text cannot be empty"))
     }
 }
+
+#[cfg(test)]
+mod tests;

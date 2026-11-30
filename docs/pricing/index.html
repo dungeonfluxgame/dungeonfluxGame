@@ -89,8 +89,8 @@
   <div class="wrap">
     <h1 id="page-h">Pricing</h1>
     <p class="page-lede">One price for the whole table, not one per player. You pick a pace, and you are charged only for what your table uses, never more than that pace per hour.</p>
-    <p data-df="purchase-copy" data-df-state="closed"><span class="pill pill-proposed">Proposed pilot pricing, subject to change</span></p>
-    <p class="fine"><span data-df="purchase-copy" data-df-state="closed">These prices have not been approved and nothing on this page is a contract. You cannot buy credit yet.</span><span data-df="purchase-copy" data-df-state="open" hidden>You can add credit from your account page.</span> Paces, limits and allowances may change before launch.</p>
+    <p data-df="approval-copy" data-df-state="unapproved"><span class="pill pill-proposed">Proposed pilot pricing, subject to change</span></p>
+    <p class="fine"><span data-df="approval-copy" data-df-state="unapproved">These prices have not been approved and nothing on this page is a contract.</span><span data-df="purchase-copy" data-df-state="closed"> Buying credit isn&rsquo;t open yet.</span><span data-df="purchase-copy" data-df-state="open" hidden>You can add credit from your account page.</span> Paces, limits and allowances may change before launch.</p>
   </div>
 </section>
 
@@ -137,7 +137,7 @@
           <li>You are charged for what the table uses, measured by exact time, never more than your pace per hour and with no one-hour minimum.</li>
           <li>You see an estimate and the maximum before you start, and the actual charge afterwards.</li>
           <li>A session&rsquo;s price is fixed once it starts. A price change later does not reprice a session that is already running.</li>
-          <li>Pauses, failures and errors are not charged. The table below shows what happens in each case.</li>
+          <li>The lobby and pauses are not charged. Work that was never sent is not charged. Work that was sent is billed at its actual cost, including a failed or regenerated attempt the provider bills. The table below shows each case.</li>
           <li>Saving, viewing characters, viewing pictures you already have and ordinary export cost nothing extra. Replaying a finished scene is never charged again.</li>
           <li>A new portrait, a new scene picture or a redo is quoted first, or covered by the automatic-picture setting you approved.</li>
           <li>Premium cinematics are off by default. You see the maximum price and who pays, and nothing is made until someone approves. The button says what it does: &ldquo;Generate for up to $X.&rdquo;</li>
@@ -163,7 +163,7 @@
             <dl>
               <div><dt>Estimated</dt><dd>Our forecast for your settings, shown as a range from recent use and the funding available. Because a limit allows bursts, a balance divided by a rate is not a promise of how many hours remain.</dd></div>
               <div><dt>Maximum authorised</dt><dd>The most you and the table have allowed: the hourly limit, the session limit, your own limit and any request you approved. Spending is held below it, and work in progress counts against it.</dd></div>
-              <div><dt>Actually charged</dt><dd>What the usage statement shows once work has settled: exact time and delivered results, never above the quote, with failures credited.</dd></div>
+              <div><dt>Actually charged</dt><dd>What the usage statement shows once work has settled: exact time and delivered results, never above the quote, with failed attempts the provider bills included.</dd></div>
             </dl>
           </div>
         </div>
@@ -204,7 +204,7 @@
             <li><b>Start</b><span>The host starts the session. The table clock starts.</span></li>
             <li><b>Pause</b><span>The host pauses for pizza. The clock stops.</span></li>
             <li><b>Resume</b><span>Play resumes. The clock starts again.</span></li>
-            <li><b>Failure</b><span>One scene picture fails to generate. The request is credited, and play carries on.</span></li>
+            <li><b>Failure</b><span>One scene picture fails to generate. If the call was never sent it costs nothing; a call that was sent is billed at its actual cost and is not refunded, and play carries on.</span></li>
             <li><b>End</b><span>The host ends the session. The clock stops.</span></li>
           </ol>
           <p>Each person then sees a statement for the night. Here is one, at the Immersive pace.</p>
@@ -217,7 +217,6 @@
         <tr><th scope="row">Character voices</th><td class="num" data-label="Charge">$3.00</td></tr>
         <tr><th scope="row">Scene pictures</th><td class="num" data-label="Charge">$1.50</td></tr>
         <tr><th scope="row">Music</th><td class="num" data-label="Charge">$0.50</td></tr>
-        <tr><th scope="row">One picture that failed to generate</th><td class="num" data-label="Charge">$0.00, credited</td></tr>
         </tbody>
       <tfoot>
         <tr><th scope="row">Total charged</th><td class="num" data-label="Charge">$7.50</td></tr>
@@ -240,11 +239,11 @@
         <tr><th scope="row">The lobby, before the host starts</th><td data-label="What you are charged">Nothing for time. Only setup work you approved.</td></tr>
         <tr><th scope="row">The host pauses</th><td data-label="What you are charged">Nothing while paused. No new background work starts.</td></tr>
         <tr><th scope="row">An AI service is down or slow and the table cannot go on</th><td data-label="What you are charged">Nothing while the table is blocked. The table uses saved art or pauses.</td></tr>
-        <tr><th scope="row">A picture or voice fails because of our fault or an invalid result</th><td data-label="What you are charged">Credited, not charged.</td></tr>
+        <tr><th scope="row">A picture or voice fails because of our fault or an invalid result</th><td data-label="What you are charged">Before the request is sent: not charged. After it was sent: billed at the provider&rsquo;s actual cost for that attempt and not refunded. A regenerated attempt the provider bills is added once.</td></tr>
         <tr><th scope="row">Everyone disconnects</th><td data-label="What you are charged">Designed to stop charging promptly, with no new work started.</td></tr>
         <tr><th scope="row">Balance is low</th><td data-label="What you are charged">Charging continues while useful play continues. Optional extras such as new pictures are reduced first.</td></tr>
         <tr><th scope="row">Balance reaches zero</th><td data-label="What you are charged">Nothing while paused. Your campaign is kept, and play resumes when funded.</td></tr>
-        <tr><th scope="row">We cannot tell whether a request finished</th><td data-label="What you are charged">The amount is held briefly. By default the hold is released after a short stated deadline (15 minutes is proposed), and you are not charged for it later.</td></tr>
+        <tr><th scope="row">We cannot tell whether a request finished</th><td data-label="What you are charged">The full worst-case amount stays held until the provider&rsquo;s usage is reconciled; time alone never releases it. If the call turns out not to have run, the hold is released; if it ran, you are billed its actual cost.</td></tr>
         <tr><th scope="row">You cancel a request</th><td data-label="What you are charged">Before it is sent: nothing. After it is sent: our disclosed policy applies, and never more than the quote.</td></tr>
         </tbody>
       </table>
@@ -290,7 +289,7 @@
           <li>The amounts planned are $10, $20 and $50, plus a bounded custom amount.</li>
           <li>You see the credit you receive, any tax, and the exact total before you pay. Card details are entered on the payment processor&rsquo;s page and never reach DungeonFlux.</li>
           <li>Credit is for DungeonFlux services only. It is not cash and cannot be transferred between people or withdrawn.</li>
-          <li data-df="purchase-copy" data-df-state="closed">The payment processor and counsel have not yet approved this credit structure. It may change, for example to fixed-price purchases for each session, and this page would change with it.</li>
+          <li data-df="approval-copy" data-df-state="unapproved">The payment processor and counsel have not yet approved this credit structure. It may change, for example to fixed-price purchases for each session, and this page would change with it.</li>
         </ul>
       </div>
     </section>
@@ -301,10 +300,10 @@
         <div class="disclose-body">
           <div class="prose">
             <dl>
-              <div data-df="purchase-copy" data-df-state="closed"><dt>Version</dt><dd>Pilot draft. No numbered version has been published, because the owner has not approved these prices.</dd></div>
-              <div data-df="purchase-copy" data-df-state="open" hidden><dt>Version</dt><dd><span data-df-catalog="price_version_id">-</span></dd></div>
-              <div data-df="purchase-copy" data-df-state="closed"><dt>Effective date</dt><dd>None yet. Drafted 24 October 2026. When prices are approved, this page will show the version and the date it takes effect, and each session will show the version it was started under.</dd></div>
-              <div data-df="purchase-copy" data-df-state="open" hidden><dt>Effective date</dt><dd><span data-df-catalog="effective_date">-</span></dd></div>
+              <div data-df="approval-copy" data-df-state="unapproved"><dt>Version</dt><dd>Pilot draft. No numbered version has been published, because the owner has not approved these prices.</dd></div>
+              <div data-df="approval-copy" data-df-state="approved" hidden><dt>Version</dt><dd><span data-df-catalog="price_version_id">-</span></dd></div>
+              <div data-df="approval-copy" data-df-state="unapproved"><dt>Effective date</dt><dd>None yet. Drafted 24 October 2026. When prices are approved, this page will show the version and the date it takes effect, and each session will show the version it was started under.</dd></div>
+              <div data-df="approval-copy" data-df-state="approved" hidden><dt>Effective date</dt><dd><span data-df-catalog="effective_date">-</span></dd></div>
               <div><dt>Currency</dt><dd>US dollars.</dd></div>
             </dl>
           </div>

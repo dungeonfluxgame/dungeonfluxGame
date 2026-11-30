@@ -46,4 +46,5 @@ pub mod service;
 #[cfg(feature = "routes")]
 pub mod session_link;
 pub mod store;
+pub mod table_link;
 pub mod throttles;

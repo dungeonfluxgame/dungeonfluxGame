@@ -148,6 +148,7 @@ impl Fixture {
             FinanceConfig::default(),
         );
         let mut version = support::world::price_version();
+        version.proposed_pilot = false;
         version.id = PriceVersionId::from_array([0x70; 16]);
         service
             .publish_host_price_version(
@@ -415,6 +416,7 @@ fn fundinghook_a_price_published_after_the_allocation_never_strands_the_lobby() 
             .unwrap();
         let mut service = fixture.service(92, now() + 1).await;
         let mut version = support::world::price_version();
+        version.proposed_pilot = false;
         version.id = PriceVersionId::from_array([0x72; 16]);
         version.label = "host-after-allocation".into();
         service
@@ -540,6 +542,7 @@ fn fundinghook_a_new_price_requires_new_consent_and_cancellation_before_start_is
         fixture.consent().await;
         let mut service = fixture.service(91, now() + 1).await;
         let mut version = support::world::price_version();
+        version.proposed_pilot = false;
         version.id = PriceVersionId::from_array([0x71; 16]);
         version.label = "host-new-price".into();
         service
@@ -726,10 +729,35 @@ fn fundinghook_the_posting_boundary_refuses_reopening_through_a_closure_event() 
 }
 
 #[test]
+fn a_proposed_pilot_price_version_admits_no_new_funding() {
+    support::run(async {
+        let mut fixture = Fixture::new(HOUR).await;
+        assert!(fixture.funding.quote(SESSION, HOST, now()).await.is_ok());
+        let mut version = support::world::price_version();
+        version.proposed_pilot = true;
+        version.id = PriceVersionId::from_array([0x78; 16]);
+        version.label = "proposed-pilot-prices".to_owned();
+        version.tariff.clear();
+        let prices = funding::HostPrices {
+            story_micro_dollars: 3_000_000,
+            immersive_micro_dollars: 8_000_000,
+            cinematic_micro_dollars: 20_000_000,
+        };
+        funding::publish_host_price_version(&mut fixture.client, &version, prices, now())
+            .await
+            .unwrap();
+        let refused = fixture.funding.quote(SESSION, HOST, now()).await;
+        assert!(matches!(refused, Err(funding::Error::PriceUnavailable)));
+        fixture.finish().await;
+    });
+}
+
+#[test]
 fn fundingwire_published_customer_prices_replay_and_refuse_changed_version_payload() {
     support::run(async {
         let mut fixture = Fixture::new(HOUR).await;
         let mut version = support::world::price_version();
+        version.proposed_pilot = false;
         version.id = PriceVersionId::from_array([0x77; 16]);
         version.label = "fundingwire-published-prices".to_owned();
         version.tariff.clear();
