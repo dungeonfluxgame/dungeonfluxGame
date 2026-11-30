@@ -726,12 +726,15 @@ pub(crate) fn radio_group(
         .attr("id", field.name())
         .child(el("legend").text(legend));
     if let Some(message) = message {
-        set = set.child(
-            el("p")
-                .class("field-error")
-                .attr("lang", "en")
-                .text(message),
-        );
+        set = set
+            .attr("aria-describedby", format!("{}-error", field.name()))
+            .child(
+                el("p")
+                    .class("field-error")
+                    .attr("lang", "en")
+                    .attr("id", format!("{}-error", field.name()))
+                    .text(message),
+            );
     }
     for choice in choices {
         let id = format!("{}-{}", choice.field.name(), choice.value);

@@ -55,8 +55,20 @@ fn reveal(secret: &Option<SecretReveal>) -> Node {
             .child(el("h2").text("Shown once"))
             .child(el("p").text("Copy this now. It cannot be retrieved later."))
             .child(el("code").class("secret-reveal").text(&secret.0))
-            .child(action("Copy", I::Copy, false))
-            .child(action("Dismiss", I::Dismiss, false))
+            .child(button_named(
+                "Copy",
+                "Copy the new secret",
+                Some(Intent::Integration(I::Copy)),
+                ButtonKind::Secondary,
+                false,
+            ))
+            .child(button_named(
+                "Dismiss",
+                "Dismiss the new secret",
+                Some(Intent::Integration(I::Dismiss)),
+                ButtonKind::Secondary,
+                false,
+            ))
             .into(),
         None => el("div").into(),
     }
@@ -84,6 +96,11 @@ fn tokens(s: &TokensScreen) -> Node {
                     let used = r.last_used_at_ms.map_or("never".to_owned(), |at| {
                         format!("{} UTC", crate::money::date_time(at, 0))
                     });
+                    let verb = if r.revoked_at_ms.is_some() {
+                        "Revoked"
+                    } else {
+                        "Revoke"
+                    };
                     el("li")
                         .child(el("strong").text(&r.label))
                         .child(el("p").text(format!(
@@ -91,13 +108,11 @@ fn tokens(s: &TokensScreen) -> Node {
                             r.scopes.join(", "),
                             crate::money::date_time(r.expires_at_ms, 0)
                         )))
-                        .child(action(
-                            if r.revoked_at_ms.is_some() {
-                                "Revoked"
-                            } else {
-                                "Revoke"
-                            },
-                            I::RevokeToken(r.token_id.clone()),
+                        .child(button_named(
+                            verb,
+                            &format!("{verb} {}", r.label),
+                            Some(Intent::Integration(I::RevokeToken(r.token_id.clone()))),
+                            ButtonKind::Secondary,
                             s.submit.is_sending() || r.revoked_at_ms.is_some(),
                         ))
                         .into()
@@ -175,14 +190,15 @@ fn sharing(s: &SharingScreen) -> Node {
             el("ul")
                 .class("rows")
                 .children(links.iter().map(|l| {
+                    let expires = crate::money::date_time(l.expires_at_ms, 0);
+                    let verb = if l.revoked { "Revoked" } else { "Revoke link" };
                     el("li")
-                        .child(el("span").text(format!(
-                            "Expires {} UTC",
-                            crate::money::date_time(l.expires_at_ms, 0)
-                        )))
-                        .child(action(
-                            if l.revoked { "Revoked" } else { "Revoke link" },
-                            I::RevokeShare(l.link_id.clone()),
+                        .child(el("span").text(format!("Expires {expires} UTC")))
+                        .child(button_named(
+                            verb,
+                            &format!("{verb}: the link expiring {expires} UTC"),
+                            Some(Intent::Integration(I::RevokeShare(l.link_id.clone()))),
+                            ButtonKind::Secondary,
                             l.revoked || s.submit.is_sending(),
                         ))
                         .into()

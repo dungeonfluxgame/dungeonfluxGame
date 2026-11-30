@@ -97,7 +97,7 @@ fn filters(screen: &StatementsScreen) -> Node {
             el("div")
                 .class("chips")
                 .attr("role", "group")
-                .attr("aria-label", "Show")
+                .attr("aria-label", "Show statement lines")
                 .child(chip("All", StatementFilter::All))
                 .child(chip("Top-ups", StatementFilter::TopUps))
                 .child(chip("Spending", StatementFilter::Spend)),

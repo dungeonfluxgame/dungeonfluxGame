@@ -134,7 +134,7 @@ pub(in crate::view) fn assets(screen: &AssetsScreen, offset: i32) -> Node {
         el("div")
             .class("chips")
             .attr("role", "group")
-            .attr("aria-label", "Show")
+            .attr("aria-label", "Show kinds of media")
             .child(filter_chip(screen, "All kinds", None))
             .child(filter_chip(screen, "Portraits", Some(AssetKind::Portrait)))
             .child(filter_chip(
