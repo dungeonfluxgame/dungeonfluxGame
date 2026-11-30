@@ -64,6 +64,46 @@ pub struct ReviewQuery {
     pub limit: u32,
 }
 
+/// Why reading or resolving review rows did not complete, in the finance owner's own terms: no
+/// driver type crosses the crate boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReviewError {
+    /// The decision is refused: out of range for the review, a release a correction review does
+    /// not allow, or an operation that already committed another decision (`ResolutionConflict`).
+    Refused(DisputeRefusal),
+    /// The database refused the posting: its SQLSTATE and message (`42501` when the connection
+    /// does not act as `df_finance_operator`, `FN004` for an equation).
+    Boundary { sqlstate: String, detail: String },
+    /// The lot or the review moved meanwhile: read again and retry.
+    Stale,
+    /// The database did not answer; a resolution's outcome is unknown: retry the same operation.
+    Unavailable,
+    /// A stored row does not read as a review.
+    InvalidRecord,
+}
+
+impl From<FinanceError> for ReviewError {
+    fn from(error: FinanceError) -> Self {
+        match error {
+            FinanceError::Dispute(refusal) => Self::Refused(refusal),
+            FinanceError::Boundary { sqlstate, detail } => Self::Boundary { sqlstate, detail },
+            FinanceError::Stale => Self::Stale,
+            FinanceError::Wire(_) => Self::InvalidRecord,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+impl ReviewError {
+    /// The SQLSTATE of a database refusal, if that is what this is.
+    pub fn sqlstate(&self) -> Option<&str> {
+        match self {
+            Self::Boundary { sqlstate, .. } => Some(sqlstate),
+            _ => None,
+        }
+    }
+}
+
 /// What resolving a review did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReviewResolutionOutcome {
@@ -384,7 +424,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     pub async fn open_account_reviews(
         &self,
         payer: PayerId,
-    ) -> Result<Vec<AccountReviewRow>, FinanceError> {
+    ) -> Result<Vec<AccountReviewRow>, ReviewError> {
         self.account_reviews(&ReviewQuery {
             payer: Some(payer),
             refund_ref: None,
@@ -400,6 +440,15 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     /// continued after a row's `(raised_at_ms, processor, refund_ref)`. A `limit` above
     /// [`REVIEW_PAGE_LIMIT`] reads that many.
     pub async fn account_reviews(
+        &self,
+        query: &ReviewQuery,
+    ) -> Result<Vec<AccountReviewRow>, ReviewError> {
+        self.read_account_reviews(query)
+            .await
+            .map_err(ReviewError::from)
+    }
+
+    async fn read_account_reviews(
         &self,
         query: &ReviewQuery,
     ) -> Result<Vec<AccountReviewRow>, FinanceError> {
@@ -474,6 +523,16 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     /// A retry with the same operation after a lost acknowledgement answers `Replayed` and
     /// applies nothing; the same operation with another decision is refused.
     pub async fn resolve_account_review(
+        &mut self,
+        review: &AccountReviewRow,
+        resolution: ReviewResolution,
+    ) -> Result<ReviewResolutionOutcome, ReviewError> {
+        self.post_review_resolution(review, resolution)
+            .await
+            .map_err(ReviewError::from)
+    }
+
+    async fn post_review_resolution(
         &mut self,
         review: &AccountReviewRow,
         resolution: ReviewResolution,

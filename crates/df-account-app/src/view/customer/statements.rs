@@ -2,21 +2,24 @@
 
 use super::inline_problem;
 use crate::view::{
-    ButtonKind, InputKind, TextField, button, credit_tabs, page_wide, remote, text_field,
+    ButtonKind, InputKind, TextField, button, credit_tabs, remote, tabbed_page, text_field,
     toggle_button,
 };
 use crate::{
     copy, money,
-    node::{Node, el},
+    node::{Node, el, text},
     route::Route,
     state::{Field, Intent, StatementsScreen, Submit},
     wire::{Direction, LineStatus, StatementFilter, StatementLine},
 };
 
 pub(in crate::view) fn statements(screen: &StatementsScreen, offset_east_minutes: i32) -> Node {
-    page_wide("Credit", Some(copy::CREDIT_LEDE))
-        .child(credit_tabs(&Route::Statements))
-        .child(filters(screen))
+    tabbed_page(
+        credit_tabs(&Route::Statements),
+        "Credit",
+        Some(copy::CREDIT_LEDE),
+    )
+    .child(filters(screen))
         .child(remote(&screen.lines, "Loading your activity", |lines| {
             statement_content(screen, lines, offset_east_minutes)
         }))
@@ -168,22 +171,27 @@ fn summaries(screen: &StatementsScreen) -> Node {
     }
     if !screen.per_campaign.is_empty() {
         content = content.child(
-            el("ul")
-                .class("rows")
-                .children(screen.per_campaign.iter().map(|row| {
-                    el("li")
-                        .child(
-                            el("span")
-                                .class("row-title")
-                                .text(row.campaign_name.clone()),
-                        )
-                        .child(
-                            el("span")
-                                .class("row-amount")
-                                .text(money::charge(row.spent_micro_dollars)),
-                        )
-                        .into()
-                })),
+            el("div")
+                .class("by-campaign")
+                .child(el("h3").text("Spent by campaign"))
+                .child(
+                    el("ul")
+                        .class("rows")
+                        .children(screen.per_campaign.iter().map(|row| {
+                            el("li")
+                                .child(
+                                    el("span")
+                                        .class("row-title")
+                                        .text(row.campaign_name.clone()),
+                                )
+                                .child(
+                                    el("span")
+                                        .class("row-amount")
+                                        .text(money::charge(row.spent_micro_dollars)),
+                                )
+                                .into()
+                        })),
+                ),
         );
     }
     content.into()
@@ -335,9 +343,12 @@ fn statement_row(line: &StatementLine, offset_east_minutes: i32) -> Node {
     }
     // The sign says which way the money went; a charge rounds up and a credit rounds down
     // (plan 6.4).
-    let amount = match line.direction {
-        Direction::Charge => format!("-{}", money::charge(line.amount_micro_dollars)),
-        Direction::Credit => format!("+{}", money::balance(line.amount_micro_dollars)),
+    let amount: Node = match line.direction {
+        Direction::Charge => text(format!("-{}", money::charge(line.amount_micro_dollars))),
+        Direction::Credit => el("span")
+            .class("amount-in")
+            .text(format!("+{}", money::balance(line.amount_micro_dollars)))
+            .into(),
     };
     el("tr")
         .child(
@@ -350,7 +361,7 @@ fn statement_row(line: &StatementLine, offset_east_minutes: i32) -> Node {
             el("td")
                 .class("num")
                 .attr("data-label", "Amount")
-                .text(amount),
+                .child(amount),
         )
         .into()
 }

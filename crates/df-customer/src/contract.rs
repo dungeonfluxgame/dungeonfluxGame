@@ -1299,7 +1299,7 @@ pub async fn a_data_check_holding_the_last_password_attempt_keeps_it_until_it_en
     use crate::DataProofResult;
     use std::{
         future::Future,
-        task::{Context, Poll, Waker},
+        task::{Context, Waker},
     };
     let harness = Harness::start(store).await;
     let (caller, _) = harness.verified_account("robin@example.test").await;
@@ -1307,7 +1307,10 @@ pub async fn a_data_check_holding_the_last_password_attempt_keeps_it_until_it_en
     for _ in 0..4 {
         let result = harness
             .service
-            .verify_data_proof(&caller, crate::Reauthentication::Password("wrong words here!"))
+            .verify_data_proof(
+                &caller,
+                crate::Reauthentication::Password("wrong words here!"),
+            )
             .await
             .unwrap();
         assert!(matches!(result, DataProofResult::NotReauthenticated));

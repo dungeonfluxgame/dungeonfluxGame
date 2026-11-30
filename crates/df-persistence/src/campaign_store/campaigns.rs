@@ -570,21 +570,20 @@ pub(super) async fn update_settings(
     }
     // A repeat of an operation that was applied answers as applied, whatever has changed since:
     // the receipt is read under the campaign row lock, before the revision is compared.
-    if let Some(receipt) = update.receipt {
-        if let Some((fingerprint, _)) = q::operation_result(
+    if let Some(receipt) = update.receipt
+        && let Some((fingerprint, _)) = q::operation_result(
             tx,
             "change_settings",
             actor,
             receipt.operation.as_bytes().as_slice(),
         )
         .await?
-        {
-            return if fingerprint == receipt.fingerprint {
-                Ok(())
-            } else {
-                refuse(Refusal::OperationConflict)
-            };
-        }
+    {
+        return if fingerprint == receipt.fingerprint {
+            Ok(())
+        } else {
+            refuse(Refusal::OperationConflict)
+        };
     }
     if update
         .expected_revision

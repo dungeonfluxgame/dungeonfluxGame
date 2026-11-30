@@ -126,6 +126,10 @@ pub enum ServeError {
     RulesetConflict,
     /// The engine would not start over the store it was given, so nothing was served.
     Engine(EngineRefusal),
+    /// The store holds a saved world that the content cannot stand under (the manifest or the
+    /// bible is missing or invalid, or the world is at a place the content does not supply): the
+    /// host does not start and change the world quietly.
+    Content(crate::world::content::ContentError),
 }
 
 /// Why the engine refused to start: the closed cause, the store's own refusal when that was it,
@@ -164,6 +168,7 @@ impl ServeError {
                 Some(RestoreError::AuthorityLost) => 70,
                 Some(RestoreError::NotRetained { .. }) | None => 66,
             },
+            Self::Content(_) => 66,
             _ => 1,
         }
     }
@@ -220,6 +225,12 @@ impl fmt::Display for ServeError {
             ),
             Self::Engine(refusal) => {
                 write!(formatter, "the engine did not start: {}", refusal.detail)
+            }
+            Self::Content(error) => {
+                write!(
+                    formatter,
+                    "the content cannot stand under the saved world: {error}"
+                )
             }
             #[cfg(not(feature = "dev-surfaces"))]
             Self::NoPlayerListener => {
@@ -390,6 +401,14 @@ pub async fn run_serve_until(
         }
     });
     state.record_line(shared_path_audit);
+    // The production host composes no world owner yet (the runner's S1 owner and the placement's
+    // composition do: `planning/in-host-runner.md` A18, `planning/runner-slices/F2-world-truth.md`
+    // section 6). Say so at start, so a host that cannot keep the world is never silent about it:
+    // every change of the world is refused `unavailable` until an owner is composed.
+    #[cfg(not(feature = "dev-surfaces"))]
+    state.record_line(
+        "WORLD owner none world_changes=refused reason=no_production_owner".to_owned(),
+    );
     state.record_line(state.playground().restore_line());
     // The phone's look and hero routes need the host's one look studio; the development host
     // starts it with its services routes.
@@ -835,6 +854,14 @@ async fn start_file_engine(
             Ok(Err(_)) | Err(_) => std::process::exit(73),
         };
     let store = opened.map_err(|error| ServeError::Engine(EngineRefusal::from(&error)))?;
+    // A saved world the content cannot supply is refused before the host listens: it is never
+    // started over and quietly changed.
+    if let crate::engine::commit::OpenOutcome::At(head) = &store.opened().outcome
+        && let Ok(world) = crate::world::document::WorldDocument::from_segments(&head.segments)
+    {
+        crate::world::content::check(state.playground().files(), &world)
+            .map_err(ServeError::Content)?;
+    }
     let started = crate::engine::routes::start_dev_engine(state, store, None, true)
         .map_err(|error| ServeError::Engine(EngineRefusal::from(&error)))?;
     let shared = started.shared();

@@ -195,6 +195,30 @@ async fn service_on(client: tokio_postgres::Client, role: &str) -> support::worl
 }
 
 impl World {
+    /// What the lot counts as charged back.
+    async fn charged_back(&self) -> i64 {
+        self.admin
+            .query_one(
+                "SELECT charged_back_micro_dollars FROM finance.funding_lot",
+                &[],
+            )
+            .await
+            .expect("charged back")
+            .get(0)
+    }
+
+    /// How many events of `kind` the journal copy holds.
+    async fn events_of(&self, kind: &str) -> i64 {
+        self.admin
+            .query_one(
+                "SELECT count(*) FROM finance.pending_event WHERE event_kind = $1",
+                &[&kind],
+            )
+            .await
+            .expect("events")
+            .get(0)
+    }
+
     /// `(actor_kind, reason, covered)` of every resolution row of `refund_ref`, oldest first.
     async fn resolutions(&self, refund_ref: &str) -> Vec<(String, String, i64)> {
         self.admin
@@ -612,7 +636,7 @@ fn a_partial_resolution_whose_acknowledgement_was_lost_applies_once() {
             .await
             .expect_err("the caller never reads the commit's reply");
         assert!(
-            !matches!(lost, df_finance::service::FinanceError::Dispute(_)),
+            !matches!(lost, df_finance::refunds::ReviewError::Refused(_)),
             "{lost:?}"
         );
         drop(lossy);
@@ -1054,6 +1078,15 @@ fn a_corrected_loss_that_cancelled_a_pending_refund_gives_it_back_as_credit() {
     });
 }
 
+fn facts_with<'a>(disputes: &'a [DisputeFact], refunds: &'a [RefundFact]) -> PaymentFacts<'a> {
+    PaymentFacts {
+        processors: &["fake"],
+        payment_ref: "pay_1",
+        disputes,
+        refunds,
+    }
+}
+
 fn dispute_facts(disputes: &[DisputeFact]) -> PaymentFacts<'_> {
     PaymentFacts {
         processors: &["fake"],
@@ -1064,7 +1097,7 @@ fn dispute_facts(disputes: &[DisputeFact]) -> PaymentFacts<'_> {
 }
 
 #[test]
-fn a_correction_its_loss_cannot_account_for_is_booked_and_reviewed_never_blocked() {
+fn a_correction_its_loss_cannot_account_for_is_booked_apart_and_reviewed_never_blocked() {
     support::run(async {
         let Some(world) = World::open().await else {
             return;
@@ -1075,24 +1108,32 @@ fn a_correction_its_loss_cannot_account_for_is_booked_and_reviewed_never_blocked
             .await
             .expect("purchase");
         let lot = world.lots_of(payer(1)).await[0];
-        let facts = |stage| {
-            [DisputeFact {
-                id: "dp_1".to_owned(),
-                micro_dollars: 15_000_000,
-                stage,
-            }]
+        let facts = |first: DisputeStage| {
+            [
+                DisputeFact {
+                    id: "dp_1".to_owned(),
+                    micro_dollars: 15_000_000,
+                    stage: first,
+                },
+                DisputeFact {
+                    id: "dp_2".to_owned(),
+                    micro_dollars: 3_000_000,
+                    stage: DisputeStage::Lost,
+                },
+            ]
         };
         service
             .settle_payment(None, &dispute_facts(&facts(DisputeStage::Lost)))
             .await
             .expect("lost");
-        // The ledger's dispute row says $2 more than its loss posting took (a record the loss's
-        // own parts cannot account for).
+        assert_eq!(world.charged_back().await, 18_000_000);
+        // The ledger's row of dp_1 says $2 more than its loss posting took (a record the loss's own
+        // parts cannot account for).
         world
             .seed(
                 "UPDATE finance.dispute \
                     SET disputed_micro_dollars = disputed_micro_dollars + 2000000 \
-                  WHERE dispute_ref LIKE 'loss:%'",
+                  WHERE dispute_ref = 'loss:pay_1:dp_1'",
             )
             .await;
         let released = facts(DisputeStage::Released);
@@ -1102,10 +1143,12 @@ fn a_correction_its_loss_cannot_account_for_is_booked_and_reviewed_never_blocked
                 .await
                 .expect("the payment settles");
         }
-        // The $15 comes back as credit; the $2 is booked as a recovered loss and reviewed.
-        assert_eq!(world.natural(2110, None, Some(lot), None).await, 20_000_000);
+        // dp_1's $15 comes back as credit; the $2 is a recovered loss in its own entry, reviewed.
+        assert_eq!(world.natural(2110, None, Some(lot), None).await, 17_000_000);
         assert_eq!(world.line_sum(5500).await, -2_000_000);
-        assert_eq!(world.entries_of("dispute_correction").await, 1);
+        assert_eq!(world.entries_of("dispute_correction").await, 2);
+        // dp_2's $3 is still what the lot counts as charged back: the $2 reduced nothing.
+        assert_eq!(world.charged_back().await, 3_000_000);
         assert_eq!(
             world.reviews().await,
             vec![(
@@ -1135,6 +1178,246 @@ fn a_correction_its_loss_cannot_account_for_is_booked_and_reviewed_never_blocked
         ));
         assert_eq!(world.reviews().await[0].3, "resolved");
         assert_eq!(world.owed().await, 0);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_correction_reopens_only_what_its_own_dispute_settled_never_an_operator_resolution() {
+    support::run(async {
+        let Some((world, mut service)) = funded_world().await else {
+            return;
+        };
+        let lot = world.lots_of(payer(1)).await[0];
+        // re_a absorbs $1 (review A), re_b absorbs $4 (review B); the table frees $15: $5 held back.
+        let refunds = [refund("re_a", 6_000_000), refund("re_b", 4_000_000)];
+        service
+            .settle_payment(None, &refund_facts(&refunds))
+            .await
+            .expect("refunds");
+        service
+            .withdraw_allocation(payer(1), world.session, operation(2))
+            .await
+            .expect("withdraw");
+        // An operator resolves B, releasing its $4: $1 stays held back, for A.
+        let mut operator = world.operator_service().await;
+        let reviews = operator
+            .open_account_reviews(payer(1))
+            .await
+            .expect("reviews");
+        let review_b = reviews
+            .iter()
+            .find(|review| review.refund_ref == "pay_1:re_b")
+            .expect("B");
+        operator
+            .resolve_account_review(review_b, resolution(91, 4_000_000, 4_000_000))
+            .await
+            .expect("resolve B");
+        let facts = |stage| {
+            [DisputeFact {
+                id: "dp_1".to_owned(),
+                micro_dollars: 15_000_000,
+                stage,
+            }]
+        };
+        // A $15 loss takes the $14 spendable and the $1 held back: it settles A, the only open one.
+        let lost = facts(DisputeStage::Lost);
+        service
+            .settle_payment(None, &facts_with(&lost, &refunds))
+            .await
+            .expect("lost");
+        assert_eq!(world.natural(2160, None, Some(lot), None).await, 0);
+        assert_eq!(
+            world.reviews().await,
+            vec![
+                ("pay_1:re_a".to_owned(), 1_000_000, 1_000_000, "resolved".to_owned()),
+                ("pay_1:re_b".to_owned(), 4_000_000, 4_000_000, "resolved".to_owned()),
+            ]
+        );
+        // The correction gives the $1 back to held-back and reopens A; the operator's B stays.
+        let released = facts(DisputeStage::Released);
+        service
+            .settle_payment(None, &facts_with(&released, &refunds))
+            .await
+            .expect("corrected");
+        assert_eq!(world.natural(2160, None, Some(lot), None).await, 1_000_000);
+        assert_eq!(
+            world.reviews().await,
+            vec![
+                ("pay_1:re_a".to_owned(), 1_000_000, 0, "open".to_owned()),
+                ("pay_1:re_b".to_owned(), 4_000_000, 4_000_000, "resolved".to_owned()),
+            ]
+        );
+        assert_eq!(
+            world.resolutions("pay_1:re_b").await,
+            vec![("operator".to_owned(), "operator_decision".to_owned(), 4_000_000)]
+        );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn an_older_build_s_dispute_loss_that_consumed_held_back_credit_is_repaired_in_its_transaction() {
+    support::run(async {
+        let Some((world, mut service, lot)) = refunded_world().await else {
+            return;
+        };
+        service
+            .withdraw_allocation(payer(1), world.session, operation(2))
+            .await
+            .expect("withdraw");
+        service
+            .open_dispute(lot, "fake", "dp_old", 15_000_000, 0)
+            .await
+            .expect("open");
+        // The previous binary closes the loss consuming the $7 held back without moving the review.
+        run_event(
+            &world,
+            Some((
+                "dispute_close",
+                json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "dp_old"}),
+            )),
+            |snapshot| {
+                let snapshot = parse_dispute_snapshot(snapshot)
+                    .expect("snapshot")
+                    .expect("lot");
+                let plan = df_commerce::dispute::plan_dispute_close(
+                    &snapshot,
+                    &df_commerce::dispute::DisputeCloseRequest {
+                        event_id: EventId::from_array([0xb5; 16]),
+                        entry_id: EntryId::from_array([0xb6; 16]),
+                        processor: "fake".to_owned(),
+                        dispute_ref: "dp_old".to_owned(),
+                        outcome: DisputeOutcome::Lost {
+                            disputed_micro_dollars: 15_000_000,
+                        },
+                        now_ms: support::attack::now_ms(),
+                    },
+                )
+                .expect("plan")
+                .expect("open dispute");
+                let mut event = event_json(&plan);
+                strip_changes(&mut event, "account_review_update");
+                strip_changes(&mut event, "account_review_resolution_insert");
+                event
+            },
+        )
+        .await
+        .expect("an older build's loss is accepted during a rollback window");
+        // The database settled the review by the dispute's name in the same transaction.
+        assert_eq!(world.natural(2160, None, Some(lot), None).await, 0);
+        assert_eq!(world.reviews().await[0].3, "resolved");
+        assert_eq!(
+            world.resolutions("pay_1:re_1").await,
+            vec![("system".to_owned(), "dispute_lost".to_owned(), 7_000_000)]
+        );
+        assert_eq!(world.events_of("held_back_reviews_repaired").await, 1);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn the_upgrade_repairs_a_lot_left_unbalanced_and_merges_per_booking_legacy_reviews() {
+    support::run(async {
+        let Some((world, mut service, lot)) = refunded_world().await else {
+            return;
+        };
+        service
+            .withdraw_allocation(payer(1), world.session, operation(2))
+            .await
+            .expect("withdraw");
+        service
+            .open_dispute(lot, "fake", "dp_1", 15_000_000, 0)
+            .await
+            .expect("open");
+        service
+            .close_dispute(
+                lot,
+                "fake",
+                "dp_1",
+                DisputeOutcome::Lost {
+                    disputed_micro_dollars: 15_000_000,
+                },
+            )
+            .await
+            .expect("lost");
+        // Put the lot back as a 0077-era build left it: the loss consumed the $7 held back and the
+        // review stayed open, raised per booking (`legacy:<entry>`).
+        world
+            .seed(
+                "DELETE FROM finance.account_review_resolution; \
+                 UPDATE finance.account_review SET resolved_micro_dollars = 0, status = 'open', \
+                        resolved_at_ms = NULL, refund_ref = 'legacy:' || repeat('ab', 16)",
+            )
+            .await;
+        world
+            .admin
+            .batch_execute(&format!(
+                "SELECT finance.merge_legacy_reviews('\\x{lot}'::bytea); \
+                 SELECT finance.repair_review_balance('\\x{cause}'::bytea, '\\x{lot}'::bytea, NULL, 'upgrade_0080')",
+                lot = lot.hex(),
+                cause = "cd".repeat(16),
+            ))
+            .await
+            .expect("the upgrade's merge and repair");
+        // One review for the payment, settled for the loss that consumed the held-back credit.
+        assert_eq!(
+            world.reviews().await,
+            vec![
+                ("legacy:".to_owned() + &"ab".repeat(16), 7_000_000, 7_000_000, "resolved".to_owned()),
+                ("legacy:pay_1".to_owned(), 7_000_000, 7_000_000, "resolved".to_owned()),
+            ]
+        );
+        assert_eq!(
+            world.resolutions("legacy:pay_1").await,
+            vec![("system".to_owned(), "dispute_lost".to_owned(), 7_000_000)]
+        );
+        assert_eq!(world.events_of("held_back_reviews_repaired").await, 2);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_refund_that_grows_after_an_older_build_booked_it_keeps_the_payment_s_one_review() {
+    support::run(async {
+        let Some((world, mut service)) = funded_world().await else {
+            return;
+        };
+        let lot = world.lots_of(payer(1)).await[0];
+        // The previous binary booked $12 of re_1 (its journal names only the payment).
+        run_event(
+            &world,
+            Some((
+                "dispute_open",
+                json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "pay_1:old"}),
+            )),
+            |snapshot| {
+                let mut event = absorbed_refund(snapshot, "pay_1:old");
+                strip_changes(&mut event, "account_review_insert");
+                for change in event["changes"].as_array_mut().expect("changes") {
+                    change["row"]
+                        .as_object_mut()
+                        .expect("row")
+                        .remove("held_back_owed_micro_dollars");
+                }
+                event
+            },
+        )
+        .await
+        .expect("older build's posting");
+        // After the rollout the same refund is seen at $12, then grown to $14.
+        for amount in [12_000_000, 14_000_000] {
+            service
+                .settle_payment(None, &refund_facts(&[refund("re_1", amount)]))
+                .await
+                .expect("refund");
+        }
+        assert_eq!(
+            world.reviews().await,
+            vec![("legacy:pay_1".to_owned(), 9_000_000, 0, "open".to_owned())]
+        );
+        assert_eq!(world.owed().await, 9_000_000);
+        assert_eq!(world.entries_of("external_refund").await, 2);
         world.finish().await;
     });
 }
@@ -1559,6 +1842,7 @@ fn lot_json(owed: Value, reviews: Value) -> Value {
     }
     json!({
         "lot": lot, "available": 0, "frozen": 0, "held_back": 0, "reviews": reviews,
+        "dispute_settlements": [],
         "allocations": [], "refund_lots": [], "dispute": null, "payment_state": null,
     })
 }

@@ -470,6 +470,10 @@ pub enum EntryKind {
     DisputeLost,
     /// A compensating entry for a dispute loss that was corrected after it was booked.
     DisputeCorrection,
+    /// Cash a corrected dispute gave back that its loss's own parts do not account for, booked to
+    /// the chargeback-loss expense apart from the correction (#1974 round 5): it leaves the lot's
+    /// counters alone and raises a review.
+    DisputeRecovery,
     ChargebackRecovery,
     PromotionalExpiry,
     PromotionalForfeit,
@@ -515,6 +519,7 @@ impl EntryKind {
             Self::DisputeWon => "dispute_won",
             Self::DisputeLost => "dispute_lost",
             Self::DisputeCorrection => "dispute_correction",
+            Self::DisputeRecovery => "dispute_recovery",
             Self::ChargebackRecovery => "chargeback_recovery",
             Self::PromotionalExpiry => "promotional_expiry",
             Self::PromotionalForfeit => "promotional_forfeit",

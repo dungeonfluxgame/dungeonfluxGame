@@ -78,7 +78,8 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
     } else {
         table_panel(screen, view)
     };
-    page = page.child(body);
+    // What the table is doing is the page's one lit surface.
+    page = page.child(el("div").class("table-status").child(body));
     if let TableSync::Unconfirmed(_) = screen.sync {
         let mut unconfirmed = panel("We couldn't confirm that.");
         if let Some(block) = screen.replay_block {
@@ -270,17 +271,12 @@ fn links_panel(screen: &PlayScreen, view: &GameLaunchView, panel: Element) -> El
     if view.join_url.is_none() && view.room_code.is_none() {
         return panel;
     }
-    panel = panel.child(el("h3").text("Players join from their phones"));
-    if let Some(data_url) = view.join_qr.as_ref().and_then(qr_svg_data_url) {
-        panel = panel.child(
-            el("img")
-                .class("qr")
-                .attr("src", data_url)
-                .attr("alt", "QR code for the phone join link"),
-        );
-    }
+    // The phone join: the words (and the link for anyone who cannot scan), then the code to scan.
+    let mut words = el("div")
+        .class("phone-join-words")
+        .child(el("h3").text("Players join from their phones"));
     if let Some(join_url) = &view.join_url {
-        panel = panel.child(
+        words = words.child(
             el("p").child(
                 el("a")
                     .class("join-link")
@@ -292,9 +288,18 @@ fn links_panel(screen: &PlayScreen, view: &GameLaunchView, panel: Element) -> El
         );
     }
     if let Some(code) = &view.room_code {
-        panel = panel.child(el("p").class("room-code").text(format!("Room code {code}")));
+        words = words.child(el("p").class("room-code").text(format!("Room code {code}")));
     }
-    panel
+    let mut join = el("div").class("phone-join").child(words);
+    if let Some(data_url) = view.join_qr.as_ref().and_then(qr_svg_data_url) {
+        join = join.child(
+            el("img")
+                .class("qr")
+                .attr("src", data_url)
+                .attr("alt", "QR code for the phone join link"),
+        );
+    }
+    panel.child(join)
 }
 
 /// One line about how the story's start is going, under a ready table.

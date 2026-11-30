@@ -1795,10 +1795,16 @@ impl Model {
                     screen.export = Submit::Idle;
                     screen.export_download = ExportDownload::Waiting;
                     screen.export_password.clear();
-                    vec![Effect::DownloadFile {
-                        filename: document.filename,
-                        content: document.document,
-                    }]
+                    // The operation id is spent on this copy: a lost answer would be asked for
+                    // again under it, but the next deliberate download is a new action.
+                    screen.export_operation = Remote::Loading;
+                    vec![
+                        Effect::DownloadFile {
+                            filename: document.filename,
+                            content: document.document,
+                        },
+                        self.issue_operation(OperationSlot::Primary),
+                    ]
                 }
                 Err(error) => {
                     screen.export = Submit::Refused(error);

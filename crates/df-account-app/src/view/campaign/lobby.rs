@@ -1,6 +1,6 @@
 //! Owner decision 2026-10-26: the website owns membership and funding; the game owns its room.
 
-use super::{actions, is_busy, panel, pill};
+use super::{actions, is_busy, lit_panel, panel, pill};
 #[cfg(test)]
 #[path = "funding_tests.rs"]
 mod funding_tests;
@@ -41,7 +41,7 @@ pub(in crate::view) fn lobby(screen: &LobbyScreen, _offset_east_minutes: i32) ->
 /// The way on to the table page, open to everyone and never held back by a blocker (a table that
 /// cannot open says why there); the host may also cancel a lobby that has not started.
 fn table_panel(lobby: &LobbyView, session_id: &str, busy: bool) -> Element {
-    let mut table = panel("The table");
+    let mut table = lit_panel("The table");
     if lobby.can_manage && is_open(lobby) && !lobby.start_blockers.is_empty() {
         table = table.child(blockers_list(&lobby.start_blockers));
     }

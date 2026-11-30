@@ -26,7 +26,7 @@ use df_account_app::{
         PolicyDenial, Reason, StartView,
     },
 };
-use df_customer::{DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportUpload};
+use df_customer::{DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportPage, ExportUpload};
 use df_types::{AccountId, CampaignId, CheckoutId, OperationId, SessionId};
 
 /// Why a port call did not produce its value. Maps one to one onto the API envelope.
@@ -840,16 +840,41 @@ pub trait AssetsPort: Send + Sync + 'static {
 /// A request for a copy of an account's data, as the store recorded it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExportJob {
+    /// Where the copy stands: `Requested` until it is prepared, `Ready` when it can be downloaded.
     pub status: ExportStatus,
     /// When the job was recorded, in milliseconds since the epoch.
     pub requested_at_ms: Option<u64>,
 }
+
+/// The most pages of statement lines, and of generated media, one copy reads. A copy that needs
+/// more is refused, never cut; whoever prepares a copy reads the same pages the download does.
+pub const EXPORT_PAGE_LIMIT: usize = 200;
 
 /// One reserved download slot, named by the row the reservation created.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExportReservation {
     /// An id unique to the reservation within its account.
     pub id: String,
+}
+
+/// The most times one operation id may be served again after its first download: a response
+/// that was lost on the way can be fetched again under the same operation id without spending
+/// another slot, but a file cannot be fetched for free without limit.
+pub const MAXIMUM_DOWNLOAD_REPLAYS: u32 = 2;
+
+/// The answer to asking, atomically, for one download.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DownloadAdmission {
+    /// A data action was spent for this operation id and the reservation names it. If the copy
+    /// cannot be prepared the caller gives it back with `release_export_download`.
+    Reserved(ExportReservation),
+    /// This operation id already holds a reservation (a repeat after a lost or cancelled
+    /// response): nothing was spent, and nothing is ever released for it, because the slot was
+    /// spent for the first answer.
+    Replayed(ExportReservation),
+    /// The quota is used up, or the operation id has been served `MAXIMUM_DOWNLOAD_REPLAYS`
+    /// times already: nothing was spent.
+    QuotaExhausted,
 }
 
 /// The answer to asking, atomically, for a copy of an account's data.
@@ -913,14 +938,18 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         async { Err(PortError::Unavailable) }
     }
 
-    /// Reserves one data action for a download, atomically: `Some(reservation)` when the quota had
-    /// room and one was spent, `None` (nothing spent) when it is used up. The reservation names
-    /// exactly the row this call created.
+    /// Reserves one data action for a download, atomically, keyed by the download's operation id.
+    /// A new operation id with room in the quota spends one and returns `Reserved`; an operation
+    /// id that already holds a reservation returns `Replayed` with the same reservation and spends
+    /// nothing (at most `MAXIMUM_DOWNLOAD_REPLAYS` times); a used-up quota is `QuotaExhausted`.
+    /// A reservation that was released frees its operation id to reserve again. The reservation
+    /// names exactly the row that spent the slot.
     fn admit_export_download(
         &self,
         _account: AccountId,
+        _operation: OperationId,
         _quota: DataQuota,
-    ) -> impl Future<Output = PortResult<Option<ExportReservation>>> + Send {
+    ) -> impl Future<Output = PortResult<DownloadAdmission>> + Send {
         async { Err(PortError::Unavailable) }
     }
 
@@ -936,30 +965,42 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         async { Err(PortError::Unavailable) }
     }
 
-    /// The character templates the account owns, as their stored data (not labels made from ids).
-    /// An adapter that cannot supply real template data must refuse.
+    /// One page of the character templates the account owns, as their stored data (not labels
+    /// made from ids), in a stable order. At most `limit` records come back, with the cursor for
+    /// the next page, so a caller bounds what it holds before it checks the copy's size. An
+    /// adapter that cannot supply real template data must refuse.
     fn character_templates(
         &self,
         _account: AccountId,
-    ) -> impl Future<Output = PortResult<Vec<ExportCharacter>>> + Send {
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> impl Future<Output = PortResult<ExportPage<ExportCharacter>>> + Send {
         async { Err(PortError::Unavailable) }
     }
 
-    /// For each campaign the account belongs to, the entries of its record that the account's own
-    /// audience may read: never other people's private notes, hidden game-master state or anything
-    /// operator-only. An adapter that cannot filter by audience must refuse.
+    /// One page of the campaigns the account belongs to, each with the entries of its record that
+    /// the account's own audience may read: never other people's private notes, hidden
+    /// game-master state or anything operator-only. Ordered by campaign, then entry; `limit`
+    /// counts entries (a campaign with none counts one), so a campaign with many entries spans
+    /// pages, appearing again on the next page with the following entries, and the caller joins
+    /// them. An adapter that cannot filter by audience must refuse.
     fn campaign_excerpts(
         &self,
         _account: AccountId,
-    ) -> impl Future<Output = PortResult<Vec<ExportCampaignExcerpt>>> + Send {
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> impl Future<Output = PortResult<ExportPage<ExportCampaignExcerpt>>> + Send {
         async { Err(PortError::Unavailable) }
     }
 
-    /// The files the account uploaded. Generated media is not an upload (see `AssetsPort`).
+    /// One page (at most `limit`) of the files the account uploaded, in a stable order. Generated
+    /// media is not an upload (see `AssetsPort`).
     fn owned_uploads(
         &self,
         _account: AccountId,
-    ) -> impl Future<Output = PortResult<Vec<ExportUpload>>> + Send {
+        _cursor: Option<&str>,
+        _limit: usize,
+    ) -> impl Future<Output = PortResult<ExportPage<ExportUpload>>> + Send {
         async { Err(PortError::Unavailable) }
     }
 }

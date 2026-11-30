@@ -36,6 +36,7 @@
 //! The dev CLI's `world` verbs are these routes.
 
 pub mod book;
+pub mod content;
 #[cfg(feature = "dev-surfaces")]
 pub mod cli;
 #[cfg(not(feature = "dev-surfaces"))]
@@ -93,6 +94,8 @@ use df_content::world_bible::clamp_quote;
 
 use crate::state::AppState;
 
+#[cfg(test)]
+mod content_tests;
 #[cfg(test)]
 mod document_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]

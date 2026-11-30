@@ -334,11 +334,17 @@ impl Hosted {
                 .map_err(|_| OpenError::TableOrigin)?,
             None => df_portal::app_api::TableOrigin::none(),
         };
+        let assets = crate::account_records::Assets::new(
+            Connection::open(&config.database, &config.transport)
+                .await
+                .map_err(|_| OpenError::Database)?,
+        );
         let extras = crate::account_records::Extras::new(
             Connection::open(&config.database, &config.transport)
                 .await
                 .map_err(|_| OpenError::Database)?,
         );
+        extras.connect_readers(finance.clone(), assets.clone());
         let export_preparer = extras.spawn_preparer(std::time::Duration::from_secs(30));
         finance.connect_campaigns(&campaigns);
         campaigns.connect_finance(finance.clone());
@@ -347,11 +353,7 @@ impl Hosted {
             placement: crate::table_placement_stub::HostedPlacement::new(Arc::clone(&campaigns)),
             campaigns,
             checkout,
-            assets: crate::account_records::Assets::new(
-                Connection::open(&config.database, &config.transport)
-                    .await
-                    .map_err(|_| OpenError::Database)?,
-            ),
+            assets,
             extras,
             unavailable: crate::ports::Refusing,
         });

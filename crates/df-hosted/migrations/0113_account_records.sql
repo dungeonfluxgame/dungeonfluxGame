@@ -18,7 +18,11 @@ CREATE TABLE hosted.data_export_request (
         REFERENCES accounts.account (account_id) ON DELETE CASCADE,
     operation_id bytea NOT NULL CHECK (octet_length(operation_id) = 16),
     requested_at_ms bigint NOT NULL CHECK (requested_at_ms >= 0),
-    prepared_at_ms bigint CHECK (prepared_at_ms >= requested_at_ms)
+    prepared_at_ms bigint CHECK (prepared_at_ms >= requested_at_ms),
+    -- A preparation that fails waits longer each time, so a job that cannot be prepared never
+    -- keeps the others from being tried.
+    prepare_failures integer NOT NULL DEFAULT 0 CHECK (prepare_failures >= 0),
+    next_prepare_at_ms bigint NOT NULL DEFAULT 0 CHECK (next_prepare_at_ms >= 0)
 );
 
 -- The email-choice operations already applied, with the choice each carried, so an older retry of
@@ -62,6 +66,13 @@ CREATE TABLE hosted.data_action (
     account_id bytea NOT NULL CHECK (octet_length(account_id) = 16)
         REFERENCES accounts.account (account_id) ON DELETE CASCADE,
     kind text NOT NULL CHECK (kind IN ('request', 'download')),
-    at_ms bigint NOT NULL CHECK (at_ms >= 0)
+    at_ms bigint NOT NULL CHECK (at_ms >= 0),
+    -- A download is reserved under the operation id of its request; a repeat of that id is served
+    -- again (at most a few times) without spending another slot.
+    operation_id bytea CHECK (operation_id IS NULL OR octet_length(operation_id) = 16),
+    replays integer NOT NULL DEFAULT 0 CHECK (replays >= 0),
+    CHECK (kind = 'download' OR operation_id IS NULL)
 );
+CREATE UNIQUE INDEX data_action_operation ON hosted.data_action (account_id, operation_id)
+    WHERE operation_id IS NOT NULL;
 CREATE INDEX data_action_account ON hosted.data_action (account_id, at_ms);

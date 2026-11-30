@@ -221,6 +221,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 restore_credit_micro_dollars: correction.credit,
                 restore_held_back_micro_dollars: correction.held_back,
                 unbooked_micro_dollars: correction.unbooked,
+                unbooked_entry_id: EntryId::from_array(next()?),
                 restore_loss_micro_dollars: correction.loss,
                 now_ms,
             };
@@ -595,7 +596,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                    FROM finance.journal_entry e \
                    JOIN finance.journal_line l ON l.entry_id = e.entry_id \
                    JOIN finance.account_key k ON k.key_id = l.key_id \
-                  WHERE e.kind = 'dispute_correction' AND e.external_ref = $1 \
+                  WHERE e.kind IN ('dispute_correction', 'dispute_recovery') \
+                    AND e.external_ref = $1 \
                     AND (k.lot_id = $2 OR k.code = 5500) \
                   GROUP BY k.code",
                 &[&format!("{processor}|{reference}"), &lot_bytes],

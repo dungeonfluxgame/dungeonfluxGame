@@ -71,7 +71,7 @@ pub use dev_outbox::{DevOutbox, MAXIMUM_OUTBOX_MESSAGES, OutboxEntry};
 pub use df_auth::password_policy::PasswordRefusal;
 pub use email::{LinkStyle, MailPurpose, Message, utc_date};
 pub use export::{
-    DataProofResult, DataQuota, ExportBudget, ExportCampaignExcerpt, ExportCharacter,
+    DataProofResult, DataQuota, ExportBudget, ExportCampaignExcerpt, ExportCharacter, ExportPage,
     ExportDirection, ExportExcerptEntry, ExportGeneratedMedia, ExportQuantity, ExportSections,
     ExportUpload, ExportUsageLine, MAXIMUM_RECORD_TEXT_BYTES, MAXIMUM_SECTION_RECORDS,
     SectionError, VerifiedDataProof,

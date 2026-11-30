@@ -22,54 +22,70 @@ pub(in crate::view) fn settings(screen: &SettingsScreen, model: &Model) -> Node 
         .into()
 }
 
-/// One page for the account. Sign-in and security come first, so on a phone they are not buried
-/// under preferences; on a wide screen they are the left column and the profile and choices the
-/// right. Numbers and closing the account follow, full width.
+/// One page for the account, one row per subject: what the row is about on the left, what you can
+/// do on the right (stacked on a phone). Sign-in and security come first, so on a phone they are
+/// not buried under preferences; the profile and choices follow, then the numbers, and closing the
+/// account last.
 fn settings_content(screen: &SettingsScreen, settings: &SettingsView, model: &Model) -> Node {
     let has_password = settings
         .sign_in_methods
         .contains(&crate::wire::SignInMethod::Password);
-    let mut security = el("div")
-        .class("settings-column")
+    let mut rows = el("div")
+        .class("settings")
         .child(sign_in_methods(settings, model));
     if has_password {
-        security = security.child(password_section(screen));
+        rows = rows.child(password_section(screen));
     }
-    security = security.child(devices_section(screen, settings, model.offset_east_minutes));
+    rows = rows.child(devices_section(screen, settings, model.offset_east_minutes));
     if has_password {
-        security = security.child(email_section(screen));
+        rows = rows.child(email_section(screen));
     }
-    el("div")
-        .class("settings")
-        .child(
-            el("div")
-                .class("cols cols-2 settings-columns")
-                .child(security)
-                .child(
-                    el("div")
-                        .class("settings-column")
-                        .child(profile_section(screen, settings, model.offset_east_minutes))
-                        .child(preferences_section(screen))
-                        .child(export_section(screen, settings))
-                        .child(tokens_section()),
-                ),
-        )
+    rows.child(profile_section(screen, settings, model.offset_east_minutes))
+        .child(preferences_section(screen))
+        .child(export_section(screen, settings))
+        .child(tokens_section())
         .child(stats_section(screen))
         .child(close_section(screen, settings))
         .into()
 }
 
-fn tokens_section() -> Element {
+/// One row of the account page: its title and an optional sentence about it, then `body`.
+fn settings_section(
+    class: &str,
+    id: &str,
+    title: &str,
+    intro: Option<&str>,
+    body: Element,
+) -> Element {
+    let mut about = el("div")
+        .class("settings-about")
+        .child(el("h2").attr("id", id.to_owned()).text(title));
+    if let Some(intro) = intro {
+        about = about.child(el("p").text(intro));
+    }
     el("section")
-        .class("panel settings-section")
-        .attr("aria-labelledby", "tokens-title")
-        .child(el("h2").attr("id", "tokens-title").text("Developer tokens"))
-        .child(el("p").text(copy::DEVELOPER_TOKENS_INTRO))
-        .child(crate::view::link(
+        .class(class)
+        .attr("aria-labelledby", id.to_owned())
+        .child(about)
+        .child(body)
+}
+
+fn settings_body() -> Element {
+    el("div").class("settings-body")
+}
+
+fn tokens_section() -> Element {
+    settings_section(
+        "settings-section",
+        "tokens-title",
+        "Developer tokens",
+        Some(copy::DEVELOPER_TOKENS_INTRO),
+        settings_body().child(crate::view::link(
             "Manage developer tokens",
             crate::route::Route::DeveloperTokens,
             "btn btn-outline",
-        ))
+        )),
+    )
 }
 
 /// The sign-in methods in plain words; the account is never described by a method it lacks.
@@ -131,18 +147,10 @@ fn sign_in_methods(settings: &SettingsView, model: &Model) -> Element {
     use crate::wire::SignInMethod;
     let linked = settings.sign_in_methods.contains(&SignInMethod::Google);
     let password = settings.sign_in_methods.contains(&SignInMethod::Password);
-    let mut section = el("section")
-        .class("panel settings-section")
-        .attr("aria-labelledby", "sign-in-methods-title")
-        .child(
-            el("h2")
-                .attr("id", "sign-in-methods-title")
-                .text("Sign-in methods"),
-        )
-        .child(facts(vec![fact(
-            "You sign in with",
-            sign_in_method_names(settings),
-        )]));
+    let mut section = settings_body().child(facts(vec![fact(
+        "You sign in with",
+        sign_in_method_names(settings),
+    )]));
     if linked {
         section = section.child(el("p").text("Google is linked to your account."));
         if google::enabled(model) {
@@ -193,7 +201,13 @@ fn sign_in_methods(settings: &SettingsView, model: &Model) -> Element {
             ),
         );
     }
-    section
+    settings_section(
+        "settings-section",
+        "sign-in-methods-title",
+        "Sign-in methods",
+        None,
+        section,
+    )
 }
 
 fn form_section(
@@ -203,15 +217,17 @@ fn form_section(
     success: Option<&str>,
     form_node: Node,
 ) -> Element {
-    let mut section = el("section")
-        .class("panel settings-section")
-        .attr("aria-labelledby", id.to_owned())
-        .child(el("h2").attr("id", id.to_owned()).text(title))
-        .child(el("p").text(intro));
+    let mut body = settings_body();
     if let Some(success) = success {
-        section = section.child(status_line(success));
+        body = body.child(status_line(success));
     }
-    section.child(form_node)
+    settings_section(
+        "settings-section",
+        id,
+        title,
+        Some(intro),
+        body.child(form_node),
+    )
 }
 
 fn email_section(screen: &SettingsScreen) -> Element {
@@ -350,11 +366,16 @@ fn export_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
         .export_view
         .as_ref()
         .map_or(ExportStatus::NotRequested, |view| view.status);
-    let mut section = el("section")
-        .class("panel settings-section")
-        .attr("aria-labelledby", "export-title")
-        .child(el("h2").attr("id", "export-title").text("Download my data"))
-        .child(el("p").text("We prepare a copy of your account data for you to download."));
+    let export_row = |body: Element| {
+        settings_section(
+            "settings-section",
+            "export-title",
+            "Download my data",
+            Some("We prepare a copy of your account data for you to download."),
+            body,
+        )
+    };
+    let mut section = settings_body();
     if status == ExportStatus::Requested {
         if screen.export_check_failed {
             section = section.child(note_line(copy::EXPORT_CHECK_FAILED));
@@ -371,7 +392,7 @@ fn export_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
                 false,
             )));
         }
-        return section;
+        return export_row(section);
     }
     let password_check: Node = if settings
         .sign_in_methods
@@ -424,19 +445,15 @@ fn export_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
         }
         ExportDownload::Idle | ExportDownload::Waiting => {}
     }
-    section.child(note_line(note)).child(download)
+    export_row(section.child(note_line(note)).child(download))
 }
 
 fn profile_section(screen: &SettingsScreen, settings: &SettingsView, offset: i32) -> Element {
-    let mut profile = el("section")
-        .class("panel settings-section")
-        .attr("aria-labelledby", "profile-title")
-        .child(el("h2").attr("id", "profile-title").text("Profile"))
-        .child(account_facts(settings, offset));
+    let mut profile = settings_body().child(account_facts(settings, offset));
     if screen.is_profile_saved {
         profile = profile.child(status_line("Display name saved."));
     }
-    profile.child(
+    let profile = profile.child(
         form(Form::Profile, "Profile")
             .child(error_summary(screen.profile.error()))
             .child(text_field(
@@ -456,6 +473,13 @@ fn profile_section(screen: &SettingsScreen, settings: &SettingsView, offset: i32
                 "Saving display name",
                 screen.profile.is_sending(),
             )),
+    );
+    settings_section(
+        "settings-section",
+        "profile-title",
+        "Profile",
+        Some("Who you are to the people at your tables."),
+        profile,
     )
 }
 
@@ -497,15 +521,7 @@ fn devices_section(
             )))
             .into()
     });
-    let mut devices = el("section")
-        .class("panel settings-section")
-        .attr("aria-labelledby", "devices-title")
-        .child(
-            el("h2")
-                .attr("id", "devices-title")
-                .text("Signed-in devices"),
-        )
-        .child(error_summary(screen.revoke.error()));
+    let mut devices = settings_body().child(error_summary(screen.revoke.error()));
     devices = if settings.sessions.is_empty() {
         devices.child(el("p").text("No devices are listed."))
     } else {
@@ -541,7 +557,13 @@ fn devices_section(
                 )),
         );
     }
-    devices
+    settings_section(
+        "settings-section",
+        "devices-title",
+        "Signed-in devices",
+        None,
+        devices,
+    )
 }
 
 fn blocker_words(blocker: &ClosureBlocker) -> String {
@@ -569,10 +591,7 @@ fn blocker_words(blocker: &ClosureBlocker) -> String {
 
 fn close_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
     let error = screen.close.error();
-    let mut close = el("section")
-        .class("panel panel-warn settings-section settings-close")
-        .attr("aria-labelledby", "close-title")
-        .child(el("h2").attr("id", "close-title").text("Close your account"))
+    let mut close = settings_body()
         .child(el("p").text("Before you decide, this is what closing does:"))
         .child(
             el("ul")
@@ -603,7 +622,7 @@ fn close_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
                 ),
             );
     }
-    close.child(
+    let close = close.child(
         form(Form::Close, "Close your account")
             .child(close_summary(error))
             .child(checkbox(
@@ -630,6 +649,13 @@ fn close_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
                     )
                 }
             }),
+    );
+    settings_section(
+        "settings-section settings-close",
+        "close-title",
+        "Close your account",
+        None,
+        close,
     )
 }
 
@@ -689,15 +715,7 @@ fn close_password_field(screen: &SettingsScreen, error: Option<ApiError>) -> Nod
 
 /// The play numbers a customer reads at a glance, with the rest behind a details disclosure.
 fn stats_section(screen: &SettingsScreen) -> Element {
-    el("section")
-        .class("panel settings-section")
-        .attr("aria-labelledby", "stats-title")
-        .child(
-            el("h2")
-                .attr("id", "stats-title")
-                .text("Your play in numbers"),
-        )
-        .child(remote(&screen.stats, "Loading your numbers", |stats| {
+    let body = settings_body().child(remote(&screen.stats, "Loading your numbers", |stats| {
             let hours = |seconds: u64| format!("{:.1}", seconds as f64 / 3600.0);
             let item = |label: &str, value: String| {
                 el("div")
@@ -741,5 +759,12 @@ fn stats_section(screen: &SettingsScreen) -> Element {
                         .child(more),
                 )
                 .into()
-        }))
+    }));
+    settings_section(
+        "settings-section",
+        "stats-title",
+        "Your play in numbers",
+        None,
+        body,
+    )
 }

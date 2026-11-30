@@ -3,7 +3,7 @@
 use super::submit_control;
 use crate::view::{
     ButtonKind, InputKind, TextField, button, credit_tabs, error_summary, failed, form, link, page,
-    remote, text_field,
+    remote, tabbed_page, text_field,
 };
 use crate::{
     copy, money,
@@ -14,13 +14,13 @@ use crate::{
 };
 
 pub(in crate::view) fn add_credit(screen: &CreditForm) -> Node {
-    page(
+    tabbed_page(
+        credit_tabs(&Route::AddCredit),
         "Add credit",
         Some(
             "Credit pays for table time, narration and pictures when you play. You pay on a secure payment page, then come back here.",
         ),
     )
-    .child(credit_tabs(&Route::AddCredit))
     .child(remote(&screen.offers, "Loading amounts", |offers| {
         credit_form(screen, offers)
     }))
@@ -100,32 +100,41 @@ fn credit_form(screen: &CreditForm, offers: &CreditOffers) -> Node {
         ),
         (None, _) => "Choose an amount to see the credit you receive.".to_owned(),
     };
+    // The choice on the left; on the right, lit, what it buys and the one button that pays for it.
     body.child(
         form(Form::Credit, "Add credit")
-            .child(error_summary(screen.submit.error()))
-            .child(reference_warning(screen))
-            .child(amounts)
-            .child(custom)
-            .child(methods)
             .child(
-                el("p")
-                    .class("receive")
-                    .attr("role", "status")
-                    .attr("aria-live", "polite")
-                    .text(receive),
+                el("div")
+                    .class("credit-choose")
+                    .child(error_summary(screen.submit.error()))
+                    .child(reference_warning(screen))
+                    .child(amounts)
+                    .child(custom)
+                    .child(methods),
             )
-            // TODO(B): the exact tax and total come with the processor port; until then the
-            // checkout page shows them.
-            .child(el("p").class("fine").text("Tax, if any, is shown at checkout."))
-            .child(el("p").class("fine").text(
-                "Credit is for your own use and cannot be transferred to another person. Eligible unused credit can be refunded to the card you paid with.",
-            ))
-            .child(submit_control(
-                &screen.operation,
-                "Continue to payment",
-                "Opening the payment page",
-                screen.submit.is_sending(),
-            )),
+            .child(
+                el("div")
+                    .class("credit-total panel-lit")
+                    .child(
+                        el("p")
+                            .class("receive")
+                            .attr("role", "status")
+                            .attr("aria-live", "polite")
+                            .text(receive),
+                    )
+                    // TODO(B): the exact tax and total come with the processor port; until then the
+                    // checkout page shows them.
+                    .child(el("p").class("fine").text("Tax, if any, is shown at checkout."))
+                    .child(el("p").class("fine").text(
+                        "Credit is for your own use and cannot be transferred to another person. Eligible unused credit can be refunded to the card you paid with.",
+                    ))
+                    .child(submit_control(
+                        &screen.operation,
+                        "Continue to payment",
+                        "Opening the payment page",
+                        screen.submit.is_sending(),
+                    )),
+            ),
     )
     .into()
 }

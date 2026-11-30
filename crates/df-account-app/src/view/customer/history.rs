@@ -152,12 +152,12 @@ fn assets_content(screen: &AssetsScreen, rows: &[AssetRow], offset: i32) -> Node
     }
     let mut content = el("div").child(
         el("p")
-            .class("fine")
+            .class("fine asset-count")
             .text(format!("{} assets in total.", screen.total)),
     );
     content = content.child(
         el("ul")
-            .class("rows")
+            .class("asset-grid")
             .children(rows.iter().map(|row| asset_row(row, offset))),
     );
     if let Submit::Refused(error) = screen.more {
@@ -211,7 +211,7 @@ fn asset_row(row: &AssetRow, offset: i32) -> Node {
     let campaign = row.campaign_name.as_deref().unwrap_or("No campaign");
     let made = money::date_time(row.created_at_ms, offset);
     let mut title = el("span")
-        .class("row-title")
+        .class("asset-title")
         .text(copy::asset_kind_name(row.kind));
     if row.hold_state != AssetHoldState::Ready {
         title = title.text(" ").child(
@@ -220,11 +220,11 @@ fn asset_row(row: &AssetRow, offset: i32) -> Node {
                 .text(copy::asset_hold_name(row.hold_state)),
         );
     }
-    let mut item = el("li").class("asset-row").child(tile).child(
+    let mut item = el("li").class("asset-item").child(tile).child(
         el("div")
-            .class("row-main")
+            .class("asset-main")
             .child(title)
-            .child(el("span").class("row-meta").text(format!(
+            .child(el("span").class("asset-meta").text(format!(
                 "{campaign}. Made {made}. {}.",
                 money::file_size(row.size_bytes)
             ))),
@@ -236,7 +236,7 @@ fn asset_row(row: &AssetRow, offset: i32) -> Node {
             AssetKind::Music | AssetKind::Video => ("Play", "btn btn-outline btn-small"),
         };
         item = item.child(
-            el("div").class("row-actions").child(
+            el("div").class("asset-actions").child(
                 el("a")
                     .class(class)
                     .attr("href", url.clone())

@@ -115,3 +115,5 @@ library the resident judge reads names from must be that campaign's, not the sha
 surface allowlist (`development/production-routes.json`) naming which world routes exist (none today) and a
 `production_surface` test that the dev-only `/dev/world/*` routes stay absent; (6) table restore (#1957's rest) so a restart
 also finds the table. Until then the world is durable only on the dev host with `--engine-store`.
+
+Round 4: every world-changing route needs an operation id (replay answers the first result; another body under the id is `operation_reused`); a lost commit answer is `unconfirmed`. The production host composes no world owner yet (S1 and placement, `planning/in-host-runner.md` A18): it starts, refuses every world change `unavailable` and says so in a startup line.

@@ -712,10 +712,8 @@ END $$;
 -- The upgrade: a lot that already carries an unfunded external refund (booked to
 -- `refunds_of_consumed_service` by an older build) owes that much hold-back. Credit its table
 -- already returned to available after that refund (journal order), and still unspent, is moved to
--- held-back now, as the sweep would have; only the rest stays owed. One review row per payment
--- (`legacy:<payment>`): an older build's bookings name the payment, never the processor refund, so
--- the journal cannot tell one refund from another (an older build's posting after the upgrade
--- raises the same row, migration 0080). Each lot's backfill is its own journaled event (`held_back_backfilled` with a
+-- held-back now, as the sweep would have; only the rest stays owed. One review row per such
+-- refund entry. Each lot's backfill is its own journaled event (`held_back_backfilled` with a
 -- `held_back_backfill` entry, or `held_back_owed_backfilled` when nothing is left to move), so a
 -- replay of the journal sees it. A lot that already has a review row is never backfilled again.
 -- Only the migration runs it (no role is granted it).
@@ -737,15 +735,16 @@ DECLARE
 BEGIN
     INSERT INTO finance.authority_mark (txid, authority) VALUES (txid_current(), 'upgrade_0077');
     FOR r IN
-        SELECT s.lot_id, s.payment_ref, sum(jl.amount_micro_dollars)::bigint AS owed,
-               min(e.global_seq) AS first_seq
+        SELECT s.lot_id, sum(jl.amount_micro_dollars)::bigint AS owed, min(e.global_seq) AS first_seq,
+               jsonb_agg(jsonb_build_object('entry', encode(e.entry_id, 'hex'), 'micro', jl.amount_micro_dollars)
+                         ORDER BY e.global_seq) AS bookings
           FROM finance.journal_entry e
           JOIN finance.journal_line jl ON jl.entry_id = e.entry_id
           JOIN finance.account_key k ON k.key_id = jl.key_id AND k.code = 4190
           JOIN finance.processor_payment_state s ON e.external_ref = s.processor || '|' || s.payment_ref
          WHERE e.kind = 'external_refund' AND jl.amount_micro_dollars > 0
            AND NOT EXISTS (SELECT 1 FROM finance.account_review rv WHERE rv.lot_id = s.lot_id)
-         GROUP BY s.lot_id, s.payment_ref ORDER BY s.lot_id
+         GROUP BY s.lot_id ORDER BY s.lot_id
     LOOP
         SELECT * INTO v_lot FROM finance.funding_lot WHERE lot_id = r.lot_id FOR UPDATE;
         CONTINUE WHEN v_lot.held_back_owed_micro_dollars <> 0 OR v_lot.processor IS NULL;
@@ -765,11 +764,12 @@ BEGIN
         v_changes := jsonb_build_array(jsonb_build_object('kind', 'funding_lot_refund_update',
             'expected_revision', v_lot.revision,
             'row', jsonb_build_object('lot_id', '\x' || v_lot_hex, 'held_back_owed_micro_dollars', r.owed - v_held)))
-            || jsonb_build_array(jsonb_build_object('kind', 'account_review_insert', 'row', jsonb_build_object(
-                    'processor', v_lot.processor, 'refund_ref', 'legacy:' || r.payment_ref,
+            || coalesce((SELECT jsonb_agg(jsonb_build_object('kind', 'account_review_insert', 'row', jsonb_build_object(
+                    'processor', v_lot.processor, 'refund_ref', 'legacy:' || (b ->> 'entry'),
                     'payer_account_id', '\x' || v_payer_hex, 'lot_id', '\x' || v_lot_hex,
                     'reason', 'external_refund_over_available',
-                    'shortfall_micro_dollars', r.owed, 'raised_at_ms', v_now)));
+                    'shortfall_micro_dollars', (b ->> 'micro')::bigint, 'raised_at_ms', v_now)))
+                   FROM jsonb_array_elements(r.bookings) b), '[]'::jsonb);
         v_entries := '[]'::jsonb;
         IF v_held > 0 THEN
             v_changes := v_changes || jsonb_build_array(jsonb_build_object('kind', 'key_create', 'row', jsonb_build_object(

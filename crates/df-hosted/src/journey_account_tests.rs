@@ -13,6 +13,33 @@ async fn post(browser: &mut Browser, path: &str, body: Value) -> (StatusCode, Va
     browser.request("POST", path, body).await
 }
 
+/// An export preparer wired to the same readers the running service gives it: the ledger's
+/// statements and the generated media.
+async fn preparer_with_readers(fixture: &Fixture) -> crate::account_records::Extras {
+    let transport = df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly;
+    let accounts = df_persistence::account_store::PostgresAccountStore::open(
+        fixture.url.parse().unwrap(),
+        transport,
+        1,
+        df_persistence::account_closure::TimeoutPolicy::NotChecked,
+    )
+    .await
+    .unwrap();
+    let finance_connection = db(fixture).await;
+    finance_connection
+        .client
+        .batch_execute("SET ROLE df_finance")
+        .await
+        .unwrap();
+    let finance = crate::finance::Finance::new(finance_connection, accounts).unwrap();
+    let extras = crate::account_records::Extras::new(db(fixture).await);
+    extras.connect_readers(
+        finance,
+        crate::account_records::Assets::new(db(fixture).await),
+    );
+    extras
+}
+
 async fn db(fixture: &Fixture) -> Connection {
     Connection::open(
         &fixture.url.parse().unwrap(),
@@ -350,12 +377,11 @@ async fn every_account_page_answers_an_ordinary_customer_from_the_real_services(
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{exported}");
-        // The account has played, and nothing audience-scoped can be taken from its campaigns here:
-        // the copy is requested, not ready.
-        assert_eq!(exported["status"], "requested");
+        // Asking prepares the copy at once when every section can be read.
+        assert_eq!(exported["status"], "ready");
         assert_eq!(
             get(&mut browser, "/app/api/settings").await["export_status"],
-            "requested"
+            "ready"
         );
 
         // Another customer sees none of it.
@@ -716,8 +742,8 @@ async fn assets_are_listed_only_while_the_account_is_in_their_audience() {
 async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_section() {
     with_fixture(async |fixture| {
         let hosted = Hosted::open(fixture.config()).await.unwrap();
-        // A customer who has played: their campaigns have no audience-scoped record to take from
-        // here, so the copy cannot be completed and is never reported ready or delivered.
+        // A customer who has played: the copy takes what their own audience may read from each
+        // campaign (their membership and the session they played), and is delivered once prepared.
         let mut player = Browser::new(hosted.router());
         player.verified_as(fixture, "played@example.test").await;
         let campaign = create_bound_campaign(&mut player).await;
@@ -731,19 +757,26 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{requested}");
-        assert_eq!(requested["status"], "requested", "not ready: {requested}");
-        assert_eq!(
-            get(&mut player, "/app/api/settings").await["export_status"],
-            "requested"
-        );
+        assert_eq!(requested["status"], "ready", "{requested}");
         let operation = player.operation().await;
-        let (status, early) = post(
+        let (status, taken) = post(
             &mut player,
             "/app/api/settings/export/download",
             json!({"password": PASSWORD, "operation": operation}),
         )
         .await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{early}");
+        assert_eq!(status, StatusCode::OK, "{taken}");
+        let document: Value = serde_json::from_str(taken["document"].as_str().unwrap()).unwrap();
+        let excerpts = document["campaign_excerpts"].as_array().unwrap();
+        assert_eq!(excerpts.len(), 1, "{excerpts:?}");
+        assert_eq!(excerpts[0]["campaign_id"], campaign);
+        let entries = excerpts[0]["entries"].as_array().unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry["entry_id"].as_str().unwrap().starts_with("session-")),
+            "the session the account played in: {entries:?}"
+        );
 
         // A customer with no campaign: every section can be read, and the copy is complete.
         let mut browser = Browser::new(hosted.router());
@@ -905,7 +938,7 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
         assert_eq!(status, StatusCode::OK, "{again}");
         assert_eq!(again["status"], "requested");
         assert_eq!(count("data_action").await, 1, "asking again spends nothing");
-        let preparer = crate::account_records::Extras::new(db(fixture).await);
+        let preparer = preparer_with_readers(fixture).await;
         assert_eq!(preparer.prepare_waiting().await.unwrap(), 1);
         assert_eq!(preparer.prepare_waiting().await.unwrap(), 0);
         assert_eq!(
@@ -1006,7 +1039,17 @@ async fn provision_portal_roles() {
         let made = admin
             .client
             .batch_execute(
-                "SELECT pg_advisory_lock(7000021);                  DO $$ BEGIN                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_owner') THEN                      CREATE ROLE df_portal_owner NOLOGIN; END IF;                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_migrator') THEN                      CREATE ROLE df_portal_migrator LOGIN; END IF;                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_runtime') THEN                      CREATE ROLE df_portal_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE                        NOREPLICATION NOBYPASSRLS; END IF;                  END $$;                  SELECT pg_advisory_unlock(7000021)",
+                "SELECT pg_advisory_lock(7000021); \
+                 DO $$ BEGIN \
+                   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_owner') THEN \
+                     CREATE ROLE df_portal_owner NOLOGIN; END IF; \
+                   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_migrator') THEN \
+                     CREATE ROLE df_portal_migrator LOGIN; END IF; \
+                   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_runtime') THEN \
+                     CREATE ROLE df_portal_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE \
+                       NOREPLICATION NOBYPASSRLS; END IF; \
+                 END $$; \
+                 SELECT pg_advisory_unlock(7000021)",
             )
             .await;
         match made {
@@ -1151,7 +1194,10 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
         let transport = df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly;
         let open = async || Connection::open(&runtime_url, &transport).await.unwrap();
 
-        use df_portal::app_api::ports::{AccountExtrasPort, AssetsPort, ExportAdmission};
+        use df_portal::app_api::ports::{
+            AccountExtrasPort, AssetsPort, DownloadAdmission, ExportAdmission,
+            MAXIMUM_DOWNLOAD_REPLAYS,
+        };
         let sessions = crate::campaign_sessions::Sessions::new(open().await);
         let played = sessions.played_sessions(account, None, 10).await.unwrap();
         assert_eq!(
@@ -1168,11 +1214,14 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
         assert!(campaigns[0].is_host && campaigns[0].live_session.is_none());
 
         let extras = crate::account_records::Extras::new(open().await);
-        let templates = extras.character_templates(account).await.unwrap();
-        assert_eq!(templates.len(), 1, "the library is readable");
-        assert_eq!(templates[0].name, "Brindle");
-        let uploads = extras.owned_uploads(account).await.unwrap();
-        assert_eq!(uploads.len(), 1);
+        let templates = extras.character_templates(account, None, 10).await.unwrap();
+        assert_eq!(templates.records.len(), 1, "the library is readable");
+        assert_eq!(templates.records[0].name, "Brindle");
+        assert_eq!(templates.next_cursor, None);
+        let uploads = extras.owned_uploads(account, None, 10).await.unwrap();
+        assert_eq!(uploads.records.len(), 1);
+        let excerpts = extras.campaign_excerpts(account, None, 10).await.unwrap();
+        assert_eq!(excerpts.records.len(), 1, "the campaign the account hosts");
         let quota = df_customer::DataQuota {
             limit: 3,
             window_ms: 86_400_000,
@@ -1186,11 +1235,32 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
                 .unwrap(),
             ExportAdmission::Created(_)
         ));
-        let reservation = extras
-            .admit_export_download(account, quota)
+        let download = df_types::OperationId::from_bytes(&[0x83; 16]).unwrap();
+        let DownloadAdmission::Reserved(reservation) = extras
+            .admit_export_download(account, download, quota)
             .await
             .unwrap()
-            .expect("the allowance had room");
+        else {
+            panic!("the allowance had room");
+        };
+        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
+        // A repeat of the operation is served again without spending, at most twice.
+        for _ in 0..MAXIMUM_DOWNLOAD_REPLAYS {
+            assert_eq!(
+                extras
+                    .admit_export_download(account, download, quota)
+                    .await
+                    .unwrap(),
+                DownloadAdmission::Replayed(reservation.clone())
+            );
+        }
+        assert_eq!(
+            extras
+                .admit_export_download(account, download, quota)
+                .await
+                .unwrap(),
+            DownloadAdmission::QuotaExhausted
+        );
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
         // The slot a reservation took is given back by that reservation only: once, and never
         // another's.

@@ -95,7 +95,7 @@ fn top_bar(model: &Model) -> Node {
     let lang = copy::page_language(&model.screen, model.language);
     let t = |text: copy::AuthText| copy::auth(lang, text);
     let desktop_nav = account_nav(model, "bar-nav bar-nav-desktop");
-    let mobile_nav: Node = if account.is_some() {
+    let mobile_nav: Node = if let Some(account) = account {
         el("details")
             .class("bar-menu")
             .attr("data-df-key", model.route.name())
@@ -108,12 +108,22 @@ fn top_bar(model: &Model) -> Node {
                 el("div")
                     .class("bar-menu-panel")
                     .child(account_nav(model, "bar-nav"))
-                    .child(el("div").class("bar-menu-foot").child(button(
-                        "Sign out",
-                        Some(Intent::SignOut),
-                        ButtonKind::Quiet,
-                        false,
-                    ))),
+                    // On a phone the account menu is folded in here: who is signed in, then Sign out.
+                    .child(
+                        el("div")
+                            .class("bar-menu-foot")
+                            .child(
+                                el("p")
+                                    .class("account-menu-email")
+                                    .text(account.email.clone()),
+                            )
+                            .child(button(
+                                "Sign out",
+                                Some(Intent::SignOut),
+                                ButtonKind::Secondary,
+                                false,
+                            )),
+                    ),
             )
             .into()
     } else {
@@ -417,6 +427,19 @@ pub(crate) fn form_page(title: &str, lede: Option<&str>) -> Element {
 /// A page whose content (tables, columns) uses the full width instead of the form measure.
 pub(crate) fn page_wide(title: &str, lede: Option<&str>) -> Element {
     titled_page("page is-wide", title, lede)
+}
+
+/// A wide page inside a section with sibling pages: the section's tabs come first, right under the
+/// bar, so they stay put while the title and content under them change.
+pub(crate) fn tabbed_page(tabs: Node, title: &str, lede: Option<&str>) -> Element {
+    let mut section = el("section")
+        .class("page is-wide has-tabs")
+        .child(tabs)
+        .child(heading(title));
+    if let Some(lede) = lede {
+        section = section.child(el("p").class("lede").text(lede));
+    }
+    section
 }
 
 fn titled_page(class: &str, title: &str, lede: Option<&str>) -> Element {

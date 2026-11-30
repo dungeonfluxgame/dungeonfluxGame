@@ -3,7 +3,7 @@
 use super::{plural, section, submit_control};
 use crate::view::{
     ButtonKind, InputKind, RadioChoice, TextField, button, checkbox, credit_tabs, error_summary,
-    fact, facts, form, link, page_wide, radio_group, remote, status_line, text_field,
+    fact, facts, form, link, radio_group, remote, status_line, tabbed_page, text_field,
 };
 use crate::{
     copy, money,
@@ -14,13 +14,13 @@ use crate::{
 };
 
 pub(in crate::view) fn funding(screen: &FundingScreen) -> Node {
-    page_wide(
+    tabbed_page(
+        credit_tabs(&Route::Funding),
         copy::SPENDING_LIMITS_TITLE,
         Some(
             "The pace is the most a table may spend in an hour of play. You pay for what is used, never more than that.",
         ),
     )
-    .child(credit_tabs(&Route::Funding))
     .child(remote(&screen.funding, "Loading table pace", |funding| {
         funding_content(screen, funding)
     }))
@@ -68,21 +68,33 @@ fn preset_price_words(offer_ceiling: Option<u32>) -> Option<String> {
     offer_ceiling.map(|ceiling| format!("{} an hour at most", money::price(ceiling)))
 }
 
+/// The paces side by side: each one's name, its hourly maximum, then what it is for.
 fn preset_list(funding: &FundingView) -> Node {
     let rows = funding.presets.iter().map(|offer| {
-        let words = match preset_price_words(offer.ceiling_cents_per_hour) {
-            Some(price) => format!("{price}. {}", copy::preset_description(offer.preset)),
+        let price = match preset_price_words(offer.ceiling_cents_per_hour) {
+            Some(price) => format!("{price}."),
             None => format!(
-                "You choose, from {} to {} an hour. {}",
+                "You choose, from {} to {} an hour.",
                 money::price(funding.custom_minimum_cents_per_hour),
-                money::price(funding.custom_maximum_cents_per_hour),
-                copy::preset_description(offer.preset)
+                money::price(funding.custom_maximum_cents_per_hour)
             ),
         };
-        fact(copy::preset_name(offer.preset), words)
+        el("div")
+            .class("pace")
+            .child(el("dt").text(copy::preset_name(offer.preset)))
+            .child(
+                el("dd")
+                    .child(el("span").class("pace-price").text(price))
+                    .child(
+                        el("span")
+                            .class("pace-detail")
+                            .text(copy::preset_description(offer.preset)),
+                    ),
+            )
+            .into()
     });
     section("paces-title", "The paces")
-        .child(facts(rows.collect()))
+        .child(el("dl").class("paces").children(rows))
         .into()
 }
 
@@ -92,11 +104,8 @@ fn campaign_panel(
     campaign: &CampaignFunding,
 ) -> Node {
     let title_id = format!("pace-{}", campaign.campaign_id);
-    let mut panel = el("section")
-        .class("panel campaign-pace")
-        .attr("aria-labelledby", title_id.clone())
-        .child(el("h3").attr("id", title_id).text(campaign.name.clone()))
-        .child(facts(vec![
+    // The campaign's name on the left; its pace, the change and its table's funding on the right.
+    let mut panel = el("div").class("campaign-pace-body").child(facts(vec![
             fact("Current pace", copy::preset_name(campaign.preset)),
             fact(
                 "Hourly maximum",
@@ -105,7 +114,7 @@ fn campaign_panel(
                     money::price(campaign.ceiling_cents_per_hour)
                 ),
             ),
-        ]));
+    ]));
     if screen.saved_campaign.as_deref() == Some(campaign.campaign_id.as_str()) {
         panel = panel.child(status_line(format!(
             "Your change to {} is saved.",
@@ -135,7 +144,12 @@ fn campaign_panel(
     if let Some(session) = &campaign.session {
         panel = panel.child(session_funding(screen, campaign, session));
     }
-    panel.into()
+    el("section")
+        .class("panel campaign-pace")
+        .attr("aria-labelledby", title_id.clone())
+        .child(el("h3").attr("id", title_id).text(campaign.name.clone()))
+        .child(panel)
+        .into()
 }
 
 fn pace_form(funding: &FundingView, campaign: &CampaignFunding, edit: &PaceEdit) -> Node {

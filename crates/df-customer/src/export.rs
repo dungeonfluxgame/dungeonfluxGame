@@ -108,8 +108,14 @@ pub struct ExportSections {
     pub generated_media: Vec<ExportGeneratedMedia>,
 }
 
-/// Bytes a record costs in the copy beyond its text: keys, quotes, separators.
-const RECORD_OVERHEAD_BYTES: usize = 96;
+/// One page of a section, read from a port that bounds what it returns: at most the `limit` the
+/// caller asked for, and a cursor for the next page when there is more.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExportPage<T> {
+    pub records: Vec<T>,
+    /// The cursor to pass for the next page; `None` on the last page.
+    pub next_cursor: Option<String>,
+}
 
 /// Why a set of sections was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,58 +135,132 @@ fn unique(ids: impl Iterator<Item = String>) -> bool {
     ids.into_iter().all(|id| !id.is_empty() && seen.insert(id))
 }
 
+/// The bytes `value` takes in a compact copy, escaping included, and the comma after it. Counted
+/// as it is written, so nothing is held.
+fn serialized_bytes(value: &Value) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buffer.len());
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    // Writing to a counter cannot fail; a value that somehow did would count as what it wrote.
+    let _ = serde_json::to_writer(&mut counter, value);
+    counter.0.saturating_add(1)
+}
+
 impl ExportCharacter {
-    /// About how many bytes this record takes in the copy (its text plus keys and separators).
+    /// The record as it appears in the copy.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "template_id": self.template_id,
+            "name": self.name,
+            "summary": self.summary,
+            "details": self.details,
+        })
+    }
+
+    /// The bytes this record takes in the compact copy: its real serialized size, with every
+    /// escape (a newline or quote in a text takes two bytes) and separator counted.
     pub fn estimated_bytes(&self) -> usize {
-        RECORD_OVERHEAD_BYTES
-            + self.template_id.len()
-            + self.name.len()
-            + self.summary.len()
-            + self.details.len()
+        serialized_bytes(&self.to_json())
+    }
+}
+
+impl ExportExcerptEntry {
+    fn to_json(&self) -> Value {
+        json!({
+            "entry_id": self.entry_id,
+            "at_ms": self.at_ms,
+            "text": self.text,
+        })
     }
 }
 
 impl ExportCampaignExcerpt {
-    /// About how many bytes this record takes in the copy.
+    /// The record as it appears in the copy.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "campaign_id": self.campaign_id,
+            "campaign_name": self.campaign_name,
+            "role": self.role,
+            "entries": self.entries.iter().map(ExportExcerptEntry::to_json).collect::<Vec<_>>(),
+        })
+    }
+
+    /// The bytes this record takes in the compact copy, entries included (see
+    /// `ExportCharacter::estimated_bytes`).
     pub fn estimated_bytes(&self) -> usize {
-        RECORD_OVERHEAD_BYTES
-            + self.campaign_id.len()
-            + self.campaign_name.len()
-            + self.role.len()
-            + self
-                .entries
-                .iter()
-                .map(|entry| RECORD_OVERHEAD_BYTES + entry.entry_id.len() + entry.text.len())
-                .sum::<usize>()
+        serialized_bytes(&self.to_json())
     }
 }
 
 impl ExportUsageLine {
-    /// About how many bytes this record takes in the copy.
+    /// The record as it appears in the copy.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "reference": self.reference,
+            "at_ms": self.at_ms,
+            "what": self.what,
+            "campaign": self.campaign,
+            "direction": match self.direction {
+                ExportDirection::Charge => "charge",
+                ExportDirection::Credit => "credit",
+            },
+            "amount_micro_dollars": self.amount_micro_dollars,
+            "amount_usd_shown": self.amount_usd_shown,
+            "quantity": self.quantity.as_ref().map(|quantity| json!({
+                "unit": quantity.unit,
+                "amount": quantity.amount,
+            })),
+            "status": self.status,
+        })
+    }
+
+    /// The bytes this record takes in the compact copy (see `ExportCharacter::estimated_bytes`).
     pub fn estimated_bytes(&self) -> usize {
-        RECORD_OVERHEAD_BYTES
-            + self.reference.len()
-            + self.what.len()
-            + self.campaign.as_ref().map_or(0, String::len)
-            + self.amount_usd_shown.len()
-            + self.status.len()
+        serialized_bytes(&self.to_json())
     }
 }
 
 impl ExportUpload {
-    /// About how many bytes this record takes in the copy.
+    /// The record as it appears in the copy.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "upload_id": self.upload_id,
+            "kind": self.kind,
+            "uploaded_at_ms": self.uploaded_at_ms,
+            "size_bytes": self.size_bytes,
+        })
+    }
+
+    /// The bytes this record takes in the compact copy (see `ExportCharacter::estimated_bytes`).
     pub fn estimated_bytes(&self) -> usize {
-        RECORD_OVERHEAD_BYTES + self.upload_id.len() + self.kind.len()
+        serialized_bytes(&self.to_json())
     }
 }
 
 impl ExportGeneratedMedia {
-    /// About how many bytes this record takes in the copy.
+    /// The record as it appears in the copy.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "asset_id": self.asset_id,
+            "kind": self.kind,
+            "campaign": self.campaign,
+            "created_at_ms": self.created_at_ms,
+            "size_bytes": self.size_bytes,
+        })
+    }
+
+    /// The bytes this record takes in the compact copy (see `ExportCharacter::estimated_bytes`).
     pub fn estimated_bytes(&self) -> usize {
-        RECORD_OVERHEAD_BYTES
-            + self.asset_id.len()
-            + self.kind.len()
-            + self.campaign.as_ref().map_or(0, String::len)
+        serialized_bytes(&self.to_json())
     }
 }
 
@@ -298,87 +378,33 @@ impl ExportSections {
             (
                 "character_templates",
                 self.character_templates
-                    .into_iter()
-                    .map(|c| {
-                        json!({
-                            "template_id": c.template_id,
-                            "name": c.name,
-                            "summary": c.summary,
-                            "details": c.details,
-                        })
-                    })
+                    .iter()
+                    .map(ExportCharacter::to_json)
                     .collect(),
             ),
             (
                 "campaign_excerpts",
                 self.campaign_excerpts
-                    .into_iter()
-                    .map(|campaign| {
-                        json!({
-                            "campaign_id": campaign.campaign_id,
-                            "campaign_name": campaign.campaign_name,
-                            "role": campaign.role,
-                            "entries": campaign.entries.into_iter().map(|entry| json!({
-                                "entry_id": entry.entry_id,
-                                "at_ms": entry.at_ms,
-                                "text": entry.text,
-                            })).collect::<Vec<_>>(),
-                        })
-                    })
+                    .iter()
+                    .map(ExportCampaignExcerpt::to_json)
                     .collect(),
             ),
             (
                 "usage_statements",
                 self.usage_statements
-                    .into_iter()
-                    .map(|line| {
-                        json!({
-                            "reference": line.reference,
-                            "at_ms": line.at_ms,
-                            "what": line.what,
-                            "campaign": line.campaign,
-                            "direction": match line.direction {
-                                ExportDirection::Charge => "charge",
-                                ExportDirection::Credit => "credit",
-                            },
-                            "amount_micro_dollars": line.amount_micro_dollars,
-                            "amount_usd_shown": line.amount_usd_shown,
-                            "quantity": line.quantity.map(|quantity| json!({
-                                "unit": quantity.unit,
-                                "amount": quantity.amount,
-                            })),
-                            "status": line.status,
-                        })
-                    })
+                    .iter()
+                    .map(ExportUsageLine::to_json)
                     .collect(),
             ),
             (
                 "uploads",
-                self.uploads
-                    .into_iter()
-                    .map(|upload| {
-                        json!({
-                            "upload_id": upload.upload_id,
-                            "kind": upload.kind,
-                            "uploaded_at_ms": upload.uploaded_at_ms,
-                            "size_bytes": upload.size_bytes,
-                        })
-                    })
-                    .collect(),
+                self.uploads.iter().map(ExportUpload::to_json).collect(),
             ),
             (
                 "generated_media",
                 self.generated_media
-                    .into_iter()
-                    .map(|media| {
-                        json!({
-                            "asset_id": media.asset_id,
-                            "kind": media.kind,
-                            "campaign": media.campaign,
-                            "created_at_ms": media.created_at_ms,
-                            "size_bytes": media.size_bytes,
-                        })
-                    })
+                    .iter()
+                    .map(ExportGeneratedMedia::to_json)
                     .collect(),
             ),
         ]
@@ -504,6 +530,24 @@ mod tests {
             ..ExportSections::default()
         };
         assert_eq!(sections.validate(), Err(SectionError::TooLarge));
+    }
+
+    #[test]
+    fn a_record_costs_its_real_serialized_size_with_every_escape_counted() {
+        let plain = ExportCharacter {
+            details: "x".repeat(1_000),
+            ..character("a")
+        };
+        let escaped = ExportCharacter {
+            details: "\n".repeat(1_000),
+            ..character("a")
+        };
+        // A newline is two bytes in JSON: the text length alone would undercount by half.
+        assert_eq!(escaped.estimated_bytes(), plain.estimated_bytes() + 1_000);
+        assert_eq!(
+            escaped.estimated_bytes(),
+            serde_json::to_string(&escaped.to_json()).unwrap().len() + 1
+        );
     }
 
     #[test]

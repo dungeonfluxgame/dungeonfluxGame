@@ -118,12 +118,22 @@ pub fn plan_external_refund(
                 .checked_add(unfunded)
                 .ok_or(DisputeRefusal::Arithmetic)?,
         );
+        // The refund's own row; else the payment's `legacy:<payment>` row, which stands for every
+        // refund of a payment an older build booked (its journal names the payment, never the
+        // refund), so a refund that grows across the rollout keeps one review; else a new row.
+        let legacy = format!("legacy:{payment_ref}");
         let review = snapshot
             .reviews
             .iter()
-            .find(|row| row.processor == request.processor && row.refund_ref == request.refund_ref);
+            .find(|row| row.processor == request.processor && row.refund_ref == request.refund_ref)
+            .or_else(|| {
+                snapshot
+                    .reviews
+                    .iter()
+                    .find(|row| row.processor == request.processor && row.refund_ref == legacy)
+            });
         plan.changes.push(match review {
-            // The same processor refund grew: its own row carries the larger shortfall, open again.
+            // The same processor refund grew: its row carries the larger shortfall, open again.
             Some(review) => RowChange::update(
                 ChangeKind::AccountReviewUpdate,
                 Row::new()

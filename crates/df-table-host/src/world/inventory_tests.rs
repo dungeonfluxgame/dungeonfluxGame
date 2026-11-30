@@ -428,7 +428,9 @@ async fn post<B: Serialize, T: DeserializeOwned>(
     address: &str,
     body: B,
 ) -> InventoryReply<T> {
-    post_json(host.port, address, &body).await.unwrap()
+    post_json(host.port, address, &crate::test_support::keyed(address, &body))
+        .await
+        .unwrap()
 }
 
 async fn read<T: DeserializeOwned>(host: &Running, address: &str) -> InventoryReply<T> {
@@ -3697,4 +3699,43 @@ async fn an_accept_whose_checkpoint_the_store_refused_for_good_leaves_the_offer_
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
     assert!(!moved.is_empty(), "the offer is accepted again and settles");
+}
+
+/// A raw post, with no operation id added for it.
+async fn unkeyed(host: &Running, address: &str, body: Value) -> InventoryReply<Changed> {
+    post_json(host.port, address, &body).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_change_needs_an_operation_and_a_retry_under_it_changes_nothing_twice() {
+    let host = host().await;
+    seed(&host, "danny", "character", &[("ochre", 5)]).await;
+    seed(&host, "stash", "character", &[("rags", 1)]).await;
+
+    let consume = json!({"owner": "danny", "item": "ochre", "count": 2, "why": "sky"});
+    assert_eq!(
+        refusal(unkeyed(&host, path::INVENTORY_CONSUME, consume.clone()).await),
+        InventoryError::OperationRequired
+    );
+    let keyed = |body: &Value, id: &str| {
+        let mut body = body.clone();
+        body["operation"] = json!(id);
+        body
+    };
+    let first = done(unkeyed(&host, path::INVENTORY_CONSUME, keyed(&consume, "op-a")).await);
+    let again = done(unkeyed(&host, path::INVENTORY_CONSUME, keyed(&consume, "op-a")).await);
+    assert_eq!(first.applied, again.applied);
+    assert_eq!(held(&host, "danny").await, vec![("ochre".to_owned(), 3)]);
+
+    let other = json!({"owner": "danny", "item": "ochre", "count": 1, "why": "sky"});
+    assert_eq!(
+        refusal(unkeyed(&host, path::INVENTORY_CONSUME, keyed(&other, "op-a")).await),
+        InventoryError::OperationReused
+    );
+
+    let transfer = json!({"from": "danny", "to": "stash", "item": "ochre", "count": 1,
+        "why": "shared", "operation": "op-t"});
+    let _ = done(unkeyed(&host, path::INVENTORY_TRANSFER, transfer.clone()).await);
+    let _ = done(unkeyed(&host, path::INVENTORY_TRANSFER, transfer).await);
+    assert_eq!(held(&host, "danny").await, vec![("ochre".to_owned(), 2)]);
 }

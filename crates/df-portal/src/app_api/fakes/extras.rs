@@ -15,13 +15,15 @@ use std::{
 
 use df_account_app::wire::{EmailPreferences, ExportStatus};
 use df_customer::{
-    Clock, DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportExcerptEntry, ExportUpload,
+    Clock, DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportExcerptEntry, ExportPage,
+    ExportUpload,
 };
 use df_types::{AccountId, OperationId};
 
 use super::lock;
 use crate::app_api::ports::{
-    AccountExtrasPort, ExportAdmission, ExportJob, ExportReservation, PortError, PortResult,
+    AccountExtrasPort, DownloadAdmission, ExportAdmission, ExportJob, ExportReservation,
+    MAXIMUM_DOWNLOAD_REPLAYS, PortError, PortResult,
 };
 
 /// Who may read one entry of a campaign's record.
@@ -60,6 +62,9 @@ pub struct SeededCampaign {
 struct Spend {
     at_ms: u64,
     reservation: Option<u64>,
+    /// The operation id of a download's reservation, and how many times it was served again.
+    operation: Option<OperationId>,
+    replays: u32,
 }
 
 #[derive(Default)]
@@ -79,6 +84,8 @@ pub struct FakeExtras {
     clock: Arc<dyn Clock>,
     state: Mutex<ExtrasState>,
     reads: std::sync::atomic::AtomicUsize,
+    excerpt_reads: std::sync::atomic::AtomicUsize,
+    upload_reads: std::sync::atomic::AtomicUsize,
     fail_writes: AtomicBool,
 }
 
@@ -89,6 +96,8 @@ impl FakeExtras {
             state: Mutex::new(ExtrasState::default()),
             fail_writes: AtomicBool::new(false),
             reads: std::sync::atomic::AtomicUsize::new(0),
+            excerpt_reads: std::sync::atomic::AtomicUsize::new(0),
+            upload_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -116,6 +125,12 @@ impl FakeExtras {
     /// How many times the character-template source has been read (the first read of an export).
     pub fn section_reads(&self) -> usize {
         self.reads.load(Ordering::SeqCst)
+    }
+
+    /// How many pages of campaign excerpts and of uploads have been read: a copy that stopped at
+    /// the character templates reads neither.
+    pub fn later_section_reads(&self) -> usize {
+        self.excerpt_reads.load(Ordering::SeqCst) + self.upload_reads.load(Ordering::SeqCst)
     }
 
     /// The data actions an account has spent in a quota's window.
@@ -217,6 +232,8 @@ impl AccountExtrasPort for FakeExtras {
         spends.push(Spend {
             at_ms: now,
             reservation: None,
+            operation: None,
+            replays: 0,
         });
         let job = (ExportStatus::Requested, Some(now));
         state.exports.insert(account, job);
@@ -229,25 +246,45 @@ impl AccountExtrasPort for FakeExtras {
     async fn admit_export_download(
         &self,
         account: AccountId,
+        operation: OperationId,
         quota: DataQuota,
-    ) -> PortResult<Option<ExportReservation>> {
+    ) -> PortResult<DownloadAdmission> {
         if self.fail_writes.load(Ordering::SeqCst) {
             return Err(PortError::Unavailable);
         }
         let now = self.clock.now_ms();
         let mut state = lock(&self.state);
-        state.next_reservation += 1;
-        let id = state.next_reservation;
         let spends = state.spends.entry(account).or_default();
         spends.retain(|spend| now.saturating_sub(spend.at_ms) < quota.window_ms);
-        if spends.len() >= usize::try_from(quota.limit).unwrap_or(usize::MAX) {
-            return Ok(None);
+        // The same operation id again: the same reservation, nothing spent, a bounded number of
+        // times.
+        if let Some(spend) = spends
+            .iter_mut()
+            .find(|spend| spend.operation == Some(operation))
+        {
+            if spend.replays >= MAXIMUM_DOWNLOAD_REPLAYS {
+                return Ok(DownloadAdmission::QuotaExhausted);
+            }
+            spend.replays += 1;
+            let id = spend.reservation.unwrap_or_default();
+            return Ok(DownloadAdmission::Replayed(ExportReservation {
+                id: id.to_string(),
+            }));
         }
-        spends.push(Spend {
+        if spends.len() >= usize::try_from(quota.limit).unwrap_or(usize::MAX) {
+            return Ok(DownloadAdmission::QuotaExhausted);
+        }
+        state.next_reservation += 1;
+        let id = state.next_reservation;
+        state.spends.entry(account).or_default().push(Spend {
             at_ms: now,
             reservation: Some(id),
+            operation: Some(operation),
+            replays: 0,
         });
-        Ok(Some(ExportReservation { id: id.to_string() }))
+        Ok(DownloadAdmission::Reserved(ExportReservation {
+            id: id.to_string(),
+        }))
     }
 
     /// Deletes the one reservation named, and nothing else: another request's slot is never
@@ -266,37 +303,50 @@ impl AccountExtrasPort for FakeExtras {
         Ok(())
     }
 
-    async fn character_templates(&self, account: AccountId) -> PortResult<Vec<ExportCharacter>> {
+    async fn character_templates(
+        &self,
+        account: AccountId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> PortResult<ExportPage<ExportCharacter>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        Ok(lock(&self.state)
+        let all = lock(&self.state)
             .characters
             .get(&account)
             .cloned()
-            .unwrap_or_default())
+            .unwrap_or_default();
+        page_of(all, cursor, limit)
     }
 
     /// Only what the account's own audience may read: everyone's entries, the account's own
     /// private notes, and (for the host) the game master's records. Another player's private note
-    /// and hidden state are never in the answer.
+    /// and hidden state are never in the answer. Paged by entry, as the port says.
     async fn campaign_excerpts(
         &self,
         account: AccountId,
-    ) -> PortResult<Vec<ExportCampaignExcerpt>> {
-        let state = lock(&self.state);
-        Ok(state
-            .campaigns
-            .iter()
-            .filter_map(|campaign| {
-                let (_, role) = campaign
-                    .members
-                    .iter()
-                    .find(|(member, _)| *member == account)?;
-                let is_host = role == "Host";
-                Some(ExportCampaignExcerpt {
-                    campaign_id: campaign.campaign_id.clone(),
-                    campaign_name: campaign.name.clone(),
-                    role: role.clone(),
-                    entries: campaign
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> PortResult<ExportPage<ExportCampaignExcerpt>> {
+        self.excerpt_reads.fetch_add(1, Ordering::SeqCst);
+        // One row per readable entry; a campaign with none is one row with no entry.
+        let rows: Vec<(ExportCampaignExcerpt, Option<ExportExcerptEntry>)> = {
+            let state = lock(&self.state);
+            state
+                .campaigns
+                .iter()
+                .filter_map(|campaign| {
+                    let (_, role) = campaign
+                        .members
+                        .iter()
+                        .find(|(member, _)| *member == account)?;
+                    let is_host = role == "Host";
+                    let header = ExportCampaignExcerpt {
+                        campaign_id: campaign.campaign_id.clone(),
+                        campaign_name: campaign.name.clone(),
+                        role: role.clone(),
+                        entries: Vec::new(),
+                    };
+                    let entries: Vec<ExportExcerptEntry> = campaign
                         .entries
                         .iter()
                         .filter(|entry| match entry.audience {
@@ -310,17 +360,68 @@ impl AccountExtrasPort for FakeExtras {
                             at_ms: entry.at_ms,
                             text: entry.text.clone(),
                         })
-                        .collect(),
+                        .collect();
+                    Some(if entries.is_empty() {
+                        vec![(header, None)]
+                    } else {
+                        entries
+                            .into_iter()
+                            .map(|entry| (header.clone(), Some(entry)))
+                            .collect()
+                    })
                 })
-            })
-            .collect())
+                .flatten()
+                .collect()
+        };
+        let page = page_of(rows, cursor, limit)?;
+        let mut excerpts: Vec<ExportCampaignExcerpt> = Vec::new();
+        for (header, entry) in page.records {
+            match excerpts.last_mut() {
+                Some(last) if last.campaign_id == header.campaign_id => {
+                    last.entries.extend(entry);
+                }
+                _ => excerpts.push(ExportCampaignExcerpt {
+                    entries: entry.into_iter().collect(),
+                    ..header
+                }),
+            }
+        }
+        Ok(ExportPage {
+            records: excerpts,
+            next_cursor: page.next_cursor,
+        })
     }
 
-    async fn owned_uploads(&self, account: AccountId) -> PortResult<Vec<ExportUpload>> {
-        Ok(lock(&self.state)
+    async fn owned_uploads(
+        &self,
+        account: AccountId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> PortResult<ExportPage<ExportUpload>> {
+        self.upload_reads.fetch_add(1, Ordering::SeqCst);
+        let all = lock(&self.state)
             .uploads
             .get(&account)
             .cloned()
-            .unwrap_or_default())
+            .unwrap_or_default();
+        page_of(all, cursor, limit)
     }
+}
+
+/// `limit` items of `all` from the position the cursor names (an index), and the cursor after.
+fn page_of<T>(all: Vec<T>, cursor: Option<&str>, limit: usize) -> PortResult<ExportPage<T>> {
+    let start = match cursor {
+        None => 0,
+        Some(text) => text.parse::<usize>().map_err(|_| PortError::Unavailable)?,
+    };
+    let end = start.saturating_add(limit).min(all.len());
+    let next_cursor = (end < all.len()).then(|| end.to_string());
+    Ok(ExportPage {
+        records: all
+            .into_iter()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect(),
+        next_cursor,
+    })
 }

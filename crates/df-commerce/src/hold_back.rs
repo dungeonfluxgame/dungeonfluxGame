@@ -305,38 +305,74 @@ enum SystemMove {
     Reopen,
 }
 
-/// The review changes of a dispute loss that extinguished `amount` of the lot's held-back credit:
-/// that much of the open external-refund reviews is settled, newest key first, each with a
-/// resolution row of the system (reason `dispute_lost`, nothing released). The database's balance
-/// (HB13) then still holds: open reviews = held-back + owed.
+/// What one dispute's losses settled on one review row, net of what its corrections reopened: the
+/// most a correction of that dispute may reopen there.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DisputeSettlement {
+    /// The review row's processor.
+    pub processor: String,
+    /// The review row's processor refund.
+    pub refund_ref: String,
+    /// What the dispute settled there and its corrections have not reopened.
+    pub micro_dollars: u64,
+}
+
+/// The review changes of a dispute loss (`dispute_ref`) that extinguished `amount` of the lot's
+/// held-back credit: that much of the open external-refund reviews is settled, newest key first,
+/// each with a resolution row of the system (reason `dispute_lost`, the dispute named, nothing
+/// released). The database's balance (HB13) then still holds: open reviews = held-back + owed.
 pub fn settle_reviews_for_loss(
     snapshot: &DisputeSnapshot,
     event_id: EventId,
+    dispute_ref: &str,
     amount: u64,
     now_ms: i64,
 ) -> Result<Vec<RowChange>, DisputeRefusal> {
-    system_review_changes(snapshot, event_id, amount, now_ms, SystemMove::Settle)
+    let (changes, remaining) = system_review_changes(
+        snapshot,
+        event_id,
+        dispute_ref,
+        amount,
+        now_ms,
+        SystemMove::Settle,
+    )?;
+    if remaining > 0 {
+        // The reviews no longer balance the lot's held-back credit: the database would refuse.
+        return Err(DisputeRefusal::Arithmetic);
+    }
+    Ok(changes)
 }
 
-/// The review changes of a correction that gave `amount` of held-back credit back: that much of
-/// what the lot's external-refund reviews had resolved is reopened, newest key first, each with a
-/// resolution row of the system (reason `dispute_corrected`).
+/// The review changes of a correction of `dispute_ref` that gave `amount` of held-back credit back:
+/// what that same dispute's losses settled (`DisputeSnapshot::dispute_settlements`) is reopened,
+/// newest key first, each with a resolution row of the system (reason `dispute_corrected`). An
+/// operator's resolution and another dispute's settlement are never reopened. Returns the changes
+/// and the part of `amount` no settlement of this dispute could take back.
 pub fn reopen_reviews_for_correction(
     snapshot: &DisputeSnapshot,
     event_id: EventId,
+    dispute_ref: &str,
     amount: u64,
     now_ms: i64,
-) -> Result<Vec<RowChange>, DisputeRefusal> {
-    system_review_changes(snapshot, event_id, amount, now_ms, SystemMove::Reopen)
+) -> Result<(Vec<RowChange>, u64), DisputeRefusal> {
+    system_review_changes(
+        snapshot,
+        event_id,
+        dispute_ref,
+        amount,
+        now_ms,
+        SystemMove::Reopen,
+    )
 }
 
 fn system_review_changes(
     snapshot: &DisputeSnapshot,
     event_id: EventId,
+    dispute_ref: &str,
     amount: u64,
     now_ms: i64,
     direction: SystemMove,
-) -> Result<Vec<RowChange>, DisputeRefusal> {
+) -> Result<(Vec<RowChange>, u64), DisputeRefusal> {
     let mut remaining = amount;
     let mut changes = Vec::new();
     for review in snapshot.reviews.iter().rev() {
@@ -350,7 +386,14 @@ fn system_review_changes(
             SystemMove::Settle => review
                 .open_micro_dollars()
                 .ok_or(DisputeRefusal::Arithmetic)?,
-            SystemMove::Reopen => review.resolved_micro_dollars,
+            SystemMove::Reopen => snapshot
+                .dispute_settlements
+                .iter()
+                .find(|settled| {
+                    settled.processor == review.processor && settled.refund_ref == review.refund_ref
+                })
+                .map_or(0, |settled| settled.micro_dollars)
+                .min(review.resolved_micro_dollars),
         };
         let take = remaining.min(room);
         if take == 0 {
@@ -402,6 +445,7 @@ fn system_review_changes(
                 .text("refund_ref", &review.refund_ref)
                 .text("actor_kind", "system")
                 .text("reason", reason)
+                .text("dispute_ref", dispute_ref)
                 .opt_bytes("actor_id", None)
                 .opt_text("case_ref", None)
                 .opt_bytes("approver_id", None)
@@ -410,11 +454,7 @@ fn system_review_changes(
                 .int("resolved_at_ms", now_ms),
         ));
     }
-    if remaining > 0 {
-        // The reviews no longer balance the lot's held-back credit: the database would refuse.
-        return Err(DisputeRefusal::Arithmetic);
-    }
-    Ok(changes)
+    Ok((changes, remaining))
 }
 
 #[cfg(test)]
@@ -452,6 +492,7 @@ mod tests {
             frozen_micro_dollars: 0,
             held_back_micro_dollars: held_back,
             reviews: vec![review],
+            dispute_settlements: Vec::new(),
             allocations: Vec::new(),
             refund_lots: Vec::new(),
             dispute_exists: false,

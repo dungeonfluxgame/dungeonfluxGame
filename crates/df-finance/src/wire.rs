@@ -18,7 +18,7 @@ use df_commerce::funding_flows::{
     AllocateSnapshot, ExistingAllocation, OtherAllocation, PayerLot, TrialSnapshot, WithdrawLot,
     WithdrawalSnapshot,
 };
-use df_commerce::hold_back::{AccountReviewRow, ReviewReason, ReviewStatus};
+use df_commerce::hold_back::{AccountReviewRow, DisputeSettlement, ReviewReason, ReviewStatus};
 use df_commerce::ledger::{Actor, CurrencyTag, JournalEntry};
 use df_commerce::plan::{FinancePlan, Row, RowChange, Value as RowValue};
 use df_commerce::price_schedule::{PriceVersion, TariffLine};
@@ -640,8 +640,9 @@ pub fn parse_refund_lot_snapshot(value: &Value) -> Wire<Option<RefundLotSnapshot
 
 /// Reads the document of the dispute lock flow (`finance.lock_flow_dispute`): the lot, its
 /// available, frozen and held-back (`held_back`, account 2160) balances, its review rows
-/// (`reviews`), allocations, refund lots, the named dispute and the payment state. `Ok(None)` when
-/// the flow answered `missing`. Refused (`WireError`), never defaulted: an absent `held_back` or
+/// (`reviews`), what the named dispute settled on each (`dispute_settlements`), allocations, refund
+/// lots, the named dispute and the payment state. `Ok(None)` when the flow answered `missing`.
+/// Refused (`WireError`), never defaulted: an absent `held_back` or
 /// `reviews`, a lot without `held_back_owed_micro_dollars`, and a review row that is malformed,
 /// names an unknown reason or status, or is resolved beyond its shortfall.
 pub fn parse_dispute_snapshot(value: &Value) -> Wire<Option<DisputeSnapshot>> {
@@ -733,6 +734,18 @@ pub fn parse_dispute_snapshot(value: &Value) -> Wire<Option<DisputeSnapshot>> {
         frozen_micro_dollars: uint_field(value, "frozen")?,
         held_back_micro_dollars: uint_field(value, "held_back")?,
         reviews,
+        dispute_settlements: field(value, "dispute_settlements")?
+            .as_array()
+            .ok_or_else(|| WireError("dispute settlements".into()))?
+            .iter()
+            .map(|row| {
+                Ok(DisputeSettlement {
+                    processor: text_field(row, "processor")?.to_owned(),
+                    refund_ref: text_field(row, "refund_ref")?.to_owned(),
+                    micro_dollars: uint_field(row, "micro_dollars")?,
+                })
+            })
+            .collect::<Wire<Vec<_>>>()?,
         allocations,
         refund_lots,
         dispute_exists,

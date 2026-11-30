@@ -47,18 +47,26 @@ async fn world() -> Option<World> {
         "CREATOR_FUNDING_TEST_DB pid={} database={database}",
         std::process::id()
     );
+    // The databases this run owns are listed in its own attempt directory (`DF_ATTEMPT`, default
+    // `df-finance-draft-image`), never in another task's folder.
     use std::io::Write;
+    let attempt = std::env::var("DF_ATTEMPT").unwrap_or_else(|_| "df-finance-draft-image".into());
+    assert!(
+        !attempt.is_empty()
+            && attempt
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
+        "DF_ATTEMPT names one directory under artifacts/tmp"
+    );
     let owned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../artifacts/tmp/imagery-20261027/wave2");
+        .join("../../artifacts/tmp")
+        .join(attempt);
     std::fs::create_dir_all(&owned).unwrap();
-    let mut registry =
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-                "../../artifacts/tmp/imagery-20261027/wave2/creator-funding-owned-databases.txt",
-            ))
-            .unwrap();
+    let mut registry = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(owned.join("owned-databases.txt"))
+        .unwrap();
     writeln!(registry, "pid={} database={database}", std::process::id()).unwrap();
     // World::open applied 0043 with the shared registry; applying it again would fail.
     world

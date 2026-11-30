@@ -1,8 +1,11 @@
-/* DungeonFlux account app: base styles.
-   Same tokens as docs/styles.css (pinned by a test): soot black, lantern amber for the story and the one
-   thing to do, tide blue for what the engine and the price schedule say. Spectral speaks; Barlow Semi
-   Condensed does the work (controls, tables, money). Screen partials (customer, campaign, admin) are
-   concatenated after this file by the build script and only add screen-specific rules. */
+/* DungeonFlux account app: base styles. The signed-in pages are the back room where the host keeps the
+   book between sessions.
+   Same tokens as docs/styles.css (pinned by a test): soot is the room, lantern lights the one thing to do
+   and where you are, tide says what the system holds (focus, the filter in force). Spectral speaks and
+   sets the money figures; Barlow Semi Condensed does the work (controls, labels, tables). Content sits on
+   soot, divided by space and one ash rule; only the page's primary job gets a lit (smoke) panel.
+   Screen partials (customer, campaign, admin) are concatenated after this file by the build script and
+   only add screen-specific rules. */
 
 :root {
   color-scheme: dark;
@@ -58,6 +61,14 @@
   --on-lantern: #1d1206;
   --focus: var(--tide);
   --target: 44px;
+
+  /* Signed-in page tokens. --edge is a control's boundary: at least 3:1 on soot and on black. */
+  --edge: #7a6a5a;
+  --lit: var(--smoke);
+  --lit-glow: rgba(232, 168, 78, 0.09);
+  --figure: clamp(30px, 3.4vw, 46px);
+  --bar-height: 64px;
+  --radius-control: 6px;
   --google-surface: #fff;
   --google-ink: #1f1f1f;
   --google-border: #747775;
@@ -231,23 +242,29 @@ li::marker {
   top: 12px;
 }
 
+/* The bar stays with you: the brand, where you are, and who is signed in. The section you are in is
+   underlined in lantern along the bar's bottom edge. */
 .bar {
-  background: var(--black);
-  position: relative;
-  z-index: 5;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(0, 0, 0, 0.94);
+  border-bottom: 1px solid var(--ash);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
 }
 
 .bar-inner {
   width: 100%;
   max-width: calc(var(--content) + 2 * var(--gutter));
   margin: 0 auto;
-  padding: 10px var(--gutter);
+  padding: 0 var(--gutter);
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 28px;
-  min-height: 68px;
+  gap: 0 clamp(20px, 3vw, 44px);
+  min-height: var(--bar-height);
 }
 
 .mark {
@@ -275,9 +292,10 @@ li::marker {
 .bar-nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px var(--sp-5);
+  align-self: stretch;
+  gap: 0 var(--sp-5);
   font-family: var(--sans);
-  font-weight: 500;
+  font-weight: 600;
   font-size: var(--fs-md);
   flex: 1 1 auto;
 }
@@ -289,11 +307,12 @@ li::marker {
 .nav-link {
   color: var(--tallow);
   text-decoration: none;
-  padding: 10px 0;
   min-height: var(--target);
   display: inline-flex;
   align-items: center;
+  border-top: 2px solid transparent;
   border-bottom: 2px solid transparent;
+  transition: color 0.12s, border-color 0.12s;
 }
 
 .nav-link:hover {
@@ -329,7 +348,7 @@ li::marker {
   display: inline;
 }
 
-/* The account menu: who is signed in, and Sign out. */
+/* The account menu: who is signed in, and Sign out. Quiet until it is pointed at or open. */
 .account-menu {
   position: relative;
 }
@@ -339,14 +358,14 @@ li::marker {
   align-items: center;
   gap: var(--sp-2);
   min-height: var(--target);
-  max-width: 24ch;
-  padding: 6px 14px;
+  max-width: 26ch;
+  padding: 6px 12px;
   color: var(--parchment);
-  border: 1px solid var(--ash);
-  border-radius: 999px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
   cursor: pointer;
   list-style: none;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .account-menu > summary::-webkit-details-marker {
@@ -358,14 +377,20 @@ li::marker {
   flex: none;
   width: 7px;
   height: 7px;
-  border-right: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
+  border-right: 2px solid var(--tallow);
+  border-bottom: 2px solid var(--tallow);
   transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.15s;
+}
+
+.account-menu[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
 }
 
 .account-menu > summary:hover,
 .account-menu[open] > summary {
-  border-color: var(--lantern);
+  background: var(--smoke-2);
+  border-color: var(--ash);
 }
 
 .account-menu-trigger {
@@ -382,29 +407,38 @@ li::marker {
   display: grid;
   gap: var(--sp-3);
   width: max-content;
-  min-width: 16rem;
+  min-width: 17rem;
   max-width: calc(100vw - 2 * var(--gutter));
   padding: var(--sp-4);
   background: var(--black);
   border: 1px solid var(--ash);
   border-radius: var(--radius);
-  box-shadow: var(--lift);
+  box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.85);
 }
 
 .account-menu-email {
   margin: 0;
+  padding-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--ash);
   color: var(--tallow);
   font-size: var(--fs-md);
   overflow-wrap: anywhere;
 }
 
 .bar-menu-foot {
-  margin-top: var(--sp-2);
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--ash);
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
 }
 
-@media (max-width: 640px) {
+.bar-menu-foot > .account-menu-email {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+/* Below this width the nav does not fit beside the brand and the account menu: it folds into a menu
+   that opens as a full-width sheet under the bar. */
+@media (max-width: 860px) {
   .bar-inner {
     min-height: 0;
     padding-top: 14px;
@@ -419,7 +453,6 @@ li::marker {
 
   .bar-menu {
     display: block;
-    position: relative;
     order: 2;
     margin-left: auto;
     font-family: var(--sans);
@@ -429,11 +462,13 @@ li::marker {
   .bar-menu > summary {
     display: flex;
     align-items: center;
+    justify-content: center;
+    min-width: 5.5rem;
     min-height: var(--target);
-    padding: 8px 10px;
+    padding: 8px 12px;
     color: var(--parchment);
-    border: 1px solid var(--tallow);
-    border-radius: 6px;
+    border: 1px solid var(--edge);
+    border-radius: var(--radius-control);
     cursor: pointer;
     list-style: none;
   }
@@ -442,39 +477,50 @@ li::marker {
     display: none;
   }
 
+  .bar-menu[open] > summary {
+    border-color: var(--lantern);
+  }
+
+  /* The sheet hangs from the sticky bar (its nearest positioned box), edge to edge. */
   .bar-menu > .bar-menu-panel {
     position: absolute;
     z-index: 10;
-    top: calc(100% + 8px);
+    top: 100%;
+    left: 0;
     right: 0;
-    width: max-content;
-    min-width: 12rem;
-    padding: 8px 14px;
+    padding: var(--sp-2) var(--gutter) var(--sp-5);
     background: var(--black);
-    border: 1px solid var(--ash);
-    border-radius: var(--radius);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+    border-bottom: 1px solid var(--ash);
+    box-shadow: 0 24px 40px -12px rgba(0, 0, 0, 0.9);
   }
 
   .bar-menu .bar-nav {
     flex-direction: column;
     flex-wrap: nowrap;
+    align-self: auto;
     gap: 0;
   }
 
   .bar-menu .nav-link {
     display: flex;
-    padding: 6px 0;
-    font-size: var(--fs-md);
+    min-height: 56px;
+    padding: 0 0 0 var(--sp-4);
+    font-family: var(--serif);
+    font-size: 22px;
+    font-weight: 400;
+    color: var(--parchment);
+    border-top: 0;
+    border-bottom: 1px solid var(--ash);
+  }
+
+  .bar-menu .nav-link.is-current {
+    color: var(--lantern);
+    border-bottom-color: var(--ash);
+    box-shadow: inset 3px 0 0 var(--lantern);
   }
 
   .bar-actions-account {
     display: none;
-  }
-
-  .bar-menu > summary {
-    min-width: 5.5rem;
-    justify-content: center;
   }
 }
 
@@ -495,19 +541,25 @@ li::marker {
 }
 
 .notice {
-  margin: 20px 0 0;
-  padding: 12px 16px;
+  margin: var(--sp-5) 0 0;
+  padding: var(--sp-3) var(--sp-4);
   font-family: var(--sans);
   font-size: var(--fs-md);
   background: var(--smoke);
-  border-left: 3px solid var(--lantern);
-  border-radius: 0 var(--radius) var(--radius) 0;
+  border-left: 3px solid var(--tide);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
 }
 
 /* ---------------------------------------------------------------- pages and headings */
 
 .page {
-  padding: clamp(24px, 4vw, 56px) 0 clamp(48px, 7vw, 96px);
+  padding: clamp(28px, 4.5vw, 64px) 0 clamp(64px, 8vw, 120px);
+}
+
+/* A page with second-level tabs: the tabs sit right under the bar and never move; only what is under
+   them changes when another tab is chosen. */
+.page.has-tabs {
+  padding-top: 0;
 }
 
 .page > h1,
@@ -537,24 +589,37 @@ li::marker {
   border-radius: var(--radius-large);
 }
 
+/* The page title is the book's voice: large, light Spectral, left aligned. */
 h1 {
-  font-size: var(--fs-h2);
+  font-size: clamp(36px, 4.6vw, 60px);
   font-weight: 300;
-  margin-bottom: var(--sp-4);
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+  margin-bottom: var(--sp-3);
 }
 
 .lede {
-  font-size: clamp(19px, 1.6vw, 22px);
-  line-height: 1.5;
+  max-width: 60ch;
+  font-size: var(--fs-lg);
+  line-height: 1.55;
   color: #ddd2c0;
-  margin-bottom: 28px;
+  margin-bottom: clamp(28px, 3.4vw, 44px);
+}
+
+.page.is-wide > .lede {
+  max-width: 60ch;
+}
+
+h1:last-child {
+  margin-bottom: clamp(28px, 3.4vw, 44px);
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  margin: 24px 0 0;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: var(--sp-5) 0 0;
 }
 
 .dev-sign-in {
@@ -573,12 +638,19 @@ h1 {
   margin-top: var(--gap);
 }
 
+/* A top-level part of a page: space and one ash rule above it, never a box. */
 .section {
-  margin-top: clamp(32px, 4vw, 48px);
+  margin-top: clamp(48px, 6vw, 80px);
+  padding-top: clamp(24px, 3vw, 36px);
+  border-top: 1px solid var(--ash);
 }
 
 .section > h2 {
-  margin-bottom: 16px;
+  margin-bottom: var(--sp-4);
+}
+
+.section > h2 + .section-lede {
+  margin-top: calc(-1 * var(--sp-2));
 }
 
 .head-row {
@@ -604,7 +676,7 @@ h1 {
   min-height: var(--target);
   padding: 10px 22px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   font-family: var(--sans);
   font-weight: 600;
   font-size: var(--fs-md);
@@ -641,9 +713,12 @@ a.btn-gilt:focus-visible {
   color: var(--on-lantern);
 }
 
+/* The one thing to do: lit, with the faint warm cast the public site's call to action has. */
 .btn-gilt {
   background: var(--lantern);
-  box-shadow: inset 0 0 0 1px rgba(255, 236, 200, 0.5);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 236, 200, 0.5),
+    0 8px 22px -12px rgba(232, 168, 78, 0.6);
 }
 
 @media (hover: hover) {
@@ -664,15 +739,16 @@ a.btn-outline:focus-visible {
 }
 
 .btn-outline {
-  border-color: var(--tallow);
+  border-color: var(--edge);
   background: transparent;
 }
 
 @media (hover: hover) {
   .btn-outline:hover:not(:disabled),
   a.btn-outline:hover {
-    border-color: var(--lantern);
-    color: var(--lantern);
+    border-color: var(--parchment);
+    background: rgba(239, 230, 214, 0.06);
+    color: var(--parchment);
   }
 }
 
@@ -686,7 +762,7 @@ a.btn-danger:focus-visible {
 }
 
 .btn-danger {
-  border-color: var(--ember);
+  border-color: rgba(242, 160, 145, 0.7);
 }
 
 @media (hover: hover) {
@@ -766,9 +842,14 @@ textarea {
   font-family: var(--sans);
   font-size: 18px;
   color: var(--parchment);
-  background: var(--soot);
-  border: 1px solid var(--tallow);
-  border-radius: 6px;
+  background: var(--black);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-control);
+  transition: border-color 0.12s;
+}
+
+input[type="date"] {
+  color-scheme: dark;
 }
 
 textarea {
@@ -779,7 +860,7 @@ textarea {
 input:hover,
 select:hover,
 textarea:hover {
-  border-color: var(--parchment);
+  border-color: var(--tallow);
 }
 
 input:focus-visible,
@@ -890,21 +971,25 @@ input[type="radio"] {
   margin-bottom: 6px;
 }
 
+/* A radio choice is a large target: the whole row is its label. The chosen one is lit. */
 .choice {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 12px;
   align-items: start;
-  padding: 12px 16px;
-  background: var(--smoke);
+  padding: 14px 16px;
   border: 1px solid var(--ash);
-  border-left-width: 3px;
   border-radius: var(--radius);
+  transition: border-color 0.12s, background-color 0.12s;
+}
+
+.choice:hover {
+  border-color: var(--edge);
 }
 
 .choice.is-checked {
   border-color: var(--lantern);
-  background: var(--smoke-2);
+  background: var(--smoke);
 }
 
 .choice label {
@@ -914,9 +999,10 @@ input[type="radio"] {
 }
 
 .choice-title {
-  font-family: var(--sans);
-  font-weight: 600;
-  font-size: 19px;
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 21px;
+  line-height: 1.25;
 }
 
 .choice-detail {
@@ -940,13 +1026,11 @@ input[type="radio"] {
 
 .note {
   margin: 0;
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-1) 0 var(--sp-1) var(--sp-3);
   font-family: var(--sans);
   font-size: var(--fs-md);
   color: var(--tallow);
-  border-left: 3px solid var(--ash-hi);
-  background: var(--smoke);
-  border-radius: 0 var(--radius) var(--radius) 0;
+  border-left: 2px solid var(--tide-dim);
 }
 
 .success {
@@ -960,12 +1044,13 @@ input[type="radio"] {
   content: "Done: ";
 }
 
-/* A row of filter chips: the one in force is pressed, by shape and not by colour alone. */
+/* A row of filters. The one in force is underlined in tide and ticked, as on the public pricing dials:
+   by shape and mark, not by colour alone. Filters say what the list shows; tabs (below) say where you are. */
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-2);
-  margin: 0 0 var(--sp-4);
+  gap: 0 var(--sp-5);
+  margin: 0 0 var(--sp-5);
 }
 
 .btn.is-pressed,
@@ -974,6 +1059,41 @@ input[type="radio"] {
   background: var(--smoke-2);
   border-color: var(--lantern);
   box-shadow: inset 0 -3px 0 var(--lantern);
+}
+
+.chips > .btn {
+  gap: 6px;
+  padding: 0 2px;
+  color: var(--tallow);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.chips > .btn[aria-pressed="true"] {
+  color: var(--parchment);
+  background: none;
+  border-bottom-color: var(--tide);
+  box-shadow: none;
+}
+
+.chips > .btn[aria-pressed="true"]::after {
+  content: "¹3";
+  color: var(--tide);
+}
+
+@media (hover: hover) {
+  .chips > .btn:hover:not(:disabled) {
+    color: var(--parchment);
+    background: none;
+    border-bottom-color: var(--edge);
+  }
+
+  .chips > .btn[aria-pressed="true"]:hover:not(:disabled) {
+    border-bottom-color: var(--tide);
+  }
 }
 
 /* Something that opens when asked for: a button-looking summary and what it reveals. */
@@ -993,50 +1113,51 @@ input[type="radio"] {
   border-color: var(--lantern);
 }
 
-/* A row of sibling pages inside one section (Credit: activity, add credit, table pace). */
+/* Sibling pages inside one section (Credit: activity, add credit, spending limits): tabs on a rule,
+   the current one underlined in lantern like the section in the bar above it. */
 .subnav {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--sp-2);
-  margin: 0 0 var(--sp-5);
+  gap: 0 var(--sp-6);
+  margin: 0 0 clamp(28px, 4vw, 48px);
   font-family: var(--sans);
   font-size: var(--fs-md);
   font-weight: 600;
+  border-bottom: 1px solid var(--ash);
 }
 
 .subnav-link {
   display: inline-flex;
   align-items: center;
-  min-height: var(--target);
-  padding: 6px var(--sp-4);
+  min-height: 52px;
+  margin-bottom: -1px;
   color: var(--tallow);
   text-decoration: none;
-  border: 1px solid var(--ash);
-  border-radius: 999px;
+  border-bottom: 2px solid transparent;
+  transition: color 0.12s, border-color 0.12s;
 }
 
 .subnav-link:hover {
   color: var(--parchment);
-  border-color: var(--tallow);
+  border-bottom-color: var(--edge);
+}
+
+.subnav-link.is-current {
+  color: var(--parchment);
+  border-bottom-color: var(--lantern);
 }
 
 @media (max-width: 480px) {
-  /* Three tabs on a phone: tighter, and a wrapped row shares its width instead of ending ragged. */
+  /* Three tabs on a phone share the row's width instead of ending ragged. */
   .subnav {
-    gap: var(--sp-1);
+    gap: 0 var(--sp-2);
   }
 
   .subnav-link {
     flex: 1 1 auto;
     justify-content: center;
-    padding: 6px var(--sp-3);
+    text-align: center;
+    line-height: 1.2;
   }
-}
-
-.subnav-link.is-current {
-  color: var(--parchment);
-  background: var(--smoke-2);
-  border-color: var(--lantern);
 }
 
 .section-lede {
@@ -1048,12 +1169,16 @@ input[type="radio"] {
 
 /* ---------------------------------------------------------------- panels, ledger, tables */
 
+/* A panel is a part of a page, not a box: a rule above it and room around it. Only the page's primary
+   job is lit (.panel-lit), and something that needs the host's attention is marked (.panel-warn). */
 .panel {
-  padding: clamp(18px, 2.4vw, 28px);
   min-width: 0;
-  background: var(--smoke);
-  border: 1px solid var(--ash);
-  border-radius: var(--radius-large);
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--ash);
+}
+
+.panel > h2 {
+  font-size: var(--fs-h4);
 }
 
 .panel > h2:first-child,
@@ -1061,8 +1186,28 @@ input[type="radio"] {
   margin-top: 0;
 }
 
+.stack > .panel + .panel,
+.stack > .panel + form,
+.stack > form + .panel {
+  margin-top: clamp(36px, 4.4vw, 56px);
+}
+
+/* The lit table: the one raised surface on a page, warmed from its left edge as if by a lantern. */
+.panel-lit {
+  padding: clamp(20px, 3vw, 36px);
+  background:
+    radial-gradient(120% 160% at 0% 0%, var(--lit-glow), transparent 60%),
+    var(--lit);
+  border: 1px solid var(--ash);
+  border-radius: var(--radius-large);
+}
+
 .panel-warn {
+  padding: clamp(18px, 2.4vw, 28px);
+  background: var(--smoke);
+  border: 1px solid var(--ash);
   border-left: 3px solid var(--lantern);
+  border-radius: 0 var(--radius) var(--radius) 0;
 }
 
 .cols {
@@ -1082,52 +1227,64 @@ input[type="radio"] {
   }
 }
 
-/* The ledger: figures in even tiles. One tile size for any count, numbers in the theme's neutral. */
+/* The tally: money and counts set like the figures in a ledger. Each column has a rule over it, its
+   label, then the figure in light Spectral. No tiles: the same treatment for any count, wrapped or not. */
 .ledger {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
-  gap: var(--sp-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
+  gap: var(--sp-5) var(--sp-5);
   margin: 0;
   font-family: var(--sans);
 }
 
 .ledger-item {
   min-width: 0;
-  padding: var(--sp-4) var(--sp-4) var(--sp-3);
-  background: var(--smoke);
-  border: 1px solid var(--ash);
-  border-radius: var(--radius);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--edge);
 }
 
 .ledger dt {
-  font-size: var(--fs-md);
+  font-size: var(--fs-sm);
+  font-weight: 500;
   line-height: 1.3;
   color: var(--tallow);
-  margin: 0 0 var(--sp-1);
+  margin: 0 0 var(--sp-2);
 }
 
 .ledger dd {
   margin: 0;
-  font-size: var(--fs-h3);
-  font-weight: 600;
-  line-height: 1.1;
+  font-family: var(--serif);
+  font-size: var(--figure);
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.015em;
   color: var(--parchment);
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .ledger dd.is-quiet {
   color: var(--tallow);
 }
 
+@media (max-width: 420px) {
+  .ledger {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--sp-5) var(--sp-4);
+  }
+}
+
 .ledger + .hint,
 .ledger + .more-numbers {
-  margin-top: var(--sp-3);
+  margin-top: var(--sp-4);
 }
 
 .more-numbers > summary {
   cursor: pointer;
   width: max-content;
-  padding: var(--sp-2) 0;
+  min-height: var(--target);
+  display: flex;
+  align-items: center;
   font-family: var(--sans);
   font-size: var(--fs-md);
   font-weight: 600;
@@ -1142,33 +1299,35 @@ input[type="radio"] {
 }
 
 .more-numbers[open] > summary {
-  margin-bottom: var(--sp-2);
+  margin-bottom: var(--sp-4);
 }
 
+/* Facts: a label and its value, one per ruled row. */
 .facts {
   display: grid;
-  gap: 10px;
   margin: 0;
   font-family: var(--sans);
+  border-top: 1px solid var(--ash);
 }
 
 .fact {
   display: grid;
-  grid-template-columns: minmax(8rem, 12rem) 1fr;
-  gap: 4px 16px;
-  padding-bottom: 10px;
+  grid-template-columns: minmax(8rem, 13rem) 1fr;
+  gap: 2px var(--sp-5);
+  padding: var(--sp-3) 0;
   border-bottom: 1px solid var(--ash);
 }
 
 .fact dt {
   color: var(--tallow);
   font-size: var(--fs-md);
+  font-weight: 500;
 }
 
 .fact dd {
   margin: 0;
-  font-size: var(--fs-body);
-  font-weight: 500;
+  font-size: var(--fs-md);
+  font-weight: 600;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -1179,12 +1338,10 @@ input[type="radio"] {
   }
 }
 
+/* Tables sit on the page: no box, the first and last columns flush with the page edge. */
 .data-wrap {
   overflow-x: auto;
-  margin: 6px 0 14px;
-  border: 1px solid var(--ash);
-  border-radius: var(--radius-large);
-  background: var(--smoke);
+  margin: 0;
 }
 
 .data {
@@ -1197,26 +1354,43 @@ input[type="radio"] {
 
 .data caption {
   text-align: left;
-  padding: 16px 18px 12px;
-  font-family: var(--sans);
-  font-size: var(--fs-lg);
-  font-weight: 600;
+  padding: 0 0 var(--sp-3);
+  font-family: var(--serif);
+  font-size: var(--fs-h4);
+  font-weight: 400;
+  line-height: 1.2;
   color: var(--parchment);
 }
 
 .data th,
 .data td {
   text-align: left;
-  padding: 11px 18px;
+  padding: var(--sp-3) var(--sp-4);
   vertical-align: top;
   border-top: 1px solid var(--ash);
+}
+
+.data th:first-child,
+.data td:first-child {
+  padding-left: 0;
+}
+
+.data th:last-child,
+.data td:last-child {
+  padding-right: 0;
 }
 
 .data thead th {
   color: var(--tallow);
   font-weight: 500;
   font-size: var(--fs-sm);
-  background: var(--soot);
+  border-top: 0;
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: var(--sp-2);
+}
+
+.data thead + tbody tr:first-child > * {
+  border-top: 0;
 }
 
 .data tbody th {
@@ -1240,6 +1414,11 @@ input[type="radio"] {
   font-weight: 600;
 }
 
+/* Money in: the sign says so; the colour only repeats it. */
+.amount-in {
+  color: var(--moss);
+}
+
 @media (max-width: 700px) {
   .data-stack thead {
     position: absolute;
@@ -1260,13 +1439,17 @@ input[type="radio"] {
 
   .data-stack tr {
     border-top: 1px solid var(--ash);
-    padding: 10px 0;
+    padding: var(--sp-3) 0;
   }
 
   .data-stack th,
-  .data-stack td {
+  .data-stack td,
+  .data-stack th:first-child,
+  .data-stack td:first-child,
+  .data-stack th:last-child,
+  .data-stack td:last-child {
     border: 0;
-    padding: 4px 18px;
+    padding: 3px 0;
   }
 
   .data-stack td.num {
@@ -1276,13 +1459,13 @@ input[type="radio"] {
   .data-stack td::before {
     content: attr(data-label);
     display: block;
-    font-size: 13px;
+    font-size: var(--fs-xs);
     color: var(--tallow);
     font-weight: 500;
   }
 }
 
-/* Rows that are not tabular: a ruled list. */
+/* Rows that are not tabular: a ruled list. Names are story things, so they speak in Spectral. */
 .rows {
   list-style: none;
   margin: 0;
@@ -1297,25 +1480,22 @@ input[type="radio"] {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2) var(--sp-5);
-  padding: var(--sp-4) var(--sp-2);
+  padding: var(--sp-4) 0;
   border-bottom: 1px solid var(--ash);
-}
-
-.rows > li:hover {
-  background: var(--smoke);
 }
 
 .rows .row-main {
   min-width: 0;
-  flex: 1 1 14rem;
+  flex: 1 1 16rem;
 }
 
 .rows .row-title {
-  font-family: var(--sans);
-  font-size: var(--fs-lg);
-  font-weight: 600;
+  font-family: var(--serif);
+  font-size: clamp(19px, 1.6vw, 22px);
+  font-weight: 400;
   display: block;
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .rows .row-meta {
@@ -1337,7 +1517,7 @@ input[type="radio"] {
 .rows .row-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 /* Pills carry their meaning in words, never in colour alone. */
@@ -1348,8 +1528,8 @@ input[type="radio"] {
   font-size: var(--fs-sm);
   line-height: 1.3;
   border-radius: 999px;
-  padding: 2px 12px;
-  vertical-align: middle;
+  padding: 1px 10px;
+  vertical-align: 0.15em;
   border: 1px solid var(--tallow);
   color: var(--parchment);
   white-space: nowrap;

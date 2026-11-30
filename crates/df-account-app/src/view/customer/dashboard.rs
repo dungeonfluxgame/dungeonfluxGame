@@ -32,11 +32,16 @@ pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model) -> Nod
         .child(replace_offer(screen, model))
         .child(invitation_section(screen, model.offset_east_minutes))
         .child(adventures_section(screen, model))
-        .child(campaigns_section(
-            &screen.campaigns,
-            model.offset_east_minutes,
-        ))
-        .child(credit_section(&screen.overview))
+        // Your campaigns and your credit side by side on a wide screen, one after the other on a phone.
+        .child(
+            el("div")
+                .class("cols cols-main dashboard-columns")
+                .child(campaigns_section(
+                    &screen.campaigns,
+                    model.offset_east_minutes,
+                ))
+                .child(credit_section(&screen.overview)),
+        )
         .into()
 }
 
@@ -55,7 +60,7 @@ fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
     match resumable {
         Some((card, session_id)) => {
             heading = heading
-                .child(el("p").class("eyebrow").text(copy::CONTINUE_CAMPAIGN))
+                .child(el("p").class("play-context").text(copy::CONTINUE_CAMPAIGN))
                 .child(
                     el("h2")
                         .attr("id", "play-title")
@@ -108,7 +113,7 @@ fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
         "btn btn-outline",
     ));
     el("section")
-        .class("panel play-panel")
+        .class("panel panel-lit play-panel")
         .attr("aria-labelledby", "play-title")
         .child(heading)
         .child(actions)

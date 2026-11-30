@@ -1,7 +1,7 @@
 //! A campaign's overview at `/app/campaigns/:id`: members, invitations, the room code, people
 //! waiting to join, and the way into the lobby (plan 9.4, 9.6; S1 8.2, 8.3, 8.6).
 
-use super::{actions, is_busy, panel, pill, row_button};
+use super::{actions, is_busy, lit_panel, panel, pill, row_button};
 use crate::{
     copy, money,
     node::{Element, Node, el},
@@ -162,7 +162,7 @@ pub(in crate::view) fn overview(screen: &CampaignScreen, offset_east_minutes: i3
 }
 
 fn play_panel(overview: &CampaignOverview, is_busy: bool) -> Element {
-    let panel = panel("Play");
+    let panel = lit_panel("Play");
     match (&overview.live_session_id, overview.can_open_lobby) {
         (Some(session_id), _) => panel
             .child(el("p").text("A session is open for this campaign."))

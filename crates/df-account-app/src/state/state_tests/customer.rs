@@ -1721,6 +1721,14 @@ fn an_export_goes_from_asked_to_ready_to_a_download_the_browser_was_asked_for_wi
         screen.export_password.is_empty(),
         "the password is not kept"
     );
+    // The copy used up this operation id (a lost answer is asked for again under it); the next
+    // deliberate download is a new action and gets a new one.
+    assert!(screen.export_operation.ready().is_none());
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::IssueOperation { .. }))
+    );
     // The browser was asked and did not refuse: the page says it should start, not that it did.
     model.update(Msg::FileSaveAttempted { is_started: true });
     let Screen::Settings(screen) = &model.screen else {

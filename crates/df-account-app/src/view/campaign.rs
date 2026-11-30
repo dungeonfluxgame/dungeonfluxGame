@@ -27,6 +27,13 @@ fn panel(title: &str) -> Element {
     el("section").class("panel").child(el("h2").text(title))
 }
 
+/// The panel that carries the page's primary job (the way into the game): the one lit surface.
+fn lit_panel(title: &str) -> Element {
+    el("section")
+        .class("panel panel-lit")
+        .child(el("h2").text(title))
+}
+
 /// A word that carries a state (never colour alone); `tone` is one of the `pill-*` classes.
 fn pill(label: &str, tone: &str) -> Node {
     el("span").class(&format!("pill {tone}")).text(label).into()

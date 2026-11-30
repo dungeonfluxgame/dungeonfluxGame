@@ -75,6 +75,8 @@ pub struct DisputeSnapshot {
     pub held_back_micro_dollars: u64,
     /// The lot's review rows, oldest key first.
     pub reviews: Vec<crate::hold_back::AccountReviewRow>,
+    /// What the dispute the flow names settled on each review, net of its corrections' reopening.
+    pub dispute_settlements: Vec<crate::hold_back::DisputeSettlement>,
     pub allocations: Vec<DisputeAllocation>,
     pub refund_lots: Vec<DisputeRefundLot>,
     pub dispute_exists: bool,
@@ -403,6 +405,7 @@ pub fn plan_dispute_close(
                     .extend(crate::hold_back::settle_reviews_for_loss(
                         snapshot,
                         request.event_id,
+                        &request.dispute_ref,
                         xh,
                         request.now_ms,
                     )?);

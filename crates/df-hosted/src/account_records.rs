@@ -8,7 +8,9 @@ use std::sync::Arc;
 use df_account_app::wire::{
     ActionOutcome, AssetHoldState, AssetKind, AssetRow, AssetsView, EmailPreferences, ExportStatus,
 };
-use df_customer::{DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportUpload};
+use df_customer::{
+    DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportExcerptEntry, ExportPage, ExportUpload,
+};
 use df_portal::app_api::ports::*;
 use df_types::{AccountId, CampaignId, OperationId};
 use tokio::sync::Mutex;
@@ -61,11 +63,30 @@ fn write_failed(error: &tokio_postgres::Error) -> PortError {
 /// (`hosted.data_export_request`). The copy of the data is built on demand when it is
 /// downloaded, so a recorded request is ready.
 #[derive(Clone)]
-pub(crate) struct Extras(Arc<Mutex<Connection>>);
+pub(crate) struct Extras(
+    Arc<Mutex<Connection>>,
+    Arc<std::sync::OnceLock<SectionReaders>>,
+);
+
+/// The owners of the sections of a copy that are not the account's own records: the ledger's
+/// usage statements and the generated media. A copy is ready only when these can be read too.
+struct SectionReaders {
+    finance: crate::finance::Finance,
+    assets: Assets,
+}
 
 impl Extras {
     pub(crate) fn new(connection: Connection) -> Self {
-        Self(Arc::new(Mutex::new(connection)))
+        Self(
+            Arc::new(Mutex::new(connection)),
+            Arc::new(std::sync::OnceLock::new()),
+        )
+    }
+
+    /// Gives the adapter the other owners' sections to read when it prepares a copy. Called once
+    /// at composition; without it a copy is never reported prepared.
+    pub(crate) fn connect_readers(&self, finance: crate::finance::Finance, assets: Assets) {
+        let _ = self.1.set(SectionReaders { finance, assets });
     }
 }
 
@@ -301,13 +322,16 @@ impl AccountExtrasPort for Extras {
         Ok(())
     }
 
-    /// Counts the data actions in the window and, with room, records one for a download in the
-    /// same transaction, under the same account lock as a request.
+    /// Reserves one data action for a download under its operation id, in one transaction under the
+    /// account's data-action lock. A repeat of an operation that holds a reservation is served
+    /// again without spending (at most `MAXIMUM_DOWNLOAD_REPLAYS` times); a new one is recorded
+    /// when the quota has room.
     async fn admit_export_download(
         &self,
         account: AccountId,
+        operation: df_types::OperationId,
         quota: DataQuota,
-    ) -> PortResult<Option<ExportReservation>> {
+    ) -> PortResult<DownloadAdmission> {
         let mut connection = self.0.lock().await;
         let transaction = connection
             .client
@@ -317,32 +341,74 @@ impl AccountExtrasPort for Extras {
         lock_data_actions(&transaction, account)
             .await
             .map_err(|error| write_failed(&error))?;
-        let spent = spent_in_window(&transaction, account, quota)
+        let operation_id = operation.as_bytes().as_slice();
+        let held = transaction
+            .query_opt(
+                "SELECT action_id, replays FROM hosted.data_action \
+                  WHERE account_id = $1 AND operation_id = $2",
+                &[&account.as_bytes().as_slice(), &operation_id],
+            )
             .await
             .map_err(|error| write_failed(&error))?;
-        if spent >= quota.limit {
-            transaction
-                .rollback()
+        let answer = if let Some(row) = held {
+            let action: i64 = row.try_get(0).map_err(|error| read_failed(&error))?;
+            let replays: i32 = row.try_get(1).map_err(|error| read_failed(&error))?;
+            if u32::try_from(replays).unwrap_or(u32::MAX) >= MAXIMUM_DOWNLOAD_REPLAYS {
+                DownloadAdmission::QuotaExhausted
+            } else {
+                transaction
+                    .execute(
+                        "UPDATE hosted.data_action SET replays = replays + 1 \
+                          WHERE action_id = $1",
+                        &[&action],
+                    )
+                    .await
+                    .map_err(|error| write_failed(&error))?;
+                DownloadAdmission::Replayed(ExportReservation {
+                    id: action.to_string(),
+                })
+            }
+        } else {
+            let spent = spent_in_window(&transaction, account, quota)
                 .await
                 .map_err(|error| write_failed(&error))?;
-            return Ok(None);
-        }
-        let action = record_action(&transaction, account, "download")
-            .await
-            .map_err(|error| write_failed(&error))?;
+            if spent >= quota.limit {
+                DownloadAdmission::QuotaExhausted
+            } else {
+                let action: i64 = transaction
+                    .query_one(
+                        "INSERT INTO hosted.data_action (account_id, kind, at_ms, operation_id) \
+                         VALUES ($1, 'download', \
+                                 (extract(epoch FROM clock_timestamp()) * 1000)::bigint, $2) \
+                         RETURNING action_id",
+                        &[&account.as_bytes().as_slice(), &operation_id],
+                    )
+                    .await
+                    .map_err(|error| write_failed(&error))?
+                    .try_get(0)
+                    .map_err(|error| read_failed(&error))?;
+                DownloadAdmission::Reserved(ExportReservation {
+                    id: action.to_string(),
+                })
+            }
+        };
         transaction
             .commit()
             .await
             .map_err(|error| write_failed(&error))?;
-        Ok(Some(ExportReservation {
-            id: action.to_string(),
-        }))
+        Ok(answer)
     }
 
     /// The character templates the account owns (not deleted), as the library stores them: the
     /// stored identity record (a JSON object with the character's `name`) in `details`. A record
     /// that is not that is not a template this adapter can read, and refuses the whole copy.
-    async fn character_templates(&self, account: AccountId) -> PortResult<Vec<ExportCharacter>> {
+    async fn character_templates(
+        &self,
+        account: AccountId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> PortResult<ExportPage<ExportCharacter>> {
+        let (offset, fetch) = page_window(cursor, limit)?;
         let rows = self
             .0
             .lock()
@@ -356,12 +422,14 @@ impl AccountExtrasPort for Extras {
                    JOIN library.template_revision r \
                      ON r.template_id = t.template_id AND r.revision = t.current_revision \
                   WHERE t.account_id = $1 AND t.deleted_at_ms IS NULL \
-                  ORDER BY t.created_at_ms, t.template_id",
-                &[&account.as_bytes().as_slice()],
+                  ORDER BY t.created_at_ms, t.template_id LIMIT $2 OFFSET $3",
+                &[&account.as_bytes().as_slice(), &fetch, &offset],
             )
             .await
             .map_err(|error| read_failed(&error))?;
-        rows.iter()
+        let records = rows
+            .iter()
+            .take(limit)
             .map(|row| {
                 let id: Vec<u8> = row.try_get(0).map_err(|error| read_failed(&error))?;
                 let record: Vec<u8> = row.try_get(1).map_err(|error| read_failed(&error))?;
@@ -392,47 +460,170 @@ impl AccountExtrasPort for Extras {
                     details,
                 })
             })
-            .collect()
+            .collect::<PortResult<Vec<_>>>()?;
+        Ok(next_page(records, rows.len() > limit, offset, limit))
     }
 
-    /// The entries of each campaign's record the account's own audience may read. The hosted
-    /// database keeps no campaign-scoped record that carries an audience (the story memory is not
-    /// scoped to a campaign here, and its private entries name a hero, not an account), so there is
-    /// nothing to filter and an excerpt cannot be made honestly: an account that belongs to or
-    /// played in any campaign is refused, and an account with none has nothing to take.
+    /// What the account may take from each campaign it belongs to or belonged to, as entries:
+    ///
+    /// - its own membership history (joined, left, role changes: the campaign's events about its
+    ///   own member row), which survives its leaving;
+    /// - the campaign-wide events every member could see (archiving, deletion, settings), only
+    ///   from when it joined to when it left (to now while it is a member);
+    /// - each session it played in, from the durable start record.
+    ///
+    /// Never another member's events, hidden game-master state or invitation codes: the feed's
+    /// member-scoped and display events are not read unless they are the account's own member
+    /// row's. The story memory is not scoped to a campaign in the hosted database, so it is not
+    /// read. A history longer than the bound refuses the whole copy rather than cutting it.
     async fn campaign_excerpts(
         &self,
         account: AccountId,
-    ) -> PortResult<Vec<ExportCampaignExcerpt>> {
-        let belongs: bool = self
-            .0
-            .lock()
-            .await
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> PortResult<ExportPage<ExportCampaignExcerpt>> {
+        let connection = self.0.lock().await;
+        let account_id = account.as_bytes().as_slice();
+        let memberships = connection
             .client
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM campaigns.campaign_member \
-                                 WHERE account_id = $1 AND status = 'active') \
-                     OR EXISTS (SELECT 1 FROM hosted.session_start \
-                                 WHERE players @> ARRAY[$1::bytea])",
-                &[&account.as_bytes().as_slice()],
+            .query(
+                "SELECT m.campaign_id, c.name, m.role \
+                   FROM campaigns.campaign_member m \
+                   JOIN campaigns.campaign c ON c.campaign_id = m.campaign_id \
+                  WHERE m.account_id = $1 AND c.status IN ('active', 'archived') \
+                  ORDER BY c.created_at_ms, c.campaign_id",
+                &[&account_id],
             )
             .await
-            .map_err(|error| read_failed(&error))?
-            .try_get(0)
             .map_err(|error| read_failed(&error))?;
-        if belongs {
+        let events = connection
+            .client
+            .query(
+                "SELECT e.campaign_id, e.event_seq, e.at_ms, e.kind \
+                   FROM campaigns.campaign_member m \
+                   JOIN campaigns.campaign_event e ON e.campaign_id = m.campaign_id \
+                  WHERE m.account_id = $1 AND e.at_ms >= m.joined_at_ms \
+                    AND (m.ended_at_ms IS NULL OR e.at_ms <= m.ended_at_ms) \
+                    AND (e.scope = 'campaign' \
+                         OR (e.scope = 'member' AND e.member_id = m.member_id)) \
+                  ORDER BY e.campaign_id, e.event_seq LIMIT $2",
+                &[&account_id, &(EXCERPT_ENTRY_LIMIT + 1)],
+            )
+            .await
+            .map_err(|error| read_failed(&error))?;
+        let sessions = connection
+            .client
+            .query(
+                "SELECT s.campaign_id, s.session_id, s.started_at_ms, cardinality(s.players) \
+                   FROM hosted.session_start s WHERE s.players @> ARRAY[$1::bytea] \
+                  ORDER BY s.started_at_ms, s.session_id LIMIT $2",
+                &[&account_id, &(EXCERPT_ENTRY_LIMIT + 1)],
+            )
+            .await
+            .map_err(|error| read_failed(&error))?;
+        drop(connection);
+        if events.len() > EXCERPT_ENTRY_LIMIT as usize
+            || sessions.len() > EXCERPT_ENTRY_LIMIT as usize
+        {
             df_observe::record_audit_line(
                 "hosted.account_records_failed",
-                "HOSTED account_records_failed cause=no_audience_scoped_campaign_record".to_owned(),
+                "HOSTED account_records_failed cause=excerpt_history_too_long".to_owned(),
             );
             return Err(PortError::Unavailable);
         }
-        Ok(Vec::new())
+        let mut excerpts: Vec<(Vec<u8>, ExportCampaignExcerpt)> = Vec::new();
+        for row in &memberships {
+            let campaign: Vec<u8> = row.try_get(0).map_err(|error| read_failed(&error))?;
+            excerpts.push((
+                campaign.clone(),
+                ExportCampaignExcerpt {
+                    campaign_id: df_commerce::finance_ids::hex(&campaign),
+                    campaign_name: row.try_get(1).map_err(|error| read_failed(&error))?,
+                    role: row.try_get(2).map_err(|error| read_failed(&error))?,
+                    entries: Vec::new(),
+                },
+            ));
+        }
+        let entries_of = |excerpts: &mut Vec<(Vec<u8>, ExportCampaignExcerpt)>,
+                          campaign: &[u8]|
+         -> PortResult<usize> {
+            excerpts
+                .iter()
+                .position(|(id, _)| id == campaign)
+                .ok_or(PortError::Unavailable)
+        };
+        for row in &events {
+            let campaign: Vec<u8> = row.try_get(0).map_err(|error| read_failed(&error))?;
+            let seq: i64 = row.try_get(1).map_err(|error| read_failed(&error))?;
+            let at: i64 = row.try_get(2).map_err(|error| read_failed(&error))?;
+            let kind: String = row.try_get(3).map_err(|error| read_failed(&error))?;
+            let index = entries_of(&mut excerpts, &campaign)?;
+            excerpts[index].1.entries.push(ExportExcerptEntry {
+                entry_id: format!("event-{seq}"),
+                at_ms: u64::try_from(at).map_err(|_| PortError::Unavailable)?,
+                text: event_text(&kind),
+            });
+        }
+        for row in &sessions {
+            let campaign: Vec<u8> = row.try_get(0).map_err(|error| read_failed(&error))?;
+            let session: Vec<u8> = row.try_get(1).map_err(|error| read_failed(&error))?;
+            let at: i64 = row.try_get(2).map_err(|error| read_failed(&error))?;
+            let players: i32 = row.try_get(3).map_err(|error| read_failed(&error))?;
+            // A session of a campaign the account can no longer read (deleted) has no excerpt.
+            let Ok(index) = entries_of(&mut excerpts, &campaign) else {
+                continue;
+            };
+            excerpts[index].1.entries.push(ExportExcerptEntry {
+                entry_id: format!("session-{}", df_commerce::finance_ids::hex(&session)),
+                at_ms: u64::try_from(at).map_err(|_| PortError::Unavailable)?,
+                text: format!("You played a session with {players} player(s)."),
+            });
+        }
+        // One row per entry (a campaign with none is one row), paged by row as the port says.
+        let mut rows: Vec<(ExportCampaignExcerpt, Option<ExportExcerptEntry>)> = Vec::new();
+        for (_, mut excerpt) in excerpts {
+            excerpt.entries.sort_by(|left, right| {
+                (left.at_ms, &left.entry_id).cmp(&(right.at_ms, &right.entry_id))
+            });
+            let entries = std::mem::take(&mut excerpt.entries);
+            if entries.is_empty() {
+                rows.push((excerpt.clone(), None));
+            }
+            rows.extend(
+                entries
+                    .into_iter()
+                    .map(|entry| (excerpt.clone(), Some(entry))),
+            );
+        }
+        let (start, _) = page_window(cursor, limit)?;
+        let start = usize::try_from(start).map_err(|_| PortError::Unavailable)?;
+        let end = start.saturating_add(limit).min(rows.len());
+        let more = end < rows.len();
+        let mut joined: Vec<ExportCampaignExcerpt> = Vec::new();
+        for (header, entry) in rows.into_iter().skip(start).take(end.saturating_sub(start)) {
+            match joined.last_mut() {
+                Some(last) if last.campaign_id == header.campaign_id => last.entries.extend(entry),
+                _ => joined.push(ExportCampaignExcerpt {
+                    entries: entry.into_iter().collect(),
+                    ..header
+                }),
+            }
+        }
+        Ok(ExportPage {
+            records: joined,
+            next_cursor: more.then(|| end.to_string()),
+        })
     }
 
     /// The files the account uploaded: `media.upload` rows whose asset is ready or archived. Media
     /// the service generated is not an upload and is listed with the assets.
-    async fn owned_uploads(&self, account: AccountId) -> PortResult<Vec<ExportUpload>> {
+    async fn owned_uploads(
+        &self,
+        account: AccountId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> PortResult<ExportPage<ExportUpload>> {
+        let (offset, fetch) = page_window(cursor, limit)?;
         let rows = self
             .0
             .lock()
@@ -442,13 +633,15 @@ impl AccountExtrasPort for Extras {
                 "SELECT u.upload_id, u.purpose, a.created_at_ms, \
                         coalesce(a.byte_length, u.declared_bytes) \
                    FROM media.upload u JOIN media.asset a ON a.asset_id = u.asset_id \
-                  WHERE u.account_id = $1 AND a.state IN ('ready', 'archived') \
-                  ORDER BY a.created_at_ms, u.upload_id",
-                &[&account.as_bytes().as_slice()],
+                  WHERE u.account_id = $1 AND a.provenance = 'uploaded' \n                    AND a.state IN ('ready', 'archived') \
+                  ORDER BY a.created_at_ms, u.upload_id LIMIT $2 OFFSET $3",
+                &[&account.as_bytes().as_slice(), &fetch, &offset],
             )
             .await
             .map_err(|error| read_failed(&error))?;
-        rows.iter()
+        let records = rows
+            .iter()
+            .take(limit)
             .map(|row| {
                 let id: Vec<u8> = row.try_get(0).map_err(|error| read_failed(&error))?;
                 let created: i64 = row.try_get(2).map_err(|error| read_failed(&error))?;
@@ -460,17 +653,19 @@ impl AccountExtrasPort for Extras {
                     size_bytes: u64::try_from(size).map_err(|_| PortError::Unavailable)?,
                 })
             })
-            .collect()
+            .collect::<PortResult<Vec<_>>>()?;
+        Ok(next_page(records, rows.len() > limit, offset, limit))
     }
 }
 
 impl Extras {
-    /// Marks the account's job prepared once every section the account's own records supply can be
-    /// read, and answers the job: ready when prepared, otherwise still requested.
+    /// Prepares the job now when it is due (a failed preparation waits out its backoff), and
+    /// answers the job: ready when prepared, otherwise still requested.
     async fn prepared_or_waiting(&self, account: AccountId, job: ExportJob) -> ExportJob {
-        let prepared = self.prepare(account).await;
+        let prepared = job.status == ExportStatus::Ready
+            || (self.due(account).await && self.prepare(account).await);
         ExportJob {
-            status: if prepared || job.status == ExportStatus::Ready {
+            status: if prepared {
                 ExportStatus::Ready
             } else {
                 ExportStatus::Requested
@@ -478,34 +673,150 @@ impl Extras {
             requested_at_ms: job.requested_at_ms,
         }
     }
-}
 
-impl Extras {
-    /// Marks the account's job prepared once every section the account's own records supply can be
-    /// read; true when it is prepared. A job whose sections cannot be read stays requested.
-    async fn prepare(&self, account: AccountId) -> bool {
-        let sections_read = self.character_templates(account).await.is_ok()
-            && self.campaign_excerpts(account).await.is_ok()
-            && self.owned_uploads(account).await.is_ok();
-        sections_read
-            && self
-                .0
-                .lock()
-                .await
-                .client
-                .execute(
-                    "UPDATE hosted.data_export_request \
-                        SET prepared_at_ms = greatest(requested_at_ms, \
-                            (extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
-                      WHERE account_id = $1 AND prepared_at_ms IS NULL",
-                    &[&account.as_bytes().as_slice()],
-                )
-                .await
-                .is_ok()
+    /// Whether the account's waiting job may be tried now (its backoff has passed).
+    async fn due(&self, account: AccountId) -> bool {
+        self.0
+            .lock()
+            .await
+            .client
+            .query_opt(
+                "SELECT 1 FROM hosted.data_export_request WHERE account_id = $1 \
+                    AND next_prepare_at_ms <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+                &[&account.as_bytes().as_slice()],
+            )
+            .await
+            .is_ok_and(|row| row.is_some())
     }
 
-    /// Prepares the oldest jobs still waiting (a job whose preparation failed when it was asked
-    /// for, or whose sections have changed since); the number prepared.
+    /// Reads every section of the copy as the download will (the account's own records, every
+    /// page of usage statements and of generated media, within the export's page limit) and marks
+    /// the job prepared only if all of it could be read and the job was really updated. A failure
+    /// is recorded with a growing wait before the next try. True when the job is prepared.
+    async fn prepare(&self, account: AccountId) -> bool {
+        let readable = self.sections_readable(account).await;
+        let sql = if readable {
+            "UPDATE hosted.data_export_request \
+                SET prepared_at_ms = greatest(requested_at_ms, \
+                        (extract(epoch FROM clock_timestamp()) * 1000)::bigint), \
+                    prepare_failures = 0 \
+              WHERE account_id = $1 AND prepared_at_ms IS NULL"
+        } else {
+            // 30 s, doubling per failure, at most an hour.
+            "UPDATE hosted.data_export_request \
+                SET prepare_failures = prepare_failures + 1, \
+                    next_prepare_at_ms = (extract(epoch FROM clock_timestamp()) * 1000)::bigint \
+                        + least(30000::bigint * (1::bigint << least(prepare_failures, 7)), 3600000) \
+              WHERE account_id = $1 AND prepared_at_ms IS NULL"
+        };
+        let connection = self.0.lock().await;
+        let touched = connection
+            .client
+            .execute(sql, &[&account.as_bytes().as_slice()])
+            .await;
+        let Ok(touched) = touched else {
+            return false;
+        };
+        if touched == 1 {
+            return readable;
+        }
+        // Nothing was updated: the job is gone, or someone else prepared it. It counts as prepared
+        // only if it is.
+        connection
+            .client
+            .query_opt(
+                "SELECT 1 FROM hosted.data_export_request \
+                  WHERE account_id = $1 AND prepared_at_ms IS NOT NULL",
+                &[&account.as_bytes().as_slice()],
+            )
+            .await
+            .is_ok_and(|row| row.is_some())
+    }
+
+    /// Reads every page of the account's own sections, as the download does.
+    async fn sections_pages_readable(&self, account: AccountId) -> bool {
+        use df_portal::app_api::ports::AccountExtrasPort;
+        const PAGE: usize = 500;
+        macro_rules! walk {
+            ($call:expr) => {{
+                let mut cursor: Option<String> = None;
+                let mut complete = false;
+                for _ in 0..(df_customer::MAXIMUM_SECTION_RECORDS / PAGE + 1) {
+                    let Ok(page) = $call(cursor.take()).await else {
+                        return false;
+                    };
+                    cursor = page.next_cursor;
+                    if cursor.is_none() {
+                        complete = true;
+                        break;
+                    }
+                }
+                complete
+            }};
+        }
+        walk!(|cursor: Option<String>| async move {
+            self.character_templates(account, cursor.as_deref(), PAGE)
+                .await
+        }) && walk!(|cursor: Option<String>| async move {
+            self.campaign_excerpts(account, cursor.as_deref(), PAGE)
+                .await
+        }) && walk!(|cursor: Option<String>| async move {
+            self.owned_uploads(account, cursor.as_deref(), PAGE).await
+        })
+    }
+
+    async fn sections_readable(&self, account: AccountId) -> bool {
+        use df_portal::app_api::ports::{AssetsPort, EXPORT_PAGE_LIMIT, FinancePort};
+        let Some(readers) = self.1.get() else {
+            return false;
+        };
+        if !self.sections_pages_readable(account).await {
+            return false;
+        }
+        let mut cursor: Option<String> = None;
+        let mut complete = false;
+        for _ in 0..EXPORT_PAGE_LIMIT {
+            let Ok(page) = readers
+                .finance
+                .statements_filtered(
+                    account,
+                    df_account_app::wire::StatementFilter::All,
+                    &[],
+                    cursor.as_deref(),
+                )
+                .await
+            else {
+                return false;
+            };
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                complete = true;
+                break;
+            }
+        }
+        if !complete {
+            return false;
+        }
+        let mut cursor: Option<String> = None;
+        for _ in 0..EXPORT_PAGE_LIMIT {
+            let Ok(page) = readers
+                .assets
+                .list(account, None, None, cursor.as_deref())
+                .await
+            else {
+                return false;
+            };
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Prepares the jobs that are waiting and due, the longest-waiting first, passing over those
+    /// still in their backoff; the number prepared. A job that keeps failing waits longer each
+    /// time, so it cannot keep later jobs from being tried.
     pub(crate) async fn prepare_waiting(&self) -> PortResult<usize> {
         let waiting = self
             .0
@@ -514,7 +825,9 @@ impl Extras {
             .client
             .query(
                 "SELECT account_id FROM hosted.data_export_request \
-                  WHERE prepared_at_ms IS NULL ORDER BY requested_at_ms LIMIT 50",
+                  WHERE prepared_at_ms IS NULL \
+                    AND next_prepare_at_ms <= (extract(epoch FROM clock_timestamp()) * 1000)::bigint \
+                  ORDER BY next_prepare_at_ms, requested_at_ms LIMIT 50",
                 &[],
             )
             .await
@@ -550,6 +863,52 @@ pub(crate) struct ExportPreparer(tokio::task::JoinHandle<()>);
 impl Drop for ExportPreparer {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// The row offset a cursor names, and how many rows to fetch (one more than the page, to know
+/// whether there is a next page).
+fn page_window(cursor: Option<&str>, limit: usize) -> PortResult<(i64, i64)> {
+    let offset = match cursor {
+        None => 0,
+        Some(text) => text.parse::<i64>().map_err(|_| PortError::Unavailable)?,
+    };
+    let fetch = i64::try_from(limit.saturating_add(1)).map_err(|_| PortError::Unavailable)?;
+    Ok((offset.max(0), fetch))
+}
+
+fn next_page<T>(records: Vec<T>, more: bool, offset: i64, limit: usize) -> ExportPage<T> {
+    let next = offset.saturating_add(i64::try_from(limit).unwrap_or(i64::MAX));
+    ExportPage {
+        records,
+        next_cursor: more.then(|| next.to_string()),
+    }
+}
+
+/// The most events, and the most sessions, one copy reads of a person's campaign history.
+const EXCERPT_ENTRY_LIMIT: i64 = 5_000;
+
+/// What a campaign event says to a member who may read it, from its closed kind.
+fn event_text(kind: &str) -> String {
+    match kind {
+        "joined" => "You joined the campaign.".to_owned(),
+        "rejoined" => "You rejoined the campaign.".to_owned(),
+        "left" => "You left the campaign.".to_owned(),
+        "removed" => "You were removed from the campaign.".to_owned(),
+        "rejoin_allowed" => "You were allowed to rejoin the campaign.".to_owned(),
+        "role_changed" => "Your role in the campaign changed.".to_owned(),
+        "delegations_changed" => "Your co-host permissions changed.".to_owned(),
+        "seat_changed" => "Your seat in the campaign changed.".to_owned(),
+        "host_transferred" => "Hosting the campaign was handed over.".to_owned(),
+        "ownership_transferred" => "Ownership of the campaign was handed over.".to_owned(),
+        "invitations_revoked" => "The campaign's invitations were revoked.".to_owned(),
+        "archived" => "The campaign was archived.".to_owned(),
+        "unarchived" => "The campaign was brought back from the archive.".to_owned(),
+        "delete_requested" => "Deleting the campaign was requested.".to_owned(),
+        "delete_scheduled" => "Deleting the campaign was scheduled.".to_owned(),
+        "delete_cancelled" => "Deleting the campaign was cancelled.".to_owned(),
+        "settings_changed" => "The campaign's settings were changed.".to_owned(),
+        other => format!("The campaign's record changed ({other})."),
     }
 }
 
@@ -632,6 +991,7 @@ fn job_of(row: &tokio_postgres::Row) -> PortResult<ExportJob> {
 /// has no thumbnail route for the account pages and serves no asset bytes to them yet, so a row
 /// carries no thumbnail and no media link, and the page keeps its fallback icon and offers nothing
 /// to open.
+#[derive(Clone)]
 pub(crate) struct Assets(Arc<Mutex<Connection>>);
 
 impl Assets {
