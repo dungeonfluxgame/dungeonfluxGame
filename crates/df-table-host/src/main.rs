@@ -10,7 +10,7 @@ use df_table_host::options::{PORT_VARIABLE, parse_dev_arguments};
 use df_table_host::options::{SERVE_USAGE, parse_serve_options};
 #[cfg(feature = "dev-surfaces")]
 use df_table_host::repl::run_repl;
-use df_table_host::serve::{run_serve, write_terminal_line};
+use df_table_host::serve::{run_placed, run_serve, write_terminal_line};
 
 fn fail(text: &str) -> ExitCode {
     // A closed stderr leaves nothing else to report to.
@@ -33,7 +33,13 @@ async fn main() -> ExitCode {
             if let Err(error) = df_table_host::creation::srd::install_srd_from_environment() {
                 return fail(&error.to_string());
             }
-            match run_serve(options, write_terminal_line).await {
+            // A placed start reads its descriptor from stdin; nothing else carries a key.
+            let served = if options.placement.is_some() {
+                run_placed(options, write_terminal_line).await
+            } else {
+                run_serve(options, write_terminal_line).await
+            };
+            match served {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     let code = error.exit_code();
@@ -41,6 +47,11 @@ async fn main() -> ExitCode {
                     ExitCode::from(code)
                 }
             }
+        }
+        // The placer asks which build this is before it places a table on it.
+        Some((mode, rest)) if mode == "build-profile" && rest.is_empty() => {
+            write_terminal_line(df_table_host::BUILD_PROFILE);
+            ExitCode::SUCCESS
         }
         // The release build asks the host's own verifier before it promotes a package.
         #[cfg(not(feature = "dev-surfaces"))]

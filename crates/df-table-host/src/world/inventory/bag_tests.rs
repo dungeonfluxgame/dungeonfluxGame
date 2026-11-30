@@ -739,3 +739,92 @@ fn eight_seats_buying_the_last_plate_armor_at_once_leave_exactly_one_buyer() {
         .count();
     assert_eq!(holders, 1);
 }
+
+#[test]
+fn a_purchase_whose_answer_was_lost_is_answered_from_its_receipt_and_charges_once() {
+    use super::Bought;
+    use super::operations::{buy, get, set};
+    use super::request::{Changed, SetRequest};
+    use super::store::recorded;
+    use crate::world::document::OperationKey;
+    let book = crate::world::book::WorldBook::in_memory();
+    let seeded = |owner: &str, kind, items| SetRequest {
+        owner: owner.to_owned(),
+        kind,
+        items,
+        operation: None,
+    };
+    set(
+        &book,
+        None,
+        seeded("outfitter", OwnerKind::Shop, vec![ware("dagger", 6)]),
+    )
+    .expect("the shop");
+    set(
+        &book,
+        None,
+        seeded(
+            "hero-1",
+            OwnerKind::Character,
+            vec![coin("gold", Denomination::Gp, 2_000)],
+        ),
+    )
+    .expect("a hero");
+    let key = OperationKey::new(
+        "seat-1-said-9",
+        "buy",
+        &"hero-key",
+        &("outfitter", "dagger", 1),
+    )
+    .expect("a key");
+
+    let first = buy(
+        &book,
+        Some(&key),
+        ("hero-1", "outfitter"),
+        ("dagger", 1),
+        ROOMY,
+    )
+    .expect("bought");
+    // The phone taps again with the same `said`: the same answer, nothing charged twice.
+    let again = buy(
+        &book,
+        Some(&key),
+        ("hero-1", "outfitter"),
+        ("dagger", 1),
+        ROOMY,
+    )
+    .expect("again");
+    assert!(!first.replayed && again.replayed);
+    assert_eq!(first.value.1, again.value.1);
+    assert_eq!(
+        get(&book, "outfitter")
+            .expect("shop")
+            .inventory
+            .item("dagger")
+            .map(|item| item.count),
+        Some(5),
+        "one dagger left the shop"
+    );
+    // The keeper has gone and the shelf is bare: the receipt still answers the repeat.
+    set(
+        &book,
+        None,
+        seeded("outfitter", OwnerKind::Shop, Vec::new()),
+    )
+    .expect("emptied");
+    let kept: Option<(Changed, Bought)> = recorded(&book, &key).expect("read");
+    assert_eq!(kept.map(|(_, bought)| bought), Some(first.value.1.clone()));
+    // Another request under the same id is refused, not answered with the first.
+    let other = OperationKey::new(
+        "seat-1-said-9",
+        "buy",
+        &"hero-key",
+        &("outfitter", "dagger", 2),
+    )
+    .expect("a key");
+    assert_eq!(
+        recorded::<(Changed, Bought)>(&book, &other).err(),
+        Some(InventoryError::OperationReused)
+    );
+}

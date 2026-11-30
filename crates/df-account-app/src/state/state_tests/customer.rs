@@ -1612,6 +1612,49 @@ fn clearing_the_filters_asks_for_everything_again() {
     assert!(screen.to_text.is_empty());
 }
 
+#[test]
+fn a_quick_filter_asks_again_for_a_balance_whose_answer_it_dropped() {
+    use crate::wire::{BalanceView, OverviewView, TrialView};
+    let mut model = booted(Route::Statements, signed_in(true));
+    let stale_generation = model.generation;
+    // A filter is applied before the first balance answer arrives: that answer is dropped.
+    let effects = click(
+        &mut model,
+        Intent::SetStatementFilter(crate::wire::StatementFilter::Spend),
+    );
+    assert!(has_effect(&effects, &Effect::CancelPending));
+    assert!(calls(&effects).contains(&&ApiCall::Overview));
+    let overview = Reply::Overview(Ok(OverviewView {
+        balance: BalanceView {
+            purchased_available_micro_dollars: 500,
+            promotional_available_micro_dollars: 0,
+            allocated_micro_dollars: 0,
+            reserved_micro_dollars: 0,
+            consumed_this_month_micro_dollars: 0,
+        },
+        trial: TrialView::NotEligible,
+    }));
+    model.update(Msg::Replied {
+        generation: stale_generation,
+        reply: overview.clone(),
+    });
+    let Screen::Statements(screen) = &model.screen else {
+        panic!("statements");
+    };
+    assert!(matches!(screen.overview, Remote::Loading));
+    deliver(&mut model, overview);
+    let Screen::Statements(screen) = &model.screen else {
+        panic!("statements");
+    };
+    assert!(screen.overview.ready().is_some(), "the balance is shown");
+    // Once shown, the balance is not asked for again on the next filter.
+    let effects = click(
+        &mut model,
+        Intent::SetStatementFilter(crate::wire::StatementFilter::All),
+    );
+    assert!(!calls(&effects).contains(&&ApiCall::Overview));
+}
+
 fn settings_reply(status: crate::wire::ExportStatus) -> Reply {
     Reply::Settings(Ok(SettingsView {
         email: "ana@example.test".to_owned(),

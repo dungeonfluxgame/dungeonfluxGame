@@ -1297,7 +1297,7 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
             .unwrap();
         assert!(
             extras
-                .export_download_delivered(account, download)
+                .export_download_held(account, download)
                 .await
                 .unwrap()
         );

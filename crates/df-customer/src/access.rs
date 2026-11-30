@@ -448,6 +448,17 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         Ok(ResendOutcome::Sent)
     }
 
+    /// Signs in with an email address and a password (through the configured identity provider
+    /// when there is one, otherwise against the stored hash). The per-IP limit is applied first.
+    /// Then one password attempt for the normalized address is reserved atomically BEFORE the
+    /// password is checked, in the same scope the data-export proof uses, so of two checks racing
+    /// for the last attempt before the ceiling exactly one runs and the other is `Throttled`. A
+    /// bounded number of checks per address may be in flight; past that the attempt is given back
+    /// and the answer is `Throttled`. A credential failure (unknown address, no password, wrong
+    /// password) keeps the reservation as the counted failure and answers `Refused`; every other
+    /// end (success, a closing account past its window, an error) gives the attempt back, and the
+    /// refund touches only the window it was counted in. A sign-in dropped before it ends keeps
+    /// its attempt counted, as a failure.
     pub async fn login(
         &self,
         email_text: &str,

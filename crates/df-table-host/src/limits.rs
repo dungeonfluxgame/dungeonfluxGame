@@ -189,6 +189,9 @@ pub const MAXIMUM_RELEASE_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// The most connections the player listener has open at once; a connection past it waits to be
 /// accepted until one ends. It bounds the sockets and the tasks the listener holds.
 pub const MAXIMUM_PLAYER_CONNECTIONS: usize = 1_024;
+/// The most connections a placed host's control listener has open at once: the portal's one
+/// caller and the supervisor's probe, with room for a retry.
+pub const MAXIMUM_CONTROL_CONNECTIONS: usize = 16;
 /// Most request tasks (seat actions, transcriptions, looks) the host runs on tasks of their own at
 /// once (`blocking::OwnedWork`); one more is refused, not queued.
 pub const MAXIMUM_OWNED_TASKS: usize = 256;

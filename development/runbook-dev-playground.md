@@ -1286,12 +1286,12 @@ it is the host's standard for any number of owners (`crates/df-table-host/src/wo
   | --- | --- | --- |
   | `GET /dev/world/inventory` | | every owner: `owner`, `kind`, `items`, `units` |
   | `GET /dev/world/inventory/owner` | `?owner=` | `inventory` and `ledger` |
-  | `POST /dev/world/inventory/set` | `{owner, kind, items}` | seeds or replaces a whole inventory |
-  | `POST /dev/world/inventory/add` | `{owner, item, count, name?, look?, use?, why?}` | `name`, `look` and `use` only for an item not held |
-  | `POST /dev/world/inventory/remove` | `{owner, item, count, why?}` | the item leaves the owner |
-  | `POST /dev/world/inventory/consume` | `{owner, item, count, why?}` | the item is used up |
-  | `POST /dev/world/inventory/batch` | `{owner, changes: [{op: add\|remove\|consume, item, count, ..}]}` | all changes or none |
-  | `POST /dev/world/inventory/transfer` | `{from, to, item, count, why?}` | both owners change or neither |
+  | `POST /dev/world/inventory/set` | `{owner, kind, items, operation}` | seeds or replaces a whole inventory |
+  | `POST /dev/world/inventory/add` | `{owner, item, count, operation, name?, look?, use?, why?}` | `name`, `look` and `use` only for an item not held |
+  | `POST /dev/world/inventory/remove` | `{owner, item, count, operation, why?}` | the item leaves the owner |
+  | `POST /dev/world/inventory/consume` | `{owner, item, count, operation, why?}` | the item is used up |
+  | `POST /dev/world/inventory/batch` | `{owner, operation, changes: [{op: add\|remove\|consume, item, count, ..}]}` | all changes or none |
+  | `POST /dev/world/inventory/transfer` | `{from, to, item, count, operation, why?}` | both owners change or neither |
   | `GET /dev/world/inventory/history` | `?owner=&limit=` | the host's change lines, oldest first |
 
   A change answers `{applied: [{owner, item, kind, before, after, why}], owners: [{inventory,
@@ -1578,7 +1578,7 @@ the canonical truth of the world, and a summary or an index of it does not repla
   | `POST /dev/world/memory/capture` | `{owner, kind, picture, title, id?, description?, place?, links?, tags?, created_by?}` | `{memory, created}`: a memory of one existing picture; the id is `<kind>-<seq>` and the description is the title when not given; an id that is kept is `duplicate_id` |
   | `POST /dev/world/memory/delete` | `{owner, id}` | `{memory}` that left |
   | `POST /dev/world/memory/references` | `{owner, filter?, ids?, budget}` | `pictures` (primary pictures that fit `budget`), `memories` (their ids) and `left_out`; newest first for a filter, in the order given for `ids` |
-  | `POST /dev/world/memory/compose` | `{owner, filter?, ids?, name?, columns?, tile_width_px?, tile_height_px?, gap_px?, background?}` | the gallery sheet: `{picture, members, pictures, columns, rows}` |
+  | `POST /dev/world/memory/compose` | `{owner, operation, filter?, ids?, name?, columns?, tile_width_px?, tile_height_px?, gap_px?, background?}` | the gallery sheet: `{picture, members, pictures, columns, rows}` |
   | `GET /dev/world/memory/inspect` | `?picture=` | `{picture, blank, luminance_deviation, edge_energy}`: whether the middle of a library picture is near blank (`df_imagery::picture_check`: a flat board with a pale edge) |
   | `GET /dev/world/memory/history` | `?owner=&limit=` | the host's memory lines, oldest first |
 

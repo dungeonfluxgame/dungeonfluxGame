@@ -30,6 +30,15 @@
 //! Differences from section O of the plan are listed in the `df-table` crate docs. The host has no
 //! player surfaces yet: this is the workbench the machines and pipeline plug into.
 
+/// What `df-table build-profile` prints: `production` for the build without the developer API,
+/// `development` for the one with it. The placer runs only a binary that prints `production`
+/// (`planning/hosted-placement.md` 2.4, `NotProduction`).
+#[cfg(not(feature = "dev-surfaces"))]
+pub const BUILD_PROFILE: &str = "production";
+/// What `df-table build-profile` prints: see the production build's constant.
+#[cfg(feature = "dev-surfaces")]
+pub const BUILD_PROFILE: &str = "development";
+
 pub mod adapters;
 mod atomic_file;
 mod blocking;
@@ -49,11 +58,14 @@ pub mod command;
 #[cfg(not(feature = "dev-surfaces"))]
 #[allow(dead_code, unused_imports, reason = "developer-only code")]
 pub(crate) mod command;
+pub mod control;
 pub mod creation;
+pub mod custody;
 #[cfg(feature = "dev-surfaces")]
 pub mod dev;
 #[cfg(not(feature = "dev-surfaces"))]
 mod dev;
+pub mod descriptor;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -173,6 +185,10 @@ mod client_tests;
 mod command_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod contract_tests;
+#[cfg(test)]
+mod custody_tests;
+#[cfg(test)]
+mod descriptor_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod dev_http_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]

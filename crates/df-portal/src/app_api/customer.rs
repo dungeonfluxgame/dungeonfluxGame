@@ -801,7 +801,12 @@ where
     let mut cursor: Option<String> = None;
     for _ in 0..most_pages {
         let page = fetch(cursor.take(), budget.remaining()).await?;
-        if page.records.len() > EXPORT_PAGE_RECORDS {
+        // A page holds at most its limit, and a page that names a next one holds at least one
+        // record (the port returns the record that cannot fit rather than nothing), so the
+        // cursor always moves.
+        if page.records.len() > EXPORT_PAGE_RECORDS
+            || (page.records.is_empty() && page.next_cursor.is_some())
+        {
             return Err(ApiFailure::of(ErrorCode::Unavailable));
         }
         for record in &page.records {
@@ -996,12 +1001,6 @@ struct DownloadReservation<P: Ports> {
 }
 
 impl<P: Ports> DownloadReservation<P> {
-    /// The reservation this request spent, if it spent one (a repeat of a delivered download
-    /// spent nothing).
-    fn reservation(&self) -> Option<&ExportReservation> {
-        self.reservation.as_ref()
-    }
-
     /// The copy was delivered (the port has confirmed it): the slot is spent for good. The
     /// response may still be lost on its way; the customer asks again under the same operation id
     /// and is served again without spending, even with no allowance left.
@@ -1060,10 +1059,15 @@ impl<P: Ports> Drop for DownloadReservation<P> {
 /// only an admitted request reads records (so concurrent requests cannot each scan before the
 /// quota decides). The same operation id asked again (the answer was lost, or the request was
 /// cancelled after the copy was prepared) is served from the same reservation without spending
-/// another slot, a bounded number of times. If the copy cannot be prepared after a new slot was
-/// taken (a source, validation, the size, the audit write) or the request is cancelled before it
-/// was prepared, that reservation, and only it, is given back, so a customer never loses a slot
-/// without receiving a file and a late failure never returns someone else's slot.
+/// another slot, a bounded number of times: a repeat counts only when its copy is delivered, so
+/// repeats that fail never use up the recovery. A request for an operation id that is still being
+/// prepared answers `busy`, even with no allowance left. A copy is delivered only after the port
+/// confirmed its reservation; a reservation the port has given back as abandoned (past
+/// `EXPORT_BUILD_DEADLINE_MS`) cannot be confirmed, so a late copy is never delivered without its
+/// slot. If the copy cannot be prepared after a new slot was taken (a source, validation, the
+/// size, the audit write) or the request is cancelled before it was prepared, that reservation,
+/// and only it, is given back, so a customer never loses a slot without receiving a file and a
+/// late failure never returns someone else's slot.
 pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
     SessionPost(caller): SessionPost,
@@ -1078,19 +1082,21 @@ pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
         return Err(ApiFailure::of(ErrorCode::NotFound));
     }
     let quota = state.service.data_quota();
-    // A repeat of a delivered download costs nothing, so it works with no allowance left.
+    // A repeat of a held download (delivered, or still being prepared) spends nothing, so it
+    // reaches admission with no allowance left: to be served again, or told it is in progress.
     if extras.export_allowance(account, quota).await? == 0
-        && !extras.export_download_delivered(account, operation).await?
+        && !extras.export_download_held(account, operation).await?
     {
         return Err(ApiFailure::of(ErrorCode::Throttled));
     }
     let token = prove_for_data(&state, &caller, &body.password).await?;
-    let reservation = match extras
+    // The reservation to confirm on delivery, and the slot this request spent (none for a repeat).
+    let (delivery, reservation) = match extras
         .admit_export_download(account, operation, quota)
         .await?
     {
-        DownloadAdmission::Reserved(reservation) => Some(reservation),
-        DownloadAdmission::Replayed(_) => None,
+        DownloadAdmission::Reserved(reservation) => (reservation.clone(), Some(reservation)),
+        DownloadAdmission::Replayed(reservation) => (reservation, None),
         // The first request for this operation is still preparing its copy: this one builds
         // nothing, so there is never a second copy whose slot the first could give back.
         DownloadAdmission::InProgress => return Err(ApiFailure::of(ErrorCode::Busy)),
@@ -1117,16 +1123,16 @@ pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
     .await;
     match built {
         Ok(document) => {
-            // Deliver only what the port has recorded as delivered: if that cannot be recorded
-            // nothing was delivered, and the guard gives the slot back.
-            if let Some(reservation) = guard.reservation()
-                && extras
-                    .confirm_export_download(account, reservation)
-                    .await
-                    .is_err()
-            {
+            // Deliver only what the port has recorded as delivered (a repeat is counted there): if
+            // that cannot be recorded nothing is delivered, and the guard gives back a slot this
+            // request spent. A reservation the port gave back as abandoned is `NotFound`: its slot
+            // is free again, and trying again under the same operation id reserves anew.
+            if let Err(error) = extras.confirm_export_download(account, &delivery).await {
                 guard.release().await;
-                return Err(ApiFailure::of(ErrorCode::Unavailable));
+                return Err(match error {
+                    PortError::NotFound => ApiFailure::of(ErrorCode::Unavailable),
+                    other => other.into(),
+                });
             }
             guard.disarm();
             audit_customer("export_downloaded", account);

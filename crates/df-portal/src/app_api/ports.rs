@@ -864,13 +864,16 @@ pub struct ExportReservation {
 
 /// The most times one operation id may be served again after its copy was delivered: a response
 /// that was lost on the way can be fetched again under the same operation id without spending
-/// another slot, but a file cannot be fetched for free without limit.
+/// another slot, but a file cannot be fetched for free without limit. Only a copy actually
+/// delivered again counts (`confirm_export_download` counts it); a repeat whose copy could not be
+/// prepared counts nothing, so failed attempts never use up the recovery.
 pub const MAXIMUM_DOWNLOAD_REPLAYS: u32 = 2;
 
 /// How long a reservation may stay unconfirmed, in milliseconds. A request that was cancelled or
 /// whose give-back failed leaves its reservation unconfirmed; past this deadline the port treats
 /// it as abandoned and gives its slot back itself, the next time it admits a download for the
-/// account. So a failed or refused cleanup never strands quota.
+/// account. So a failed or refused cleanup never strands quota. An abandoned reservation can no
+/// longer be confirmed: a copy that took longer than this is never delivered without its slot.
 pub const EXPORT_BUILD_DEADLINE_MS: u64 = 120_000;
 
 /// The answer to asking, atomically, for one download.
@@ -880,8 +883,10 @@ pub enum DownloadAdmission {
     /// confirms it with `confirm_export_download` once the copy is ready, or gives it back with
     /// `release_export_download` if the copy cannot be prepared.
     Reserved(ExportReservation),
-    /// A copy was already delivered under this operation id (`confirm_export_download` ran): this
-    /// is a repeat after a lost response. Nothing was spent, and nothing is ever released for it.
+    /// A copy was already delivered under this operation id (`confirm_export_download` ran) and
+    /// fewer than `MAXIMUM_DOWNLOAD_REPLAYS` repeats of it were delivered: this is a repeat after a
+    /// lost response. Nothing was spent or counted; the caller confirms the reservation again only
+    /// when its copy is ready (which counts the repeat), and nothing is ever released for it.
     Replayed(ExportReservation),
     /// Another request for this operation id is still preparing its copy (its reservation is
     /// unconfirmed and not past `EXPORT_BUILD_DEADLINE_MS`). Nothing was spent; the caller builds
@@ -955,10 +960,12 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         async { Err(PortError::Unavailable) }
     }
 
-    /// Whether a copy was already delivered under this operation id (`confirm_export_download`
-    /// ran for it). A read: the handler asks it when the allowance is used up, because a repeat of
-    /// a delivered download costs nothing and must work at zero allowance.
-    fn export_download_delivered(
+    /// Whether this operation id already holds a download reservation that a repeat does not
+    /// spend for: a delivered copy (`confirm_export_download` ran for it), or one still being
+    /// prepared (unconfirmed and not past `EXPORT_BUILD_DEADLINE_MS`). A read: the handler asks it
+    /// when the allowance is used up, because a repeat of a held download spends nothing and must
+    /// reach admission at zero allowance (to be served again, or told it is still in progress).
+    fn export_download_held(
         &self,
         _account: AccountId,
         _operation: OperationId,
@@ -970,9 +977,9 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
     /// First it gives back, in the same step, every reservation of the account that is still
     /// unconfirmed past `EXPORT_BUILD_DEADLINE_MS` (abandoned by a cancelled request or a failed
     /// cleanup). Then, for this operation id: a delivered one answers `Replayed` with its
-    /// reservation and spends nothing (at most `MAXIMUM_DOWNLOAD_REPLAYS` times, then
-    /// `QuotaExhausted`); one still being prepared answers `InProgress`; a new one with room in
-    /// the quota spends one slot and answers `Reserved`; otherwise `QuotaExhausted`. The
+    /// reservation and spends and counts nothing (once `MAXIMUM_DOWNLOAD_REPLAYS` repeats were
+    /// delivered, `QuotaExhausted`); one still being prepared answers `InProgress`; a new one with
+    /// room in the quota spends one slot and answers `Reserved`; otherwise `QuotaExhausted`. The
     /// reservation names exactly the row that spent the slot.
     fn admit_export_download(
         &self,
@@ -983,9 +990,18 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         async { Err(PortError::Unavailable) }
     }
 
-    /// Marks the reservation delivered: its copy was prepared, so its slot is spent for good and
-    /// its operation id can be served again without spending. After this, `release_export_download`
-    /// no longer returns the slot. Confirming twice changes nothing.
+    /// Records, atomically, that the reservation's copy is being delivered; the caller delivers
+    /// the copy only when this succeeds.
+    ///
+    /// - An unconfirmed reservation within `EXPORT_BUILD_DEADLINE_MS` becomes delivered: its slot
+    ///   is spent for good, its operation id can be served again without spending, and
+    ///   `release_export_download` no longer returns the slot.
+    /// - A reservation that is gone (released, given back as abandoned, never made) or unconfirmed
+    ///   past the deadline (abandoned, given back here if it is still there) answers
+    ///   `PortError::NotFound`: its slot is not spent, so its copy must not be delivered.
+    /// - A delivered reservation (a `Replayed` admission) counts one repeat while fewer than
+    ///   `MAXIMUM_DOWNLOAD_REPLAYS` were delivered, and answers `PortError::Throttled` after, so
+    ///   concurrent repeats cannot deliver more than the bound.
     fn confirm_export_download(
         &self,
         _account: AccountId,

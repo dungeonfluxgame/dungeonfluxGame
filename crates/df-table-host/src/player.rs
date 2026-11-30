@@ -52,7 +52,7 @@ use tokio::net::{TcpListener, UdpSocket};
 
 use crate::guard::Audience;
 use crate::limits::{
-    CLIENT_WATCH_INTERVAL, MAXIMUM_PLAYER_CONNECTIONS, MAXIMUM_PLAYER_REQUEST_BYTES,
+    CLIENT_WATCH_INTERVAL, MAXIMUM_CONTROL_CONNECTIONS, MAXIMUM_PLAYER_CONNECTIONS, MAXIMUM_PLAYER_REQUEST_BYTES,
     PLAYER_HEADER_READ_TIMEOUT, PLAYER_TRAFFIC_WINDOW, PLAYER_WRITE_STALL_TIMEOUT,
 };
 use crate::server::{ListenerGuard, guard_requests};
@@ -158,11 +158,22 @@ async fn network_address() -> io::Result<IpAddr> {
 /// Binds every network address on `port` (port zero picks a free port) and finds this machine's
 /// network address. A machine with no network still listens, for loopback only.
 pub async fn listen(port: u16) -> io::Result<PlayerListener> {
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await?;
+    listen_on(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)).await
+}
+
+/// Binds `address` (a placed host's `--bind`, behind the edge). A specific address is the one the
+/// listener answers to and announces; an unspecified one is `listen`'s: every network address,
+/// announced as the one this machine reaches the network from.
+pub async fn listen_on(address: SocketAddr) -> io::Result<PlayerListener> {
+    let listener = TcpListener::bind(address).await?;
     let port = listener.local_addr()?.port();
-    let (addresses, missing_address) = match network_address().await {
-        Ok(address) => (vec![address], None),
-        Err(error) => (Vec::new(), Some(error.kind())),
+    let (addresses, missing_address) = if address.ip().is_unspecified() {
+        match network_address().await {
+            Ok(address) => (vec![address], None),
+            Err(error) => (Vec::new(), Some(error.kind())),
+        }
+    } else {
+        (vec![address.ip()], None)
     };
     Ok(PlayerListener {
         listener,
@@ -170,6 +181,28 @@ pub async fn listen(port: u16) -> io::Result<PlayerListener> {
         addresses,
         missing_address,
     })
+}
+
+/// Serves the control listener's `routes` the way the player listener serves its own: at most
+/// `MAXIMUM_CONTROL_CONNECTIONS` open, a deadline on the head of a request and on an unread
+/// answer, every connection a task of this one, and the same two-step stop.
+pub(crate) async fn serve_control(
+    listener: TcpListener,
+    routes: Router,
+    stop: StopSignals,
+) -> io::Result<()> {
+    connections::serve(
+        listener,
+        routes,
+        stop,
+        MAXIMUM_CONTROL_CONNECTIONS,
+        connections::Timeouts {
+            header: PLAYER_HEADER_READ_TIMEOUT,
+            write_stall: PLAYER_WRITE_STALL_TIMEOUT,
+        },
+        |_| {},
+    )
+    .await
 }
 
 /// The player listener's routes: the allow-list, behind its guard. Any other address answers 404.

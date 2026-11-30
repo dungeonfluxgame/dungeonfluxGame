@@ -28,6 +28,11 @@ use df_table::ports::EventSink;
 #[cfg(feature = "dev-surfaces")]
 use tokio::sync::Notify;
 
+#[cfg(not(feature = "dev-surfaces"))]
+use crate::custody::CustodyPaths;
+#[cfg(not(feature = "dev-surfaces"))]
+use crate::descriptor::BindRole;
+use crate::descriptor::{PlacedError, PlacedStart};
 use crate::engine::commit::RestoreError;
 #[cfg(feature = "dev-surfaces")]
 use crate::engine::commit::{FileCommitStore, RealFs};
@@ -128,6 +133,9 @@ pub enum ServeError {
     /// world's changes must not serve play, so it does not start (exit 66).
     #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
     NoWorldOwner,
+    /// A placed start (`--expect-placement`) did not pass its checks or could not bind: its typed
+    /// exit is 64 to 73 (`descriptor`).
+    Placed(PlacedError),
     /// The engine would not start over the store it was given, so nothing was served.
     Engine(EngineRefusal),
     /// The store holds a saved world that the content cannot stand under (the manifest or the
@@ -173,6 +181,7 @@ impl ServeError {
                 Some(RestoreError::NotRetained { .. }) | None => 66,
             },
             Self::Content(_) => 66,
+            Self::Placed(error) => error.exit_code(),
             #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
             Self::NoWorldOwner => 66,
             _ => 1,
@@ -234,6 +243,7 @@ impl fmt::Display for ServeError {
                 formatter,
                 "another sink takes the libraries' audit lines in this process"
             ),
+            Self::Placed(error) => error.fmt(formatter),
             Self::Engine(refusal) => {
                 write!(formatter, "the engine did not start: {}", refusal.detail)
             }
@@ -291,6 +301,56 @@ pub async fn run_serve_until(
     announce: impl Fn(&str),
     interrupt: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> Result<(), ServeError> {
+    // A placed start has a frame to read first: it comes in through `run_placed_until`.
+    if options.placement.is_some() {
+        return Err(ServeError::Placed(PlacedError::PlacedEntry));
+    }
+    serve_started(options, None, announce, interrupt).await
+}
+
+/// Starts the host the placer placed (`--expect-placement`): the descriptor is read from stdin,
+/// and nothing is listened on before it, the custody check and its own checks have passed.
+/// Serves until interrupted like [`run_serve`].
+pub async fn run_placed(options: ServeOptions, announce: impl Fn(&str)) -> Result<(), ServeError> {
+    run_placed_until(options, tokio::io::stdin(), announce, stop_signal()).await
+}
+
+/// [`run_placed`] over any reader of the frame and any interrupt, for tests. A host built with the
+/// developer API refuses (`PlacedError::DevelopmentBuild`): the placer only runs production
+/// builds, and says which kind a binary is with `df-table build-profile`.
+pub async fn run_placed_until(
+    options: ServeOptions,
+    frame: impl tokio::io::AsyncRead + Unpin,
+    announce: impl Fn(&str),
+    interrupt: impl std::future::Future<Output = std::io::Result<()>>,
+) -> Result<(), ServeError> {
+    #[cfg(feature = "dev-surfaces")]
+    {
+        let _ = (options, frame, announce, interrupt);
+        Err(ServeError::Placed(PlacedError::DevelopmentBuild))
+    }
+    #[cfg(not(feature = "dev-surfaces"))]
+    {
+        let Some(placed) = options.placement.clone() else {
+            return Err(ServeError::Placed(PlacedError::PlacedEntry));
+        };
+        let start = PlacedStart::begin(frame, &placed, CustodyPaths::system())
+            .await
+            .map_err(ServeError::Placed)?;
+        serve_started(options, Some(start), announce, interrupt).await
+    }
+}
+
+/// The host's whole start and serve, for a plain host (`placed` is `None`) and a placed one.
+async fn serve_started(
+    options: ServeOptions,
+    placed: Option<PlacedStart>,
+    announce: impl Fn(&str),
+    interrupt: impl std::future::Future<Output = std::io::Result<()>>,
+) -> Result<(), ServeError> {
+    // A development host never has a placed start (`run_placed_until` refuses it first).
+    #[cfg(feature = "dev-surfaces")]
+    let _ = placed;
     // A production host with no durable world owner does not start: it would listen and refuse
     // every change of the world, which hosted play cannot be admitted on.
     #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
@@ -322,6 +382,9 @@ pub async fn run_serve_until(
             )))
             .map_err(ServeError::Package)?
     };
+    // The release the placed host reports itself as running.
+    #[cfg(not(feature = "dev-surfaces"))]
+    let package_revision = verified_package.revision.clone();
     // The production host does not run without a durable telemetry store.
     #[cfg(not(feature = "dev-surfaces"))]
     if options.telemetry_root.is_none() {
@@ -507,6 +570,10 @@ pub async fn run_serve_until(
         "listener role=players port={}",
         listened.players.port()
     ));
+    #[cfg(not(feature = "dev-surfaces"))]
+    if let Some((_, port)) = &listened.control {
+        announce(&format!("listener role=control port={port}"));
+    }
     #[cfg(feature = "dev-surfaces")]
     let address = listened.dev.1;
     #[cfg(feature = "dev-surfaces")]
@@ -558,6 +625,17 @@ pub async fn run_serve_until(
     #[cfg(not(feature = "dev-surfaces"))]
     let (cut, cut_signal) = tokio::sync::watch::channel(false);
     #[cfg(not(feature = "dev-surfaces"))]
+    let mut control_task = start_control(
+        listened.control,
+        placed,
+        package_revision,
+        &state,
+        crate::player::StopSignals {
+            graceful: graceful_signal.clone(),
+            cut: cut_signal.clone(),
+        },
+    );
+    #[cfg(not(feature = "dev-surfaces"))]
     let player_tasks = start_players(
         listened.players,
         &state,
@@ -589,6 +667,10 @@ pub async fn run_serve_until(
     lobby.stop().await;
     clock.stop().await;
     files.stop().await;
+    #[cfg(not(feature = "dev-surfaces"))]
+    if let Some(control) = &mut control_task {
+        control.stop().await;
+    }
     #[cfg(feature = "dev-surfaces")]
     if let Some((mut serving, mut watch)) = dev_player_tasks {
         serving.stop().await;
@@ -678,6 +760,9 @@ struct Listened {
     players: Option<crate::player::PlayerListener>,
     #[cfg(not(feature = "dev-surfaces"))]
     players: crate::player::PlayerListener,
+    /// A placed host's control listener and the port it is bound to.
+    #[cfg(not(feature = "dev-surfaces"))]
+    control: Option<(tokio::net::TcpListener, u16)>,
     #[cfg(feature = "dev-surfaces")]
     dev: (tokio::net::TcpListener, std::net::SocketAddr),
 }
@@ -714,13 +799,77 @@ async fn listen_all(options: &ServeOptions) -> Result<Listened, ServeError> {
     Ok(Listened { players, dev })
 }
 
-/// Binds the player listener, the only one the production host has.
+/// Binds the player listener, and for a placed start the control listener beside it. A listener
+/// that cannot bind is `BindFailed` (68) for a placed start.
 #[cfg(not(feature = "dev-surfaces"))]
 async fn listen_all(options: &ServeOptions) -> Result<Listened, ServeError> {
-    let players = listen_for_players(options.players_port)
-        .await?
-        .ok_or(ServeError::NoPlayerListener)?;
-    Ok(Listened { players })
+    let Some(placed) = &options.placement else {
+        let players = listen_for_players(options.players_port)
+            .await?
+            .ok_or(ServeError::NoPlayerListener)?;
+        return Ok(Listened {
+            players,
+            control: None,
+        });
+    };
+    let bind_failed =
+        |role, error: std::io::Error| ServeError::Placed(PlacedError::Bind(role, error.kind()));
+    let players = crate::player::listen_on(placed.bind)
+        .await
+        .map_err(|error| bind_failed(BindRole::Players, error))?;
+    let control = tokio::net::TcpListener::bind(placed.control)
+        .await
+        .map_err(|error| bind_failed(BindRole::Control, error))?;
+    let port = control
+        .local_addr()
+        .map_err(|error| bind_failed(BindRole::Control, error))?
+        .port();
+    Ok(Listened {
+        players,
+        control: Some((control, port)),
+    })
+}
+
+/// Serves a placed host's control listener (`control`), and records that the host started. A plain
+/// host has none.
+#[cfg(not(feature = "dev-surfaces"))]
+fn start_control(
+    listener: Option<(tokio::net::TcpListener, u16)>,
+    placed: Option<PlacedStart>,
+    revision: String,
+    state: &Arc<AppState>,
+    stop: crate::player::StopSignals,
+) -> Option<StopWhenDropped<std::io::Result<()>>> {
+    use df_campaign::clock::SystemClock;
+    use df_campaign::table_link::WireIdentity;
+    use df_campaign::table_link::callback::ControlNonceCache;
+
+    use crate::control::{AuditSink, ControlState, PlacedStatus};
+
+    let ((listener, _), start) = listener.zip(placed)?;
+    let status = Arc::new(PlacedStatus::new(&start, revision));
+    let descriptor = &start.descriptor;
+    state.record_line(format!(
+        "PLACEMENT host_started placement={} generation={} session={} invocation={} custody={} \
+         readiness=awaiting_runner",
+        descriptor.placement_id.0.to_wire(),
+        descriptor.generation,
+        descriptor.session.0.to_wire(),
+        start.invocation_id,
+        start.custody.key(),
+    ));
+    let recorder = Arc::clone(state);
+    let audit: AuditSink = Arc::new(move |line| recorder.record_line(line));
+    let control = Arc::new(ControlState::new(
+        descriptor.control_key.duplicate(),
+        status,
+        Arc::new(SystemClock),
+        ControlNonceCache::default(),
+        audit,
+    ));
+    Some(StopWhenDropped(tokio::spawn(crate::control::serve(
+        listener, control, stop,
+    ))))
 }
 
 /// Serves the developer API's listener until interrupted, with a short grace for open

@@ -358,7 +358,7 @@ impl AccountExtrasPort for Extras {
     }
 
     /// Whether a copy was delivered under this operation id.
-    async fn export_download_delivered(
+    async fn export_download_held(
         &self,
         account: AccountId,
         operation: df_types::OperationId,

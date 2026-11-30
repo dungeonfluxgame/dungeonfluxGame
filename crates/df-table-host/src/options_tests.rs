@@ -160,3 +160,112 @@ fn dev_refuses_a_bad_environment_port_and_a_flag_with_no_value() {
         Err(OptionError::MissingValue("--port"))
     );
 }
+
+const PLACEMENT: &str = "11111111111111111111111111111111:7";
+
+fn placed(extra: &[&str]) -> Vec<String> {
+    let mut words = vec![
+        "--expect-placement",
+        PLACEMENT,
+        "--bind",
+        "127.0.0.1:7100",
+        "--control",
+        "127.0.0.1:7101",
+    ];
+    words.extend_from_slice(extra);
+    strings(&words)
+}
+
+#[test]
+fn a_placed_start_reads_its_placement_and_both_addresses() {
+    let options = parse_serve_options(&placed(&[])).expect("parses");
+    let placed = options.placement.expect("a placed start");
+    assert_eq!(placed.expected.generation, 7);
+    assert_eq!(placed.bind, "127.0.0.1:7100".parse().expect("an address"));
+    assert_eq!(placed.control, "127.0.0.1:7101".parse().expect("an address"));
+    assert_eq!(placed.custody, crate::custody::CustodyMode::Enforced);
+    assert_eq!(parse_serve_options(&[]).expect("parses").placement, None);
+}
+
+#[test]
+fn a_placed_start_needs_all_three_and_the_stray_ones_are_refused() {
+    for (words, option) in [
+        (&["--expect-placement", PLACEMENT, "--control", "127.0.0.1:1"][..], "--bind"),
+        (&["--expect-placement", PLACEMENT, "--bind", "127.0.0.1:1"][..], "--control"),
+        (&["--bind", "127.0.0.1:1"][..], "--bind"),
+        (&["--control", "127.0.0.1:1"][..], "--control"),
+        (&["--custody-checks", "preview"][..], "--custody-checks"),
+    ] {
+        assert_eq!(
+            parse_serve_options(&strings(words)),
+            Err(OptionError::PlacedNeeds(option)),
+            "{words:?}"
+        );
+    }
+}
+
+#[test]
+fn a_placed_start_refuses_the_player_port_and_a_control_address_off_loopback() {
+    assert_eq!(
+        parse_serve_options(&placed(&["--players", "7880"])),
+        Err(OptionError::PlacedRefuses("--players"))
+    );
+    assert_eq!(
+        parse_serve_options(&strings(&[
+            "--expect-placement",
+            PLACEMENT,
+            "--bind",
+            "127.0.0.1:7100",
+            "--control",
+            "0.0.0.0:7101",
+        ])),
+        Err(OptionError::NotLoopback("--control"))
+    );
+}
+
+#[test]
+fn the_relaxed_custody_mode_is_for_a_loopback_bind_only() {
+    let options = parse_serve_options(&placed(&["--custody-checks", "preview"])).expect("parses");
+    assert_eq!(
+        options.placement.expect("placed").custody,
+        crate::custody::CustodyMode::Preview
+    );
+    assert_eq!(
+        parse_serve_options(&strings(&[
+            "--expect-placement",
+            PLACEMENT,
+            "--bind",
+            "0.0.0.0:7100",
+            "--control",
+            "127.0.0.1:7101",
+            "--custody-checks",
+            "preview",
+        ])),
+        Err(OptionError::NotLoopback("--bind with --custody-checks preview"))
+    );
+    assert_eq!(
+        parse_serve_options(&placed(&["--custody-checks", "lax"])),
+        Err(OptionError::BadCustody("lax".to_owned()))
+    );
+}
+
+#[test]
+fn a_malformed_placement_or_address_is_named_and_a_missing_value_is_refused() {
+    for bad in ["", "1111:7", "11111111111111111111111111111111", "11111111111111111111111111111111:x", "00000000000000000000000000000000:1"] {
+        assert_eq!(
+            parse_serve_options(&strings(&["--expect-placement", bad])),
+            Err(OptionError::BadPlacement(bad.to_owned())),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        parse_serve_options(&strings(&["--bind", "7100"])),
+        Err(OptionError::BadAddress("7100".to_owned()))
+    );
+    for option in ["--expect-placement", "--bind", "--control", "--custody-checks"] {
+        assert_eq!(
+            parse_serve_options(&strings(&[option])),
+            Err(OptionError::MissingValue(option))
+        );
+    }
+}

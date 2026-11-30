@@ -6,7 +6,13 @@
 //! `OptionError::DevOnly`.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::path::PathBuf;
+
+use df_campaign::table_link::descriptor::ExpectedPlacement;
+use df_campaign::table_link::{PlacementId, WireIdentity};
+
+use crate::custody::CustodyMode;
 
 /// The loopback port of the developer API and the viewer when `--port` is not given, and of the
 /// `dev` verbs when neither `--port` nor `DF_TABLE_PORT` names one.
@@ -34,6 +40,7 @@ pub const SERVE_USAGE: &str = "\
 df-table serve [--port N] [--kinds DIR] [--playground DIR] [--package DIR] [--telemetry DIR]
                [--players N] [--scenario FILE] [--scenario-shell PATH] [--engine-store DIR]
                [--moves] [--quiet]
+               [--expect-placement ID:GENERATION --bind ADDR --control ADDR [--custody-checks MODE]]
 
   --port N     loopback port for the viewer and the developer API (default 7878)
   --kinds DIR  directory of kind files (default assets/canvas/kinds, relative to here)
@@ -54,6 +61,8 @@ df-table serve [--port N] [--kinds DIR] [--playground DIR] [--package DIR] [--te
                    fault while serving ends the host (69, or 70 when another owner holds it)
   --moves      also record moves, which are frequent (the log shows gaps without them)
   --quiet      do not echo audit lines to this terminal
+  --expect-placement, --bind, --control, --custody-checks  a placed start, which only the
+               production host runs (see its usage); this build parses them and refuses to run
 
 The API has no password: any process on this machine can drive it. It stays on the loopback
 address. A phone on the player listener can change only what its own seat key holds: join or
@@ -65,11 +74,20 @@ lines when the table asks, and its page's own report.";
 /// required, the package is a release package, and there is no developer API.
 #[cfg(not(feature = "dev-surfaces"))]
 pub const SERVE_USAGE: &str = "\
-df-table serve --players N [--kinds DIR] [--playground DIR] [--package DIR] --telemetry DIR
-               [--moves] [--quiet]
+df-table serve (--players N | PLACED) [--kinds DIR] [--playground DIR] [--package DIR]
+               --telemetry DIR [--moves] [--quiet]
+  PLACED = --expect-placement ID:GENERATION --bind ADDR --control ADDR [--custody-checks MODE]
 
   --players N  listen on port N of every network address (0.0.0.0) for phones: they get only
-               the phone page at /play and the player routes (required)
+               the phone page at /play and the player routes (required unless placed)
+  --expect-placement ID:GENERATION  a placed start: the 32-digit placement id and the generation
+               the frame on stdin must name; the descriptor, its keys included, is read from
+               stdin and from nowhere else (exit 64 to 73 on a refusal)
+  --bind ADDR  the placed host's player listener (for the edge), as IP:PORT (placed only)
+  --control ADDR  the control listener, `GET /control/status` behind an HMAC, as a loopback
+               IP:PORT (placed only)
+  --custody-checks MODE  `enforced` (default) refuses a machine that could write keys to disk;
+               `preview` relaxes that for a loopback --bind (a local run), and says so
   --kinds DIR  directory of kind files (default assets/canvas/kinds, relative to here)
   --playground DIR  the playground's page, theme and fixtures (default assets/playground)
   --package DIR     the release package, built by `playground.sh build --release` (default
@@ -80,7 +98,8 @@ df-table serve --players N [--kinds DIR] [--playground DIR] [--package DIR] --te
   --quiet      do not echo audit lines to this terminal
 
 This build has no developer API, no loopback listener, no scenario runner and no dev engine:
-`--port`, `--scenario`, `--scenario-shell` and `--engine-store` are refused.";
+`--port`, `--scenario`, `--scenario-shell` and `--engine-store` are refused. A placed start
+refuses `--players`.";
 
 /// Why an option was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +107,18 @@ pub enum OptionError {
     Unknown(String),
     MissingValue(&'static str),
     BadPort(String),
+    /// A value that is not an `IP:PORT` socket address.
+    BadAddress(String),
+    /// `--expect-placement` is not `<32 hexadecimal digits>:<generation>`.
+    BadPlacement(String),
+    /// `--custody-checks` is neither `enforced` nor `preview`.
+    BadCustody(String),
+    /// A placed start lacks this option, or this option was given without `--expect-placement`.
+    PlacedNeeds(&'static str),
+    /// A placed start does not take this option.
+    PlacedRefuses(&'static str),
+    /// This option must name a loopback address.
+    NotLoopback(&'static str),
     /// An option that only the developer API needs, in a build without it.
     #[cfg(not(feature = "dev-surfaces"))]
     DevOnly(String),
@@ -105,6 +136,25 @@ impl fmt::Display for OptionError {
                     "'{option}' belongs to the developer API, which this build does not have"
                 )
             }
+            Self::BadAddress(text) => write!(formatter, "'{text}' is not an IP:PORT address"),
+            Self::BadPlacement(text) => write!(
+                formatter,
+                "'{text}' is not <32 hexadecimal digits>:<generation>"
+            ),
+            Self::BadCustody(text) => write!(
+                formatter,
+                "'{text}' is not a custody mode: use enforced or preview"
+            ),
+            Self::PlacedNeeds(option) => write!(
+                formatter,
+                "{option} belongs to a placed start, which needs --expect-placement, --bind and --control"
+            ),
+            Self::PlacedRefuses(option) => {
+                write!(formatter, "a placed start does not take {option}")
+            }
+            Self::NotLoopback(option) => {
+                write!(formatter, "{option} must be a loopback address here")
+            }
             Self::BadPort(text) => {
                 write!(
                     formatter,
@@ -113,6 +163,20 @@ impl fmt::Display for OptionError {
             }
         }
     }
+}
+
+/// A placed start (`planning/hosted-placement.md` 2.3): which placement the stdin frame must
+/// name, where the host listens and how strictly it checks its machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedOptions {
+    /// The placement and generation the frame must name (`--expect-placement`).
+    pub expected: ExpectedPlacement,
+    /// The player listener's address (`--bind`), behind the edge.
+    pub bind: SocketAddr,
+    /// The control listener's loopback address (`--control`).
+    pub control: SocketAddr,
+    /// Whether the custody checks are enforced or relaxed for a local run (`--custody-checks`).
+    pub custody: CustodyMode,
 }
 
 /// What `df-table serve` was asked to do: where its files are, which listeners it opens and what
@@ -145,8 +209,66 @@ pub struct ServeOptions {
     /// The world bible file (`--world-bible`), when it is not the playground's own
     /// `world/bible.json`: the one place the bible is configured.
     pub world_bible: Option<PathBuf>,
+    /// The placed start (`--expect-placement`, with `--bind` and `--control`), when this host is
+    /// started by the placer: its descriptor then comes from stdin.
+    pub placement: Option<PlacedOptions>,
     pub records_moves: bool,
     pub echoes_lines: bool,
+}
+
+fn parse_address(text: &str) -> Result<SocketAddr, OptionError> {
+    text.parse::<SocketAddr>()
+        .map_err(|_| OptionError::BadAddress(text.to_owned()))
+}
+
+fn parse_expected(text: &str) -> Result<ExpectedPlacement, OptionError> {
+    let bad = || OptionError::BadPlacement(text.to_owned());
+    let (id, generation) = text.split_once(':').ok_or_else(bad)?;
+    Ok(ExpectedPlacement {
+        placement_id: PlacementId::from_wire(id).ok_or_else(bad)?,
+        generation: generation.parse().map_err(|_| bad())?,
+    })
+}
+
+/// The placed options the command line gave, checked as a whole.
+fn placed_options(
+    expected: Option<ExpectedPlacement>,
+    bind: Option<SocketAddr>,
+    control: Option<SocketAddr>,
+    custody: Option<CustodyMode>,
+    players_port: Option<u16>,
+) -> Result<Option<PlacedOptions>, OptionError> {
+    let Some(expected) = expected else {
+        let stray = [
+            (bind.is_some(), "--bind"),
+            (control.is_some(), "--control"),
+            (custody.is_some(), "--custody-checks"),
+        ];
+        return match stray.into_iter().find(|(given, _)| *given) {
+            Some((_, option)) => Err(OptionError::PlacedNeeds(option)),
+            None => Ok(None),
+        };
+    };
+    if players_port.is_some() {
+        return Err(OptionError::PlacedRefuses("--players"));
+    }
+    let bind = bind.ok_or(OptionError::PlacedNeeds("--bind"))?;
+    let control = control.ok_or(OptionError::PlacedNeeds("--control"))?;
+    if !control.ip().is_loopback() {
+        return Err(OptionError::NotLoopback("--control"));
+    }
+    let custody = custody.unwrap_or(CustodyMode::Enforced);
+    if custody == CustodyMode::Preview && !bind.ip().is_loopback() {
+        return Err(OptionError::NotLoopback(
+            "--bind with --custody-checks preview",
+        ));
+    }
+    Ok(Some(PlacedOptions {
+        expected,
+        bind,
+        control,
+        custody,
+    }))
 }
 
 fn parse_port(text: &str) -> Result<u16, OptionError> {
@@ -171,9 +293,11 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
         #[cfg(feature = "dev-surfaces")]
         engine_store: None,
         world_bible: None,
+        placement: None,
         records_moves: false,
         echoes_lines: true,
     };
+    let (mut expected, mut bind, mut control, mut custody) = (None, None, None, None);
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -245,11 +369,38 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
                     .ok_or(OptionError::MissingValue("--world-bible"))?;
                 options.world_bible = Some(PathBuf::from(value));
             }
+            "--expect-placement" => {
+                let value = arguments
+                    .next()
+                    .ok_or(OptionError::MissingValue("--expect-placement"))?;
+                expected = Some(parse_expected(value)?);
+            }
+            "--bind" => {
+                let value = arguments.next().ok_or(OptionError::MissingValue("--bind"))?;
+                bind = Some(parse_address(value)?);
+            }
+            "--control" => {
+                let value = arguments
+                    .next()
+                    .ok_or(OptionError::MissingValue("--control"))?;
+                control = Some(parse_address(value)?);
+            }
+            "--custody-checks" => {
+                let value = arguments
+                    .next()
+                    .ok_or(OptionError::MissingValue("--custody-checks"))?;
+                custody = Some(match value.as_str() {
+                    "enforced" => CustodyMode::Enforced,
+                    "preview" => CustodyMode::Preview,
+                    _ => return Err(OptionError::BadCustody(value.clone())),
+                });
+            }
             "--moves" => options.records_moves = true,
             "--quiet" => options.echoes_lines = false,
             other => return Err(OptionError::Unknown(other.to_owned())),
         }
     }
+    options.placement = placed_options(expected, bind, control, custody, options.players_port)?;
     Ok(options)
 }
 

@@ -649,11 +649,16 @@ impl Model {
     }
 
     /// Starts the first page of the statement under exactly these bounds; any older answer is
-    /// dropped.
+    /// dropped. Dropping it cancels a balance read still on its way too, so a balance not yet shown
+    /// is asked for again with the new generation instead of staying "loading".
     fn ask_statements(&mut self, filter: StatementFilter, bounds: StatementBounds) -> Vec<Effect> {
         let Screen::Statements(screen) = &mut self.screen else {
             return Vec::new();
         };
+        let is_overview_missing = !matches!(screen.overview, Remote::Ready(_));
+        if is_overview_missing {
+            screen.overview = Remote::Loading;
+        }
         let is_dated = bounds.from_day.is_some() || bounds.to_day.is_some();
         screen.filter = filter;
         screen.applied_ranges.clone_from(&bounds.ranges);
@@ -663,14 +668,18 @@ impl Model {
         screen.next_cursor = None;
         screen.more = Submit::Idle;
         self.generation += 1;
-        vec![
+        let mut effects = vec![
             Effect::CancelPending,
             self.api(ApiCall::Statements {
                 cursor: None,
                 filter,
                 ranges: is_dated.then_some(bounds.ranges),
             }),
-        ]
+        ];
+        if is_overview_missing {
+            effects.push(self.api(ApiCall::Overview));
+        }
+        effects
     }
 }
 

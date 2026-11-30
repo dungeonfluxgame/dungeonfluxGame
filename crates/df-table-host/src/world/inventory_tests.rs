@@ -428,9 +428,13 @@ async fn post<B: Serialize, T: DeserializeOwned>(
     address: &str,
     body: B,
 ) -> InventoryReply<T> {
-    post_json(host.port, address, &crate::test_support::keyed(address, &body))
-        .await
-        .unwrap()
+    post_json(
+        host.port,
+        address,
+        &crate::test_support::keyed(address, &body),
+    )
+    .await
+    .unwrap()
 }
 
 async fn read<T: DeserializeOwned>(host: &Running, address: &str) -> InventoryReply<T> {
@@ -3738,4 +3742,35 @@ async fn a_change_needs_an_operation_and_a_retry_under_it_changes_nothing_twice(
     let _ = done(unkeyed(&host, path::INVENTORY_TRANSFER, transfer.clone()).await);
     let _ = done(unkeyed(&host, path::INVENTORY_TRANSFER, transfer).await);
     assert_eq!(held(&host, "danny").await, vec![("ochre".to_owned(), 2)]);
+}
+
+#[tokio::test]
+async fn a_set_needs_an_operation_and_a_repeat_never_overwrites_what_changed_since() {
+    let host = host().await;
+    let seed = json!({"owner": "danny", "kind": "character", "operation": "set-1",
+        "items": [json!(item("ochre", 3))]});
+
+    let _ = done(unkeyed(&host, path::INVENTORY_SET, seed.clone()).await);
+    let _ = done(
+        unkeyed(
+            &host,
+            path::INVENTORY_CONSUME,
+            json!({"owner": "danny", "item": "ochre", "count": 2, "why": "sky",
+                "operation": "use-1"}),
+        )
+        .await,
+    );
+    // The same set again (a retry whose answer was lost) answers the first and keeps the change.
+    let _ = done(unkeyed(&host, path::INVENTORY_SET, seed.clone()).await);
+    assert_eq!(held(&host, "danny").await, vec![("ochre".to_owned(), 1)]);
+
+    let mut unnamed = seed;
+    unnamed
+        .as_object_mut()
+        .expect("an object")
+        .remove("operation");
+    assert_eq!(
+        refusal(unkeyed(&host, path::INVENTORY_SET, unnamed).await),
+        InventoryError::OperationRequired
+    );
 }

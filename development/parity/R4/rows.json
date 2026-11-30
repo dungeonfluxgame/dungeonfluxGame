@@ -51,13 +51,10 @@
       ]
     ],
     "notice": null,
-    "sights": [
-      "A busy gate.",
-      "A lane of shuttered shops."
-    ],
+    "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 29621,
+    "timing_ms": 24261,
     "picture": null
   },
   {
@@ -112,10 +109,12 @@
       ]
     ],
     "notice": null,
-    "sights": [],
+    "sights": [
+      "A lane of shuttered shops."
+    ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 19512,
+    "timing_ms": 25254,
     "picture": null
   },
   {
@@ -173,7 +172,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 25723,
+    "timing_ms": 25346,
     "picture": null
   },
   {
@@ -228,12 +227,10 @@
       ]
     ],
     "notice": null,
-    "sights": [
-      "A busy gate."
-    ],
+    "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 23661,
+    "timing_ms": 19444,
     "picture": null
   },
   {
@@ -293,7 +290,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 15581,
+    "timing_ms": 16428,
     "picture": null
   },
   {
@@ -355,7 +352,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 25203,
+    "timing_ms": 23721,
     "picture": null
   },
   {
@@ -415,7 +412,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 27396,
+    "timing_ms": 15193,
     "picture": null
   },
   {
@@ -473,7 +470,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 15998,
+    "timing_ms": 15005,
     "picture": null
   },
   {
@@ -525,7 +522,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 16906,
+    "timing_ms": 15878,
     "picture": null
   },
   {
@@ -585,7 +582,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 15343,
+    "timing_ms": 15268,
     "picture": null
   },
   {
@@ -637,7 +634,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 11651,
+    "timing_ms": 11637,
     "picture": null
   }
 ]

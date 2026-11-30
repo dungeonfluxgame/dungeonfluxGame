@@ -51,12 +51,10 @@
       ]
     ],
     "notice": null,
-    "sights": [
-      "A lane of shuttered shops."
-    ],
+    "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 29723,
+    "timing_ms": 20247,
     "picture": null
   },
   {
@@ -108,7 +106,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 21935,
+    "timing_ms": 15569,
     "picture": null
   },
   {
@@ -166,7 +164,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 31216,
+    "timing_ms": 27031,
     "picture": null
   },
   {
@@ -228,7 +226,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 16987,
+    "timing_ms": 15562,
     "picture": null
   },
   {
@@ -289,7 +287,7 @@
     ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 42646,
+    "timing_ms": 30103,
     "picture": null
   },
   {
@@ -341,7 +339,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 16668,
+    "timing_ms": 16164,
     "picture": null
   },
   {
@@ -399,7 +397,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 26735,
+    "timing_ms": 26848,
     "picture": null
   },
   {
@@ -457,7 +455,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 28067,
+    "timing_ms": 16314,
     "picture": null
   },
   {
@@ -509,7 +507,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 13812,
+    "timing_ms": 11648,
     "picture": null
   }
 ]

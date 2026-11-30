@@ -34,6 +34,7 @@ async fn a_port_in_use_still_drains_the_records_written_before_it_to_the_store()
         scenario_shell: None,
         engine_store: None,
         world_bible: None,
+        placement: None,
         records_moves: false,
         echoes_lines: false,
     };
