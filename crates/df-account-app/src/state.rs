@@ -272,9 +272,11 @@ pub enum Field {
     NoviceHelp,
     Lines,
     Veils,
+    /// The staff two-step code (second step and set-up).
+    StaffCode,
 }
 
-const FIELDS: [Field; 52] = [
+const FIELDS: [Field; 53] = [
     Field::Email,
     Field::Password,
     Field::Confirmation,
@@ -327,6 +329,7 @@ const FIELDS: [Field; 52] = [
     Field::NoviceHelp,
     Field::Lines,
     Field::Veils,
+    Field::StaffCode,
 ];
 
 impl Field {
@@ -384,6 +387,7 @@ impl Field {
             Self::NoviceHelp => "novice-help",
             Self::Lines => "lines",
             Self::Veils => "veils",
+            Self::StaffCode => "staff-code",
             Self::Integration(field) => field.name(),
         }
     }

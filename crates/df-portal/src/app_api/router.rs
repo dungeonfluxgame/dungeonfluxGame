@@ -196,6 +196,19 @@ fn campaign_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApi
                 .put(campaign::save_campaign_settings::<S, M, P>),
         )
         .route(
+            "/app/api/staff/enrolment",
+            post(super::staff::reveal::<S, M, P>),
+        )
+        .route(
+            "/app/api/staff/enrolment/confirm",
+            post(super::staff::confirm::<S, M, P>),
+        )
+        .route(
+            "/app/api/staff/second-step",
+            post(super::staff::second_step::<S, M, P>),
+        )
+        .route("/app/api/staff", get(super::staff::list::<S, M, P>))
+        .route(
             "/app/api/campaigns/{campaign_id}/launcher-settings",
             get(campaign::launcher_settings::<S, M, P>)
                 .put(campaign::save_launcher_settings::<S, M, P>),

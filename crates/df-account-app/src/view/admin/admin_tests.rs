@@ -27,13 +27,15 @@ const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
 const DAY_MS: u64 = 24 * HOUR_MS;
 
-const ALL_CAPABILITIES: [OperatorCapability; 6] = [
+const ALL_CAPABILITIES: [OperatorCapability; 8] = [
     OperatorCapability::SupportInspect,
     OperatorCapability::Refund,
     OperatorCapability::GoodwillCredit,
     OperatorCapability::DisputeResponse,
     OperatorCapability::ProviderControl,
     OperatorCapability::ContentReview,
+    OperatorCapability::AuditInspect,
+    OperatorCapability::EmailReveal,
 ];
 
 fn operator_model(capabilities: &[OperatorCapability], screen: AdminScreen) -> Model {
@@ -496,11 +498,14 @@ fn the_account_page_keeps_the_accounts_area_marked_current() {
 fn the_navigation_hides_areas_the_capabilities_do_not_allow() {
     let page = view(&read_only_model(AdminScreen::Summary(Remote::Loading)));
     let text = page.text_content();
-    for shown in ["Accounts", "Reconciliation", "Providers", "Audit log"] {
+    for shown in ["Accounts", "Reconciliation", "Providers"] {
         assert!(text.contains(shown), "{shown}");
     }
     assert!(!text.contains("Disputes"));
     assert!(!text.contains("Review queue"));
+    // The audit log is for billing (`AuditInspect`), not every operator.
+    assert!(!text.contains("Audit log"));
+    assert!(!has_link_to(&page, &Route::Admin(AdminRoute::Audit)));
     assert!(!has_link_to(&page, &Route::Admin(AdminRoute::Disputes)));
     assert!(!has_link_to(&page, &Route::Admin(AdminRoute::Review)));
 }

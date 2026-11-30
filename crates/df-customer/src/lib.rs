@@ -75,7 +75,7 @@ pub use credentials::{
 };
 pub use dev_outbox::{DevOutbox, MAXIMUM_OUTBOX_MESSAGES, OutboxEntry};
 pub use df_auth::password_policy::PasswordRefusal;
-pub use email::{LinkStyle, MailPurpose, Message, utc_date};
+pub use email::{LinkStyle, MailPurpose, Message, MessageBuilder, utc_date};
 pub use export::{
     DataProofResult, DataQuota, ExportBudget, ExportCampaignExcerpt, ExportCharacter,
     ExportDirection, ExportExcerptEntry, ExportGeneratedMedia, ExportJson, ExportPage,

@@ -312,6 +312,7 @@ impl Hosted {
             storage,
         ));
         let sessions = tunables.sessions;
+        let staff_accounts = accounts.clone();
         let (service, tasks) = start_accounts(
             config.hosts,
             config.identity,
@@ -356,12 +357,14 @@ impl Hosted {
             assets,
             extras,
             operators: crate::operators::HostedOperators::new(
+                staff_accounts,
                 df_persistence::operator_store::PostgresOperatorStore::open(
                     config.database.clone(),
                     config.transport.clone(),
                 )
                 .await
                 .map_err(|_| OpenError::AccountStore)?,
+                config.operator_seal_keys.clone(),
             ),
             unavailable: crate::ports::Refusing,
         });
@@ -552,6 +555,16 @@ async fn pay(
 #[path = "google.rs"]
 mod google;
 
+/// The configured mail sender (the dev outbox, or Resend).
+pub(crate) async fn mail_sender(mail: Mail) -> Result<Sender, OpenError> {
+    Ok(match mail {
+        Mail::Outbox(path) => {
+            Sender::Outbox(DevOutbox::open(path).await.map_err(|_| OpenError::Mail)?)
+        }
+        Mail::Resend(key) => Sender::resend(key).map_err(|_| OpenError::Mail)?,
+    })
+}
+
 async fn start_accounts(
     hosts: df_customer::HostConfig,
     identity: Identity,
@@ -575,12 +588,7 @@ async fn start_accounts(
             ))
         }
     };
-    let mail = match mail {
-        Mail::Outbox(path) => {
-            Sender::Outbox(DevOutbox::open(path).await.map_err(|_| OpenError::Mail)?)
-        }
-        Mail::Resend(key) => Sender::resend(key).map_err(|_| OpenError::Mail)?,
-    };
+    let mail = mail_sender(mail).await?;
     let (service, tasks) = CustomerService::start(
         CustomerConfig {
             hosts,

@@ -54,8 +54,8 @@ fn required_capability(screen: &AdminScreen) -> OperatorCapability {
         | AdminScreen::Accounts(_)
         | AdminScreen::Account(_)
         | AdminScreen::Reconciliation(_)
-        | AdminScreen::Providers(_)
-        | AdminScreen::Audit(_) => OperatorCapability::SupportInspect,
+        | AdminScreen::Providers(_) => OperatorCapability::SupportInspect,
+        AdminScreen::Audit(_) => OperatorCapability::AuditInspect,
     }
 }
 
@@ -110,7 +110,7 @@ const AREAS: [(&str, AdminRoute, OperatorCapability); 7] = [
     (
         "Audit log",
         AdminRoute::Audit,
-        OperatorCapability::SupportInspect,
+        OperatorCapability::AuditInspect,
     ),
 ];
 
@@ -227,7 +227,7 @@ fn summary_body(summary: &AdminSummary, operator: &OperatorView) -> Node {
         (
             AdminRoute::Audit,
             "Audit log",
-            OperatorCapability::SupportInspect,
+            OperatorCapability::AuditInspect,
             "Every operator action with its reason".to_owned(),
         ),
     ];

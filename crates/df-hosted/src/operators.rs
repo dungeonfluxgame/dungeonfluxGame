@@ -1,95 +1,102 @@
-//! The hosted operator directory: what an account may do in the operator console comes from its
-//! current grants in the account store (`accounts.operator_grant`, through
-//! `PostgresOperatorStore`). A grant is current only for an active, verified account whose MFA
-//! enrolment is active and of the grant's generation, unexpired and unrevoked. Only global grants
-//! count: the console reads every account.
-//!
-//! An enrolment is not a sign-in's second factor. The console requires a second-factor proof for
-//! the session (`accounts.operator_session_proof`), and nothing verifies or records one yet, so
-//! every grant answers `has_second_factor: false` and the console refuses every operator route,
-//! the review list included, until per-session MFA exists. Audit and session
-//! revocation stay with their owner (B) and refuse.
+//! The hosted operator directory over `df_customer::OperatorService` and the account store's
+//! operator tables (`PostgresOperatorStore`): staff two-step and grants per
+//! `planning/staff-access.md`. What a sign-in session may do comes from its live second step's
+//! grant (`df_portal::app_api::staff::session_operator_grant`); before the second step the
+//! account's single current grant is reported with `has_second_factor: false`, so the console
+//! asks for the code and refuses every operator route. Without seal keys
+//! (`DF_PORTAL_OPERATOR_SEAL_KEYS`) staff steps answer unavailable. Audit and session revocation
+//! stay with their owner (B) and refuse.
 
-use df_account_app::wire::{ActionOutcome, AuditRow, OperatorCapability as ConsoleCapability};
-use df_customer::OperatorStore;
-use df_customer::operator_contract::{OperatorCapability, OperatorPageSize, OperatorScope};
+use std::sync::Arc;
+
+use df_account_app::wire::{ActionOutcome, AuditRow, StaffEnrolmentView, StaffView};
+use df_customer::SystemClock;
+use df_customer::staff::StaffCaller;
+use df_persistence::account_store::PostgresAccountStore;
 use df_persistence::operator_store::PostgresOperatorStore;
 use df_portal::app_api::ports::{
-    AuditEntry, OperatorAct, OperatorDirectory, OperatorGrant, PortError, PortResult,
+    AuditEntry, OperatorAct, OperatorDirectory, OperatorGrant, PortResult,
+};
+use df_portal::app_api::staff::{
+    enrolment_view, parse_token, session_operator_grant, staff_port_error, staff_view,
 };
 use df_types::AccountId;
 
-/// The console capability a store capability grants, when the console has one.
-fn console_capability(capability: OperatorCapability) -> Option<ConsoleCapability> {
-    match capability {
-        OperatorCapability::SupportInspect => Some(ConsoleCapability::SupportInspect),
-        OperatorCapability::Refund => Some(ConsoleCapability::Refund),
-        OperatorCapability::GoodwillCredit => Some(ConsoleCapability::GoodwillCredit),
-        OperatorCapability::ContentReview => Some(ConsoleCapability::ContentReview),
-        OperatorCapability::EmailReveal
-        | OperatorCapability::AccountRestriction
-        | OperatorCapability::SessionInspect
-        | OperatorCapability::SessionTerminate
-        | OperatorCapability::SupportTriage
-        | OperatorCapability::SupportContent
-        | OperatorCapability::AuditInspect => None,
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct HostedOperators {
-    store: PostgresOperatorStore,
+    service: Arc<df_customer::OperatorService<PostgresAccountStore, PostgresOperatorStore>>,
 }
 
 impl HostedOperators {
-    pub(crate) fn new(store: PostgresOperatorStore) -> Self {
-        Self { store }
+    pub(crate) fn new(
+        accounts: PostgresAccountStore,
+        store: PostgresOperatorStore,
+        seal_keys: Option<Arc<df_customer::seal::SealKeys>>,
+    ) -> Self {
+        let service = df_customer::OperatorService::new(accounts, store, Arc::new(SystemClock));
+        let service = match seal_keys {
+            Some(keys) => service.with_sealer(keys),
+            None => service,
+        };
+        Self {
+            service: Arc::new(service),
+        }
+    }
+
+    /// The staff service, for the server command (`df-portal-hosted staff ...`).
+    pub(crate) fn service(
+        &self,
+    ) -> &df_customer::OperatorService<PostgresAccountStore, PostgresOperatorStore> {
+        &self.service
     }
 }
 
-fn now_ms() -> PortResult<u64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
-        .ok_or(PortError::Unavailable)
-}
-
 impl OperatorDirectory for HostedOperators {
-    async fn grant(&self, account: AccountId) -> PortResult<Option<OperatorGrant>> {
-        let now = now_ms()?;
-        let page = OperatorPageSize::new(100).map_err(|_| PortError::Unavailable)?;
-        let grants = self
-            .store
-            .grants(account, None, page)
+    async fn grant(&self, caller: StaffCaller) -> PortResult<Option<OperatorGrant>> {
+        session_operator_grant(&self.service, caller).await
+    }
+
+    async fn reveal_enrolment(
+        &self,
+        caller: StaffCaller,
+        token: &str,
+        label: &str,
+    ) -> PortResult<StaffEnrolmentView> {
+        let token = parse_token(token)?;
+        self.service
+            .reveal_enrolment(&token, caller, label)
             .await
-            .map_err(|_| PortError::Unavailable)?;
-        let mut capabilities = Vec::new();
-        for grant in grants {
-            let Some(current) = self
-                .store
-                .current_grant(grant.id, now)
-                .await
-                .map_err(|_| PortError::Unavailable)?
-            else {
-                continue;
-            };
-            if current.account != account || current.scope != OperatorScope::Global {
-                continue;
-            }
-            for capability in current.capabilities.as_slice() {
-                if let Some(console) = console_capability(*capability)
-                    && !capabilities.contains(&console)
-                {
-                    capabilities.push(console);
-                }
-            }
-        }
-        // No session-proof verifier exists yet: never a second factor from enrolment alone.
-        Ok((!capabilities.is_empty()).then_some(OperatorGrant {
-            capabilities,
-            has_second_factor: false,
-        }))
+            .map(enrolment_view)
+            .map_err(staff_port_error)
+    }
+
+    async fn confirm_enrolment(
+        &self,
+        caller: StaffCaller,
+        token: &str,
+        code: &str,
+    ) -> PortResult<()> {
+        let token = parse_token(token)?;
+        self.service
+            .confirm_enrolment(&token, caller, code)
+            .await
+            .map_err(staff_port_error)
+    }
+
+    async fn prove_session(&self, caller: StaffCaller, code: &str) -> PortResult<()> {
+        self.service
+            .prove_session(caller, code)
+            .await
+            .map(|_| ())
+            .map_err(staff_port_error)
+    }
+
+    async fn staff(&self) -> PortResult<StaffView> {
+        self.service
+            .staff()
+            .await
+            .map(staff_view)
+            .map_err(staff_port_error)
     }
 
     async fn append_audit(&self, _entry: AuditEntry) -> PortResult<String> {

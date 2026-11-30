@@ -57,6 +57,9 @@ pub struct Config {
     pub(crate) adventure_catalog: PathBuf,
     /// The campaign storage adapter (`DF_CAMPAIGN_STORAGE`: `media` (default) or `off`).
     pub(crate) campaign_storage: crate::campaign_media::StorageMode,
+    /// Staff authenticator seal keys (`DF_PORTAL_OPERATOR_SEAL_KEYS`, `id:hex64,...`, current
+    /// first). Absent: staff two-step is off and every staff route answers unavailable.
+    pub(crate) operator_seal_keys: Option<std::sync::Arc<df_customer::seal::SealKeys>>,
 }
 
 /// Configuration failures identify names only; they never retain an environment value.
@@ -339,6 +342,13 @@ impl Config {
             },
             adventure_catalog: present(&get, "DF_ADVENTURE_CATALOG")
                 .map_or_else(|| PathBuf::from("content/adventures.json"), PathBuf::from),
+            operator_seal_keys: present(&get, "DF_PORTAL_OPERATOR_SEAL_KEYS")
+                .map(|text| {
+                    df_customer::seal::SealKeys::parse(&text)
+                        .map(std::sync::Arc::new)
+                        .map_err(|_| ConfigError::Invalid("DF_PORTAL_OPERATOR_SEAL_KEYS"))
+                })
+                .transpose()?,
         })
     }
 }

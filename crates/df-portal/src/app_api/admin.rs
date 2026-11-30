@@ -32,6 +32,8 @@ use super::{
 struct Operator {
     account: AccountId,
     label: String,
+    /// Everything the operator's grant allows (some routes vary on a second capability).
+    capabilities: Vec<OperatorCapability>,
 }
 
 fn refused(refusal: Refusal) -> ApiFailure {
@@ -44,10 +46,10 @@ async fn operator<S: AccountStore, M: EmailSender, P: Ports>(
     caller: &Authenticated,
     capability: OperatorCapability,
 ) -> Result<Operator, ApiFailure> {
-    state
+    let grant = state
         .ports
         .operators()
-        .grant(caller.account.id)
+        .grant(super::staff::staff_caller(caller))
         .await?
         .filter(|grant| grant.has_second_factor && grant.capabilities.contains(&capability))
         .ok_or_else(|| ApiFailure::of(ErrorCode::Forbidden))?;
@@ -58,6 +60,7 @@ async fn operator<S: AccountStore, M: EmailSender, P: Ports>(
             .email
             .as_ref()
             .map_or_else(String::new, |email| email.masked()),
+        capabilities: grant.capabilities,
     })
 }
 
@@ -259,20 +262,26 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
         .ok_or_else(|| ApiFailure::of(ErrorCode::NotFound))?;
     let (ledger, refundable_lots) = state.ports.finance().operator_ledger(id).await?;
     let row = account_row(&state, recent).await?;
-    // Every read of the unmasked email is audited.
-    let operation = state.service.new_operation()?;
-    let _audit = state
-        .ports
-        .operators()
-        .append_audit(AuditEntry {
-            operator: operator.account,
-            operator_label: operator.label.clone(),
-            action: AuditAction::EmailViewed,
-            target: account_id.clone(),
-            reason: "account detail viewed".to_owned(),
-            operation,
-        })
-        .await;
+    // The full email only with `EmailReveal`, and only once its read is audited: a view whose
+    // audit cannot be written is refused, never shown.
+    let reveals_email = operator
+        .capabilities
+        .contains(&OperatorCapability::EmailReveal);
+    if reveals_email {
+        let operation = state.service.new_operation()?;
+        state
+            .ports
+            .operators()
+            .append_audit(AuditEntry {
+                operator: operator.account,
+                operator_label: operator.label.clone(),
+                action: AuditAction::EmailViewed,
+                target: account_id.clone(),
+                reason: "account detail viewed".to_owned(),
+                operation,
+            })
+            .await?;
+    }
     let overview = state
         .ports
         .finance()
@@ -326,10 +335,13 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
         account: row,
         ledger,
         refundable_lots,
-        email: recent
-            .email
-            .as_ref()
-            .map(|email| email.display().to_owned()),
+        email: recent.email.as_ref().map(|email| {
+            if reveals_email {
+                email.display().to_owned()
+            } else {
+                email.masked()
+            }
+        }),
         created_at_ms: 0,
         terms_version: None,
         terms_accepted_at_ms: None,
@@ -700,6 +712,6 @@ pub(super) async fn audit<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
     SignedIn(caller): SignedIn,
 ) -> ApiResult<Vec<AuditRow>> {
-    operator(&state, &caller, OperatorCapability::SupportInspect).await?;
+    operator(&state, &caller, OperatorCapability::AuditInspect).await?;
     reply(state.ports.operators().audit().await?)
 }

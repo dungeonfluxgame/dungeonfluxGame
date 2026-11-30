@@ -228,6 +228,19 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
             "Keep to 20 lines and 20 veils, one per row, each at most 120 characters."
         }
         Refusal::HumourOutOfRange => "Choose how much humour the story has.",
+        Refusal::StaffCodeRefused => {
+            "That code did not work. Enter the 6-digit code your authenticator app shows now."
+        }
+        Refusal::StaffSignInAgain => {
+            "Sign in again, then open the link in your email again. It works for 15 minutes."
+        }
+        Refusal::StaffThrottled => "Too many wrong codes. Wait 15 minutes, then try again.",
+        Refusal::StaffLocked => {
+            "Too many wrong codes. Ask the account owner to reset your authenticator."
+        }
+        Refusal::StaffLinkInvalid => {
+            "This set-up link has been used, has expired or was replaced. Ask for a new one."
+        }
     }
 }
 
@@ -247,6 +260,7 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         Refusal::CeilingOutOfRange => Field::CustomCeiling,
         Refusal::SafetyEntriesOutOfRange => Field::Lines,
         Refusal::HumourOutOfRange => Field::Humour,
+        Refusal::StaffCodeRefused => Field::StaffCode,
         Refusal::ConfirmationRequired => Field::CloseUnderstood,
         Refusal::ConsentRequired => Field::AllocateConsent,
         Refusal::AmountOutOfRange
@@ -267,7 +281,11 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::TableRunning
         | Refusal::TableWithdrawn
         | Refusal::AdventureUnavailable
-        | Refusal::CodeRequired => return None,
+        | Refusal::CodeRequired
+        | Refusal::StaffSignInAgain
+        | Refusal::StaffThrottled
+        | Refusal::StaffLocked
+        | Refusal::StaffLinkInvalid => return None,
     })
 }
 
@@ -632,6 +650,8 @@ pub const fn capability_name(capability: OperatorCapability) -> &'static str {
         OperatorCapability::DisputeResponse => "Disputes",
         OperatorCapability::ProviderControl => "Providers",
         OperatorCapability::ContentReview => "Review",
+        OperatorCapability::AuditInspect => "Audit log",
+        OperatorCapability::EmailReveal => "Full emails",
     }
 }
 

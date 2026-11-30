@@ -47,6 +47,8 @@ pub struct Harness {
     pub clock: FakeClock,
     pub bundle: Bundle,
     pub tasks: Arc<crate::app_api::state::TableTasks>,
+    /// The account store the service runs on (staff two-step reads it too).
+    pub accounts: MemoryAccountStore,
     next_client: AtomicU8,
     _tasks: ServiceTasks,
 }
@@ -143,6 +145,7 @@ impl Harness {
             LinkStyle::App,
         );
         let store = MemoryAccountStore::default();
+        let accounts = store.clone();
         let (service, tasks) = CustomerService::start(
             CustomerConfig {
                 hosts,
@@ -181,6 +184,7 @@ impl Harness {
         let table_tasks = Arc::clone(&state.table_tasks);
         Self {
             tasks: table_tasks,
+            accounts,
             router: router(state, bundle.0.clone()),
             service,
             mail,

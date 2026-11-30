@@ -103,6 +103,16 @@ pub enum Refusal {
     SafetyEntriesOutOfRange,
     /// A humour level outside 0 to 3.
     HumourOutOfRange,
+    /// Staff two-step: the code is wrong, already used or too old.
+    StaffCodeRefused,
+    /// Staff two-step: the sign-in is too old to show the set-up code; sign in again.
+    StaffSignInAgain,
+    /// Staff two-step: five wrong codes in 15 minutes; wait and try again.
+    StaffThrottled,
+    /// Staff two-step: too many wrong codes; the account owner must reset the authenticator.
+    StaffLocked,
+    /// Staff two-step: the set-up link is not valid (used, expired, replaced or someone else's).
+    StaffLinkInvalid,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -195,6 +205,10 @@ pub enum OperatorCapability {
     /// Pause or resume a provider, independent of game read-only access.
     ProviderControl,
     ContentReview,
+    /// Read the staff audit log (`planning/staff-access.md` section 1).
+    AuditInspect,
+    /// See a customer's full email address; everyone else sees it masked.
+    EmailReveal,
 }
 
 /// A fresh idempotency key for one form, issued by the server.
@@ -1167,4 +1181,80 @@ pub enum AuditAction {
     SignInSessionRevoked,
     AssetHeld,
     AssetReleased,
+}
+
+/// `POST staff/enrolment`: the set-up link's token (from the address fragment).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StaffEnrolmentRequest {
+    pub token: String,
+}
+
+/// The pending authenticator secret, shown on the set-up page until it is confirmed. `Debug`
+/// prints nothing of it.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StaffEnrolmentView {
+    /// Base32, for typing into an authenticator app.
+    pub secret: String,
+    /// The `otpauth://` address the page draws as a QR code.
+    pub otpauth_uri: String,
+}
+
+impl std::fmt::Debug for StaffEnrolmentView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("StaffEnrolmentView(<redacted>)")
+    }
+}
+
+/// `POST staff/enrolment/confirm`: the token and the first code.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StaffConfirmRequest {
+    pub token: String,
+    pub code: String,
+}
+
+/// `POST staff/second-step`: this sign-in's code.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StaffCodeRequest {
+    pub code: String,
+}
+
+/// A staff role preset, when a grant is exactly one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StaffRoleView {
+    Support,
+    Billing,
+}
+
+/// Where a staff member's authenticator stands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StaffTwoStep {
+    NotSetUp,
+    /// Sent a set-up link, not confirmed yet.
+    Pending,
+    Active,
+    /// Reset or locked: needs a new set-up link.
+    Revoked,
+}
+
+/// One row of the Staff page: never a full email.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StaffMemberView {
+    pub email: String,
+    /// `None`: a custom set of capabilities.
+    pub role: Option<StaffRoleView>,
+    pub capabilities: Vec<OperatorCapability>,
+    pub expires_at_ms: u64,
+    pub is_revoked: bool,
+    pub two_step: StaffTwoStep,
+}
+
+/// `GET staff`: staff with a grant in the last 90 days.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StaffView {
+    pub members: Vec<StaffMemberView>,
 }

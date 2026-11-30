@@ -821,12 +821,40 @@ pub struct AuditEntry {
     pub operation: OperationId,
 }
 
-/// Operator grants, second-factor state and the audit log (B round 3).
+/// Operator grants, staff two-step (`planning/staff-access.md`) and the audit log.
 pub trait OperatorDirectory: Send + Sync + 'static {
+    /// What this sign-in session may do: the capabilities of the account's grant, with
+    /// `has_second_factor` true only once this session passed its second step.
     fn grant(
         &self,
-        account: AccountId,
+        caller: df_customer::staff::StaffCaller,
     ) -> impl Future<Output = PortResult<Option<OperatorGrant>>> + Send;
+
+    /// The set-up page: the pending authenticator secret of the caller's emailed link.
+    fn reveal_enrolment(
+        &self,
+        caller: df_customer::staff::StaffCaller,
+        token: &str,
+        label: &str,
+    ) -> impl Future<Output = PortResult<df_account_app::wire::StaffEnrolmentView>> + Send;
+
+    /// The first code activates the caller's authenticator.
+    fn confirm_enrolment(
+        &self,
+        caller: df_customer::staff::StaffCaller,
+        token: &str,
+        code: &str,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// This sign-in session's second step.
+    fn prove_session(
+        &self,
+        caller: df_customer::staff::StaffCaller,
+        code: &str,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// The Staff page rows (masked emails).
+    fn staff(&self) -> impl Future<Output = PortResult<df_account_app::wire::StaffView>> + Send;
 
     /// Appends the entry; a repeated operation id returns the first entry's id.
     fn append_audit(&self, entry: AuditEntry) -> impl Future<Output = PortResult<String>> + Send;

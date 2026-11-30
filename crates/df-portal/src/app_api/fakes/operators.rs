@@ -25,9 +25,18 @@ struct DirectoryState {
     audited: HashMap<(AccountId, OperationId), String>,
 }
 
+/// The staff service over in-memory stores, when the preview turns staff two-step on.
+type StaffService = df_customer::OperatorService<
+    df_customer::fakes::MemoryAccountStore,
+    df_customer::fakes::MemoryOperatorStore,
+>;
+
 pub struct FakeOperators {
     clock: Arc<dyn Clock>,
     state: Mutex<DirectoryState>,
+    /// Staff two-step (`planning/staff-access.md`) over the real service and in-memory stores;
+    /// off unless `enable_staff` is called (tests use `set_grant` instead).
+    staff: Mutex<Option<(Arc<StaffService>, df_customer::fakes::MemoryOperatorStore)>>,
 }
 
 impl FakeOperators {
@@ -35,7 +44,98 @@ impl FakeOperators {
         Self {
             clock,
             state: Mutex::new(DirectoryState::default()),
+            staff: Mutex::new(None),
         }
+    }
+
+    /// Turns staff two-step on over the portal's account store, with the fixed test seal key.
+    pub fn enable_staff(&self, accounts: df_customer::fakes::MemoryAccountStore) {
+        let store = df_customer::fakes::MemoryOperatorStore::new(accounts.clone());
+        let service =
+            df_customer::OperatorService::new(accounts, store.clone(), Arc::clone(&self.clock))
+                .with_sealer(Arc::new(df_customer::seal::SealKeys::for_tests()));
+        *lock(&self.staff) = Some((Arc::new(service), store));
+    }
+
+    fn staff_service(&self) -> PortResult<Arc<StaffService>> {
+        lock(&self.staff)
+            .as_ref()
+            .map(|(service, _)| Arc::clone(service))
+            .ok_or(PortError::Unavailable)
+    }
+
+    /// Seeds an enrolled staff member holding one grant of `capabilities` for 30 days, with no
+    /// second step yet (the preview's `ops@example.test`).
+    pub async fn seed_staff(
+        &self,
+        account: AccountId,
+        credential_generation: u64,
+        capabilities: df_customer::operator_contract::OperatorCapabilities,
+    ) -> PortResult<()> {
+        use df_customer::operator_contract::OperatorReason;
+        let service = self.staff_service()?;
+        let reason =
+            OperatorReason::parse("preview seed").map_err(super::super::staff::staff_port_error)?;
+        let token = service
+            .begin_enrolment(account, reason.clone())
+            .await
+            .map_err(super::super::staff::staff_port_error)?;
+        let caller = df_customer::staff::StaffCaller {
+            account,
+            session: df_types::WebSessionId::from_bytes(&[1; 16])
+                .map_err(|_| PortError::Unavailable)?,
+            signed_in_at_ms: self.clock.now_ms(),
+            credential_generation,
+        };
+        let shown = service
+            .reveal_enrolment(&token, caller, "preview")
+            .await
+            .map_err(super::super::staff::staff_port_error)?;
+        let secret = df_customer::totp::TotpSecret::from_base32(&shown.base32)
+            .ok_or(PortError::Unavailable)?;
+        service
+            .confirm_enrolment(&token, caller, &secret.code_at(self.clock.now_ms()))
+            .await
+            .map_err(super::super::staff::staff_port_error)?;
+        service
+            .grant_capabilities(account, capabilities, 30, reason)
+            .await
+            .map_err(super::super::staff::staff_port_error)?;
+        Ok(())
+    }
+
+    /// Seeds a pending enrolment and returns its link token (the preview's new staff member).
+    pub async fn seed_enrolment(&self, account: AccountId) -> PortResult<String> {
+        let reason = df_customer::operator_contract::OperatorReason::parse("preview seed")
+            .map_err(super::super::staff::staff_port_error)?;
+        Ok(self
+            .staff_service()?
+            .begin_enrolment(account, reason)
+            .await
+            .map_err(super::super::staff::staff_port_error)?
+            .text())
+    }
+
+    /// The code a seeded staff member's authenticator shows now (the preview's code helper);
+    /// `None` without an authenticator.
+    pub async fn preview_code(&self, account: AccountId) -> PortResult<Option<String>> {
+        use df_customer::operator_ports::OperatorStore;
+        use df_customer::seal::SecretSealer;
+        let store = lock(&self.staff)
+            .as_ref()
+            .map(|(_, store)| store.clone())
+            .ok_or(PortError::Unavailable)?;
+        let Some(mfa) = store
+            .staff_mfa(account)
+            .await
+            .map_err(super::super::staff::staff_port_error)?
+        else {
+            return Ok(None);
+        };
+        let secret = df_customer::seal::SealKeys::for_tests()
+            .open(account, mfa.record.generation, &mfa.record.sealed)
+            .map_err(|_| PortError::Unavailable)?;
+        Ok(Some(secret.code_at(self.clock.now_ms())))
     }
 
     /// Makes `account` an operator with the given capabilities.
@@ -54,6 +154,8 @@ impl FakeOperators {
                     OperatorCapability::DisputeResponse,
                     OperatorCapability::ProviderControl,
                     OperatorCapability::ContentReview,
+                    OperatorCapability::AuditInspect,
+                    OperatorCapability::EmailReveal,
                 ],
                 has_second_factor,
             },
@@ -62,8 +164,67 @@ impl FakeOperators {
 }
 
 impl OperatorDirectory for FakeOperators {
-    async fn grant(&self, account: AccountId) -> PortResult<Option<OperatorGrant>> {
-        Ok(lock(&self.state).grants.get(&account).cloned())
+    async fn grant(
+        &self,
+        caller: df_customer::staff::StaffCaller,
+    ) -> PortResult<Option<OperatorGrant>> {
+        if let Some(grant) = lock(&self.state).grants.get(&caller.account).cloned() {
+            return Ok(Some(grant));
+        }
+        let Some(service) = lock(&self.staff)
+            .as_ref()
+            .map(|(service, _)| Arc::clone(service))
+        else {
+            return Ok(None);
+        };
+        super::super::staff::session_operator_grant(&service, caller).await
+    }
+
+    async fn reveal_enrolment(
+        &self,
+        caller: df_customer::staff::StaffCaller,
+        token: &str,
+        label: &str,
+    ) -> PortResult<df_account_app::wire::StaffEnrolmentView> {
+        let token = super::super::staff::parse_token(token)?;
+        self.staff_service()?
+            .reveal_enrolment(&token, caller, label)
+            .await
+            .map(super::super::staff::enrolment_view)
+            .map_err(super::super::staff::staff_port_error)
+    }
+
+    async fn confirm_enrolment(
+        &self,
+        caller: df_customer::staff::StaffCaller,
+        token: &str,
+        code: &str,
+    ) -> PortResult<()> {
+        let token = super::super::staff::parse_token(token)?;
+        self.staff_service()?
+            .confirm_enrolment(&token, caller, code)
+            .await
+            .map_err(super::super::staff::staff_port_error)
+    }
+
+    async fn prove_session(
+        &self,
+        caller: df_customer::staff::StaffCaller,
+        code: &str,
+    ) -> PortResult<()> {
+        self.staff_service()?
+            .prove_session(caller, code)
+            .await
+            .map(|_| ())
+            .map_err(super::super::staff::staff_port_error)
+    }
+
+    async fn staff(&self) -> PortResult<df_account_app::wire::StaffView> {
+        self.staff_service()?
+            .staff()
+            .await
+            .map(super::super::staff::staff_view)
+            .map_err(super::super::staff::staff_port_error)
     }
 
     async fn append_audit(&self, entry: AuditEntry) -> PortResult<String> {

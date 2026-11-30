@@ -20,7 +20,7 @@ pub(super) async fn signed_in_view<S: AccountStore, M: EmailSender, P: Ports>(
     let operator = state
         .ports
         .operators()
-        .grant(caller.account.id)
+        .grant(super::staff::staff_caller(caller))
         .await?
         .map(|grant| OperatorView {
             capabilities: grant.capabilities,

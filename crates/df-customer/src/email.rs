@@ -18,6 +18,8 @@ pub enum MailPurpose {
     EmailChanged,
     /// Sent to every member of an archived campaign its owner's closing account will delete.
     CampaignDeletionScheduled,
+    /// A staff member's single-use link to set up two-step sign-in (`planning/staff-access.md`).
+    StaffEnrolment,
 }
 
 impl MailPurpose {
@@ -31,6 +33,7 @@ impl MailPurpose {
             Self::PasswordChanged => "password_changed",
             Self::EmailChanged => "email_changed",
             Self::CampaignDeletionScheduled => "campaign_deletion_scheduled",
+            Self::StaffEnrolment => "staff_enrolment",
         }
     }
 }
@@ -158,6 +161,24 @@ impl MessageBuilder {
                  works once.\n\n{}\n\nIf it was not you, ignore this message; your password stays \
                  as it is.{SIGNATURE}",
                 self.reset_link(token)
+            ),
+        )
+    }
+
+    /// The staff set-up link: the account web app only (the token in the fragment).
+    pub fn staff_enrolment(&self, to: &str, token: &SecretToken) -> Message {
+        self.message(
+            to,
+            MailPurpose::StaffEnrolment,
+            "Set up two-step sign-in for DungeonFlux staff",
+            format!(
+                "You have been given staff access to DungeonFlux. Before you can use it, set up \
+                 two-step sign-in with an authenticator app.\n\nSign in to your account, then \
+                 open the link below within 15 minutes. It works once.\n\n\
+                 {}/app/staff/enrol#token={}\n\n\
+                 If you were not expecting this, reply to this message.{SIGNATURE}",
+                self.origin,
+                token.text()
             ),
         )
     }

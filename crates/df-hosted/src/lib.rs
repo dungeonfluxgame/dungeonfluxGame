@@ -32,6 +32,7 @@ mod accounts_gate;
 #[path = "../../df-persistence/src/campaign_store/mod.rs"]
 pub mod campaign_store;
 mod runtime;
+pub mod staff_command;
 mod support_ingest;
 mod telemetry;
 

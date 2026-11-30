@@ -16,6 +16,7 @@ mod ids;
 mod oauth;
 mod router;
 mod session;
+pub mod staff;
 mod state;
 mod static_files;
 mod table;

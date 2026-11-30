@@ -10,5 +10,6 @@ mod fixtures;
 mod guard_tests;
 mod oauth_tests;
 mod routes;
+mod staff_tests;
 mod static_tests;
 mod table_tests;

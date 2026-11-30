@@ -443,6 +443,32 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             .await
     }
 
+    /// The account's single current grant, whatever this session has proved (so a page can ask
+    /// for the second step); `None` without exactly one.
+    pub async fn account_grant(
+        &self,
+        account: AccountId,
+    ) -> Result<Option<OperatorGrant>, OperatorError> {
+        let now_ms = self.clock.now_ms();
+        let mut current = Vec::new();
+        for grant in self
+            .store
+            .grants(account, None, OperatorPageSize::new(100)?)
+            .await?
+        {
+            if grant.revoked_at_ms.is_none()
+                && grant.expires_at_ms > now_ms
+                && let Some(live) = self.store.current_grant(grant.id, now_ms).await?
+            {
+                current.push(live);
+            }
+        }
+        Ok(match <[OperatorGrant; 1]>::try_from(current) {
+            Ok([grant]) => Some(grant),
+            Err(_) => None,
+        })
+    }
+
     /// Server command: one current grant of `role` for `days` (earlier grants are revoked first).
     pub async fn grant_role(
         &self,
@@ -451,12 +477,25 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         days: u64,
         reason: OperatorReason,
     ) -> Result<OperatorReceipt, OperatorError> {
+        self.grant_capabilities(account, role.capabilities(), days, reason)
+            .await
+    }
+
+    /// One current grant of exactly `capabilities` for `days` (earlier grants are revoked first);
+    /// `grant_role` with a preset, or a custom set (the preview's operator).
+    pub async fn grant_capabilities(
+        &self,
+        account: AccountId,
+        capabilities: crate::operator_contract::OperatorCapabilities,
+        days: u64,
+        reason: OperatorReason,
+    ) -> Result<OperatorReceipt, OperatorError> {
         self.revoke_all(account, reason.clone()).await?;
         let now_ms = self.clock.now_ms();
         let operation = new_operation_id(now_ms).map_err(|_| OperatorError::Unavailable)?;
         self.execute_host(OperatorCommand::Grant(GrantOperator {
             account,
-            capabilities: role.capabilities(),
+            capabilities,
             scope: OperatorScope::Global,
             expires_at_ms: now_ms + days * DAY_MS,
             reason,

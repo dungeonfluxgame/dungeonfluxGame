@@ -211,10 +211,9 @@ impl OperatorStore for MemoryOperatorStore {
             version,
             audit,
         };
-        state.receipts.insert(
-            command.operation(),
-            (command.fingerprint().0, receipt),
-        );
+        state
+            .receipts
+            .insert(command.operation(), (command.fingerprint().0, receipt));
         Ok(receipt)
     }
 
