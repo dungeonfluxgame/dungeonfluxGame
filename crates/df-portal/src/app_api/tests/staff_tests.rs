@@ -11,17 +11,6 @@ use super::fixtures::Harness;
 
 const STEP_MS: u64 = TOTP_STEP_SECONDS * 1_000;
 
-async fn credential_generation(harness: &Harness, account: df_types::AccountId) -> u64 {
-    use df_customer::AccountStore;
-    harness
-        .accounts
-        .account(account)
-        .await
-        .unwrap()
-        .unwrap()
-        .credential_generation
-}
-
 #[tokio::test]
 async fn a_staff_session_needs_its_own_second_step_before_any_console_route() {
     let harness = Harness::new().await;
@@ -32,11 +21,10 @@ async fn a_staff_session_needs_its_own_second_step_before_any_console_route() {
     let mut staff = harness.browser();
     staff.sign_up_verified("staff@example.test").await;
     let account = staff.account_id().await;
-    let generation = credential_generation(&harness, account).await;
     harness
         .ports
         .operators
-        .seed_staff(account, generation, StaffRole::Billing.capabilities())
+        .seed_staff(account, StaffRole::Billing.capabilities())
         .await
         .unwrap();
     harness.clock.advance_ms(STEP_MS);

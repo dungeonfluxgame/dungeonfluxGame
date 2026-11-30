@@ -19,6 +19,11 @@ pub(super) use lobby::lobby;
 pub(super) use overview::overview;
 pub(super) use play::play;
 
+/// A QR grid as an image address (the staff set-up page uses the table join's drawing).
+pub(super) fn qr_data_url(modules: &crate::wire_campaign::QrModules) -> Option<String> {
+    qr::qr_svg_data_url(modules)
+}
+
 /// A control must wait while its request is out, and until the screen holds the one-use
 /// operation id the request needs (a click without one would do nothing).
 fn is_busy(submit: Submit, operation: &Remote<String>) -> bool {

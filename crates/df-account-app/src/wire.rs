@@ -1196,8 +1196,10 @@ pub struct StaffEnrolmentRequest {
 pub struct StaffEnrolmentView {
     /// Base32, for typing into an authenticator app.
     pub secret: String,
-    /// The `otpauth://` address the page draws as a QR code.
+    /// The `otpauth://` address, for apps that take a link.
     pub otpauth_uri: String,
+    /// The address as a QR grid, drawn by the page.
+    pub qr: crate::wire_campaign::QrModules,
 }
 
 impl std::fmt::Debug for StaffEnrolmentView {

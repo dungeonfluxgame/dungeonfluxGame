@@ -12,6 +12,7 @@ mod campaign_flow;
 mod customer_flow;
 mod integration_flow;
 mod launcher_flow;
+mod staff_flow;
 mod table_flow;
 pub use integration_flow::{
     IntegrationField, IntegrationIntent, IntegrationScreen, SharingScreen, TokensScreen,
@@ -31,6 +32,7 @@ pub use customer_flow::{
     PaceEdit, PlaySessionsScreen, RangeError, SettingsScreen, StatementsScreen,
 };
 pub use launcher_flow::{LIVE_FIELDS, LauncherForm, LauncherNewScreen};
+pub use staff_flow::{SecondStepForm, StaffEnrolScreen};
 pub use table_flow::{
     ACTION_CLIENT_TIMEOUT_MS, ACTION_DEADLINE_MS, GIVE_UP_MS, PendingTableAction, PlayScreen,
     READ_CLIENT_TIMEOUT_MS, READ_DEADLINE_MS, ReplayBlock, SLOW_START_POLLS, STALE_LINK_MS,
@@ -211,6 +213,10 @@ pub enum Form {
     Action,
     CampaignSettings,
     CodeLookup,
+    /// The staff authenticator's first code.
+    StaffConfirm,
+    /// This sign-in's staff second step.
+    StaffSecondStep,
     /// The game launcher's settings (campaign settings and launcher settings, saved together).
     LauncherSettings,
 }
@@ -624,8 +630,10 @@ pub enum Screen {
     Admin(AdminScreen),
     /// Signed in, but the server does not grant this account the operator console.
     NotPermitted,
-    /// An operator whose sign-in has not passed the second factor yet.
-    NeedsSecondFactor,
+    /// A staff member whose sign-in has not passed its second step yet.
+    SecondStep(SecondStepForm),
+    /// Setting up a staff member's authenticator from the emailed link.
+    StaffEnrol(StaffEnrolScreen),
     NotFound,
 }
 
@@ -845,6 +853,7 @@ impl Model {
             | Form::CampaignSettings
             | Form::CodeLookup => self.submit_customer(form),
             Form::LauncherSettings => self.submit_launcher(form),
+            Form::StaffConfirm | Form::StaffSecondStep => self.submit_staff(form),
         };
         if effects.is_empty() && self.has_refused_form() {
             effects.push(Effect::Focus(FocusTarget::ErrorSummary));
@@ -853,7 +862,10 @@ impl Model {
     }
 
     fn edit(&mut self, field: Field, value: String) {
-        if self.edit_integration(field, &value) || self.edit_launcher(field, &value) {
+        if self.edit_integration(field, &value)
+            || self.edit_launcher(field, &value)
+            || self.edit_staff(field, &value)
+        {
             return;
         }
         if !self.edit_auth(field, &value) && !self.edit_customer(field, &value) {
@@ -958,6 +970,9 @@ impl Model {
             | Reply::Resent(_)
             | Reply::ForgotSent(_)
             | Reply::Reset(_)) => self.auth_reply(reply),
+            reply @ (Reply::StaffEnrolment(_) | Reply::StaffAccepted(_) | Reply::StaffList(_)) => {
+                self.staff_reply(reply)
+            }
             reply @ (Reply::AdminSummary(_)
             | Reply::AdminAccounts(_)
             | Reply::AdminAccount(_)
@@ -1113,11 +1128,12 @@ impl Model {
                     return Vec::new();
                 };
                 if !operator.has_second_factor {
-                    self.screen = Screen::NeedsSecondFactor;
+                    self.enter_second_step(admin);
                     return Vec::new();
                 }
                 self.enter_admin(admin)
             }
+            Route::StaffEnrol { token } => self.enter_staff_enrol(token),
             Route::Dashboard
             | Route::AddCredit
             | Route::CreditReturn { .. }
@@ -1188,6 +1204,9 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
         Reply::PlayNow(result) => of(result),
         Reply::CampaignSettings(result) => of(result),
         Reply::LauncherSettings(result) => of(result),
+        Reply::StaffEnrolment(result) => of(result),
+        Reply::StaffAccepted(result) => of(result),
+        Reply::StaffList(result) => of(result),
         Reply::Campaign(result) => of(result),
         Reply::JoinPending(result) => of(result),
         Reply::InvitationCreated(result) => of(result),

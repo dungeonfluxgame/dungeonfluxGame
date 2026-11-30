@@ -21,6 +21,8 @@ use df_types::AccountId;
 
 pub const CUSTOMER_EMAIL: &str = "cam@example.test";
 pub const OPERATOR_EMAIL: &str = "ops@example.test";
+/// A staff member who has not set up two-step sign-in yet (the set-up link is printed).
+pub const NEW_STAFF_EMAIL: &str = "new-staff@example.test";
 pub const HOST_EMAIL: &str = "robin@example.test";
 pub const DEV_CUSTOMER_EMAIL: &str = "dev@example.test";
 pub const DEV_OPERATOR_EMAIL: &str = "dev-admin@example.test";
@@ -29,6 +31,8 @@ pub struct Seeded {
     /// The once-shown link to Robin's campaign, for a signed-in Cam to open.
     pub invitation_link: String,
     pub room_code: Option<String>,
+    /// The new staff member's once-shown set-up link token.
+    pub staff_enrolment: Option<String>,
 }
 
 fn failed(what: &str) -> io::Error {
@@ -342,7 +346,22 @@ async fn seed_world(ports: &FakePorts, ids: [AccountId; 3]) -> io::Result<Seeded
         .map_err(|_| failed("trial"))?;
     ports.finance.credit_purchase(cam, 2_000, "seed-purchase");
     seed_statement_lines(ports, cam);
-    ports.operators.grant_all(ops, true);
+    // A real staff member: enrolled, one grant with every console capability, and no second
+    // step yet, so the console asks for the code (`/preview/staff-code` gives it).
+    let everything = df_customer::operator_contract::OperatorCapabilities::new(vec![
+        df_customer::operator_contract::OperatorCapability::SupportInspect,
+        df_customer::operator_contract::OperatorCapability::Refund,
+        df_customer::operator_contract::OperatorCapability::GoodwillCredit,
+        df_customer::operator_contract::OperatorCapability::ContentReview,
+        df_customer::operator_contract::OperatorCapability::AuditInspect,
+        df_customer::operator_contract::OperatorCapability::EmailReveal,
+    ])
+    .map_err(|_| failed("staff capabilities"))?;
+    ports
+        .operators
+        .seed_staff(ops, everything)
+        .await
+        .map_err(|_| failed("staff"))?;
 
     let hosting = actor(cam, "Cam");
     let lantern = ports.campaigns.seed_campaign(&hosting, "The Lantern Road");
@@ -427,6 +446,7 @@ async fn seed_world(ports: &FakePorts, ids: [AccountId; 3]) -> io::Result<Seeded
     Ok(Seeded {
         invitation_link,
         room_code,
+        staff_enrolment: None,
     })
 }
 
@@ -444,7 +464,16 @@ pub async fn seed<S: AccountStore, M: EmailSender>(
     let cam = verified_account(service, outbox, CUSTOMER_EMAIL, password).await?;
     let ops = verified_account(service, outbox, OPERATOR_EMAIL, password).await?;
     let robin = verified_account(service, outbox, HOST_EMAIL, password).await?;
-    seed_world(ports, [cam, ops, robin]).await
+    let new_staff = verified_account(service, outbox, NEW_STAFF_EMAIL, password).await?;
+    let mut seeded = seed_world(ports, [cam, ops, robin]).await?;
+    seeded.staff_enrolment = Some(
+        ports
+            .operators
+            .seed_enrolment(new_staff)
+            .await
+            .map_err(|_| failed("staff enrolment"))?,
+    );
+    Ok(seeded)
 }
 
 pub async fn seed_dev_accounts<S: AccountStore, M: EmailSender>(

@@ -24,7 +24,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "account_app_preview/dev_routes.rs"]
 mod dev_routes;
-#[cfg(not(target_arch = "wasm32"))]
 #[path = "account_app_preview/placement.rs"]
 mod placement;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +32,9 @@ mod seed;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "account_app_preview/site.rs"]
 mod site;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "account_app_preview/staff.rs"]
+mod staff;
 
 /// A TEST value for this loopback preview only; it is printed on purpose.
 #[cfg(not(target_arch = "wasm32"))]
@@ -149,6 +151,7 @@ async fn main() -> std::io::Result<()> {
     .await
     .map_err(other)?;
     let google = df_google::fake::FakeGoogle::new(&origin_text);
+    let staff_accounts = google_accounts.clone();
     let service = service.with_google(google.clone(), google_accounts);
     let table_domain = std::env::var("DF_PREVIEW_TABLE_DOMAIN")
         .unwrap_or_else(|_| "localtables.localhost".to_owned());
@@ -158,6 +161,7 @@ async fn main() -> std::io::Result<()> {
         Arc::new(SystemClock),
         TableOrigin::preview(&table_domain, local_port),
     ));
+    ports.operators.enable_staff(staff_accounts.clone());
     let seeded = seed::seed(&service, &outbox, &ports, TEST_PASSWORD).await?;
     if dev_accounts_enabled {
         seed::seed_dev_accounts(&service, &outbox, &ports, TEST_PASSWORD).await?;
@@ -186,6 +190,11 @@ async fn main() -> std::io::Result<()> {
     };
     let mut app = router(state, &bundle)
         .merge(placement::router(control.clone()))
+        .merge(staff::router(staff::StaffCodes {
+            ports: Arc::clone(&ports),
+            accounts: staff_accounts,
+            is_enabled: control.is_enabled,
+        }))
         .merge(google_controls(google, origin_text.clone()))
         .merge(dev_routes::router(dev_routes::DevState {
             outbox: Arc::clone(&outbox),
@@ -237,6 +246,15 @@ async fn main() -> std::io::Result<()> {
     if let Some(code) = &seeded.room_code {
         println!("room code of The Lantern Road: {code}");
     }
+    if let Some(token) = &seeded.staff_enrolment {
+        println!(
+            "staff set-up link for {} (once shown): {origin_text}/app/staff/enrol#token={token}",
+            seed::NEW_STAFF_EMAIL
+        );
+    }
+    println!(
+        "staff codes (with DF_PREVIEW_PLACEMENT): {origin_text}/preview/staff-code?email=<address>"
+    );
     println!("bundle directory: {bundle}");
     println!("pid {}", std::process::id());
     println!("listening on {origin_text}");

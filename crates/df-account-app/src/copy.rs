@@ -321,6 +321,8 @@ pub fn refused_form_error(model: &Model) -> Option<ApiError> {
         Screen::Campaign(screen) => screen.action.error(),
         Screen::Lobby(screen) => screen.action.error(),
         Screen::Play(screen) => screen.launcher.as_ref().and_then(|form| form.save.error()),
+        Screen::SecondStep(form) => form.submit.error(),
+        Screen::StaffEnrol(screen) => screen.submit.error(),
         Screen::LauncherNew(_) => None,
         Screen::Join(screen) => screen.submit.error(),
         Screen::Admin(AdminScreen::Account(screen)) => screen
@@ -390,7 +392,8 @@ pub fn title_in(screen: &Screen, lang: Lang) -> String {
         Screen::Join(_) => "Join a table",
         Screen::Admin(_) => "Operator console",
         Screen::NotPermitted => "Not available",
-        Screen::NeedsSecondFactor => "Operator access not available",
+        Screen::SecondStep(_) => "Staff sign-in",
+        Screen::StaffEnrol(_) => "Set up two-step sign-in",
         Screen::NotFound => "Page not found",
     };
     format!("{name} | DungeonFlux")
@@ -641,6 +644,12 @@ pub const fn checkout_status(status: CheckoutStatus) -> Problem {
     };
     Problem { what, fix }
 }
+
+/// Under the staff set-up form.
+pub const STAFF_SECRET_NOTE: &str = concat!(
+    "Keep this key private. Anyone with it can make your codes. ",
+    "If you lose your phone, ask the account owner to reset your authenticator."
+);
 
 pub const fn capability_name(capability: OperatorCapability) -> &'static str {
     match capability {

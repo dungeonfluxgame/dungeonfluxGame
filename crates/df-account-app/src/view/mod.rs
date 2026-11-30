@@ -10,6 +10,7 @@ mod campaign;
 mod customer;
 mod google;
 mod integration;
+mod staff;
 
 use crate::{
     copy,
@@ -79,11 +80,8 @@ fn screen(model: &Model) -> Node {
             Some(("Go to your dashboard", Route::Dashboard)),
         ),
         // No sign-in can pass the per-session second factor yet (#2014): say so plainly.
-        Screen::NeedsSecondFactor => message_page(
-            "Operator access is not available yet",
-            "Operator access needs per-session two-factor, which is not available yet. Your own tables and credit are on your dashboard.",
-            Some(("Go to your dashboard", Route::Dashboard)),
-        ),
+        Screen::SecondStep(form) => staff::second_step(form),
+        Screen::StaffEnrol(screen) => staff::staff_enrol(screen),
         Screen::NotFound => message_page(
             "We could not find that page",
             "The link may be old or mistyped.",
@@ -594,6 +592,8 @@ pub(crate) enum InputKind {
     Dollars,
     /// A calendar date chosen with the browser's date picker (`YYYY-MM-DD`).
     Date,
+    /// A short code of digits (`inputmode=numeric`), such as a staff two-step code.
+    Digits,
 }
 
 /// A labelled input with an optional hint and its inline error.
@@ -640,6 +640,7 @@ pub(crate) fn text_field(spec: TextField<'_>, error: Option<ApiError>) -> Node {
         InputKind::Email => ("email", None),
         InputKind::Password => ("password", None),
         InputKind::Dollars => ("text", Some("decimal")),
+        InputKind::Digits => ("text", Some("numeric")),
         InputKind::Date => ("date", None),
     };
     let mut input = el("input")

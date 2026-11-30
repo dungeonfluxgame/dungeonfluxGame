@@ -51,6 +51,11 @@ pub enum Route {
     /// still approve the price, the lobby. A key the dashboard did not keep (a link from anywhere
     /// else) is never pressed by itself: the host presses Start.
     LauncherNew(Box<LauncherPress>),
+    /// A staff member's authenticator set-up link (token in the fragment,
+    /// `planning/staff-access.md` section 7).
+    StaffEnrol {
+        token: Option<String>,
+    },
     /// An invitation link (token in the fragment) or, without a token, the room-code form.
     Join {
         token: Option<String>,
@@ -90,12 +95,16 @@ impl Route {
 pub enum AdminRoute {
     Summary,
     Accounts,
-    Account { account_id: String },
+    Account {
+        account_id: String,
+    },
     Disputes,
     Reconciliation,
     Providers,
     Review,
     Audit,
+    /// The read-only staff list.
+    Staff,
 }
 
 /// Who a route is for; the server decides access, this only picks the screen to show.
@@ -158,6 +167,7 @@ impl Route {
                 parameter(query, "replace"),
             ),
             ["join"] => Self::Join { token: token() },
+            ["staff", "enrol"] => Self::StaffEnrol { token: token() },
             ["display"] => Self::NotFound,
             ["admin"] => Self::Admin(AdminRoute::Summary),
             ["admin", "accounts"] => Self::Admin(AdminRoute::Accounts),
@@ -169,6 +179,7 @@ impl Route {
             ["admin", "providers"] => Self::Admin(AdminRoute::Providers),
             ["admin", "review"] => Self::Admin(AdminRoute::Review),
             ["admin", "audit"] => Self::Admin(AdminRoute::Audit),
+            ["admin", "staff"] => Self::Admin(AdminRoute::Staff),
             _ => Self::NotFound,
         }
     }
@@ -215,6 +226,7 @@ impl Route {
                 };
             }
             Self::Join { .. } => "join",
+            Self::StaffEnrol { .. } => "staff/enrol",
             Self::Admin(admin) => return format!("{APP_BASE}/admin{}", admin.tail()),
         };
         if tail.is_empty() {
@@ -249,6 +261,7 @@ impl Route {
             Self::Play { .. } => "play",
             Self::LauncherNew(_) => "launcher_new",
             Self::Join { .. } => "join",
+            Self::StaffEnrol { .. } => "staff_enrol",
             Self::Admin(_) => "admin",
             Self::NotFound => "not_found",
         }
@@ -261,6 +274,7 @@ impl Route {
             Self::VerifyEmail { token: Some(_) }
                 | Self::ResetPassword { token: Some(_) }
                 | Self::Join { token: Some(_) }
+                | Self::StaffEnrol { token: Some(_) }
         )
     }
 
@@ -287,7 +301,8 @@ impl Route {
             | Self::Campaign { .. }
             | Self::Lobby { .. }
             | Self::Play { .. }
-            | Self::LauncherNew(_) => Audience::Customer,
+            | Self::LauncherNew(_)
+            | Self::StaffEnrol { .. } => Audience::Customer,
             Self::Admin(_) => Audience::Operator,
         }
     }
@@ -304,6 +319,7 @@ impl AdminRoute {
             Self::Providers => "/providers".to_owned(),
             Self::Review => "/review".to_owned(),
             Self::Audit => "/audit".to_owned(),
+            Self::Staff => "/staff".to_owned(),
         }
     }
 }

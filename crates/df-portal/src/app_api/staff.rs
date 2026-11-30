@@ -199,12 +199,19 @@ pub fn staff_view(members: Vec<StaffMember>) -> StaffView {
     }
 }
 
-/// The set-up page's secret, from the service's.
-pub fn enrolment_view(secret: df_customer::staff::StaffEnrolmentSecret) -> StaffEnrolmentView {
-    StaffEnrolmentView {
+/// The set-up page's secret, from the service's, with the address as a QR grid.
+pub fn enrolment_view(
+    secret: df_customer::staff::StaffEnrolmentSecret,
+) -> Result<StaffEnrolmentView, PortError> {
+    let qr = df_qr::qr_modules(&secret.otpauth_uri).map_err(|_| PortError::Unavailable)?;
+    if !qr.is_valid() {
+        return Err(PortError::Unavailable);
+    }
+    Ok(StaffEnrolmentView {
         secret: secret.base32,
         otpauth_uri: secret.otpauth_uri,
-    }
+        qr,
+    })
 }
 
 /// A token as typed in the link: unknown text is the same answer as an unknown token.

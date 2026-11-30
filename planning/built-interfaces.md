@@ -494,6 +494,9 @@ Entry format:
 
 - **`wire::OperatorCapability::{AuditInspect, EmailReveal}`, `wire::Refusal::{StaffCodeRefused, StaffSignInAgain, StaffThrottled, StaffLocked, StaffLinkInvalid}`, `wire::{StaffEnrolmentRequest, StaffEnrolmentView, StaffConfirmRequest, StaffCodeRequest, StaffRoleView, StaffTwoStep, StaffMemberView, StaffView}`, `Field::StaffCode`** (`crates/df-account-app/src/wire.rs`, `state.rs`) - types and members. Added: #2014, 2026-11-30.
 
+- **`Route::StaffEnrol { token }`** (`/app/staff/enrol#token=`), **`AdminRoute::Staff`** (`/app/admin/staff`), **`Screen::{SecondStep, StaffEnrol}`** (replace `Screen::NeedsSecondFactor`), **`state::{SecondStepForm, StaffEnrolScreen}`**, **`AdminScreen::Staff`**, **`Form::{StaffConfirm, StaffSecondStep}`**, **`ApiCall::{StaffReveal, StaffConfirm, StaffSecondStep, StaffList}`**, **`Reply::{StaffEnrolment, StaffAccepted, StaffList}`**, **`InputKind::Digits`**, **`copy::STAFF_SECRET_NOTE`**, **`wire::StaffEnrolmentView.qr`** (`crates/df-account-app/src/state/staff_flow.rs`, `view/staff.rs`, `route.rs`, `api.rs`) - the staff pages: the second step before any console page, set-up with a QR, and the read-only Staff list. Added: #2014, 2026-11-30.
+- **`GET /preview/staff-code?email=`** (`crates/df-portal/examples/account_app_preview/staff.rs`; example only, loopback only, with `DF_PREVIEW_PLACEMENT`) - route. The current code of a seeded staff member's authenticator. The preview seeds `ops@example.test` (enrolled, custom grant, no second step) and `new-staff@example.test` (set-up link printed at startup). Added: #2014, 2026-11-30.
+
 ## df-auth
 
 ## df-google

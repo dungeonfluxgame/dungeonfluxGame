@@ -33,6 +33,8 @@ pub enum AdminScreen {
     Providers(RowsScreen<ProviderRow>),
     Review(RowsScreen<ReviewItem>),
     Audit(Remote<Vec<AuditRow>>),
+    /// The read-only staff list.
+    Staff(Remote<crate::wire::StaffView>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -205,6 +207,10 @@ impl Model {
             AdminRoute::Providers => (AdminScreen::Providers(rows()), Some(ApiCall::Providers)),
             AdminRoute::Review => (AdminScreen::Review(rows()), Some(ApiCall::ReviewQueue)),
             AdminRoute::Audit => (AdminScreen::Audit(Remote::Loading), Some(ApiCall::Audit)),
+            AdminRoute::Staff => (
+                AdminScreen::Staff(Remote::Loading),
+                Some(ApiCall::StaffList),
+            ),
         };
         let is_account = matches!(screen, AdminScreen::Account(_));
         self.screen = Screen::Admin(screen);

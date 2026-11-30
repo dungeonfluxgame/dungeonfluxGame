@@ -174,6 +174,14 @@ pub enum ApiCall {
         campaign_id: String,
         request: SaveDraftRequest,
     },
+    /// `POST staff/enrolment`: the pending authenticator secret of the set-up link.
+    StaffReveal(crate::wire::StaffEnrolmentRequest),
+    /// `POST staff/enrolment/confirm`: the first code.
+    StaffConfirm(crate::wire::StaffConfirmRequest),
+    /// `POST staff/second-step`: this sign-in's code.
+    StaffSecondStep(crate::wire::StaffCodeRequest),
+    /// `GET staff`: the staff list.
+    StaffList,
     /// `GET campaigns/:id/launcher-settings`: the game launcher's own settings.
     LauncherSettings {
         campaign_id: String,
@@ -309,6 +317,10 @@ pub enum Reply {
     PlayNow(Result<crate::wire_campaign::PlayNowView, ApiError>),
     CampaignSettings(Result<CampaignSettingsView, ApiError>),
     LauncherSettings(Result<crate::wire_campaign::LauncherSettingsView, ApiError>),
+    StaffEnrolment(Result<crate::wire::StaffEnrolmentView, ApiError>),
+    /// A staff code was accepted (set-up or second step).
+    StaffAccepted(Result<Accepted, ApiError>),
+    StaffList(Result<crate::wire::StaffView, ApiError>),
     JoinPending(Result<PendingInvitation, ApiError>),
     Campaign(Result<CampaignOverview, ApiError>),
     InvitationCreated(Result<InvitationCreated, ApiError>),
@@ -541,6 +553,10 @@ impl ApiCall {
                 at(&format!("campaigns/{campaign_id}/settings")),
                 request,
             ),
+            Self::StaffReveal(request) => post(at("staff/enrolment"), request),
+            Self::StaffConfirm(request) => post(at("staff/enrolment/confirm"), request),
+            Self::StaffSecondStep(request) => post(at("staff/second-step"), request),
+            Self::StaffList => get(at("staff")),
             Self::LauncherSettings { campaign_id } => {
                 get(at(&format!("campaigns/{campaign_id}/launcher-settings")))
             }
@@ -708,6 +724,9 @@ impl ApiCall {
             Self::LauncherSettings { .. } | Self::SaveLauncherSettings { .. } => {
                 Reply::LauncherSettings(read!())
             }
+            Self::StaffReveal(_) => Reply::StaffEnrolment(read!()),
+            Self::StaffConfirm(_) | Self::StaffSecondStep(_) => Reply::StaffAccepted(read!()),
+            Self::StaffList => Reply::StaffList(read!()),
             Self::JoinPending => Reply::JoinPending(read!()),
             Self::Campaign { .. }
             | Self::RevokeInvitation { .. }

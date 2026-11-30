@@ -54,7 +54,8 @@ fn required_capability(screen: &AdminScreen) -> OperatorCapability {
         | AdminScreen::Accounts(_)
         | AdminScreen::Account(_)
         | AdminScreen::Reconciliation(_)
-        | AdminScreen::Providers(_) => OperatorCapability::SupportInspect,
+        | AdminScreen::Providers(_)
+        | AdminScreen::Staff(_) => OperatorCapability::SupportInspect,
         AdminScreen::Audit(_) => OperatorCapability::AuditInspect,
     }
 }
@@ -72,11 +73,12 @@ fn area(screen: &AdminScreen, operator: &OperatorView, model: &Model) -> Node {
         AdminScreen::Providers(providers) => queues::providers(providers, operator),
         AdminScreen::Review(review) => queues::review(review, model.now_ms, offset),
         AdminScreen::Audit(rows) => audit_screen(rows, offset),
+        AdminScreen::Staff(view) => staff_screen(view, offset),
     }
 }
 
 /// The sub-navigation entries, each with the capability that shows it.
-const AREAS: [(&str, AdminRoute, OperatorCapability); 7] = [
+const AREAS: [(&str, AdminRoute, OperatorCapability); 8] = [
     (
         "Summary",
         AdminRoute::Summary,
@@ -112,6 +114,11 @@ const AREAS: [(&str, AdminRoute, OperatorCapability); 7] = [
         AdminRoute::Audit,
         OperatorCapability::AuditInspect,
     ),
+    (
+        "Staff",
+        AdminRoute::Staff,
+        OperatorCapability::SupportInspect,
+    ),
 ];
 
 fn current_area(screen: &AdminScreen) -> AdminRoute {
@@ -123,6 +130,7 @@ fn current_area(screen: &AdminScreen) -> AdminRoute {
         AdminScreen::Providers(_) => AdminRoute::Providers,
         AdminScreen::Review(_) => AdminRoute::Review,
         AdminScreen::Audit(_) => AdminRoute::Audit,
+        AdminScreen::Staff(_) => AdminRoute::Staff,
     }
 }
 
@@ -357,6 +365,70 @@ fn audit_body(rows: &[AuditRow], offset_east_minutes: i32) -> Node {
         })
         .collect();
     data_table("Operator actions", &columns, body)
+}
+
+/// The read-only staff list: roles are granted and revoked only by the server command.
+fn staff_screen(view: &Remote<crate::wire::StaffView>, offset_east_minutes: i32) -> Node {
+    page_wide(
+        "Staff",
+        Some(concat!(
+            "Who has staff access, what it allows and when it ends. ",
+            "Roles are changed on the server, not here."
+        )),
+    )
+    .child(remote(view, "Loading the staff list", |view| {
+        staff_body(view, offset_east_minutes)
+    }))
+    .into()
+}
+
+fn staff_body(view: &crate::wire::StaffView, offset_east_minutes: i32) -> Node {
+    use crate::wire::{StaffRoleView, StaffTwoStep};
+    if view.members.is_empty() {
+        return empty("No one has staff access.");
+    }
+    let columns = [
+        column("Staff member"),
+        column("Role"),
+        column("Allows"),
+        column("Access ends"),
+        column("Two-step sign-in"),
+    ];
+    let rows = view
+        .members
+        .iter()
+        .map(|member| {
+            let role = match member.role {
+                Some(StaffRoleView::Support) => "Support",
+                Some(StaffRoleView::Billing) => "Billing",
+                None => "Custom",
+            };
+            let allows: Vec<&str> = member
+                .capabilities
+                .iter()
+                .map(|capability| copy::capability_name(*capability))
+                .collect();
+            let ends = if member.is_revoked {
+                "Revoked".to_owned()
+            } else {
+                money::date(member.expires_at_ms, offset_east_minutes)
+            };
+            let two_step = match member.two_step {
+                StaffTwoStep::NotSetUp => "Not set up",
+                StaffTwoStep::Pending => "Set-up link sent",
+                StaffTwoStep::Active => "On",
+                StaffTwoStep::Revoked => "Reset: needs a new set-up link",
+            };
+            vec![
+                text(member.email.clone()),
+                text(role),
+                text(allows.join(", ")),
+                text(ends),
+                text(two_step),
+            ]
+        })
+        .collect();
+    data_table("Staff", &columns, rows)
 }
 
 #[cfg(test)]

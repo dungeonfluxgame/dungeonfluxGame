@@ -66,8 +66,8 @@ impl OperatorDirectory for HostedOperators {
         self.service
             .reveal_enrolment(&token, caller, label)
             .await
-            .map(enrolment_view)
             .map_err(staff_port_error)
+            .and_then(enrolment_view)
     }
 
     async fn confirm_enrolment(
