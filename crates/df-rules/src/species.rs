@@ -1,4 +1,5 @@
 //! SRD 5.2.1 pp.84-87: source choices and the implemented species combat subset.
+use crate::hero::LineageRow;
 use crate::listed::listed_enum;
 use crate::local_journey::{
     HeroSpecies, JourneyRuleError, SOLDIER_SKILLS, SpeciesCombatTraits, SpeciesSize,
@@ -50,7 +51,6 @@ const fn group(
 ) -> SpeciesChoiceGroup {
     SpeciesChoiceGroup { id, label, options }
 }
-/// Spellcasting choices are retained, but their spells are explicitly not in play yet.
 /// Versatile offers the four Origin feats SRD 5.2.1 prints (p. 87); what each does in play is the
 /// caller's (`hero` marks what is not in play yet).
 pub fn choice_groups(species: HeroSpecies) -> Vec<SpeciesChoiceGroup> {
@@ -70,7 +70,7 @@ pub fn choice_groups(species: HeroSpecies) -> Vec<SpeciesChoiceGroup> {
             ),
             group(
                 "species-spellcasting",
-                "Lineage spellcasting ability (spells not in play yet)",
+                "Lineage spellcasting ability",
                 SPELL_ABILITIES,
             ),
         ],
@@ -82,7 +82,7 @@ pub fn choice_groups(species: HeroSpecies) -> Vec<SpeciesChoiceGroup> {
             ),
             group(
                 "species-spellcasting",
-                "Lineage spellcasting ability (spells not in play yet)",
+                "Lineage spellcasting ability",
                 SPELL_ABILITIES,
             ),
         ],
@@ -105,7 +105,7 @@ pub fn choice_groups(species: HeroSpecies) -> Vec<SpeciesChoiceGroup> {
             group("species-size", "Size", SIZE_OPTIONS),
             group(
                 "species-spellcasting",
-                "Legacy spellcasting ability (spells not in play yet)",
+                "Legacy spellcasting ability",
                 SPELL_ABILITIES,
             ),
         ],
@@ -409,6 +409,56 @@ impl SpeciesOptions {
         }
         traits
     }
+    /// The ids of the cantrips the species' lineage or legacy teaches at level 1 (SRD pp. 84-86):
+    /// the Drow's Dancing Lights, the High Elf's Prestidigitation, the Wood Elf's Druidcraft, the
+    /// Forest Gnome's Minor Illusion, the Rock Gnome's Mending and Prestidigitation, the Fiendish
+    /// Legacies' Poison Spray, Chill Touch and Fire Bolt, and every Tiefling's Thaumaturgy.
+    pub fn lineage_cantrips(self, species: HeroSpecies) -> Vec<&'static str> {
+        let row = crate::srd::ruleset().hero().species(species);
+        let mut cantrips = self
+            .lineage_row(species)
+            .map_or_else(Vec::new, |lineage| lineage.cantrips.to_vec());
+        cantrips.extend_from_slice(row.cantrips);
+        cantrips
+    }
+
+    /// Every spell the species and lineage grant at level 1, always prepared: the lineage
+    /// cantrips, and a Forest Gnome's Speak with Animals.
+    pub fn granted_spells(self, species: HeroSpecies) -> Vec<&'static str> {
+        let mut spells = self.lineage_cantrips(species);
+        if self.forest_gnome() {
+            spells.push("speak-with-animals");
+        }
+        spells
+    }
+
+    /// Whether the options hold the Forest Gnome lineage, whose Speak with Animals is always
+    /// prepared and cast a Proficiency Bonus number of times a Long Rest without a slot (SRD
+    /// p. 85).
+    pub fn forest_gnome(self) -> bool {
+        self.ancestry == Some(Ancestry::Gnomish(GnomishLineage::Forest))
+    }
+
+    /// The species file's row of the lineage or ancestry these options hold, if the file has one.
+    fn lineage_row(self, species: HeroSpecies) -> Option<&'static LineageRow> {
+        let (group, id) = match self.ancestry? {
+            Ancestry::Draconic(ancestry) => ("draconic-ancestry", ancestry.key()),
+            Ancestry::Elven(ElvenLineage::Drow) => ("elven-lineage", "drow"),
+            Ancestry::Elven(ElvenLineage::HighElf) => ("elven-lineage", "high-elf"),
+            Ancestry::Elven(ElvenLineage::WoodElf) => ("elven-lineage", "wood-elf"),
+            Ancestry::Gnomish(GnomishLineage::Forest) => ("gnomish-lineage", "forest-gnome"),
+            Ancestry::Gnomish(GnomishLineage::Rock) => ("gnomish-lineage", "rock-gnome"),
+            Ancestry::Giant(ancestry) => ("giant-ancestry", ancestry.key()),
+            Ancestry::Fiendish(legacy) => ("fiendish-legacy", legacy.key()),
+        };
+        crate::srd::ruleset()
+            .hero()
+            .species(species)
+            .lineages
+            .iter()
+            .find(|lineage| lineage.group == group && lineage.id == id)
+    }
+
     /// SRD Dragonborn Damage Resistance, Dwarven Resilience and Fiendish Legacies.
     pub fn resistance(self, species: HeroSpecies) -> Option<DamageType> {
         if species.combat_traits().poison_resistance {
@@ -426,45 +476,21 @@ impl SpeciesOptions {
     }
 }
 
-/// Explicit gaps are presentation data, never grants or a substitute for a rules handler.
+/// The parts of `species`' traits (with `options`' lineage) that play does not apply by itself yet,
+/// each as a short title for the sheet's "Not in play yet" marks. The sheet words every one of
+/// them as a species trait too (`hero` sheet `species_traits`), so the player and the dungeon
+/// master read them; a gap is presentation data, never a grant or a substitute for a rules
+/// handler.
 pub fn not_in_play(species: HeroSpecies, options: SpeciesOptions) -> Vec<&'static str> {
-    use HeroSpecies::*;
-    match species {
-        Dragonborn => vec!["Draconic Flight (level 5)"],
-        Dwarf => vec![
-            "Dwarven Resilience: advantage against Poisoned",
-            "Stonecunning: Tremorsense",
-        ],
-        Elf => vec![
-            "Elven Lineage: cantrips and spells",
-            "Fey Ancestry: advantage against Charmed",
-            "Trance",
-        ],
-        Gnome => vec![
-            "Gnomish Cunning: mental saving throw advantage",
-            "Gnomish Lineage: cantrips, spells and devices",
-        ],
-        Goliath => {
-            let mut gaps = vec![
-                "Large Form (level 5)",
-                "Powerful Build: grapple escape and carrying capacity",
-            ];
-            if options.ancestry == Some(Ancestry::Giant(GiantAncestry::Cloud)) {
-                gaps.push("Cloud's Jaunt: teleportation");
-            }
-            gaps
-        }
-        Halfling => vec![
-            "Brave: advantage against Frightened",
-            "Naturally Stealthy: Hide",
-        ],
-        Human => vec!["Resourceful: Heroic Inspiration"],
-        Orc => vec!["Adrenaline Rush: Bonus Action Dash and Temporary Hit Points"],
-        Tiefling => vec![
-            "Fiendish Legacy: cantrips and spells",
-            "Otherworldly Presence: Thaumaturgy",
-        ],
+    let mut gaps = crate::srd::ruleset()
+        .hero()
+        .species(species)
+        .not_in_play
+        .to_vec();
+    if let Some(lineage) = options.lineage_row(species) {
+        gaps.extend_from_slice(lineage.not_in_play);
     }
+    gaps
 }
 
 #[cfg(test)]

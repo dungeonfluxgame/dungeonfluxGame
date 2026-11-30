@@ -15,10 +15,12 @@ mod frames;
 mod look;
 mod page;
 pub(crate) mod pages;
+#[cfg(feature = "studio")]
 mod report;
 mod seat;
 mod sound;
 mod state;
+#[cfg(feature = "studio")]
 mod toolbar;
 mod voice;
 
@@ -175,9 +177,13 @@ pub fn start() -> Result<(), JsValue> {
             format!("playground panic: {info}")
         };
         let forced = log_error(ErrorSource::Panic, &message);
+        // Only a development host takes a report of the panic.
+        #[cfg(feature = "studio")]
         if forced && !PANICKED.with(|panicked| panicked.replace(true)) {
             spawn_local(report::send_report(true));
         }
+        #[cfg(not(feature = "studio"))]
+        let _ = forced;
     }));
     let document = document()?;
     let body = document

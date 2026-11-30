@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = ["studio"]
+# The studio page of the development host: toolbar, scenario strip and live phones. The release
+# client (`development/playground.sh build --release`) is built without it.
+studio = []
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

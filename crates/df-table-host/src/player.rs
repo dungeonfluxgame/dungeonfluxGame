@@ -4,17 +4,23 @@
 //! It owns that listener: its router, its guard, the watch over the open pages and the address it
 //! announces. The router serves an explicit allow-list of handlers the dev router also serves (one
 //! handler each, never a copy): the phone page at `df_playground::path::PLAY`, its files, the frame
-//! long poll, the media and dice files, what the playground shows, the page's own report, and the
+//! long poll, the media and dice files, what the playground shows, what the host offers a page
+//! (`path::PLAYGROUND_CAPABILITIES`, the player listener's own answer: no speech routes), the
+//! page's own report (only with `dev-surfaces`), and the
 //! player routes of the seats (`seat::routes`), the seat's live pages (`seat_pages`) and the look
-//! studio (`look::routes`). Anything else answers 404, so no `/dev/` route but the report is
-//! reachable from the network. A phone changes only what its own seat key holds: it joins or
+//! studio (`look::routes`). Anything else answers 404, so no `/dev/` route but that report is
+//! reachable from the network, and the production host (without `dev-surfaces`) has no `/dev/`
+//! route at all and serves its client files and fixtures only from the verified release package
+//! (`playground::package`). A phone changes only what its own seat key holds: it joins or
 //! leaves a seat, chooses a hero and makes its look (the look's refines are paid image calls), says
 //! ready or not ready, starts the game (which runs the table's scenario, when it has one), says its
-//! hero's lines when the table asks, keeps notes in its own notebook and sends its page's report.
+//! hero's lines when the table asks, keeps notes in its own notebook and (on a development host)
+//! sends its page's report.
 //! It never changes the shown scene directly. The guard (`guard::Audience::Players`) accepts only
 //! this machine's own addresses (and loopback) on the player port and refuses a cross-site change;
-//! the dev API's guard middleware (`server::guard_requests`) runs it, so refusals are written
-//! alike.
+//! the dev API's guard middleware (`server::guard_requests`) runs it as a route layer, so refusals
+//! are written alike and an address no route has answers 404. It accepts the connections itself
+//! (`connections`), so shutdown can end every one of them at its deadline.
 //!
 //! At startup it finds the address this machine reaches the network from, with no packet sent, and
 //! writes `HOST player_listener url=http://<address>:<port>/play port=<port>` (or, when there is
@@ -24,10 +30,13 @@
 //! Beside its seat's view, the phone still sees the same dev-mode phone view as the playground's
 //! phone pane, which is not a private per-seat view.
 //!
-//! The loopback dev listener also serves `path::PHONE_LINK`, the phone page's address in large
+//! With `dev-surfaces`, the loopback dev listener also serves `path::PHONE_LINK`, the phone page's
+//! address in large
 //! text and as a QR code with the friends waiting for approval (`phone_link`), so the owner can
 //! scan it from the PC's screen, and the seat routes and their dev routes.
 
+mod connections;
+#[cfg(feature = "dev-surfaces")]
 mod phone_link;
 mod traffic;
 
@@ -42,14 +51,19 @@ use axum::routing::get;
 use tokio::net::{TcpListener, UdpSocket};
 
 use crate::guard::Audience;
-use crate::limits::{CLIENT_WATCH_INTERVAL, MAXIMUM_PLAYER_REQUEST_BYTES, PLAYER_TRAFFIC_WINDOW};
+use crate::limits::{
+    CLIENT_WATCH_INTERVAL, MAXIMUM_PLAYER_CONNECTIONS, MAXIMUM_PLAYER_REQUEST_BYTES,
+    PLAYER_HEADER_READ_TIMEOUT, PLAYER_TRAFFIC_WINDOW, PLAYER_WRITE_STALL_TIMEOUT,
+};
 use crate::server::{ListenerGuard, guard_requests};
 use crate::state::AppState;
 use crate::wire::route;
 
+pub use self::connections::StopSignals;
 pub(crate) use self::traffic::PlayerTraffic;
 
 /// The addresses of the player routes the dev listener serves.
+#[cfg(feature = "dev-surfaces")]
 pub mod path {
     /// The phone page's address in large text and as a QR code (GET, loopback dev listener only).
     pub const PHONE_LINK: &str = "/playground/phone-link";
@@ -80,6 +94,12 @@ impl PlayerListener {
             .iter()
             .map(|address| phone_page_link(*address, self.port))
             .collect()
+    }
+
+    /// The port this listener is bound to (the one asked for, or the free one chosen for port
+    /// zero).
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     /// Who this listener answers.
@@ -201,9 +221,12 @@ pub(crate) fn routes(
             Arc::clone(&traffic),
             traffic::bounded_requests,
         ))
-        .layer(middleware::from_fn_with_state(guard, guard_requests))
+        // A route layer: an address no player route has answers 404, whatever its method and
+        // headers, so a developer address is never told apart by the guard's refusal.
+        .route_layer(middleware::from_fn_with_state(guard, guard_requests))
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// The routes of the player listener the loopback dev listener serves: the phone link page, the
 /// phone's seat and live-page routes (so the live phone the playground shows beside the shared
 /// screen joins and plays) and the seat dev routes.
@@ -219,30 +242,48 @@ pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
 /// The player listener's tasks while it serves: abort both to stop it.
 #[derive(Debug)]
 pub struct PlayerTasks {
-    pub serving: tokio::task::JoinHandle<()>,
+    /// The accept loop and every connection task it owns: it ends only when no connection is
+    /// left, so its end confirms the teardown. It ends with the listener's failure when accepting
+    /// failed (its open connections are then cut at once).
+    pub serving: tokio::task::JoinHandle<std::io::Result<()>>,
+    /// The watch over the open pages and the traffic window; it never ends by itself.
     pub watch: tokio::task::JoinHandle<()>,
 }
 
 /// Records where the phone page is, remembers its links for the dev routes and starts serving and
-/// watching. Each connection's address reaches the routes, so a phone's report says where it came
-/// from. A listener that fails while serving writes `HOST player_listener_stopped cause=`.
-pub fn start(listener: PlayerListener, state: &Arc<AppState>) -> PlayerTasks {
+/// watching. When `stop.graceful` is set the listener stops accepting and finishes the requests in
+/// flight; when `stop.cut` is set every open connection ends (the caller bounds the wait). Each
+/// connection's address reaches the routes, so a phone's report says where it came from. A
+/// listener that fails while serving writes `HOST player_listener_stopped cause=`.
+pub fn start(listener: PlayerListener, state: &Arc<AppState>, stop: StopSignals) -> PlayerTasks {
     for line in listener.listening_lines() {
         state.record_line(line);
     }
     state.set_player_links(listener.links());
     state.echo_new_lines();
     let traffic = Arc::new(PlayerTraffic::default());
-    let routes = routes(Arc::clone(state), listener.audience(), Arc::clone(&traffic))
-        .into_make_service_with_connect_info::<SocketAddr>();
+    let routes = routes(Arc::clone(state), listener.audience(), Arc::clone(&traffic));
     let serving_state = Arc::clone(state);
     let serving = tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener.listener, routes).await {
+        let served = connections::serve(
+            listener.listener,
+            routes,
+            stop,
+            MAXIMUM_PLAYER_CONNECTIONS,
+            connections::Timeouts {
+                header: PLAYER_HEADER_READ_TIMEOUT,
+                write_stall: PLAYER_WRITE_STALL_TIMEOUT,
+            },
+            |_| {},
+        );
+        let served = served.await;
+        if let Err(error) = &served {
             serving_state.record_line_and_echo(format!(
                 "HOST player_listener_stopped cause={}",
                 network_cause_key(error.kind())
             ));
         }
+        served
     });
     let watch = spawn_client_watch(Arc::clone(state), traffic);
     PlayerTasks { serving, watch }

@@ -10,7 +10,8 @@ use df_table::testkit::{ManualClock, ScriptedInterpreter};
 
 use crate::engine::adapters::{Adapters, BrokerSide, DevControls, DevKnowledge, DevNarrator};
 use crate::engine::audit::LogBrokerAudit;
-use crate::engine::commit::ScriptedCommitStore;
+use crate::engine::commit::{ScriptControl, ScriptedCommitStore};
+use crate::engine::committer::OpenedStore;
 use crate::engine::handle::EngineHandle;
 use crate::engine::report::TurnReport;
 use crate::engine::request::{InputBody, InputRequest};
@@ -70,7 +71,11 @@ fn start_with(rules: Arc<dyn RulesOwner>, dice: Arc<dyn Dice>) -> EngineHandle {
     EngineHandle::start(
         config(),
         adapters,
-        Arc::new(ScriptedCommitStore::default()),
+        OpenedStore::open(
+            Box::new(ScriptedCommitStore::new(ScriptControl::new())),
+            std::time::Duration::from_secs(10),
+        )
+        .expect("the store opens"),
         log,
     )
     .expect("the owner starts")

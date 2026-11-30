@@ -179,3 +179,16 @@ fn a_phone_is_sent_exactly_the_room_pieces_it_mirrors_and_no_other_slot() {
     expected.sort_unstable();
     assert_eq!(kept, expected);
 }
+
+#[test]
+fn a_phone_is_not_sent_the_developers_saved_switches() {
+    let Ok(FrameReply::Frame(frame)) = parse_frame_reply(FRAME) else {
+        panic!("a frame");
+    };
+    let mut controls = frame.controls;
+    controls.controls.show_unavailable = true;
+    controls.controls.show_grid = true;
+    controls.controls.show_sam = true;
+    let sent = crate::frame::player_controls(controls).controls;
+    assert!(!sent.show_unavailable && !sent.show_grid && !sent.show_sam);
+}

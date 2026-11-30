@@ -19,9 +19,10 @@ use serde::Serialize;
 
 use super::clips::{clear_clips, clips};
 use super::limits::MAXIMUM_ADMITTED_AUDIO_BYTES;
+use super::request::SpeechError;
 use super::request::{
-    CastRequest, ClipPlayed, ClipRow, ClipsCleared, QueryCause, SpeakRequest, SpeechError,
-    SpeechStatus, Transcript, VoiceCastError, VoiceChanged, VoiceRequest,
+    CastRequest, ClipPlayed, ClipRow, ClipsCleared, QueryCause, SpeakRequest, SpeechStatus,
+    Transcript, VoiceCastError, VoiceChanged, VoiceRequest,
 };
 use super::service::Speech;
 use super::voices::{change_voice, voices_path};
@@ -31,7 +32,8 @@ use crate::dev_http::{parse_body, read_query, reply};
 /// The addresses of the speech dev API.
 pub mod path {
     // The page reads these two, so the page's addresses are the ones served.
-    pub use df_playground::path::{SPEECH_STATUS, SPEECH_TRANSCRIBE};
+    pub use df_playground::path::SPEECH_STATUS;
+    pub use df_playground::path::SPEECH_TRANSCRIBE;
     /// Voices operator text and plays it (POST a `SpeakRequest`). A dev operator route.
     pub const SPEECH_SPEAK: &str = "/dev/speech/speak";
     /// Gives a character a voice or takes it away (POST a `VoiceRequest`).

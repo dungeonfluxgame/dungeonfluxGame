@@ -45,11 +45,22 @@ pub enum Glyph {
     Pencil,
     /// An open ring a page turns while something is being made.
     Spinner,
+    Axe,
+    Lute,
+    Leaf,
+    Fist,
+    Eye,
+    Flame,
+    Feather,
+    Cap,
+    Peak,
+    Tusk,
+    Horns,
 }
 
 impl Glyph {
     /// Every glyph, in the order of its drawing.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 29] = [
         Self::Sword,
         Self::Shield,
         Self::Bow,
@@ -68,6 +79,17 @@ impl Glyph {
         Self::Lock,
         Self::Pencil,
         Self::Spinner,
+        Self::Axe,
+        Self::Lute,
+        Self::Leaf,
+        Self::Fist,
+        Self::Eye,
+        Self::Flame,
+        Self::Feather,
+        Self::Cap,
+        Self::Peak,
+        Self::Tusk,
+        Self::Horns,
     ];
 
     /// The name a scene file and the command line use.
@@ -91,6 +113,17 @@ impl Glyph {
             Self::Lock => "lock",
             Self::Pencil => "pencil",
             Self::Spinner => "spinner",
+            Self::Axe => "axe",
+            Self::Lute => "lute",
+            Self::Leaf => "leaf",
+            Self::Fist => "fist",
+            Self::Eye => "eye",
+            Self::Flame => "flame",
+            Self::Feather => "feather",
+            Self::Cap => "cap",
+            Self::Peak => "peak",
+            Self::Tusk => "tusk",
+            Self::Horns => "horns",
         }
     }
 
@@ -148,6 +181,51 @@ impl Glyph {
             }
             Self::Pencil => r#"<path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M14 6l4 4"/>"#,
             Self::Spinner => r#"<path d="M12 3a9 9 0 1 0 9 9"/>"#,
+            Self::Axe => r#"<path d="M8 21L15 4"/><path d="M13 5c3-2 7-1 8 2-3 2-6 2-8 1z"/>"#,
+            Self::Lute => {
+                concat!(
+                    r#"<circle cx="9" cy="15" r="5"/>"#,
+                    r#"<path d="M13 11l7-7"/>"#,
+                    r#"<path d="M18 3l3 3"/>"#,
+                    r#"<path d="M7 15h4"/>"#,
+                )
+            }
+            Self::Leaf => {
+                r#"<path d="M5 19C5 9 11 4 20 4c0 9-5 15-15 15z"/><path d="M5 19L14 10"/>"#
+            }
+            Self::Fist => {
+                concat!(
+                    r#"<path d="M6 10V7a2 2 0 0 1 4 0v3"/>"#,
+                    r#"<path d="M10 9V5a2 2 0 0 1 4 0v4"/>"#,
+                    r#"<path d="M14 9V7a2 2 0 0 1 4 0v7c0 4-3 7-7 7s-5-3-5-6z"/>"#,
+                )
+            }
+            Self::Eye => {
+                concat!(
+                    r#"<path d="M2 12c3-5 7-7 10-7s7 2 10 7c-3 5-7 7-10 7S5 17 2 12z"/>"#,
+                    r#"<circle cx="12" cy="12" r="3"/>"#,
+                )
+            }
+            Self::Flame => {
+                r#"<path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-4 3-7 1 2 2 2 3 1z"/>"#
+            }
+            Self::Feather => {
+                concat!(
+                    r#"<path d="M20 4C10 4 5 10 5 17l-2 4"/>"#,
+                    r#"<path d="M5 17c6 0 12-4 15-13"/>"#,
+                    r#"<path d="M9 13l5-1"/>"#,
+                )
+            }
+            Self::Cap => r#"<path d="M4 20h16"/><path d="M6 20c0-8 3-14 8-16 1 4 4 6 4 16"/>"#,
+            Self::Peak => r#"<path d="M2 20L9 6l5 9 3-4 5 9z"/>"#,
+            Self::Tusk => r#"<path d="M6 4c0 8 3 14 10 16 0-3-1-5-3-6-3-2-5-5-5-10z"/>"#,
+            Self::Horns => {
+                concat!(
+                    r#"<path d="M7 10C3 9 2 5 4 3c1 3 3 4 5 4"/>"#,
+                    r#"<path d="M17 10c4-1 5-5 3-7-1 3-3 4-5 4"/>"#,
+                    r#"<path d="M8 11c0 5 2 9 4 10 2-1 4-5 4-10"/>"#,
+                )
+            }
         }
     }
 }

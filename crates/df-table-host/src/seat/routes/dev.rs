@@ -1,0 +1,466 @@
+//! The seat dev routes that manage the players books, the asks and the notes: loopback listener
+//! only, so the production host is built without them (`dev-surfaces`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::extract::rejection::BytesRejection;
+use axum::http::HeaderMap;
+use axum::response::Response;
+use axum::routing::{get, post};
+use df_table::lobby::LobbyAction;
+
+use crate::dev_http::{read_body, reply};
+use crate::limits::LONGEST_INBOX_WAIT;
+use crate::seat::book::{Book, Holder};
+use crate::seat::request::{
+    ApprovalAnswer, Approved, AskClear, AskSet, Asked, FriendAdd, FriendRemove, HeroAdd, HeroAdded,
+    Inbox, InboxWait, PersonaBind, PlayersReport, SeatError, SeatNote, SeatRemove, SeatsNamed,
+};
+use crate::seat::scenario::{self};
+use crate::seat::table::{self};
+use crate::seat::talk::{Asking, InboxEntry};
+use crate::state::AppState;
+
+use super::{checked_name, leave, now_ms, path, record_seated};
+
+/// `POST path::PERSONA`: the character the hero at a seat plays, or none.
+async fn bind_persona(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let PersonaBind { seat, persona } = read_body(bytes)?;
+        if let Some(persona) = &persona {
+            crate::persona::generate::load_persona(&state, persona)
+                .await
+                .map_err(|_| SeatError::UnknownPersona {
+                    persona: persona.clone(),
+                })?;
+        }
+        let mut open = state.seats().open().await?;
+        open.books().bind_persona(seat, persona.as_deref())?;
+        open.save(Book::Seats).await?;
+        state.record_line(format!(
+            "SEAT persona seat={seat} persona={}",
+            persona.as_deref().unwrap_or("-")
+        ));
+        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::ASK`: what the table asks a seat now, replacing what it was asked.
+/// That a runner's seat call (`ask`, `inbox`, `note`) about `seats` is the current day's: its run
+/// token (`DEV_RUN_HEADER`) is the running day's, or it sends none and none of `seats` plays a day
+/// (a developer's own call). A runner an earlier host left behind is refused `not_this_run`, with
+/// one `SCENARIO stale_runner route= token= seats=` line.
+async fn check_run(
+    state: &AppState,
+    headers: &HeaderMap,
+    route: &str,
+    seats: &[u64],
+) -> Result<(), SeatError> {
+    let sent = headers
+        .get(crate::seat::key::DEV_RUN_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let running = match state.seats().scenario() {
+        Some(scenario) => scenario.run().await,
+        None => None,
+    };
+    let current = match (sent, &running) {
+        (Some(sent), Some((token, _))) => sent == token,
+        (Some(_), None) => false,
+        (None, Some((_, party))) => !seats.iter().any(|seat| party.contains(seat)),
+        (None, None) => true,
+    };
+    if current {
+        return Ok(());
+    }
+    state.record_line_and_echo(format!(
+        "SCENARIO stale_runner route={route} token={} seats={}",
+        sent.map_or("-", super::scenario::token_prefix),
+        scenario::seats_text(seats.iter().copied())
+    ));
+    Err(SeatError::NotThisRun)
+}
+
+async fn set_ask(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let AskSet {
+            to,
+            kind,
+            prompt,
+            cards,
+            note,
+        } = read_body(bytes)?;
+        let seats = seats_named(&state, &to).await?;
+        check_run(&state, &headers, "ask", &seats).await?;
+        let card_count = cards.len();
+        let ask = state.seats().talk().ask(
+            &seats,
+            Asking {
+                kind,
+                prompt,
+                cards,
+                note,
+            },
+        );
+        state.record_line(format!(
+            "SEAT asked seat={} ask={ask} kind={} cards={card_count} party={}",
+            scenario::seats_text(seats.iter().copied()),
+            kind.key(),
+            seats.len() > 1
+        ));
+        Ok::<_, SeatError>(Asked { ask, seats })
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::ASK_CLEAR`: the table stops asking a seat.
+async fn clear_ask(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let AskClear { to } = read_body(bytes)?;
+        let seats = seats_named(&state, &to).await?;
+        check_run(&state, &headers, "ask_clear", &seats).await?;
+        for seat in seats {
+            if state.seats().talk().clear_ask(seat) {
+                state.record_line(format!("SEAT ask_cleared seat={seat}"));
+            }
+        }
+        Ok::<_, SeatError>(Inbox::Empty)
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::NOTE`: a word from the table for a seat, shown on its phone until the next ask. The
+/// words are never logged, only their length.
+async fn note(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatNote { seat, text } = read_body(bytes)?;
+        check_run(&state, &headers, "note", &[seat]).await?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(SeatError::EmptyLine);
+        }
+        state.seats().talk().note(seat, text);
+        state.record_line(format!(
+            "SEAT noted seat={seat} chars={}",
+            text.chars().count()
+        ));
+        Ok::<_, SeatError>(Inbox::Empty)
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::INBOX`: the next line a seat says, waiting for it up to the asked time (at most
+/// `LONGEST_INBOX_WAIT`).
+async fn inbox(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let InboxWait { from, wait_ms } = read_body(bytes)?;
+        // Who left the game since the last look reaches the runner as `Left` (`presence`).
+        crate::seat::presence::sweep(&state, now_ms()).await?;
+        let patience = Duration::from_millis(wait_ms).min(LONGEST_INBOX_WAIT);
+        // A seat named is waited on as named, held or not; the party is the day's seats.
+        let seats = match &from {
+            SeatsNamed::Seats(seats) => seats.clone(),
+            SeatsNamed::Party => seats_named(&state, &from).await?,
+        };
+        check_run(&state, &headers, "inbox", &seats).await?;
+        Ok::<_, SeatError>(match state.seats().next_line(&seats, patience).await {
+            Some((seat, InboxEntry::Line(line))) => Inbox::Said {
+                seat,
+                ask: line.ask,
+                kind: line.kind,
+                thing: line.thing,
+                text: line.text,
+                to: line.to,
+                at_ms: line.at_ms,
+            },
+            Some((seat, InboxEntry::Cast { note, at_ms })) => Inbox::Cast {
+                seat,
+                spell: note.spell,
+                name: note.name,
+                level: note.level,
+                ritual: note.ritual,
+                summary: note.summary,
+                casting_time: note.casting_time,
+                ability: note.ability,
+                restriction: note.restriction,
+                at_ms,
+            },
+            Some((seat, InboxEntry::Left { at_ms })) => Inbox::Left { seat, at_ms },
+            None => Inbox::Empty,
+        })
+    }
+    .await;
+    reply(result)
+}
+
+/// The seats `named` names, each once, in the order given: the seats named, each held in the book
+/// (`unknown_seat` otherwise); or the party, the seats of the day running now, else every seat that
+/// plays a character, in seat order (`no_party` when there is none).
+async fn seats_named(state: &AppState, named: &SeatsNamed) -> Result<Vec<u64>, SeatError> {
+    let mut open = state.seats().open().await?;
+    let books = open.books();
+    let seats = match named {
+        SeatsNamed::Seats(seats) => {
+            let mut unique: Vec<u64> = Vec::with_capacity(seats.len());
+            for seat in seats {
+                if books.record_at(*seat).is_none() {
+                    return Err(SeatError::UnknownSeat { seat: *seat });
+                }
+                if !unique.contains(seat) {
+                    unique.push(*seat);
+                }
+            }
+            unique
+        }
+        SeatsNamed::Party => {
+            let running = match state.seats().scenario() {
+                Some(scenario) => scenario.party().await,
+                None => Vec::new(),
+            };
+            if running.is_empty() {
+                let mut playing: Vec<u64> = books
+                    .records()
+                    .iter()
+                    .filter(|record| record.persona.is_some())
+                    .map(|record| record.seat)
+                    .collect();
+                playing.sort_unstable();
+                playing
+            } else {
+                running
+            }
+        }
+    };
+    if seats.is_empty() {
+        return Err(SeatError::NoParty);
+    }
+    Ok(seats)
+}
+
+/// `GET path::PLAYERS`.
+async fn players(State(state): State<Arc<AppState>>) -> Response {
+    let result = async {
+        Ok::<PlayersReport, SeatError>(
+            state
+                .seats()
+                .open()
+                .await?
+                .books()
+                .report(state.seats().room_code()),
+        )
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::FRIEND_ADD`.
+async fn friend_add(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let FriendAdd { name } = read_body(bytes)?;
+        let mut open = state.seats().open().await?;
+        let friend = open.books().add_friend(checked_name(&name)?)?;
+        open.save(Book::Friends).await?;
+        state.record_line(format!("SEAT friend_added profile={}", friend.id));
+        Ok::<_, SeatError>(friend)
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::FRIEND_REMOVE`.
+async fn friend_remove(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let FriendRemove { profile } = read_body(bytes)?;
+        let mut open = state.seats().open().await?;
+        open.books().remove_friend(profile)?;
+        open.save(Book::Friends).await?;
+        state.record_line(format!("SEAT friend_removed profile={profile}"));
+        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::APPROVE`: the friend takes the seat their profile holds (handed over from another
+/// phone), the seat this key holds, or the first free one.
+async fn approve(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let ApprovalAnswer { request } = read_body(bytes)?;
+        let mut open = state.seats().open().await?;
+        let engine = state.engine()?;
+        let books = open.books();
+        let pending = books.waiting(request)?.clone();
+        let name = books
+            .friend(pending.profile)
+            .ok_or(SeatError::UnknownFriend {
+                profile: pending.profile,
+            })?
+            .name
+            .clone();
+        let own = books.seat_of(&pending.key).map(|record| record.seat);
+        let held = books.profile_seat(pending.profile).or(own);
+        let free = books.free_seats();
+        let seat = match held {
+            Some(seat) => {
+                table::sit_down(engine, seat).await?;
+                seat
+            }
+            None => table::take_free_seat(engine, &free).await?,
+        };
+        // The phone moves to the friend's seat: the seat it held leaves the table, and a seat
+        // that changes hands forgets what it was asked.
+        if let Some(old) = own.filter(|old| *old != seat) {
+            let view = table::quiet_view(engine, old).await?;
+            if table::is_seated(&view) {
+                table::act(engine, old, LobbyAction::Leave).await?;
+            }
+            state.seats().talk().forget_seat(old);
+            state.record_line(format!("SEAT left seat={old} moved_to={seat}"));
+        }
+        if own != Some(seat) {
+            state.seats().talk().forget_seat(seat);
+        }
+        let books = open.books();
+        books.take_waiting(request)?;
+        let holder = Holder::Friend {
+            profile: pending.profile,
+        };
+        let card = books.seat(&pending.key, seat, holder, &name, now_ms());
+        open.save(Book::Seats).await?;
+        state.record_line(format!("SEAT approved request={request} seat={seat}"));
+        record_seated(&state, &card);
+        Ok::<_, SeatError>(Approved { seat: card })
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::REFUSE`.
+async fn refuse(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let ApprovalAnswer { request } = read_body(bytes)?;
+        let mut open = state.seats().open().await?;
+        open.books().refuse(request)?;
+        state.record_line(format!(
+            "SEAT refused reason=refused_by_host request={request}"
+        ));
+        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::HERO_ADD`.
+async fn hero_add(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let HeroAdd {
+            seat,
+            name,
+            species,
+            class,
+        } = read_body(bytes)?;
+        let mut open = state.seats().open().await?;
+        let hero = open.books().add_hero(
+            seat,
+            checked_name(&name)?,
+            checked_name(&species)?,
+            checked_name(&class)?,
+        )?;
+        open.save(Book::Heroes).await?;
+        state.record_line(format!("SEAT hero_added seat={seat} hero={}", hero.id));
+        Ok::<_, SeatError>(HeroAdded { hero })
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::SEAT_REMOVE`.
+async fn seat_remove(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatRemove { seat } = read_body(bytes)?;
+        let known = state
+            .seats()
+            .open()
+            .await?
+            .books()
+            .record_at(seat)
+            .is_some();
+        if !known {
+            return Err(SeatError::UnknownSeat { seat });
+        }
+        leave(&state, None, seat).await?;
+        Ok::<_, SeatError>(
+            state
+                .seats()
+                .open()
+                .await?
+                .books()
+                .report(state.seats().room_code()),
+        )
+    }
+    .await;
+    reply(result)
+}
+
+/// The dev routes that manage the players books, for the loopback listener only.
+pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route(path::PLAYERS, get(players))
+        .route(path::FRIEND_ADD, post(friend_add))
+        .route(path::FRIEND_REMOVE, post(friend_remove))
+        .route(path::APPROVE, post(approve))
+        .route(path::REFUSE, post(refuse))
+        .route(path::HERO_ADD, post(hero_add))
+        .route(path::SEAT_REMOVE, post(seat_remove))
+        .route(path::PERSONA, post(bind_persona))
+        .route(path::ASK, post(set_ask))
+        .route(path::ASK_CLEAR, post(clear_ask))
+        .route(path::NOTE, post(note))
+        .route(path::INBOX, post(inbox))
+        .with_state(state)
+}

@@ -17,9 +17,10 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
+use df_playground::look::wire::LookPackAsk;
 use df_playground::look::wire::{
-    LookAgainAsk, LookDetailsAsk, LookLockAsk, LookPackAsk, LookRefineAsk, LookRollAsk,
-    LookStartAsk, LookVersionAsk,
+    LookAgainAsk, LookDetailsAsk, LookLockAsk, LookRefineAsk, LookRollAsk, LookStartAsk,
+    LookVersionAsk,
 };
 use df_playground::path::{
     PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS, PLAY_LOOK_DISCARD,
@@ -29,13 +30,15 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::LookStudio;
+use super::request::LookError;
 use super::request::{
-    CharacterSheet, HeroBind, HeroQuery, LookError, PoseCandidatesAsk, PoseChoose, ReferenceQuery,
+    CharacterSheet, HeroBind, HeroQuery, PoseCandidatesAsk, PoseChoose, ReferenceQuery,
 };
-use crate::blocking::run_owned;
+use crate::blocking::run_tracked;
 use crate::dev_http::{parse_body, read_query, reply};
 use crate::imagegen::ImageGenerator;
-use crate::seat::key::{SeatCaller, dev_wait};
+use crate::seat::key::{KeyHash, SeatCaller, dev_wait};
+use crate::seat::routes::still_holds;
 use crate::state::AppState;
 use crate::text::TextRuntime;
 
@@ -89,9 +92,28 @@ fn answer<T: Serialize>(state: &AppState, route: &str, result: Result<T, LookErr
     reply(result)
 }
 
-/// The seat the phone's key holds.
-async fn seat_of(state: &AppState, headers: &HeaderMap) -> Result<u64, LookError> {
-    Ok(SeatCaller::of(state, headers).await?.seat())
+/// The seat the phone's key holds, and that key.
+async fn seat_of(state: &AppState, headers: &HeaderMap) -> Result<(u64, KeyHash), LookError> {
+    let caller = SeatCaller::of(state, headers).await?;
+    Ok((caller.seat(), caller.record.key))
+}
+
+/// `answer` for `seat` as the seat is given it, after every await that made it: while the seat is
+/// held or revoked the phone is told the withheld answer (`seat::table::withheld_gate`), never the
+/// ordinary success; `applied` says the request did something (it is then `AppliedWithheld`, and
+/// the phone must not do it again); a key that no longer holds the seat is `unknown_key` and is
+/// told nothing of it. A host with no engine has no fence to check.
+async fn delivered<T>(
+    state: &AppState,
+    (seat, holder): (u64, KeyHash),
+    applied: bool,
+    answer: Result<T, LookError>,
+) -> Result<T, LookError> {
+    if let Ok(engine) = state.engine() {
+        crate::seat::table::withheld_gate(engine, seat, applied && answer.is_ok()).await?;
+    }
+    still_holds(state, &holder, seat).await?;
+    answer
 }
 
 /// Runs `work` for `seat` with `ask` on a task of its own.
@@ -109,7 +131,13 @@ where
     Done: Future<Output = Result<R, LookError>> + Send + 'static,
 {
     let studio = studio(&state)?;
-    run_owned(work(studio, state, seat, ask, wait), LookError::Stopped).await
+    let owned = Arc::clone(&state);
+    run_tracked(
+        owned.owned_work(),
+        work(studio, state, seat, ask, wait),
+        LookError::Stopped,
+    )
+    .await
 }
 
 /// A phone's POST: the seat from its key, the body as `T`.
@@ -127,11 +155,16 @@ where
     Done: Future<Output = Result<R, LookError>> + Send + 'static,
 {
     let result = async {
-        let seat = seat_of(&state, &headers).await?;
         let ask: T = parse_body(&bytes)?;
+        // The key still holds the seat when the work begins (`seat::routes::still_holds`): a
+        // request let in before the seat changed hands never acts on its next holder's hero.
+        let caller = seat_of(&state, &headers).await?;
+        still_holds(&state, &caller.1, caller.0).await?;
+        let seat = caller.0;
         // Only the developer's command line waits for a picture (`DEV_WAIT_HEADER`, refused on
         // the player listener); a phone never does.
-        run(Arc::clone(&state), seat, ask, dev_wait(&headers), work).await
+        let done = run(Arc::clone(&state), seat, ask, dev_wait(&headers), work).await;
+        delivered(&state, caller, true, done).await
     }
     .await;
     answer(&state, route, result)
@@ -247,8 +280,9 @@ async fn lock(
 
 async fn phone_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
-        let seat = seat_of(&state, &headers).await?;
-        studio(&state)?.view(&state, seat).await
+        let caller = seat_of(&state, &headers).await?;
+        let view = studio(&state)?.view(&state, caller.0).await;
+        delivered(&state, caller, false, view).await
     }
     .await;
     answer(&state, "view", result)
@@ -256,8 +290,9 @@ async fn phone_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
 
 async fn phone_controls(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
-        let seat = seat_of(&state, &headers).await?;
-        studio(&state)?.controls(&state, seat).await
+        let caller = seat_of(&state, &headers).await?;
+        let controls = studio(&state)?.controls(&state, caller.0).await;
+        delivered(&state, caller, false, controls).await
     }
     .await;
     answer(&state, "controls", result)
@@ -273,7 +308,8 @@ async fn pose_candidates(State(state): State<Arc<AppState>>, bytes: Bytes) -> Re
         let ask: PoseCandidatesAsk = parse_body(&bytes)?;
         let studio = studio(&state)?;
         let owner = Arc::clone(&state);
-        run_owned(
+        run_tracked(
+            state.owned_work(),
             async move { studio.pose_candidates(&owner, ask).await },
             LookError::Stopped,
         )
@@ -383,6 +419,17 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
             ),
         )
         .with_state(state)
+}
+
+/// Starts the host's one look studio over the text surface and the picture generator this
+/// process's environment asks for, and keeps it on `app` for the player listener: the production
+/// host's way to it, which has no services routes to start it (`router_with`). A picture that
+/// cannot be made leaves the hero to be made on text.
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) fn start_studio(app: &Arc<AppState>) {
+    let text = crate::locate::text_runtime(app);
+    let generator = Arc::new(ImageGenerator::from_environment(app));
+    app.set_look(Arc::new(LookStudio::new(generator, text)));
 }
 
 /// The look studio's dev routes, and the phone's on the loopback listener, over one studio made

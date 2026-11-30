@@ -123,15 +123,29 @@ pub enum FeatureStatus {
     InPlay,
     /// It is shown on the sheet and applies when combat arrives (Sneak Attack, Weapon Mastery).
     AppliesInCombat,
+    /// It is on the sheet but the table has no action for it yet: the dungeon master applies it.
+    NotApplied,
 }
 
 impl FeatureStatus {
+    /// The status's key on the sheet and the phone's wire (`in_play`, `applies_in_combat`,
+    /// `not_applied`).
     pub fn key(self) -> &'static str {
         match self {
             Self::InPlay => "in_play",
             Self::AppliesInCombat => "applies_in_combat",
+            Self::NotApplied => "not_applied",
         }
     }
+}
+
+/// A limited class feature: its id and how many uses it has at most.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct SheetUse {
+    /// The feature's id, as `class_features` names it (`rage`).
+    pub feature: &'static str,
+    /// How many uses the feature has between Long Rests.
+    pub maximum: u8,
 }
 
 /// One weapon whose mastery property the hero can use.
@@ -144,9 +158,57 @@ pub struct SheetMastery {
     pub mastery: &'static str,
 }
 
+/// Where a spell on the sheet comes from, which decides what lets the hero cast it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpellSource {
+    /// The class's own spell list, cast with the class's slots.
+    Class,
+    /// A species' lineage cantrip.
+    Species,
+    /// A Magic Initiate feat.
+    Feat,
+    /// A class feature: an Eldritch Invocation or Pact boon.
+    Feature,
+}
+
+impl SpellSource {
+    /// The source whose `key` is `text`, or none for a word that names no source.
+    pub fn from_key(text: &str) -> Option<Self> {
+        [Self::Class, Self::Species, Self::Feat, Self::Feature]
+            .into_iter()
+            .find(|source| source.key() == text)
+    }
+
+    /// The source's key in a cast request and on the sheet (`class`, `species`, `feat`, `feature`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Class => "class",
+            Self::Species => "species",
+            Self::Feat => "feat",
+            Self::Feature => "feature",
+        }
+    }
+}
+
 /// One spell the hero knows: a cantrip, or a level 1+ spell of its spellbook.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SheetSpell {
+    /// Where the spell comes from.
+    pub source: SpellSource,
+    /// The sheet's short key of the ability the spell casts with (`wis`): the class's for a class
+    /// spell, the feat's or lineage's own for a granted one.
+    pub ability: &'static str,
+    /// Prepared with no pick of the hero's: it does not count against `prepared_max`.
+    pub always: bool,
+    /// Cast with no spell slot and no limit (a Warlock's Mage Armor from Armor of Shadows).
+    pub slotless: bool,
+    /// A limited feature whose use casts the spell instead of a slot (`favored_enemy`).
+    pub free_use: Option<&'static str>,
+    /// What the grant restricts the cast to, when it does (Armor of Shadows: on yourself only; the
+    /// Book of Shadows: only while the book is on the hero's person); none for a spell cast as the
+    /// catalog says.
+    pub restriction: Option<&'static str>,
     /// The catalog id (`crate::spells`), which a cast names.
     pub id: &'static str,
     pub name: &'static str,
@@ -181,17 +243,37 @@ pub struct Spellcasting {
     pub save_dc: i16,
     /// The spellcasting ability modifier + the Proficiency Bonus.
     pub attack_bonus: i16,
-    /// How many level 1+ spells may be prepared at once.
+    /// How many level 1+ spells may be prepared at once. A hero whose spells are all granted (a
+    /// Fighter with Magic Initiate) has none to prepare, and `ability` is its first grant's.
     pub prepared_max: u8,
     pub slots: Vec<SlotCount>,
     /// The cantrips, then the spellbook's spells, in the order picked.
     pub spells: Vec<SheetSpell>,
 }
 
+impl SheetSpell {
+    /// The id of this grant of the spell, which a cast names to pay with exactly this grant:
+    /// `<source>~<ability>~<free use or ->`. Two Magic Initiates that give one spell differ here.
+    pub fn grant_id(&self) -> String {
+        format!(
+            "{}~{}~{}",
+            self.source.key(),
+            self.ability,
+            self.free_use.unwrap_or("-")
+        )
+    }
+}
+
 impl Spellcasting {
     /// The spell `id` the hero knows, if it knows it.
     pub fn known(&self, id: &str) -> Option<&SheetSpell> {
         self.spells.iter().find(|spell| spell.id == id)
+    }
+
+    /// Every way the hero has the spell `id`: one for each source that grants it (the class, a
+    /// Magic Initiate feat, an Invocation), in the order the sheet lists them.
+    pub fn grants<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a SheetSpell> {
+        self.spells.iter().filter(move |spell| spell.id == id)
     }
 }
 
@@ -230,6 +312,10 @@ pub struct HeroSheet {
     /// The check modifier of every skill.
     pub skills: BTreeMap<&'static str, i8>,
     pub tool_proficiencies: Vec<String>,
+    /// The weapons the hero is trained with ("Simple and Martial weapons").
+    pub weapon_proficiencies: Vec<String>,
+    /// The armour and Shields the hero is trained with; "None" for a class without any.
+    pub armor_training: Vec<String>,
     pub languages: Vec<String>,
     pub origin_feats: Vec<String>,
     /// Species traits in play, as sentences.
@@ -238,6 +324,8 @@ pub struct HeroSheet {
     pub class_features: BTreeMap<String, String>,
     /// How each feature of `class_features` is used, by the same key.
     pub feature_status: BTreeMap<String, FeatureStatus>,
+    /// The limited features and their uses at most (Rage, Second Wind, Bardic Inspiration).
+    pub limited_uses: Vec<SheetUse>,
     /// The weapons whose mastery property the hero uses (Weapon Mastery).
     pub weapon_masteries: Vec<SheetMastery>,
     /// The hero's spellcasting; none for a hero who casts no spells in play.

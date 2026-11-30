@@ -11,16 +11,20 @@
 //! and not accepted and ignored, because a value shown as set that does nothing would be a lie.
 
 use df_table::config::{CostEffect, SettingId, SettingOwner, SettingUnit, Settings};
+use df_table::envelope::Sender;
 use df_table::event::TableEvent;
-use df_table::identity::OperationId;
+use df_table::identity::{OperationId, SeatId};
+use df_table::owner_queue::OperationStatus;
 use serde_json::{Map, Value};
 
 use crate::engine::audit::EngineAudit;
-use crate::engine::report::EngineError;
+use crate::engine::fence::{DeliveryFilter, Recipient};
+use crate::engine::labels::sender_label;
 use crate::engine::report::observe::{
     Applies, ConfigReport, EventView, HistoryReport, ReplayReport, RetentionView, SettingChange,
     SettingView, TraceReport,
 };
+use crate::engine::report::{CommitDisposition, EngineError, Receipt};
 use crate::engine::request::{ClassFilter, ConfigControl, HistoryRequest, ReplayRequest};
 use crate::observe::{
     DEFAULT_HISTORY_RECORDS, HistoryFilter, MAXIMUM_RECORDS_PER_HISTORY_ANSWER, RecordClass,
@@ -144,6 +148,51 @@ impl Owner {
             events: report.events.len(),
         });
         report
+    }
+
+    /// What `seat`'s repeat of `operation` finds, as the seat may be shown it now: a delivery, so a
+    /// hold or a revocation withholds it (the turn stays kept, and the same read answers once the
+    /// hold clears). The queue is asked first: an operation it still holds queued or in progress
+    /// has nothing to replay yet, whatever an earlier try of the same id left in the turns. A
+    /// finished operation answers from the newest turn kept for it, and one the store refused
+    /// only when no turn of it was kept. The kept turns are all the owner retains, so an
+    /// operation older than that is `Expired` (the queue still refuses to run it again). This,
+    /// and not the operator's `trace`, is where a repeated wire intent gets its receipt.
+    pub(super) fn receipt(
+        &self,
+        operation: OperationId,
+        seat: SeatId,
+    ) -> Result<Receipt, EngineError> {
+        DeliveryFilter::admits(Recipient::Seat(seat), &self.fence)
+            .map_err(|reason| EngineError::Withheld { reason })?;
+        if matches!(
+            self.queue.status(Sender::Seat(seat), operation),
+            Some(OperationStatus::Queued { .. } | OperationStatus::InProgress { .. })
+        ) {
+            return Ok(Receipt::Unfinished);
+        }
+        let (hex, sender) = (operation.to_string(), sender_label(Sender::Seat(seat)));
+        // Newest first, and a turn that was kept over one the store refused: a retry of an id
+        // that failed and then committed answers with what committed.
+        let mut newest = None;
+        for turn in self
+            .recent_turns
+            .iter()
+            .rev()
+            .filter(|turn| turn.operation == hex && turn.sender == sender)
+        {
+            let refused = matches!(
+                turn.commit,
+                CommitDisposition::Failed { .. } | CommitDisposition::Rejected { .. }
+            );
+            if !refused {
+                return Ok(Receipt::Kept(Box::new(turn.clone())));
+            }
+            newest.get_or_insert(turn);
+        }
+        Ok(newest.map_or(Receipt::Expired, |turn| {
+            Receipt::Kept(Box::new(turn.clone()))
+        }))
     }
 
     pub(super) fn replay(&self, request: &ReplayRequest) -> Result<ReplayReport, EngineError> {

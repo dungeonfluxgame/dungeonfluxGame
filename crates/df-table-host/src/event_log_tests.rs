@@ -96,11 +96,28 @@ fn a_log_installed_as_the_audit_sink_takes_the_audit_lines_of_the_libraries() {
     let lines = log.newest(10);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].text.starts_with("TEST probe key=1"), "{lines:?}");
+    // A host started again in the same process takes the lines over, and the first no longer gets
+    // them; a log that is not the sink releases nothing.
     let later = std::sync::Arc::new(EventLog::default());
-    assert!(
-        !crate::event_log::install_as_audit_sink(&later),
-        "the first log keeps the lines"
+    assert!(crate::event_log::install_as_audit_sink(&later));
+    df_observe::record_audit_line("TEST", "TEST probe key=2".to_owned());
+    assert_eq!(log.newest(10).len(), 1);
+    assert_eq!(later.newest(10).len(), 1);
+    // The later host stops first: the lines go back to the one still running, never nowhere.
+    crate::event_log::release_audit_sink(&later);
+    df_observe::record_audit_line("TEST", "TEST probe key=3".to_owned());
+    assert_eq!(
+        later.newest(10).len(),
+        1,
+        "a released log gets no more lines"
     );
+    assert_eq!(log.newest(10).len(), 2, "the running log is the sink again");
+    // With no log left a line is counted as lost, not dropped unseen.
+    crate::event_log::release_audit_sink(&log);
+    let lost = crate::event_log::lost_audit_lines();
+    df_observe::record_audit_line("TEST", "TEST probe key=4".to_owned());
+    assert_eq!(log.newest(10).len(), 2, "a released log gets no more lines");
+    assert!(crate::event_log::lost_audit_lines() > lost);
 }
 
 #[test]

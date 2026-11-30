@@ -22,10 +22,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+#[cfg(feature = "dev-surfaces")]
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
+#[cfg(feature = "dev-surfaces")]
 use axum::routing::{get, post};
 use df_playground::scene::SceneChange;
 use df_types::saturating_millis;
@@ -37,11 +39,13 @@ use tokio::time::Instant;
 use super::cue::{Choice, Playing, decide};
 use super::limits::{FADE_STEPS, ORDER_QUEUE_CAPACITY};
 use super::request::{
-    DecisionAction, DecisionReason, DecisionView, ImpulseRequest, PlayingView, PrepareReport,
-    PrepareStatus, Prepared, RecentView, TableLoaded, TempoError, TempoView,
+    DecisionAction, DecisionReason, DecisionView, PrepareReport, PrepareStatus, Prepared,
+    TableLoaded, TempoError, TempoView,
 };
+use super::request::{ImpulseRequest, PlayingView, RecentView};
 use super::run::{Moment, TempoRun};
 use super::table::MusicTable;
+#[cfg(feature = "dev-surfaces")]
 use crate::blocking::run_owned;
 use crate::dev_http::{parse_body, reply};
 use crate::music::routes::held_files;
@@ -736,21 +740,25 @@ async fn impulse(State(routes): State<Arc<TempoRoutes>>, bytes: Bytes) -> Respon
     answer(&routes.core.app, "impulse", result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn tick(State(routes): State<Arc<TempoRoutes>>) -> Response {
     let result = routes.step(Step::Tick).await;
     answer(&routes.core.app, "tick", result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn restart(State(routes): State<Arc<TempoRoutes>>) -> Response {
     let result = routes.step(Step::Reset).await;
     answer(&routes.core.app, "reset", result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn load(State(routes): State<Arc<TempoRoutes>>, bytes: Bytes) -> Response {
     let result = MusicTable::from_json(&bytes).and_then(|table| routes.core.install(table));
     answer(&routes.core.app, "table", result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn prepare(State(routes): State<Arc<TempoRoutes>>) -> Response {
     let core = Arc::clone(&routes.core);
     let result = run_owned(async move { core.prepare().await }, TempoError::Stopped).await;
@@ -758,6 +766,7 @@ async fn prepare(State(routes): State<Arc<TempoRoutes>>) -> Response {
 }
 
 /// The tempo routes over `music`, the music engine's shared composer.
+#[cfg(feature = "dev-surfaces")]
 pub fn router(app: Arc<AppState>, music: MusicService) -> Router {
     let routes = Arc::new(TempoRoutes {
         core: Arc::new(Core {

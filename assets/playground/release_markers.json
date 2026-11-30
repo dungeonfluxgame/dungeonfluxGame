@@ -1,0 +1,4 @@
+{
+  "everywhere": ["studio-body", "studio-notes", "studio-bar", "phone_kit=", "/dev/"],
+  "page_and_theme": ["toolbar", "scenario strip", "Rebuild the client", "dev_surfaces", "development-only"]
+}

@@ -21,6 +21,8 @@ pub mod path {
     pub const EFFECT: &str = "/dev/effect";
     pub const RELOAD: &str = "/dev/reload";
 
+    /// What the host offers a page (GET, a `HostCapabilities`).
+    pub const PLAYGROUND_CAPABILITIES: &str = df_playground::path::CAPABILITIES;
     /// The playground page, its theme, its fixtures and its compiled package (all GET).
     pub const PLAYGROUND: &str = "/playground";
     pub const PLAYGROUND_SLASH: &str = "/playground/";

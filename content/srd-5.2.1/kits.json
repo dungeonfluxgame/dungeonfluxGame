@@ -1,0 +1,529 @@
+{
+  "content": "srd-kits",
+  "source": "SRD 5.2.1 (CC-BY-4.0): development/rules-sources/srd-5.2.1-en.pdf, class Starting Equipment, pp. 28-82",
+  "revision": 1,
+  "classes": [
+    {
+      "class_id": "barbarian",
+      "kits": [
+        {
+          "id": "a",
+          "armor": null,
+          "shield": false,
+          "weapons": [
+            {
+              "id": "greataxe",
+              "count": 1
+            },
+            {
+              "id": "handaxe",
+              "count": 4
+            }
+          ],
+          "gear": [
+            {
+              "name": "Explorer's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 15
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 75
+        }
+      ]
+    },
+    {
+      "class_id": "bard",
+      "kits": [
+        {
+          "id": "a",
+          "armor": "leather",
+          "shield": false,
+          "weapons": [
+            {
+              "id": "dagger",
+              "count": 2
+            }
+          ],
+          "gear": [
+            {
+              "chosen_tool": true,
+              "count": 1
+            },
+            {
+              "name": "Entertainer's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 19
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 90
+        }
+      ]
+    },
+    {
+      "class_id": "cleric",
+      "kits": [
+        {
+          "id": "a",
+          "armor": "chain_shirt",
+          "shield": true,
+          "weapons": [
+            {
+              "id": "mace",
+              "count": 1
+            }
+          ],
+          "gear": [
+            {
+              "name": "Holy Symbol",
+              "count": 1
+            },
+            {
+              "name": "Priest's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 7
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 110
+        }
+      ]
+    },
+    {
+      "class_id": "druid",
+      "kits": [
+        {
+          "id": "a",
+          "armor": "leather",
+          "shield": true,
+          "weapons": [
+            {
+              "id": "sickle",
+              "count": 1
+            },
+            {
+              "id": "quarterstaff",
+              "count": 1
+            }
+          ],
+          "gear": [
+            {
+              "name": "Explorer's Pack",
+              "count": 1
+            },
+            {
+              "name": "Herbalism Kit",
+              "count": 1
+            }
+          ],
+          "gold_gp": 9
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 50
+        }
+      ]
+    },
+    {
+      "class_id": "fighter",
+      "kits": [
+        {
+          "id": "a",
+          "armor": "chain_mail",
+          "shield": false,
+          "weapons": [
+            {
+              "id": "greatsword",
+              "count": 1
+            },
+            {
+              "id": "flail",
+              "count": 1
+            },
+            {
+              "id": "javelin",
+              "count": 8
+            }
+          ],
+          "gear": [
+            {
+              "name": "Dungeoneer's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 4
+        },
+        {
+          "id": "b",
+          "armor": "studded_leather",
+          "shield": false,
+          "weapons": [
+            {
+              "id": "scimitar",
+              "count": 1
+            },
+            {
+              "id": "shortsword",
+              "count": 1
+            },
+            {
+              "id": "longbow",
+              "count": 1
+            }
+          ],
+          "gear": [
+            {
+              "name": "Arrows",
+              "count": 20
+            },
+            {
+              "name": "Quiver",
+              "count": 1
+            },
+            {
+              "name": "Dungeoneer's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 11
+        },
+        {
+          "id": "c",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 155
+        }
+      ]
+    },
+    {
+      "class_id": "monk",
+      "kits": [
+        {
+          "id": "a",
+          "armor": null,
+          "shield": false,
+          "weapons": [
+            {
+              "id": "spear",
+              "count": 1
+            },
+            {
+              "id": "dagger",
+              "count": 5
+            }
+          ],
+          "gear": [
+            {
+              "chosen_tool": true,
+              "count": 1
+            },
+            {
+              "name": "Explorer's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 11
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 50
+        }
+      ]
+    },
+    {
+      "class_id": "paladin",
+      "kits": [
+        {
+          "id": "a",
+          "armor": "chain_mail",
+          "shield": true,
+          "weapons": [
+            {
+              "id": "longsword",
+              "count": 1
+            },
+            {
+              "id": "javelin",
+              "count": 6
+            }
+          ],
+          "gear": [
+            {
+              "name": "Holy Symbol",
+              "count": 1
+            },
+            {
+              "name": "Priest's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 9
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 150
+        }
+      ]
+    },
+    {
+      "class_id": "ranger",
+      "kits": [
+        {
+          "id": "a",
+          "armor": "studded_leather",
+          "shield": false,
+          "weapons": [
+            {
+              "id": "scimitar",
+              "count": 1
+            },
+            {
+              "id": "shortsword",
+              "count": 1
+            },
+            {
+              "id": "longbow",
+              "count": 1
+            }
+          ],
+          "gear": [
+            {
+              "name": "Arrows",
+              "count": 20
+            },
+            {
+              "name": "Quiver",
+              "count": 1
+            },
+            {
+              "name": "Druidic Focus (sprig of mistletoe)",
+              "count": 1
+            },
+            {
+              "name": "Explorer's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 7
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 150
+        }
+      ]
+    },
+    {
+      "class_id": "rogue",
+      "kits": [
+        {
+          "id": "a",
+          "armor": "leather",
+          "shield": false,
+          "weapons": [
+            {
+              "id": "dagger",
+              "count": 2
+            },
+            {
+              "id": "shortsword",
+              "count": 1
+            },
+            {
+              "id": "shortbow",
+              "count": 1
+            }
+          ],
+          "gear": [
+            {
+              "name": "Arrows",
+              "count": 20
+            },
+            {
+              "name": "Quiver",
+              "count": 1
+            },
+            {
+              "name": "Thieves' Tools",
+              "count": 1
+            },
+            {
+              "name": "Burglar's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 8
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 100
+        }
+      ]
+    },
+    {
+      "class_id": "sorcerer",
+      "kits": [
+        {
+          "id": "a",
+          "armor": null,
+          "shield": false,
+          "weapons": [
+            {
+              "id": "spear",
+              "count": 1
+            },
+            {
+              "id": "dagger",
+              "count": 2
+            }
+          ],
+          "gear": [
+            {
+              "name": "Arcane Focus (crystal)",
+              "count": 1
+            },
+            {
+              "name": "Dungeoneer's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 28
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 50
+        }
+      ]
+    },
+    {
+      "class_id": "warlock",
+      "kits": [
+        {
+          "id": "a",
+          "armor": "leather",
+          "shield": false,
+          "weapons": [
+            {
+              "id": "sickle",
+              "count": 1
+            },
+            {
+              "id": "dagger",
+              "count": 2
+            }
+          ],
+          "gear": [
+            {
+              "name": "Arcane Focus (orb)",
+              "count": 1
+            },
+            {
+              "name": "Book (occult lore)",
+              "count": 1
+            },
+            {
+              "name": "Scholar's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 15
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 100
+        }
+      ]
+    },
+    {
+      "class_id": "wizard",
+      "kits": [
+        {
+          "id": "a",
+          "armor": null,
+          "shield": false,
+          "weapons": [
+            {
+              "id": "dagger",
+              "count": 2
+            },
+            {
+              "id": "quarterstaff",
+              "count": 1
+            }
+          ],
+          "gear": [
+            {
+              "name": "Robe",
+              "count": 1
+            },
+            {
+              "name": "Spellbook",
+              "count": 1
+            },
+            {
+              "name": "Scholar's Pack",
+              "count": 1
+            }
+          ],
+          "gold_gp": 5
+        },
+        {
+          "id": "b",
+          "armor": null,
+          "shield": false,
+          "weapons": [],
+          "gear": [],
+          "gold_gp": 55
+        }
+      ]
+    }
+  ]
+}

@@ -20,6 +20,7 @@ mod capture;
 // TODO(DEV-12): a browser-target test of the composer redraw keeping the draft, focus and caret.
 
 use gloo_timers::future::TimeoutFuture;
+#[cfg(feature = "studio")]
 use serde::de::IgnoredAny;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -37,7 +38,11 @@ use crate::image_layout::cast;
 use crate::limits::{
     CAPTURE_REFRESH_MS, COMPOSER_NOTE_MS, MAXIMUM_QUESTION_CHARACTERS, WORK_REQUEST_TIMEOUT_MS,
 };
-use crate::net::{Call, CallError, NetError, call};
+#[cfg(feature = "studio")]
+use crate::net::NetError;
+#[cfg(feature = "studio")]
+use crate::net::call;
+use crate::net::{Call, CallError};
 use crate::page_log::{now_ms, with_log};
 use crate::pages::screens::TalkMic;
 use crate::path;
@@ -45,7 +50,11 @@ use crate::seat::wire::{SayKind, SeatErrorKind, SeatStt};
 use crate::timeline::{EndReason, ErrorSource, TimelineKind, cut};
 use crate::view;
 use crate::voice_capture::MicrophoneError;
-use crate::voice_wire::{AskRequest, PersonaSummary, SpeechErrorKind, SpeechStatus, Transcript};
+#[cfg(feature = "studio")]
+use crate::voice_wire::AskRequest;
+#[cfg(feature = "studio")]
+use crate::voice_wire::SpeechStatus;
+use crate::voice_wire::{PersonaSummary, SpeechErrorKind, Transcript};
 
 /// The id of the timeline record of a microphone recording.
 const CAPTURE_RECORD_ID: &str = "microphone";
@@ -455,20 +464,29 @@ fn stop_recording(reached_longest: bool) {
 /// Sends a recording to the host and puts the text it writes down in the box as a draft. A
 /// seated phone sends it on its seat's route, by its own switch.
 async fn transcribe(mut recording: Vec<u8>, generation: u64) {
+    // The release client is always a seat's phone; the studio may also write a recording down
+    // through the development host.
+    #[cfg(feature = "studio")]
     let seated = with_app(|app| app.seat_play.is_some());
+    #[cfg(feature = "studio")]
     let address = if seated {
         path::PLAY_SEAT_TRANSCRIBE
     } else {
         path::SPEECH_TRANSCRIBE
     };
+    #[cfg(not(feature = "studio"))]
+    let address = path::PLAY_SEAT_TRANSCRIBE;
     // Writing a recording down waits on the speech service: it is given the time of work.
     let request = Call::post_bytes(address, path::SPEECH_CONTENT_TYPE, &recording)
         .within(WORK_REQUEST_TIMEOUT_MS);
+    #[cfg(feature = "studio")]
     let answer = if seated {
         super::seat::seat_call::<Transcript, SpeechErrorKind>(request).await
     } else {
         call::<Transcript, SpeechErrorKind>(request).await
     };
+    #[cfg(not(feature = "studio"))]
+    let answer = super::seat::seat_call::<Transcript, SpeechErrorKind>(request).await;
     // The recording is request-lived: scrub it as soon as the host has answered.
     recording.fill(0);
     drop(recording);
@@ -588,12 +606,15 @@ fn send() {
         return;
     }
     sync();
-    if with_app(|app| app.seat_play.is_some()) {
-        let to = Some(character).filter(|id| id != super::pages::ROOM_TARGET);
-        spawn_local(say_as_seat(question, to));
-    } else {
+    // Only a seated phone speaks in the release client; the studio also puts questions to a
+    // character through the development host.
+    #[cfg(feature = "studio")]
+    if !with_app(|app| app.seat_play.is_some()) {
         spawn_local(ask(character, question));
+        return;
     }
+    let to = Some(character).filter(|id| id != super::pages::ROOM_TARGET);
+    spawn_local(say_as_seat(question, to));
 }
 
 /// Says the draft as the seat's character, as written, to `to` (the room when none), in answer
@@ -631,6 +652,7 @@ fn asked() {
     sync();
 }
 
+#[cfg(feature = "studio")]
 /// Puts the question to the host and waits for the answer. The host shows the character thinking,
 /// then speaking, so the page only learns whether the question was taken.
 async fn ask(character: String, question: String) {
@@ -738,13 +760,22 @@ pub fn on_host_lost() {
 
 /// Why the voice switches (text to speech, speech to text and the music, which share the speech
 /// provider's key) cannot do anything now: the host says speech is not set up.
+#[cfg(feature = "studio")]
 pub(super) fn speech_unavailable(app: &App) -> Option<String> {
     app.voice.speech.not_set_up()
 }
 
 /// Asks the host whether speech is set up and who has a persona. Called when the page starts, when
 /// the host comes back and now and then, so a change made at the command line shows up.
+#[cfg(feature = "studio")]
 pub async fn refresh_host_state() {
+    if !super::assets::dev_speech_available().await {
+        // A host or listener without the speech routes cannot do speech through them.
+        with_voice(|voice| voice.speech = SpeechAvailability::NotConfigured { missing: None });
+        super::toolbar::refresh_speech_switches();
+        sync();
+        return;
+    }
     let speech = match call::<SpeechStatus, SpeechErrorKind>(Call::get(path::SPEECH_STATUS)).await {
         Ok(status) if status.configured => SpeechAvailability::Ready,
         Ok(status) => SpeechAvailability::NotConfigured {
@@ -767,5 +798,12 @@ pub async fn refresh_host_state() {
         }
     });
     super::toolbar::refresh_speech_switches();
+    sync();
+}
+
+/// The release client calls no development route: the host cannot do speech through them.
+#[cfg(not(feature = "studio"))]
+pub async fn refresh_host_state() {
+    with_voice(|voice| voice.speech = SpeechAvailability::NotConfigured { missing: None });
     sync();
 }

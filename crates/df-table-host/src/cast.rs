@@ -15,13 +15,29 @@
 //! Each answers a `CastReply` (the shared dev envelope with a typed `CastError`). The dev CLI's
 //! `scene cast`, `scene cue` and `scene camera-on` are these routes; an engine sends the same JSON.
 
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{CastCommand, run};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{CastCommand, run};
 pub use self::request::{CameraMoved, CameraRequest, CastList, Cued};
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::router;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::router;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cast_tests;

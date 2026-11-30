@@ -32,20 +32,23 @@ use super::backfill::{
 use super::declare::{DeclareRequest, PERSONA_DECLARE, declared_line};
 use super::emotion_routes;
 use super::emotions::load_emotions;
+use super::generate::load_persona;
 use super::generate::{
-    ShownScene, Writing, generate_cast, generate_character, load_persona, persona_route, voice_edit,
+    ShownScene, Writing, generate_cast, generate_character, persona_route, voice_edit,
 };
 use super::line::{Occasion, say_line};
+use super::request::PersonaError;
 use super::request::{
     Answered, AskRequest, Audience, BackfillRecord, BackfillRequest, Backfilled, BackfillsQuery,
     CastRow, CoverageRequest, Covered, EditRequest, Edited, GenerateCastRequest, GenerateRequest,
-    Generation, GuideRequest, Guided, PersonaError, PersonaRemoved, PersonaStored, RemoveRequest,
-    SaidLine, SayExpect, SayRequest, ShowQuery, Spoken, VoiceRequest, summary_of,
+    Generation, GuideRequest, Guided, PersonaRemoved, PersonaStored, RemoveRequest, SaidLine,
+    SayExpect, SayRequest, ShowQuery, Spoken, VoiceRequest, summary_of,
 };
 use super::storage::{
-    PERSONA_WRITES, check_reserved, forget_given_guidance, list_personas, persona_directory,
-    persona_id, read_backfills, read_persona, remove_persona, write_persona,
+    PERSONA_WRITES, forget_given_guidance, list_personas, read_backfills, remove_persona,
+    write_persona,
 };
+use super::storage::{check_reserved, persona_directory, persona_id, read_persona};
 use crate::adapters::RecordedDice;
 use crate::blocking::{run_blocking, run_owned};
 use crate::dev_http::{parse_body, read_query, reply};

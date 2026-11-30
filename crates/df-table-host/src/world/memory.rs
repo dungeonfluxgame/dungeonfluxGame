@@ -32,12 +32,30 @@
 //! (committed events with audience scope); this is the dev host's record of pictures, and its owner
 //! and memory ids carry over.
 
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod host;
 pub mod limits;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod operations;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod store;
 
 use std::fmt;

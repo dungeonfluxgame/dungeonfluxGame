@@ -571,3 +571,308 @@ fn the_details_instruction_asks_for_every_visible_thing_and_for_controls_first()
         assert!(DETAILS_INSTRUCTION.contains(asked), "{asked}");
     }
 }
+
+/// A backend that makes pictures as far as the studio can tell (it is never asked for one).
+struct Generating;
+
+impl crate::imagegen::backend::ImageBackend for Generating {
+    fn name(&self) -> &'static str {
+        "test"
+    }
+
+    fn check(&self) -> Result<(), crate::imagegen::backend::BackendError> {
+        Ok(())
+    }
+
+    fn generate<'a>(
+        &'a self,
+        _request: &'a crate::imagegen::BackendRequest,
+        _deadline: std::time::Duration,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<crate::imagegen::GeneratedImage, crate::imagegen::backend::BackendError>,
+    > {
+        Box::pin(std::future::ready(Err(
+            crate::imagegen::backend::BackendError::NotSwitchedOn,
+        )))
+    }
+}
+
+/// A studio over `backend` and the seat's key with one hero, a Dwarf Fighter, chosen at seat 1.
+async fn studio_over(
+    backend: std::sync::Arc<dyn crate::imagegen::backend::ImageBackend>,
+    running: &crate::test_support::Running,
+) -> (super::studio::LookStudio, u64) {
+    let key = KeyHash::of("seat-key-for-the-no-picture-test");
+    let hero = {
+        let mut open = running.state.seats().open().await.unwrap();
+        open.books().seat(&key, 1, Holder::Guest, "Ann", 0);
+        let card = open
+            .books()
+            .add_hero(1, "Thorin", "dwarf", "fighter")
+            .unwrap();
+        open.books().choose_hero(&key, card.id).unwrap();
+        card.id
+    };
+    let text = crate::text::TextRuntime::new(
+        crate::text::BackendChoice::Codex(None),
+        std::sync::Arc::new(|_| {}),
+    );
+    let generator = std::sync::Arc::new(crate::imagegen::ImageGenerator::new(backend));
+    (
+        super::studio::LookStudio::new(generator, std::sync::Arc::new(text)),
+        hero,
+    )
+}
+
+#[tokio::test]
+async fn the_studio_says_why_no_picture_can_be_made_and_says_nothing_when_one_can() {
+    use df_playground::look::wire::NoPicture;
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let (off, _) = studio_over(
+        std::sync::Arc::new(crate::imagegen::backend::SwitchedOff),
+        &running,
+    )
+    .await;
+    assert_eq!(
+        off.view(state, 1).await.unwrap().no_picture,
+        Some(NoPicture::ServiceOff)
+    );
+    // The service is on, but the test host's assets hold no base pose for the Dwarf's frame.
+    let (on, _) = studio_over(std::sync::Arc::new(Generating), &running).await;
+    assert_eq!(
+        on.view(state, 1).await.unwrap().no_picture,
+        Some(NoPicture::NoBasePose)
+    );
+}
+
+#[tokio::test]
+async fn a_hero_with_no_versions_resumes_its_own_studio_over_the_wire() {
+    use df_playground::look::studio::{LookPage, LookPhase};
+    use df_playground::look::wire::{LookControls, LookStudioView};
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let (studio, _) = studio_over(std::sync::Arc::new(Generating), &running).await;
+    // What the phone reads when it reopens: the seat's studio, then the controls of its hero.
+    let view = studio.view(state, 1).await.unwrap();
+    assert!(view.lock.is_none(), "the hero is not locked in");
+    assert!(view.versions.is_empty(), "no picture was ever made");
+    let controls = studio.controls(state, 1).await.unwrap();
+    assert!(controls.hero_words.starts_with("Thorin"));
+    let sent_view: LookStudioView =
+        serde_json::from_str(&serde_json::to_string(&view).unwrap()).unwrap();
+    let sent_controls: LookControls =
+        serde_json::from_str(&serde_json::to_string(&controls).unwrap()).unwrap();
+    let page = LookPage {
+        studio: Some(sent_view),
+        controls: Some(sent_controls),
+        ..LookPage::default()
+    };
+    // The page is the hero's own studio, not the start form of a new hero.
+    assert_eq!(page.phase(), LookPhase::Editing);
+    assert_eq!(page.screen().heading, "Your look");
+}
+
+#[test]
+fn every_start_card_has_its_own_icon_and_it_is_a_glyph_the_page_draws() {
+    let options = built_in_studio().start_options(|_| false);
+    for cards in [&options.species, &options.classes] {
+        let mut seen = std::collections::BTreeSet::new();
+        for card in cards {
+            let icon = card.icon.as_deref().expect("a card names its icon");
+            assert!(
+                df_playground::overlay::Glyph::from_key(icon).is_some(),
+                "{} names {icon}",
+                card.id
+            );
+            assert!(seen.insert(icon.to_owned()), "{icon} is on two cards");
+        }
+    }
+}
+
+#[test]
+fn a_studio_file_whose_card_names_an_unknown_icon_is_refused() {
+    use super::catalog::parse_studio;
+    use super::request::StudioCause;
+    let built_in = include_str!("../../../../assets/playground/look/studio.json");
+    let mut file: serde_json::Value = serde_json::from_str(built_in).unwrap();
+    file["species"]["dwarf"]["icon"] = json!("no-such-glyph");
+    let refused = parse_studio(&file.to_string()).expect_err("refused");
+    assert!(matches!(
+        refused,
+        LookError::StudioRejected {
+            cause: StudioCause::UnknownIcon { ref card, ref icon }
+        } if card == "dwarf" && icon == "no-such-glyph"
+    ));
+}
+
+#[test]
+fn the_start_form_offers_the_srd_roster_and_the_studio_only_maps_it_to_looks() {
+    let studio = built_in_studio();
+    let options = studio.start_options(|_| false);
+    let offers = df_rules::hero::hero_offers();
+    let ids = |cards: &[df_playground::look::wire::StartCard]| -> Vec<String> {
+        cards.iter().map(|card| card.id.clone()).collect()
+    };
+    let roster = |offers: &[df_rules::hero::HeroOffer]| -> Vec<String> {
+        offers.iter().map(|offer| offer.id.clone()).collect()
+    };
+    assert_eq!(ids(&options.species), roster(&offers.species));
+    assert_eq!(ids(&options.classes), roster(&offers.classes));
+    // A species the SRD does not print is refused whatever the studio names.
+    assert!(studio.check_start("tough-guy", "fighter").is_err());
+    assert!(studio.check_start("elf", "artificer").is_err());
+    assert!(studio.check_start("elf", "wizard").is_ok());
+}
+
+#[test]
+fn a_studio_file_with_a_species_outside_the_srd_roster_or_missing_one_is_refused() {
+    use super::catalog::parse_studio;
+    use super::request::StudioCause;
+    let built_in = include_str!("../../../../assets/playground/look/studio.json");
+    let mut extra: serde_json::Value = serde_json::from_str(built_in).unwrap();
+    let copy = extra["species"]["elf"].clone();
+    extra["species"]["homebrew"] = copy;
+    let error = parse_studio(&extra.to_string()).expect_err("refused");
+    assert!(matches!(
+        error,
+        LookError::StudioRejected { cause: StudioCause::ExtraRoster { ref id, .. } } if id == "homebrew"
+    ));
+    let mut missing: serde_json::Value = serde_json::from_str(built_in).unwrap();
+    missing["species"].as_object_mut().unwrap().remove("gnome");
+    let error = parse_studio(&missing.to_string()).expect_err("refused");
+    assert!(matches!(
+        error,
+        LookError::StudioRejected { cause: StudioCause::UnmappedRoster { ref id, .. } } if id == "gnome"
+    ));
+}
+
+/// One exchange as the phone of `seat_key` with the loopback listener: the status and the JSON body.
+async fn as_phone(
+    running: &crate::test_support::Running,
+    method: &str,
+    path: &str,
+    seat_key: &str,
+    body: &str,
+) -> (String, serde_json::Value) {
+    use df_playground::path::SEAT_KEY_HEADER;
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{SEAT_KEY_HEADER}: {seat_key}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let answer = crate::test_support::raw_exchange(running.port, &request).await;
+    let status = answer.split(' ').nth(1).unwrap_or("").to_owned();
+    let json = answer
+        .split_once("\r\n\r\n")
+        .and_then(|(_, body)| serde_json::from_str(body).ok())
+        .unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// A held seat's look step is done but never answered as an ordinary success: the phone is told
+/// it was done and withheld, as every seat action is (`seat::table::withheld_gate`).
+#[tokio::test]
+async fn a_held_seat_is_never_answered_a_look_success() {
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use df_playground::path::{PLAY_JOIN, PLAY_LOOK, PLAY_LOOK_ROLL, PLAY_LOOK_START};
+    use df_table::identity::SeatId;
+    let running = start(&STARTER_FILES).await;
+    let phone = df_playground::seat::wire::hex_digits(&[7; 32]);
+    let join = json!({ "kind": "guest", "name": "Ann", "code": running.state.seats().room_code() })
+        .to_string();
+    let (status, joined) = as_phone(&running, "POST", PLAY_JOIN, &phone, &join).await;
+    assert_eq!(status, "200", "{joined}");
+    let start_body =
+        json!({ "name": "Thorin", "species": "dwarf", "class": "fighter" }).to_string();
+    let (status, started) = as_phone(&running, "POST", PLAY_LOOK_START, &phone, &start_body).await;
+    assert_eq!(status, "200", "{started}");
+    let (status, rolled) = as_phone(&running, "POST", PLAY_LOOK_ROLL, &phone, "{}").await;
+    assert_eq!(status, "200", "a seat not held is answered: {rolled}");
+
+    let engine = running.state.engine().expect("the dev engine runs");
+    let hold = HoldKey::SeatHeld {
+        seat: SeatId::new(1),
+    };
+    engine
+        .fence(FenceUpdate::Hold { hold })
+        .await
+        .expect("applied");
+    let (status, rolled) = as_phone(&running, "POST", PLAY_LOOK_ROLL, &phone, "{}").await;
+    assert_eq!(status, "503", "{rolled}");
+    assert_eq!(
+        rolled["error"]["cause"]["error"], "applied_withheld",
+        "{rolled}"
+    );
+    let (status, read) = as_phone(&running, "GET", PLAY_LOOK, &phone, "").await;
+    assert_eq!(status, "503", "{read}");
+    assert_eq!(read["error"]["cause"]["error"], "withheld", "{read}");
+
+    engine
+        .fence(FenceUpdate::Clear { hold })
+        .await
+        .expect("cleared");
+    let (status, read) = as_phone(&running, "GET", PLAY_LOOK, &phone, "").await;
+    assert_eq!(status, "200", "after the hold the seat is answered: {read}");
+}
+
+/// A lock-in whose hero the library cannot keep is not a lock-in: the studio opens again for
+/// another Lock in, and the phone is never shown its success screen.
+#[tokio::test]
+async fn a_lock_in_the_hero_library_cannot_keep_opens_the_studio_again() {
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let key = KeyHash::of("seat-key-for-the-failed-lock-in-test");
+    let hero = {
+        let mut open = state.seats().open().await.unwrap();
+        open.books().seat(&key, 1, Holder::Guest, "Ann", 0);
+        let card = open
+            .books()
+            .add_hero(1, "Thorin", "dwarf", "fighter")
+            .unwrap();
+        open.books().choose_hero(&key, card.id).unwrap();
+        card.id
+    };
+    let studio = state.look().cloned().unwrap();
+    studio
+        .with_record(state, 1, |record| {
+            record.next_version = 2;
+            record.hero = Some(hero);
+            let mut kept = version(1, VersionState::Ready);
+            kept.picture = Some("look-1-v1.png".to_owned());
+            record.view.versions.push(kept);
+            record.view.kept = Some(1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // The hero library's file cannot be written: a folder stands where it goes.
+    let players = state
+        .playground()
+        .files()
+        .assets()
+        .join(crate::seat::PLAYERS_DIRECTORY);
+    std::fs::create_dir_all(players.join("heroes.json")).unwrap();
+    let ask = LookLockAsk {
+        draft: LookDraft::default(),
+    };
+    let view = studio.lock(state, 1, ask, true).await.unwrap();
+    assert_eq!(view.lock, None, "not locked in: {view:?}");
+    let lines: Vec<String> = state
+        .log()
+        .newest(256)
+        .iter()
+        .map(|event| event.text.clone())
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with(&format!("LOOK failed seat=1 hero={hero} stage=library"))),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("LOOK locked ")),
+        "{lines:?}"
+    );
+}

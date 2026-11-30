@@ -561,8 +561,8 @@ async fn describe_is_generated_from_the_registry_and_dump_shows_the_saved_state(
     );
     let dump = rig.handle.dump().await.expect("answered");
     assert_eq!(
-        dump.slot,
-        serde_json::json!({"phase": "gathering", "ready": []})
+        dump.slot.json(),
+        &serde_json::json!({"phase": "gathering", "ready": []})
     );
     assert_eq!(dump.schema_version, 1);
 }
@@ -620,7 +620,7 @@ async fn a_request_to_the_broker_settles_off_the_owner_and_arrives_as_an_engine_
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_full_mailbox_refuses_at_once_and_the_owner_answers_what_it_took() {
-    let (store, entered, release) = super::fixtures::BlockingStore::new();
+    let (store, _probe, entered, release) = super::fixtures::BlockingStore::new();
     let clock = std::sync::Arc::new(df_table::testkit::ManualClock::default());
     let log = std::sync::Arc::new(crate::event_log::EventLog::default());
     let options = RigOptions::default();
@@ -628,7 +628,7 @@ async fn a_full_mailbox_refuses_at_once_and_the_owner_answers_what_it_took() {
         super::handle::EngineHandle::start_with_mailbox(
             super::fixtures::config(&options),
             super::fixtures::adapters(clock, &log),
-            store,
+            super::fixtures::open(Box::new(store)),
             std::sync::Arc::clone(&log),
             1,
         )
@@ -712,10 +712,7 @@ async fn an_owner_thread_that_panics_says_so_once_and_every_call_answers_with_a_
 
 #[tokio::test]
 async fn dropping_the_handle_while_a_commit_is_stuck_does_not_block_the_runtime() {
-    let rig = super::fixtures::blocking_rig(&RigOptions {
-        commit_deadline_ms: 60_000,
-        ..RigOptions::default()
-    });
+    let rig = super::fixtures::blocking_rig(&RigOptions::default());
     let stuck = tokio::spawn({
         let handle = std::sync::Arc::clone(&rig.handle);
         async move { handle.submit(tap(1, "join")).await }
@@ -805,8 +802,13 @@ async fn the_served_line_carries_the_wait_measured_on_the_owners_clock() {
 #[tokio::test]
 async fn a_failed_commit_serves_its_turn_declined() {
     let rig = rig_with(RigOptions {
-        script: vec![super::commit::ScriptedCommit::Fails(
-            super::commit::CommitError::Unavailable,
+        script: vec![super::commit::ScriptedCommit::Outcome(
+            super::commit::CommitOutcome::NotCommitted {
+                cause: super::commit::StoreCause::Io {
+                    kind: super::commit::IoKind::Other,
+                    op: super::commit::FsOp::WriteNew,
+                },
+            },
         )],
         ..RigOptions::default()
     });

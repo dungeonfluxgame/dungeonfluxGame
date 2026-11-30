@@ -5,18 +5,18 @@
 //! offered ones, places the standard array where the rules suggest for the class (SRD p. 21),
 //! gives the background's +2 and +1 to its two highest abilities, takes the first equipment
 //! choice of the class and the background, and picks every other choice from the options the
-//! build offers, never one another pick already grants. A roll picks only playable options: a
-//! species, class or background "Not in play yet" is kept when the player chose it, never rolled.
+//! build offers, never one another pick already grants. Every offer is playable: a species, class
+//! or background the SRD does not print is not offered, so never kept or rolled.
 //! `fill_build` never fills a slot the player cleared. Never does: draw a die or read entropy
 //! itself (the caller's `pick` chooses an index), or propose a pick `derive_hero` would refuse.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::catalog::{CoreSpecies, HeroBackground, HeroClass};
+use super::catalog::{HeroBackground, HeroClass};
 use super::choices::{
     ABILITY_INCREASE, ABILITY_METHOD, BACKGROUND, BACKGROUND_EQUIPMENT, CLASS, CLASS_EQUIPMENT,
     CLASS_SKILLS, EXPERTISE, INCREASE_ONE, INCREASE_TWO, LANGUAGES, PREPARED, ROGUE_LANGUAGE,
     SKILLED, SPECIES, SPECIES_SKILL_GROUPS, STANDARD_ARRAY, TWO_AND_ONE, VERSATILE,
-    VERSATILE_SPELL_LIST, build_groups, feat_of, hero_offers, is_design_only, option_id, skill_of,
+    VERSATILE_SPELL_LIST, build_groups, feat_of, hero_offers, option_id, skill_of,
 };
 use super::derive::derive_hero;
 use crate::creation_build::BuildProblem;
@@ -40,67 +40,60 @@ pub fn surprise_build(
     pick: Pick<'_>,
 ) -> BTreeMap<String, String> {
     let offers = hero_offers();
-    let playable = |group: &str, ids: Vec<String>| -> Vec<String> {
-        ids.into_iter()
-            .filter(|id| !is_design_only(&offers, group, id))
-            .collect()
+    let ids = |offers: &[super::choices::HeroOffer]| -> Vec<String> {
+        offers.iter().map(|offer| offer.id.clone()).collect()
     };
     let kept = |slot: &str, ids: Vec<String>, pick: &mut dyn FnMut(usize) -> usize| match picks
         .get(slot)
     {
         Some(id) if ids.contains(id) => Some(id.clone()),
-        _ => choose(&playable(slot, ids), pick).cloned(),
+        _ => choose(&ids, pick).cloned(),
     };
-    let species_ids = CoreSpecies::ALL
-        .iter()
-        .map(|species| option_id(species.key()))
-        .collect();
-    let class_ids = HeroClass::ALL
-        .iter()
-        .map(|class| option_id(class.key()))
-        .collect();
-    let srd_backgrounds = HeroBackground::ALL
-        .iter()
-        .filter(|background| background.srd().is_some())
-        .map(|background| option_id(background.key()))
-        .collect::<Vec<_>>();
-    let background_ids = HeroBackground::ALL
-        .iter()
-        .map(|background| option_id(background.key()))
-        .collect::<Vec<_>>();
     let mut built = BTreeMap::new();
     let mut set = |slot: &str, value: Option<String>| {
         if let Some(value) = value {
             built.insert(slot.to_owned(), value);
         }
     };
-    set(SPECIES, kept(SPECIES, species_ids, pick));
-    set(CLASS, kept(CLASS, class_ids, pick));
-    let background = match picks.get(BACKGROUND) {
-        Some(id) if background_ids.contains(id) => Some(id.clone()),
-        _ => choose(&srd_backgrounds, pick).cloned(),
-    };
-    set(BACKGROUND, background);
+    set(SPECIES, kept(SPECIES, ids(&offers.species), pick));
+    set(CLASS, kept(CLASS, ids(&offers.classes), pick));
+    set(BACKGROUND, kept(BACKGROUND, ids(&offers.backgrounds), pick));
     complete(&mut built, &BTreeSet::new(), pick);
     built
 }
 
 /// "Random unless chosen": the picks of `picks` the build still asks for and offers are kept, and
 /// every other slot but those in `cleared` (the slots the player took back, left empty) is filled
-/// as `surprise_build` fills it. A kept pick the rules refuse beside the others (a skill granted
-/// twice, scores over the point-buy budget) gives way and is filled again; a build that still
-/// does not stand is proposed afresh (`surprise_build`), its cleared slots left out.
+/// as `surprise_build` fills it. A pick of the player's that the rules refuse beside the player's
+/// other picks (a skill granted twice, scores over the point-buy budget) is never replaced: the
+/// refusal comes back as the `BuildProblem` the rules named, with its typed `error`, and nothing
+/// is filled. A pick the fill itself proposed that conflicts gives way and is filled again; a
+/// build that still does not stand is proposed afresh (`surprise_build`), its cleared slots left
+/// out.
 pub fn fill_build(
     picks: &BTreeMap<String, String>,
     cleared: &BTreeSet<String>,
     pick: Pick<'_>,
-) -> BTreeMap<String, String> {
+) -> Result<BTreeMap<String, String>, BuildProblem> {
     let mut built = offered_picks(picks);
     built.retain(|slot, _| !cleared.contains(slot));
+    let player: BTreeSet<String> = built.keys().cloned().collect();
+    if let Err(problems) = derive_hero(CHECK_ID, CHECK_NAME, &built)
+        && let Some(refused) = problems.into_iter().find(|problem| {
+            problem.option_id.is_some()
+                && problem
+                    .group
+                    .as_ref()
+                    .is_some_and(|slot| built.contains_key(slot))
+        })
+    {
+        return Err(refused);
+    }
+    let mut unsettled = None;
     for _ in 0..FILL_ATTEMPTS {
         complete(&mut built, cleared, pick);
         let problems = match derive_hero(CHECK_ID, CHECK_NAME, &built) {
-            Ok(_) => return built,
+            Ok(_) => return Ok(built),
             Err(problems) => problems,
         };
         let problems: Vec<BuildProblem> = problems
@@ -108,18 +101,30 @@ pub fn fill_build(
             .filter(|problem| !left_empty(problem, cleared))
             .collect();
         if problems.is_empty() {
-            return built;
+            return Ok(built);
         }
         for problem in problems {
-            let Some(slot) = problem.group else {
+            let Some(slot) = problem.group.clone() else {
                 continue;
             };
             match slot.as_str() {
                 SPECIES | CLASS | BACKGROUND => {}
                 ABILITY_METHOD => {
                     for ability in Ability::ALL {
-                        built.remove(ability.key());
+                        if !player.contains(ability.key()) {
+                            built.remove(ability.key());
+                        }
                     }
+                }
+                // Only what the fill itself proposed gives way: a slot the player picked stays,
+                // and the rest of its group is filled again.
+                _ if player.contains(&slot) => {
+                    for other in group_slots(&built, &slot) {
+                        if !player.contains(&other) {
+                            built.remove(&other);
+                        }
+                    }
+                    unsettled = Some(problem);
                 }
                 _ => {
                     built.remove(&slot);
@@ -127,10 +132,81 @@ pub fn fill_build(
             }
         }
         built = offered_picks(&built);
+        built.retain(|slot, _| player.contains(slot) || !cleared.contains(slot));
     }
-    let mut fresh = surprise_build(picks, pick);
-    fresh.retain(|slot, _| !cleared.contains(slot));
-    fresh
+    // The player's own picks beyond the three that start a build are never rerolled.
+    let only_the_start = player
+        .iter()
+        .all(|slot| matches!(slot.as_str(), SPECIES | CLASS | BACKGROUND));
+    match unsettled {
+        Some(problem) if !only_the_start => Err(problem),
+        _ => {
+            let mut fresh = surprise_build(picks, pick);
+            fresh.retain(|slot, _| !cleared.contains(slot));
+            Ok(fresh)
+        }
+    }
+}
+
+/// The slots of the group `slot` belongs to, under `built`.
+fn group_slots(built: &BTreeMap<String, String>, slot: &str) -> Vec<String> {
+    build_groups(built)
+        .into_iter()
+        .find(|group| group.slots.iter().any(|asked| asked == slot))
+        .map(|group| group.slots)
+        .unwrap_or_default()
+}
+
+/// The refusal of choosing `option` for `slot` of a build with `picks`, or none when the build asks
+/// for the slot and offers the option. A choice the build does not ask for, or an option the slot
+/// does not offer (an id the rules do not know), is refused as it came and never replaced by a
+/// fill. Only a choice a player has just made is judged here: a pick an earlier pick made stale (a
+/// changed background's) is the fill's to drop.
+pub fn check_choice(
+    picks: &BTreeMap<String, String>,
+    slot: &str,
+    option: &str,
+) -> Result<(), BuildProblem> {
+    let invalid = |sentence: String| BuildProblem {
+        error: crate::local_journey::JourneyRuleError::InvalidChoice,
+        group: Some(slot.to_owned()),
+        option_id: Some(option.to_owned()),
+        sentence,
+    };
+    let groups = build_groups(picks);
+    let Some(group) = groups
+        .iter()
+        .find(|group| group.slots.iter().any(|asked| asked == slot))
+    else {
+        return Err(invalid(format!(
+            "\"{slot}\" is not a choice this build asks for."
+        )));
+    };
+    if group.options.iter().any(|offered| offered.id == option) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "\"{option}\" is not an option for {}.",
+            group.label
+        )))
+    }
+}
+
+/// The refusal of taking back `slot` of a build with `picks`: the build must ask for the slot, as
+/// it must for a pick (`check_choice`), so a cleared set never leaves the build's vocabulary.
+pub fn check_slot(picks: &BTreeMap<String, String>, slot: &str) -> Result<(), BuildProblem> {
+    if build_groups(picks)
+        .iter()
+        .any(|group| group.slots.iter().any(|asked| asked == slot))
+    {
+        return Ok(());
+    }
+    Err(BuildProblem {
+        error: crate::local_journey::JourneyRuleError::InvalidChoice,
+        group: Some(slot.to_owned()),
+        option_id: None,
+        sentence: format!("\"{slot}\" is not a choice this build asks for."),
+    })
 }
 
 /// Whether `problem` is only a slot the player cleared standing empty.
@@ -177,7 +253,16 @@ fn complete(
     cleared: &BTreeSet<String>,
     pick: &mut dyn FnMut(usize) -> usize,
 ) {
-    for (slot, default) in [(ABILITY_METHOD, STANDARD_ARRAY), (CLASS_EQUIPMENT, "a")] {
+    // A quick build takes the class's first kit, by the id its file gives it.
+    let first_kit = built
+        .get(CLASS)
+        .and_then(|id| super::choices::from_option_id(HeroClass::ALL, HeroClass::key, id))
+        .and_then(|class| class.kits().first().map(|kit| kit.id))
+        .unwrap_or("a");
+    for (slot, default) in [
+        (ABILITY_METHOD, STANDARD_ARRAY),
+        (CLASS_EQUIPMENT, first_kit),
+    ] {
         if !cleared.contains(slot) {
             built
                 .entry(slot.to_owned())
@@ -261,14 +346,12 @@ fn propose_scores(built: &mut BTreeMap<String, String>) {
 
 /// Every slot still empty, from the options the build offers, until no group asks for more. A
 /// skill already granted, a value picked in the same group, a feat the background already gives
-/// and that background's Magic Initiate list are passed over, and so is an option "Not in play
-/// yet". A slot in `cleared` is left empty.
+/// and that background's Magic Initiate list are passed over. A slot in `cleared` is left empty.
 fn fill_groups(
     built: &mut BTreeMap<String, String>,
     cleared: &BTreeSet<String>,
     pick: &mut dyn FnMut(usize) -> usize,
 ) {
-    let offers = hero_offers();
     loop {
         let groups = build_groups(built);
         let empty = groups.iter().flat_map(|group| {
@@ -305,11 +388,7 @@ fn fill_groups(
                     && background_feat
                         .and_then(|srd| srd.feat_list)
                         .is_some_and(|list| list.to_lowercase() == *id);
-                !in_group
-                    && !skill_taken
-                    && !feat_repeated
-                    && !list_repeated
-                    && !is_design_only(&offers, &group.id, id)
+                !in_group && !skill_taken && !feat_repeated && !list_repeated
             })
             .collect();
         let Some(value) = choose(&allowed, pick) else {
@@ -338,7 +417,9 @@ fn fill_rank(slot: &str) -> u8 {
         0
     } else if CLASS_SKILLS.contains(&slot) {
         1
-    } else if EXPERTISE.contains(&slot) || PREPARED.contains(&slot) {
+    } else if EXPERTISE.contains(&slot) || PREPARED.contains(&slot) || SKILLED.contains(&slot) {
+        // Skilled's tools exclude what the class and background already train, so they are
+        // picked after the class's own tools.
         3
     } else {
         2

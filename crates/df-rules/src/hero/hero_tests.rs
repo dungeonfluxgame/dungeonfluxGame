@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    CoreSpecies, DesignOnlyReason, FeatureStatus, HeroBackground, HeroClass, HeroSheet,
-    OfferStatus, build_groups, derive_hero, hero_offers, option_id, surprise_build,
+    CoreSpecies, FeatureStatus, HeroClass, HeroSheet, OfferStatus, build_groups, derive_hero,
+    hero_offers, option_id, surprise_build,
 };
 use crate::local_journey::JourneyRuleError;
 
@@ -57,6 +57,9 @@ fn human_fighter() -> BTreeMap<String, String> {
         ("class-equipment", "a"),
         ("background-equipment", "a"),
         ("fighting-style", "defense"),
+        ("mastery-1", "greatsword"),
+        ("mastery-2", "flail"),
+        ("mastery-3", "longsword"),
         ("gaming-set", "dice"),
     ])
 }
@@ -89,6 +92,10 @@ fn dwarf_wizard_without_spells() -> BTreeMap<String, String> {
         ("species", "dwarf"),
         ("class", "wizard"),
         ("background", "sage"),
+        ("background-cantrip-1", "light"),
+        ("background-cantrip-2", "mage-hand"),
+        ("background-spell", "detect-magic"),
+        ("background-casting-ability", "intelligence"),
         ("ability-method", "point-buy"),
         ("strength", "8"),
         ("dexterity", "14"),
@@ -185,11 +192,31 @@ fn a_human_fighter_soldier_on_the_standard_array_has_the_srd_level_one_numbers()
     assert_eq!(sheet.coins_gp, 18);
     assert_eq!(sheet.languages, ["Common", "Dwarvish", "Giant"]);
     assert!(sheet.class_features.contains_key("second_wind"));
+    // Weapon Mastery: the three kinds the Fighter picked (SRD p. 47): the Greatsword (Graze), the
+    // Flail (Sap) and the Longsword (Sap).
+    let masteries: Vec<_> = sheet
+        .weapon_masteries
+        .iter()
+        .map(|mastery| (mastery.id, mastery.mastery))
+        .collect();
+    assert_eq!(
+        masteries,
+        [
+            ("greatsword", "Graze"),
+            ("flail", "Sap"),
+            ("longsword", "Sap")
+        ]
+    );
     assert!(
-        sheet
+        !sheet
             .not_in_play
             .iter()
             .any(|mark| mark.subject == "Weapon Mastery")
+    );
+    assert_eq!(sheet.weapon_proficiencies, ["Simple and Martial weapons"]);
+    assert_eq!(
+        sheet.armor_training,
+        ["Light armor", "Medium armor", "Heavy armor", "Shields"]
     );
 }
 
@@ -210,26 +237,23 @@ fn a_dwarf_wizard_sage_by_point_buy_takes_dwarven_toughness_and_casts_with_intel
     assert_eq!((dagger.ability, dagger.damage.as_str()), ("dex", "1d4+2"));
     assert_eq!(attack(&sheet, "quarterstaff").damage, "1d6-1");
     assert_eq!(sheet.healing.len(), 1);
-    for feature in ["spellcasting", "ritual_adept", "arcane_recovery"] {
-        assert_eq!(
-            sheet.feature_status.get(feature),
-            Some(&FeatureStatus::InPlay),
-            "{feature} is in play"
-        );
-    }
+    assert_eq!(
+        sheet.feature_status.get("spellcasting"),
+        Some(&FeatureStatus::InPlay),
+        "spellcasting is in play"
+    );
     for feature in ["Spellcasting", "Ritual Adept", "Arcane Recovery"] {
         assert!(
             !sheet.not_in_play.iter().any(|mark| mark.subject == feature),
             "{feature} is not marked"
         );
     }
-    // The Sage's Magic Initiate (Wizard) is still not in play.
+    // The Sage's Magic Initiate (Wizard) is cast from the spell list, so it is not marked.
     assert!(
-        sheet
+        !sheet
             .not_in_play
             .iter()
-            .any(|mark| mark.subject == "Magic Initiate"
-                && mark.reason == DesignOnlyReason::NotInPlayYet)
+            .any(|mark| mark.subject == "Magic Initiate")
     );
     assert!(
         sheet
@@ -239,7 +263,7 @@ fn a_dwarf_wizard_sage_by_point_buy_takes_dwarven_toughness_and_casts_with_intel
 }
 
 #[test]
-fn a_barbarian_in_no_armor_has_unarmored_defense_and_keeps_its_other_features_marked() {
+fn a_barbarian_in_no_armor_has_unarmored_defense_and_rage_and_mastery_on_the_sheet() {
     let picks = with(
         without(
             dwarf_wizard_without_spells(),
@@ -249,6 +273,8 @@ fn a_barbarian_in_no_armor_has_unarmored_defense_and_keeps_its_other_features_ma
             ("class", "barbarian"),
             ("class-skill-1", "athletics"),
             ("class-skill-2", "survival"),
+            ("mastery-1", "greataxe"),
+            ("mastery-2", "handaxe"),
         ],
     );
     let sheet = sheet(&picks);
@@ -262,7 +288,8 @@ fn a_barbarian_in_no_armor_has_unarmored_defense_and_keeps_its_other_features_ma
             .iter()
             .any(|mark| mark.subject == "Unarmored Defense")
     );
-    assert!(sheet.not_in_play.iter().any(|mark| mark.subject == "Rage"));
+    assert_eq!(sheet.feature_status["rage"], FeatureStatus::AppliesInCombat);
+    assert!(sheet.class_features.contains_key("weapon_mastery"));
     let greataxe = attack(&sheet, "greataxe");
     assert_eq!(greataxe.damage, "1d12-1");
 }
@@ -294,6 +321,10 @@ fn a_wood_elf_ranger_in_studded_leather_moves_thirty_five_feet() {
         ("alignment", "chaotic-good"),
         ("class-equipment", "a"),
         ("background-equipment", "b"),
+        ("mastery-1", "longbow"),
+        ("mastery-2", "scimitar"),
+        ("prepared-1", "cure-wounds"),
+        ("prepared-2", "goodberry"),
     ]);
     let sheet = sheet(&picks);
     assert_eq!(sheet.speed_feet, Some(35));
@@ -493,84 +524,86 @@ fn every_missing_pick_and_every_pick_not_asked_for_is_a_problem() {
 }
 
 #[test]
-fn a_species_and_background_without_an_admitted_source_derive_with_their_marks() {
-    let picks = picks(&[
-        ("species", "aasimar"),
-        ("class", "cleric"),
-        ("background", "farmer"),
-        ("ability-method", "standard-array"),
-        ("strength", "14"),
-        ("dexterity", "8"),
-        ("constitution", "13"),
-        ("intelligence", "10"),
-        ("wisdom", "15"),
-        ("charisma", "12"),
-        ("class-skill-1", "insight"),
-        ("class-skill-2", "medicine"),
-        ("language-1", "draconic"),
-        ("language-2", "halfling"),
-        ("alignment", "neutral"),
-        ("class-equipment", "a"),
-    ]);
-    let sheet = sheet(&picks);
-    assert_eq!(sheet.speed_feet, None);
-    assert_eq!(sheet.size, None);
-    // No background increase: the scores are the array's.
-    assert_eq!(sheet.ability_scores.wisdom, 15);
-    // Chain Shirt 13 + Dexterity -1, Shield +2.
-    assert_eq!(sheet.armor_class.value, 14);
-    let not_admitted: Vec<_> = sheet
-        .not_in_play
-        .iter()
-        .filter(|mark| mark.reason == DesignOnlyReason::SourceNotAdmitted)
-        .map(|mark| mark.subject.as_str())
-        .collect();
-    assert_eq!(not_admitted, ["Aasimar", "Farmer"]);
-    let increase = with(picks, &[("ability-increase", "one-each")]);
-    assert_eq!(
-        problems(&increase),
-        [(
-            JourneyRuleError::InvalidChoice,
-            Some("ability-increase".to_owned())
-        )]
-    );
-}
-
-#[test]
-fn the_offers_list_every_core_option_with_the_fighter_rogue_and_wizard_in_play() {
+fn a_species_and_background_the_srd_does_not_print_are_not_offered_and_are_refused() {
     let offers = hero_offers();
-    assert_eq!(offers.species.len(), CoreSpecies::ALL.len());
-    assert_eq!(offers.classes.len(), 12);
-    assert_eq!(offers.backgrounds.len(), 16);
-    let playable = |list: &[super::HeroOffer]| {
+    let ids = |list: &[super::HeroOffer]| {
         list.iter()
-            .filter(|offer| offer.status == OfferStatus::Playable)
             .map(|offer| offer.id.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(playable(&offers.classes), ["fighter", "rogue", "wizard"]);
+    // The nine species and the four backgrounds of SRD 5.2.1 (pp. 83-86), every class (pp. 28-82).
     assert_eq!(
-        playable(&offers.backgrounds),
+        ids(&offers.species),
+        [
+            "dragonborn",
+            "dwarf",
+            "elf",
+            "gnome",
+            "goliath",
+            "halfling",
+            "human",
+            "orc",
+            "tiefling"
+        ]
+    );
+    assert_eq!(ids(&offers.classes).len(), 12);
+    assert_eq!(
+        ids(&offers.backgrounds),
         ["acolyte", "criminal", "sage", "soldier"]
     );
-    assert_eq!(playable(&offers.species).len(), 9);
-    let aasimar = offers
-        .species
-        .iter()
-        .find(|offer| offer.id == "aasimar")
-        .expect("the Aasimar is offered");
-    assert!(matches!(
-        aasimar.status,
-        OfferStatus::DesignOnly {
-            reason: DesignOnlyReason::SourceNotAdmitted,
-            ..
-        }
-    ));
+    for list in [&offers.species, &offers.classes, &offers.backgrounds] {
+        assert!(
+            list.iter()
+                .all(|offer| offer.status == OfferStatus::Playable)
+        );
+    }
+    let groups = build_groups(&BTreeMap::new());
+    let offered = |group: &str| -> Vec<String> {
+        groups
+            .iter()
+            .find(|candidate| candidate.id == group)
+            .map(|candidate| {
+                candidate
+                    .options
+                    .iter()
+                    .map(|option| option.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert!(!offered("species").contains(&"aasimar".to_owned()));
+    assert!(!offered("background").contains(&"farmer".to_owned()));
+    let refused = with(
+        human_fighter(),
+        &[("species", "aasimar"), ("background", "farmer")],
+    );
+    let groups_refused: Vec<_> = problems(&refused)
+        .into_iter()
+        .filter(|(error, _)| *error == JourneyRuleError::InvalidChoice)
+        .filter_map(|(_, group)| group)
+        .collect();
+    assert!(groups_refused.contains(&"species".to_owned()));
+    assert!(groups_refused.contains(&"background".to_owned()));
+}
+
+#[test]
+fn every_class_is_offered_playable_at_level_one() {
+    let offers = hero_offers();
+    assert_eq!(offers.classes.len(), HeroClass::ALL.len());
+    assert!(
+        offers
+            .classes
+            .iter()
+            .all(|offer| offer.status == OfferStatus::Playable)
+    );
 }
 
 #[test]
 fn surprise_me_proposes_a_legal_build_for_every_species_and_class() {
-    for species in CoreSpecies::ALL {
+    for species in CoreSpecies::ALL
+        .iter()
+        .filter(|species| species.srd().is_some())
+    {
         for class in HeroClass::ALL {
             for seed in [0_usize, 1, 7, 13] {
                 let mut counter = seed;
@@ -593,21 +626,15 @@ fn surprise_me_proposes_a_legal_build_for_every_species_and_class() {
 }
 
 #[test]
-fn surprise_me_keeps_a_design_only_background_the_player_chose() {
+fn surprise_me_replaces_a_background_the_srd_does_not_print() {
     let start = picks(&[
         ("species", "orc"),
         ("class", "rogue"),
         ("background", "sailor"),
     ]);
     let built = surprise_build(&start, &mut |_| 0);
-    assert_eq!(built.get("background").map(String::as_str), Some("sailor"));
-    let sheet = sheet(&built);
-    assert!(
-        sheet
-            .not_in_play
-            .iter()
-            .any(|mark| mark.subject == HeroBackground::Sailor.title())
-    );
+    assert_eq!(built.get("background").map(String::as_str), Some("acolyte"));
+    sheet(&built);
 }
 
 #[test]
@@ -657,7 +684,8 @@ fn fill_keeps_every_pick_still_offered_and_fills_the_rest() {
         ("class-skill-1", "medicine"),
         ("language-1", "giant"),
     ]);
-    let built = super::fill_build(&start, &Default::default(), &mut |count| count / 2);
+    let built =
+        super::fill_build(&start, &Default::default(), &mut |count| count / 2).expect("fills");
     for (slot, value) in &start {
         assert_eq!(built.get(slot), Some(value), "{slot} is kept");
     }
@@ -665,9 +693,9 @@ fn fill_keeps_every_pick_still_offered_and_fills_the_rest() {
 }
 
 #[test]
-fn fill_lets_a_refused_pick_give_way_and_drops_what_the_build_no_longer_asks() {
-    // Athletics is the Soldier's already; the gaming set and the Fighter's style are not asked of
-    // a Sage Wizard; Strength is not one of the Sage's abilities to raise.
+fn fill_returns_the_refusal_of_a_pick_the_player_made_instead_of_replacing_it() {
+    // Arcana is the Sage's already: the player's own pick is refused, so the fill names the
+    // refusal (its typed error, slot and value) and fills nothing.
     let start = with(
         human_fighter(),
         &[
@@ -676,7 +704,33 @@ fn fill_lets_a_refused_pick_give_way_and_drops_what_the_build_no_longer_asks() {
             ("class-skill-1", "arcana"),
         ],
     );
-    let built = super::fill_build(&start, &Default::default(), &mut |_| 0);
+    let refused = super::fill_build(&start, &Default::default(), &mut |_| 0)
+        .expect_err("the player's refused pick is returned");
+    assert_eq!(
+        refused.error,
+        crate::local_journey::JourneyRuleError::InvalidChoice
+    );
+    assert_eq!(refused.group.as_deref(), Some("class-skill-1"));
+    assert_eq!(refused.option_id.as_deref(), Some("arcana"));
+    assert!(!refused.sentence.is_empty());
+}
+
+#[test]
+fn fill_drops_what_the_build_no_longer_asks_and_fills_the_rest() {
+    // The gaming set and the Fighter's style are not asked of a Sage Wizard; the ability picks the
+    // player never made for the Sage are filled.
+    let start = without(
+        with(
+            human_fighter(),
+            &[
+                ("class", "wizard"),
+                ("background", "sage"),
+                ("class-skill-1", "medicine"),
+            ],
+        ),
+        &["increase-two", "increase-one"],
+    );
+    let built = super::fill_build(&start, &Default::default(), &mut |_| 0).expect("fills");
     let sheet = sheet(&built);
     assert_eq!(sheet.class, "Wizard");
     assert!(!built.contains_key("gaming-set"));
@@ -684,10 +738,6 @@ fn fill_lets_a_refused_pick_give_way_and_drops_what_the_build_no_longer_asks() {
     assert_ne!(
         built.get("increase-two").map(String::as_str),
         Some("strength")
-    );
-    assert_eq!(
-        built.get("human-skill").map(String::as_str),
-        Some("perception")
     );
 }
 
@@ -810,6 +860,9 @@ fn a_fighter_starts_with_the_soldier_and_fighter_kits_priced_and_its_gold_apart(
         ("class-equipment", "a"),
         ("background-equipment", "a"),
         ("fighting-style", "defense"),
+        ("mastery-1", "greatsword"),
+        ("mastery-2", "flail"),
+        ("mastery-3", "longsword"),
         ("gaming-set", "dice"),
     ]
     .into_iter()
@@ -921,7 +974,15 @@ fn a_rogue_doubles_the_proficiency_bonus_of_its_two_expertise_skills_only() {
     );
     assert!(sheet.languages.contains(&"Thieves' Cant".to_owned()));
     assert!(sheet.languages.contains(&"Infernal".to_owned()));
-    assert!(sheet.spellcasting.is_none());
+    // The Tiefling's lineage cantrips are the only spells: granted by the species, with no slots.
+    let casting = sheet.spellcasting.expect("the lineage cantrips are spells");
+    assert!(casting.slots.is_empty());
+    assert!(
+        casting
+            .spells
+            .iter()
+            .all(|spell| spell.source == super::SpellSource::Species)
+    );
 }
 
 #[test]
@@ -1007,11 +1068,24 @@ fn a_wizard_has_its_spell_numbers_cantrips_spellbook_and_two_slots() {
     assert_eq!((casting.save_dc, casting.attack_bonus), (13, 5));
     assert_eq!(casting.prepared_max, 4);
     assert_eq!(casting.slots, [super::SlotCount { level: 1, count: 2 }]);
-    assert_eq!(casting.spells.len(), 9);
+    // Nine different spells; the Sage's Magic Initiate (Wizard) lists its three beside the class's
+    // own, one entry for each source, each with its own casting.
+    let distinct: std::collections::BTreeSet<_> =
+        casting.spells.iter().map(|spell| spell.id).collect();
+    assert_eq!(distinct.len(), 9);
+    assert_eq!(casting.spells.len(), 12);
+    assert_eq!(
+        casting
+            .spells
+            .iter()
+            .filter(|spell| spell.source == super::SpellSource::Feat)
+            .count(),
+        3
+    );
     let cantrips: Vec<_> = casting
         .spells
         .iter()
-        .filter(|spell| spell.level == 0)
+        .filter(|spell| spell.level == 0 && spell.source == super::SpellSource::Class)
         .map(|spell| (spell.id, spell.prepared))
         .collect();
     assert_eq!(
@@ -1021,7 +1095,9 @@ fn a_wizard_has_its_spell_numbers_cantrips_spellbook_and_two_slots() {
     let prepared: Vec<_> = casting
         .spells
         .iter()
-        .filter(|spell| spell.level == 1 && spell.prepared)
+        .filter(|spell| {
+            spell.level == 1 && spell.prepared && spell.source == super::SpellSource::Class
+        })
         .map(|spell| spell.id)
         .collect();
     assert_eq!(
@@ -1222,10 +1298,15 @@ fn a_wizard_casts_a_prepared_spell_with_a_slot_and_a_ritual_from_the_book_withou
         );
     }
     let rogue = sheet(&tiefling_rogue());
+    // A Rogue casts no class spells, but the Tiefling's Thaumaturgy is its own cantrip.
     assert_eq!(
         plan_cast(&rogue, "light", 0, false),
-        Err(CastError::NotACaster)
+        Err(CastError::NotKnown {
+            spell: "light".to_owned()
+        })
     );
+    let thaumaturgy = plan_cast(&rogue, "thaumaturgy", 0, false).expect("a granted cantrip");
+    assert_eq!(thaumaturgy.slot, None);
 }
 
 #[test]
@@ -1263,6 +1344,11 @@ fn the_rogue_and_wizard_kits_are_catalog_items_and_the_spellbook_weighs_three_po
                 assert_eq!(book.unit_weight(), Weight::pounds(3));
                 continue;
             }
+            // A Druidic or Arcane Focus is the catalog's priced staff gear item.
+            if item.name.contains("Focus (Quarterstaff)") {
+                assert!(item.id.ends_with("-staff"), "{}", item.id);
+                assert!(item.price_cp.is_some(), "{} has its SRD price", item.id);
+            }
             assert!(
                 equipment(&item.id).is_some(),
                 "{} is in the catalog",
@@ -1286,13 +1372,15 @@ fn the_rogue_and_wizard_kits_are_catalog_items_and_the_spellbook_weighs_three_po
 }
 
 #[test]
-fn a_thousand_seeded_rolls_never_pick_an_option_not_in_play() {
+fn a_thousand_seeded_rolls_never_pick_an_option_the_srd_does_not_print() {
     let offers = hero_offers();
     let design_only = |list: &[super::HeroOffer], id: Option<&String>| {
-        list.iter()
-            .any(|offer| Some(&offer.id) == id && offer.status != OfferStatus::Playable)
+        !list.iter().any(|offer| Some(&offer.id) == id)
     };
-    let classes = ["fighter", "rogue", "wizard"];
+    let classes: Vec<String> = HeroClass::ALL
+        .iter()
+        .map(|class| option_id(class.key()))
+        .collect();
     for seed in 0..1_000_usize {
         let mut counter = seed;
         let mut pick = |count: usize| {
@@ -1301,11 +1389,11 @@ fn a_thousand_seeded_rolls_never_pick_an_option_not_in_play() {
                 .wrapping_add(1_442_695_040_888_963_407);
             (counter >> 33) % count
         };
-        let start = picks(&[("class", classes[seed % classes.len()])]);
+        let start = picks(&[("class", &classes[seed % classes.len()])]);
         let rolled = if seed % 2 == 0 {
             surprise_build(&BTreeMap::new(), &mut pick)
         } else {
-            super::fill_build(&start, &Default::default(), &mut pick)
+            super::fill_build(&start, &Default::default(), &mut pick).expect("fills")
         };
         assert!(
             !design_only(&offers.species, rolled.get("species")),
@@ -1320,13 +1408,15 @@ fn a_thousand_seeded_rolls_never_pick_an_option_not_in_play() {
             "seed {seed}: {rolled:?}"
         );
         derive_hero("hero-1", "Brin", &rolled).expect("a legal build");
-        let book: Vec<_> = super::slots::SPELLBOOK
-            .iter()
-            .filter_map(|slot| rolled.get(*slot))
-            .collect();
-        for slot in super::slots::PREPARED {
-            if let Some(spell) = rolled.get(slot) {
-                assert!(book.contains(&spell), "seed {seed}: {spell} is in the book");
+        if rolled.get("class").map(String::as_str) == Some("wizard") {
+            let book: Vec<_> = super::slots::SPELLBOOK
+                .iter()
+                .filter_map(|slot| rolled.get(*slot))
+                .collect();
+            for slot in super::slots::PREPARED {
+                if let Some(spell) = rolled.get(slot) {
+                    assert!(book.contains(&spell), "seed {seed}: {spell} is in the book");
+                }
             }
         }
     }
@@ -1337,7 +1427,7 @@ fn fill_leaves_a_slot_the_player_cleared_empty_and_fills_the_rest() {
     let cleared: std::collections::BTreeSet<String> =
         ["cantrip-2".to_owned(), "spellbook-4".to_owned()].into();
     let start = without(dwarf_wizard(), &["cantrip-2", "spellbook-4", "prepared-1"]);
-    let filled = super::fill_build(&start, &cleared, &mut |count| count / 2);
+    let filled = super::fill_build(&start, &cleared, &mut |count| count / 2).expect("fills");
     assert!(!filled.contains_key("cantrip-2"));
     assert!(!filled.contains_key("spellbook-4"));
     // A slot the player never cleared is filled, and every other pick is kept.
@@ -1358,4 +1448,117 @@ fn fill_leaves_a_slot_the_player_cleared_empty_and_fills_the_rest() {
             ),
         ]
     );
+}
+
+#[test]
+fn a_spell_two_sources_grant_keeps_both_rows_and_a_cast_names_the_grant_it_uses() {
+    use super::SpellSource::{Class, Feat};
+    let sheet = sheet(&dwarf_wizard());
+    let casting = sheet.spellcasting.as_ref().expect("a Wizard casts");
+    // A spell both the class's spellbook and the Sage's Magic Initiate (Wizard) grant.
+    let shared = casting
+        .spells
+        .iter()
+        .filter(|spell| spell.level == 1 && spell.source == Feat)
+        .map(|spell| spell.id)
+        .find(|id| casting.grants(id).any(|grant| grant.source == Class))
+        .expect("a level 1 spell granted twice");
+    let sources: Vec<_> = casting.grants(shared).map(|grant| grant.source).collect();
+    assert_eq!(sources.len(), 2, "one row for each source: {sources:?}");
+    assert!(sources.contains(&Class) && sources.contains(&Feat));
+    let feat = casting
+        .grants(shared)
+        .find(|grant| grant.source == Feat)
+        .unwrap();
+    // The feat's grant pays with its free use and no slot; its button names the feat.
+    let free = super::plan_cast_from(&sheet, shared, 1, false, Some("feat"), &|_| true)
+        .expect("the feat's grant casts");
+    assert_eq!((free.slot, free.feature), (None, feat.free_use));
+    assert_eq!(free.ability, feat.ability);
+    // The class's grant never spends the feat's free use, even when one is left.
+    let class = super::plan_cast_from(&sheet, shared, 1, false, Some("class"), &|_| true);
+    match class {
+        // Prepared in the class: a slot pays. Only in the spellbook: not prepared.
+        Ok(plan) => assert_eq!((plan.feature, plan.slot), (None, Some(1))),
+        Err(super::CastError::NotPrepared { .. }) => {}
+        Err(other) => panic!("the class row is cast with a slot or not prepared: {other}"),
+    }
+    // A grant the hero does not have is not known.
+    assert!(matches!(
+        super::plan_cast_from(&sheet, shared, 1, false, Some("species"), &|_| true),
+        Err(super::CastError::NotKnown { .. })
+    ));
+}
+
+#[test]
+fn a_choice_the_build_does_not_offer_is_refused_as_it_came_and_never_filled_over() {
+    let start = dwarf_wizard();
+    // An id the rules do not know for a cantrip slot, and a slot the build does not ask for.
+    let unknown = super::check_choice(&start, "cantrip-1", "no-such-cantrip")
+        .expect_err("an unknown option is refused");
+    assert_eq!(unknown.group.as_deref(), Some("cantrip-1"));
+    assert_eq!(unknown.option_id.as_deref(), Some("no-such-cantrip"));
+    assert!(unknown.sentence.contains("no-such-cantrip"));
+    let unasked = super::check_choice(&start, "fighting-style", "defense")
+        .expect_err("a slot a Wizard is not asked");
+    assert_eq!(unasked.group.as_deref(), Some("fighting-style"));
+    // An offered option passes.
+    assert!(super::check_choice(&start, "cantrip-1", "light").is_ok());
+    // The player's own picks stay while the fill settles what it proposed.
+    let built = super::fill_build(&start, &Default::default(), &mut |count| count / 2)
+        .expect("a legal fill");
+    for (slot, value) in &start {
+        assert_eq!(built.get(slot), Some(value), "{slot} is kept");
+    }
+}
+
+#[test]
+fn skilled_refuses_the_same_tool_twice_and_offers_the_srd_tools() {
+    let mut built = human_fighter();
+    built.insert("versatile".to_owned(), "skilled".to_owned());
+    let groups = build_groups(&built);
+    let skilled = groups
+        .iter()
+        .find(|group| group.id == "skilled")
+        .expect("Skilled asks for three");
+    for tool in [
+        "disguise-kit",
+        "forgery-kit",
+        "navigators-tools",
+        "poisoners-kit",
+        "dragonchess-set",
+        "playing-card-set",
+        "herbalism-kit",
+        "lute",
+    ] {
+        assert!(
+            skilled.options.iter().any(|option| option.id == tool),
+            "{tool} is offered"
+        );
+    }
+    let twice = with(
+        built,
+        &[
+            ("skilled-1", "disguise-kit"),
+            ("skilled-2", "disguise-kit"),
+            ("skilled-3", "forgery-kit"),
+        ],
+    );
+    let found = problems(&twice);
+    assert!(
+        found.contains(&(
+            crate::local_journey::JourneyRuleError::InvalidChoice,
+            Some("skilled-2".to_owned())
+        )),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn taking_back_a_slot_needs_a_slot_the_build_asks_for() {
+    let start = dwarf_wizard();
+    assert!(super::check_slot(&start, "cantrip-1").is_ok());
+    let refused = super::check_slot(&start, "no-such-slot").expect_err("not a slot");
+    assert_eq!(refused.group.as_deref(), Some("no-such-slot"));
+    assert!(super::check_slot(&start, "fighting-style").is_err());
 }

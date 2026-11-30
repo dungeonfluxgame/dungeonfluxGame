@@ -6,11 +6,12 @@
 //! events and views in the turn's result. Then one checkpoint is written (`save`). Only after the
 //! write succeeds do the copy become the committed table, the staged events reach the log, each
 //! input finish in the queue, each narration get asked for, each committed resource request go to
-//! the broker, and each report carry the commit's id and the sender's view. A write that fails or
-//! misses its deadline fails the whole batch: the copy, the staged events and the views are
-//! dropped, every input ends `declined` with code `table_busy` and its operation id is released so
-//! the same id may be sent again (H.4), and a `COMMIT failed` line names the cause. A batch whose
-//! table is unchanged writes nothing.
+//! the broker, and each report carry the commit's id and the sender's view. A write the store did
+//! not take (`NotCommitted`, or `Rejected` for good) fails the whole batch: the copy, the staged
+//! events and the views are dropped, every input ends `declined` with code `table_busy` and its
+//! operation id is released so the same id may be sent again (H.4), and a `COMMIT failed` or
+//! `COMMIT rejected` line names the cause. A write whose outcome is unknown faults the owner
+//! instead and publishes nothing (`wait`). A batch whose table is unchanged writes nothing.
 
 use df_table::envelope::{EngineInput, InputOrigin, PlayerInput, ProposalOrigin};
 use df_table::event::{FailureCause, TableEvent};
@@ -21,26 +22,30 @@ use df_table::pipeline::{PipelineTable, TurnResult};
 use df_table::private_data::LengthClass;
 
 use crate::engine::audit::EngineAudit;
-use crate::engine::commit::CommitError;
+use crate::engine::commit::CheckpointError;
+use crate::engine::fence::FenceClaim;
 use crate::engine::labels::sender_label;
 use crate::engine::limits::MAXIMUM_RECENT_TURNS;
 use crate::engine::projection_adapter::sender_view;
 use crate::engine::report::{CommitDisposition, EngineError, ServedReply, TurnReport};
 use crate::engine::request::QueueControl;
-use crate::engine::turn::{TurnContext, machine_state, run_turn};
+use crate::engine::turn::{machine_state, run_turn};
 
 use super::Owner;
+use super::save::WriteEnd;
 
 /// What a turn that could not be saved reads as to the seat (H.4).
 const NOT_SAVED_READOUT: &str = "Could not save that. Try again.";
+/// What a turn the store will never take reads as: trying again does not help.
+const NOT_SAVABLE_READOUT: &str = "That cannot be saved.";
 
-struct PendingTurn {
-    served: ServedInput,
-    result: TurnResult,
+pub(super) struct PendingTurn {
+    pub(super) served: ServedInput,
+    pub(super) result: TurnResult,
     machine_before: (String, String),
     machine_after: (String, String),
     /// What the sending seat is shown after this input, held until the batch is saved.
-    view: Option<serde_json::Value>,
+    pub(super) view: Option<serde_json::Value>,
     /// How long the input's step took on the owner's clock.
     step_ms: u64,
 }
@@ -51,14 +56,17 @@ pub(super) enum BatchEnd {
     /// Nothing was waiting that could be served.
     Empty,
     Committed,
-    /// The commit failed and the owner is backing off.
+    /// The commit failed and the owner is backing off, or the store refused it for good.
     Failed,
+    /// The owner faulted: nothing was published and the host is ending.
+    Faulted,
     /// The owner is backing off from an earlier failure and started no batch.
     BackingOff,
 }
 
 impl Owner {
-    /// Serves batches until nothing is waiting or a commit fails.
+    /// Serves batches until nothing is waiting or a commit fails, with the reads that arrived
+    /// served between any two of them.
     pub(super) fn drain(&mut self) -> Vec<TurnReport> {
         let mut all = Vec::new();
         loop {
@@ -67,6 +75,7 @@ impl Owner {
             if end != BatchEnd::Committed {
                 break;
             }
+            self.serve_reads();
         }
         all
     }
@@ -91,6 +100,9 @@ impl Owner {
                 ("step", self.run_batch(count).0)
             }
         };
+        if self.fault.is_some() {
+            return Err(self.fault_error());
+        }
         self.audit(EngineAudit::Queue {
             verb,
             served: turns.len(),
@@ -211,8 +223,7 @@ impl Owner {
         // changes the notices and readouts and nothing a restart must keep, so it writes none and
         // the views are saved with the next checkpoint.
         if working.durable_hash() == self.committed.durable_hash() {
-            self.committed = working;
-            self.audit(EngineAudit::NothingToCommit { inputs });
+            self.publish_unchanged(working, inputs);
             let reports = self.release(pending, &CommitDisposition::NothingToCommit);
             return (reports, BatchEnd::Committed);
         }
@@ -223,8 +234,9 @@ impl Owner {
         let last_turn = pending
             .last()
             .map_or(self.queue.last_turn_seq(), |turn| turn.served.turn_seq);
-        match self.commit_world(working, inputs, staged, last_turn) {
-            Ok(saved) => {
+        match self.commit_world(working, &FenceClaim::none(), inputs, staged, last_turn) {
+            WriteEnd::Committed { saved, table } => {
+                self.publish_committed(*table, &saved, inputs);
                 let disposition = CommitDisposition::Committed {
                     id: saved.commit.get(),
                 };
@@ -232,97 +244,37 @@ impl Owner {
                 self.issue_committed_requests();
                 (reports, BatchEnd::Committed)
             }
-            Err(error) => (self.fail_batch(pending, error), BatchEnd::Failed),
+            WriteEnd::NotCommitted(cause) => (
+                self.fail_batch(pending, CommitDisposition::Failed { cause }),
+                BatchEnd::Failed,
+            ),
+            WriteEnd::Rejected(cause) => (
+                self.fail_batch(pending, CommitDisposition::Rejected { cause }),
+                BatchEnd::Failed,
+            ),
+            // An engine batch claims no fence, so a fenced verdict cannot come back for it.
+            WriteEnd::Fenced(_) => (
+                self.fail_batch(
+                    pending,
+                    CommitDisposition::Rejected {
+                        cause: CheckpointError::CommitMismatch,
+                    },
+                ),
+                BatchEnd::Failed,
+            ),
+            WriteEnd::Faulted => (Vec::new(), BatchEnd::Faulted),
         }
-    }
-
-    /// Sends to the broker the resource requests the commit recorded, each under the correlation
-    /// of the input that asked, and tells the rules owner which reservations the commit released.
-    /// A refused batch leaves no request at the broker and releases nothing, which is why this
-    /// waits for the commit.
-    fn issue_committed_requests(&mut self) {
-        let ctx = TurnContext {
-            registry: &self.registry,
-            catalog: &self.catalog,
-            settings: &self.config.settings,
-            limits: &self.config.limits,
-            adapters: &self.adapters,
-            sink: &*self.sink,
-            machine_surface: self.config.story,
-        };
-        let committed = &mut self.committed;
-        // A pipeline that cannot be built was reported when the batch ran.
-        let _ = ctx.with_pipeline(|pipeline| pipeline.issue_requests(committed));
-    }
-
-    /// Ends every input of a batch that was saved: its staged events reach the log, the queue
-    /// frees its seat, a narration is asked for, a result of the broker that no machine takes is
-    /// dropped, and the report carries the commit and the view.
-    fn release(
-        &mut self,
-        pending: Vec<PendingTurn>,
-        disposition: &CommitDisposition,
-    ) -> Vec<TurnReport> {
-        let mut reports = Vec::with_capacity(pending.len());
-        for turn in pending {
-            turn.result.release_events(&*self.sink);
-            self.end_in_queue(&turn.served, turn.result.record.outcome);
-            self.audit_served(&turn, turn.result.record.outcome);
-            self.take_unconsumed_result(&turn.served);
-            let narration = self.narrate(&turn);
-            let mut report = turn_report(&turn, disposition, self.revision(), narration);
-            report.view = turn.view;
-            reports.push(report);
-        }
-        self.remember_turns(&reports);
-        reports
-    }
-
-    /// A resource result no machine consumes yet is taken out of the broker, so it is not kept for
-    /// nobody (the broker's own line says how the request ended).
-    fn take_unconsumed_result(&self, served: &ServedInput) {
-        if let InputOrigin::Engine(EngineInput::ResourceResult { handle, .. }) =
-            served.envelope.origin()
-        {
-            // A request that failed has no result to take.
-            let _ = self.adapters.broker.hub.take_result(*handle);
-        }
-    }
-
-    /// NARRATE: after the commit, for a turn that asked for it. The narrator answers and the
-    /// pipeline qualifies the answer against the clock; it never changes game state.
-    fn narrate(&mut self, turn: &PendingTurn) -> Option<LengthClass> {
-        let job = turn.result.narration_job.as_ref()?;
-        let shown_at_ms = self.now_ms();
-        let answer = self
-            .adapters
-            .narrator
-            .narrate(job.correlation, &job.committed);
-        let ctx = TurnContext {
-            registry: &self.registry,
-            catalog: &self.catalog,
-            settings: &self.config.settings,
-            limits: &self.config.limits,
-            adapters: &self.adapters,
-            sink: &*self.sink,
-            machine_surface: self.config.story,
-        };
-        let committed = &mut self.committed;
-        let attached = ctx
-            .with_pipeline(|pipeline| {
-                pipeline.attach_narration(committed, job, shown_at_ms, answer)
-            })
-            .ok()
-            .flatten();
-        attached.map(|narration| LengthClass::of_length(narration.expose().chars().count()))
     }
 
     /// Fails a whole batch whose commit did not happen (`commit_world` has counted it, audited it
     /// and started the backoff): its staged events, views and table are dropped, each input ends
-    /// refused `table_busy`, and its operation id is released, so the same id sent again is a new
-    /// operation (H.4).
-    fn fail_batch(&mut self, pending: Vec<PendingTurn>, error: CommitError) -> Vec<TurnReport> {
-        let disposition = CommitDisposition::Failed(error);
+    /// refused, and its operation id is released so the same id sent again is a new operation
+    /// (H.4), except after a final refusal (`Rejected`), which keeps the id remembered as declined.
+    fn fail_batch(
+        &mut self,
+        pending: Vec<PendingTurn>,
+        disposition: CommitDisposition,
+    ) -> Vec<TurnReport> {
         let now_ms = self.now_ms();
         // The dice the refused inputs drew are provisional until a commit: they go back to the
         // source, newest input first, so the same ids sent again meet the same values (H.3).
@@ -336,10 +288,16 @@ impl Owner {
                 turn.served.envelope.operation_id(),
             );
             // The owner served this input a moment ago and nothing else runs in between, so the
-            // queue still knows it and releasing it cannot be refused.
-            let _ = self
-                .queue
-                .release(sender, operation, FailureCause::Unavailable, now_ms);
+            // queue still knows it and neither call can be refused. A refusal the store will
+            // never take back is final: the id stays remembered as declined, so it is not run
+            // again. A transient one frees the id for a retry.
+            if matches!(disposition, CommitDisposition::Rejected { .. }) {
+                let _ = self.queue.finish(sender, operation, OutcomeKind::Declined);
+            } else {
+                let _ = self
+                    .queue
+                    .release(sender, operation, FailureCause::Unavailable, now_ms);
+            }
             self.sink.record(&TableEvent::InputDeclined {
                 scope: TableScope::of_table(self.config.table),
                 correlation: turn.served.correlation(),
@@ -349,7 +307,11 @@ impl Owner {
             let mut report = turn_report(&turn, &disposition, self.revision(), None);
             report.outcome = OutcomeKind::Declined;
             report.decline = Some(DeclineCode::TableBusy);
-            report.readout = NOT_SAVED_READOUT.to_owned();
+            report.readout = match disposition {
+                CommitDisposition::Rejected { .. } => NOT_SAVABLE_READOUT,
+                _ => NOT_SAVED_READOUT,
+            }
+            .to_owned();
             report.machine_after = report.machine_before.clone();
             report.state_after = report.state_before.clone();
             report.effects = 0;
@@ -362,7 +324,7 @@ impl Owner {
 
     /// The `ENGINE served` line of a turn whose batch was saved or failed: how long it waited in
     /// its lane, how long its step took and how it ended.
-    fn audit_served(&self, turn: &PendingTurn, outcome: OutcomeKind) {
+    pub(super) fn audit_served(&self, turn: &PendingTurn, outcome: OutcomeKind) {
         self.audit(EngineAudit::Served {
             operation: turn.served.envelope.operation_id(),
             waited_ms: turn.served.waited_ms,
@@ -371,7 +333,7 @@ impl Owner {
         });
     }
 
-    fn end_in_queue(&mut self, served: &ServedInput, outcome: OutcomeKind) {
+    pub(super) fn end_in_queue(&mut self, served: &ServedInput, outcome: OutcomeKind) {
         let sender = served.envelope.sender();
         // The owner served this input a moment ago and nothing else runs in between, so the queue
         // still knows it and ending it cannot be refused.
@@ -382,7 +344,7 @@ impl Owner {
 
     /// Keeps the report for `queue show`, without its view: the list is bounded by count, not by
     /// size, and a view is only what the answer to the sender carries.
-    fn remember_turns(&mut self, reports: &[TurnReport]) {
+    pub(super) fn remember_turns(&mut self, reports: &[TurnReport]) {
         self.recent_turns
             .extend(reports.iter().map(|report| TurnReport {
                 view: None,
@@ -420,7 +382,7 @@ fn action_of(served: &ServedInput, result: &TurnResult) -> Option<String> {
     }
 }
 
-fn turn_report(
+pub(super) fn turn_report(
     turn: &PendingTurn,
     disposition: &CommitDisposition,
     revision: u64,

@@ -1,0 +1,183 @@
+{
+  "content": "srd-backgrounds",
+  "source": "SRD 5.2.1 (CC-BY-4.0): development/rules-sources/srd-5.2.1-en.pdf, Backgrounds, p. 83",
+  "revision": 1,
+  "gold_choice_b_gp": 50,
+  "backgrounds": [
+    {
+      "id": "acolyte",
+      "abilities": [
+        "intelligence",
+        "wisdom",
+        "charisma"
+      ],
+      "feat": "magic_initiate",
+      "feat_list": "Cleric",
+      "skills": [
+        "insight",
+        "religion"
+      ],
+      "tool": "calligraphers_supplies",
+      "kit": {
+        "weapons": [],
+        "gear": [
+          {
+            "name": "Calligrapher's Supplies",
+            "count": 1
+          },
+          {
+            "name": "Book (prayers)",
+            "count": 1
+          },
+          {
+            "name": "Holy Symbol",
+            "count": 1
+          },
+          {
+            "name": "Parchment (sheets)",
+            "count": 10
+          },
+          {
+            "name": "Robe",
+            "count": 1
+          }
+        ],
+        "gold_gp": 8
+      }
+    },
+    {
+      "id": "criminal",
+      "abilities": [
+        "dexterity",
+        "constitution",
+        "intelligence"
+      ],
+      "feat": "alert",
+      "feat_list": null,
+      "skills": [
+        "sleight_of_hand",
+        "stealth"
+      ],
+      "tool": "thieves_tools",
+      "kit": {
+        "weapons": [
+          {
+            "id": "dagger",
+            "count": 2
+          }
+        ],
+        "gear": [
+          {
+            "name": "Thieves' Tools",
+            "count": 1
+          },
+          {
+            "name": "Crowbar",
+            "count": 1
+          },
+          {
+            "name": "Pouch",
+            "count": 2
+          },
+          {
+            "name": "Traveler's Clothes",
+            "count": 1
+          }
+        ],
+        "gold_gp": 16
+      }
+    },
+    {
+      "id": "sage",
+      "abilities": [
+        "constitution",
+        "intelligence",
+        "wisdom"
+      ],
+      "feat": "magic_initiate",
+      "feat_list": "Wizard",
+      "skills": [
+        "arcana",
+        "history"
+      ],
+      "tool": "calligraphers_supplies",
+      "kit": {
+        "weapons": [
+          {
+            "id": "quarterstaff",
+            "count": 1
+          }
+        ],
+        "gear": [
+          {
+            "name": "Calligrapher's Supplies",
+            "count": 1
+          },
+          {
+            "name": "Book (history)",
+            "count": 1
+          },
+          {
+            "name": "Parchment (sheets)",
+            "count": 8
+          },
+          {
+            "name": "Robe",
+            "count": 1
+          }
+        ],
+        "gold_gp": 8
+      }
+    },
+    {
+      "id": "soldier",
+      "abilities": [
+        "strength",
+        "dexterity",
+        "constitution"
+      ],
+      "feat": "savage_attacker",
+      "feat_list": null,
+      "skills": [
+        "athletics",
+        "intimidation"
+      ],
+      "tool": "gaming_set",
+      "kit": {
+        "weapons": [
+          {
+            "id": "spear",
+            "count": 1
+          },
+          {
+            "id": "shortbow",
+            "count": 1
+          }
+        ],
+        "gear": [
+          {
+            "name": "Arrows",
+            "count": 20
+          },
+          {
+            "chosen_tool": true,
+            "count": 1
+          },
+          {
+            "name": "Healer's Kit",
+            "count": 1
+          },
+          {
+            "name": "Quiver",
+            "count": 1
+          },
+          {
+            "name": "Traveler's Clothes",
+            "count": 1
+          }
+        ],
+        "gold_gp": 14
+      }
+    }
+  ]
+}

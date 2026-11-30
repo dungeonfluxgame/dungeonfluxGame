@@ -185,13 +185,14 @@ async fn open() {
     let Some(studio) = value(get::<LookStudioView>(PLAY_LOOK).await).await else {
         return;
     };
-    let going_on = studio.lock.is_none() && !studio.versions.is_empty();
+    // A hero of the seat that is not locked in yet reopens its own studio, with or without a
+    // version made; with no such hero (or a locked one) the player starts a new one.
+    let open_hero = studio.lock.is_none();
     change(|page| page.studio = Some(studio));
-    if going_on {
-        load_controls().await;
-    } else {
-        start_form().await;
+    if open_hero && load_controls().await {
+        return;
     }
+    start_form().await;
 }
 
 /// The start form of a new hero: what it may be started as.
@@ -204,14 +205,17 @@ async fn start_form() {
     }
 }
 
-/// The controls of the seat's hero, and the draft the browser kept for that hero.
-async fn load_controls() {
-    if let Some(controls) = value(get::<LookControls>(PLAY_LOOK_CONTROLS).await).await {
-        change(|page| {
-            page.draft = kept_draft(controls.hero);
-            page.controls = Some(controls);
-        });
-    }
+/// The controls of the seat's hero, and the draft the browser kept for that hero; whether the
+/// seat has such a hero.
+async fn load_controls() -> bool {
+    let Ok(controls) = get::<LookControls>(PLAY_LOOK_CONTROLS).await else {
+        return false;
+    };
+    change(|page| {
+        page.draft = kept_draft(controls.hero);
+        page.controls = Some(controls);
+    });
+    true
 }
 
 fn field(id: &str) -> Option<Element> {

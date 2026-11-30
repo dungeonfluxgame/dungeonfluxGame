@@ -228,10 +228,10 @@ Open items of P2 (owner, 2026-11-16):
 - **Creation stays host-driven.** It is not a registered engine machine between the lobby and
   explore yet: `MachineInput::Intent` carries an action id only, and a pick needs a slot and an
   option. The host drives `CreationTable` directly until intents carry a payload.
-- **Marked gaps, not offered yet:** random generation (4d6, needs the dice port); Skilled's tool
-  choices (Skilled picks three skills only); Weapon Mastery picks (marked "Not in play yet");
-  Divine Order and Primal Order (marked with their class's features); the evil alignments (the
-  build offers the six of `ALIGNMENTS`).
+- **Marked gaps, not offered yet:** random generation (4d6, needs the dice port); the evil
+  alignments (the build offers the six of `ALIGNMENTS`). Skilled offers skills and tools, and
+  Weapon Mastery, Divine Order and Primal Order are offered picks; the level 1 mechanics with no
+  hosted effect are listed in `planning/rules-coverage.md` (tracked level 1 creation gaps).
 - **Public story** stays empty until P3's generated backstory (story cards superseded 2026-11-29; see planning/pre-combat-play.md).
 
 ### P3. Creation screens on the phone

@@ -19,12 +19,13 @@ use serde::Serialize;
 
 use super::operations::{change, get as get_owner, history, list, move_between, price, set};
 use super::request::{
-    AddRequest, BatchRequest, Changed, HistoryQuery, InventoryError, OwnerQuery, PayRequest,
-    PriceRequest, SetRequest, TakeRequest, TillRequest, TransferRequest,
+    AddRequest, BatchRequest, HistoryQuery, OwnerQuery, PayRequest, PriceRequest, TakeRequest,
+    TillRequest, TransferRequest,
 };
+use super::request::{Changed, InventoryError, SetRequest};
 use super::screen::{self, ShowRequest, follow};
 use super::store::inventory_directory;
-use super::{InventoryChange, OwnerKind};
+use super::{InventoryChange, InventoryItem, OwnerKind};
 use crate::blocking::run_blocking;
 use crate::dev_http::{parse_body, read_query, reply};
 use crate::state::AppState;
@@ -155,39 +156,67 @@ async fn record_set(app: &AppState, changed: &Changed) {
 
 /// Makes `owner`'s whole inventory an empty one of `kind` through the inventory's one set (as
 /// `world inventory set <owner> <kind>` with no items does), made when it is new: a fresh
-/// journey's bag, before its starting kit goes in. One `INVENTORY reset owner= kind=
-/// items_before=` line (the items held before, none for a new owner), and the set's `WORLD
-/// inventory_set` line.
+/// journey's bag, before its starting kit goes in. Only when `may_reset` allows what the owner
+/// holds at that moment (its held items, none for a new owner), read in the same step as the set:
+/// answers whether it was reset, and a bag `may_reset` refuses is left as it is. One `INVENTORY
+/// reset owner= kind= items_before=` line (the items held before, none for a new owner), and the
+/// set's `WORLD inventory_set` line.
 pub(crate) async fn reset_owner(
     app: &AppState,
     owner: &str,
     kind: OwnerKind,
-) -> Result<(), InventoryError> {
+    may_reset: impl FnOnce(&[InventoryItem]) -> bool + Send + 'static,
+) -> Result<bool, InventoryError> {
     let directory = inventory_directory(app);
     let request = SetRequest {
         owner: owner.to_owned(),
         kind,
         items: Vec::new(),
     };
-    let (before, changed) = run_blocking(
+    let reset = run_blocking(
         move || {
-            let before = match get_owner(&directory, &request.owner) {
-                Ok(view) => view.inventory.held().count(),
-                Err(InventoryError::UnknownOwner { .. }) => 0,
+            let held: Vec<InventoryItem> = match get_owner(&directory, &request.owner) {
+                Ok(view) => view.inventory.held().cloned().collect(),
+                Err(InventoryError::UnknownOwner { .. }) => Vec::new(),
                 Err(error) => return Err(error),
             };
-            set(&directory, request).map(|changed| (before, changed))
+            if !may_reset(&held) {
+                return Ok(None);
+            }
+            set(&directory, request).map(|changed| Some((held.len(), changed)))
         },
         InventoryError::Stopped,
     )
     .await?;
+    let Some((before, changed)) = reset else {
+        return Ok(false);
+    };
     app.record_line(format!(
         "INVENTORY reset owner={} kind={} items_before={before}",
         super::logged_id(owner),
         kind.key()
     ));
     record_set(app, &changed).await;
-    Ok(())
+    Ok(true)
+}
+
+/// The items `owner` holds now; none for an owner not made yet. A store that cannot be read is its
+/// refusal, never an empty bag.
+pub(crate) async fn held_items(
+    app: &AppState,
+    owner: &str,
+) -> Result<Vec<InventoryItem>, InventoryError> {
+    let directory = inventory_directory(app);
+    let owner = owner.to_owned();
+    run_blocking(
+        move || match get_owner(&directory, &owner) {
+            Ok(view) => Ok(view.inventory.held().cloned().collect()),
+            Err(InventoryError::UnknownOwner { .. }) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        },
+        InventoryError::Stopped,
+    )
+    .await
 }
 
 /// Runs `changes` on the owner and records what they came to.

@@ -18,7 +18,6 @@
 //! something ends it.
 
 use std::num::NonZeroU128;
-use std::sync::mpsc::Receiver;
 
 use df_table::envelope::{
     EngineInput, InputEnvelope, PlayerInput, ProposalOrigin, ProposerRef, TimerName, UtteranceId,
@@ -34,13 +33,15 @@ use df_table::ports::ActionId;
 use df_table::private_data::PlayerText;
 
 use crate::engine::audit::{EngineAudit, SubmitResult};
+use crate::engine::fence::{DeliveryFilter, Recipient};
 use crate::engine::labels::sender_label;
 use crate::engine::limits::MAXIMUM_RECENT_SUBMISSIONS;
 use crate::engine::report::{
-    EngineError, RefusalCause, RefusalReport as RefusalView, SubmissionReport, SubmitReply,
-    TurnReport,
+    CommitDisposition, EngineError, RefusalCause, RefusalReport as RefusalView, SubmissionReport,
+    SubmitReply, TurnReport,
 };
 use crate::engine::request::{InputBody, InputRequest};
+use df_table::outcome::OutcomeKind;
 
 use super::{Command, Owner, Reply, STATUS_IN_PROGRESS, STATUS_QUEUED, answer};
 
@@ -66,8 +67,21 @@ fn invalid_name(text: &str) -> EngineError {
 /// The line a seat reads when its input was aimed at a machine that a hand-off replaced.
 const STALE_MACHINE_DETAIL: &str = "That offer belongs to a scene that has moved on.";
 
-/// A submit that was admitted or refused, waiting for its turns and its answer.
-type Waiting = (SubmissionReport, Reply<SubmitReply>);
+/// A submit that was admitted or refused, waiting for its turns and its answer, and the seat the
+/// answer is for when it is for one.
+type Waiting = (SubmissionReport, Reply<SubmitReply>, Option<SeatId>);
+
+/// The seat an input's answer is shown to: the sender of a seat's input, nobody for the engine's.
+fn recipient_of(input: &InputBody) -> Option<SeatId> {
+    match input {
+        InputBody::Tap { seat, .. }
+        | InputBody::Text { seat, .. }
+        | InputBody::Say { seat, .. }
+        | InputBody::Private { seat, .. }
+        | InputBody::Pause { seat } => Some(SeatId::new(*seat)),
+        InputBody::Timer { .. } | InputBody::Proposal { .. } => None,
+    }
+}
 
 impl Owner {
     /// A submit to an owner that is holding: it is admitted and nothing is served.
@@ -75,7 +89,12 @@ impl Owner {
         &mut self,
         request: InputRequest,
     ) -> Result<SubmitReply, EngineError> {
+        let recipient = recipient_of(&request.input);
         let submission = self.admit_request(request)?;
+        if let Some(seat) = recipient {
+            DeliveryFilter::admits(Recipient::Seat(seat), &self.fence)
+                .map_err(|reason| EngineError::Withheld { reason })?;
+        }
         Ok(SubmitReply {
             submission,
             turns: Vec::new(),
@@ -83,56 +102,104 @@ impl Owner {
     }
 
     /// Collects `first` and every submit waiting behind it into one batch, serves it, writes one
-    /// commit, and answers each. A read is answered where it stands; the first command that
-    /// changes something ends the collection and is returned to be handled next.
-    pub(super) fn serve_submits(
-        &mut self,
-        first: (InputRequest, Reply<SubmitReply>),
-        mailbox: &Receiver<Box<Command>>,
-    ) -> Option<Command> {
+    /// commit, and answers each. Fence updates and reads are served where they stand; the first
+    /// mutation that is not a submit ends the collection and is left in `carried`.
+    pub(super) fn serve_submits(&mut self, first: (InputRequest, Reply<SubmitReply>)) {
         let started_ms = self.now_ms();
         let mut waiting: Vec<Waiting> = Vec::new();
-        let mut carried = None;
         let mut next = Some(first);
         while let Some((request, reply)) = next.take() {
+            let recipient = recipient_of(&request.input);
             match self.admit_request(request) {
-                Ok(report) => waiting.push((report, reply)),
+                Ok(report) => waiting.push((report, reply, recipient)),
                 Err(error) => answer(reply, Err(error)),
             }
             if !self.may_collect_more(started_ms, waiting.len()) {
                 break;
             }
-            next = self.next_submit(mailbox, &mut carried, started_ms, waiting.len());
+            next = self.next_submit(started_ms, waiting.len());
         }
         let turns = self.drain();
-        let shares = partition_turns(turns, &waiting);
-        for ((submission, reply), turns) in waiting.into_iter().zip(shares) {
-            answer(reply, Ok(SubmitReply { submission, turns }));
+        if self.fault.is_some() {
+            for (_, reply, _) in waiting {
+                answer(reply, Err(self.fault_error()));
+            }
+            return;
         }
-        carried
+        let shares = partition_turns(turns, &waiting);
+        for ((submission, reply, recipient), turns) in waiting.into_iter().zip(shares) {
+            answer(reply, self.delivered(submission, recipient, turns));
+        }
     }
 
-    /// The next submit waiting in the mailbox, answering the reads in front of it. `None` when the
-    /// mailbox is empty or closed (nothing more waits), when a command that changes something comes
-    /// first (it is left in `carried`), or when the batch is full.
+    /// The reply to a submit once its batch is published: what the store refused for good is an
+    /// error, and what is shown to a seat is checked against the fence state of this moment (a
+    /// hold or revocation that arrived while the write was out withholds it; the input stays
+    /// committed and the same call answers once the hold clears).
+    fn delivered(
+        &self,
+        submission: SubmissionReport,
+        recipient: Option<SeatId>,
+        turns: Vec<TurnReport>,
+    ) -> Result<SubmitReply, EngineError> {
+        // The filter comes first: a withheld recipient is told nothing, a refusal included.
+        if let Some(seat) = recipient
+            && let Err(reason) = DeliveryFilter::admits(Recipient::Seat(seat), &self.fence)
+        {
+            // What the input did stays done: a turn of its own that applied says so, so the
+            // caller can go on as applied and need not run it again.
+            let applied = turns.iter().any(|turn| {
+                turn.operation == submission.operation
+                    && turn.sender == submission.sender
+                    && turn.outcome == OutcomeKind::Applied
+                    && matches!(turn.commit, CommitDisposition::Committed { .. })
+            });
+            return Err(if applied {
+                EngineError::AppliedWithheld { reason }
+            } else {
+                EngineError::Withheld { reason }
+            });
+        }
+        // Only the turns of this caller's own input count: the engine's follow-ups that ran
+        // after it, or another caller's, cannot decide its answer.
+        let rejected = turns.iter().find_map(|turn| match turn.commit {
+            CommitDisposition::Rejected { cause }
+                if turn.operation == submission.operation && turn.sender == submission.sender =>
+            {
+                Some(cause)
+            }
+            _ => None,
+        });
+        if let Some(cause) = rejected {
+            return Err(EngineError::CheckpointRejected { cause });
+        }
+        Ok(SubmitReply { submission, turns })
+    }
+
+    /// The next submit waiting on the mutation lane, answering the fence updates and reads in
+    /// front of it. `None` when the lane is empty or closed (nothing more waits), when another
+    /// mutation comes first (it is left in `carried`), when the owner faulted, or when the batch
+    /// is full.
     fn next_submit(
         &mut self,
-        mailbox: &Receiver<Box<Command>>,
-        carried: &mut Option<Command>,
         started_ms: u64,
         collected: usize,
     ) -> Option<(InputRequest, Reply<SubmitReply>)> {
-        while self.may_collect_more(started_ms, collected) {
-            match *mailbox.try_recv().ok()? {
-                Command::Submit(request, reply) => return Some((request, reply)),
-                read if read.only_reads() => self.handle(read),
-                other => {
-                    *carried = Some(other);
-                    return None;
-                }
+        if !self.may_collect_more(started_ms, collected) {
+            return None;
+        }
+        self.serve_fences();
+        self.serve_reads();
+        if self.fault.is_some() {
+            return None;
+        }
+        match *self.lanes.mutation.try_recv().ok()? {
+            Command::Submit(request, reply) => Some((request, reply)),
+            other => {
+                self.carried = Some(other);
+                None
             }
         }
-        None
     }
 
     /// Whether the batch may take another submit: under the policy's count and inside its slice.
@@ -167,7 +234,9 @@ impl Owner {
                 first_status: None,
             });
             false
-        } else if let Some(retry_after_ms) = self.backoff_remaining_ms(now_ms) {
+        } else if self.queue.status(sender, operation).is_none()
+            && let Some(retry_after_ms) = self.backoff_remaining_ms(now_ms)
+        {
             self.refuse_while_backing_off(&envelope, retry_after_ms);
             report.refusal = Some(RefusalView {
                 cause: RefusalCause::Declined(DeclineCode::TableBusy),
@@ -402,7 +471,7 @@ fn partition_turns(turns: Vec<TurnReport>, waiting: &[Waiting]) -> Vec<Vec<TurnR
     let mut shares: Vec<Vec<TurnReport>> = waiting.iter().map(|_| Vec::new()).collect();
     let mut current: Option<usize> = None;
     for turn in turns {
-        let own = waiting.iter().position(|(report, _)| {
+        let own = waiting.iter().position(|(report, _, _)| {
             report.refusal.is_none()
                 && report.operation == turn.operation
                 && report.sender == turn.sender

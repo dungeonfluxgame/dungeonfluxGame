@@ -25,9 +25,10 @@ use df_table::ports::{Audience, PurposeName};
 use crate::broker::{BrokerAudit, BrokerEvent};
 use crate::event_log::EventLog;
 
-use super::commit::CommitError;
+use super::commit::{CheckpointError, CorruptCause, StoreCause};
 use super::labels::sender_label;
 use super::projection_adapter::audience_label;
+use super::report::FaultClass;
 use super::request::{InspectName, inspect_audience_word};
 
 /// Appends every broker event to the host's log.
@@ -98,6 +99,14 @@ impl WireIntentOutcome {
             Self::Refused => "refused",
         }
     }
+}
+
+/// What the store said about a fault, beyond its class: the step of a commit that left its outcome
+/// unknown and the cause the store gave. Closed keys; both absent when the class says it all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FaultDetail {
+    pub step: Option<&'static str>,
+    pub store_cause: Option<&'static str>,
 }
 
 /// One audited dev call or commit.
@@ -203,9 +212,13 @@ pub enum EngineAudit {
     Committed {
         commit: u64,
         revision: u64,
+        generation: u64,
         inputs: usize,
         bytes: usize,
+        /// Handoff to answer, on the storage clock.
         ms: u64,
+        /// Building the checkpoint document on the owner thread.
+        build_ms: u64,
         policy: &'static str,
     },
     NothingToCommit {
@@ -213,8 +226,81 @@ pub enum EngineAudit {
     },
     CommitFailed {
         inputs: usize,
-        error: CommitError,
+        cause: StoreCause,
         discarded_events: usize,
+    },
+    /// The store will never take the batch's checkpoint.
+    CommitRejected {
+        inputs: usize,
+        cause: CheckpointError,
+    },
+    /// A write has been out past `commit_alarm_ms`.
+    CommitAlarm {
+        attempt: u64,
+        waited_ms: u64,
+    },
+    /// The owner faulted: the host ends.
+    CommitFault {
+        attempt: u64,
+        class: FaultClass,
+        cause: &'static str,
+        /// What the store said, when it said more than the class does.
+        detail: FaultDetail,
+    },
+    /// An answer arrived after the owner faulted.
+    CommitLateAnswer {
+        attempt: u64,
+        outcome: &'static str,
+    },
+    /// Work was ended by a fence before it was committed.
+    CommitSuperseded {
+        operation: OperationId,
+        verdict: &'static str,
+    },
+    /// Work was parked behind `keys` holds.
+    CommitHeld {
+        operation: OperationId,
+        keys: usize,
+    },
+    /// Work could not be parked: the parking bounds are full.
+    CommitParkFull {
+        operation: OperationId,
+    },
+    /// A fence update was applied. `value` is the counter it raised, when it raised one.
+    FenceUpdated {
+        update: &'static str,
+        key: &'static str,
+        value: Option<u64>,
+    },
+    /// The store opened: what it held and how long that took.
+    StoreOpened {
+        outcome: &'static str,
+        generation: u64,
+        durability: &'static str,
+        open_ms: u64,
+    },
+    StoreSwept {
+        generation: u64,
+        deleted: usize,
+        kept: usize,
+        more: bool,
+    },
+    StoreSweepFailed {
+        generation: u64,
+        cause: StoreCause,
+    },
+    StoreChainCut {
+        generation: u64,
+        cause: CorruptCause,
+    },
+    StorePinExpired {
+        generation: u64,
+        version: u64,
+    },
+    /// The host is ending because the engine did: the closed cause and the exit code.
+    HostEngineEnded {
+        cause: &'static str,
+        exit: u8,
     },
     /// New input was refused `table_busy` while the owner backs off from a failed commit.
     BackingOff {
@@ -259,7 +345,21 @@ impl EngineAudit {
             Self::Committed { .. }
             | Self::NothingToCommit { .. }
             | Self::CommitFailed { .. }
+            | Self::CommitRejected { .. }
+            | Self::CommitAlarm { .. }
+            | Self::CommitFault { .. }
+            | Self::CommitLateAnswer { .. }
+            | Self::CommitSuperseded { .. }
+            | Self::CommitHeld { .. }
+            | Self::CommitParkFull { .. }
             | Self::BackingOff { .. } => "COMMIT",
+            Self::FenceUpdated { .. } => "FENCE",
+            Self::StoreOpened { .. }
+            | Self::StoreSwept { .. }
+            | Self::StoreSweepFailed { .. }
+            | Self::StoreChainCut { .. }
+            | Self::StorePinExpired { .. } => "STORE",
+            Self::HostEngineEnded { .. } => "HOST",
             _ => "ENGINE",
         }
     }
@@ -388,30 +488,103 @@ impl EngineAudit {
             Self::Committed {
                 commit,
                 revision,
+                generation,
                 inputs,
                 bytes,
                 ms,
+                build_ms,
                 policy,
             } => write!(
                 out,
-                "applied commit={commit} revision={revision} inputs={inputs} bytes={bytes} ms={ms} \
-                 policy={policy}"
+                "applied commit={commit} revision={revision} generation={generation} \
+                 inputs={inputs} bytes={bytes} ms={ms} build_ms={build_ms} policy={policy}"
             ),
             Self::NothingToCommit { inputs } => write!(out, "none inputs={inputs}"),
             Self::CommitFailed {
                 inputs,
-                error,
+                cause,
                 discarded_events,
+            } => write!(
+                out,
+                "failed inputs={inputs} cause={} discarded_events={discarded_events}",
+                cause.key()
+            ),
+            Self::CommitRejected { inputs, cause } => {
+                write!(out, "rejected inputs={inputs} cause={}", cause.key())
+            }
+            Self::CommitAlarm { attempt, waited_ms } => {
+                write!(out, "alarm attempt={attempt} waited_ms={waited_ms}")
+            }
+            Self::CommitFault {
+                attempt,
+                class,
+                cause,
+                detail,
             } => {
                 write!(
                     out,
-                    "failed inputs={inputs} cause={} discarded_events={discarded_events}",
-                    error.key()
+                    "fault attempt={attempt} class={} cause={cause}",
+                    class.key()
                 )?;
-                if let CommitError::DeadlineExceeded { deadline_ms } = error {
-                    write!(out, " deadline_ms={deadline_ms}")?;
+                if let Some(step) = detail.step {
+                    write!(out, " step={step}")?;
+                }
+                if let Some(store_cause) = detail.store_cause {
+                    write!(out, " store_cause={store_cause}")?;
                 }
                 Ok(())
+            }
+            Self::CommitLateAnswer { attempt, outcome } => {
+                write!(out, "late_answer attempt={attempt} outcome={outcome}")
+            }
+            Self::CommitSuperseded { operation, verdict } => {
+                write!(out, "superseded operation_id={operation} verdict={verdict}")
+            }
+            Self::CommitHeld { operation, keys } => {
+                write!(out, "held operation_id={operation} keys={keys}")
+            }
+            Self::CommitParkFull { operation } => {
+                write!(out, "park_full operation_id={operation}")
+            }
+            Self::FenceUpdated { update, key, value } => {
+                write!(out, "update update={update} key={key} value=")?;
+                write_or_dash(out, *value)
+            }
+            Self::StoreOpened {
+                outcome,
+                generation,
+                durability,
+                open_ms,
+            } => write!(
+                out,
+                "opened outcome={outcome} generation={generation} durability={durability} \
+                 open_ms={open_ms}"
+            ),
+            Self::StoreSwept {
+                generation,
+                deleted,
+                kept,
+                more,
+            } => write!(
+                out,
+                "swept generation={generation} deleted={deleted} kept={kept} more={more}"
+            ),
+            Self::StoreSweepFailed { generation, cause } => write!(
+                out,
+                "sweep_failed generation={generation} cause={}",
+                cause.key()
+            ),
+            Self::StoreChainCut { generation, cause } => write!(
+                out,
+                "chain_cut generation={generation} cause={}",
+                cause.key()
+            ),
+            Self::StorePinExpired {
+                generation,
+                version,
+            } => write!(out, "pin_expired generation={generation} version={version}"),
+            Self::HostEngineEnded { cause, exit } => {
+                write!(out, "engine_ended cause={cause} exit={exit}")
             }
             Self::BackingOff {
                 operation,

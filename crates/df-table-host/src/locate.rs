@@ -16,16 +16,29 @@
 //! line holds names, counts and times only. A scan is spend that is recorded and never blocked
 //! (owner decision: no spend caps). Every refusal is a typed [`LocateError`].
 
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 mod identify;
 mod limits;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod scan;
 mod storage;
 mod validate;
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{MediaLocate, run};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{MediaLocate, run};
 pub use self::identify::{
     DEFAULT_MIN_CONFIDENCE_PERMILLE, IDENTIFY_SCOPE, IdentityAnswer, IdentitySubmission,
     PreparedIdentity, apply_identification, ask_identity, identity_request, identity_submission,
@@ -37,7 +50,10 @@ pub use self::request::{
     LabelRequest, LocateError, LocateReply, LocateRequest, LocateStage, LocateStageError,
     LocatedLayout, QuestionCause, ScanCause, ScanPrompt, ShowQuery, StoredLayout,
 };
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::{router, router_with, text_runtime};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::{router, router_with, text_runtime};
 pub use self::scan::{
     FAL_KEY_VARIABLES, KEEP_LABEL_OVERLAP_PERMILLE, SCAN_BACKEND_VARIABLE, Scanned, keep_labels,
     layout_from, relabel, scan_picture,
@@ -53,5 +69,5 @@ pub use self::validate::{DEFAULT_MASKS, check_label, check_masks, check_picture_
 mod locate_tests;
 #[cfg(test)]
 mod request_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;

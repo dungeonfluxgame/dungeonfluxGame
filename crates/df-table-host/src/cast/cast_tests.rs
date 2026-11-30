@@ -2,8 +2,7 @@ use df_scene_layout::{CharacterCue, CueKind};
 
 use super::CastCommand;
 use super::request::{CameraMoved, CameraRequest, CastError, CastList, CastReply, Cued};
-use super::routes::path;
-use super::routes::{SpeakerMove, speaker_move};
+use super::routes::{SpeakerMove, path, speaker_move};
 use crate::command::{Command, parse};
 use crate::dev_http::{DevReply, RouteError};
 use crate::shown_scene::ShownSceneError;

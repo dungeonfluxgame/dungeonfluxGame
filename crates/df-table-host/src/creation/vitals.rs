@@ -21,8 +21,9 @@ use super::rules::{HeroRules, sheet_id};
 use super::store::{self, HeroState, HeroStates};
 use crate::blocking::run_blocking;
 use crate::state::AppState;
-use crate::world::inventory::{gain_coins, receive};
-use crate::world::{InventoryChange, InventoryError, ItemUse, change_own};
+use crate::world::inventory::routes::held_items;
+use crate::world::inventory::{gain_starting_coins, receive};
+use crate::world::{InventoryChange, InventoryError, InventoryItem, ItemUse, change_own};
 
 /// The vitals of hero `hero` fresh from its finished build; none when no seat built it.
 fn fresh(table: Option<&CreationTable>, hero: u64) -> Option<HeroVitals> {
@@ -91,6 +92,9 @@ pub async fn apply_vitals(
             .or_insert_with(|| HeroState {
                 vitals: after.clone(),
                 kit_given: false,
+                kit_key: None,
+                kit_pending: false,
+                kit_bag: None,
             });
         Ok(after)
     })
@@ -117,6 +121,9 @@ pub(super) fn settle_vitals(heroes: &mut HeroStates, table: &CreationTable, hero
                 HeroState {
                     vitals: whole,
                     kit_given: false,
+                    kit_key: None,
+                    kit_pending: false,
+                    kit_bag: None,
                 },
             );
             true
@@ -153,35 +160,134 @@ pub(crate) enum KitOutcome {
     Waits(String),
 }
 
-/// Puts hero `hero`'s starting equipment into its inventory (`hero-<id>`), once: each item through
-/// the world inventory's `receive` (`put_kit`), priced from the SRD catalog. A hero whose
-/// inventory is not made yet waits (`CREATION kit_waits`) and is given it at the next submit or
-/// start. Its gold arrives as gold pieces (`gain_coins`); gold the inventory refuses (a load past
-/// the carrying capacity, a species with no admitted size) is named on the line (`gold_refused=`).
+/// Puts hero `hero`'s starting equipment into its inventory (`hero-<id>`), once for this kit: a
+/// bag that holds nothing but its kit is emptied first (`reset_owner`, which also makes an owner
+/// not made yet); a bag holding the hero's own things is never emptied, and a changed kit is then
+/// refused (`CreationRouteError::GearKept`, see `keep_bag`). Then each item
+/// goes in through the world inventory's `receive` (`put_kit`), priced from the SRD catalog. Its
+/// gold arrives as gold pieces (`gain_starting_coins`), which carrying capacity never refuses (SRD
+/// 5.2.1 p. 15); a failure of the inventory makes the kit wait (`CREATION kit_waits`), and the
+/// recorded kit is cleared with the bag, so a retry gives it again whole.
 pub(crate) async fn give_kit(
     app: &Arc<AppState>,
     hero: u64,
 ) -> Result<KitOutcome, CreationRouteError> {
-    let heroes = store::load_heroes(app).await?;
-    if heroes.get(&hero).is_some_and(|state| state.kit_given) {
-        return Ok(KitOutcome::AlreadyGiven);
-    }
-    hand_out_kit(app, hero).await
+    hand_out_kit(app, hero, false).await
 }
 
-/// Puts hero `hero`'s starting equipment and gold into its bag whether or not it was given before:
-/// a Start, which has just emptied the bag (`world::inventory::routes::reset_owner`), so the same
-/// run started twice gives the same bag (`planning/town-to-tomb.md` part C, a Start is a fresh
-/// journey). As [`give_kit`] otherwise.
+/// Puts hero `hero`'s starting equipment and gold into its bag whether or not this kit was given
+/// before: a Start is a fresh journey, so the same run started twice gives the same bag
+/// (`planning/town-to-tomb.md` part C). The bag is emptied inside the hand-out, as [`give_kit`].
 pub(crate) async fn give_kit_again(
     app: &Arc<AppState>,
     hero: u64,
 ) -> Result<KitOutcome, CreationRouteError> {
-    hand_out_kit(app, hero).await
+    hand_out_kit(app, hero, true).await
 }
 
-/// The hand-out of [`give_kit`] and [`give_kit_again`].
-async fn hand_out_kit(app: &Arc<AppState>, hero: u64) -> Result<KitOutcome, CreationRouteError> {
+/// One hand-out at a time: a reopen and a resubmit can never interleave two of them, so a bag is
+/// never reset between another's items.
+static KIT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Whether the kit last given to `hero` is the kit of its build as it stands now: both read from
+/// the saved records, so a Ready is only ever attached to a build whose equipment was delivered.
+pub(super) async fn kit_matches(app: &AppState, hero: u64) -> Result<bool, CreationRouteError> {
+    let table = store::load(app).await?;
+    let heroes = store::load_heroes(app).await?;
+    let Some(build) = table.as_ref().and_then(|table| table.build_of(hero)) else {
+        return Ok(false);
+    };
+    let Ok(kit) = starting_kit(build.draft.picks()) else {
+        return Ok(false);
+    };
+    Ok(heroes.get(&hero).is_some_and(|state| {
+        state.kit_given && state.kit_key.as_deref() == Some(kit_key(&kit).as_str())
+    }))
+}
+
+/// What the starting equipment is, as one key: its items and its gold.
+fn kit_key(kit: &df_rules::hero::StartingKit) -> String {
+    let items: Vec<String> = kit
+        .items
+        .iter()
+        .map(|item| format!("{}x{}", item.id, item.count))
+        .collect();
+    format!("{}|{}", items.join(","), kit.gold_gp)
+}
+
+/// A changed kit is not handed out over a bag holding the hero's own things (gear or coins it
+/// gained, spent or used since its kit), which a hand-out never takes away: one
+/// `CREATION kit_waits hero= reason=bag_in_use` line, and `GearKept`.
+fn gear_kept(app: &AppState, hero: u64) -> CreationRouteError {
+    app.record_line(format!("CREATION kit_waits hero={hero} reason=bag_in_use"));
+    CreationRouteError::GearKept { hero }
+}
+
+/// Whether the hero's bag, holding `held` now, holds nothing but its kit, so a hand-out may empty
+/// it: an empty bag, a hand-out that began and did not end (the bag holds part of it), or the bag
+/// exactly as the last hand-out left it.
+fn kit_only(state: Option<&HeroState>, held: &[InventoryItem]) -> bool {
+    held.is_empty()
+        || state.is_some_and(|state| {
+            state.kit_pending || state.kit_bag.as_deref().is_some_and(|bag| bag == held)
+        })
+}
+
+/// A hero whose bag holds its own things keeps it whole. A kit recorded as given before the kit
+/// was recorded (no key, no bag) was this build's: it is recorded as given, and nothing is taken.
+/// Otherwise the changed kit is refused (`GearKept`), and the player keeps the equipment they
+/// began with.
+async fn keep_bag(
+    app: &AppState,
+    hero: u64,
+    state: Option<&HeroState>,
+    key: String,
+) -> Result<KitOutcome, CreationRouteError> {
+    let unrecorded = state
+        .is_some_and(|state| state.kit_given && state.kit_key.is_none() && state.kit_bag.is_none());
+    if !unrecorded {
+        return Err(gear_kept(app, hero));
+    }
+    store::change_heroes(app, move |heroes, _| {
+        if let Some(state) = heroes.get_mut(&hero) {
+            state.kit_key = Some(key);
+        }
+        Ok(())
+    })
+    .await?;
+    app.record_line(format!(
+        "CREATION kit_kept hero={hero} reason=recorded_before"
+    ));
+    Ok(KitOutcome::AlreadyGiven)
+}
+
+/// Puts back the kit record a hand-out cleared, when the bag changed before it was emptied and the
+/// hand-out did not go on.
+async fn restore_kit_record(
+    app: &AppState,
+    hero: u64,
+    before: Option<HeroState>,
+) -> Result<(), CreationRouteError> {
+    store::change_heroes(app, move |heroes, _| {
+        if let (Some(state), Some(before)) = (heroes.get_mut(&hero), before) {
+            state.kit_given = before.kit_given;
+            state.kit_key = before.kit_key;
+            state.kit_bag = before.kit_bag;
+            state.kit_pending = before.kit_pending;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The hand-out of [`give_kit`] and [`give_kit_again`]; `again` gives it whether or not this very
+/// kit was given before.
+async fn hand_out_kit(
+    app: &Arc<AppState>,
+    hero: u64,
+    again: bool,
+) -> Result<KitOutcome, CreationRouteError> {
+    let _one_at_a_time = KIT_LOCK.lock().await;
     let table = store::load(app).await?;
     let waits = |reason: &str| Ok(KitOutcome::Waits(reason.to_owned()));
     let Some(build) = table.as_ref().and_then(|table| table.build_of(hero)) else {
@@ -193,11 +299,86 @@ async fn hand_out_kit(app: &Arc<AppState>, hero: u64) -> Result<KitOutcome, Crea
     let Ok(kit) = starting_kit(build.draft.picks()) else {
         return waits("no_kit");
     };
+    let key = kit_key(&kit);
+    let before = store::load_heroes(app).await?.get(&hero).cloned();
+    if !again
+        && before
+            .as_ref()
+            .is_some_and(|state| state.kit_given && state.kit_key.as_deref() == Some(key.as_str()))
+    {
+        return Ok(KitOutcome::AlreadyGiven);
+    }
     let owner = sheet_id(hero);
+    let held = match held_items(app, &owner).await {
+        Ok(held) => held,
+        Err(error) => {
+            app.record_line(format!(
+                "CREATION kit_waits hero={hero} reason={}",
+                error.key()
+            ));
+            return waits(error.key());
+        }
+    };
+    if !again && !kit_only(before.as_ref(), &held) {
+        return keep_bag(app, hero, before.as_ref(), key).await;
+    }
+    // What was recorded as given stops holding BEFORE the bag is touched, and the hand-out is
+    // marked begun: a stop between here and the end leaves a bag of part of this kit, which the
+    // retry empties again, never a bag marked complete.
+    store::change_heroes(app, move |heroes, table| {
+        if let Some(table) = table
+            && !heroes.contains_key(&hero)
+        {
+            settle_vitals(heroes, table, hero);
+        }
+        if let Some(state) = heroes.get_mut(&hero) {
+            state.kit_given = false;
+            state.kit_key = None;
+            state.kit_bag = None;
+            state.kit_pending = true;
+        }
+        Ok(())
+    })
+    .await?;
+    // Every attempt starts from an empty bag that held nothing but the kit: a retry after a partial
+    // failure never repeats an item, and an owner not made yet is made (`reset_owner`). A bag
+    // changed since it was read is not emptied.
+    let read = held.clone();
+    let reset = crate::world::inventory::routes::reset_owner(
+        app,
+        &owner,
+        crate::world::inventory::OwnerKind::Character,
+        move |now| again || now.is_empty() || now == read.as_slice(),
+    )
+    .await;
+    match reset {
+        Ok(true) => {}
+        Ok(false) => {
+            restore_kit_record(app, hero, before).await?;
+            return Err(gear_kept(app, hero));
+        }
+        Err(error) => {
+            app.record_line(format!(
+                "CREATION kit_waits hero={hero} reason={}",
+                error.key()
+            ));
+            return waits(error.key());
+        }
+    }
     let given = put_kit(app, &owner, kit.items.clone()).await;
     match given {
         Ok(Some(count)) => {
-            let gold = give_gold(app, &owner, kit.gold_gp).await;
+            // Gold the inventory refuses leaves the kit not given: the next attempt starts over.
+            if let Err(error) = give_gold(app, &owner, kit.gold_gp).await {
+                app.record_line(format!(
+                    "CREATION kit_waits hero={hero} reason=gold_refused cause={}",
+                    error.key()
+                ));
+                return waits("gold_refused");
+            }
+            // The bag as this hand-out left it: while it stays so, it holds nothing but the kit.
+            // One that cannot be read is not recorded, so a later kit never replaces it.
+            let bag = held_items(app, &owner).await.ok();
             store::change_heroes(app, move |heroes, table| {
                 if let Some(table) = table
                     && !heroes.contains_key(&hero)
@@ -206,16 +387,16 @@ async fn hand_out_kit(app: &Arc<AppState>, hero: u64) -> Result<KitOutcome, Crea
                 }
                 if let Some(state) = heroes.get_mut(&hero) {
                     state.kit_given = true;
+                    state.kit_key = Some(key);
+                    state.kit_pending = false;
+                    state.kit_bag = bag;
                 }
                 Ok(())
             })
             .await?;
-            let gold = match gold {
-                Ok(()) => format!("gold_gp={}", kit.gold_gp),
-                Err(error) => format!("gold_gp=0 gold_refused={}", error.key()),
-            };
             app.record_line(format!(
-                "CREATION kit_given hero={hero} items={count} {gold}"
+                "CREATION kit_given hero={hero} items={count} gold_gp={}",
+                kit.gold_gp
             ));
             Ok(KitOutcome::Given)
         }
@@ -271,7 +452,7 @@ async fn give_gold(app: &Arc<AppState>, owner: &str, gold_gp: u32) -> Result<(),
     if gold_gp == 0 {
         return Ok(());
     }
-    gain_coins(app, owner, Denomination::Gp, u64::from(gold_gp), KIT_WHY)
+    gain_starting_coins(app, owner, Denomination::Gp, u64::from(gold_gp), KIT_WHY)
         .await
         .map(|_| ())
 }

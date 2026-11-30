@@ -71,6 +71,9 @@ impl Owner {
         view_use: ViewUse,
     ) -> Result<wire::MachineView, EngineError> {
         let audience = spec.audience();
+        if view_use != ViewUse::Observed {
+            self.admit_recipient(spec)?;
+        }
         if let AudienceSpec::Seat { seat } = spec {
             self.seat_is_at_the_table(seat)?;
         }

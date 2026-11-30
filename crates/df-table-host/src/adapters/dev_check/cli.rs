@@ -3,10 +3,10 @@
 
 use std::str::FromStr;
 
+use df_rules::roll::{Ability, HeroicInspiration, Proficiency, RollMode, Target, TargetLabel};
 use df_rules::roll::{
-    Ability, AttackKind, D20Request, D20Test, DiceExpression, DiceRequest, DieRole,
-    HeroicInspiration, ModifierLabel, PassivePerceptionRequest, Proficiency, RollMode, RollRequest,
-    Target, TargetLabel,
+    AttackKind, D20Request, D20Test, DiceExpression, DiceRequest, DieRole, ModifierLabel,
+    PassivePerceptionRequest, RollRequest,
 };
 
 use crate::adapters::action_book::DifficultyClass;

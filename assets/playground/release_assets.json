@@ -1,0 +1,6 @@
+{
+  "page": "index.html",
+  "theme": "theme.css",
+  "lobby": "painters_day.json",
+  "dice": ["d4.png", "d6.png", "d8.png", "d10.png", "d12.png", "d20.png", "tray.png"]
+}

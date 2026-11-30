@@ -11,21 +11,36 @@
 //! Every stage is a pure function of its inputs so it can be run alone with a hand-written input,
 //! and none of them calls a provider; the provider calls belong to the dev verbs and the host.
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub mod approach;
 pub mod brief;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 pub mod design;
 pub mod interpret;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+#[allow(dead_code, unused_imports, reason = "developer-only code")]
+pub(crate) mod routes;
 pub mod transition;
 pub mod types;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod walk;
 
 #[cfg(test)]
 mod approach_tests;
 #[cfg(test)]
 mod brief_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cli_tests;
 #[cfg(test)]
 mod design_tests;

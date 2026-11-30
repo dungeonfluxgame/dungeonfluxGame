@@ -310,7 +310,9 @@ pub(crate) async fn open(state: &Arc<AppState>) -> String {
             }),
         Edit::Keep | Edit::Clear => LobbyLook::default(),
     };
-    if let Err(error) = crate::playground::go_fixture(state, LOBBY_FIXTURE).await {
+    if let Err(error) =
+        crate::playground::go_fixture(state, &state.playground().files().lobby_fixture()).await
+    {
         state.record_line(format!(
             "SEAT lobby fixture_refused status={}",
             error.status().as_u16()

@@ -15,16 +15,37 @@
 //! `again`, `locked`, `refused`. A name or the player's words are never in one, and never in an
 //! image prompt.
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(crate) mod catalog;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 pub(crate) mod jev;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(crate) mod store;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(crate) mod studio;
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{LOOK_USAGE, LookCommand, parse};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{LOOK_USAGE, LookCommand, parse};
 pub use self::studio::LookStudio;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod look_tests;

@@ -24,8 +24,9 @@ use crate::imagegen::format::{format_ended, format_refusal};
 use crate::imagegen::request::{GenerateError, JobView};
 use crate::limits::UPLOAD_PIECE_BYTES;
 use crate::locate::request::LocateError;
+use crate::persona::EmotionError;
 use crate::persona::request::PersonaError;
-use crate::persona::{ConverseError, EmotionError, PlateStep};
+use crate::persona::{ConverseError, PlateStep};
 use crate::playground::{
     ChangeReply, ClientsError, FixtureNameError, PlaygroundChangeError, fixture_file_name,
 };
@@ -45,6 +46,10 @@ use crate::world::WorldError;
 use crate::world::inventory::InventoryError;
 use crate::world::memory::MemoryError;
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod reads;
 
 /// The typed error of a route's refusal, by the routes that refused.
@@ -1022,6 +1027,7 @@ async fn run_script(port: u16, path: &Path) -> Result<String, DevError> {
 }
 
 /// Runs one parsed command against the host on `port` and returns the text to print.
+#[cfg(feature = "dev-surfaces")]
 pub async fn run_dev_command(port: u16, command: Command) -> Result<String, DevError> {
     execute(port, command).await
 }

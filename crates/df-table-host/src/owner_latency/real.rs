@@ -29,7 +29,6 @@ use std::time::{Duration, Instant};
 
 use df_table::config::{ConfigError, Settings};
 use df_table::ports::Clock;
-use df_types::saturating_millis;
 
 use crate::adapters::{RulesBackend, story_ports};
 use crate::engine::EngineHandle as Handle;
@@ -38,8 +37,10 @@ use crate::engine::adapters::{
 };
 use crate::engine::audit::LogBrokerAudit;
 use crate::engine::commit::{
-    Checkpoint, CommitError, CommitReceipt, CommitStore, MemoryCommitStore, Restored,
+    Checkpoint, CommitOutcome, CommitStore, ENGINE_SEGMENT, Head, MemoryCommitStore, Opened,
+    Parent, PinOutcome, RestoreError, StoreCause, SweepOutcome,
 };
+use crate::engine::committer::OpenedStore;
 use crate::engine::jev::JevInterpreter;
 use crate::engine::report::EngineError;
 use crate::engine::request::{AudienceSpec, InputBody, InputRequest};
@@ -114,36 +115,55 @@ struct HarnessStore {
 }
 
 impl CommitStore for HarnessStore {
+    fn open(&mut self) -> Result<Opened, RestoreError> {
+        self.memory.open()
+    }
+
     fn commit(
-        &self,
+        &mut self,
         checkpoint: &Checkpoint,
-        deadline_ms: u64,
-    ) -> Result<CommitReceipt, CommitError> {
-        let started = Instant::now();
-        std::hint::black_box(sha256(&checkpoint.bytes));
+        expected: Parent,
+        poison: &std::sync::atomic::AtomicBool,
+        remaining: Duration,
+    ) -> CommitOutcome {
+        let bytes = checkpoint
+            .segments()
+            .get(ENGINE_SEGMENT)
+            .unwrap_or_default();
+        std::hint::black_box(sha256(bytes));
         match (self.mode, &self.file) {
             (CommitMode::Fsync, Some(path)) => {
                 let written = File::create(path).and_then(|mut file| {
-                    file.write_all(&checkpoint.bytes)?;
+                    file.write_all(bytes)?;
                     file.sync_all()
                 });
-                written.map_err(|_| CommitError::Unavailable)?;
+                if let Err(error) = written {
+                    return CommitOutcome::NotCommitted {
+                        cause: StoreCause::Io {
+                            kind: error.kind().into(),
+                            op: crate::engine::commit::FsOp::WriteNew,
+                        },
+                    };
+                }
             }
             (CommitMode::ModelledPostgres, _) => {
                 std::thread::sleep(Duration::from_millis(MODELLED_POSTGRES_MS));
             }
             _ => {}
         }
-        let took_ms = saturating_millis(started.elapsed());
-        if took_ms > deadline_ms {
-            return Err(CommitError::DeadlineExceeded { deadline_ms });
-        }
-        self.memory.commit(checkpoint, deadline_ms)?;
-        Ok(CommitReceipt { took_ms })
+        self.memory.commit(checkpoint, expected, poison, remaining)
     }
 
-    fn restore(&self) -> Option<Restored> {
-        self.memory.restore()
+    fn pin(&mut self, generation: u64, pinned: bool) -> PinOutcome {
+        self.memory.pin(generation, pinned)
+    }
+
+    fn load(&mut self, generation: u64) -> Result<Head, RestoreError> {
+        self.memory.load(generation)
+    }
+
+    fn sweep(&mut self) -> SweepOutcome {
+        self.memory.sweep()
     }
 }
 
@@ -162,9 +182,24 @@ fn settings() -> Result<Settings, RealError> {
 
 /// Starts the first playable path over the production rules adapters and a harness store.
 fn start(mode: CommitMode, directory: &std::path::Path) -> Result<Handle, RealError> {
+    let store = OpenedStore::open(
+        Box::new(HarnessStore {
+            mode,
+            file: Some(directory.join("checkpoint.json")),
+            memory: MemoryCommitStore::default(),
+        }),
+        Duration::from_secs(10),
+    )?;
+    start_over(store, EngineConfig::first_playable().seats)
+}
+
+/// The first playable path over `store`, with `seats` seats at the table.
+pub(super) fn start_over(store: OpenedStore, seats: u64) -> Result<Handle, RealError> {
     let config = EngineConfig {
+        seats,
         settings: settings()?,
-        commit_deadline_ms: COMMIT_DEADLINE_MS,
+        commit_alarm_ms: COMMIT_DEADLINE_MS,
+        commit_fault_ms: COMMIT_DEADLINE_MS * 2,
         ..EngineConfig::first_playable()
     };
     let machines = machines_for(&config)?;
@@ -185,24 +220,19 @@ fn start(mode: CommitMode, directory: &std::path::Path) -> Result<Handle, RealEr
         .map_err(EngineStartError::from)?,
         rules: ports.rules,
         // The harness only taps, so the interpreter is never asked.
-        interpreter: Arc::new(JevInterpreter::new(Arc::new(TextRuntime::from_environment(
-            Arc::new(|_| {}),
-        )))),
+        interpreter: Arc::new(JevInterpreter::new(Arc::new(
+            TextRuntime::from_environment(Arc::new(|_| {})),
+        ))),
         narrator: Arc::new(DevNarrator),
         dice: ports.dice,
         knowledge: Arc::new(DevKnowledge),
         controls: DevControls::default(),
         clock,
     };
-    let store = Arc::new(HarnessStore {
-        mode,
-        file: Some(directory.join("checkpoint.json")),
-        memory: MemoryCommitStore::default(),
-    });
     Ok(Handle::start(config, adapters, store, log)?)
 }
 
-fn tap(seat: u64, action: &str) -> InputRequest {
+pub(super) fn tap(seat: u64, action: &str) -> InputRequest {
     InputRequest {
         input: InputBody::Tap {
             seat,

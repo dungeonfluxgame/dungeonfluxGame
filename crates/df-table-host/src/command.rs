@@ -7,10 +7,30 @@
 //! The verbs about elements are here; the `scene` verbs are in `scene`, the `playground`, `media`
 //! and `fixture` verbs in `playground`, and the usage lines and the help in `usage`.
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod host;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod media_generate;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod playground;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod scene;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod usage;
 
 use std::collections::BTreeSet;
@@ -32,7 +52,7 @@ use self::usage::{
     DESPAWN_USAGE, FIXTURES_USAGE, MOVE_USAGE, REPL_USAGE, ROTATE_USAGE, SCRIPT_USAGE, SET_USAGE,
     SPAWN_USAGE, STOP_USAGE, TRAVEL_USAGE, WAIT_USAGE,
 };
-pub use crate::locate::MediaLocate;
+pub(crate) use crate::locate::MediaLocate;
 use crate::observe::EventLevel;
 
 /// Canvas units per second when `travel` is given no speed: the canvas in about five seconds.

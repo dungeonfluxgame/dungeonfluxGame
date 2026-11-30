@@ -37,7 +37,7 @@ use crate::broker::request::WorkerId;
 use crate::broker::scheduler::BrokerLimits;
 use crate::broker::{BrokerAudit, BrokerHub, PurposeTable, ResourceKind};
 
-use super::commit::ScriptedCommitStore;
+use super::commit::ScriptControl;
 use super::limits::{DEV_IMAGE_LATENCY_MS, DEV_TEXT_LATENCY_MS};
 
 /// The die the dev rules owner asks for to make the explore check: 20 sides (the smallest
@@ -457,7 +457,7 @@ pub struct DevControls {
     pub clock: Option<Arc<DevClock>>,
     pub dice: Option<Arc<DevDice>>,
     pub interpreter: Option<Arc<ChaosInterpreter>>,
-    pub commit: Option<Arc<ScriptedCommitStore>>,
+    pub commit: Option<Arc<ScriptControl>>,
 }
 
 /// One adapter for each port the owner calls.

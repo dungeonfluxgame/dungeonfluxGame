@@ -53,7 +53,8 @@ pub(crate) struct CheckRoutes {
     seat_checked: Mutex<SeatChecked>,
     /// The roll a seated hero's player is asked to make now.
     pub(super) pending: PendingRolls,
-    /// How long a called roll waits for the player before the host rolls it.
+    /// How often a waiting roll looks at whether its seat still plays the hero and its player is
+    /// still in the game. The wait has no deadline: the host never rolls for the player.
     pub(super) roll_watch: Duration,
 }
 

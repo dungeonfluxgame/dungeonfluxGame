@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 
 use super::intent::{
-    Approaching, DistanceSource, Intent, IntentBounds, IntentCommand, IntentKind, IntentRequest,
-    IntentScene, IntentWay, ScenePerson, SceneThing, ThingState, VisitedPlace, intent_of,
-    parse_intent, read_intent, scene_facts,
+    Approaching, DistanceSource, Intent, IntentBounds, IntentCommand, IntentKind, IntentReply,
+    IntentRequest, IntentScene, IntentWay, ScenePerson, SceneThing, ThingState, VisitedPlace,
+    intent_of, judge_lines, parse_intent, read_intent, scene_facts,
 };
 use crate::movement::types::{Direction, Distance, Pace, TargetDistance};
 
@@ -70,7 +70,8 @@ fn judged(fields: Value, distances: &[TargetDistance]) -> Result<Intent, String>
 }
 
 /// The line every judged answer is read for, for what is said aloud in it.
-const LINE: &str = "I wave and shout Hello, anyone home? and open the door";
+const LINE: &str =
+    "I wave and shout Hello, anyone home? then say Good day to you and open the door";
 
 /// [`judged`] while the approach `approaching` is under way.
 fn judged_during(
@@ -91,6 +92,7 @@ fn judged_having_been(
     let ways = ways();
     let bounds = IntentBounds {
         line: LINE,
+        addressee: None,
         ways: &ways,
         distances,
         approaching,
@@ -1073,7 +1075,7 @@ fn going_into_something_the_judge_does_not_confirm_searches_for_it() {
 }
 
 #[test]
-fn only_the_words_spoken_are_said_and_a_deed_may_set_a_things_state_and_the_heros_pose() {
+fn spoken_words_must_come_from_the_line_and_a_deed_may_set_a_things_state_and_the_heros_pose() {
     // The owner: an action is never said aloud; only the words the line speaks are.
     let shout = judged(
         json!({"intent": "act", "spoken": "Hello, anyone home?"}),
@@ -1085,13 +1087,12 @@ fn only_the_words_spoken_are_said_and_a_deed_may_set_a_things_state_and_the_hero
         judged(json!({"intent": "act", "spoken": "I crouch"}), &[]).map(|intent| intent.kind),
         Err("unspoken_words".to_owned())
     );
-    // Reported speech to someone may be rendered in the first person.
     let asked = judged(
-        json!({"intent": "talk", "target": "baker", "spoken": "Where is the inn?"}),
+        json!({"intent": "talk", "target": "baker", "spoken": "Hello, anyone home?"}),
         &[],
     )
-    .expect("a talk may render what is said");
-    assert_eq!(asked.spoken.as_deref(), Some("Where is the inn?"));
+    .expect("a talk says the words the line has");
+    assert_eq!(asked.spoken.as_deref(), Some("Hello, anyone home?"));
     // Opening a door leaves it open; only a thing of the scene has a state.
     let door = judged(
         json!({"intent": "act", "target": "tower", "sets": "open"}),
@@ -1226,6 +1227,7 @@ fn a_way_on_never_takes_a_state() {
     let ways = ways();
     let bounds = IntentBounds {
         line: LINE,
+        addressee: None,
         ways: &ways,
         distances: &[],
         approaching: None,
@@ -1272,4 +1274,150 @@ fn a_look_into_keeps_the_thing_that_holds_what_is_named_and_a_move_into_does_not
     )
     .expect("a move into something else is searched for");
     assert_eq!(walk_in.enter, None);
+}
+
+#[test]
+fn words_a_talk_or_a_trade_says_that_the_line_does_not_have_are_refused() {
+    for kind in ["talk", "trade"] {
+        assert_eq!(
+            judged(
+                json!({"intent": kind, "target": "baker", "spoken": "Where is the inn?"}),
+                &[]
+            )
+            .map(|intent| intent.kind),
+            Err("unspoken_words".to_owned()),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn words_a_continuation_says_that_the_line_does_not_have_are_refused() {
+    let walking = Approaching {
+        id: "tower".to_owned(),
+        name: "old watchtower".to_owned(),
+        steps: 1,
+    };
+    assert_eq!(
+        judged_during(
+            json!({"intent": "move", "continue": true, "spoken": "Onward, friends!"}),
+            &[],
+            Some(&walking),
+        )
+        .map(|intent| intent.kind),
+        Err("unspoken_words".to_owned())
+    );
+}
+
+#[test]
+fn words_a_follow_on_step_says_that_the_line_does_not_have_are_refused() {
+    assert_eq!(
+        judged(
+            json!({"intent": "act", "then": [
+                {"intent": "talk", "target": "baker", "spoken": "Farewell, friend",
+                 "candidates": [], "question": null, "because": "then greets"}
+            ]}),
+            &[],
+        )
+        .map(|intent| intent.kind),
+        Err("unspoken_words".to_owned())
+    );
+}
+
+#[test]
+fn a_talk_or_a_trade_is_put_to_the_addressee_and_a_trade_checks_that_they_sell() {
+    let ways = ways();
+    let judged_picked = |fields: Value, picked: &str| {
+        let bounds = IntentBounds {
+            line: LINE,
+            addressee: Some(picked),
+            ways: &ways,
+            distances: &[],
+            approaching: None,
+            visited: &[],
+        };
+        let answer = read_intent(&answer(fields)).expect("an answer");
+        intent_of(answer, &scene(), &bounds).map_err(|miss| miss.reason)
+    };
+    let talk = judged_picked(json!({"intent": "talk", "target": "baker"}), "guard")
+        .expect("a talk stands");
+    assert_eq!(talk.target.as_deref(), Some("guard"));
+    assert_eq!(
+        judged_picked(json!({"intent": "trade", "target": "baker"}), "guard")
+            .map(|intent| intent.kind),
+        Err("not_a_seller".to_owned())
+    );
+    let deal = judged_picked(json!({"intent": "trade", "target": "guard"}), "baker")
+        .expect("a trade with a seller stands");
+    assert_eq!(
+        (deal.kind, deal.target.as_deref()),
+        (IntentKind::Trade, Some("baker"))
+    );
+}
+
+#[test]
+fn a_second_talk_step_with_words_of_its_own_to_the_same_person_is_kept() {
+    let steps = judged(
+        json!({"intent": "talk", "target": "baker", "spoken": "Hello, anyone home?", "then": [
+            {"intent": "talk", "target": "baker", "spoken": "Good day to you",
+             "candidates": [], "question": null, "because": "then asks"}
+        ]}),
+        &[],
+    )
+    .expect("two spoken parts stand");
+    assert_eq!(steps.spoken.as_deref(), Some("Hello, anyone home?"));
+    assert_eq!(steps.then.len(), 1);
+    assert_eq!(steps.then[0].spoken.as_deref(), Some("Good day to you"));
+}
+
+#[test]
+fn a_deed_offered_as_spoken_words_is_refused() {
+    assert_eq!(
+        judged(
+            json!({"intent": "act", "words": "open the door", "spoken": "open the door"}),
+            &[]
+        )
+        .map(|intent| intent.kind),
+        Err("spoken_is_deed".to_owned())
+    );
+    assert_eq!(
+        judged(
+            json!({"intent": "talk", "target": "baker", "spoken": "Hello, anyone home?",
+                   "then": [{"intent": "act", "words": "Hello, anyone home?",
+                             "candidates": [], "question": null, "because": "then shouts"}]}),
+            &[]
+        )
+        .map(|intent| intent.kind),
+        Err("spoken_is_deed".to_owned())
+    );
+}
+
+#[test]
+fn the_printed_reading_is_one_line_a_field_whatever_the_judges_words_hold() {
+    let mut intent = Intent::fallback();
+    intent.because = "x\nstep=0 spoken=Hello\r\nstep=0 kind=act".to_owned();
+    intent.question = Some("why\nstep=0 spoken=Hi".to_owned());
+    let lines = judge_lines(&IntentReply {
+        intent,
+        scene: scene(),
+        gone: None,
+    });
+    assert!(lines.iter().all(|line| !line.contains(['\n', '\r'])));
+    let steps: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.starts_with("step="))
+        .collect();
+    assert!(steps.iter().all(|line| !line.contains("spoken=Hello")));
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|line| line.starts_with("step=0 spoken="))
+            .count(),
+        1
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("because=x step=0 spoken=Hello"))
+    );
 }

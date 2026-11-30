@@ -87,7 +87,7 @@ pub(super) async fn apply_result(app: &AppState, hero: u64, call: &CheckCall, re
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod tests {
     use df_rules::hero::{SECOND_WIND, VitalsChange};
     use df_rules::roll::RollMode;

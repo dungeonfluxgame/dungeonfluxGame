@@ -11,9 +11,15 @@ use df_playground::seat::wire::{SeatAction, SeatOutcome};
 use tokio::sync::Notify;
 
 use super::once;
+use crate::seat::key::KeyHash;
 use crate::seat::request::{SeatActionError, SeatError};
 use crate::state::AppState;
 use crate::test_support::{STARTER_FILES, start};
+
+/// The key that holds seat 1 in these tests.
+fn holder() -> KeyHash {
+    KeyHash::of(&"01".repeat(32))
+}
 
 fn buy_action() -> SeatAction {
     SeatAction::Buy {
@@ -65,7 +71,7 @@ fn never_run(
 /// `seat`'s answer to a retry of `action`, once the copy being done has finished.
 async fn retried(state: &Arc<AppState>, charges: &Arc<AtomicU32>) -> SeatOutcome {
     for _ in 0..1_000 {
-        match once(state, 1, buy_action(), never_run(charges)).await {
+        match once(state, &holder(), 1, buy_action(), never_run(charges)).await {
             Err(SeatActionError::Seat(SeatError::InFlight { said: 7 })) => {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
@@ -86,11 +92,11 @@ async fn two_copies_of_one_purchase_sent_at_once_charge_once() {
     );
     let first = {
         let (state, work) = (Arc::clone(&state), purchase(&charges, &started, &go));
-        tokio::spawn(async move { once(&state, 1, buy_action(), work).await })
+        tokio::spawn(async move { once(&state, &holder(), 1, buy_action(), work).await })
     };
     started.notified().await;
     // The copy comes while the first is being done: refused, and it never runs.
-    let copy = once(&state, 1, buy_action(), never_run(&charges)).await;
+    let copy = once(&state, &holder(), 1, buy_action(), never_run(&charges)).await;
     assert_eq!(
         copy,
         Err(SeatActionError::Seat(SeatError::InFlight { said: 7 }))
@@ -130,7 +136,13 @@ async fn a_purchase_cut_off_at_its_deadline_finishes_and_its_retry_gets_the_stor
     // The player listener's deadline drops the request while the purchase is being done.
     let cut = tokio::time::timeout(
         Duration::from_millis(20),
-        once(&state, 1, buy_action(), purchase(&charges, &started, &go)),
+        once(
+            &state,
+            &holder(),
+            1,
+            buy_action(),
+            purchase(&charges, &started, &go),
+        ),
     )
     .await;
     assert!(cut.is_err(), "the request was cut off");

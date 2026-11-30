@@ -6,8 +6,7 @@ use df_playground::media::{ClientReport, ClientReportPost};
 use df_playground::path::{CLIENT_REPORT, client_timeline};
 use df_playground::timeline::{EndReason, TimelineKind, TimelineRecord};
 
-use super::ClientTimelineReply;
-use super::ClientsError;
+use super::{ClientTimelineReply, ClientsError};
 use crate::client::{get, post_json};
 use crate::dev_http::DevReply;
 use crate::test_support::{Running, STARTER_FILES, post_request, raw_exchange, start};

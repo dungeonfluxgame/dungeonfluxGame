@@ -28,7 +28,12 @@ use super::action_book::{DifficultyClass, RulesEntry};
 use super::dice::RecordedDice;
 use super::rules::{DfRulesOwner, RollStep, prepare_roll, resolve_roll, rolled_line};
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{
+    RULES_CHECK_USAGE, RULES_ROLL_USAGE, ask, ask_roll, parse, parse_roll, run, run_roll,
+};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{
     RULES_CHECK_USAGE, RULES_ROLL_USAGE, ask, ask_roll, parse, parse_roll, run, run_roll,
 };
 pub use self::format::{

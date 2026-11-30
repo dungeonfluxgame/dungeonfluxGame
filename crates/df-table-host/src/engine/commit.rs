@@ -1,32 +1,58 @@
-//! How the owner saves what it did: the commit policy and the store behind it (S1 decision).
+//! How the owner saves what it did: the commit policy and the store port behind it (S1 decision,
+//! F1 protocol).
 //!
 //! S1 measured that the commit is over 90 percent of a turn and that eighteen inputs at once miss
 //! the 400 ms budget at one commit per input, so the owner commits once per drained batch: it runs
 //! each input in serve order against in-memory state, writes one checkpoint for the batch, and
 //! releases every input's record and projection after that write. `CommitPolicy` is the seam:
-//! `PerInput` is a batch of one, `PerBatch` (the default) is cut by a time slice. A commit has a
-//! deadline; past it, or on any failure, the whole batch fails with a typed cause, nothing of it is
-//! kept, and the owner backs off. This module owns the policy, the checkpoint and the store port;
-//! it never decides what a batch holds (`owner` does). Who enforces the deadline is the owner
-//! (`committer`), not the store: the owner waits for the write at most `commit_deadline_ms`, so a
-//! store that hangs costs one refused batch and never the owner thread.
+//! `PerInput` is a batch of one, `PerBatch` (the default) is cut by a time slice.
 //!
-//! `CommitStore` is the port, with two implementations in the host: `MemoryCommitStore` (which
-//! keeps the newest checkpoint and the operations committed) and `ScriptedCommitStore` (scripted
-//! latency and failure, for tests and the `chaos` verb). A store may enforce the deadline itself,
-//! as a real one will with a timeout on the write (the scripted one does, with simulated latency),
-//! but the owner does not rely on it. Every attempt has its own id, burned whether it succeeded or
-//! not, so a write that lands late can never be mistaken for the next batch's.
+//! The port is `CommitStore`: one writer, owned by the committer thread from `open` to drop. A
+//! write is a compare-and-set against the `Parent` the caller last saw, and its outcome is
+//! definite or the process ends (`committer`, `owner/save.rs`):
+//!
+//! - `Committed`: the new head is durable.
+//! - `NotCommitted`: transient, and the head was never renamed (objects may have been written
+//!   under their digest names, which is harmless); the inputs may retry.
+//! - `Rejected`: the checkpoint can never be written; the same state fails again.
+//! - `AuthorityLost`, `Corrupt`, `Indeterminate`: the store cannot say what is durable, so the
+//!   owner faults and the host exits 70 or 69.
+//!
+//! Three implementations share one algorithm (`file`) over a `StoreFs`: `FileCommitStore` over
+//! `RealFs`, `MemoryCommitStore` over `MemFs` and, in tests, the same store over a crash-simulating
+//! filesystem. `ScriptedCommitStore` adds scripted outcomes to the memory store, for tests and the
+//! `chaos` verb. PostgreSQL (#1841) will be a fourth adapter: `open` takes the owner epoch,
+//! `commit` is one transaction with a compare-and-set on `(generation, manifest)` and the epoch,
+//! and a lost acknowledgement is `Indeterminate`.
 
-use std::collections::VecDeque;
+mod file;
+mod format;
+mod fs;
+mod memory;
+#[cfg(test)]
+mod sim_fs;
+
+#[cfg(test)]
+pub(crate) mod conformance_tests;
+
+use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::limits::{MAXIMUM_BATCH_INPUTS, MAXIMUM_COMMIT_RECORDS, batch_time_slice_ms};
+use super::limits::{
+    MAXIMUM_BATCH_INPUTS, MAXIMUM_CHECKPOINT_BYTES, MAXIMUM_SEGMENTS, batch_time_slice_ms,
+};
+
+pub use self::file::FileCommitStore;
+pub use self::format::{Digest, ENGINE_SEGMENT, EncodeError, encode_engine};
+pub use self::fs::{Durability, FsError, FsOp, IoKind, MemFs, RealFs, StoreFs};
+pub use self::memory::{
+    CommitRecord, MemoryCommitStore, MemoryDisk, ScriptControl, ScriptedCommit, ScriptedCommitStore,
+};
 
 /// How many inputs one commit covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +91,7 @@ impl CommitPolicy {
         }
     }
 
+    /// The closed key of the policy (its serde name), as the log lines and records write it.
     pub fn key(self) -> &'static str {
         match self {
             Self::PerInput => "per_input",
@@ -73,7 +100,7 @@ impl CommitPolicy {
     }
 }
 
-/// The identity of one commit, one more than the last that succeeded.
+/// The identity of one commit attempt, one more than the last, whether or not that one wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct CommitId(u64);
 
@@ -86,283 +113,539 @@ impl CommitId {
         self.0
     }
 
+    /// The next id, or `None` when the counter is spent.
+    pub fn checked_next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+
+    /// The next id; the last id repeats rather than wrap. A store refuses a repeat as
+    /// `CheckpointError::CommitNotAfterParent`.
     pub fn next(self) -> Self {
         Self(self.0.saturating_add(1))
     }
 }
 
-/// What a commit writes: the whole table state after a batch, as the bytes of its dump.
+/// What a write is a compare-and-set against: the head the caller last saw made durable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "parent", rename_all = "snake_case")]
+pub enum Parent {
+    /// No head yet: the first commit of a fresh store, and only that.
+    Empty,
+    At {
+        generation: u64,
+        manifest: Digest,
+    },
+}
+
+impl Parent {
+    /// The generation of the head, 0 for an empty store.
+    pub fn generation(self) -> u64 {
+        match self {
+            Self::Empty => 0,
+            Self::At { generation, .. } => generation,
+        }
+    }
+}
+
+/// The named byte strings of one checkpoint, in name order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Segments(BTreeMap<String, Vec<u8>>);
+
+impl Segments {
+    /// A checkpoint of the engine alone.
+    pub fn engine(bytes: Vec<u8>) -> Self {
+        let mut segments = Self::default();
+        segments.insert(ENGINE_SEGMENT, bytes);
+        segments
+    }
+
+    /// Adds or replaces a segment. Names and counts are checked by `Checkpoint::validate`.
+    pub fn insert(&mut self, name: impl Into<String>, bytes: Vec<u8>) {
+        self.0.insert(name.into(), bytes);
+    }
+
+    /// The bytes of the segment `name`, if there is one.
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        self.0.get(name).map(Vec::as_slice)
+    }
+
+    /// The segments in name order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.0
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+    }
+
+    /// How many segments there are.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The bytes of every segment together.
+    pub fn total_bytes(&self) -> u64 {
+        self.0.values().map(|bytes| bytes.len() as u64).sum()
+    }
+}
+
+/// What a commit writes: the table state after a batch, as named segments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
-    /// The id of this attempt, one more than the last attempt's, whether or not that one wrote.
-    pub commit: CommitId,
+    commit: CommitId,
+    inputs: usize,
+    segments: Segments,
+}
+
+impl Checkpoint {
+    /// A checkpoint of attempt `commit` covering `inputs` inputs. It is checked by `validate`,
+    /// which every store runs before it writes.
+    pub fn new(commit: CommitId, inputs: usize, segments: Segments) -> Self {
+        Self {
+            commit,
+            inputs,
+            segments,
+        }
+    }
+
+    /// The id of this attempt.
+    pub fn commit(&self) -> CommitId {
+        self.commit
+    }
+
     /// How many inputs the batch held.
-    pub inputs: usize,
-    /// The checkpoint document as JSON: the table's dump and everything the pipeline holds,
-    /// including the results of the operations the commit covers, which is what answers a
-    /// duplicate after a restart.
-    pub bytes: Vec<u8>,
+    pub fn inputs(&self) -> usize {
+        self.inputs
+    }
+
+    /// The named bytes to write.
+    pub fn segments(&self) -> &Segments {
+        &self.segments
+    }
+
+    /// Whether a store may write this: at most 64 segments of valid names and 256 MiB, and an
+    /// `engine` segment that decodes and carries the checkpoint's commit. A `Committed`
+    /// checkpoint therefore always opens.
+    pub fn validate(&self) -> Result<(), CheckpointError> {
+        if self.segments.len() > MAXIMUM_SEGMENTS {
+            return Err(CheckpointError::TooManySegments);
+        }
+        if self
+            .segments
+            .iter()
+            .any(|(name, _)| !format::valid_segment_name(name))
+        {
+            return Err(CheckpointError::InvalidSegmentName);
+        }
+        if self.segments.total_bytes() > MAXIMUM_CHECKPOINT_BYTES {
+            return Err(CheckpointError::TooLarge);
+        }
+        let engine = self
+            .segments
+            .get(ENGINE_SEGMENT)
+            .ok_or(CheckpointError::MissingEngine)?;
+        format::check_engine(engine, self.commit)
+    }
 }
 
-/// What a store hands back when the owner starts: the newest attempt id it has seen, so ids go on
-/// from there. The table itself is restored by C7, not here.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Restored {
-    pub last_attempt: CommitId,
-}
-
-/// What a successful write reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CommitReceipt {
-    pub took_ms: u64,
-}
-
-/// Why a write did not happen. Each is typed so the owner records one cause per batch.
+/// Why a checkpoint can never be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "cause", rename_all = "snake_case")]
-pub enum CommitError {
-    /// The write took longer than the deadline, so it was given up.
-    DeadlineExceeded { deadline_ms: u64 },
-    /// The store could not be reached.
-    Unavailable,
-    /// The store refused the write.
-    Refused,
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointError {
+    TooLarge,
+    TooManySegments,
+    InvalidSegmentName,
+    MissingEngine,
+    EngineUndecodable,
+    /// The engine payload names another commit than the checkpoint.
+    CommitMismatch,
+    /// The commit id is not above the head's: ids only grow.
+    CommitNotAfterParent,
+    /// The generation or the commit counter is spent.
+    CounterExhausted,
 }
 
-impl CommitError {
+impl CheckpointError {
+    /// The closed key of the refusal (its serde name), as the log lines and records write it.
     pub fn key(self) -> &'static str {
         match self {
-            Self::DeadlineExceeded { .. } => "deadline_exceeded",
-            Self::Unavailable => "unavailable",
-            Self::Refused => "refused",
+            Self::TooLarge => "too_large",
+            Self::TooManySegments => "too_many_segments",
+            Self::InvalidSegmentName => "invalid_segment_name",
+            Self::MissingEngine => "missing_engine",
+            Self::EngineUndecodable => "engine_undecodable",
+            Self::CommitMismatch => "commit_mismatch",
+            Self::CommitNotAfterParent => "commit_not_after_parent",
+            Self::CounterExhausted => "counter_exhausted",
         }
     }
 }
 
-impl fmt::Display for CommitError {
+impl fmt::Display for CheckpointError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the checkpoint cannot be written: {}",
+            self.key()
+        )
+    }
+}
+
+impl std::error::Error for CheckpointError {}
+
+/// Why a store step failed for a reason that may pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cause", rename_all = "snake_case")]
+pub enum StoreCause {
+    Io {
+        kind: IoKind,
+        op: FsOp,
+    },
+    /// The owner poisoned the write (it faulted) before the commit point.
+    Poisoned,
+}
+
+impl StoreCause {
+    /// The closed key of the cause (its serde name), as the log lines and records write it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Io { .. } => "io",
+            Self::Poisoned => "poisoned",
+        }
+    }
+}
+
+impl From<FsError> for StoreCause {
+    fn from(error: FsError) -> Self {
+        Self::Io {
+            kind: error.kind,
+            op: error.op,
+        }
+    }
+}
+
+impl fmt::Display for StoreCause {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DeadlineExceeded { deadline_ms } => {
-                write!(formatter, "the commit took longer than {deadline_ms} ms")
+            Self::Io { kind, op } => {
+                write!(formatter, "{} failed: {}", op.key(), kind.key())
             }
-            Self::Unavailable => formatter.write_str("the store is unavailable"),
-            Self::Refused => formatter.write_str("the store refused the write"),
+            Self::Poisoned => formatter.write_str("the write was poisoned"),
         }
     }
 }
 
-impl std::error::Error for CommitError {}
-
-/// The place a checkpoint is written. The owner calls it on its own thread, so an implementation
-/// must enforce `deadline_ms` itself and return `DeadlineExceeded` rather than run past it.
-pub trait CommitStore: Send + Sync {
-    fn commit(
-        &self,
-        checkpoint: &Checkpoint,
-        deadline_ms: u64,
-    ) -> Result<CommitReceipt, CommitError>;
-
-    /// What the store holds from earlier runs, or `None` when it holds nothing.
-    fn restore(&self) -> Option<Restored>;
+/// What is wrong with what the store holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CorruptCause {
+    HeadMissing,
+    HeadMalformed,
+    ManifestMissing,
+    ManifestMalformed,
+    DigestMismatch,
+    SegmentMissing,
+    GenerationMismatch,
+    CommitMismatch,
+    PinsMalformed,
+    PinTargetMissing,
+    PinsWithoutHead,
+    Checkpoint(CheckpointError),
 }
 
-/// One write the store kept.
+impl CorruptCause {
+    /// The closed key of the damage (its serde name), as the log lines and records write it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::HeadMissing => "head_missing",
+            Self::HeadMalformed => "head_malformed",
+            Self::ManifestMissing => "manifest_missing",
+            Self::ManifestMalformed => "manifest_malformed",
+            Self::DigestMismatch => "digest_mismatch",
+            Self::SegmentMissing => "segment_missing",
+            Self::GenerationMismatch => "generation_mismatch",
+            Self::CommitMismatch => "commit_mismatch",
+            Self::PinsMalformed => "pins_malformed",
+            Self::PinTargetMissing => "pin_target_missing",
+            Self::PinsWithoutHead => "pins_without_head",
+            Self::Checkpoint(_) => "checkpoint",
+        }
+    }
+}
+
+/// The step of a commit after which an error leaves its outcome unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitStep {
+    /// Reading the head to compare it with `expected` failed.
+    CheckHead,
+    /// The rename of the head failed.
+    Rename,
+    /// Making the renamed head durable failed.
+    SyncHead,
+}
+
+impl CommitStep {
+    /// The step's closed key (`check_head`, `rename`, `sync_head`), as the fault record writes it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::CheckHead => "check_head",
+            Self::Rename => "rename",
+            Self::SyncHead => "sync_head",
+        }
+    }
+}
+
+/// What `CommitStore::commit` answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitRecord {
-    pub commit: CommitId,
-    pub inputs: usize,
-    pub bytes: usize,
+pub enum CommitOutcome {
+    /// The new head is durable.
+    Committed { generation: u64, manifest: Digest },
+    /// Transient: the head was never renamed; the inputs may retry.
+    NotCommitted { cause: StoreCause },
+    /// Permanent: the same state fails again.
+    Rejected { cause: CheckpointError },
+    /// The durable head is a well-formed head that is not `expected` (`None` when the store
+    /// itself knows a different head than the caller).
+    AuthorityLost { found: Option<Parent> },
+    /// The head the commit-point check found is missing, malformed or unsupported.
+    Corrupt { cause: CorruptCause },
+    /// The commit-point check could not read the head, or the rename or its sync failed.
+    Indeterminate { step: CommitStep, cause: StoreCause },
 }
 
-#[derive(Debug, Default)]
-struct Kept {
-    records: VecDeque<CommitRecord>,
-    latest: Option<Vec<u8>>,
-    last_attempt: Option<CommitId>,
-}
-
-/// A store that keeps the newest checkpoint and a record of every write, in memory.
-#[derive(Debug, Default)]
-pub struct MemoryCommitStore {
-    kept: Mutex<Kept>,
-}
-
-impl MemoryCommitStore {
-    fn keep(&self, checkpoint: &Checkpoint) {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.records.push_back(CommitRecord {
-            commit: checkpoint.commit,
-            inputs: checkpoint.inputs,
-            bytes: checkpoint.bytes.len(),
-        });
-        while kept.records.len() > MAXIMUM_COMMIT_RECORDS {
-            kept.records.pop_front();
+impl CommitOutcome {
+    /// The outcome's closed key (`committed`, `not_committed`, `rejected`, `authority_lost`,
+    /// `corrupt`, `indeterminate`), as the audit line writes it.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Committed { .. } => "committed",
+            Self::NotCommitted { .. } => "not_committed",
+            Self::Rejected { .. } => "rejected",
+            Self::AuthorityLost { .. } => "authority_lost",
+            Self::Corrupt { .. } => "corrupt",
+            Self::Indeterminate { .. } => "indeterminate",
         }
-        kept.latest = Some(checkpoint.bytes.clone());
-        kept.last_attempt = Some(checkpoint.commit);
-    }
-
-    /// The writes that succeeded, oldest first.
-    pub fn records(&self) -> Vec<CommitRecord> {
-        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.records.iter().cloned().collect()
-    }
-
-    /// The bytes of the newest checkpoint.
-    pub fn latest(&self) -> Option<Vec<u8>> {
-        self.kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .latest
-            .clone()
     }
 }
 
-impl CommitStore for MemoryCommitStore {
-    fn commit(
-        &self,
-        checkpoint: &Checkpoint,
-        _deadline_ms: u64,
-    ) -> Result<CommitReceipt, CommitError> {
-        self.keep(checkpoint);
-        Ok(CommitReceipt { took_ms: 0 })
-    }
-
-    fn restore(&self) -> Option<Restored> {
-        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.last_attempt
-            .map(|last_attempt| Restored { last_attempt })
-    }
+/// Why a pin was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinCause {
+    /// The generation is neither the head nor a retained ancestor that verifies.
+    NotRetained,
+    /// The store already holds `MAXIMUM_PINS` pins.
+    Capacity,
+    /// The generation is retained, but what the store holds for it is missing or wrong.
+    Corrupt,
 }
 
-/// What a scripted write does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScriptedCommit {
-    /// Succeeds after `latency_ms`; past the deadline that is `DeadlineExceeded` and nothing is
-    /// kept.
-    Succeeds {
-        latency_ms: u64,
+/// What `CommitStore::pin` answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinOutcome {
+    /// The pins file at `version` is durable.
+    Done {
+        version: u64,
     },
-    Fails(CommitError),
-    /// Reports a failure although the write landed: the unknown outcome of a timed-out write.
-    FailsButLands(CommitError),
+    /// The generation is already pinned (or, to unpin, not pinned).
+    Unchanged,
+    Refused {
+        cause: PinCause,
+    },
+    /// Transient: the pins file was not renamed.
+    NotDone {
+        cause: StoreCause,
+    },
+    AuthorityLost,
+    /// The rename of the pins file or its sync failed.
+    Indeterminate {
+        cause: StoreCause,
+    },
 }
 
-/// A run of identical scripted writes: `commit`, for each of the next `remaining` attempts. A run
-/// is one entry however long, so `chaos commit <fault> <count>` costs no memory per write.
-#[derive(Debug, Clone, Copy)]
-struct ScriptedRun {
-    commit: ScriptedCommit,
-    remaining: u64,
+/// What a sweep did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Files removed.
+    pub deleted: usize,
+    /// Files kept because the head, its retained ancestors or a pin names them.
+    pub kept: usize,
+    /// More names exist than one pass lists; the next passes go on from where this one stopped,
+    /// whatever it could not remove.
+    pub more: bool,
+    /// The generations of pins released because they aged out, and the pins file's version after
+    /// that release.
+    pub expired_pins: Vec<u64>,
+    pub pins_version: Option<u64>,
+    /// The first removal or directory sync that failed; the rest of the pass still ran, and
+    /// every other field is complete.
+    pub failure: Option<StoreCause>,
+    /// Why the ancestor walk stopped early, when it did.
+    pub chain_cut: Option<CorruptCause>,
 }
 
-/// A store whose writes follow a script, one entry per attempt, then succeed at once.
-#[derive(Debug, Default)]
-pub struct ScriptedCommitStore {
-    script: Mutex<VecDeque<ScriptedRun>>,
-    memory: MemoryCommitStore,
-    attempts: AtomicU64,
+/// What `CommitStore::sweep` answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SweepOutcome {
+    Swept(SweepReport),
+    /// A read, remove or sync failed; nothing the head, a retained ancestor or a pin names was
+    /// touched, and the next sweep may succeed.
+    Failed {
+        cause: StoreCause,
+    },
+    /// Another owner holds the table. The report is what the sweep had done by then, so a pin it
+    /// had already released durably is still reported.
+    AuthorityLost(SweepReport),
+    /// The release of an aged-out pin may or may not have landed; the pins are in doubt, so the
+    /// store ends (at open, the open fails; later, the owner faults).
+    Indeterminate {
+        cause: StoreCause,
+    },
 }
 
-impl ScriptedCommitStore {
-    pub fn scripted(script: impl IntoIterator<Item = ScriptedCommit>) -> Self {
-        Self {
-            script: Mutex::new(
-                script
-                    .into_iter()
-                    .map(|commit| ScriptedRun {
-                        commit,
-                        remaining: 1,
-                    })
-                    .collect(),
-            ),
-            ..Self::default()
+/// Why `open` or `load` failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "restore", rename_all = "snake_case")]
+pub enum RestoreError {
+    /// Another owner holds the store.
+    Locked,
+    Corrupt {
+        cause: CorruptCause,
+    },
+    /// A file is of a format this build does not read.
+    Unsupported {
+        format: u32,
+    },
+    Unavailable {
+        cause: StoreCause,
+    },
+    /// `load` names a generation that is neither the head, a retained ancestor nor a pin.
+    NotRetained {
+        generation: u64,
+    },
+    /// What the store holds changed under the lock: another owner exists.
+    AuthorityLost,
+}
+
+impl RestoreError {
+    /// The closed key of the refusal (its serde name), as the log lines and records write it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Locked => "locked",
+            Self::Corrupt { .. } => "corrupt",
+            Self::Unsupported { .. } => "unsupported",
+            Self::Unavailable { .. } => "unavailable",
+            Self::NotRetained { .. } => "not_retained",
+            Self::AuthorityLost => "authority_lost",
         }
     }
+}
 
-    /// Adds `count` writes that each do `scripted`, after those already waiting. A count of 0
-    /// adds nothing.
-    pub fn push(&self, scripted: ScriptedCommit, count: u64) {
-        if count == 0 {
-            return;
+impl fmt::Display for RestoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Locked => formatter.write_str("another process holds the store"),
+            Self::Corrupt { cause } => write!(formatter, "the store is corrupt: {}", cause.key()),
+            Self::Unsupported { format } => {
+                write!(
+                    formatter,
+                    "the store is of format {format}, which this build does not read"
+                )
+            }
+            Self::Unavailable { cause } => write!(formatter, "the store is unavailable: {cause}"),
+            Self::NotRetained { generation } => {
+                write!(formatter, "generation {generation} is not retained")
+            }
+            Self::AuthorityLost => formatter.write_str("the store changed under its lock"),
         }
-        self.script
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(ScriptedRun {
-                commit: scripted,
-                remaining: count,
-            });
-    }
-
-    /// How many writes were attempted, whether or not they succeeded.
-    pub fn attempts(&self) -> u64 {
-        // Relaxed: a counter that orders no other data.
-        self.attempts.load(Ordering::Relaxed)
-    }
-
-    pub fn records(&self) -> Vec<CommitRecord> {
-        self.memory.records()
-    }
-
-    pub fn latest(&self) -> Option<Vec<u8>> {
-        self.memory.latest()
     }
 }
 
-impl CommitStore for ScriptedCommitStore {
+impl std::error::Error for RestoreError {}
+
+/// A head as `open` and `load` hand it back: the generation's segments, verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub generation: u64,
+    pub commit: CommitId,
+    pub manifest: Digest,
+    pub segments: Segments,
+}
+
+impl Head {
+    /// The parent a successor of this head expects.
+    pub fn parent(&self) -> Parent {
+        Parent::At {
+            generation: self.generation,
+            manifest: self.manifest,
+        }
+    }
+}
+
+/// What a store held when it opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenOutcome {
+    /// Nothing was ever committed: the first commit expects `Parent::Empty`.
+    Empty,
+    At(Head),
+}
+
+/// What `CommitStore::open` answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub outcome: OpenOutcome,
+    pub durability: Durability,
+    /// The sweep that ended the open. An ordinary failure of it is reported here and the open
+    /// succeeds; `AuthorityLost` and `Indeterminate` fail the open.
+    pub sweep: SweepOutcome,
+}
+
+impl Opened {
+    /// The parent the first commit of this store expects.
+    pub fn parent(&self) -> Parent {
+        match &self.outcome {
+            OpenOutcome::Empty => Parent::Empty,
+            OpenOutcome::At(head) => head.parent(),
+        }
+    }
+}
+
+/// The place checkpoints are written. One owner, on one thread, from `open` to drop: a store is
+/// never shared, and every write is a compare-and-set against what it made durable.
+pub trait CommitStore: Send {
+    /// Takes the lock (or the owner epoch), recovers what is durable, verifies it, makes it
+    /// durable if it was only visible, and sweeps. Nothing named by the head, its retained
+    /// ancestors or a pin is deleted before the recovered head and pins are durable.
+    fn open(&mut self) -> Result<Opened, RestoreError>;
+
+    /// Writes `checkpoint` as the child of `expected`. `poison` is checked at the commit point:
+    /// once set, the write fails `NotCommitted { Poisoned }` unless it already passed that point.
+    /// `remaining` is how long the caller will wait; a store with its own timeout uses it, the
+    /// file store ignores it (the owner's fault deadline covers an `fsync`).
     fn commit(
-        &self,
+        &mut self,
         checkpoint: &Checkpoint,
-        deadline_ms: u64,
-    ) -> Result<CommitReceipt, CommitError> {
-        self.attempts.fetch_add(1, Ordering::Relaxed);
-        let next = {
-            let mut script = self.script.lock().unwrap_or_else(PoisonError::into_inner);
-            match script.front_mut() {
-                Some(run) if run.remaining > 1 => {
-                    run.remaining -= 1;
-                    Some(run.commit)
-                }
-                Some(_) => script.pop_front().map(|run| run.commit),
-                None => None,
-            }
-        };
-        match next {
-            Some(ScriptedCommit::Fails(error)) => Err(error),
-            Some(ScriptedCommit::FailsButLands(error)) => {
-                self.memory.keep(checkpoint);
-                Err(error)
-            }
-            Some(ScriptedCommit::Succeeds { latency_ms }) if latency_ms > deadline_ms => {
-                Err(CommitError::DeadlineExceeded { deadline_ms })
-            }
-            Some(ScriptedCommit::Succeeds { latency_ms }) => {
-                self.memory.keep(checkpoint);
-                Ok(CommitReceipt {
-                    took_ms: latency_ms,
-                })
-            }
-            None => {
-                self.memory.keep(checkpoint);
-                Ok(CommitReceipt { took_ms: 0 })
-            }
-        }
-    }
+        expected: Parent,
+        poison: &AtomicBool,
+        remaining: Duration,
+    ) -> CommitOutcome;
 
-    fn restore(&self) -> Option<Restored> {
-        self.memory.restore()
-    }
-}
+    /// Pins or unpins `generation`: a pinned generation survives retention until unpinned. To pin,
+    /// it must be the head or a retained ancestor that verifies; to unpin, only the pin set is
+    /// consulted, so an aged-out pin can always be released.
+    fn pin(&mut self, generation: u64, pinned: bool) -> PinOutcome;
 
-impl ScriptedCommitStore {
-    /// How many scripted writes still wait.
-    pub fn scripted_remaining(&self) -> u64 {
-        self.script
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|run| run.remaining)
-            .fold(0, u64::saturating_add)
-    }
+    /// The verified segments of `generation`, which must be the head, a retained ancestor or a
+    /// pin (`NotRetained` otherwise); a retained generation whose files are missing or wrong is
+    /// `Corrupt`, an unreadable one `Unavailable`.
+    fn load(&mut self, generation: u64) -> Result<Head, RestoreError>;
+
+    /// Releases pins older than `MAXIMUM_PIN_AGE_GENERATIONS`, then removes every file that the
+    /// head, its retained ancestors and the pins do not name, and the temporaries of the
+    /// directory. It runs between jobs, never during a write.
+    fn sweep(&mut self) -> SweepOutcome;
 }

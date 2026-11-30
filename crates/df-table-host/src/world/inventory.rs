@@ -40,11 +40,29 @@
 //! owner and item ids, and `count` is its `quantity`; the source, origin and attunement are the
 //! rules owner's to add when the engine takes this over.
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod bag;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod operations;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod screen;
 mod store;
 
@@ -55,13 +73,14 @@ use df_content::world_bible::is_valid_id;
 use df_rules::srd_equipment_prices::Weight;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::bag::coin_of;
 pub use self::bag::{
     BagLine, BagView, Bought, CoinLine, ContainerLoad, ShareLoad, ShopView, StockLine,
     standard_coin_of,
 };
 pub(crate) use self::bag::{
-    bag_view, buy, coin_of, coins_in, counting_coin, exact_coins, gain_coins, purse_of, receive,
-    shop_view,
+    bag_view, buy, coins_in, counting_coin, exact_coins, gain_coins, gain_starting_coins, purse_of,
+    receive, shop_view,
 };
 pub use self::request::InventoryError;
 use self::routes::{record_changed, record_refused};
@@ -70,7 +89,7 @@ use crate::state::AppState;
 
 #[cfg(test)]
 mod bag_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod screen_tests;
 
 /// The version of the stored shape, written in every owner file and the index.

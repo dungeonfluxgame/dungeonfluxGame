@@ -21,43 +21,64 @@
 //! difficulty ladder), 16 to 18 (damage, healing, death saves), 22 and 186 (passive scores), 26
 //! to 27 (tables), 183 and 190 (the two contests).
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(super) mod cli;
 mod flow;
 mod judge;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod limits;
 mod lines;
 mod numbers;
 mod pending;
 mod request;
 mod rolling;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod routes;
 mod seat_roll;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod sheet;
 mod view;
 mod vitals;
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::CheckCommand;
-pub(crate) use self::pending::{PendingRollError, answer_pending_roll, pending_roll};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::CheckCommand;
+pub(crate) use self::pending::{
+    PendingRollError, answer_pending_roll, pending_roll, withdraw_pending_roll,
+};
 pub use self::request::CheckRouteError;
 pub(crate) use self::routes::CheckRoutes;
 pub(super) use self::routes::router_over;
 pub(crate) use self::seat_roll::seat_router;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cli_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod fixtures;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod flow_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod judge_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod lines_tests;
 #[cfg(test)]
 mod numbers_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod pending_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod seat_roll_tests;
 #[cfg(test)]
 mod sheet_tests;

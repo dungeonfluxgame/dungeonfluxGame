@@ -1,9 +1,10 @@
 //! The text each `speech` verb prints: keys and values. A transcript is printed because the
 //! verb's job is to show it; nothing else here carries what was said.
 
+use super::request::Voiced;
 use super::request::{
     ClipPlayed, ClipRow, ClipsCleared, MissingSetting, SpeechStatus, Transcript, VoiceCast,
-    VoiceChanged, Voiced,
+    VoiceChanged,
 };
 
 pub(super) fn format_status(status: &SpeechStatus) -> String {

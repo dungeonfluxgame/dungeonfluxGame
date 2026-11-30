@@ -107,6 +107,32 @@ async fn the_player_listener_serves_its_allow_list_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn a_phone_is_told_the_speech_routes_are_not_on_its_listener_so_it_never_asks_for_them() {
+    let running = start(&STARTER_FILES).await;
+    let (port, server) = serve_players(Arc::clone(&running.state)).await;
+    let host = lan_host(port);
+    let answer = raw_exchange(port, &get_request("/playground/capabilities.json", &host)).await;
+    assert_eq!(status(&answer), "200", "{answer}");
+    // The body may arrive chunked: read from its first brace to its last.
+    let body = answer
+        .find('{')
+        .zip(answer.rfind('}'))
+        .map_or("", |(first, last)| &answer[first..=last]);
+    let offered: df_playground::media::HostCapabilities =
+        serde_json::from_str(body).expect("the capabilities read");
+    // The report route exists on a development host's player listener; the speech status and the
+    // personas (answered 404 above) are not offered, so the page does not poll them.
+    assert_eq!(
+        offered,
+        df_playground::media::HostCapabilities {
+            dev_surfaces: true,
+            dev_speech: false,
+        }
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_phones_report_is_recorded_with_its_role_and_address() {
     let running = start(&STARTER_FILES).await;
     let (port, server) = serve_players(Arc::clone(&running.state)).await;
@@ -149,7 +175,7 @@ async fn a_foreign_host_and_a_cross_site_report_are_refused_and_recorded() {
         format!("evil.example:{port}"),
         format!("192.168.1.31:{port}"),
     ] {
-        let answer = raw_exchange(port, &get_request("/playground/controls.json", &foreign)).await;
+        let answer = raw_exchange(port, &get_request("/play", &foreign)).await;
         assert_eq!(status(&answer), "403", "{foreign}: {answer}");
     }
     let answer = raw_exchange(

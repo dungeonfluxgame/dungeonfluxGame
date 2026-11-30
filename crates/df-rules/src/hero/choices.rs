@@ -1,7 +1,8 @@
 //! What a hero build asks for: the choice slots, the option ids each slot takes, and the offers of
-//! the core species, classes and backgrounds with whether they are in play.
+//! the species, classes and backgrounds of the SRD with whether they are in play.
 //!
-//! Owns `hero_offers` (every core species, class and background with its status), `build_groups`
+//! Owns `hero_offers` (every SRD species, class and background with its status; a core option the
+//! SRD 5.2.1 does not print is not offered at all), `build_groups`
 //! (the groups of choices a build asks for, given the picks made so far: a species asks for its
 //! own sub-choices, a class for its skills and kit, a background for its increases) and the
 //! conversion between a typed value and its option id. A build is a map from slot to option id;
@@ -13,15 +14,15 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::catalog::{
-    BACKGROUND_GOLD_GP, BackgroundTool, ClassTools, CoreSpecies, HeroBackground, HeroClass, Kit,
-    Tool, ToolKind, Weapon,
+    BackgroundTool, ClassCasting, ClassOrder, ClassTools, CoreSpecies, HeroBackground, HeroClass,
+    Invocation, Kit, SPELLBOOK_SPELLS, Tool, ToolKind, Weapon, background_gold_gp,
 };
 use crate::creation_build::{CreationOption, OptionGroup, option_label};
 use crate::listed::listed_enum;
 use crate::local_journey::{ALIGNMENTS, GAMING_SETS, OriginFeat, STANDARD_LANGUAGES};
 use crate::roll::{Ability, Skill};
-use crate::species::choice_groups;
-use crate::spells::{SpellFacts, spell, wizard_spells};
+use crate::species::{SpeciesOptions, choice_groups};
+use crate::spells::{SpellFacts, cantrips, class_spells, level_one_rituals, spell};
 
 pub const SPECIES: &str = "species";
 pub const CLASS: &str = "class";
@@ -55,12 +56,25 @@ pub const VERSATILE_SPELL_LIST: &str = "versatile-spell-list";
 pub const SKILLED: [&str; 3] = ["skilled-1", "skilled-2", "skilled-3"];
 /// The Rogue's two Expertise skills (Rogue level 1, SRD p. 61).
 pub const EXPERTISE: [&str; 2] = ["expertise-1", "expertise-2"];
-/// The Rogue's two Weapon Mastery weapons (Rogue level 1, SRD p. 62).
-pub const WEAPON_MASTERY: [&str; 2] = ["mastery-1", "mastery-2"];
+/// The Weapon Mastery weapons of a class (two for the Barbarian, Paladin, Ranger and Rogue, three
+/// for the Fighter; `HeroClass::mastery_count`).
+pub const WEAPON_MASTERY: [&str; 3] = ["mastery-1", "mastery-2", "mastery-3"];
 /// The language a Rogue knows beside Thieves' Cant (Thieves' Cant, SRD p. 62).
 pub const ROGUE_LANGUAGE: &str = "rogue-language";
-/// The Wizard's three cantrips (Wizard Features table, SRD p. 77).
-pub const CANTRIPS: [&str; 3] = ["cantrip-1", "cantrip-2", "cantrip-3"];
+/// The cantrips a caster knows: a Sorcerer's four are the most (Sorcerer Features table, SRD
+/// p. 64),
+/// a Cleric's or Druid's order may add one to its own (pp. 37, 42).
+pub const CANTRIPS: [&str; 4] = ["cantrip-1", "cantrip-2", "cantrip-3", "cantrip-4"];
+/// The Cleric's Divine Order (Cleric level 1, SRD p. 37).
+pub const DIVINE_ORDER: &str = "divine-order";
+/// The Druid's Primal Order (Druid level 1, SRD p. 42).
+pub const PRIMAL_ORDER: &str = "primal-order";
+/// The Warlock's first Eldritch Invocation (Warlock level 1, SRD p. 70).
+pub const INVOCATION: &str = "invocation";
+/// The three cantrips of a Pact of the Tome Book of Shadows (SRD p. 73).
+pub const TOME_CANTRIPS: [&str; 3] = ["tome-cantrip-1", "tome-cantrip-2", "tome-cantrip-3"];
+/// The two level 1 Ritual spells of a Pact of the Tome Book of Shadows (SRD p. 73).
+pub const TOME_RITUALS: [&str; 2] = ["tome-ritual-1", "tome-ritual-2"];
 /// The six level 1 spells a Wizard's spellbook starts with (Spellbook, SRD p. 78).
 pub const SPELLBOOK: [&str; 6] = [
     "spellbook-1",
@@ -72,6 +86,50 @@ pub const SPELLBOOK: [&str; 6] = [
 ];
 /// The four spells a level 1 Wizard prepares from the spellbook (Prepared Spells, SRD pp. 77-78).
 pub const PREPARED: [&str; 4] = ["prepared-1", "prepared-2", "prepared-3", "prepared-4"];
+/// The picks of one Magic Initiate feat (SRD p. 87): its two cantrips, its level 1 spell and the
+/// ability it casts with. A hero has one from its background and one from the Human's Versatile
+/// trait at most.
+pub(super) struct MagicInitiate {
+    /// The group ids, in the order the creator meets them.
+    pub(super) groups: [&'static str; 3],
+    pub(super) cantrips: [&'static str; 2],
+    pub(super) spell: &'static str,
+    pub(super) ability: &'static str,
+    /// Where the feat comes from, in the words of the sheet.
+    pub(super) source: &'static str,
+}
+
+pub(super) const BACKGROUND_MAGIC_INITIATE: MagicInitiate = MagicInitiate {
+    groups: [
+        "background-cantrips",
+        "background-spell",
+        "background-casting-ability",
+    ],
+    cantrips: ["background-cantrip-1", "background-cantrip-2"],
+    spell: "background-spell",
+    ability: "background-casting-ability",
+    source: "background",
+};
+
+pub(super) const VERSATILE_MAGIC_INITIATE: MagicInitiate = MagicInitiate {
+    groups: [
+        "versatile-cantrips",
+        "versatile-spell",
+        "versatile-casting-ability",
+    ],
+    cantrips: ["versatile-cantrip-1", "versatile-cantrip-2"],
+    spell: "versatile-spell",
+    ability: "versatile-casting-ability",
+    source: "Human Versatile",
+};
+
+/// The abilities a Magic Initiate or a species' lineage may cast with (SRD pp. 84-87).
+pub(super) const CASTING_ABILITIES: [Ability; 3] =
+    [Ability::Intelligence, Ability::Wisdom, Ability::Charisma];
+
+/// The species' spellcasting ability pick (the Elf, Gnome and Tiefling, SRD pp. 84-86).
+pub const SPECIES_SPELLCASTING: &str = "species-spellcasting";
+
 /// The Rare Languages table (SRD p. 20), Thieves' Cant aside (a Rogue knows it already).
 pub const RARE_LANGUAGES: [&str; 8] = [
     "abyssal",
@@ -83,9 +141,6 @@ pub const RARE_LANGUAGES: [&str; 8] = [
     "sylvan",
     "undercommon",
 ];
-/// The classes whose level 1 features are in play.
-pub const PLAYABLE_CLASSES: [HeroClass; 3] =
-    [HeroClass::Fighter, HeroClass::Rogue, HeroClass::Wizard];
 /// The two species groups that grant a skill.
 pub const SPECIES_SKILL_GROUPS: [&str; 2] = ["keen-senses", "human-skill"];
 
@@ -193,9 +248,6 @@ pub struct HeroOffers {
     pub backgrounds: Vec<HeroOffer>,
 }
 
-const SOURCE_NOTE: &str = "SRD 5.2.1 does not print it; it is a name and a story until its \
-    source is admitted.";
-
 fn offer(id: &str, title: &str, status: OfferStatus) -> HeroOffer {
     HeroOffer {
         id: id.to_owned(),
@@ -204,54 +256,41 @@ fn offer(id: &str, title: &str, status: OfferStatus) -> HeroOffer {
     }
 }
 
-fn not_admitted() -> OfferStatus {
-    OfferStatus::DesignOnly {
-        reason: DesignOnlyReason::SourceNotAdmitted,
-        note: SOURCE_NOTE.to_owned(),
-    }
-}
-
-/// Every core species, class and background with its status. A species of the SRD is playable
-/// (its traits not in play yet are marked on the sheet); the Fighter's, Rogue's and Wizard's class
-/// features are in play; a background the SRD does not print is design only.
+/// Every SRD species, class and background, each playable. A core species or background the
+/// SRD 5.2.1 does not print (the Aasimar, twelve backgrounds) is not offered: its facts are not
+/// admitted, so nothing can be derived from it. Every class is playable at level 1: its features
+/// are on the sheet, its casting in the spell lists of `crate::spells`.
 pub fn hero_offers() -> HeroOffers {
     let species = CoreSpecies::ALL
         .iter()
+        .filter(|species| species.srd().is_some())
         .map(|species| {
-            let status = match species.srd() {
-                Some(_) => OfferStatus::Playable,
-                None => not_admitted(),
-            };
-            offer(&option_id(species.key()), species.title(), status)
+            offer(
+                &option_id(species.key()),
+                species.title(),
+                OfferStatus::Playable,
+            )
         })
         .collect();
     let classes = HeroClass::ALL
         .iter()
         .map(|class| {
-            let status = if PLAYABLE_CLASSES.contains(class) {
-                OfferStatus::Playable
-            } else {
-                OfferStatus::DesignOnly {
-                    reason: DesignOnlyReason::NotInPlayYet,
-                    note: format!(
-                        "The {} rolls ability checks and saving throws from its sheet; its class \
-                            features ({}) are not in play yet.",
-                        class.title(),
-                        class.level_one_features().join(", ")
-                    ),
-                }
-            };
-            offer(&option_id(class.key()), class.title(), status)
+            offer(
+                &option_id(class.key()),
+                class.title(),
+                OfferStatus::Playable,
+            )
         })
         .collect();
     let backgrounds = HeroBackground::ALL
         .iter()
+        .filter(|background| background.srd().is_some())
         .map(|background| {
-            let status = match background.srd() {
-                Some(_) => OfferStatus::Playable,
-                None => not_admitted(),
-            };
-            offer(&option_id(background.key()), background.title(), status)
+            offer(
+                &option_id(background.key()),
+                background.title(),
+                OfferStatus::Playable,
+            )
         })
         .collect();
     HeroOffers {
@@ -259,19 +298,6 @@ pub fn hero_offers() -> HeroOffers {
         classes,
         backgrounds,
     }
-}
-
-/// Whether option `id` of group `group` is design only (a species, class or background offered
-/// "Not in play yet"), which a roll never picks: a player may still choose it.
-pub(super) fn is_design_only(offers: &HeroOffers, group: &str, id: &str) -> bool {
-    let list = match group {
-        SPECIES => &offers.species,
-        CLASS => &offers.classes,
-        BACKGROUND => &offers.backgrounds,
-        _ => return false,
-    };
-    list.iter()
-        .any(|offer| offer.id == id && offer.status != OfferStatus::Playable)
 }
 
 /// The option id of a value whose key is `key`: the key with `-` for `_`.
@@ -327,6 +353,48 @@ impl<'a> Picks<'a> {
             self.get(BACKGROUND)?,
         )
     }
+
+    /// The Divine Order of a Cleric or the Primal Order of a Druid.
+    pub(super) fn order(&self) -> Option<ClassOrder> {
+        let slot = order_slot(self.class()?)?;
+        from_option_id(ClassOrder::ALL, ClassOrder::key, self.get(slot)?)
+            .filter(|order| Some(order.class()) == self.class())
+    }
+
+    /// The spell list of the Magic Initiate feat `which` the build has, if it has one: the
+    /// background's own list, or the one picked for the Versatile feat.
+    pub(super) fn magic_initiate_list(&self, which: &MagicInitiate) -> Option<HeroClass> {
+        let list = if which.source == BACKGROUND_MAGIC_INITIATE.source {
+            let srd = self.background()?.srd()?;
+            (srd.feat == OriginFeat::MagicInitiate).then_some(srd.feat_list?)?
+        } else {
+            (self.get(VERSATILE).and_then(feat_of) == Some(OriginFeat::MagicInitiate))
+                .then_some(self.get(VERSATILE_SPELL_LIST)?)?
+        };
+        HeroClass::from_key(&list.to_lowercase())
+    }
+
+    pub(super) fn invocation(&self) -> Option<Invocation> {
+        from_option_id(Invocation::ALL, Invocation::key, self.get(INVOCATION)?)
+    }
+}
+
+/// The slot of the sacred order of `class`, for a class that takes one.
+pub(super) fn order_slot(class: HeroClass) -> Option<&'static str> {
+    match class {
+        HeroClass::Cleric => Some(DIVINE_ORDER),
+        HeroClass::Druid => Some(PRIMAL_ORDER),
+        _ => None,
+    }
+}
+
+/// How many cantrips of its own list `class` knows with `order`: the class's number, and one more
+/// for a Thaumaturge or Magician (SRD pp. 37, 42).
+pub(super) fn cantrip_count(class: HeroClass, order: Option<ClassOrder>) -> usize {
+    let base = class
+        .casting()
+        .map_or(0, |casting| usize::from(casting.cantrips));
+    base + usize::from(order.is_some_and(ClassOrder::extra_cantrip))
 }
 
 fn options_of(ids: impl IntoIterator<Item = String>) -> Vec<CreationOption> {
@@ -360,7 +428,33 @@ fn titled<T: Copy>(
         .collect()
 }
 
+/// The options of `all` that the SRD prints (`printed`), as `titled` lists them.
+fn srd_titled<T: Copy>(
+    all: &[T],
+    key: fn(T) -> &'static str,
+    title: fn(T) -> &'static str,
+    printed: fn(&T) -> bool,
+) -> Vec<CreationOption> {
+    let printed: Vec<T> = all.iter().copied().filter(printed).collect();
+    titled(&printed, key, title)
+}
+
 /// The equipment choices of `kits`, `a` first, each labelled with what it holds.
+/// A class's kits as options, each by the id the kits file gives it: a pick means that kit, however
+/// the file orders its rows.
+fn class_kit_options(class: HeroClass, kits: &[Kit]) -> Vec<CreationOption> {
+    kits.iter()
+        .map(|kit| CreationOption {
+            id: kit.id.to_owned(),
+            label: format!(
+                "{}: {}",
+                kit.id.to_uppercase(),
+                kit.summary_for(Some(class))
+            ),
+        })
+        .collect()
+}
+
 fn kit_options(kits: &[Kit]) -> Vec<CreationOption> {
     KIT_CHOICES
         .iter()
@@ -386,16 +480,39 @@ pub fn because(group: &str) -> Option<&'static str> {
         CLASS_EQUIPMENT => "What your class starts with, or its gold to buy your own.",
         BACKGROUND_EQUIPMENT => "What your background starts with, or 50 GP.",
         FIGHTING_STYLE => "A Fighter's first trick of the trade.",
+        DIVINE_ORDER => {
+            "Your sacred role: a battle-trained Protector, or a Thaumaturge of wonders."
+        }
+        PRIMAL_ORDER => {
+            "Your sacred role: a cantrip-wielding Magician, or a battle-trained Warden."
+        }
+        INVOCATION => {
+            "Your first Eldritch Invocation: forbidden knowledge that changes how you fight or \
+                cast."
+        }
+        "tome-cantrips" => "Your Book of Shadows holds three cantrips from any class's list.",
+        "tome-rituals" => {
+            "Your Book of Shadows holds two level 1 Ritual spells from any class's list."
+        }
         GAMING_SET | "instruments" | MONK_TOOL => "A tool you are proficient with.",
         VERSATILE => "Humans start with an Origin feat of their choice.",
-        "skilled" => "Skilled trains three more skills.",
+        "skilled" => "Skilled trains you in any mix of three skills or tools.",
         VERSATILE_SPELL_LIST => "Magic Initiate draws on one spell list.",
+        "background-cantrips" | "versatile-cantrips" => {
+            "Magic Initiate gives two cantrips of its spell list."
+        }
+        "background-spell" | "versatile-spell" => {
+            "Magic Initiate gives a level 1 spell you can cast once a Long Rest without a slot."
+        }
+        "background-casting-ability" | "versatile-casting-ability" | SPECIES_SPELLCASTING => {
+            "The ability your feat's or lineage's spells cast with."
+        }
         "expertise" => "Expertise doubles your Proficiency Bonus for two skills you know.",
-        "weapon-mastery" => "You use the mastery property of two kinds of weapons in combat.",
+        "weapon-mastery" => "You use the mastery property of the kinds of weapons you pick.",
         ROGUE_LANGUAGE => "You know Thieves' Cant and one more language of your choice.",
         "cantrips" => "Cantrips cost no spell slot: cast them as often as you like.",
         "spellbook" => "Your spellbook holds six level 1 spells; its rituals need no slot.",
-        "prepared-spells" => "You can cast these four spellbook spells with a spell slot.",
+        "prepared-spells" => "You can cast these level 1 spells with a spell slot.",
         _ => return None,
     })
 }
@@ -425,7 +542,12 @@ pub fn build_groups(picks: &BTreeMap<String, String>) -> Vec<OptionGroup> {
             SPECIES,
             "Species",
             &[SPECIES],
-            titled(CoreSpecies::ALL, CoreSpecies::key, CoreSpecies::title),
+            srd_titled(
+                CoreSpecies::ALL,
+                CoreSpecies::key,
+                CoreSpecies::title,
+                |species| species.srd().is_some(),
+            ),
         ),
         group(
             CLASS,
@@ -437,14 +559,18 @@ pub fn build_groups(picks: &BTreeMap<String, String>) -> Vec<OptionGroup> {
             BACKGROUND,
             "Background",
             &[BACKGROUND],
-            titled(
+            srd_titled(
                 HeroBackground::ALL,
                 HeroBackground::key,
                 HeroBackground::title,
+                |background| background.srd().is_some(),
             ),
         ),
     ];
     species_groups(&picks, &mut groups);
+    for which in [&BACKGROUND_MAGIC_INITIATE, &VERSATILE_MAGIC_INITIATE] {
+        magic_initiate_groups(&picks, which, &mut groups);
+    }
     ability_groups(&picks, &mut groups);
     if let Some(class) = picks.class() {
         class_groups(class, &picks, &mut groups);
@@ -469,11 +595,12 @@ pub fn build_groups(picks: &BTreeMap<String, String>) -> Vec<OptionGroup> {
             kit_options(&[
                 background.kit,
                 Kit {
+                    id: "",
                     armor: None,
                     shield: false,
                     weapons: &[],
                     gear: &[],
-                    gold_gp: BACKGROUND_GOLD_GP,
+                    gold_gp: background_gold_gp(),
                 },
             ]),
         ));
@@ -504,9 +631,16 @@ fn species_groups(picks: &Picks<'_>, groups: &mut Vec<OptionGroup>) {
     match picks.get(VERSATILE).and_then(feat_of) {
         Some(OriginFeat::Skilled) => groups.push(group(
             "skilled",
-            "Skilled (three skills)",
+            "Skilled (three skills or tools)",
             &SKILLED,
-            skill_options(Skill::ALL),
+            skill_options(Skill::ALL)
+                .into_iter()
+                .chain(
+                    tool_options(&[ToolKind::Artisan, ToolKind::Instrument, ToolKind::Other])
+                        .into_iter()
+                        .filter(|tool| !super::derive::tools_held(picks).contains(&tool.id)),
+                )
+                .collect(),
         )),
         Some(OriginFeat::MagicInitiate) => groups.push(group(
             VERSATILE_SPELL_LIST,
@@ -515,6 +649,44 @@ fn species_groups(picks: &Picks<'_>, groups: &mut Vec<OptionGroup>) {
             options_of(MAGIC_INITIATE_LISTS.iter().map(|id| (*id).to_owned())),
         )),
         _ => {}
+    }
+}
+
+/// The picks of a Magic Initiate feat the build has (SRD p. 87): two cantrips and a level 1 spell
+/// of its spell list, and the ability its spells use.
+fn magic_initiate_groups(picks: &Picks<'_>, which: &MagicInitiate, groups: &mut Vec<OptionGroup>) {
+    let Some(list) = picks.magic_initiate_list(which) else {
+        return;
+    };
+    let [cantrips, spell, ability] = which.groups;
+    groups.push(group(
+        cantrips,
+        &format!("Magic Initiate cantrips ({} list)", list.title()),
+        &which.cantrips,
+        class_spells(list, 0).map(spell_option).collect(),
+    ));
+    groups.push(group(
+        spell,
+        &format!("Magic Initiate level 1 spell ({} list)", list.title()),
+        &[which.spell],
+        class_spells(list, 1).map(spell_option).collect(),
+    ));
+    groups.push(group(
+        ability,
+        "Magic Initiate spellcasting ability",
+        &[which.ability],
+        titled(&CASTING_ABILITIES, Ability::key, ability_title),
+    ));
+}
+
+fn ability_title(ability: Ability) -> &'static str {
+    match ability {
+        Ability::Strength => "Strength",
+        Ability::Dexterity => "Dexterity",
+        Ability::Constitution => "Constitution",
+        Ability::Intelligence => "Intelligence",
+        Ability::Wisdom => "Wisdom",
+        Ability::Charisma => "Charisma",
     }
 }
 
@@ -574,7 +746,7 @@ fn class_groups(class: HeroClass, picks: &Picks<'_>, groups: &mut Vec<OptionGrou
         CLASS_EQUIPMENT,
         "Class equipment",
         &[CLASS_EQUIPMENT],
-        kit_options(class.kits()),
+        class_kit_options(class, class.kits()),
     ));
     match class {
         HeroClass::Fighter => groups.push(group(
@@ -583,9 +755,30 @@ fn class_groups(class: HeroClass, picks: &Picks<'_>, groups: &mut Vec<OptionGrou
             &[FIGHTING_STYLE],
             titled(FightingStyle::ALL, FightingStyle::key, FightingStyle::title),
         )),
-        HeroClass::Rogue => rogue_groups(picks, groups),
-        HeroClass::Wizard => wizard_groups(picks, groups),
+        HeroClass::Cleric => groups.push(order_group(DIVINE_ORDER, "Divine Order", class)),
+        HeroClass::Druid => groups.push(order_group(PRIMAL_ORDER, "Primal Order", class)),
+        HeroClass::Rogue => rogue_expertise_group(picks, groups),
+        HeroClass::Warlock => warlock_groups(picks, groups),
         _ => {}
+    }
+    if class.mastery_count() > 0 {
+        mastery_group(class, groups);
+    }
+    if class == HeroClass::Rogue {
+        groups.push(group(
+            ROGUE_LANGUAGE,
+            "Language beside Thieves' Cant",
+            &[ROGUE_LANGUAGE],
+            options_of(
+                STANDARD_LANGUAGES
+                    .iter()
+                    .chain(RARE_LANGUAGES.iter())
+                    .map(|id| (*id).to_owned()),
+            ),
+        ));
+    }
+    if let Some(casting) = class.casting() {
+        casting_groups(class, casting, picks, groups);
     }
     match class.tools() {
         ClassTools::ThreeInstruments => groups.push(group(
@@ -604,10 +797,23 @@ fn class_groups(class: HeroClass, picks: &Picks<'_>, groups: &mut Vec<OptionGrou
     }
 }
 
-/// The Rogue's level 1 choices (SRD pp. 61-62): Expertise in two of the skills the build is
-/// proficient in, Weapon Mastery of two weapons it is proficient with, and the language beside
-/// Thieves' Cant (from the Standard and Rare Languages tables, p. 20).
-fn rogue_groups(picks: &Picks<'_>, groups: &mut Vec<OptionGroup>) {
+/// The Cleric's Divine Order or the Druid's Primal Order: one of the two roles of `class`.
+fn order_group(id: &str, label: &str, class: HeroClass) -> OptionGroup {
+    let orders: Vec<ClassOrder> = ClassOrder::ALL
+        .iter()
+        .copied()
+        .filter(|order| order.class() == class)
+        .collect();
+    group(
+        id,
+        label,
+        &[id],
+        titled(&orders, ClassOrder::key, ClassOrder::title),
+    )
+}
+
+/// The Rogue's Expertise (SRD p. 61): two of the skills the build is proficient in.
+fn rogue_expertise_group(picks: &Picks<'_>, groups: &mut Vec<OptionGroup>) {
     let mut proficient: Vec<Skill> = Vec::new();
     for (_, granted) in super::derive::granted_skills(picks) {
         if !proficient.contains(&granted.skill) {
@@ -620,36 +826,93 @@ fn rogue_groups(picks: &Picks<'_>, groups: &mut Vec<OptionGroup>) {
         &EXPERTISE,
         skill_options(&proficient),
     ));
+}
+
+/// The Weapon Mastery of the Barbarian, Fighter, Paladin, Ranger and Rogue (SRD pp. 28, 47, 53,
+/// 57, 62): the kinds of weapon the class may master, three for the Fighter and two for the rest.
+fn mastery_group(class: HeroClass, groups: &mut Vec<OptionGroup>) {
+    let count = class.mastery_count();
     groups.push(group(
         "weapon-mastery",
-        "Weapon Mastery (two weapons)",
-        &WEAPON_MASTERY,
+        &format!("Weapon Mastery ({count} weapons)"),
+        &WEAPON_MASTERY[..class.mastery_count()],
         Weapon::ALL
             .iter()
-            .filter(|weapon| rogue_proficient(**weapon))
+            .filter(|weapon| class.may_master(**weapon))
             .map(|weapon| CreationOption {
                 id: option_id(weapon.facts().id),
                 label: format!("{} ({})", weapon.facts().title, weapon.mastery().title()),
             })
             .collect(),
     ));
+}
+
+/// The Warlock's first Eldritch Invocation (SRD p. 70), and for Pact of the Tome the Book of
+/// Shadows' three cantrips and two level 1 Ritual spells (p. 73), each not already prepared.
+fn warlock_groups(picks: &Picks<'_>, groups: &mut Vec<OptionGroup>) {
     groups.push(group(
-        ROGUE_LANGUAGE,
-        "Language beside Thieves' Cant",
-        &[ROGUE_LANGUAGE],
-        options_of(
-            STANDARD_LANGUAGES
-                .iter()
-                .chain(RARE_LANGUAGES.iter())
-                .map(|id| (*id).to_owned()),
-        ),
+        INVOCATION,
+        "Eldritch Invocation",
+        &[INVOCATION],
+        titled(Invocation::ALL, Invocation::key, Invocation::title),
+    ));
+    if picks.invocation() != Some(Invocation::PactOfTheTome) {
+        return;
+    }
+    let taken = |slots: &[&str]| -> Vec<&'static str> {
+        slots
+            .iter()
+            .filter_map(|slot| picks.get(slot))
+            .filter_map(spell)
+            .map(|spell| spell.id)
+            .collect()
+    };
+    // Spells the Warlock has from a Magic Initiate feat are its own too (SRD p. 73).
+    let initiate_cantrips = [
+        BACKGROUND_MAGIC_INITIATE.cantrips,
+        VERSATILE_MAGIC_INITIATE.cantrips,
+    ]
+    .concat();
+    let mut known = taken(&CANTRIPS);
+    known.extend(taken(&initiate_cantrips));
+    // What the species grants always prepared is the Warlock's own too.
+    let granted = species_granted_spells(picks);
+    known.extend(granted.iter().copied());
+    groups.push(group(
+        "tome-cantrips",
+        "Book of Shadows cantrips (three)",
+        &TOME_CANTRIPS,
+        cantrips()
+            .filter(|spell| !known.contains(&spell.id))
+            .map(spell_option)
+            .collect(),
+    ));
+    let mut prepared = taken(&PREPARED);
+    prepared.extend(granted);
+    prepared.extend(taken(&[
+        BACKGROUND_MAGIC_INITIATE.spell,
+        VERSATILE_MAGIC_INITIATE.spell,
+    ]));
+    groups.push(group(
+        "tome-rituals",
+        "Book of Shadows rituals (two level 1 spells)",
+        &TOME_RITUALS,
+        level_one_rituals()
+            .filter(|spell| !prepared.contains(&spell.id))
+            .map(spell_option)
+            .collect(),
     ));
 }
 
-/// Whether a Rogue is proficient with `weapon`: Simple weapons, and Martial weapons with the
-/// Finesse or Light property (Core Rogue Traits, SRD p. 61).
-pub(super) fn rogue_proficient(weapon: Weapon) -> bool {
-    !weapon.martial() || weapon.facts().finesse || weapon.light()
+/// The spells the picked species and lineage grant always prepared (lineage cantrips, a Forest
+/// Gnome's Speak with Animals); none until the species and its choices are picked.
+pub(super) fn species_granted_spells(picks: &Picks<'_>) -> Vec<&'static str> {
+    let Some(species) = picks.species().and_then(CoreSpecies::srd) else {
+        return Vec::new();
+    };
+    SpeciesOptions::from_group_picks(species, |slot| picks.get(slot))
+        .map(|options| options.granted_spells(species))
+        .unwrap_or_default()
 }
 
 /// The weapon whose option id is `id`.
@@ -667,20 +930,72 @@ fn spell_option(spell: &SpellFacts) -> CreationOption {
     }
 }
 
-/// The Wizard's level 1 choices (SRD pp. 77-78): three cantrips, six level 1 spells for the
-/// spellbook, and four of the spellbook's spells prepared.
-fn wizard_groups(picks: &Picks<'_>, groups: &mut Vec<OptionGroup>) {
+/// A caster's spell choices (Spellcasting or Pact Magic, SRD pp. 33-77): its cantrips (one more
+/// for a Thaumaturge or Magician), then either a Wizard's spellbook of six level 1 spells with four
+/// prepared from it, or the level 1 spells a class prepares straight from its list, leaving out the
+/// ones it always has prepared.
+fn casting_groups(
+    class: HeroClass,
+    casting: ClassCasting,
+    picks: &Picks<'_>,
+    groups: &mut Vec<OptionGroup>,
+) {
+    // A Book of Shadows holds spells the Warlock does not already have prepared (SRD p. 73), so
+    // what it holds is left out of the Warlock's own lists.
+    let in_book: Vec<&str> = TOME_CANTRIPS
+        .iter()
+        .chain(&TOME_RITUALS)
+        .filter_map(|slot| picks.get(slot))
+        .collect();
+    let cantrip_slots = cantrip_count(class, picks.order());
+    if cantrip_slots > 0 {
+        groups.push(group(
+            "cantrips",
+            &format!("Cantrips ({})", count_word(cantrip_slots)),
+            &CANTRIPS[..cantrip_slots],
+            class_spells(class, 0)
+                .filter(|spell| !in_book.contains(&spell.id))
+                .map(spell_option)
+                .collect(),
+        ));
+    }
+    if casting.spellbook {
+        spellbook_groups(picks, usize::from(casting.prepared), groups);
+        return;
+    }
+    let prepared = usize::from(casting.prepared);
     groups.push(group(
-        "cantrips",
-        "Cantrips (three)",
-        &CANTRIPS,
-        wizard_spells(0).map(spell_option).collect(),
+        "prepared-spells",
+        &format!("Prepared spells ({} level 1 spells)", count_word(prepared)),
+        &PREPARED[..prepared],
+        class_spells(class, 1)
+            .filter(|spell| !casting.always_prepared.contains(&spell.id))
+            .filter(|spell| !in_book.contains(&spell.id))
+            .map(spell_option)
+            .collect(),
     ));
+}
+
+/// A number written out, for a group's label ("three"): the counts a creator meets are below ten.
+fn count_word(count: usize) -> &'static str {
+    ["no", "one", "two", "three", "four", "five", "six", "seven"]
+        .get(count)
+        .copied()
+        .unwrap_or("several")
+}
+
+/// The Wizard's spellbook (SRD p. 78): six level 1 spells, and `prepared` of them prepared.
+fn spellbook_groups(picks: &Picks<'_>, prepared: usize, groups: &mut Vec<OptionGroup>) {
     groups.push(group(
         "spellbook",
-        "Spellbook (six level 1 spells)",
-        &SPELLBOOK,
-        wizard_spells(1).map(spell_option).collect(),
+        &format!(
+            "Spellbook ({} level 1 spells)",
+            count_word(SPELLBOOK_SPELLS)
+        ),
+        &SPELLBOOK[..SPELLBOOK_SPELLS],
+        class_spells(HeroClass::Wizard, 1)
+            .map(spell_option)
+            .collect(),
     ));
     let mut in_book: Vec<CreationOption> = Vec::new();
     for spell in SPELLBOOK
@@ -695,18 +1010,29 @@ fn wizard_groups(picks: &Picks<'_>, groups: &mut Vec<OptionGroup>) {
     }
     groups.push(group(
         "prepared-spells",
-        "Prepared spells (four from your spellbook)",
-        &PREPARED,
+        &format!(
+            "Prepared spells ({} from your spellbook)",
+            count_word(prepared)
+        ),
+        &PREPARED[..prepared],
         in_book,
     ));
 }
 
 /// One line on an option of a class's choices, for the creator: a spell's level, school, tags
-/// and summary; a weapon's mastery and what it does; the ability an Expertise skill adds. None
-/// for an option of any other group.
+/// and summary; a weapon's mastery and what it does; the ability an Expertise skill adds; what an
+/// order or an invocation gives. None for an option of any other group.
 pub fn option_detail(group: &str, id: &str) -> Option<String> {
     match group {
-        "cantrips" | "spellbook" | "prepared-spells" => {
+        "cantrips"
+        | "spellbook"
+        | "prepared-spells"
+        | "tome-cantrips"
+        | "tome-rituals"
+        | "background-cantrips"
+        | "background-spell"
+        | "versatile-cantrips"
+        | "versatile-spell" => {
             let spell = spell(id)?;
             let mut parts = vec![if spell.is_cantrip() {
                 "Cantrip".to_owned()
@@ -733,6 +1059,16 @@ pub fn option_detail(group: &str, id: &str) -> Option<String> {
             ))
         }
         "expertise" => Some(option_label(skill_of(id)?.ability().key())),
+        DIVINE_ORDER | PRIMAL_ORDER => Some(
+            from_option_id(ClassOrder::ALL, ClassOrder::key, id)?
+                .effect()
+                .to_owned(),
+        ),
+        INVOCATION => Some(
+            from_option_id(Invocation::ALL, Invocation::key, id)?
+                .effect()
+                .to_owned(),
+        ),
         _ => None,
     }
 }

@@ -25,33 +25,43 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+#[cfg(feature = "dev-surfaces")]
 use axum::routing::{get, post};
+#[cfg(feature = "dev-surfaces")]
 use axum::{Json, Router};
 use base64::Engine;
 use df_playground::media::{MediaEntry, MediaKind, content_type, media_kind};
 use df_playground::scene::SceneChange;
+#[cfg(feature = "dev-surfaces")]
 use df_table::event::RejectionCause;
+#[cfg(feature = "dev-surfaces")]
 use df_types::saturating_millis;
-use futures_util::{Stream, StreamExt};
+use futures_util::Stream;
+#[cfg(feature = "dev-surfaces")]
+use futures_util::StreamExt;
 use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 
 use crate::blocking::run_blocking;
+#[cfg(feature = "dev-surfaces")]
 use crate::dev_http::parse_body;
 use crate::limits::{SERVE_CHUNK_BYTES, UPLOAD_PIECE_BYTES, UPLOAD_QUEUE_PIECES};
-use crate::media_ingest::{IngestError, MediaLimits};
+#[cfg(feature = "dev-surfaces")]
+use crate::media_ingest::IngestError;
+use crate::media_ingest::MediaLimits;
 pub use crate::media_ingest::{
     MAXIMUM_MEDIA_BYTES, MAXIMUM_MEDIA_FILES, MAXIMUM_UPLOAD_BODY_BYTES, MAXIMUM_VIDEO_DURATION,
     video_limits_text,
 };
 use crate::media_range::{ByteSpan, RangeRequest, parse_range};
 use crate::media_store::{AddError, Added, ingest_upload};
-use crate::playground::{
-    FileError, PlaygroundChangeError, PlaygroundFiles, answer_change, playground_line, refuse_file,
-    reject_change_body,
-};
+use crate::playground::{FileError, PlaygroundFiles, playground_line, refuse_file};
+#[cfg(feature = "dev-surfaces")]
+use crate::playground::{PlaygroundChangeError, answer_change, reject_change_body};
 use crate::state::AppState;
-use crate::wire::{MediaAdd, MediaRemove, path};
+use crate::wire::MediaAdd;
+#[cfg(feature = "dev-surfaces")]
+use crate::wire::{MediaRemove, path};
 
 const MEDIA_DIRECTORY: &str = "media";
 
@@ -446,6 +456,7 @@ pub(crate) async fn media_file(
     }
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn media_list(State(state): State<Arc<AppState>>) -> Response {
     let directory = media_directory(state.playground().files());
     match run_blocking(move || media_entries(&directory), FileError::Stopped).await {
@@ -461,6 +472,7 @@ async fn media_list(State(state): State<Arc<AppState>>) -> Response {
 }
 
 /// The length the request declares for its body, if it declares one.
+#[cfg(feature = "dev-surfaces")]
 fn declared_length(headers: &HeaderMap) -> Option<u64> {
     headers
         .get(header::CONTENT_LENGTH)?
@@ -471,6 +483,7 @@ fn declared_length(headers: &HeaderMap) -> Option<u64> {
         .ok()
 }
 
+#[cfg(feature = "dev-surfaces")]
 fn record_malformed(state: &AppState) {
     state.record_line(playground_line(
         "reject",
@@ -480,11 +493,13 @@ fn record_malformed(state: &AppState) {
 
 /// Which media command was refused, in the `media_refused` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "dev-surfaces")]
 enum MediaVerb {
     Add,
     Remove,
 }
 
+#[cfg(feature = "dev-surfaces")]
 impl MediaVerb {
     fn key(self) -> &'static str {
         match self {
@@ -496,6 +511,7 @@ impl MediaVerb {
 
 /// Records `PLAYGROUND media_refused verb= name= cause= received_bytes=` for a refused add or
 /// remove. `name` is `-` unless it is a plain media name.
+#[cfg(feature = "dev-surfaces")]
 fn record_media_refused(
     state: &AppState,
     verb: MediaVerb,
@@ -519,6 +535,7 @@ fn record_media_refused(
 
 /// Records a refused add and gives its refusal. The name of a refused add is not known to be plain
 /// until the file is published, so it is never written.
+#[cfg(feature = "dev-surfaces")]
 fn refuse_add(state: &AppState, error: AddError, received_bytes: u64) -> PlaygroundChangeError {
     if matches!(error, AddError::Ingest(IngestError::InvalidRequest(_))) {
         record_malformed(state);
@@ -530,6 +547,7 @@ fn refuse_add(state: &AppState, error: AddError, received_bytes: u64) -> Playgro
 /// Reads the request body as it arrives and hands it to the thread that stages the file. After
 /// the thread gives up (a refusal) the rest of the body is read and dropped, up to the limit, so
 /// the page gets its answer rather than a closed connection.
+#[cfg(feature = "dev-surfaces")]
 async fn add_media(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Body) -> Response {
     let started = tokio::time::Instant::now();
     let limits = MediaLimits::DEFAULT;
@@ -623,12 +641,14 @@ pub(crate) async fn store_bytes(
     finish_staging(worker).await
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn remove_media(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let result = remove_media_body(&state, &body).await;
     answer_change(&state, result)
 }
 
 /// Removes the media file a body names.
+#[cfg(feature = "dev-surfaces")]
 async fn remove_media_body(state: &AppState, body: &[u8]) -> Result<(), PlaygroundChangeError> {
     let received = u64::try_from(body.len()).unwrap_or(u64::MAX);
     let refuse = |name: Option<&str>, cause: &'static str| {
@@ -670,7 +690,8 @@ async fn remove_media_body(state: &AppState, body: &[u8]) -> Result<(), Playgrou
 
 /// The media routes: list and fetch (GET and HEAD), add and remove (POST). The add route reads
 /// its own body, up to `MAXIMUM_UPLOAD_BODY_BYTES`; the router-wide `MAXIMUM_REQUEST_BYTES` limit
-/// does not cover it.
+/// does not cover it. Only a development host has them.
+#[cfg(feature = "dev-surfaces")]
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route(path::PLAYGROUND_MEDIA_LIST, get(media_list))
@@ -680,5 +701,5 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod media_library_tests;

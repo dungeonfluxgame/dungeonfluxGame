@@ -11,7 +11,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::sheet::{HeroSheet, Spellcasting};
+use super::sheet::{HeroSheet, SheetSpell, SpellSource, Spellcasting};
 use crate::spells::{RITUAL_EXTRA_MINUTES, SpellFacts, spell};
 
 /// A cast the rules allow: the spell, the slot level it spends (none for a cantrip or a Ritual)
@@ -22,8 +22,17 @@ pub struct CastPlan {
     /// The level the spell is cast at: 0 for a cantrip.
     pub level: u8,
     pub slot: Option<u8>,
+    /// The limited feature whose use pays for the cast in place of a slot (`favored_enemy`).
+    pub feature: Option<&'static str>,
     pub ritual: bool,
     pub extra_minutes: u16,
+    /// The sheet's short key of the ability this cast uses: the granting source's own (a Magic
+    /// Initiate feat's, an Invocation's, the class's).
+    pub ability: &'static str,
+    /// The casting time of the grant used (Pact of the Chain's Magic action, not the catalog's).
+    pub casting_time: &'static str,
+    /// What the grant restricts the cast to (Armor of Shadows: on yourself only).
+    pub restriction: Option<&'static str>,
 }
 
 /// Why a cast is refused.
@@ -80,24 +89,75 @@ impl fmt::Display for CastError {
 impl std::error::Error for CastError {}
 
 /// The cast of `id` at `level` (as a Ritual when `as_ritual`) the rules allow `sheet`'s hero, or
-/// why not.
+/// why not; a spell with a limited feature's free use is cast with that use (`plan_cast_using`
+/// with every use left).
 pub fn plan_cast(
     sheet: &HeroSheet,
     id: &str,
     level: u8,
     as_ritual: bool,
 ) -> Result<CastPlan, CastError> {
+    plan_cast_using(sheet, id, level, as_ritual, &|_| true)
+}
+
+/// `plan_cast` where `use_left` says whether a limited feature has a use left: a spell whose
+/// `free_use` feature has one is cast with it and no slot; with none left it is cast with a slot
+/// like any prepared spell. A granted spell (a lineage cantrip, a Magic Initiate spell, an
+/// Invocation's spell) needs no class spellcasting; a hero who casts nothing has no spells at
+/// all.
+pub fn plan_cast_using(
+    sheet: &HeroSheet,
+    id: &str,
+    level: u8,
+    as_ritual: bool,
+    use_left: &dyn Fn(&str) -> bool,
+) -> Result<CastPlan, CastError> {
+    plan_cast_from(sheet, id, level, as_ritual, None, use_left)
+}
+
+/// `plan_cast_using` for the grant named by `grant` only, when given (a `SheetSpell::grant_id`, or
+/// just a source key): a cast button names the grant it shows, so another source's ability, free use or restriction never answers for it. A Ritual
+/// needs a grant that may be cast as one: a prepared grant that is not an at-will Invocation
+/// spell, or a spell of the Wizard's spellbook (Ritual Adept, p. 78).
+pub fn plan_cast_from(
+    sheet: &HeroSheet,
+    id: &str,
+    level: u8,
+    as_ritual: bool,
+    grant: Option<&str>,
+    use_left: &dyn Fn(&str) -> bool,
+) -> Result<CastPlan, CastError> {
     let casting = sheet.spellcasting.as_ref().ok_or(CastError::NotACaster)?;
     let facts = spell(id).ok_or_else(|| CastError::UnknownSpell {
         spell: id.to_owned(),
     })?;
-    let known = casting.known(id).ok_or_else(|| CastError::NotKnown {
+    let grants: Vec<&SheetSpell> = casting
+        .grants(id)
+        .filter(|known| {
+            grant.is_none_or(|wanted| known.grant_id() == wanted || known.source.key() == wanted)
+        })
+        .collect();
+    let first = grants.first().copied().ok_or_else(|| CastError::NotKnown {
         spell: id.to_owned(),
     })?;
     let invalid_level = || CastError::InvalidLevel {
         spell: id.to_owned(),
         level,
     };
+    let plan =
+        |grant: &SheetSpell, slot: Option<u8>, feature: Option<&'static str>, ritual: bool| {
+            CastPlan {
+                spell: facts,
+                level,
+                slot,
+                feature,
+                ritual,
+                extra_minutes: if ritual { RITUAL_EXTRA_MINUTES } else { 0 },
+                ability: grant.ability,
+                casting_time: grant.casting_time,
+                restriction: grant.restriction,
+            }
+        };
     if as_ritual {
         if !facts.ritual {
             return Err(CastError::NotARitual {
@@ -108,44 +168,53 @@ pub fn plan_cast(
         if level != facts.level {
             return Err(invalid_level());
         }
-        return Ok(CastPlan {
-            spell: facts,
-            level,
-            slot: None,
-            ritual: true,
-            extra_minutes: RITUAL_EXTRA_MINUTES,
+        let eligible = grants.iter().find(|grant| {
+            (grant.prepared && !grant.slotless)
+                || (grant.source == SpellSource::Class && !grant.prepared)
         });
+        let Some(grant) = eligible else {
+            return Err(CastError::NotARitual {
+                spell: id.to_owned(),
+            });
+        };
+        return Ok(plan(grant, None, None, true));
     }
     if facts.is_cantrip() {
         if level != 0 {
             return Err(invalid_level());
         }
-        return Ok(CastPlan {
-            spell: facts,
-            level,
-            slot: None,
-            ritual: false,
-            extra_minutes: 0,
-        });
-    }
-    if !known.prepared {
-        return Err(CastError::NotPrepared {
-            spell: id.to_owned(),
-        });
+        return Ok(plan(first, None, None, false));
     }
     if level < facts.level {
         return Err(invalid_level());
     }
+    // Several sources may grant one spell: the cast is paid by the first that can pay for it, in
+    // the order of no slot (Invocation), a free use with one left, then a slot of a prepared grant.
+    if let Some(grant) = grants.iter().find(|grant| grant.slotless) {
+        if level != facts.level {
+            return Err(invalid_level());
+        }
+        return Ok(plan(grant, None, None, false));
+    }
+    if level == facts.level
+        && let Some((grant, feature)) = grants.iter().find_map(|grant| {
+            grant
+                .free_use
+                .filter(|feature| use_left(feature))
+                .map(|feature| (*grant, feature))
+        })
+    {
+        return Ok(plan(grant, None, Some(feature), false));
+    }
+    let Some(grant) = grants.iter().find(|grant| grant.prepared) else {
+        return Err(CastError::NotPrepared {
+            spell: id.to_owned(),
+        });
+    };
     if !has_slot_level(casting, level) {
         return Err(CastError::NoSlot { level });
     }
-    Ok(CastPlan {
-        spell: facts,
-        level,
-        slot: Some(level),
-        ritual: false,
-        extra_minutes: 0,
-    })
+    Ok(plan(grant, Some(level), None, false))
 }
 
 fn has_slot_level(casting: &Spellcasting, level: u8) -> bool {

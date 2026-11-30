@@ -19,40 +19,59 @@
 
 mod observe;
 pub(crate) mod play;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod reach;
 
 use std::sync::Arc;
 
+#[cfg(feature = "dev-surfaces")]
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Query, State};
 use axum::response::Response;
+#[cfg(feature = "dev-surfaces")]
 use axum::routing::{get, post};
 use serde::Serialize;
 use tokio::time::Instant;
 
+#[cfg(feature = "dev-surfaces")]
 use crate::adapters::dev_route;
+#[cfg(feature = "dev-surfaces")]
 use crate::adapters::{RulesBackend, RulesCheckKit, story_ports};
 use crate::dev_http::{read_body, read_query, reply};
+#[cfg(feature = "dev-surfaces")]
 use crate::locate::text_runtime;
 use crate::state::AppState;
 
+#[cfg(feature = "dev-surfaces")]
 use super::adapters::{
     Adapters, BrokerSide, ChaosInterpreter, DevClock, DevControls, DevKnowledge, DevNarrator,
 };
+#[cfg(feature = "dev-surfaces")]
 use super::broker_fields::SinkBrokerAudit;
-use super::commit::ScriptedCommitStore;
+#[cfg(feature = "dev-surfaces")]
+use super::commit::{ScriptControl, ScriptedCommitStore};
+#[cfg(feature = "dev-surfaces")]
+use super::committer::OpenedStore;
+#[cfg(feature = "dev-surfaces")]
 use super::extras::Extras;
 use super::handle::EngineHandle;
+#[cfg(feature = "dev-surfaces")]
 use super::jev::JevInterpreter;
-use super::limits::COMMAND_MAILBOX_CAPACITY;
+#[cfg(feature = "dev-surfaces")]
+use super::limits::{COMMAND_MAILBOX_CAPACITY, STORE_OPEN_DEADLINE_MS};
 use super::report::EngineError;
 use super::request::{
-    AudienceQuery, BrokerRequest, ChaosRequest, ClockControl, DiceControl, DumpQuery, ForceRequest,
-    InputRequest, QueueControl, ViableQuery,
+    AudienceQuery, BrokerRequest, ChaosRequest, ClockControl, DiceControl, DumpQuery, FenceRequest,
+    ForceRequest, InputRequest, QueueControl, ViableQuery,
 };
-use super::setup::{EngineConfig, EngineStartError, machines_for};
+use super::setup::EngineStartError;
+#[cfg(feature = "dev-surfaces")]
+use super::setup::{EngineConfig, machines_for};
 
 /// The addresses of the dev engine API.
 pub mod path {
@@ -72,6 +91,10 @@ pub mod path {
     pub const DICE: &str = "/dev/engine/dice";
     /// GET reads the faults in force; POST puts one in force.
     pub const CHAOS: &str = "/dev/engine/chaos";
+    /// POST: one fence update (`FenceRequest`), applied at once even while a write is out; the
+    /// answer is the fence state (`FenceReport`). It has no command-line verb.
+    #[cfg(feature = "dev-surfaces")]
+    pub const FENCE: &str = "/dev/engine/fence";
     pub const RULES_CHECK: &str = "/dev/engine/rules/check";
     pub const RULES_ROLL: &str = "/dev/engine/rules/roll";
     pub const HISTORY: &str = "/dev/engine/history";
@@ -116,23 +139,47 @@ struct EngineRoutes {
 }
 
 /// A started engine, with what its start line says about it.
-struct Started {
-    engine: EngineHandle,
+#[cfg(feature = "dev-surfaces")]
+pub(crate) struct Started {
+    /// The owner, shared with `AppState` once installed.
+    engine: Arc<Result<EngineHandle, EngineStartError>>,
     check_kit: Option<Arc<RulesCheckKit>>,
     machines: usize,
     spooled: bool,
 }
 
-/// Starts the engine over the host's log: the first playable path (the lobby, the story scene and
-/// the conversation) and the real queue and pipeline, over the dev adapters.
-fn start_dev_engine(app: &Arc<AppState>) -> Result<Started, EngineStartError> {
+#[cfg(feature = "dev-surfaces")]
+impl Started {
+    /// The running engine.
+    pub(crate) fn handle(&self) -> Option<&EngineHandle> {
+        self.engine.as_ref().as_ref().ok()
+    }
+
+    /// The engine as `AppState` shares it, to install before any listener binds.
+    pub(crate) fn shared(&self) -> Arc<Result<EngineHandle, EngineStartError>> {
+        Arc::clone(&self.engine)
+    }
+}
+
+/// Starts the engine over the host's log and the commit store `store`, which is already open:
+/// the first playable path (the lobby, the story scene and the conversation) and the real queue
+/// and pipeline, over the dev adapters. `commit` is the scripted store's control, which the
+/// `chaos commit` verb drives; a file store has none, and the verb is refused for it. With
+/// `host_sink` the engine records through the host's own sink (the one `--telemetry` composes),
+/// so its fatal lines reach the shared path; otherwise it has the sink of the environment's spool.
+#[cfg(feature = "dev-surfaces")]
+pub(crate) fn start_dev_engine(
+    app: &Arc<AppState>,
+    store: OpenedStore,
+    commit: Option<Arc<ScriptControl>>,
+    host_sink: bool,
+) -> Result<Started, EngineStartError> {
     let config = EngineConfig::first_playable();
     let log = Arc::clone(app.log());
     let clock = Arc::new(DevClock::starting_now());
     let interpreter = Arc::new(ChaosInterpreter::new(Arc::new(JevInterpreter::new(
         text_runtime(app),
     ))));
-    let store = Arc::new(ScriptedCommitStore::default());
     let machines = machines_for(&config)?;
     let ports = story_ports(
         RulesBackend::from_environment()?,
@@ -140,7 +187,14 @@ fn start_dev_engine(app: &Arc<AppState>) -> Result<Started, EngineStartError> {
         machines.urge.as_ref(),
         DEV_DICE_SEED,
     )?;
-    let extras = Extras::from_environment(log)?;
+    let extras = if host_sink {
+        Extras::new(
+            app.shared_sink(),
+            Arc::new(crate::engine::replay::PendingReplay),
+        )
+    } else {
+        Extras::from_environment(log)?
+    };
     let spooled = extras.spooled;
     let adapters = Adapters {
         broker: BrokerSide::dev(
@@ -156,31 +210,46 @@ fn start_dev_engine(app: &Arc<AppState>) -> Result<Started, EngineStartError> {
             clock: Some(clock.clone()),
             dice: ports.dice_control,
             interpreter: Some(interpreter),
-            commit: Some(store.clone()),
+            commit,
         },
         clock,
     };
     let engine =
         EngineHandle::start_with_extras(config, adapters, store, extras, COMMAND_MAILBOX_CAPACITY)?;
     Ok(Started {
-        engine,
+        engine: Arc::new(Ok(engine)),
         check_kit: ports.check_kit,
         machines: machines.registry.report().machines.len(),
         spooled,
     })
 }
 
+/// Starts the engine over the scripted memory store, as a host without `--engine-store` has it.
+#[cfg(feature = "dev-surfaces")]
+fn start_scripted_engine(app: &Arc<AppState>) -> Result<Started, EngineStartError> {
+    let control = ScriptControl::new();
+    let store = OpenedStore::open(
+        Box::new(ScriptedCommitStore::new(Arc::clone(&control))),
+        std::time::Duration::from_millis(STORE_OPEN_DEADLINE_MS),
+    )?;
+    start_dev_engine(app, store, Some(control), false)
+}
+
 /// The seed of the dev engine's dice, so a run is reproducible.
+#[cfg(feature = "dev-surfaces")]
 const DEV_DICE_SEED: u64 = 20_261_102;
 
 /// The line that says how the engine started, or why it did not.
+#[cfg(feature = "dev-surfaces")]
 fn start_line(started: &Result<Started, EngineStartError>) -> String {
     match started {
         Ok(started) => format!(
             "ENGINE started machines={} spool={} level={}",
             started.machines,
             if started.spooled { "on" } else { "off" },
-            started.engine.event_level().key()
+            started
+                .handle()
+                .map_or("none", |engine| engine.event_level().key())
         ),
         Err(error) => format!("ENGINE start_failed cause={}", error.cause().key()),
     }
@@ -229,6 +298,7 @@ async fn input(
 }
 
 /// `dump`, or with `?machine=` the table or one machine alone.
+#[cfg(feature = "dev-surfaces")]
 async fn dump(
     State(routes): State<EngineRoutes>,
     dump_query: Result<Query<DumpQuery>, QueryRejection>,
@@ -250,6 +320,7 @@ async fn dump(
     }
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn viable(
     State(routes): State<EngineRoutes>,
     viable_query: Result<Query<ViableQuery>, QueryRejection>,
@@ -289,12 +360,14 @@ async fn projection(
     answer(&routes, "projection", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn queue_show(State(routes): State<EngineRoutes>) -> Response {
     let started = Instant::now();
     let result = async { engine(&routes)?.queue_show().await }.await;
     answer(&routes, "queue", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn queue_control(
     State(routes): State<EngineRoutes>,
     bytes: Result<Bytes, BytesRejection>,
@@ -308,12 +381,14 @@ async fn queue_control(
     answer(&routes, "queue", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn describe(State(routes): State<EngineRoutes>) -> Response {
     let started = Instant::now();
     let result = async { engine(&routes)?.describe().await }.await;
     answer(&routes, "describe", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn health(State(routes): State<EngineRoutes>) -> Response {
     let started = Instant::now();
     let result = async { engine(&routes)?.health().await }.await;
@@ -346,6 +421,7 @@ async fn dice(
     answer(&routes, "dice", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn chaos_show(State(routes): State<EngineRoutes>) -> Response {
     let started = Instant::now();
     let result = async { engine(&routes)?.chaos_show().await }.await;
@@ -365,18 +441,35 @@ async fn chaos(
     answer(&routes, "chaos", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn broker_queues(State(routes): State<EngineRoutes>) -> Response {
     let started = Instant::now();
     let result = async { engine(&routes)?.broker_queues().await }.await;
     answer(&routes, "broker_queues", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
+async fn fence(
+    State(routes): State<EngineRoutes>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let started = Instant::now();
+    let result = async {
+        let FenceRequest(update) = read_body(bytes)?;
+        engine(&routes)?.fence(update).await
+    }
+    .await;
+    answer(&routes, "fence", started, result)
+}
+
+#[cfg(feature = "dev-surfaces")]
 async fn broker_ledger(State(routes): State<EngineRoutes>) -> Response {
     let started = Instant::now();
     let result = async { engine(&routes)?.broker_ledger().await }.await;
     answer(&routes, "broker_ledger", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn broker_request(
     State(routes): State<EngineRoutes>,
     bytes: Result<Bytes, BytesRejection>,
@@ -391,20 +484,28 @@ async fn broker_request(
 }
 
 /// The routes of the dev engine, with the owner thread they talk to. The guard and the body limit
-/// of the host's router apply to them when this is merged into it.
+/// of the host's router apply to them when this is merged into it. Only a development host has
+/// them.
+#[cfg(feature = "dev-surfaces")]
 pub fn router(app: Arc<AppState>) -> Router {
-    let started = start_dev_engine(&app);
+    let started = app
+        .take_prestarted_engine()
+        .unwrap_or_else(|| start_scripted_engine(&app));
     router_over(app, started)
 }
 
 /// The routes over an engine that started or did not, writing the line that says which.
+#[cfg(feature = "dev-surfaces")]
 fn router_over(app: Arc<AppState>, started: Result<Started, EngineStartError>) -> Router {
     app.record_line_and_echo(start_line(&started));
     let check_kit = started
         .as_ref()
         .ok()
         .and_then(|started| started.check_kit.clone());
-    let engine = Arc::new(started.map(|started| started.engine));
+    let engine = match started {
+        Ok(started) => started.engine,
+        Err(error) => Arc::new(Err(error)),
+    };
     let rules_check = dev_route::router(Arc::clone(&app), check_kit);
     app.set_engine(Arc::clone(&engine));
     let routes = EngineRoutes { app, engine };
@@ -423,6 +524,7 @@ fn router_over(app: Arc<AppState>, started: Result<Started, EngineStartError>) -
         .route(path::CLOCK, post(clock))
         .route(path::DICE, post(dice))
         .route(path::CHAOS, get(chaos_show).post(chaos))
+        .route(path::FENCE, post(fence))
         .route(path::HISTORY, get(observe::history))
         .route(path::TRACE, get(observe::trace))
         .route(path::REPLAY, post(observe::replay))
@@ -442,7 +544,7 @@ fn router_over(app: Arc<AppState>, started: Result<Started, EngineStartError>) -
 }
 
 /// The routes over an engine that did not start, for a test of the refusals that follow.
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 pub(super) fn router_not_started(app: Arc<AppState>, error: EngineStartError) -> Router {
     router_over(app, Err(error))
 }

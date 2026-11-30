@@ -424,7 +424,10 @@ fn the_media_locate_grammar() {
         })
     );
     assert_eq!(
-        parse(&words("media locate label plate.webp 3 tavern_server Lena Hart")).unwrap(),
+        parse(&words(
+            "media locate label plate.webp 3 tavern_server Lena Hart"
+        ))
+        .unwrap(),
         Command::MediaLocate(MediaLocate::Label {
             picture: "plate.webp".to_owned(),
             region: "3".to_owned(),
@@ -577,9 +580,16 @@ fn an_identification_is_stored_on_the_layout_as_it_is_now() {
         description: None,
         portrait: None,
     }];
-    let (stored, rows) =
-        store_identification(&media, &layouts, "plate.webp", &asked, &answers, &characters, 600)
-            .unwrap();
+    let (stored, rows) = store_identification(
+        &media,
+        &layouts,
+        "plate.webp",
+        &asked,
+        &answers,
+        &characters,
+        600,
+    )
+    .unwrap();
     assert_eq!(rows[0].outcome, IdentityOutcome::Named);
     let innkeeper = stored.region("innkeeper").unwrap();
     assert_eq!(innkeeper.display_name(), Some("Bram"));
@@ -592,9 +602,16 @@ fn an_identification_is_stored_on_the_layout_as_it_is_now() {
     // A rescan stored meanwhile has other regions: the answer is refused, the scan is kept.
     let rescanned = bound(picture, vec![region(None, 200, 400)]);
     write_layout(&layouts, "plate.webp", &rescanned).unwrap();
-    let refused =
-        store_identification(&media, &layouts, "plate.webp", &asked, &answers, &characters, 600)
-            .unwrap_err();
+    let refused = store_identification(
+        &media,
+        &layouts,
+        "plate.webp",
+        &asked,
+        &answers,
+        &characters,
+        600,
+    )
+    .unwrap_err();
     assert_eq!(
         refused,
         LocateError::LayoutChanged {

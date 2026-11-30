@@ -73,6 +73,10 @@ struct Running {
     pid: Option<u32>,
     party: Vec<(u64, String)>,
     /// The run's token (`DF_RUN_TOKEN`): the runner sends it with its seat calls.
+    #[cfg_attr(
+        not(feature = "dev-surfaces"),
+        expect(dead_code, reason = "only the dev seat routes check the token")
+    )]
     token: String,
 }
 
@@ -273,7 +277,7 @@ impl Scenario {
     }
 
     /// A day running for `party` with `token`, with no runner: for the tests of the token check.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dev-surfaces"))]
     pub(crate) async fn run_for_test(&self, party: Vec<(u64, String)>, token: &str) {
         *self.running.lock().await = Some(Running {
             task: tokio::spawn(std::future::pending()),
@@ -497,8 +501,10 @@ fn look_key(sheet: &str, look: &str) -> String {
 
 /// What the runner is told of the hero's looks: the reference sheet the pictures of `persona`
 /// follow (the look studio's one reference lookup, which answers the hero's pack sheet for the
-/// seat bound to it) and the locked design in words. `Err` with the cause key when either is
-/// missing: the day cannot start without them.
+/// seat bound to it) and the locked design in words. A hero with no picture (pictures off, or a
+/// look that failed) plays on text: its sheet is empty and its look is its name, species and class
+/// in words (the owner's rule: play on text when images fail). `Err` with the cause key only when
+/// a lookup itself fails.
 async fn hero_looks(
     app: &AppState,
     persona: &str,
@@ -507,11 +513,11 @@ async fn hero_looks(
     let sheet = LookStudio::reference_of(app, persona)
         .await
         .map_err(|error| error.key())?
-        .ok_or("no_reference")?;
+        .unwrap_or_default();
     let look = LookStudio::locked_look(app, hero)
         .await
         .map_err(|error| error.key())?
-        .ok_or("no_look")?;
+        .unwrap_or_else(|| format!("{}, a {} {}", hero.name, hero.species, hero.class));
     Ok((sheet, look))
 }
 
@@ -528,23 +534,12 @@ fn prepare(stamp: u128) -> std::io::Result<(PathBuf, std::fs::File, PathBuf)> {
 }
 
 /// Gives hero `hero` its bag for the day, a fresh journey (`planning/town-to-tomb.md` part C): its
-/// inventory set empty through the inventory's one reset, then its starting kit and coins through
-/// creation's one hand-out, given again. Starting twice gives the same bag. One `SCENARIO kit hero=
+/// starting kit and coins through creation's one hand-out, given again (which empties the bag first,
+/// through the inventory's one reset). Starting twice gives the same bag. One `SCENARIO kit hero=
 /// given|waits` line (`waits` with its reason); `Err` with the cause key `no_bag` when either step
 /// fails.
 pub(crate) async fn kit_for_day(app: &Arc<AppState>, hero: u64) -> Result<(), &'static str> {
     use crate::creation::KitOutcome;
-    use crate::world::inventory::OwnerKind;
-    let owner = persona_of(hero);
-    crate::world::inventory::routes::reset_owner(app, &owner, OwnerKind::Character)
-        .await
-        .map_err(|error| {
-            app.record_line(format!(
-                "SCENARIO kit hero={hero} failed=inventory cause={}",
-                error.key()
-            ));
-            "no_bag"
-        })?;
     let given = crate::creation::give_kit_again(app, hero)
         .await
         .map_err(|error| {
@@ -556,7 +551,11 @@ pub(crate) async fn kit_for_day(app: &Arc<AppState>, hero: u64) -> Result<(), &'
         })?;
     app.record_line(match given {
         KitOutcome::Given | KitOutcome::AlreadyGiven => format!("SCENARIO kit hero={hero} given"),
-        KitOutcome::Waits(reason) => format!("SCENARIO kit hero={hero} waits reason={reason}"),
+        KitOutcome::Waits(reason) => {
+            // Waiting is not success: a day never starts on a hero with no bag.
+            app.record_line(format!("SCENARIO kit hero={hero} waits reason={reason}"));
+            return Err("no_bag");
+        }
     });
     Ok(())
 }
@@ -591,14 +590,18 @@ impl Prepared {
 }
 
 /// Starts the day for the party of `launches` (in seat order), unless a run is going already.
-pub(crate) async fn launch(app: &Arc<AppState>, scenario: &Scenario, launches: Vec<HeroLaunch>) {
+pub(crate) async fn launch(
+    app: &Arc<AppState>,
+    scenario: &Scenario,
+    launches: Vec<HeroLaunch>,
+) -> bool {
     let mut running = scenario.running.lock().await;
     if running
         .as_ref()
         .is_some_and(|running| !running.task.is_finished())
     {
         app.record_line("SCENARIO already_running".to_owned());
-        return;
+        return true;
     }
     scenario.set_ended(None);
     let party = party_of(&launches);
@@ -614,7 +617,7 @@ pub(crate) async fn launch(app: &Arc<AppState>, scenario: &Scenario, launches: V
             }),
             Err(cause) => {
                 not_started(app, &party, cause).await;
-                return;
+                return false;
             }
         }
     }
@@ -624,11 +627,11 @@ pub(crate) async fn launch(app: &Arc<AppState>, scenario: &Scenario, launches: V
     for hero in &prepared {
         if let Err(cause) = kit_for_day(app, hero.launch.hero.id).await {
             not_started(app, &party, cause).await;
-            return;
+            return false;
         }
     }
     let Some(first) = prepared.first() else {
-        return;
+        return false;
     };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -641,7 +644,7 @@ pub(crate) async fn launch(app: &Arc<AppState>, scenario: &Scenario, launches: V
         Err(error) => {
             let cause = IoCause::from_kind(error.kind()).key();
             not_started(app, &party, cause).await;
-            return;
+            return false;
         }
     };
     let token = new_run_token();
@@ -689,7 +692,7 @@ pub(crate) async fn launch(app: &Arc<AppState>, scenario: &Scenario, launches: V
         Err(error) => {
             let cause = IoCause::from_kind(error.kind()).key();
             not_started(app, &party, cause).await;
-            return;
+            return false;
         }
     };
     let pid = child.id();
@@ -757,4 +760,38 @@ pub(crate) async fn launch(app: &Arc<AppState>, scenario: &Scenario, launches: V
         party: played,
         token,
     });
+    true
+}
+
+#[cfg(all(test, feature = "dev-surfaces"))]
+mod text_only_tests {
+    use super::hero_looks;
+    use crate::seat::book::HeroOwner;
+    use crate::seat::book::HeroRecord;
+    use crate::test_support::{STARTER_FILES, start};
+
+    #[tokio::test]
+    async fn a_hero_with_no_picture_plays_on_text_instead_of_stopping_the_day() {
+        let running = start(&STARTER_FILES).await;
+        let hero = HeroRecord {
+            id: 9,
+            owner: HeroOwner::Friend { profile: 1 },
+            name: "Pip".to_owned(),
+            species: "elf".to_owned(),
+            class: "wizard".to_owned(),
+            portrait: None,
+            pack: Default::default(),
+            locked: true,
+            look: None,
+            legacy_sheet: None,
+            legacy_ready: None,
+            last_played_ms: None,
+        };
+        // No portrait and no reference sheet (pictures off): the day's look is the hero in words.
+        let (sheet, look) = hero_looks(&running.state, "hero-9", &hero)
+            .await
+            .expect("a text-only hero is accepted");
+        assert_eq!(sheet, "");
+        assert_eq!(look, "Pip, a elf wizard");
+    }
 }

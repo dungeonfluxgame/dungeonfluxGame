@@ -192,7 +192,7 @@ fn a_key_that_does_not_belong_a_glyph_that_is_not_drawn_or_a_bad_number_is_refus
         "scene narration set x scene=two",
         "scene narration set x scene=2",
         "scene seat set Kael level=high",
-        "scene seat set Kael glyph=axe",
+        "scene seat set Kael glyph=balloon",
         "scene seat set Kael speed=3",
         "scene seats open many",
         "scene seats open 300",

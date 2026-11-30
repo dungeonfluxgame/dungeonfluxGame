@@ -93,6 +93,16 @@ pub enum CreationRouteError {
         seat: u64,
     },
     TooManyPicks,
+    /// The hero's species and class were fixed by the look studio.
+    SlotFixed {
+        slot: String,
+    },
+    /// "Random unless chosen" would have replaced a pick the player made that the rules refuse;
+    /// the rules' sentence.
+    PickRefused {
+        slot: Option<String>,
+        sentence: String,
+    },
     /// No seat has built this hero.
     UnknownHero {
         hero: u64,
@@ -107,6 +117,22 @@ pub enum CreationRouteError {
     },
     /// The hand-off to play could not be built.
     HandOffRefused,
+    /// The hero's starting equipment could not be given yet (why, in a sentence): its build is
+    /// not ready until it is.
+    KitNotGiven {
+        reason: String,
+    },
+    /// The hero's bag holds things of its own (gained, spent or used since its starting kit), so
+    /// a changed starting equipment is not handed out: the build keeps the kit it was given.
+    GearKept {
+        hero: u64,
+    },
+    /// The saved record was made under another catalog than this process runs and play had
+    /// started: it is refused, not rederived under rules its heroes were not built by.
+    CatalogChanged {
+        saved: String,
+        running: String,
+    },
     /// The saved record of creation could not be read or written.
     Storage {
         cause: IoCause,
@@ -134,10 +160,15 @@ impl CreationRouteError {
             Self::Started => "started",
             Self::SeatsNotReady { .. } => "seats_not_ready",
             Self::TooManyPicks => "too_many_picks",
+            Self::SlotFixed { .. } => "slot_fixed",
+            Self::PickRefused { .. } => "pick_refused",
             Self::LobbyDeclined { .. } => "lobby_declined",
             Self::UnknownHero { .. } => "unknown_hero",
             Self::InvalidVitals { .. } => "invalid_vitals",
             Self::HandOffRefused => "hand_off_refused",
+            Self::KitNotGiven { .. } => "kit_not_given",
+            Self::GearKept { .. } => "gear_kept",
+            Self::CatalogChanged { .. } => "catalog_changed",
             Self::Storage { .. } => "storage",
             Self::Stopped => "stopped",
             Self::Seat(cause) => cause.key(),
@@ -160,6 +191,8 @@ impl From<CreationError> for CreationRouteError {
             CreationError::SeatsNotReady { seat } => Self::SeatsNotReady { seat: seat.get() },
             CreationError::NoSeats => Self::NoSeats,
             CreationError::TooManyPicks => Self::TooManyPicks,
+            CreationError::SlotFixed { slot } => Self::SlotFixed { slot },
+            CreationError::PickRefused { slot, sentence } => Self::PickRefused { slot, sentence },
             CreationError::HandOff(_) | CreationError::Name(_) => Self::HandOffRefused,
         }
     }
@@ -202,12 +235,31 @@ impl fmt::Display for CreationRouteError {
                 )
             }
             Self::TooManyPicks => formatter.write_str("the build draft holds too many picks"),
+            Self::SlotFixed { slot } => write!(
+                formatter,
+                "the {slot} was fixed in the look studio and cannot change in the build"
+            ),
+            Self::PickRefused { sentence, .. } => formatter.write_str(sentence),
             Self::LobbyDeclined { reason } => {
                 write!(formatter, "the lobby did not take it: {reason}")
             }
             Self::UnknownHero { hero } => write!(formatter, "no seat has built hero {hero}"),
             Self::InvalidVitals { cause } => write!(formatter, "{cause}"),
             Self::HandOffRefused => formatter.write_str("the hand-off to play could not be built"),
+            Self::KitNotGiven { reason } => {
+                write!(
+                    formatter,
+                    "the starting equipment could not be given: {reason}"
+                )
+            }
+            Self::GearKept { hero } => write!(
+                formatter,
+                "hero {hero} carries things of its own, so its starting equipment does not change"
+            ),
+            Self::CatalogChanged { saved, running } => write!(
+                formatter,
+                "the saved heroes were built under {saved}, not {running}, which this host runs"
+            ),
             Self::Storage { cause } => {
                 write!(formatter, "the creation record could not be kept: {cause}")
             }
@@ -235,10 +287,15 @@ impl RouteError for CreationRouteError {
             | Self::NotReady { .. }
             | Self::Started
             | Self::SeatsNotReady { .. }
+            | Self::SlotFixed { .. }
+            | Self::PickRefused { .. }
+            | Self::GearKept { .. }
             | Self::LobbyDeclined { .. } => StatusCode::CONFLICT,
-            Self::HandOffRefused | Self::Storage { .. } | Self::Stopped => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::HandOffRefused
+            | Self::CatalogChanged { .. }
+            | Self::KitNotGiven { .. }
+            | Self::Storage { .. }
+            | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Seat(cause) => cause.status(),
         }
     }

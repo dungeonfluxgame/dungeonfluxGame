@@ -114,3 +114,20 @@ and interaction gates, visible explicit gaps and verified integrated behavior.
 Counts alone are insufficient: “all class names” or “all spell IDs” does not prove
 their behavior. Until that gate passes, document the supported subset and leave
 full standard support open. Post-integration optimization preserves source fidelity.
+
+## Tracked level 1 creation gaps (part of #1864)
+
+The hero build offers every SRD level 1 class, species and background. These level 1 mechanics
+have no hosted effect yet; each is worded on the hero sheet as "not applied by the table yet" or
+"not in play yet", so the dungeon master applies it, and each is owned by an issue:
+
+- #1960: Lay on Hands spend action (points chosen, healing or ending Poisoned), Pact of the Blade
+  bond, Eldritch Mind, Wizard Arcane Recovery and Ritual Adept, and the spell invocations (Armor of Shadows, Pact of
+  the Chain, Pact of the Tome), which work only where a cast is applied (#1850).
+- #1961: species and origin-feat traits (Stonecunning, Dwarven Resilience, Fey Ancestry, Trance,
+  Gnomish Cunning, Rock Gnome clockwork devices, Brave, Naturally Stealthy, Resourceful, Powerful
+  Build, Adrenaline Rush, Breath Weapon, the Goliath ancestry boons, Alert's Initiative Swap,
+  Savage Attacker's reroll).
+- #1962: move the species, weapon, armor and tool facts that are still Rust tables into pinned
+  `df-content` catalogs (`planning/rules-support.md`, pinned catalogs), so a catalog can be swapped
+  and a campaign can pin one.

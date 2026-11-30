@@ -15,10 +15,11 @@
 //! again. A playground page is not watched that way: its tab may be hidden for hours.
 
 mod request;
+#[cfg(feature = "dev-surfaces")]
 mod routes;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod table_tests;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -30,12 +31,14 @@ use df_playground::limits::MAXIMUM_KEPT_TIMELINE_RECORDS;
 use df_playground::media::{ClientReport, is_plain_file_name};
 use df_playground::role::PageRole;
 use df_playground::timeline::{
-    ClientError, ClientTimeline, TimelineDetail, TimelineEntry, TimelineKind, TimelineQuery,
-    TimelineRecord,
+    ClientError, TimelineDetail, TimelineEntry, TimelineKind, TimelineRecord,
 };
+#[cfg(feature = "dev-surfaces")]
+use df_playground::timeline::{ClientTimeline, TimelineQuery};
 use df_types::saturating_millis;
 
 pub use self::request::{ClientTimelineReply, ClientsError};
+#[cfg(feature = "dev-surfaces")]
 pub(super) use self::routes::{clients_json, receive_report, timeline_json};
 use crate::limits::{FORGET_CLIENT_AFTER, MAXIMUM_CLIENT_NAME, MAXIMUM_CLIENTS, PHONE_QUIET_AFTER};
 use crate::wire::ClientView;
@@ -79,6 +82,7 @@ pub fn check_client_name(name: &str) -> Result<(), ClientNameError> {
     }
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// `name` when it is a page name, or `-`: what an audit line may say of a name a request gave.
 pub(crate) fn checked_client(name: Option<&str>) -> &str {
     name.filter(|name| check_client_name(name).is_ok())
@@ -550,6 +554,7 @@ impl ClientTable {
             .collect()
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// The timeline of `client`, oldest first, held to `query`, or `None` when no such page is
     /// open.
     pub(crate) fn timeline(&self, client: &str, query: TimelineQuery) -> Option<ClientTimeline> {

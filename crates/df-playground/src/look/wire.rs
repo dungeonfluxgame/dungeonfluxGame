@@ -91,6 +91,10 @@ pub struct LookControls {
     pub hero: u64,
     pub frame: BodyFrame,
     pub controls: Vec<LookControl>,
+    /// Who the studio is for, in words (the hero's name, species and class), so a reopened
+    /// studio says whose look it is.
+    #[serde(default)]
+    pub hero_words: String,
 }
 
 /// What a detail is.
@@ -380,12 +384,28 @@ pub struct LookLock {
     pub state: LockState,
 }
 
-/// The seat's studio: the kept version, every version (oldest first) and the lock-in.
+/// Why the studio cannot make a picture of the seat's hero right now. The host decides it; the
+/// phone says it in plain words where the player looks, and lets the hero lock in without a
+/// picture (the hero shows as text until one exists).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoPicture {
+    /// The image service is not switched on.
+    ServiceOff,
+    /// No base pose is chosen yet for the hero's body frame.
+    NoBasePose,
+}
+
+/// The seat's studio: the kept version, every version (oldest first), the lock-in and whether a
+/// picture can be made at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookStudioView {
     pub kept: Option<u64>,
     pub versions: Vec<LookVersion>,
     pub lock: Option<LookLock>,
+    /// Why no picture can be made now; none when one can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_picture: Option<NoPicture>,
 }
 
 /// The body of the details route: what the player wrote.
@@ -440,6 +460,10 @@ pub struct StartCard {
     pub label: String,
     pub line: String,
     pub picture: Option<String>,
+    /// The card's drawing, by the name of an `overlay::Glyph`; the studio falls back to a generic
+    /// one when it is none or not a glyph.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// What a new hero may be started as: the species and the classes of the studio file. Public

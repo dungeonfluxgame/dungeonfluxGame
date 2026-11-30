@@ -77,11 +77,13 @@ mod studio_page {
                 kept,
                 versions,
                 lock: None,
+                no_picture: None,
             }),
             controls: Some(LookControls {
                 hero: 1,
                 frame: BodyFrame::Medium,
                 controls: Vec::new(),
+                hero_words: String::new(),
             }),
             ..LookPage::default()
         }
@@ -113,6 +115,131 @@ mod studio_page {
             assert_eq!(LookTap::from_action(&tap.action()), Some(tap));
         }
         assert_eq!(LookTap::from_action("seat:new-hero"), None);
+    }
+
+    #[test]
+    fn a_hero_with_no_picture_possible_says_why_first_and_locks_in_without_one() {
+        use crate::look::wire::NoPicture;
+        let mut none = page(None, Vec::new());
+        let lock = |page: &LookPage| {
+            page.screen()
+                .buttons
+                .into_iter()
+                .find(|button| button.label == "Lock in")
+                .expect("the studio has Lock in")
+        };
+        // With a picture possible, Lock in waits for a kept picture and says so.
+        assert!(lock(&none).action.is_none());
+        for reason in [NoPicture::NoBasePose, NoPicture::ServiceOff] {
+            none.studio.as_mut().expect("a studio").no_picture = Some(reason);
+            let screen = none.screen();
+            // The reason is the first thing the player reads, above the stage.
+            assert!(
+                matches!(screen.blocks[0], Block::Notice { .. }),
+                "{reason:?}"
+            );
+            assert!(lock(&none).action.is_some(), "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn with_no_picture_possible_see_my_hero_is_off_with_the_hosts_reason() {
+        use crate::look::wire::NoPicture;
+        let mut none = page(None, Vec::new());
+        let see = |page: &LookPage| {
+            page.screen()
+                .buttons
+                .into_iter()
+                .find(|button| button.label == "See my hero")
+                .expect("the studio has See my hero")
+        };
+        assert!(see(&none).action.is_some());
+        assert!(see(&none).reason.is_none());
+        for reason in [NoPicture::NoBasePose, NoPicture::ServiceOff] {
+            none.studio.as_mut().expect("a studio").no_picture = Some(reason);
+            let button = see(&none);
+            assert!(button.action.is_none(), "{reason:?} offers no tap");
+            assert!(
+                button
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| !reason.is_empty()),
+                "{reason:?} says why"
+            );
+        }
+    }
+
+    #[test]
+    fn a_locked_hero_with_no_picture_shows_as_text_not_an_empty_silhouette() {
+        use crate::look::wire::{LockState, LookLock};
+        let mut locked = page(None, Vec::new());
+        locked.controls.as_mut().expect("controls").hero_words = "Brenna, Dwarf Cleric".to_owned();
+        locked.studio.as_mut().expect("a studio").lock = Some(LookLock {
+            hero: 1,
+            state: LockState::Locked {
+                portrait: None,
+                sheet: None,
+            },
+        });
+        assert_eq!(locked.phase(), LookPhase::Locked);
+        let Block::Stage {
+            picture,
+            state,
+            words,
+            ..
+        } = &locked.screen().blocks[0]
+        else {
+            panic!("the stage comes first");
+        };
+        assert_eq!(*picture, None);
+        assert_eq!(*state, StageState::Ready);
+        assert_eq!(words.as_deref(), Some("Brenna, Dwarf Cleric"));
+    }
+
+    #[test]
+    fn a_start_card_is_drawn_with_its_own_icon_and_a_generic_one_without() {
+        use crate::look::wire::{LookStartOptions, StartCard};
+        use crate::overlay::Glyph;
+        let card = |id: &str, icon: Option<&str>| StartCard {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            line: String::new(),
+            picture: None,
+            icon: icon.map(str::to_owned),
+        };
+        let start = LookPage {
+            studio: Some(LookStudioView {
+                kept: None,
+                versions: Vec::new(),
+                lock: None,
+                no_picture: None,
+            }),
+            options: Some(LookStartOptions {
+                species: vec![
+                    card("dragonborn", Some("flame")),
+                    card("human", None),
+                    card("odd", Some("no-such-glyph")),
+                ],
+                classes: vec![card("wizard", Some("book"))],
+            }),
+            ..LookPage::default()
+        };
+        let glyphs: Vec<Vec<Option<Glyph>>> = start
+            .screen()
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Cards { cards, .. } => Some(cards.iter().map(|card| card.glyph).collect()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            glyphs,
+            vec![
+                vec![Some(Glyph::Flame), Some(Glyph::Crown), Some(Glyph::Crown)],
+                vec![Some(Glyph::Book)],
+            ]
+        );
     }
 
     #[test]
@@ -280,6 +407,7 @@ fn the_words_reading_moves_the_controls_it_set_and_adds_its_chips_once() {
                 chip("presentation", &["woman", "man"]),
                 chip("hair_colour", &["brown", "white"]),
             ],
+            hero_words: String::new(),
         }),
         ..LookPage::default()
     };

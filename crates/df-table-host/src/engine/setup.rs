@@ -35,8 +35,10 @@ use crate::adapters::AdapterError;
 use crate::broker::purpose::PurposeError;
 use crate::observe::SpoolError;
 
-use super::commit::CommitPolicy;
-use super::limits::{DEFAULT_COMMIT_BACKOFF_MS, DEFAULT_COMMIT_DEADLINE_MS, DEV_SEAT_COUNT};
+use super::commit::{CommitPolicy, RestoreError};
+use super::limits::{
+    DEFAULT_COMMIT_ALARM_MS, DEFAULT_COMMIT_BACKOFF_MS, DEFAULT_COMMIT_FAULT_MS, DEV_SEAT_COUNT,
+};
 
 /// The id of the dev table's first and only scene.
 const DEV_FIRST_SCENE: u64 = 1;
@@ -77,7 +79,11 @@ pub struct EngineConfig {
     pub settings: Settings,
     pub limits: PipelineLimits,
     pub policy: CommitPolicy,
-    pub commit_deadline_ms: u64,
+    /// How long a write may run before `commit.alarm` and `StoreUnavailable` for new input.
+    pub commit_alarm_ms: u64,
+    /// How long a write may run before its outcome is unknown and the host exits 69. Above the
+    /// alarm.
+    pub commit_fault_ms: u64,
     pub commit_backoff_ms: u64,
     pub first_scene: SceneId,
     /// Start with serving held, so inputs wait until `queue step` or `queue release`.
@@ -96,7 +102,8 @@ impl EngineConfig {
             settings: Settings::default(),
             limits: PipelineLimits::default(),
             policy: CommitPolicy::per_batch(),
-            commit_deadline_ms: DEFAULT_COMMIT_DEADLINE_MS,
+            commit_alarm_ms: DEFAULT_COMMIT_ALARM_MS,
+            commit_fault_ms: DEFAULT_COMMIT_FAULT_MS,
             commit_backoff_ms: DEFAULT_COMMIT_BACKOFF_MS,
             first_scene: SceneId::new(DEV_FIRST_SCENE),
             start_held: false,
@@ -142,6 +149,16 @@ pub enum EngineStartError {
     },
     /// The event spool that the environment asks for could not be opened.
     Spool(SpoolError),
+    /// The commit store could not be opened (`RestoreError`): held by another process, corrupt,
+    /// of an unsupported format or unavailable.
+    Store(RestoreError),
+    /// The store holds a saved table, which this build cannot rebuild yet (#1957): it refuses to
+    /// start over it rather than discard it.
+    SavedTableUnsupported,
+    /// The configuration is inconsistent.
+    Config {
+        detail: &'static str,
+    },
 }
 
 /// What kind of part made the owner fail to start: the closed half of `EngineError::NotStarted`.
@@ -164,10 +181,13 @@ pub enum StartCause {
     Thread,
     SpoolDirectory,
     Spool,
+    Store,
+    SavedTableUnsupported,
+    Config,
 }
 
 impl StartCause {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 19] = [
         Self::Name,
         Self::Conversation,
         Self::Spec,
@@ -184,6 +204,9 @@ impl StartCause {
         Self::Thread,
         Self::SpoolDirectory,
         Self::Spool,
+        Self::Store,
+        Self::SavedTableUnsupported,
+        Self::Config,
     ];
 
     pub fn key(self) -> &'static str {
@@ -204,6 +227,9 @@ impl StartCause {
             Self::Thread => "thread",
             Self::SpoolDirectory => "spool_directory",
             Self::Spool => "spool",
+            Self::Store => "store",
+            Self::SavedTableUnsupported => "saved_table_unsupported",
+            Self::Config => "config",
         }
     }
 
@@ -232,6 +258,9 @@ impl EngineStartError {
             Self::Thread(_) => StartCause::Thread,
             Self::SpoolDirectory { .. } => StartCause::SpoolDirectory,
             Self::Spool(_) => StartCause::Spool,
+            Self::Store(_) => StartCause::Store,
+            Self::SavedTableUnsupported => StartCause::SavedTableUnsupported,
+            Self::Config { .. } => StartCause::Config,
         }
     }
 }
@@ -266,6 +295,12 @@ impl fmt::Display for EngineStartError {
                 directory.display()
             ),
             Self::Spool(error) => write!(formatter, "the event spool cannot be opened: {error}"),
+            Self::Store(error) => write!(formatter, "the commit store cannot be opened: {error}"),
+            Self::SavedTableUnsupported => formatter.write_str(
+                "the store holds a saved table, which this build cannot rebuild yet (#1957); it \
+                 starts only over an empty store",
+            ),
+            Self::Config { detail } => write!(formatter, "the configuration is invalid: {detail}"),
         }
     }
 }

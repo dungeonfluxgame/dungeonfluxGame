@@ -2,6 +2,8 @@
 //! records written before the failure reach the store. Its own test binary, because `run_serve`
 //! makes its log the process's audit sink.
 
+#![cfg(feature = "dev-surfaces")]
+
 use std::sync::Mutex;
 
 use df_table_host::options::ServeOptions;
@@ -30,6 +32,7 @@ async fn a_port_in_use_still_drains_the_records_written_before_it_to_the_store()
         players_port: None,
         scenario: None,
         scenario_shell: None,
+        engine_store: None,
         records_moves: false,
         echoes_lines: false,
     };
@@ -55,7 +58,17 @@ async fn a_port_in_use_still_drains_the_records_written_before_it_to_the_store()
     let page = reader
         .query(&QueryFilter::default(), 0, 100)
         .expect("a page");
-    assert_eq!(page.records.len(), 1);
-    assert!(contains(&page.records[0].otlp, "reload_rejected errors=1"));
+    // Exactly what the host wrote before it tried to listen, in order: the rejected kinds (a table
+    // event), then the two audit lines the host writes at start, which reach the store through the
+    // log's tap like every other line.
+    let expected = [
+        "CANVAS reload_rejected errors=1",
+        "HOST shared_path composed=true root_set=true",
+        "PLAYGROUND settings_restored source=defaults",
+    ];
+    assert_eq!(page.records.len(), expected.len());
+    for (record, line) in page.records.iter().zip(expected) {
+        assert!(contains(&record.otlp, line), "{line}");
+    }
     drop(taken);
 }

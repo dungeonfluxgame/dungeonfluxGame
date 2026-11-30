@@ -182,7 +182,7 @@ impl FileSpool {
     }
 
     /// A spool whose writer never runs, so a test can read what waiting looks like.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dev-surfaces"))]
     pub(super) fn without_writer(maximum_queue_bytes: usize) -> Self {
         Self {
             shared: Arc::new(Shared {

@@ -29,10 +29,17 @@
 
 mod answers;
 mod builder;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 mod dev_world;
 mod events;
 mod fakes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod format;
 mod inputs;
 mod job_run;
@@ -43,7 +50,10 @@ mod playout;
 mod purposes;
 mod report;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
 mod workbench;
 
 pub use self::answers::{AnswerError, encode_locate_answer, parse_locate_answer};
@@ -51,15 +61,25 @@ pub use self::builder::{
     BuilderError, BuilderOutput, CardView, JobOutcome, SCENE_LEVEL_JOB, SceneBuilder,
 };
 /// The old name of `run`, kept only because `dev.rs` (another owner's file) still calls it.
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::run as execute;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::run as execute;
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{SceneBuilderCommand, help_text, parse, parse_scene, run, verb_usages};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{SceneBuilderCommand, help_text, parse, parse_scene, run, verb_usages};
 pub use self::events::{LocateCounts, SceneBuilderAudit, SceneBuilderEvent, StageSource};
 pub use self::fakes::{
     DEFAULT_IMAGE_LATENCY_MS, DEFAULT_LOCATE_LATENCY_MS, DEFAULT_TEXT_LATENCY_MS, FakeStageWorker,
     PumpReport, StageScript, StartedCall,
 };
 pub use self::inputs::{StageInput, StageInputs};
-pub use self::lookahead::{LookaheadBench, LookaheadCommand, LookaheadWorker};
+#[cfg(feature = "dev-surfaces")]
+pub use self::lookahead::LookaheadCommand;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::lookahead::LookaheadCommand;
+pub use self::lookahead::{LookaheadBench, LookaheadWorker};
 pub use self::pacer::{PacerError, Pumped, ScenePacer};
 pub use self::playout::Playout;
 pub use self::purposes::{
@@ -70,21 +90,24 @@ pub use self::report::{
     AnchorReport, CardReport, FailureReport, JobReport, LocateReport, PointReport, SceneReport,
 };
 pub use self::request::{SceneBuilderError, SceneReply};
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::router;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::router;
 pub use self::workbench::{Workbench, WorkbenchError};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod fixtures;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod builder_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cli_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod pacer_tests;
 #[cfg(test)]
 mod request_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod workbench_tests;

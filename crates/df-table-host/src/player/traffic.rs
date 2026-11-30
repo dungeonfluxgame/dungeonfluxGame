@@ -212,5 +212,5 @@ pub(crate) async fn conditional_answers(
     Response::from_parts(parts, Body::from(bytes))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod traffic_tests;

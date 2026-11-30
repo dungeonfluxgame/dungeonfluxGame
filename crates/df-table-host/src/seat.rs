@@ -17,20 +17,48 @@
 //! approvals, seats and sample heroes. Every step is one `SEAT` line: `hello`, `join_requested`,
 //! `approved`, `refused`, `seated`, `rejoined`, `left`.
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(crate) mod book;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(crate) mod key;
 pub(crate) mod lobby;
 pub(crate) mod presence;
 pub mod request;
 pub(crate) mod room;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
+#[cfg(feature = "dev-surfaces")]
 pub mod scenario;
+#[cfg(not(feature = "dev-surfaces"))]
+#[allow(dead_code, unused_imports, reason = "developer-only code")]
+pub(crate) mod scenario;
 pub(crate) mod table;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(crate) mod talk;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+#[cfg(feature = "dev-surfaces")]
 use std::time::Duration;
 
 use df_table::ports::Clock;
@@ -42,13 +70,22 @@ use self::presence::Presence;
 use self::request::SeatError;
 use self::room::{Missed, RoomDoor};
 use self::scenario::Scenario;
-use self::talk::{CastNote, InboxEntry, SeatTalk};
+#[cfg(feature = "dev-surfaces")]
+use self::talk::InboxEntry;
+use self::talk::{CastNote, SeatTalk};
 use crate::blocking::run_blocking;
 use crate::io_cause::IoCause;
 use crate::observe::WallClock;
 
+/// How long after a runner last asked an inbox its entries a cast still has a consumer: longer than
+/// a runner's longest wait (a minute), so one waiting for the next line counts.
+const CAST_CONSUMER_WINDOW_MS: u64 = 120_000;
+
 pub(crate) use self::book::PLAYERS_DIRECTORY;
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{PlayersCommand, parse};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{PlayersCommand, parse};
 
 /// What a blocking file task that stopped without an answer is.
 fn stopped() -> SeatError {
@@ -65,6 +102,9 @@ pub struct SeatDesk {
     talk: Mutex<SeatTalk>,
     /// Woken when a seat says a line, so a runner waiting for it hears it at once.
     said: Notify,
+    /// When a runner last asked each seat's inbox for what waits (`next_line`), in the host's
+    /// milliseconds: the proof that something consumes that seat's casts right now. Held briefly.
+    inbox_polled_ms: Mutex<BTreeMap<u64, u64>>,
     /// The scenario the table plays when a phone starts the game (`serve --scenario`).
     scenario: OnceLock<Scenario>,
     /// The room code a new phone carries, and the misses from each address. Held briefly.
@@ -89,6 +129,7 @@ impl SeatDesk {
             books: tokio::sync::Mutex::new(None),
             talk: Mutex::new(SeatTalk::seeded(WallClock.now_ms())),
             said: Notify::new(),
+            inbox_polled_ms: Mutex::new(BTreeMap::new()),
             scenario: OnceLock::new(),
             door: Mutex::new(RoomDoor::new()),
             presence: Mutex::new(Presence::default()),
@@ -154,12 +195,49 @@ impl SeatDesk {
         Ok(ask)
     }
 
+    /// The player of `seat` left the game: drops what the seat was asked and its unread lines,
+    /// puts a `Left` entry in its inbox and wakes a runner waiting for it.
+    pub(crate) fn withdraw(&self, seat: u64, notice: &str) {
+        self.talk().leave(seat, notice, WallClock.now_ms());
+        self.said.notify_waiters();
+    }
+
+    /// Notes that a runner asked the inboxes of `seats` just now.
+    #[cfg(feature = "dev-surfaces")]
+    fn note_inbox_polled(&self, seats: &[u64]) {
+        let now = WallClock.now_ms();
+        let mut polled = self
+            .inbox_polled_ms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for seat in seats {
+            polled.insert(*seat, now);
+        }
+    }
+
+    /// Whether something consumes a cast of `seat` now: a runner asked an inbox for its entries
+    /// within `CAST_CONSUMER_WINDOW_MS` (a runner's longest wait is a minute), and the seat's inbox
+    /// has room, so nothing queued is forgotten. Read at the moment of the cast, never compiled in.
+    pub(crate) fn cast_consumer_ready(&self, seat: u64) -> bool {
+        let polled = self
+            .inbox_polled_ms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&seat)
+            .copied()
+            .unwrap_or(0);
+        polled != 0
+            && WallClock.now_ms().saturating_sub(polled) <= CAST_CONSUMER_WINDOW_MS
+            && self.talk().inbox_has_room(seat)
+    }
+
     /// Puts the spell `note` `seat`'s hero cast in its inbox, and wakes a runner waiting for it.
     pub(crate) fn cast(&self, seat: u64, note: CastNote) {
         self.talk().cast(seat, note, WallClock.now_ms());
         self.said.notify_waiters();
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// The next entry of one of `seats` (the oldest waiting), with its seat, waiting up to
     /// `patience` for one; `None` when none came.
     pub(crate) async fn next_line(
@@ -169,6 +247,7 @@ impl SeatDesk {
     ) -> Option<(u64, InboxEntry)> {
         let deadline = tokio::time::Instant::now() + patience;
         loop {
+            self.note_inbox_polled(seats);
             // Made before looking, so a line said between the look and the wait still wakes it.
             let said = self.said.notified();
             if let Some(line) = self.talk().take_line(seats) {

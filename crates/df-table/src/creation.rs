@@ -218,13 +218,32 @@ pub trait BuildRules: Send + Sync {
         pick: &mut dyn FnMut(usize) -> usize,
     ) -> BTreeMap<String, String>;
 
+    /// Whether `option` may be picked for `slot` of `draft`: the build asks for the slot and the
+    /// slot offers the option. A refused choice is never stored or filled over. The default
+    /// accepts every choice (a fake rules owner with no offers).
+    fn check_choice(
+        &self,
+        _draft: &BuildDraft,
+        _slot: &str,
+        _option: &str,
+    ) -> Result<(), BuildIssue> {
+        Ok(())
+    }
+
+    /// Whether `slot` of `draft` may be taken back: the build asks for it. The default accepts
+    /// every slot (a fake rules owner with no offers).
+    fn check_slot(&self, _draft: &BuildDraft, _slot: &str) -> Result<(), BuildIssue> {
+        Ok(())
+    }
+
     /// The picks of a full legal build keeping the draft's picks the rules still allow, every
-    /// other slot filled ("random unless chosen").
+    /// other slot filled ("random unless chosen"). A pick the player made that the rules refuse
+    /// is never replaced: the refusal comes back as the problem the rules named.
     fn fill(
         &self,
         draft: &BuildDraft,
         pick: &mut dyn FnMut(usize) -> usize,
-    ) -> BTreeMap<String, String>;
+    ) -> Result<BTreeMap<String, String>, BuildIssue>;
 }
 
 /// One seat in creation.
@@ -311,6 +330,17 @@ pub enum CreationError {
     /// The lobby handed on no seat.
     NoSeats,
     TooManyPicks,
+    /// The hero's species and class were fixed by the look studio; a build edit cannot change
+    /// them.
+    SlotFixed {
+        slot: String,
+    },
+    /// "Random unless chosen" would have replaced a pick the player made that the rules refuse;
+    /// the rules' refusal, with the slot it is about when it has one.
+    PickRefused {
+        slot: Option<String>,
+        sentence: String,
+    },
     HandOff(HandOffError),
     Name(NameError),
 }
@@ -346,6 +376,11 @@ impl fmt::Display for CreationError {
                 formatter,
                 "a build draft holds at most {MAXIMUM_DRAFT_PICKS} picks"
             ),
+            Self::SlotFixed { slot } => write!(
+                formatter,
+                "the {slot} was fixed in the look studio and cannot change in the build"
+            ),
+            Self::PickRefused { sentence, .. } => formatter.write_str(sentence),
             Self::HandOff(error) => error.fmt(formatter),
             Self::Name(error) => error.fmt(formatter),
         }
@@ -368,6 +403,33 @@ pub struct CreationTable {
     /// The finished builds of the heroes no seat plays now, by hero id.
     #[serde(default)]
     kept: BTreeMap<u64, SeatCreation>,
+    /// The identity of the rules' catalog the builds were last derived under, as the host names
+    /// it; none for a record saved before it was kept.
+    #[serde(default)]
+    catalog: Option<String>,
+    /// The lobby's Start has claimed the table and not yet committed: it is started, and a
+    /// gathering lobby must not reopen it (`reopen_for_next`) until the claim ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    claimed: bool,
+    /// When the claim was made, in the host's milliseconds: a claim older than its lease whose
+    /// lobby still gathers never committed (the host stopped in between) and is recovered.
+    #[serde(default)]
+    claimed_at_ms: u64,
+    /// The lobby committed the Start the table is claimed for, and the day's scenario is not known
+    /// to have launched: a claim in this phase is never cleared by a build step, only by the launch
+    /// (`end_claim`) or by a Start that launches it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    committed: bool,
+    /// The party the committed Start launches, as (seat, hero) pairs: recovery launches exactly
+    /// these, not whoever the seat book shows later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    intent_party: Vec<(u64, u64)>,
+    /// The seats whose lobby Ready a catalog migration sent back to reviewing and that are not
+    /// taken back yet: durable, so a restart resumes it instead of losing it. A seat leaves it when
+    /// its Ready is taken back, or when it submits its build again (that Ready is a fresh one, for
+    /// the build as the new catalog derives it).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    lobby_pending: BTreeSet<SeatId>,
 }
 
 impl CreationTable {
@@ -394,6 +456,12 @@ impl CreationTable {
             seats,
             started: false,
             kept: BTreeMap::new(),
+            catalog: None,
+            claimed: false,
+            claimed_at_ms: 0,
+            committed: false,
+            intent_party: Vec::new(),
+            lobby_pending: BTreeSet::new(),
         })
     }
 
@@ -404,6 +472,69 @@ impl CreationTable {
         if let (true, Some(hero)) = (finished, creation.hero.as_ref()) {
             self.kept.insert(hero.hero, creation);
         }
+    }
+
+    /// Sends every Ready build back to reviewing, kept or seated: after a catalog change a build
+    /// is Ready again only by being submitted again (and its equipment given again). Answers how
+    /// many went back.
+    pub fn unready_all(&mut self) -> usize {
+        let mut moved = 0;
+        for creation in self.seats.values_mut().chain(self.kept.values_mut()) {
+            if creation.state == SeatCreationState::Ready {
+                creation.state = SeatCreationState::Reviewing;
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// After a catalog migration: every seat's lobby Ready is to be taken back.
+    pub fn mark_lobby_pending(&mut self) {
+        self.lobby_pending = self.seats.keys().copied().collect();
+    }
+
+    /// `seat`'s lobby Ready no longer has to be taken back: it was, or the seat submitted its build
+    /// again since the migration (so its Ready is a fresh one).
+    pub fn settle_lobby(&mut self, seat: SeatId) {
+        self.lobby_pending.remove(&seat);
+    }
+
+    /// The seats whose lobby Ready still has to be taken back after a catalog migration.
+    pub fn lobby_pending(&self) -> &BTreeSet<SeatId> {
+        &self.lobby_pending
+    }
+
+    /// The catalog identity the builds were last derived under.
+    pub fn catalog(&self) -> Option<&str> {
+        self.catalog.as_deref()
+    }
+
+    /// Records the catalog identity the builds are derived under now.
+    pub fn set_catalog(&mut self, catalog: String) {
+        self.catalog = Some(catalog);
+    }
+
+    /// Derives every build again with `rules`, as a record read from storage may predate the rules:
+    /// a build that was ready or in review and no longer derives in full goes back to drafting
+    /// with the rules' problems as its reasons. Answers how many builds moved back.
+    pub fn revalidate(&mut self, rules: &dyn BuildRules) -> usize {
+        if self.started {
+            return 0;
+        }
+        let mut moved = 0;
+        for creation in self.seats.values_mut().chain(self.kept.values_mut()) {
+            let Some(hero) = &creation.hero else {
+                continue;
+            };
+            let derivation = rules.derive(hero, &creation.draft);
+            let complete = derivation.is_complete();
+            if !complete && creation.state != SeatCreationState::Drafting {
+                creation.state = SeatCreationState::Drafting;
+                moved += 1;
+            }
+            creation.derivation = Some(derivation);
+        }
+        moved
     }
 
     /// Every build: the seats', then the kept ones.
@@ -427,7 +558,9 @@ impl CreationTable {
     /// The lobby gathers again after play: creation opens for the next start. Every seat's finished
     /// build is kept by its hero and the seats begin anew. Whether it was started.
     pub fn reopen_for_next(&mut self) -> bool {
-        if !self.started {
+        // A table the lobby's Start has claimed is not an old day's: it stays until the lobby
+        // commits or releases it.
+        if !self.started || self.claimed {
             return false;
         }
         let seats = std::mem::take(&mut self.seats);
@@ -551,6 +684,19 @@ impl CreationTable {
         rules: &dyn BuildRules,
     ) -> Result<CreationTransition, CreationError> {
         let creation = editable(self.open_seat(seat)?, seat)?;
+        if let Some(fixed) = fixed_pick(creation, slot)
+            && fixed != option
+        {
+            return Err(CreationError::SlotFixed {
+                slot: slot.to_owned(),
+            });
+        }
+        rules
+            .check_choice(&creation.draft, slot, option)
+            .map_err(|issue| CreationError::PickRefused {
+                slot: issue.slot,
+                sentence: issue.sentence,
+            })?;
         let mut picks = creation.draft.picks().clone();
         picks.insert(slot.to_owned(), option.to_owned());
         let mut draft = BuildDraft::new(picks)?;
@@ -567,11 +713,26 @@ impl CreationTable {
         rules: &dyn BuildRules,
     ) -> Result<CreationTransition, CreationError> {
         let creation = editable(self.open_seat(seat)?, seat)?;
+        if fixed_pick(creation, slot).is_some() {
+            return Err(CreationError::SlotFixed {
+                slot: slot.to_owned(),
+            });
+        }
+        rules
+            .check_slot(&creation.draft, slot)
+            .map_err(|issue| CreationError::PickRefused {
+                slot: issue.slot,
+                sentence: issue.sentence,
+            })?;
         let mut picks = creation.draft.picks().clone();
         picks.remove(slot);
         let mut draft = BuildDraft::new(picks)?;
         draft.cleared = creation.draft.cleared.clone();
         draft.cleared.insert(slot.to_owned());
+        // The cleared slots are bounded as the picks are.
+        if draft.cleared.len() > MAXIMUM_DRAFT_PICKS {
+            return Err(CreationError::TooManyPicks);
+        }
         Ok(redraft(seat, creation, draft, CreationCause::Choose, rules))
     }
 
@@ -594,7 +755,8 @@ impl CreationTable {
     }
 
     /// "Random unless chosen": the rules keep the seat's picks they still allow and fill the slots
-    /// the player never set; a slot the player cleared stays empty.
+    /// the player never set; a slot the player cleared stays empty. A pick the player made that
+    /// the rules refuse is not replaced: the fill fails with `CreationError::PickRefused`.
     pub fn fill(
         &mut self,
         seat: SeatId,
@@ -603,7 +765,13 @@ impl CreationTable {
     ) -> Result<CreationTransition, CreationError> {
         let creation = editable(self.open_seat(seat)?, seat)?;
         let cleared = creation.draft.cleared.clone();
-        let mut picks = rules.fill(&creation.draft, pick);
+        let mut picks =
+            rules
+                .fill(&creation.draft, pick)
+                .map_err(|issue| CreationError::PickRefused {
+                    slot: issue.slot,
+                    sentence: issue.sentence,
+                })?;
         picks.retain(|slot, _| !cleared.contains(slot));
         let mut draft = BuildDraft::new(picks)?;
         draft.cleared = cleared;
@@ -670,6 +838,67 @@ impl CreationTable {
         }
     }
 
+    /// Takes back a `start` the lobby then declined: the table is open for builds again.
+    pub fn cancel_start(&mut self) {
+        self.started = false;
+        self.claimed = false;
+        self.claimed_at_ms = 0;
+        self.committed = false;
+        self.intent_party.clear();
+    }
+
+    /// Records the intent to commit the Start for `party` (seat, hero pairs), and renews the
+    /// claim's lease from `now_ms`: a claim with a live intent belongs to its Start.
+    pub fn set_committed(&mut self, party: Vec<(u64, u64)>, now_ms: u64) {
+        self.committed = true;
+        self.intent_party = party;
+        self.claimed_at_ms = now_ms;
+    }
+
+    /// The party the recorded intent launches.
+    pub fn intent_party(&self) -> &[(u64, u64)] {
+        &self.intent_party
+    }
+
+    /// Whether the lobby committed the Start and the scenario's launch is not recorded yet.
+    pub fn is_committed(&self) -> bool {
+        self.claimed && self.committed
+    }
+
+    /// Marks the table as claimed by the lobby's Start, which has not committed yet.
+    pub fn set_claimed(&mut self, now_ms: u64) {
+        self.claimed = true;
+        self.claimed_at_ms = now_ms;
+    }
+
+    /// Whether the claim is older than `lease_ms` at `now_ms`: its lobby had time to commit.
+    pub fn claim_expired(&self, now_ms: u64, lease_ms: u64) -> bool {
+        self.claimed && now_ms.saturating_sub(self.claimed_at_ms) > lease_ms
+    }
+
+    /// The lobby committed the Start: play has the table, and a later gathering may reopen it.
+    pub fn end_claim(&mut self) {
+        self.claimed = false;
+        self.committed = false;
+        self.intent_party.clear();
+    }
+
+    /// Whether the lobby's Start holds the table and has not committed yet.
+    pub fn is_claimed(&self) -> bool {
+        self.claimed
+    }
+
+    /// The first seat that `start` would decline: one that is not ready, or whose build no longer
+    /// derives in full. None when the table can start (or has no seat, which `start` declines
+    /// itself).
+    pub fn first_not_ready(&self) -> Option<SeatId> {
+        self.seats.iter().find_map(|(seat, creation)| {
+            let ready = creation.state == SeatCreationState::Ready
+                && matches!(creation.derivation, Some(Derivation::Complete { .. }));
+            (!ready).then_some(*seat)
+        })
+    }
+
     /// Hands the table to play when every seat is ready: one sheet per hero, and the hand-off to
     /// `explore` carrying the seats. Declines with the first seat that is not ready.
     pub fn start(&mut self) -> Result<CreationOutcome, CreationError> {
@@ -716,15 +945,33 @@ fn editable(creation: &mut SeatCreation, seat: SeatId) -> Result<&mut SeatCreati
     Ok(creation)
 }
 
+/// The option the look studio fixed for `slot` (the hero's species or class); none for any other
+/// slot.
+fn fixed_pick<'creation>(creation: &'creation SeatCreation, slot: &str) -> Option<&'creation str> {
+    let hero = creation.hero.as_ref()?;
+    match slot {
+        SPECIES_SLOT => Some(&hero.species),
+        CLASS_SLOT => Some(&hero.class),
+        _ => None,
+    }
+}
+
 /// Puts `draft` in the seat, derives it, and moves the seat to `reviewing` when the build is
-/// complete and to `drafting` when it is not.
+/// complete and to `drafting` when it is not. The hero's species and class are always the ones
+/// the look studio fixed, whatever the draft held.
 fn redraft(
     seat: SeatId,
     creation: &mut SeatCreation,
-    draft: BuildDraft,
+    mut draft: BuildDraft,
     cause: CreationCause,
     rules: &dyn BuildRules,
 ) -> CreationTransition {
+    for slot in [SPECIES_SLOT, CLASS_SLOT] {
+        if let Some(fixed) = fixed_pick(creation, slot).map(str::to_owned) {
+            draft.picks.insert(slot.to_owned(), fixed);
+            draft.cleared.remove(slot);
+        }
+    }
     let from = creation.state;
     let derivation = creation
         .hero

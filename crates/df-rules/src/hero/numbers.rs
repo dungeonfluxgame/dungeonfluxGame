@@ -4,28 +4,29 @@
 //! modifiers (p. 21), the level 1 Proficiency Bonus (p. 23), saving throws, skills, Hit Points
 //! (p. 23), Armor Class from the starting armour and shield (pp. 23, 92), Speed, Initiative,
 //! Passive Perception (p. 22), weapon attacks (pp. 23, 91), healing rolls, equipment, coins and the
-//! design-only marks. The Fighter's, Rogue's and Wizard's level 1 features are applied (Expertise
-//! in skill totals, spellcasting numbers and spells); another class's features are marked "Not in
-//! play yet", never stood in for. Never does: check a pick (`derive` did) or read a number from
-//! the player.
+//! design-only marks. Every class's level 1 features come from `class_features` (Expertise and a
+//! Divine or Primal Order's bonus are in the skill totals; spellcasting numbers and spells). Never
+//! does: check a pick (`derive` did) or read a number from the player.
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::catalog::{
     Armor, BackgroundTool, CHOSEN_TOOL_GEAR, CONSUMABLE_GEAR, HeroClass, Kit, SHIELD_BONUS,
-    UNARMORED_BASE, WeaponReach,
+    UNARMORED_BASE, Weapon, WeaponReach,
 };
-use super::choices::{DesignOnlyReason, FightingStyle, PREPARED};
+use super::choices::{DesignOnlyReason, FightingStyle};
+use super::class_features::{
+    ClassFeatures, MARTIAL_ARTS_FACES, class_features, spellcasting_of, training_of,
+    unarmored_defense,
+};
 use super::derive::{Build, Increase};
 use super::sheet::{
-    AbilityTable, DesignMark, Explained, FeatureStatus, HeroSheet, HitPoints, SheetAttack,
-    SheetHealing, SheetMastery, SheetSpell, SlotCount, Spellcasting, StartingItem, StartingKit,
-    short_key,
+    AbilityTable, DesignMark, Explained, HeroSheet, HitPoints, SheetAttack, SheetHealing,
+    SheetMastery, StartingItem, StartingKit, short_key,
 };
 use crate::creation_build::option_label;
-use crate::local_journey::{OriginFeat, ability_modifier};
+use crate::local_journey::{HeroSpecies, OriginFeat, ability_modifier};
 use crate::roll::{Ability, AttackStyle, DiceExpression, DieSize, Skill, archery_bonus};
-use crate::species::not_in_play;
-use crate::spells::SpellFacts;
+use crate::species::{SpeciesOptions, not_in_play};
 
 /// The Proficiency Bonus of a level 1 character (Character Advancement table, SRD p. 23).
 pub const LEVEL_ONE_PROFICIENCY_BONUS: u8 = 2;
@@ -41,36 +42,8 @@ const CRITICAL_FACE: u8 = 20;
 const CREATION_LEVEL: u8 = 1;
 /// The bonus of the Defense Fighting Style to Armor Class while armoured (SRD p. 88).
 const DEFENSE_BONUS: i16 = 1;
-/// The level 1 feature of the Barbarian and the Monk this sheet applies (`unarmored_defense`).
-const UNARMORED_DEFENSE: &str = "Unarmored Defense";
 /// Speed lost in armour whose Strength score the wearer lacks (SRD p. 92).
 const HEAVY_ARMOR_SPEED_LOSS_FEET: u16 = 10;
-/// A spell save DC is 8 + the spellcasting ability modifier + the Proficiency Bonus (SRD p. 106).
-const SPELL_SAVE_BASE: i16 = 8;
-/// A level 1 Wizard's spell slots: two of level 1 (Wizard Features table, SRD p. 77).
-const WIZARD_LEVEL_ONE_SLOTS: [SlotCount; 1] = [SlotCount { level: 1, count: 2 }];
-/// The Rogue's Sneak Attack at level 1 (Rogue Features table, SRD p. 62).
-const SNEAK_ATTACK_LEVEL_ONE: &str = "1d6";
-
-/// A class feature in play: its key, its sentence and how it is used.
-struct ClassFeature {
-    key: &'static str,
-    text: String,
-    status: FeatureStatus,
-}
-
-/// The class features in play, how each is used, and the marks of those not in play.
-struct ClassFeatures {
-    features: Vec<ClassFeature>,
-    marks: Vec<DesignMark>,
-}
-
-impl ClassFeatures {
-    fn add(&mut self, key: &'static str, text: String, status: FeatureStatus) {
-        self.features.push(ClassFeature { key, text, status });
-    }
-}
-
 fn mark(subject: &str, reason: DesignOnlyReason, note: String) -> DesignMark {
     DesignMark {
         subject: subject.to_owned(),
@@ -144,6 +117,28 @@ fn modifiers_of(scores: [u8; 6]) -> [i8; 6] {
     scores.map(|score| i8::try_from(ability_modifier(score)).unwrap_or(i8::MAX))
 }
 
+/// The spells of a Magic Initiate feat in words: its cantrips, its level 1 spell and its ability.
+fn magic_initiate_text(build: &Build, source: &str) -> String {
+    build
+        .magic_initiates
+        .iter()
+        .find(|initiate| initiate.source == source)
+        .map_or_else(String::new, |initiate| {
+            let cantrips = initiate
+                .cantrips
+                .iter()
+                .map(|spell| spell.name)
+                .collect::<Vec<_>>()
+                .join(" and ");
+            format!(
+                ": {cantrips}, and {} once per Long Rest without a slot; {} is the \
+                    spellcasting ability",
+                initiate.spell.name,
+                option_label(initiate.ability.key())
+            )
+        })
+}
+
 fn feats_of(build: &Build) -> Vec<(OriginFeat, String)> {
     let mut feats = Vec::new();
     if let Some(srd) = build.srd_background {
@@ -151,10 +146,11 @@ fn feats_of(build: &Build) -> Vec<(OriginFeat, String)> {
             .feat_list
             .map(|list| format!(" ({list})"))
             .unwrap_or_default();
+        let spells = magic_initiate_text(build, "background");
         feats.push((
             srd.feat,
             format!(
-                "{}{list} ({} background)",
+                "{}{list} ({} background){spells}",
                 srd.feat.title(),
                 build.background.title()
             ),
@@ -166,7 +162,11 @@ fn feats_of(build: &Build) -> Vec<(OriginFeat, String)> {
             .as_deref()
             .map(|list| format!(" ({})", option_label(list)))
             .unwrap_or_default();
-        feats.push((feat, format!("{}{list} (Human Versatile)", feat.title())));
+        let spells = magic_initiate_text(build, "Human Versatile");
+        feats.push((
+            feat,
+            format!("{}{list} (Human Versatile){spells}", feat.title()),
+        ));
     }
     feats
 }
@@ -182,11 +182,12 @@ fn kits_of(build: &Build) -> Vec<Kit> {
         kits.push(match index {
             0 => srd.kit,
             _ => Kit {
+                id: "",
                 armor: None,
                 shield: false,
                 weapons: &[],
                 gear: &[],
-                gold_gp: super::catalog::BACKGROUND_GOLD_GP,
+                gold_gp: super::catalog::background_gold_gp(),
             },
         });
     }
@@ -227,9 +228,9 @@ fn price_of(id: &str) -> Option<u64> {
 pub(super) fn starting_kit(build: &Build) -> StartingKit {
     let kits = kits_of(build);
     let mut items: Vec<StartingItem> = Vec::new();
-    let mut add = |name: String, count: u16| {
-        let id = crate::srd_equipment_prices::item_id(&name);
-        match items.iter_mut().find(|item| item.id == id) {
+    // An item's catalog id is its `catalog_name`'s (a Druidic Focus is a Quarterstaff).
+    let mut add_as =
+        |name: String, id: String, count: u16| match items.iter_mut().find(|item| item.id == id) {
             Some(item) => item.count = item.count.saturating_add(count),
             None => items.push(StartingItem {
                 price_cp: price_of(&id),
@@ -238,17 +239,33 @@ pub(super) fn starting_kit(build: &Build) -> StartingKit {
                 name,
                 count,
             }),
-        }
-    };
+        };
     for (index, kit) in kits.iter().enumerate() {
         if let Some(armor) = kit.armor {
-            add(armor.facts().title.to_owned(), 1);
+            let title = armor.facts().title.to_owned();
+            add_as(
+                title.clone(),
+                crate::srd_equipment_prices::item_id(&title),
+                1,
+            );
         }
         if kit.shield {
-            add("Shield".to_owned(), 1);
+            add_as(
+                "Shield".to_owned(),
+                crate::srd_equipment_prices::item_id("Shield"),
+                1,
+            );
         }
         for (weapon, count) in kit.weapons {
-            add(weapon.facts().title.to_owned(), *count);
+            // A focus is its own item (its own id), not a second Quarterstaff stack.
+            let name = super::catalog::class_weapon_name(build.class, index == 0, *weapon);
+            // The focus staves are the SRD's priced, four-pound gear items (pp. 96-97), chosen by
+            // the class and the weapon, never by the words of a label.
+            let id = super::catalog::focus_item_id(build.class, index == 0, *weapon).map_or_else(
+                || crate::srd_equipment_prices::item_id(weapon.facts().title),
+                str::to_owned,
+            );
+            add_as(name, id, *count);
         }
         for (gear, count) in kit.gear {
             let name = if *gear == CHOSEN_TOOL_GEAR {
@@ -256,7 +273,11 @@ pub(super) fn starting_kit(build: &Build) -> StartingKit {
             } else {
                 (*gear).to_owned()
             };
-            add(name, *count);
+            add_as(
+                name.clone(),
+                crate::srd_equipment_prices::item_id(&name),
+                *count,
+            );
         }
     }
     StartingKit {
@@ -292,7 +313,10 @@ fn equipment_of(build: &Build, kits: &[Kit]) -> Vec<String> {
             equipment.push("Shield".to_owned());
         }
         for (weapon, count) in kit.weapons {
-            equipment.push(counted(weapon.facts().title, *count));
+            equipment.push(counted(
+                &super::catalog::class_weapon_name(build.class, index == 0, *weapon),
+                *count,
+            ));
         }
         for (gear, count) in kit.gear {
             let title = if *gear == CHOSEN_TOOL_GEAR {
@@ -304,16 +328,6 @@ fn equipment_of(build: &Build, kits: &[Kit]) -> Vec<String> {
         }
     }
     equipment
-}
-
-/// The ability a class's Unarmored Defense adds to 10 plus Dexterity, and whether a Shield keeps
-/// it (Barbarian and Monk level 1, SRD pp. 28, 49).
-fn unarmored_defense(class: HeroClass) -> Option<(Ability, bool)> {
-    match class {
-        HeroClass::Barbarian => Some((Ability::Constitution, true)),
-        HeroClass::Monk => Some((Ability::Wisdom, false)),
-        _ => None,
-    }
 }
 
 fn armor_class(
@@ -330,9 +344,12 @@ fn armor_class(
     let (mut value, mut parts) = match worn {
         Some(armor) => {
             let facts = armor.facts();
-            let added = facts
-                .dexterity_cap
-                .map_or(dexterity, |cap| dexterity.min(i16::from(cap)));
+            // Heavy armor (a cap of 0) adds no Dexterity modifier, a negative one included.
+            let added = match facts.dexterity_cap {
+                Some(0) => 0,
+                Some(cap) => dexterity.min(i16::from(cap)),
+                None => dexterity,
+            };
             let part = if facts.dexterity_cap == Some(0) {
                 format!("{} {}", facts.title, facts.base)
             } else {
@@ -378,7 +395,14 @@ fn armor_class(
     )
 }
 
+/// A damage line as the live dice reader takes it. A weapon with no die (the Blowgun's flat 1
+/// damage) is `0d4` with the 1 added to the modifier, so the reader still has dice and a modifier.
 fn dice_text(count: u8, die: DieSize, modifier: i16) -> String {
+    let (count, modifier) = if count == 0 {
+        (0, modifier + 1)
+    } else {
+        (count, modifier)
+    };
     DiceExpression {
         count,
         die,
@@ -387,23 +411,59 @@ fn dice_text(count: u8, die: DieSize, modifier: i16) -> String {
     .to_string()
 }
 
+/// `dice_text` read back as the live dice reader reads it.
+#[cfg(test)]
+pub(super) fn dice_text_for_test(count: u8, modifier: i16) -> DiceExpression {
+    dice_text(count, DieSize::D4, modifier)
+        .parse()
+        .expect("a line the dice reader takes")
+}
+
+/// Whether `weapon` is a Monk weapon: a Simple Melee weapon, or a Martial Melee weapon with the
+/// Light property (Martial Arts, SRD p. 49).
+fn monk_weapon(weapon: Weapon) -> bool {
+    HeroClass::Monk.weapon_training().includes(weapon)
+        && weapon.facts().reach != WeaponReach::Ranged
+}
+
 fn attacks_of(
     kits: &[Kit],
+    class: HeroClass,
     modifiers: &AbilityTable<i8>,
     style: Option<FightingStyle>,
 ) -> Vec<SheetAttack> {
     let mut attacks: Vec<SheetAttack> = Vec::new();
+    let strength = modifiers.get(Ability::Strength);
+    let dexterity = modifiers.get(Ability::Dexterity);
+    let proficiency = i16::from(LEVEL_ONE_PROFICIENCY_BONUS);
+    if class == HeroClass::Monk {
+        let ability = if dexterity > strength {
+            Ability::Dexterity
+        } else {
+            Ability::Strength
+        };
+        let modifier = i16::from(modifiers.get(ability));
+        attacks.push(SheetAttack {
+            id: "unarmed_strike".to_owned(),
+            name: "Unarmed Strike".to_owned(),
+            kind: "melee",
+            ability: short_key(ability),
+            attack_bonus: modifier + proficiency,
+            damage: dice_text(1, DieSize::D6, modifier),
+            damage_type: "bludgeoning",
+            style: None,
+        });
+    }
     let weapons = kits.iter().flat_map(|kit| kit.weapons.iter());
     for (weapon, _) in weapons {
         let facts = weapon.facts();
         if attacks.iter().any(|attack| attack.id == facts.id) {
             continue;
         }
-        let strength = modifiers.get(Ability::Strength);
-        let dexterity = modifiers.get(Ability::Dexterity);
+        let martial_arts = class == HeroClass::Monk && monk_weapon(*weapon);
         let ability = match facts.reach {
             WeaponReach::Ranged => Ability::Dexterity,
-            _ if facts.finesse && dexterity > strength => Ability::Dexterity,
+            _ if (facts.finesse || martial_arts) && dexterity > strength => Ability::Dexterity,
             _ => Ability::Strength,
         };
         let modifier = i16::from(modifiers.get(ability));
@@ -416,6 +476,12 @@ fn attacks_of(
             _ => None,
         };
         let style_bonus = archery_bonus(attack_style == Some(AttackStyle::Archery), ranged);
+        // The Martial Arts die stands in for a Monk weapon's own die when it is larger.
+        let (dice, die) = if martial_arts && facts.die.sides() < u16::from(MARTIAL_ARTS_FACES) {
+            (1, DieSize::D6)
+        } else {
+            (facts.dice, facts.die)
+        };
         attacks.push(SheetAttack {
             id: facts.id.to_owned(),
             name: facts.title.to_owned(),
@@ -425,8 +491,8 @@ fn attacks_of(
                 WeaponReach::Ranged => "ranged",
             },
             ability: short_key(ability),
-            attack_bonus: modifier + i16::from(LEVEL_ONE_PROFICIENCY_BONUS) + style_bonus,
-            damage: dice_text(facts.dice, facts.die, modifier),
+            attack_bonus: modifier + proficiency + style_bonus,
+            damage: dice_text(dice, die, modifier),
             damage_type: facts.damage_type,
             style: attack_style,
         });
@@ -434,7 +500,41 @@ fn attacks_of(
     attacks
 }
 
-fn species_traits(build: &Build) -> (BTreeMap<String, String>, Vec<DesignMark>) {
+/// The lineage cantrips the species teaches, as a sentence: which cantrips, the ability they cast
+/// with and its numbers (SRD pp. 84-86).
+fn lineage_trait(
+    build: &Build,
+    cantrips: &[&'static str],
+    modifiers: &AbilityTable<i8>,
+) -> Option<String> {
+    let names = cantrips
+        .iter()
+        .filter_map(|id| crate::spells::spell(id))
+        .map(|spell| spell.name)
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return None;
+    }
+    let numbers = build.species_ability.map(|ability| {
+        let attack = i16::from(modifiers.get(ability)) + i16::from(LEVEL_ONE_PROFICIENCY_BONUS);
+        format!(
+            "; {} is the spellcasting ability (spell save DC {}, spell attack {attack:+})",
+            option_label(ability.key()),
+            8 + attack
+        )
+    });
+    Some(format!(
+        "You know the {} cantrip{}{}.",
+        names.join(" and "),
+        if names.len() > 1 { "s" } else { "" },
+        numbers.unwrap_or_default()
+    ))
+}
+
+fn species_traits(
+    build: &Build,
+    modifiers: &AbilityTable<i8>,
+) -> (BTreeMap<String, String>, Vec<DesignMark>) {
     let mut traits = BTreeMap::new();
     let mut marks = Vec::new();
     let (Some(species), Some(options)) = (build.species.srd(), build.species_options) else {
@@ -474,6 +574,12 @@ fn species_traits(build: &Build) -> (BTreeMap<String, String>, Vec<DesignMark>) 
             "A 1 on the d20 of a D20 Test may be rerolled; the new roll is used.".to_owned(),
         );
     }
+    if let Some(text) = lineage_trait(build, &options.lineage_cantrips(species), modifiers) {
+        traits.insert("lineage_cantrips".to_owned(), text);
+    }
+    for (key, text) in origin_trait_sentences(species, options, modifiers) {
+        traits.insert(key.to_owned(), text);
+    }
     for gap in not_in_play(species, options) {
         marks.push(mark(
             gap,
@@ -484,202 +590,72 @@ fn species_traits(build: &Build) -> (BTreeMap<String, String>, Vec<DesignMark>) 
     (traits, marks)
 }
 
-fn class_features(build: &Build, modifiers: &AbilityTable<i8>) -> ClassFeatures {
-    let mut features = ClassFeatures {
-        features: Vec::new(),
-        marks: Vec::new(),
-    };
-    if let Some((ability, with_shield)) = unarmored_defense(build.class) {
-        let shield = if with_shield {
-            "a Shield keeps it"
-        } else {
-            "not with a Shield"
-        };
-        features.add(
-            "unarmored_defense",
-            format!(
-                "Without armor, Armor Class is 10 + Dexterity + {} ({shield}).",
-                option_label(ability.key())
-            ),
-            FeatureStatus::InPlay,
-        );
-    }
-    match build.class {
-        HeroClass::Fighter => fighter_features(build, &mut features),
-        HeroClass::Rogue => rogue_features(build, &mut features),
-        HeroClass::Wizard => wizard_features(modifiers, &mut features),
-        _ => {
-            let title = build.class.title();
-            for feature in build.class.level_one_features() {
-                if *feature == UNARMORED_DEFENSE {
-                    continue;
-                }
-                features.marks.push(mark(
-                    feature,
-                    DesignOnlyReason::NotInPlayYet,
-                    format!("{title}: {feature} is not in play yet."),
-                ));
-            }
+/// The inherited traits the sheet words but play cannot yet apply by itself (SRD pp. 84-86): each
+/// is shown so the player and the dungeon master read it, and the matching "Not in play yet" mark
+/// says the table does not apply it automatically.
+fn origin_trait_sentences(
+    species: HeroSpecies,
+    options: SpeciesOptions,
+    modifiers: &AbilityTable<i8>,
+) -> Vec<(&'static str, String)> {
+    let bonus = i16::from(LEVEL_ONE_PROFICIENCY_BONUS);
+    let mut sentences = Vec::new();
+    match species {
+        HeroSpecies::Dwarf => sentences.push((
+            "stonecunning",
+            "Bonus Action, a number of times equal to your Proficiency Bonus per Long Rest: \
+                Tremorsense 60 feet for 10 minutes while on or touching stone."
+                .to_owned(),
+        )),
+        HeroSpecies::Elf => sentences.push((
+            "trance",
+            "You do not need to sleep, and magic cannot put you to sleep. You can finish a Long \
+                Rest in 4 hours of trancelike meditation, during which you stay conscious."
+                .to_owned(),
+        )),
+        HeroSpecies::Gnome => sentences.push((
+            "gnomish_cunning",
+            "Advantage on Intelligence, Wisdom and Charisma saving throws.".to_owned(),
+        )),
+        HeroSpecies::Human => sentences.push((
+            "resourceful",
+            "You gain Heroic Inspiration whenever you finish a Long Rest.".to_owned(),
+        )),
+        HeroSpecies::Orc => {
+            sentences.push((
+                "adrenaline_rush",
+                format!(
+                    "Take the Dash action as a Bonus Action, {bonus} times (your Proficiency \
+                        Bonus), and regain all expended uses when you finish a Short or Long \
+                        Rest; each time you gain Temporary Hit Points equal to your Proficiency \
+                        Bonus ({bonus})."
+                ),
+            ));
+            sentences.push((
+                "relentless_endurance",
+                "Once per Long Rest, when damage would drop you to 0 Hit Points without killing \
+                    you outright, you drop to 1 Hit Point instead."
+                    .to_owned(),
+            ));
         }
+        HeroSpecies::Dragonborn => {
+            let damage = options
+                .resistance(species)
+                .map_or("the ancestry's", |damage| damage.key());
+            let save = 8 + i16::from(modifiers.get(Ability::Constitution)) + bonus;
+            sentences.push((
+                "breath_weapon",
+                format!(
+                    "When you take the Attack action you may replace one attack with a \
+                        15-foot Cone or a 30-foot Line 5 feet wide (choose each time): Dexterity \
+                        save DC {save}, 1d10 {damage} damage (half on a success), {bonus} times \
+                        per Long Rest."
+                ),
+            ));
+        }
+        _ => {}
     }
-    features
-}
-
-fn fighter_features(build: &Build, features: &mut ClassFeatures) {
-    if let Some(style) = build.style {
-        let effect = match style {
-            FightingStyle::Archery => "+2 to attack rolls with Ranged weapons",
-            FightingStyle::Defense => "+1 Armor Class while wearing Light, Medium or Heavy armor",
-            FightingStyle::GreatWeaponFighting => {
-                "a 1 or 2 on a damage die of a two-handed melee attack counts as a 3"
-            }
-            FightingStyle::TwoWeaponFighting => {
-                "the ability modifier is added to the damage of the Light weapon's extra attack"
-            }
-        };
-        features.add(
-            "fighting_style",
-            format!("{} ({effect}).", style.title()),
-            FeatureStatus::InPlay,
-        );
-    }
-    features.add(
-        "second_wind",
-        "Bonus Action: regain 1d10 + Fighter level Hit Points; 2 uses, one regained on a Short \
-            Rest and all on a Long Rest."
-            .to_owned(),
-        FeatureStatus::InPlay,
-    );
-    features.marks.push(mark(
-        "Weapon Mastery",
-        DesignOnlyReason::NotInPlayYet,
-        "Fighter: Weapon Mastery is not in play yet (it belongs to combat).".to_owned(),
-    ));
-}
-
-/// The Rogue's level 1 features (SRD pp. 61-62).
-fn rogue_features(build: &Build, features: &mut ClassFeatures) {
-    let expertise = build
-        .expertise
-        .iter()
-        .map(|skill| option_label(&super::choices::option_id(skill.key())))
-        .collect::<Vec<_>>()
-        .join(" and ");
-    features.add(
-        "expertise",
-        format!("{expertise}: your Proficiency Bonus is doubled for these checks."),
-        FeatureStatus::InPlay,
-    );
-    features.add(
-        "sneak_attack",
-        format!(
-            "Once per turn, {SNEAK_ATTACK_LEVEL_ONE} extra damage to one creature you hit with a \
-                Finesse or Ranged weapon if you have Advantage, or if an ally is within 5 feet of \
-                it and you don't have Disadvantage."
-        ),
-        FeatureStatus::AppliesInCombat,
-    );
-    let language = build
-        .rogue_language
-        .as_deref()
-        .map_or_else(String::new, option_label);
-    features.add(
-        "thieves_cant",
-        format!("You know Thieves' Cant and {language}."),
-        FeatureStatus::InPlay,
-    );
-    let masteries = build
-        .masteries
-        .iter()
-        .map(|weapon| format!("{} ({})", weapon.facts().title, weapon.mastery().title()))
-        .collect::<Vec<_>>()
-        .join(" and ");
-    features.add(
-        "weapon_mastery",
-        format!(
-            "You use the mastery properties of {masteries}; you may change the weapons after a \
-                Long Rest."
-        ),
-        FeatureStatus::AppliesInCombat,
-    );
-}
-
-/// The Wizard's level 1 features (SRD pp. 77-78).
-fn wizard_features(modifiers: &AbilityTable<i8>, features: &mut ClassFeatures) {
-    let (save_dc, attack_bonus) = spell_numbers(modifiers);
-    features.add(
-        "spellcasting",
-        format!(
-            "Intelligence: spell save DC {save_dc}, spell attack {attack_bonus:+}. Three \
-                cantrips, four spells prepared from a six-spell spellbook, two level 1 slots \
-                regained on a Long Rest."
-        ),
-        FeatureStatus::InPlay,
-    );
-    features.add(
-        "ritual_adept",
-        "Cast a spell with the Ritual tag from your spellbook as a Ritual, prepared or not: it \
-            takes 10 minutes longer and spends no slot."
-            .to_owned(),
-        FeatureStatus::InPlay,
-    );
-    features.add(
-        "arcane_recovery",
-        "Once per Long Rest, when you finish a Short Rest, recover expended spell slots whose \
-            levels add up to half your Wizard level, rounded up (none of level 6 or higher)."
-            .to_owned(),
-        FeatureStatus::InPlay,
-    );
-}
-
-/// The spell save DC and spell attack bonus of an Intelligence caster at level 1 (SRD p. 106).
-fn spell_numbers(modifiers: &AbilityTable<i8>) -> (i16, i16) {
-    let attack =
-        i16::from(modifiers.get(Ability::Intelligence)) + i16::from(LEVEL_ONE_PROFICIENCY_BONUS);
-    (SPELL_SAVE_BASE + attack, attack)
-}
-
-fn sheet_spell(spell: &SpellFacts, prepared: bool) -> SheetSpell {
-    SheetSpell {
-        id: spell.id,
-        name: spell.name,
-        level: spell.level,
-        school: spell.school.key(),
-        ritual: spell.ritual,
-        concentration: spell.concentration,
-        prepared,
-        casting_time: spell.casting_time,
-        range: spell.range,
-        components: spell.components,
-        duration: spell.duration,
-        summary: spell.summary,
-        page: spell.page,
-    }
-}
-
-/// A Wizard's spellcasting: Intelligence (p. 78), its numbers, slots and spells.
-fn spellcasting_of(build: &Build, modifiers: &AbilityTable<i8>) -> Option<Spellcasting> {
-    if build.class != HeroClass::Wizard {
-        return None;
-    }
-    let (save_dc, attack_bonus) = spell_numbers(modifiers);
-    let mut spells: Vec<SheetSpell> = build
-        .cantrips
-        .iter()
-        .map(|spell| sheet_spell(spell, true))
-        .collect();
-    spells.extend(build.spellbook.iter().map(|spell| {
-        let prepared = build.prepared.iter().any(|chosen| chosen.id == spell.id);
-        sheet_spell(spell, prepared)
-    }));
-    Some(Spellcasting {
-        ability: short_key(Ability::Intelligence),
-        save_dc,
-        attack_bonus,
-        prepared_max: u8::try_from(PREPARED.len()).unwrap_or(u8::MAX),
-        slots: WIZARD_LEVEL_ONE_SLOTS.to_vec(),
-        spells,
-    })
+    sentences
 }
 
 fn masteries_of(build: &Build) -> Vec<SheetMastery> {
@@ -700,11 +676,8 @@ fn feat_marks(feats: &[(OriginFeat, String)]) -> Vec<DesignMark> {
         .filter_map(|(feat, named)| {
             let note = match feat {
                 OriginFeat::Alert => "Initiative Swap is not in play yet",
-                OriginFeat::MagicInitiate => {
-                    "its cantrips, level 1 spell and spellcasting ability are not in play yet"
-                }
                 OriginFeat::SavageAttacker => "its damage reroll is not in play yet",
-                OriginFeat::Skilled => return None,
+                OriginFeat::MagicInitiate | OriginFeat::Skilled => return None,
             };
             Some(mark(
                 feat.title(),
@@ -738,7 +711,7 @@ fn tools_of(build: &Build) -> Vec<String> {
         None => {}
     }
     // A proficiency is had or not: the Criminal's and the Rogue's Thieves' Tools are one.
-    for tool in &build.class_tools {
+    for tool in build.class_tools.iter().chain(&build.skilled_tools) {
         let title = tool.title().to_owned();
         if !tools.contains(&title) {
             tools.push(title);
@@ -760,7 +733,14 @@ pub(super) fn sheet_of(id: &str, name: &str, build: &Build) -> HeroSheet {
             all
         }));
     let proficient: BTreeSet<Skill> = build.skills.iter().map(|granted| granted.skill).collect();
-    // Expertise doubles the Proficiency Bonus of the skill's checks (SRD p. 182).
+    // Expertise doubles the Proficiency Bonus of the skill's checks (SRD p. 182); a Thaumaturge or
+    // Magician adds its Wisdom modifier, at least +1, to two Intelligence skills (SRD pp. 37, 42).
+    let order_bonus = |skill: Skill| {
+        build
+            .order
+            .filter(|order| order.extra_cantrip() && order.bonus_skills().contains(&skill))
+            .map_or(0, |_| modifiers.get(Ability::Wisdom).max(1))
+    };
     let skill_total = |skill: Skill| {
         let proficient = if build.expertise.contains(&skill) {
             bonus.saturating_mul(2)
@@ -772,6 +752,7 @@ pub(super) fn sheet_of(id: &str, name: &str, build: &Build) -> HeroSheet {
         modifiers
             .get(skill.ability())
             .saturating_add_unsigned(proficient)
+            .saturating_add(order_bonus(skill))
     };
     let feats = feats_of(build);
     let alert = feats.iter().any(|(feat, _)| *feat == OriginFeat::Alert);
@@ -779,12 +760,12 @@ pub(super) fn sheet_of(id: &str, name: &str, build: &Build) -> HeroSheet {
     let constitution = modifiers.get(Ability::Constitution);
     let kits = kits_of(build);
     let (armor_class, worn) = armor_class(&kits, build.class, &modifiers, build.style);
-    let (species_traits, mut not_in_play) = species_traits(build);
+    let (species_traits, mut not_in_play) = species_traits(build, &modifiers);
     let ClassFeatures {
         features: in_play,
-        marks: class_marks,
+        uses: limited_uses,
     } = class_features(build, &modifiers);
-    not_in_play.extend(class_marks);
+    let (weapon_proficiencies, armor_training) = training_of(build);
     not_in_play.extend(background_marks(build));
     not_in_play.extend(feat_marks(&feats));
     let combat = build
@@ -827,6 +808,9 @@ pub(super) fn sheet_of(id: &str, name: &str, build: &Build) -> HeroSheet {
         languages.push("Thieves' Cant".to_owned());
         languages.push(option_label(language));
     }
+    if build.class == HeroClass::Druid {
+        languages.push("Druidic".to_owned());
+    }
     HeroSheet {
         schema: HERO_SHEET_SCHEMA,
         id: id.to_owned(),
@@ -854,6 +838,8 @@ pub(super) fn sheet_of(id: &str, name: &str, build: &Build) -> HeroSheet {
             .map(|skill| (skill.key(), skill_total(*skill)))
             .collect(),
         tool_proficiencies: tools_of(build),
+        weapon_proficiencies,
+        armor_training,
         languages,
         origin_feats: feats.iter().map(|(_, named)| named.clone()).collect(),
         species_traits,
@@ -865,6 +851,7 @@ pub(super) fn sheet_of(id: &str, name: &str, build: &Build) -> HeroSheet {
             .iter()
             .map(|feature| (feature.key.to_owned(), feature.status))
             .collect(),
+        limited_uses,
         weapon_masteries: masteries_of(build),
         spellcasting: spellcasting_of(build, &modifiers),
         hit_die: hit_die.key().to_owned(),
@@ -890,7 +877,7 @@ pub(super) fn sheet_of(id: &str, name: &str, build: &Build) -> HeroSheet {
             },
         },
         passive_perception: PASSIVE_BASE + i16::from(skill_total(Skill::Perception)),
-        attacks: attacks_of(&kits, &modifiers, build.style),
+        attacks: attacks_of(&kits, build.class, &modifiers, build.style),
         healing,
         equipment: equipment_of(build, &kits),
         coins_gp: kits.iter().map(|kit| kit.gold_gp).sum(),

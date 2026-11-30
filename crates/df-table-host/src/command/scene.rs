@@ -4,17 +4,36 @@
 //! Each verb reads its words into one `SceneChange`; whether the change is allowed (a name that is
 //! in the media library, a target that is on the stage) is decided by the host when it arrives.
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(super) mod home;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(super) mod lobby;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(super) mod pills;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod roll;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod ui;
 
 use std::collections::BTreeSet;
 
 use df_playground::clues::ClueNote;
-use df_playground::fixture::{Choice, PartyMember, UnavailableChoice};
-use df_playground::fixture::{PlateKind, Slide};
+use df_playground::fixture::{Choice, PartyMember, PlateKind, Slide, UnavailableChoice};
 use df_playground::limits::{
     MAXIMUM_CAMERA_MS, MAXIMUM_ROTATION_DEGREES, MAXIMUM_SLIDE_MS, MAXIMUM_SLIDE_PERCENT,
     MAXIMUM_VOLUME_PERCENT, MAXIMUM_ZOOM_PERCENT, MINIMUM_ZOOM_PERCENT,

@@ -15,19 +15,29 @@
 //! them, but no machine states them yet), and `lookahead_*` as entries of the settings list.
 
 mod bench;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod format;
 pub mod request;
 mod worker;
 
 pub use self::bench::{BenchContext, LookaheadBench};
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{LookaheadCommand, parse, run};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{LookaheadCommand, parse, run};
 pub use self::request::{LookaheadReply, LookaheadRequest};
 pub use self::worker::LookaheadWorker;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod bench_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cli_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod worker_tests;

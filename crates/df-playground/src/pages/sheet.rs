@@ -116,6 +116,14 @@ pub fn hero_page(pages: &SeatPages, hero: &str, problem: Option<&str>) -> PhoneP
                     None,
                 ),
                 stat(
+                    "Size",
+                    sheet
+                        .size
+                        .clone()
+                        .unwrap_or_else(|| "Not in play yet".to_owned()),
+                    None,
+                ),
+                stat(
                     "Proficiency",
                     signed(i64::from(sheet.proficiency_bonus)),
                     None,
@@ -209,7 +217,7 @@ fn level_words(level: u8) -> String {
 /// ritual has a second line to cast it as a ritual (longer, and with no slot, as the host words
 /// it). The host decides whether a cast is allowed and checks the slot; the page only offers the
 /// taps.
-fn spell_rows(spell: &SheetSpell) -> Vec<Row> {
+fn spell_rows(spell: &SheetSpell, casting_available: bool) -> Vec<Row> {
     let mut how = vec![
         spell.school.clone(),
         spell.casting_time.clone(),
@@ -221,6 +229,19 @@ fn spell_rows(spell: &SheetSpell) -> Vec<Row> {
     }
     if !spell.prepared {
         how.push("Not prepared".to_owned());
+    }
+    if !casting_available {
+        how.push("Casting is not available at this table yet".to_owned());
+    }
+    if let Some(granted_by) = &spell.granted_by {
+        let from = granted_by.to_lowercase();
+        how.push(match &spell.ability {
+            Some(ability) => format!("From your {from}, cast with {ability}"),
+            None => format!("From your {from}"),
+        });
+    }
+    if let Some(restriction) = &spell.restriction {
+        how.push(restriction.trim_end_matches('.').to_owned());
     }
     let mut because = how
         .into_iter()
@@ -235,6 +256,11 @@ fn spell_rows(spell: &SheetSpell) -> Vec<Row> {
             spell: spell.id.clone(),
             level: spell.level,
             ritual,
+            source: if spell.grant.is_empty() {
+                spell.source.clone()
+            } else {
+                spell.grant.clone()
+            },
         }
         .action()
     };
@@ -242,15 +268,15 @@ fn spell_rows(spell: &SheetSpell) -> Vec<Row> {
         label: spell.name.clone(),
         value: Some(level_words(spell.level)),
         because: Some(because),
-        change: spell.prepared.then(|| "Cast".to_owned()),
+        change: (casting_available && spell.prepared).then(|| "Cast".to_owned()),
         mark: spell.ritual.then(|| Mark {
             text: "Ritual".to_owned(),
             tone: PillTone::Accent,
         }),
         picture: None,
-        action: spell.prepared.then(|| cast(false)),
+        action: (casting_available && spell.prepared).then(|| cast(false)),
     }];
-    if spell.ritual {
+    if spell.ritual && casting_available {
         rows.push(Row {
             label: format!("{} as a ritual", spell.name),
             value: None,
@@ -270,7 +296,7 @@ fn spells(spellcasting: &SheetSpellcasting, problem: Option<&str>, blocks: &mut 
     let prepared = spellcasting
         .spells
         .iter()
-        .filter(|spell| spell.level > 0 && spell.prepared)
+        .filter(|spell| spell.counted)
         .count();
     blocks.push(Block::Caption {
         text: "Spells".to_owned(),
@@ -308,7 +334,10 @@ fn spells(spellcasting: &SheetSpellcasting, problem: Option<&str>, blocks: &mut 
     let mut known: Vec<&SheetSpell> = spellcasting.spells.iter().collect();
     known.sort_by_key(|spell| (spell.level, spell.name.clone()));
     blocks.push(Block::Rows {
-        rows: known.into_iter().flat_map(spell_rows).collect(),
+        rows: known
+            .into_iter()
+            .flat_map(|spell| spell_rows(spell, spellcasting.casting_available))
+            .collect(),
     });
 }
 
@@ -324,13 +353,17 @@ fn features(sheet: &HeroSheetView, blocks: &mut Vec<Block>) {
                 .iter()
                 .map(|feature| {
                     // The sheet says when a feature waits for combat (Sneak Attack).
-                    let waits = feature.status.as_deref() == Some("applies_in_combat");
+                    let badge = match feature.status.as_deref() {
+                        Some("applies_in_combat") => Some("In combat"),
+                        Some("not_applied") => Some("Not applied yet"),
+                        _ => None,
+                    };
                     row(
                         &feature.name,
                         String::new(),
                         Some(feature.text.clone()),
-                        waits.then(|| Mark {
-                            text: "In combat".to_owned(),
+                        badge.map(|text| Mark {
+                            text: text.to_owned(),
                             tone: PillTone::Neutral,
                         }),
                     )

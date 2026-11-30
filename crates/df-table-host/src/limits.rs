@@ -134,6 +134,8 @@ pub const MAXIMUM_PLAYER_REQUESTS: usize = 64;
 pub const PLAYER_TRAFFIC_WINDOW: Duration = Duration::from_secs(60);
 /// How long open connections get to finish after an interrupt.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// How long the connections cut off at the end of `SHUTDOWN_GRACE` get to end.
+pub const SHUTDOWN_CUT: Duration = Duration::from_secs(1);
 /// Deadline for connecting, sending and reading one answer on the command line. It covers the
 /// longest job a command waits for (`media generate wait=true`, whose deadline is
 /// `imagegen::DEFAULT_DEADLINE`, 15 minutes, plus its grace) with a wide margin.
@@ -174,5 +176,30 @@ pub const MAXIMUM_SAID_IDS: usize = 1_000;
 pub const MAXIMUM_KEPT_PLACES: usize = 1_000;
 /// Most lines the table heard that the phones' story keeps; the oldest are forgotten first.
 pub const MAXIMUM_STORY_LINES: usize = 10_000;
+/// How long a seat may stay away during play before its player counts as having left the game
+/// (`seat::presence`): ten minutes. Its pending roll and unanswered asks are withdrawn then; the
+/// seat stays reserved, and the player comes back by returning. The shorter `AWAY_AFTER_MS` only
+/// marks a seat away.
+pub const LEAVE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// The longest a runner may wait for a seat's next line in one call.
 pub const LONGEST_INBOX_WAIT: Duration = Duration::from_secs(60 * 60);
+/// The most bytes all the files of a release package may have together: the production host
+/// holds them in memory (`playground::package`).
+pub const MAXIMUM_RELEASE_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
+/// The most connections the player listener has open at once; a connection past it waits to be
+/// accepted until one ends. It bounds the sockets and the tasks the listener holds.
+pub const MAXIMUM_PLAYER_CONNECTIONS: usize = 1_024;
+/// Most request tasks (seat actions, transcriptions, looks) the host runs on tasks of their own at
+/// once (`blocking::OwnedWork`); one more is refused, not queued.
+pub const MAXIMUM_OWNED_TASKS: usize = 256;
+/// How long a connection may take to send the head of a request before the listener closes it and
+/// frees its slot.
+pub const PLAYER_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an answer of the player listener may sit unwritten because the peer does not read it
+/// before the connection is closed and its slot freed.
+pub const PLAYER_WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most bytes one file of a release package (a client file or a fixture) may have: the
+/// production host holds each verified file in memory (`playground::package`).
+pub const MAXIMUM_RELEASE_PACKAGE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// The most bytes a release package's manifest (`playground::package`) may have.
+pub const MAXIMUM_PACKAGE_MANIFEST_BYTES: u64 = 64 * 1024;

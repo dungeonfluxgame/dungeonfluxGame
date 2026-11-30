@@ -279,6 +279,20 @@ impl ClientReport {
     }
 }
 
+/// What the host offers a page (`path::CAPABILITIES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostCapabilities {
+    /// Whether the host has the `/dev/` routes a page may call (its report): true on a
+    /// development host, false on the production host.
+    pub dev_surfaces: bool,
+    /// Whether the listener the page was loaded from also serves the speech status and the
+    /// personas (`/dev/speech/status`, `/dev/persona`): true on a development host's loopback
+    /// listener, false on its player listener, where a phone must not ask for them.
+    #[serde(default)]
+    pub dev_speech: bool,
+}
+
 /// A report and who sent it, as the page posts it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

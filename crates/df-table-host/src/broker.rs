@@ -40,17 +40,17 @@ pub use self::scheduler::{
     UnknownAttempt,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod fixtures;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod hub_tests;
 #[cfg(test)]
 mod limits_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod purpose_tests;
 #[cfg(test)]
 mod queues_tests;
 #[cfg(test)]
 mod request_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod scheduler_tests;

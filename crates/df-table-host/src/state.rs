@@ -9,7 +9,9 @@
 //! decides nothing about requests: `server` and `playground` own their routes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+#[cfg(feature = "dev-surfaces")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -68,7 +70,7 @@ impl BuiltFrame {
     }
 
     /// The JSON of the whole frame in one piece, for a test.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dev-surfaces"))]
     pub(crate) fn to_vec(&self) -> Vec<u8> {
         [self.head.as_slice(), &self.canvas, self.tail.as_slice()].concat()
     }
@@ -100,6 +102,10 @@ struct PartyHero {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameAudience {
     /// The shared screen and the developer's pages: all of it.
+    #[cfg_attr(
+        not(feature = "dev-surfaces"),
+        expect(dead_code, reason = "only the dev listener answers a shared frame")
+    )]
     Shared,
     /// A phone on the player listener: what a phone draws, nothing of another seat's.
     Player,
@@ -166,8 +172,15 @@ pub(crate) fn new_boot_id() -> String {
 /// Everything the handlers share.
 pub struct AppState {
     canvas: Mutex<Canvas>,
-    sink: HostEventSink,
+    sink: Arc<HostEventSink>,
     echo: Option<LineEcho>,
+    #[cfg_attr(
+        not(feature = "dev-surfaces"),
+        expect(
+            dead_code,
+            reason = "only the dev reload route reads the kind directory"
+        )
+    )]
     kind_directory: PathBuf,
     playground: PlaygroundState,
     /// Counts the host's changes. A reader waiting for news waits on this.
@@ -178,6 +191,10 @@ pub struct AppState {
     /// for one build instead of each making their own.
     building: tokio::sync::Mutex<()>,
     /// When each element's turn last changed, for as long as the page is still gliding it.
+    #[cfg_attr(
+        not(feature = "dev-surfaces"),
+        expect(dead_code, reason = "only the dev effect route turns elements")
+    )]
     turns: Mutex<BTreeMap<ElementId, Instant>>,
     /// Signalled when an element starts to travel, so the clock can sleep while nothing moves.
     motion: Notify,
@@ -209,6 +226,10 @@ pub struct AppState {
     /// The table's engine, set once when its routes start, so the phone's seat routes on either
     /// listener reach the same owner.
     engine: OnceLock<SharedEngine>,
+    /// The engine the host started before it listened (over a file store), waiting for the
+    /// developer routes to take it; `None` when the routes start the engine themselves.
+    #[cfg(feature = "dev-surfaces")]
+    prestarted: Mutex<Option<Result<crate::engine::routes::Started, EngineStartError>>>,
     /// The players books: who holds which seat, the friend profiles and the heroes.
     seats: SeatDesk,
     /// The deals open between characters, until accepted, turned down or left behind.
@@ -224,6 +245,8 @@ pub struct AppState {
     /// The check runner the persona routes started, so a seat's roll on either listener reaches
     /// the same judge, dice and table.
     check_rolls: OnceLock<Arc<crate::persona::check::CheckRoutes>>,
+    /// The seat actions' work, on tasks of their own that shutdown waits for.
+    owned: crate::blocking::OwnedWork,
 }
 
 /// The engine the routes started, or why it did not start.
@@ -241,7 +264,7 @@ impl AppState {
         let seats = SeatDesk::new(playground_files.assets().join(PLAYERS_DIRECTORY));
         Self {
             canvas: Mutex::new(canvas),
-            sink,
+            sink: Arc::new(sink),
             echo,
             kind_directory,
             playground: PlaygroundState::new(playground_files, new_boot_id()),
@@ -260,17 +283,44 @@ impl AppState {
             party_strip_rest: SpeakerRest::default(),
             player_links: OnceLock::new(),
             engine: OnceLock::new(),
+            #[cfg(feature = "dev-surfaces")]
+            prestarted: Mutex::new(None),
             seats,
             deals: crate::world::OpenDeals::default(),
             media_links: crate::media_links::MediaLinks::new(),
             speech: OnceLock::new(),
             look: OnceLock::new(),
             check_rolls: OnceLock::new(),
+            owned: crate::blocking::OwnedWork::default(),
         }
+    }
+
+    /// Keeps an engine the host started before it listened, for the developer routes to take.
+    #[cfg(feature = "dev-surfaces")]
+    pub(crate) fn stash_prestarted_engine(
+        &self,
+        started: Result<crate::engine::routes::Started, EngineStartError>,
+    ) {
+        *self
+            .prestarted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(started);
+    }
+
+    /// The engine the host started before it listened, once.
+    #[cfg(feature = "dev-surfaces")]
+    pub(crate) fn take_prestarted_engine(
+        &self,
+    ) -> Option<Result<crate::engine::routes::Started, EngineStartError>> {
+        self.prestarted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Remembers the engine its routes started. A second call keeps the first: the host runs one
     /// engine.
+    #[cfg(feature = "dev-surfaces")]
     pub(crate) fn set_engine(&self, engine: SharedEngine) {
         // The first call wins; a second router over the same state would start a second engine
         // that no phone should reach.
@@ -333,6 +383,11 @@ impl AppState {
         let _ = self.check_rolls.set(checks);
     }
 
+    /// The tasks seat actions run on, which shutdown waits for (`blocking::run_tracked`).
+    pub(crate) fn owned_work(&self) -> &crate::blocking::OwnedWork {
+        &self.owned
+    }
+
     /// The check runner, once the persona routes started it.
     pub(crate) fn check_rolls(&self) -> Option<&Arc<crate::persona::check::CheckRoutes>> {
         self.check_rolls.get()
@@ -389,6 +444,7 @@ impl AppState {
         self.changes.subscribe()
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// Wakes the clock. Call it after an effect that may have started a travel; a signal with
     /// nothing waiting is kept, so one made before the clock parks is not lost.
     pub(crate) fn wake_clock(&self) {
@@ -400,6 +456,7 @@ impl AppState {
         self.motion.notified().await;
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// Says that the turn of `element` just changed, so the page is gliding it for `TURN_SETTLE`.
     /// Elements whose glide is over are forgotten, so this holds only the ones turned lately.
     pub(crate) fn note_turn(&self, element: ElementId) {
@@ -409,6 +466,7 @@ impl AppState {
         turns.insert(element, now);
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// How much longer the page is gliding the turn of `element`, or `None` when it is not.
     pub(crate) fn turn_settling(&self, element: &ElementId) -> Option<Duration> {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
@@ -416,6 +474,7 @@ impl AppState {
         TURN_SETTLE.checked_sub(Instant::now().saturating_duration_since(*turned))
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// Forgets the turns of `elements` that no longer exist.
     pub(crate) fn forget_turns(&self, elements: &[String]) {
         self.turns
@@ -473,7 +532,7 @@ impl AppState {
     }
 
     /// The shared screen's frame for the current change count (`frame_for`), for a test.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dev-surfaces"))]
     pub(crate) async fn frame(self: &Arc<Self>) -> Result<BuiltFrame, FrameError> {
         self.frame_for(FrameAudience::Shared).await
     }
@@ -740,7 +799,7 @@ impl AppState {
             if !canvas.is_moving() {
                 return;
             }
-            canvas.tick(seconds, &self.sink)
+            canvas.tick(seconds, &*self.sink)
         };
         if report.moved > 0 || !report.arrived.is_empty() {
             self.announce_motion();
@@ -754,6 +813,13 @@ impl AppState {
         self.canvas.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The host's sink as a shared handle, for the engine to record through (its fatal lines
+    /// then reach the shared diagnostic path the host composed).
+    #[cfg(feature = "dev-surfaces")]
+    pub(crate) fn shared_sink(&self) -> Arc<HostEventSink> {
+        Arc::clone(&self.sink)
+    }
+
     pub(crate) fn sink(&self) -> &HostEventSink {
         &self.sink
     }
@@ -762,6 +828,7 @@ impl AppState {
         self.sink.log()
     }
 
+    #[cfg(feature = "dev-surfaces")]
     pub(crate) fn kind_directory(&self) -> &Path {
         &self.kind_directory
     }

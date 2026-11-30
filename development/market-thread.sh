@@ -400,8 +400,12 @@ EXPLORE_BLIND=""
 EXPLORE_ATTENTION=""
 EXPLORE_ADDED=""
 EXPLORE_SIGHTS=""
+# Whether the roam is the run (play_explore): a Talk-page line is then read by the judge.
+EXPLORE_PLAYING=""
 # Whether the turn's line was said already (explore_say), and its follow-on steps.
 EXPLORE_SAID=""
+# The spoken parts of the turn said already, each whole (explore_say).
+EXPLORE_SAID_PARTS=()
 # The follow-on step of the turn being carried out (empty for its first), for plate names.
 EXPLORE_STEP_AT=""
 # The turn's reading (`persona intent`: `step=<n> <field>=<value>` lines, step 0 the first intent,
@@ -1946,23 +1950,29 @@ seat_ask() { # number, who, prompt, note, cards, [kind]
 # checked by the host, and logs `[ask NN] seat <seat> said ..`. Talk and casts that come meanwhile
 # are turns of their own (seat_talk, seat_cast) and the ask stays open; with `$3` `cast` a cast
 # answers it (CAST_LINE). With no deadline $5 the ask waits until it is answered; at the deadline
-# (a `$SECONDS` value) it is closed, the seats are told and the first of the cards $4 is the answer
-# (seat_expired); with no card SAID_LINE stays empty and the caller goes on without it.
+# (a `$SECONDS` value) the ask stays open and answerable: the runner only says it is waiting
+# past the timer. The runner never answers for a player and never closes their decision.
+# An answer the host took while a turn was being played on the Talk page (the open ask's, kept in
+# PENDING_SAID by seat_talk_flush) is the answer taken first: never dropped as late.
+PENDING_SAID=""
+LEFT_SEATS=""
 seat_wait() { # number, who, [cast], [cards], [deadline]
-  local said left deadline=${5:-}
+  local said left noticed gone deadline=${5:-}
   SAID_SEAT="" SAID_LINE="" SAID_TO="" SAID_THING="" CAST_LINE=""
   while [ -z "$SAID_LINE$CAST_LINE" ]; do
     left=60
-    if [ -n "$deadline" ]; then
-      left=$((deadline - SECONDS))
-      if [ "$left" -le 0 ]; then
-        seat_expired "$1" "$2" "${4:-}"
-        return 0
-      fi
-      [ "$left" -gt 60 ] && left=60
+    # A deadline is only a display timer: the ask stays open and answerable past it. Only the
+    # player (or the host) closes a player's decision; the runner says it is still waiting.
+    if [ -n "$deadline" ] && [ "$((deadline - SECONDS))" -le 0 ] && [ -z "$noticed" ]; then
+      noticed=1
+      printf '[waiting] seat=%s ask=%02d past its display timer, still open\n' "$2" "$1"
     fi
-    players_call inbox "$2" "wait=$left"
-    said=$PLAYERS_OUT
+    if [ -n "$PENDING_SAID" ]; then
+      said=$PENDING_SAID PENDING_SAID=""
+    else
+      players_call inbox "$2" "wait=$left"
+      said=$PLAYERS_OUT
+    fi
     case "$said" in
       'said '*)
         SAID_LINE=${said#*| }
@@ -1976,6 +1986,13 @@ seat_wait() { # number, who, [cast], [cards], [deadline]
           CAST_LINE=$said
           SAID_SEAT=$(said_seat "$said" "$2")
         fi ;;
+      'left '*)
+        # The player left: the host withdrew their ask. A seat asked alone has nothing more to
+        # say; a party ask goes on for the others, and the runner invents no answer.
+        gone=$(said_seat "$said" "$2")
+        LEFT_SEATS="$LEFT_SEATS $gone "
+        printf '[ask %02d] seat %s left: its ask is withdrawn\n' "$1" "$gone"
+        case "$2" in party|each) ;; *) return 0 ;; esac ;;
       none) ;;
       *) printf '[ask %02d] inbox: %s\n' "$1" "$said"; sleep 2 ;;
     esac
@@ -1988,27 +2005,10 @@ seat_wait() { # number, who, [cast], [cards], [deadline]
 
 # An ask and its answer (seat_ask, then seat_wait).
 seat_line() { # number, who, prompt, note, cards, kind, [deadline]
+  # A seat that left is not asked again.
+  case "$LEFT_SEATS" in *" $2 "*) SAID_SEAT="" SAID_LINE="" SAID_TO="" SAID_THING="" CAST_LINE=""; return 0 ;; esac
   seat_ask "$1" "$2" "$3" "$4" "$5" "$6"
   seat_wait "$1" "$2" "" "$5" "${7:-}"
-}
-
-# The ask put to `$2` ran out of time: one `[stalled] seat= ask=` line, the ask closed, every seat
-# asked told, and the first card of $3 taken as the answer of the first seat asked.
-seat_expired() { # number, who, cards
-  local first seat seats=("$2")
-  case "$2" in party|each) seats=("${SEATS[@]}") ;; esac
-  first=$(printf '%s\n' "$3" | grep -m1 '|')
-  printf '[stalled] seat=%s ask=%02d default=%s\n' "$2" "$1" \
-    "$([ -n "$first" ] && journey_field "$first" 1 || printf none)"
-  players_call ask "$2" clear
-  for seat in "${seats[@]}"; do
-    seat_notice "$1" "$seat" "No answer came in time$([ -n "$first" ] &&
-      printf ', so the party goes on: %s' "$(journey_field "$first" 1)")."
-  done
-  [ -n "$first" ] || return 0
-  SAID_SEAT=${seats[0]}
-  SAID_LINE=$(journey_field "$first" 2)
-  SAID_THING=$(journey_field "$first" 3)
 }
 
 # The seat an inbox line came from: its `seat=`, else the one seat it was asked of.
@@ -2039,8 +2039,18 @@ seat_drain_talk() { # number, pause
       case "$said" in
         'talk'*) TALK_AT=$2; seat_talk "$1" "$said" "$seat" ;;
         'cast'*) seat_cast "$1" "$said" "$seat" ;;
-        'said '*) printf '[ask %02d] an answer of seat %s came after its ask closed: dropped\n' \
-          "$1" "$seat" ;;
+        'said '*)
+          if [ -n "$EXPLORE_ASKING" ] && [ "$seat" = "$ROAM_PLAYER" ]; then
+            # The open ask's answer, taken by the host while a turn is played: kept in order with
+            # the talk waiting, played once after the turn (seat_talk_flush, seat_wait).
+            TALK_QUEUE+=("$said")
+            TALK_QUEUE_WHO+=("$seat")
+            printf '[ask %02d] an answer of seat %s came during a turn: kept, played after it\n' \
+              "$1" "$seat"
+          else
+            printf '[ask %02d] an answer of seat %s came after its ask closed: dropped\n' \
+              "$1" "$seat"
+          fi ;;
         *) break ;;
       esac
     done
@@ -2059,20 +2069,39 @@ seat_dwell() { # number, pause, seconds
 
 # A talk line from a phone ($2, `talk at_ms= seat= [to=] | <line>`, from the inbox of `$3`): a turn
 # of its own, logged as `[talk NN] taken waited_ms=.. at=<pause> seat <seat> (<hero>) ..`, how long
-# after it was sent (the host's `at_ms`, Unix ms) it was taken and at which pause. The seat's hero
-# says it as written (seat_say) and whom it is put to answers (seat_answer: the phone's `to`, else
-# the addressee judge's reading, else the stop's NPC). A line the host refuses is told to the seat,
-# never dropped. The ask the runner waits on stays open.
-seat_talk() { # number, inbox line, who was asked
+# after it was sent (the host's `at_ms`, Unix ms) it was taken and at which pause. The line is read
+# by the intent judge like any other, the page's person given as the addressee (`to=`: the host
+# refuses one who has left the scene, and the seat is told), and only the words Jev's `spoken` gives
+# are said aloud, a deed in it never. In the roam the turn is played whole (seat_talk_read); a line
+# that comes while another turn is being played waits its turn (TALK_QUEUE, at most TALK_QUEUE_MAX
+# lines, as many as the host's inbox keeps; a line over that is refused and the seat told), and is
+# played, in the order it came, once that turn is done (seat_talk_flush). A line the host refuses
+# is told to the seat, never dropped. The ask the runner waits on stays open.
+TALK_QUEUE=()
+TALK_QUEUE_WHO=()
+TALK_QUEUE_MAX=1000
+TALK_FLUSHING=""
+TALK_TO=""
+EXPLORE_BUSY=""
+EXPLORE_ASKING=""
+seat_talk() { # number, inbox line, who was asked, [replay]
   local seat hero line to sent
   seat=$(said_seat "$2" "$3")
   hero=${HERO_OF[$seat]:-}
   line=${2#*| }
   to=$(field_of "${2%%|*}" to)
   sent=$(field_of "${2%%|*}" at_ms)
-  printf '[talk %02d] taken waited_ms=%s at=%s seat %s (%s)%s: %s\n' "$1" \
-    "$([ -n "$sent" ] && echo $(($(date +%s%3N) - sent)) || echo -)" "$TALK_AT" "$seat" \
-    "${hero:-?}" "${to:+ to $to}" "$line" >&"${PLAYER_LOG_FD:-1}"
+  # A line played from the queue was logged when it came: it is logged again by size, never in
+  # full.
+  if [ -n "${4:-}" ]; then
+    printf '[talk %02d] replayed waited_ms=%s seat %s (%s)%s chars=%s\n' "$1" \
+      "$([ -n "$sent" ] && echo $(($(date +%s%3N) - sent)) || echo -)" "$seat" "${hero:-?}" \
+      "${to:+ to $to}" "${#line}" >&"${PLAYER_LOG_FD:-1}"
+  else
+    printf '[talk %02d] taken waited_ms=%s at=%s seat %s (%s)%s: %s\n' "$1" \
+      "$([ -n "$sent" ] && echo $(($(date +%s%3N) - sent)) || echo -)" "$TALK_AT" "$seat" \
+      "${hero:-?}" "${to:+ to $to}" "$line" >&"${PLAYER_LOG_FD:-1}"
+  fi
   if [ "${#line}" -gt "$SAID_LINE_CHARS" ]; then
     printf '[talk %02d] the line is %s characters: asked again in fewer words\n' "$1" "${#line}"
     seat_notice "$1" "$seat" "$SAID_TOO_LONG"
@@ -2082,34 +2111,208 @@ seat_talk() { # number, inbox line, who was asked
     printf '[talk %02d] seat %s plays no hero of this run: dropped\n' "$1" "$seat"
     return 0
   fi
-  if ! seat_say "$1" "$seat" "$to" "$line" "You talk with who is here."; then
-    seat_notice "$1" "$seat" "Your words didn't reach the table. Try again."
+  if [ -n "$EXPLORE_PLAYING" ] && [ -n "$EXPLORE_BUSY" ]; then
+    if [ "${#TALK_QUEUE[@]}" -ge "$TALK_QUEUE_MAX" ]; then
+      printf '[talk %02d] queue full (%s lines): refused\n' "$1" "$TALK_QUEUE_MAX"
+      seat_notice "$1" "$seat" "Too many lines are waiting. Wait for the table, then say it again."
+      return 0
+    fi
+    TALK_QUEUE+=("$2")
+    TALK_QUEUE_WHO+=("$3")
+    printf '[talk %02d] queued (%s waiting): a turn is being played, this one follows it\n' "$1" \
+      "${#TALK_QUEUE[@]}"
     return 0
   fi
-  seat_answer "$1" "$seat" "$to" "$HERO_SAID" "${STOP:+${NPC_ID[$STOP]:-}}"
+  if [ -n "$EXPLORE_PLAYING" ]; then
+    seat_talk_read "$1" "$seat" "$line" "$to"
+    seat_talk_flush "$1"
+  else
+    seat_talk_spoken "$1" "$seat" "$line" "$to"
+  fi
 }
 
-# A cast from a phone's Hero page ($2, `cast at_ms= seat= spell= level= ritual= | <Name>: <what it
+# The talk lines that waited for a turn to be played, now played in the order they came (each one's
+# own turn, so a line that comes meanwhile waits behind them).
+seat_talk_flush() { # number
+  local line who
+  [ -z "$TALK_FLUSHING" ] || return 0
+  TALK_FLUSHING=yes
+  while [ "${#TALK_QUEUE[@]}" -gt 0 ] && [ -z "$EXPLORE_BUSY" ]; do
+    line=${TALK_QUEUE[0]} who=${TALK_QUEUE_WHO[0]}
+    TALK_QUEUE=("${TALK_QUEUE[@]:1}")
+    TALK_QUEUE_WHO=("${TALK_QUEUE_WHO[@]:1}")
+    case "$line" in
+      'said '*)
+        # The open ask's answer, in its place among the talk: it is taken next by the wait for
+        # it, and what came after it waits for the turn it starts.
+        if [ -n "$EXPLORE_ASKING" ]; then
+          PENDING_SAID=$line
+        else
+          printf '[ask %02d] an answer kept for a closed ask: dropped\n' "$1"
+        fi
+        break ;;
+    esac
+    printf '[talk %02d] taken from the queue (%s still waiting)\n' "$1" "${#TALK_QUEUE[@]}"
+    seat_talk "$1" "$line" "$who" replay
+  done
+  TALK_FLUSHING=""
+}
+
+# Whether the open ask's answer is among the lines waiting (or taken for the wait already).
+talk_answer_waiting() {
+  local line
+  [ -z "$PENDING_SAID" ] || return 0
+  for line in "${TALK_QUEUE[@]}"; do
+    case "$line" in 'said '*) return 0 ;; esac
+  done
+  return 1
+}
+
+# The lines still waiting when the day ends are never played: each seat is told.
+seat_talk_drop() { # number
+  local line
+  for line in "${TALK_QUEUE[@]}"; do
+    case "$line" in 'said '*) continue ;; esac
+    printf '[talk %02d] dropped at the end of the day\n' "$1"
+    seat_notice "$1" "$(said_seat "$line" "$ROAM_PLAYER")" \
+      "The day ended before your words were played."
+  done
+  TALK_QUEUE=() TALK_QUEUE_WHO=()
+}
+
+# The addressee the reading says is no longer in the scene (`addressee_gone=`): the seat is told and
+# nothing is said or done. Succeeds when they are gone. $4 is the scene's people before it was read
+# again, for the name they had.
+talk_gone() { # number, seat, reading, people
+  local gone name
+  gone=$(printf '%s\n' "$3" | sed -n 's/^addressee_gone=//p' | head -1)
+  [ -n "$gone" ] || return 1
+  name=$(printf '%s\n' "$4" | awk -F'\t' -v id="$gone" '$2 == id { print $1; exit }')
+  printf '[talk %02d] %s is no longer here: refused\n' "$1" "$gone"
+  seat_notice "$1" "$2" "${name:-That person} isn't here any more."
+}
+
+# In the roam a Talk-page line is read by the judge like any line typed on the Act page, the page's
+# person ($4) as its addressee (the judge's host checks it: a person of the scene, a seller for a
+# trade): speech is said and answered by that person, a deed in it plays as an act and only the
+# spoken words are said, a pure deed voices nothing (explore_say). A roam's end is not taken from
+# this page. A turn that took the hero to another place puts the Act prompt up again with the new
+# place's cards.
+seat_talk_read() { # number, seat, line, [to]
+  local before=$HERE_PLATE prior=$SCENE_PEOPLE note=$EXPLORE_NOTE retry=$EXPLORE_RETRY
+  local told_note told_retry
+  EXPLORE_SEEN="" EXPLORE_SAID="" EXPLORE_SAID_PARTS=() EXPLORE_BLIND="" EXPLORE_STEP_AT=""
+  EXPLORE_STEP_FAILED="" EXPLORE_MOVE_FAILED="" EXPLORE_NOTE="" EXPLORE_RETRY=""
+  SAID_TO=$4 SAID_THING="" TALK_TO=$4
+  explore_scene
+  explore_intent "$1" "$3" ""
+  if talk_gone "$1" "$2" "$INTENT_OUT" "$prior"; then
+    TALK_TO="" EXPLORE_NOTE=$note EXPLORE_RETRY=$retry
+    return 0
+  fi
+  if [ "$INTENT_KIND" = done ]; then
+    printf '[talk %02d] read as done: the roam is not ended from the Talk page\n' "$1"
+    seat_notice "$1" "$ROAM_PLAYER" "To end the day, use the Act page."
+    TALK_TO="" EXPLORE_NOTE=$note EXPLORE_RETRY=$retry
+    return 0
+  fi
+  EXPLORE_BUSY=yes
+  if explore_dispatch "$1" "$3" first; then
+    explore_then "$1" "$3" || true
+  fi
+  EXPLORE_BUSY="" TALK_TO=""
+  # What the turn has to tell the player (the judge's question, or that it was not reached, with
+  # the line to send again) goes to the Talk seat, never into the next Act prompt's globals, which
+  # are put back as they were.
+  told_note=$EXPLORE_NOTE told_retry=$EXPLORE_RETRY
+  EXPLORE_NOTE=$note EXPLORE_RETRY=$retry
+  if [ -n "$EXPLORE_ASKING" ] && ! talk_answer_waiting &&
+    { [ "$HERE_PLATE" != "$before" ] || [ -n "$told_note$told_retry" ]; }; then
+    # The Act prompt still open is put up again: the new place's cards, the turn's question, and
+    # the line to send again as a card.
+    explore_scene
+    EXPLORE_RETRY=$told_retry
+    seat_ask "$1" "$ROAM_PLAYER" "$EXPLORE_ASK" "$told_note" "$(explore_cards)" line
+    EXPLORE_RETRY=$retry
+    printf '[ask %02d] the Act prompt is put up again after the Talk turn\n' "$1"
+  elif [ -n "$told_note" ]; then
+    seat_notice "$1" "$ROAM_PLAYER" "$told_note"
+  fi
+}
+
+# A Talk-page line outside the roam: the judge reads it (`persona intent`, the page's person as the
+# addressee) and each step's `spoken` words, and only those, are said, to the person Jev's reading
+# gives (the host's validated target), who answers that phrase; a step with none is a deed, logged
+# `[deed NN]` (its kind and size, never the line) and not voiced. Only words are carried out
+# outside the roam: a step that moves or acts is not played here. The judge not reached says
+# nothing, and a person gone from the scene is told to the seat.
+seat_talk_spoken() { # number, seat, line, [to]
+  local hero=${HERO_OF[$2]} prior=$SCENE_PEOPLE reading at count target said=() part again=""
+  ROAM=$hero
+  TALK_TO=$4
+  explore_scene
+  explore_intent "$1" "$3" ""
+  TALK_TO=""
+  reading=$INTENT_OUT
+  talk_gone "$1" "$2" "$reading" "$prior" && return 0
+  if [ -z "$INTENT_KIND" ]; then
+    printf '[said-failed %02d] seat %s (%s): the intent judge was not reached\n' "$1" "$2" "$hero"
+    seat_notice "$1" "$2" "$EXPLORE_UNREACHED"
+    return 0
+  fi
+  count=$(intent_steps "$reading")
+  for ((at = 0; at < count; at++)); do
+    intent_load "$at" "$reading"
+    if [ -z "$INTENT_SPOKEN" ]; then
+      printf '[deed %02d] seat %s (%s) step %s kind=%s chars=%s\n' "$1" "$2" "$hero" "$((at + 1))" \
+        "${INTENT_KIND:-?}" "${#3}"
+      continue
+    fi
+    again=""
+    for part in "${said[@]}"; do [ "$part" = "$INTENT_SPOKEN" ] && again=yes; done
+    [ -z "$again" ] || continue
+    said+=("$INTENT_SPOKEN")
+    target=$4
+    case "$INTENT_KIND" in talk | trade) target=${INTENT_TARGET:-$4} ;; esac
+    if ! seat_say "$1" "$2" "$target" "$INTENT_SPOKEN" "You talk with who is here."; then
+      seat_notice "$1" "$2" "Your words didn't reach the table. Try again."
+      return 0
+    fi
+    seat_answer "$1" "$2" "$target" "$HERO_SAID" "${STOP:+${NPC_ID[$STOP]:-}}"
+  done
+  [ "${#said[@]}" -gt 0 ] || HISTORY+=("$hero does: $3")
+}
+
+# A cast from a phone's Hero page ($2, `cast at_ms= seat= spell= level= ritual= time= ability= [only=] | <Name>: <what it
 # does>`, from the inbox of `$3`; the host spent the slot), logged as `[cast NN]`. Where the run's
 # story has evidence (`@clue`), the clue judge reads it as the hero's finding at the stop and the
 # dungeon master says what it lays bare, in the story's words (no check: the spell is the means);
 # without a story the dungeon master says what it does. The ask the runner waits on stays open.
 seat_cast() { # number, inbox line, who was asked
-  local seat summary out
+  local seat summary out head time ability only said
   seat=$(said_seat "$2" "$3")
   summary=${2#*| }
-  printf '[cast %02d] seat %s (%s) spell=%s level=%s ritual=%s | %s\n' "$1" "$seat" \
-    "${HERO_OF[$seat]:-?}" "$(field_of "${2%%|*}" spell)" "$(field_of "${2%%|*}" level)" \
-    "$(field_of "${2%%|*}" ritual)" "$summary"
+  head=${2%%|*}
+  time=$(field_of "$head" time | tr _ " ")
+  ability=$(field_of "$head" ability)
+  only=$(field_of "$head" only | tr _ " ")
+  printf '[cast %02d] seat %s (%s) spell=%s level=%s ritual=%s time=%s ability=%s only=%s | %s
+'     "$1" "$seat" "${HERO_OF[$seat]:-?}" "$(field_of "$head" spell)" "$(field_of "$head" level)"     "$(field_of "$head" ritual)" "$time" "$ability" "${only:--}" "$summary"
   [ "$summary" != "$2" ] && [ -n "$summary" ] || return 0
   if [ "${#CLUE_STOPS[@]}" -eq 0 ]; then
-    out=$($D dev --port $P persona narrate speak=true "${summary#*: }" 2>&1) ||
-      printf '[cast %02d] <narrate: %s>\n' "$1" "$(printf '%s\n' "$out" | head -1)"
-    watch_line narrator "${summary#*: }"
+    # The spell is an action, not words: it is narrated as text, never voiced, and its casting
+    # time and any restriction (on yourself only) are part of what the narrator is told.
+    said="${summary#*: } (casting time: ${time:-?}; ability: ${ability:-?}${only:+; ${only}})"
+    out=$($D dev --port $P persona narrate speak=false "$said" 2>&1) ||
+      printf '[cast %02d] <narrate: %s>
+' "$1" "$(printf '%s
+' "$out" | head -1)"
+    watch_line narrator "$said"
     return 0
   fi
   journey_clues "$STOP" "${HERO_OF[$seat]:-${HERO_OF[${SEATS[0]}]}}" \
-    "casts $(printf '%s' "$summary" | sed 's/:.*//')" "spell:${summary#*: }"
+    "casts $(printf '%s' "$summary" | sed 's/:.*//')" \
+    "spell:${summary#*: } (casting time: ${time:-?}; ability: ${ability:-?}${only:+; ${only}})"
   case " ${CLUE_STOPS[*]} " in
     *" $STOP "*) ;;
     *) printf '[cast %02d] no evidence on show at %s: nothing for it to lay bare\n' "$1" "$STOP" ;;
@@ -2122,12 +2325,25 @@ seat_cast() { # number, inbox line, who was asked
 # `expect=inventory`, the inventory judge's finished work); sets HERO_SAID. A hero the picture
 # names no region for (the protocol's
 # `unknown_character` refusal) says it unanchored, as a caption. Returns non-zero when nothing was
-# said.
+# said. Logged by what happened: `[said NN]` only when the line was voiced and its clip cued with
+# the bubble, `[caption NN]` when it was shown without a voice (no voice on in the host, or no
+# region to speak from), `[said-failed NN]` when it was not said or its voice failed.
+# What became of the voice of a `persona say` output $1: `played` (a clip cued with the bubble),
+# `failed` (shown, the voice failed) or `none` (shown, no voice asked of the host).
+voice_of() { # output
+  if printf '%s\n' "$1" | grep -q '^  voice: failed('; then
+    printf failed
+  elif printf '%s\n' "$1" | grep -q '^  voice: '; then
+    printf played
+  else
+    printf none
+  fi
+}
 seat_say() { # number, seat, to, line, situation, [inventory], [what came of it]
   local hero=${HERO_OF[$2]} out
   ROAM=$hero
   recent_args
-  out=$(timeout $TEXT_WAIT $D dev --port $P persona say "$hero" speak=true ${6:+"expect=$6"} "text=$4" \
+  out=$(timeout $TEXT_WAIT $D dev --port $P persona say "$hero" speak=${SAY_SPEAK:-false} ${6:+"expect=$6"} "text=$4" \
     ${3:+"from=$3"} ${3:+"intent=Said to $3."} ${7:+"intent=$7"} "${RECENT[@]}" \
     "${here:+You are at $here. }$5" 2>&1)
   HERO_SAID=$(printf '%s\n' "$out" | sed -n '1s/.*says: //p')
@@ -2135,12 +2351,19 @@ seat_say() { # number, seat, to, line, situation, [inventory], [what came of it]
   # turned out.
   SAID_CHANGES=$(said_changes "$out")
   if [ -z "$HERO_SAID" ] && printf '%s\n' "$out" | grep -q '(unknown_character)'; then
-    printf '[said %02d] seat %s (%s) unanchored: %s\n' "$1" "$2" "$hero" "$4"
     HERO_SAID=$4
     said_caption "$1" "$hero" "$4"
+  elif [ -z "$HERO_SAID" ]; then
+    printf '[said-failed %02d] seat %s (%s): %s\n' "$1" "$2" "$hero" \
+      "$(printf '%s\n' "$out" | head -1)"
+  elif printf '%s\n' "$out" | grep -q '^  voice: failed('; then
+    printf '[said-failed %02d] seat %s (%s): shown, not voiced: %s\n' "$1" "$2" "$hero" \
+      "$(printf '%s\n' "$out" | sed -n 's/^  voice: //p' | head -1)"
+  elif printf '%s\n' "$out" | grep -q '^  voice: '; then
+    printf '[said %02d] seat %s (%s): %s\n' "$1" "$2" "$hero" "$HERO_SAID"
   else
-    printf '[said %02d] seat %s (%s): %s\n' "$1" "$2" "$hero" \
-      "${HERO_SAID:-<no line: $(printf '%s\n' "$out" | head -1)>}"
+    printf '[caption %02d] seat %s (%s): %s (shown, no voice asked of the host)\n' "$1" "$2" \
+      "$hero" "$HERO_SAID"
   fi
   [ -n "$HERO_SAID" ] || return 1
   HISTORY+=("$hero: $HERO_SAID")
@@ -2200,10 +2423,14 @@ roam_prepare_hero() {
   printf '[prepare] hero %s plays %s (%s)\n' "$DF_RUN_HERO_ID" "$ROAM" "$DF_RUN_HERO_NAME"
   prepare_clean_tv || return 1
   prepare_hero_persona "$ROAM" "$ROAM_HERO_HINT" || return 1
+  # A hero with no picture plays on text: no reference, kit sheets or plate to make.
+  if [ -z "$sheet" ]; then
+    printf '[prepare] text-only hero %s: no reference sheet, no opening plate\n' "$DF_RUN_HERO_ID"
+    return 0
+  fi
   # The hero's own sheet from the look studio (`DF_RUN_HERO_SHEET`), used by name: no copy.
-  if [ -z "$sheet" ] || ! library_holds "$sheet"; then
-    prepare_failed reference \
-      "the hero's reference sheet (${sheet:-none named}) is not in the library"
+  if ! library_holds "$sheet"; then
+    prepare_failed reference "the hero's reference sheet ($sheet) is not in the library"
     return 1
   fi
   printf '[prepare] reference %s\n' "$sheet"
@@ -2910,6 +3137,7 @@ explore_intent() { # number, line, picked
   [ -n "$APPROACH_TARGET" ] &&
     args+=("approaching=$APPROACH_TARGET|${APPROACH_TOWARD:-$APPROACH_TARGET}|$APPROACH_STEP")
   [ -n "$3" ] && args+=("picked=$3")
+  [ -n "$TALK_TO" ] && args+=("to=$TALK_TO")
   # The places the hero has been and may go back to (a move by a way, the start, or the stop
   # beside what an approach reached; never another step of an approach), but the one they are at.
   for id in "${VISIT_ORDER[@]}"; do
@@ -3329,7 +3557,16 @@ explore_way() { # number, way, line
   printf '[move %02d] way=%s place=%s plate=%s things=%s\n' "$1" "$2" "$HERE_NAME" "$plate" \
     "$(printf '%s\n' "$HERE_THINGS" | grep -c '^thing ')"
   # Whom the line was put to answers it on arrival, once: a later step of the line answers nothing.
-  [ -z "$EXPLORE_STEP_AT" ] && seat_reply "$1" "$SAID_TO" "$ROAM" "$HERO_SAID"
+  # Only the words said (SPOKEN) are answered, and only by the one put to when they are still
+  # there: the scene is read again at the new place.
+  if [ -z "$EXPLORE_STEP_AT" ] && [ -n "$SPOKEN" ] && [ -n "$SAID_TO" ]; then
+    explore_scene
+    if printf '%s\n' "$SCENE_PEOPLE" | awk -F'\t' -v id="$SAID_TO" '$2 == id' | grep -q .; then
+      seat_reply "$1" "$SAID_TO" "$ROAM" "$SPOKEN"
+    else
+      printf '[move %02d] %s is not at the new place: no answer\n' "$1" "$SAID_TO"
+    fi
+  fi
   roam_tempo "$1" arrival "$2"
   explore_watch
   # What the hero's eyes find on the plate becomes things of the place (a footbridge, the
@@ -3344,7 +3581,7 @@ explore_tell_here() { # number, deed
   explore_narrate "$1" look "$2"
 }
 # A move back to a place the hero has been ($2, its plate, as the intent judge read the line from
-# the places offered it): the line is said once, by the first step that says it, and the place is
+# the places offered it): each spoken part of the line is said once (explore_say), and the place is
 # shown again as it was left (roam_revisit: the host's active place again, its plate, its things),
 # with no design or plate made. A place the host cannot make active again leaves the hero where
 # they are.
@@ -3554,6 +3791,12 @@ explore_look_into() { # number, thing (or none), line, [words: what is looked in
 explore_talk() { # number, person, line
   local who answering=() earlier="" answered=""
   explore_say "$1" "$2" "$3" "You talk with who is here." || return 0
+  # A step with no spoken words says nothing to anyone: the dungeon master tells the deed, and
+  # nobody answers words never said.
+  if [ -z "$SPOKEN" ]; then
+    explore_narrate "$1" act "${INTENT_WORDS:-$HERO_SAID}" ""
+    return 0
+  fi
   # Said to whoever is there ($2 empty): the addressee judge reads whom it is put to. The one
   # answering is told what actually changed hands as it was said (a gold piece for a silver
   # one named), so the answer follows it. Said to several (Jev's addressees: you both,
@@ -3566,8 +3809,8 @@ explore_talk() { # number, person, line
   # Each one answering after another is told what was just answered to the same words (host 57:
   # the patron sent the hero to ask the barkeep his name right after he gave it).
   for who in "${answering[@]}"; do
-    seat_answer "$1" "$ROAM_PLAYER" "$who" "${SPOKEN:-$HERO_SAID}" "" \
-      "$(explore_answering "${SPOKEN:-$HERO_SAID}")${earlier:+ Just now, to the same words: $earlier}"
+    seat_answer "$1" "$ROAM_PLAYER" "$who" "$SPOKEN" "" \
+      "$(explore_answering "$SPOKEN")${earlier:+ Just now, to the same words: $earlier}"
     if [ -n "$ANSWERED" ]; then
       answered=$ANSWERED
       earlier="${earlier:+$earlier }$(explore_words "$ANSWERED" "") said: \"$ANSWER_LINE\"."
@@ -3600,8 +3843,9 @@ explore_trade() { # number, seller, line
   printf '[trade %02d] with %s: %s; gained: %s\n' "$1" "$2" "$(held_diff "$before" "$after")" \
     "$(held_gains "$before" "$after")"
 }
-# An action in place ($3): the hero says the deed first (`expect=attempt`: it moves nothing yet),
-# then the check judge calls a check when the rules need one (the dice, the call and the result are
+# An action in place ($3): a deed is never said aloud (only spoken words of the line are, through
+# explore_say); then the check judge calls a check when the rules need one (the dice, the call and
+# the result are
 # the host's, `persona check run` with the hero's sheet), then what the deed got or used is judged
 # as finished work told how the roll came out (`expect=said_inventory`, explore_changes), so a
 # failed deed gains nothing, and the dungeon master tells what changed hands. A required check that
@@ -3820,6 +4064,9 @@ explore_dispatch() { # number, line, first|second, [follow-on step from 1]
       explore_act "$1" "$INTENT_TARGET" "$2" ;;
     # A question to the game master: answered from the scene and the plate, never acted on.
     ask)
+      # Words of the line Jev found spoken are voiced like any step's; a question put with none is
+      # only answered.
+      [ -n "$INTENT_SPOKEN" ] && { explore_say "$1" "" "$2" "You ask." || true; }
       explore_perceive "$1" "$2"
       explore_narrate "$1" answer "$2" ;;
     done)
@@ -3827,7 +4074,7 @@ explore_dispatch() { # number, line, first|second, [follow-on step from 1]
         # Words typed at the confirm card instead are a turn of their own, carried out as read.
         [ -n "$EXPLORE_INSTEAD" ] || return 0
         local instead=$EXPLORE_INSTEAD
-        EXPLORE_INSTEAD="" EXPLORE_SAID="" EXPLORE_STEP_AT=""
+        EXPLORE_INSTEAD="" EXPLORE_SAID="" EXPLORE_SAID_PARTS=() EXPLORE_STEP_AT=""
         explore_dispatch "$1" "$instead" first || return 1
         explore_then "$1" "$instead" || return 1
         INTENT_OUT=""
@@ -3859,7 +4106,8 @@ explore_step_of() { # number, step, reading
     "$([ -n "$INTENT_REVISIT" ] && printf ' revisit=%s' "$INTENT_REVISIT")"
 }
 # The follow-on steps of the turn's line, in order, after its first (a bounded plan of at most two
-# more): each goes to its own handler, and the line is said once, by the first.
+# more): each goes to its own handler, and each spoken part of the line is said once, in order,
+# by the first step that has it (explore_say).
 explore_then() { # number, line
   local reading=$INTENT_OUT count at
   count=$(($(intent_steps "$reading") - 1))
@@ -3889,20 +4137,33 @@ explore_then() { # number, line
     explore_dispatch "$1" "$2" first "$at" || return 1
   done
 }
-# The hero says the turn's line once, by the first step that says it (seat_say: to $2 when
-# named, with the situation $3 and $4 `inventory` for a deed done); a later step of the same line
-# goes on from what was said.
+# The hero says each spoken part of the turn's line (the judge's `spoken` of a step, checked against
+# the line by the host) once, in order, by the first step that has it (seat_say: to $2 when named,
+# with the situation $4 and $5 `inventory` for a deed done); a later step with the same words says
+# nothing again, and one with other words says them. SPOKEN is the words of this step (none for a
+# step with none), what the one it is put to answers; a step with none is logged `[deed NN]` (its
+# kind and size, never the line) and never voiced.
 explore_say() { # number, to, line, situation, [inventory], [what came of it]
+  local part
   if [ -n "$EXPLORE_SAID" ]; then
-    HERO_SAID=$3
-    return 0
+    if [ -z "$INTENT_SPOKEN" ]; then
+      SPOKEN="" HERO_SAID=$3
+      return 0
+    fi
+    for part in "${EXPLORE_SAID_PARTS[@]}"; do
+      if [ "$part" = "$INTENT_SPOKEN" ]; then
+        SPOKEN=$INTENT_SPOKEN HERO_SAID=$3
+        return 0
+      fi
+    done
   fi
   SAID_CHANGES=""
   SPOKEN=""
   # Only the words the hero speaks are said aloud (the judge's `spoken`): a deed alone is never
   # a speech bubble or a voice (owner rule).
   if [ -z "$INTENT_SPOKEN" ]; then
-    printf '[said %02d] seat %s (%s): spoken=none | does: %s\n' "$1" "$ROAM_PLAYER" "$ROAM" "$3"
+    printf '[deed %02d] seat %s (%s) kind=%s chars=%s\n' "$1" "$ROAM_PLAYER" "$ROAM" \
+      "${INTENT_KIND:-?}" "${#3}"
     HISTORY+=("$ROAM does: $3")
     HERO_SAID=$3
     return 0
@@ -3912,6 +4173,7 @@ explore_say() { # number, to, line, situation, [inventory], [what came of it]
   SPOKEN=$HERO_SAID
   HERO_SAID=$3
   EXPLORE_SAID=yes
+  EXPLORE_SAID_PARTS+=("$INTENT_SPOKEN")
 }
 # A bare done ends the roam only once the player confirms it ("End the roam?", `end-roam-yes` or
 # `end-roam-no` by card; typed words are read again, and only a done again ends it: other words are
@@ -4119,6 +4381,7 @@ play_explore() {
   fi
   SEATS=("$ROAM_PLAYER")
   HERO_OF[$ROAM_PLAYER]=$ROAM
+  EXPLORE_PLAYING=yes
   # The roam's waits at human pace (see TEXT_WAIT): a text or vision call is seconds, a judge
   # asked up to 3 times at the 60 s a slow call took (dungeon run 13) is under 4 minutes; a plate
   # took 70-154 s (hosts 32-40), so a step gets twice the slowest; a way's move makes up to three
@@ -4152,9 +4415,12 @@ play_explore() {
   while :; do
     NUMBER=$((NUMBER + 1))
     caption_down
+    seat_talk_flush "$NUMBER"
     seat_drain_talk "$NUMBER" pause
     explore_scene
+    EXPLORE_ASKING=yes
     seat_line "$NUMBER" "$ROAM_PLAYER" "$EXPLORE_ASK" "$EXPLORE_NOTE" "$(explore_cards)" line
+    EXPLORE_ASKING=""
     EXPLORE_NOTE="" EXPLORE_RETRY=""
     [ -n "$SAID_LINE" ] || continue
     if [ "${#SAID_LINE}" -gt "$SAID_LINE_CHARS" ]; then
@@ -4164,17 +4430,20 @@ play_explore() {
       continue
     fi
     EXPLORE_SEEN=""
-    EXPLORE_SAID=""
+    EXPLORE_SAID="" EXPLORE_SAID_PARTS=()
     EXPLORE_BLIND=""
     EXPLORE_STEP_AT=""
     EXPLORE_STEP_FAILED=""
     EXPLORE_MOVE_FAILED=""
     explore_continue_card "$SAID_THING" ||
       explore_intent "$NUMBER" "$SAID_LINE" "${SAID_THING:-$SAID_TO}"
+    EXPLORE_BUSY=yes
     explore_dispatch "$NUMBER" "$SAID_LINE" first || break
     explore_then "$NUMBER" "$SAID_LINE" || break
+    EXPLORE_BUSY=""
   done
   explore_end_approach
+  seat_talk_drop "$NUMBER"
   stop_watch quiet
   explore_reap
   printf '[explore] ended after %s turns, %s s, at %s\n' "$NUMBER" "$((SECONDS - began))" \
@@ -4295,14 +4564,19 @@ journey_prepare_heroes() {
       DF_RUN_HERO_CLASS=${HERO_CLASS_OF[$seat]} DF_RUN_HERO_LOOK=${HERO_LOOK_OF[$seat]} \
       prepare_hero_persona "$hero" "$JOURNEY_HERO_HINT" || return 1
     sheet=${HERO_SHEET_OF[$seat]}
-    if [ -z "$sheet" ] || ! library_holds "$sheet"; then
-      prepare_failed reference "seat $seat's reference sheet (${sheet:-none named}) is not in the library"
+    if [ -z "$sheet" ]; then
+      # A hero with no picture plays on text: no reference or kit sheets, but its rules sheet and
+      # party card are made all the same, and the rest of the party is not held up.
+      printf '[prepare] seat %s: text-only hero, no reference sheet\n' "$seat"
+    elif ! library_holds "$sheet"; then
+      prepare_failed reference "seat $seat's reference sheet ($sheet) is not in the library"
       return 1
+    else
+      printf '[prepare] reference %s\n' "$sheet"
+      out=$($D dev --port $P world inventory sheets "$hero" 2>&1) ||
+        { prepare_failed kit "$out"; return 1; }
+      printf '%s\n' "$out" | sed 's/^ */[prepare] kit sheets: /'
     fi
-    printf '[prepare] reference %s\n' "$sheet"
-    out=$($D dev --port $P world inventory sheets "$hero" 2>&1) ||
-      { prepare_failed kit "$out"; return 1; }
-    printf '%s\n' "$out" | sed 's/^ */[prepare] kit sheets: /'
     RULES_SHEET_OF[$seat]="$(dirname "$FRAMES_LOG")/sheet-$hero.json"
     mkdir -p "$(dirname "${RULES_SHEET_OF[$seat]}")"
     out=$($D dev --port $P creation sheet "$seat" "out=${RULES_SHEET_OF[$seat]}" 2>&1) ||
@@ -4358,11 +4632,17 @@ journey_prepare_plate() {
   local seat plate="journey-00-$JOURNEY" refs="" looks="" identify=() out shown
   for seat in "${SEATS[@]}"; do
     plate="$plate-${HERO_ID_OF[$seat]}${HERO_LOOK_KEY_OF[$seat]:+${HERO_LOOK_KEY_OF[$seat]}}"
+    # A text-only hero has no sheet to paint from: it is left out of the plate.
+    [ -n "${HERO_SHEET_OF[$seat]}" ] || continue
     refs="${refs:+$refs,}${HERO_SHEET_OF[$seat]}"
     looks="$looks One of them: ${HERO_LOOK_OF[$seat]:-a ${HERO_SPECIES_OF[$seat]} ${HERO_CLASS_OF[$seat]}}."
     identify+=("${HERO_OF[$seat]}=${HERO_LOOK_OF[$seat]:-a ${HERO_SPECIES_OF[$seat]} ${HERO_CLASS_OF[$seat]}}"
       "portrait.${HERO_OF[$seat]}=${HERO_SHEET_OF[$seat]}")
   done
+  if [ -z "$refs" ]; then
+    printf '[prepare] no hero has a picture: no opening plate, the party plays on text\n'
+    return 0
+  fi
   if library_holds "$plate.png"; then
     printf '[prepare] opening plate %s.png kept\n' "$plate"
   else
@@ -4463,13 +4743,17 @@ journey_hero_words() {
 # A line the picture cannot anchor to its speaker (their region not named): shown as a caption
 # with the speaker's name, so it is still seen on the table, until caption_down.
 said_caption() { # number, hero, line
-  local name=$2 seat
+  local name=$2 seat out shown=""
   for seat in "${SEATS[@]}"; do
     [ "${HERO_OF[$seat]}" = "$2" ] && name=${HERO_NAME_OF[$seat]:-$2}
   done
-  printf '[caption %02d] %s: %s (%s)\n' "$1" "$name" "$3" \
-    "$($D dev --port $P scene caption "$3" "speaker=$name" 2>&1 | head -1)"
-  CAPTION_UP=1
+  out=$($D dev --port $P scene caption "$3" "speaker=$name" 2>&1) && shown=yes
+  if [ -n "$shown" ]; then
+    printf '[caption %02d] %s: %s (%s)\n' "$1" "$name" "$3" "$(printf '%s\n' "$out" | head -1)"
+    CAPTION_UP=1
+  else
+    printf '[caption-failed %02d] %s: %s\n' "$1" "$name" "$(printf '%s\n' "$out" | head -1)"
+  fi
 }
 # Takes down the caption a line was shown as (said_caption), once the plate it stood in for is read
 # or play moves on.
@@ -4731,7 +5015,9 @@ journey_line() { # step text, cards, kind
   journey_seat_of "$who" || return 0
   who=$JOURNEY_WHO
   # Every line step is asked as a line (the seat's ask kinds are line, move and look): a talk step
-  # differs only in who answers it.
+  # differs only in who answers it. A look is an action, never spoken: shown, not voiced.
+  local SAY_SPEAK=false
+  [ "${3:-}" = talk ] && SAY_SPEAK=true
   seat_line "$STEP" "$who" "$prompt" "" "$2" line "$((SECONDS + JOURNEY_ASK_SECONDS))"
   [ -n "$SAID_LINE" ] || return 0
   seat_say "$STEP" "$SAID_SEAT" "$SAID_TO" "$SAID_LINE" "" || return 0
@@ -4902,7 +5188,7 @@ journey_shop() { # step text, cards
   while [ -n "${left// /}" ]; do
     for seat in "${seats[@]}"; do
       case "$left" in *" $seat "*) ;; *) continue ;; esac
-      # The shop's own deadline, for every seat together; at it, Done is the default.
+      # The shop's deadline is only a display timer: a seat is done when it says Done or leaves.
       seat_wait "$STEP" "$seat" "" "$2" "$deadline"
       printf '[shop %02d] seat %s is done: %s\n' "$STEP" "$seat" "${SAID_LINE:-<no answer>}"
       left=${left/ $seat / }
@@ -4994,7 +5280,8 @@ journey_riddle() { # step text, cards
     seat_line "$STEP" party "What is the answer to the door?" "$note" "$2" line \
       "$((SECONDS + JOURNEY_ASK_SECONDS))"
     if [ -z "$SAID_LINE" ]; then
-      # Nobody answered in time and the door has no default: the narrator's hint, then ask again.
+      # An empty answer (the asked seat left): the narrator's hint when the door is stalled, then
+      # ask again. A timer never ends the wait: the ask stays open until a player answers.
       [ "$policy" = stalled ] && journey_story_dm "$STOP" stalled
       continue
     fi
@@ -5167,7 +5454,7 @@ journey_plan() {
   for id in "${!NPC_KNOWS[@]}"; do
     case " ${NPC_ID[*]} " in *" $id "*) ;; *) problem "@npc_knows names $id, which is no @npc" ;; esac
   done
-  printf '[plan] every ask waits %s s (a shop %s s), then the seat is told and the first card is taken\n' \
+  printf '[plan] every ask waits %s s (a shop %s s), as a display timer: it stays open and answerable, and no answer is ever chosen for a player\n' \
     "$JOURNEY_ASK_SECONDS" "$JOURNEY_SHOP_SECONDS"
   printf '[plan] stops=%s checks=%s (rogue=%s wizard=%s) lines=%s casts=%s clues=%s quests=%s\n' \
     "$stops" "$checks" "$rogue" "$wizard" "$talks" "$casts" "${#CLUE_AT[@]}" "${#QUEST_SPEC[@]}"
@@ -5873,11 +6160,16 @@ gauntlet_station() { # number, the @station line
         gauntlet_halt "$number" "$rc" says "${out:-he said nothing}" "$after"
         return
       fi
-      printf '[said %02d] %s%s\n' "$number" "$([ "$attempt" -gt 1 ] && printf 'retry: ')" "$said"
+      case "$(voice_of "$out")" in
+        played) printf '[said %02d] %s%s\n' "$number" \
+          "$([ "$attempt" -gt 1 ] && printf 'retry: ')" "$said" ;;
+        failed) printf '[said-failed %02d] shown, not voiced: %s\n' "$number" "$said" ;;
+        *) printf '[caption %02d] %s (shown, no voice asked of the host)\n' "$number" "$said" ;;
+      esac
       heard_out "$said"
       wait_heard
     else
-      printf '[said %02d] (nobody: the dungeon master calls the check)\n' "$number"
+      printf '[narrator %02d] (nobody speaks: the dungeon master calls the check)\n' "$number"
     fi
     gauntlet_check_args "$id" "$who" "$said" "$scene"
     CHECK_LAUNCHED=""

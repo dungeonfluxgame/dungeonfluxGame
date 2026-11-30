@@ -37,6 +37,7 @@ fn sheet() -> HeroSheetView {
         armor_class: 17,
         armor_note: "Chain Mail 16, Defense +1.".to_owned(),
         speed_feet: Some(30),
+        size: Some("Medium".to_owned()),
         initiative: 4,
         passive_perception: 12,
         proficiency_bonus: 2,
@@ -545,12 +546,18 @@ fn the_hero_page_lists_spells_with_cast_slots_left_and_marks_expertise() {
     use super::wire::{SheetSlots, SheetSpell, SheetSpellcasting};
     let spell = |id: &str, level: u8, ritual: bool, prepared: bool| SheetSpell {
         id: id.to_owned(),
+        source: "class".to_owned(),
+        grant: "class~int~-".to_owned(),
         name: id.to_owned(),
         level,
         school: "Divination".to_owned(),
         ritual,
         concentration: false,
         prepared,
+        counted: level > 0 && prepared,
+        granted_by: None,
+        ability: None,
+        restriction: None,
         casting_time: "Action".to_owned(),
         range: "Self".to_owned(),
         duration: "Instantaneous".to_owned(),
@@ -563,6 +570,7 @@ fn the_hero_page_lists_spells_with_cast_slots_left_and_marks_expertise() {
         save_dc: 13,
         attack_bonus: 5,
         prepared_max: 4,
+        casting_available: true,
         spells: vec![
             spell("detect_magic", 1, true, false),
             spell("light", 0, false, true),
@@ -610,6 +618,7 @@ fn the_hero_page_lists_spells_with_cast_slots_left_and_marks_expertise() {
                 spell: "light".to_owned(),
                 level: 0,
                 ritual: false,
+                source: "class~int~-".to_owned(),
             }
             .action()
         )
@@ -629,6 +638,7 @@ fn the_hero_page_lists_spells_with_cast_slots_left_and_marks_expertise() {
                 spell: "detect_magic".to_owned(),
                 level: 1,
                 ritual: true,
+                source: "class~int~-".to_owned(),
             }
             .action()
         )
@@ -650,6 +660,7 @@ fn the_hero_page_lists_spells_with_cast_slots_left_and_marks_expertise() {
             spell: "magic_missile".to_owned(),
             level: 1,
             ritual,
+            source: "class".to_owned(),
         };
         assert_eq!(PageTap::from_action(&tap.action()), Some(tap));
     }
@@ -864,4 +875,75 @@ fn the_last_roll_is_a_full_card_only_while_the_screen_shows_it_and_nothing_is_as
     );
     assert!(!roll_card_up(false, &roll, Some("roll-8")));
     assert_eq!(roll_summary(&roll), "History 17 vs DC 10: success");
+}
+
+#[test]
+fn a_table_that_cannot_apply_a_cast_lists_spells_without_cast_buttons_and_says_so() {
+    use super::wire::{SheetSlots, SheetSpell, SheetSpellcasting};
+    let spell = |id: &str, level: u8, ritual: bool| SheetSpell {
+        id: id.to_owned(),
+        source: "class".to_owned(),
+        grant: "class~int~-".to_owned(),
+        name: id.to_owned(),
+        level,
+        school: "Divination".to_owned(),
+        ritual,
+        concentration: false,
+        prepared: true,
+        counted: level > 0,
+        granted_by: None,
+        ability: None,
+        restriction: None,
+        casting_time: "Action".to_owned(),
+        range: "Self".to_owned(),
+        duration: "Instantaneous".to_owned(),
+        summary: String::new(),
+    };
+    let mut sheet = sheet();
+    sheet.spellcasting = Some(SheetSpellcasting {
+        ability: "Intelligence".to_owned(),
+        save_dc: 13,
+        attack_bonus: 5,
+        prepared_max: 1,
+        casting_available: false,
+        spells: vec![spell("light", 0, false), spell("detect_magic", 1, true)],
+        slots: vec![SheetSlots {
+            level: 1,
+            left: 2,
+            maximum: 2,
+        }],
+    });
+    let pages = SeatPages {
+        sheet: Some(sheet),
+        ..SeatPages::default()
+    };
+    let hero = hero_page(&pages, "Mara", None);
+    let rows: Vec<_> = hero
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Rows { rows } => Some(rows.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let spells: Vec<_> = rows
+        .iter()
+        .filter(|row| row.label.starts_with("light") || row.label.starts_with("detect_magic"))
+        .collect();
+    assert_eq!(spells.len(), 2, "no 'as a ritual' row: {spells:?}");
+    for row in spells {
+        assert!(
+            row.action.is_none() && row.change.is_none(),
+            "{}",
+            row.label
+        );
+        assert!(
+            row.because
+                .as_deref()
+                .is_some_and(|text| text.contains("not available at this table yet")),
+            "{}",
+            row.label
+        );
+    }
 }

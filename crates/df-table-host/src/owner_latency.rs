@@ -26,3 +26,6 @@ pub mod run;
 pub mod sha256;
 pub mod state;
 pub mod statistics;
+
+#[cfg(test)]
+mod gate_tests;

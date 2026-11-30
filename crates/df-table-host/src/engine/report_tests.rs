@@ -10,7 +10,7 @@ use df_table::ports::PortName;
 
 use crate::dev_http::{BodyCause, BodyError, QueryError, RouteError};
 
-use super::commit::CommitError;
+use super::commit::{FsOp, IoKind, StoreCause};
 use super::report::{
     CommitDisposition, DevControl, EngineError, ForceCause, RefusalCause, ViewCause,
     WireIntentCause,
@@ -146,6 +146,19 @@ fn every_error() -> Vec<EngineError> {
             detail: None,
         },
         EngineError::NotServedYet,
+        EngineError::StoreFault {
+            class: super::report::FaultClass::Deadline,
+        },
+        EngineError::StoreUnavailable,
+        EngineError::AppliedWithheld {
+            reason: super::fence::WithholdReason::Revoked,
+        },
+        EngineError::Withheld {
+            reason: super::fence::WithholdReason::SeatHeld,
+        },
+        EngineError::CheckpointRejected {
+            cause: super::commit::CheckpointError::TooLarge,
+        },
     ]
 }
 
@@ -170,20 +183,23 @@ fn a_refusal_cause_is_written_as_the_bare_key_of_its_code_or_cause_and_reads_bac
 }
 
 #[test]
-fn a_failed_commit_is_written_as_its_cause_beside_the_tag_as_before() {
-    let failed = CommitDisposition::Failed(CommitError::Unavailable);
-    assert_eq!(
-        serde_json::to_value(failed).expect("writes"),
-        serde_json::json!({ "commit": "failed", "cause": "unavailable" })
-    );
-    let late = CommitDisposition::Failed(CommitError::DeadlineExceeded { deadline_ms: 50 });
-    let written = serde_json::to_value(&late).expect("writes");
+fn a_failed_commit_is_written_as_its_cause_inside_the_tag() {
+    let failed = CommitDisposition::Failed {
+        cause: StoreCause::Io {
+            kind: IoKind::StorageFull,
+            op: FsOp::WriteNew,
+        },
+    };
+    let written = serde_json::to_value(&failed).expect("writes");
     assert_eq!(
         written,
-        serde_json::json!({ "commit": "failed", "cause": "deadline_exceeded", "deadline_ms": 50 })
+        serde_json::json!({
+            "commit": "failed",
+            "cause": { "cause": "io", "kind": "storage_full", "op": "write_new" }
+        })
     );
     let read: CommitDisposition = serde_json::from_value(written).expect("reads back");
-    assert_eq!(read, late);
+    assert_eq!(read, failed);
 }
 
 #[test]

@@ -299,7 +299,7 @@ pub async fn head(port: u16, path: &str) -> Result<HeadAnswer, ClientError> {
 }
 
 /// `get` with a smaller cap, so a test can reach the cap without a huge answer.
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 pub(crate) async fn get_with_limit(
     port: u16,
     path: &str,

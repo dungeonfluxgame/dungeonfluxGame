@@ -15,6 +15,7 @@ use df_playground::look::wire::{
     BodyFrame, ControlKind, ControlValue, LookControl, LookControls, LookDetail, LookDraft,
     LookOption, LookStartOptions, StartCard,
 };
+use df_playground::overlay::Glyph;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -28,6 +29,7 @@ use crate::seat::book::HeroRecord;
 /// The folder of the studio and poses files under the playground's assets.
 pub(crate) const LOOK_DIRECTORY: &str = "look";
 const STUDIO_FILE: &str = "studio.json";
+#[cfg(test)]
 const BUILT_IN_STUDIO: &str = include_str!("../../../../assets/playground/look/studio.json");
 
 /// The words of one frame's base figure.
@@ -86,6 +88,9 @@ struct Example {
 struct ClassData {
     id: String,
     label: String,
+    /// The card's drawing, by the name of an `overlay::Glyph`.
+    #[serde(default)]
+    icon: Option<String>,
     example: Example,
     /// How a hero of the class stands ready, for the ready picture (`prompts.ready`).
     ready_pose: String,
@@ -94,12 +99,19 @@ struct ClassData {
 impl Example {
     /// The start card of `id`, showing the example picture when `held` says the media library
     /// has it.
-    fn card(&self, id: &str, label: &str, held: &impl Fn(&str) -> bool) -> StartCard {
+    fn card(
+        &self,
+        id: &str,
+        label: &str,
+        icon: Option<&str>,
+        held: &impl Fn(&str) -> bool,
+    ) -> StartCard {
         StartCard {
             id: id.to_owned(),
             label: label.to_owned(),
             line: self.line.clone(),
             picture: held(&self.picture).then(|| self.picture.clone()),
+            icon: icon.map(str::to_owned),
         }
     }
 }
@@ -108,6 +120,9 @@ impl Example {
 #[serde(deny_unknown_fields)]
 struct SpeciesLook {
     label: String,
+    /// The card's drawing, by the name of an `overlay::Glyph`.
+    #[serde(default)]
+    icon: Option<String>,
     frame: BodyFrame,
     /// The shortest and tallest height of the species, in inches.
     height_in: [u32; 2],
@@ -384,6 +399,59 @@ impl Studio {
             }
             control.check()?;
         }
+        let cards = self
+            .classes
+            .iter()
+            .map(|class| (class.id.as_str(), class.icon.as_deref()))
+            .chain(
+                self.species
+                    .iter()
+                    .map(|(key, species)| (key.as_str(), species.icon.as_deref())),
+            );
+        for (card, icon) in cards {
+            if let Some(icon) = icon.filter(|icon| Glyph::from_key(icon).is_none()) {
+                return Err(StudioCause::UnknownIcon {
+                    card: card.to_owned(),
+                    icon: icon.to_owned(),
+                });
+            }
+        }
+        // The studio maps the rules' roster to looks and defines no roster of its own: every SRD
+        // species and class has its entry and no other entry exists.
+        let offers = df_rules::hero::hero_offers();
+        for (kind, ids, offered) in [
+            (
+                "species",
+                self.species.keys().map(String::as_str).collect::<Vec<_>>(),
+                offers
+                    .species
+                    .iter()
+                    .map(|offer| offer.id.as_str())
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "class",
+                self.classes.iter().map(|class| class.id.as_str()).collect(),
+                offers
+                    .classes
+                    .iter()
+                    .map(|offer| offer.id.as_str())
+                    .collect(),
+            ),
+        ] {
+            if let Some(id) = offered.iter().find(|id| !ids.contains(id)) {
+                return Err(StudioCause::UnmappedRoster {
+                    kind: kind.to_owned(),
+                    id: (*id).to_owned(),
+                });
+            }
+            if let Some(id) = ids.iter().find(|id| !offered.contains(id)) {
+                return Err(StudioCause::ExtraRoster {
+                    kind: kind.to_owned(),
+                    id: (*id).to_owned(),
+                });
+            }
+        }
         for (key, species) in &self.species {
             if !self.frames.contains_key(&species.frame) {
                 return Err(StudioCause::MissingFrame {
@@ -420,17 +488,33 @@ impl Studio {
 
     /// What a new hero may be started as, each with its example picture when `held` says the
     /// media library has it.
+    /// The roster is the SRD catalog's (`df_rules::hero::hero_offers`), in its order; the studio
+    /// only maps each id to its look.
     pub(crate) fn start_options(&self, held: impl Fn(&str) -> bool) -> LookStartOptions {
+        let offers = df_rules::hero::hero_offers();
         LookStartOptions {
-            species: self
+            species: offers
                 .species
                 .iter()
-                .map(|(id, look)| look.example.card(id, &look.label, &held))
+                .filter_map(|offer| {
+                    let look = self.species.get(&offer.id)?;
+                    Some(
+                        look.example
+                            .card(&offer.id, &look.label, look.icon.as_deref(), &held),
+                    )
+                })
                 .collect(),
-            classes: self
+            classes: offers
                 .classes
                 .iter()
-                .map(|class| class.example.card(&class.id, &class.label, &held))
+                .filter_map(|offer| {
+                    let class = self.classes.iter().find(|class| class.id == offer.id)?;
+                    Some(
+                        class
+                            .example
+                            .card(&class.id, &class.label, class.icon.as_deref(), &held),
+                    )
+                })
                 .collect(),
         }
     }
@@ -448,7 +532,6 @@ impl Studio {
             .collect()
     }
 
-    /// Whether `species` and `class` are ones a hero may be started as.
     /// Whether `detail` is one of the studio's rolled details.
     pub(crate) fn rolls(&self, detail: &LookDetail) -> bool {
         self.roll_details.contains(detail)
@@ -466,7 +549,21 @@ impl Studio {
         Ok(fill(&self.prompts.ready, &[("pose", &found.ready_pose)]))
     }
 
+    /// Whether `species` and `class` are ones a hero may be started as: both in the SRD roster
+    /// (`df_rules::hero::hero_offers`), else `UnknownSpecies` or `UnknownClass`.
     pub(crate) fn check_start(&self, species: &str, class: &str) -> Result<(), LookError> {
+        // The rules' roster decides what may be started; the studio's own ids never do.
+        let offers = df_rules::hero::hero_offers();
+        if !offers.species.iter().any(|offer| offer.id == species) {
+            return Err(LookError::UnknownSpecies {
+                species: species.to_owned(),
+            });
+        }
+        if !offers.classes.iter().any(|offer| offer.id == class) {
+            return Err(LookError::UnknownClass {
+                class: class.to_owned(),
+            });
+        }
         self.species(species)?;
         if self.classes.iter().any(|known| known.id == class) {
             Ok(())
@@ -536,11 +633,25 @@ impl Studio {
                 .controls_of(look)
                 .map(|control| control.wire(look.height_in))
                 .collect(),
+            hero_words: String::new(),
         })
     }
 
-    /// `draft` checked against the controls of `species`, with every value it leaves out at its
-    /// default and every detail's words trimmed.
+    /// The hero in words for the studio's heading: its name, then its species and class as the
+    /// studio file labels them.
+    pub(crate) fn hero_words(&self, name: &str, species: &str, class: &str) -> String {
+        let species = self
+            .species
+            .get(species)
+            .map_or(species, |look| &look.label);
+        let class = self
+            .classes
+            .iter()
+            .find(|known| known.id == class)
+            .map_or(class, |known| &known.label);
+        format!("{name}, {species} {class}")
+    }
+
     /// `draft` with every control it leaves out set at random within the control's values, and,
     /// with `details`, one or two of the common details in place of its own (a roll). What it
     /// sets stays.
@@ -574,6 +685,8 @@ impl Studio {
         Ok(rolled)
     }
 
+    /// `draft` checked against the controls of `species`, with every value it leaves out at its
+    /// default and every detail's words trimmed.
     pub(crate) fn settle(&self, species: &str, draft: &LookDraft) -> Result<LookDraft, LookError> {
         let look = self.species(species)?;
         let invalid = |cause| LookError::InvalidDraft { cause };
@@ -756,6 +869,9 @@ pub(crate) fn read_studio(assets: &Path) -> Result<Studio, LookError> {
     let path = assets.join(LOOK_DIRECTORY).join(STUDIO_FILE);
     match std::fs::read_to_string(path) {
         Ok(text) => parse_studio(&text),
+        // A compiled-in copy exists for tests only: a host reads the studio its configuration
+        // names (the playground's assets), and without one it does not start a look studio.
+        #[cfg(test)]
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => parse_studio(BUILT_IN_STUDIO),
         Err(error) => Err(LookError::StudioUnreadable {
             cause: IoCause::from_kind(error.kind()),
@@ -763,7 +879,7 @@ pub(crate) fn read_studio(assets: &Path) -> Result<Studio, LookError> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 pub(crate) fn built_in_studio() -> Studio {
     parse_studio(BUILT_IN_STUDIO).unwrap_or_else(|error| panic!("{error}"))
 }

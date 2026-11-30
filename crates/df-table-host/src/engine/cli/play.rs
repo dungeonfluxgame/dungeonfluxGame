@@ -243,6 +243,7 @@ fn is_gathering(dump: &EngineDump) -> bool {
 fn ready_seats(dump: &EngineDump) -> Result<Vec<u64>, DevError> {
     let invalid = |cause| DevError::Play(PlayError::InvalidReadyList { cause });
     dump.slot
+        .json()
         .get("ready")
         .ok_or(invalid(ReadyListCause::Missing))?
         .as_array()

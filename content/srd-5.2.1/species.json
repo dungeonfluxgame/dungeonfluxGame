@@ -1,0 +1,203 @@
+{
+  "content": "srd-species",
+  "source": "SRD 5.2.1 (CC-BY-4.0): development/rules-sources/srd-5.2.1-en.pdf, Species, pp. 84-86",
+  "revision": 1,
+  "species": [
+    {
+      "id": "dragonborn",
+      "cantrips": [],
+      "not_in_play": [
+        "Breath Weapon: the Attack action replacement",
+        "Draconic Flight (level 5)"
+      ],
+      "lineages": []
+    },
+    {
+      "id": "dwarf",
+      "cantrips": [],
+      "not_in_play": [
+        "Dwarven Resilience: advantage against Poisoned",
+        "Stonecunning: Tremorsense"
+      ],
+      "lineages": []
+    },
+    {
+      "id": "elf",
+      "cantrips": [],
+      "not_in_play": [
+        "Fey Ancestry: advantage against Charmed",
+        "Trance: finishing a Long Rest in 4 hours"
+      ],
+      "lineages": [
+        {
+          "group": "elven-lineage",
+          "id": "drow",
+          "cantrips": [
+            "dancing-lights"
+          ],
+          "not_in_play": []
+        },
+        {
+          "group": "elven-lineage",
+          "id": "high-elf",
+          "cantrips": [
+            "prestidigitation"
+          ],
+          "not_in_play": []
+        },
+        {
+          "group": "elven-lineage",
+          "id": "wood-elf",
+          "cantrips": [
+            "druidcraft"
+          ],
+          "not_in_play": []
+        }
+      ]
+    },
+    {
+      "id": "gnome",
+      "cantrips": [],
+      "not_in_play": [
+        "Gnomish Cunning: mental saving throw advantage"
+      ],
+      "lineages": [
+        {
+          "group": "gnomish-lineage",
+          "id": "forest-gnome",
+          "cantrips": [
+            "minor-illusion"
+          ],
+          "not_in_play": []
+        },
+        {
+          "group": "gnomish-lineage",
+          "id": "rock-gnome",
+          "cantrips": [
+            "mending",
+            "prestidigitation"
+          ],
+          "not_in_play": [
+            "Rock Gnome: Tiny clockwork devices"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "goliath",
+      "cantrips": [],
+      "not_in_play": [
+        "Large Form (level 5)",
+        "Powerful Build: grapple escape and carrying capacity"
+      ],
+      "lineages": [
+        {
+          "group": "giant-ancestry",
+          "id": "cloud",
+          "cantrips": [],
+          "not_in_play": [
+            "Cloud's Jaunt: teleportation"
+          ]
+        },
+        {
+          "group": "giant-ancestry",
+          "id": "fire",
+          "cantrips": [],
+          "not_in_play": [
+            "Fire's Burn: extra Fire damage on a hit"
+          ]
+        },
+        {
+          "group": "giant-ancestry",
+          "id": "frost",
+          "cantrips": [],
+          "not_in_play": [
+            "Frost's Chill: extra Cold damage and slowed speed"
+          ]
+        },
+        {
+          "group": "giant-ancestry",
+          "id": "hill",
+          "cantrips": [],
+          "not_in_play": [
+            "Hill's Tumble: knock a Large or smaller creature Prone"
+          ]
+        },
+        {
+          "group": "giant-ancestry",
+          "id": "stone",
+          "cantrips": [],
+          "not_in_play": [
+            "Stone's Endurance: reduce damage taken with a Reaction"
+          ]
+        },
+        {
+          "group": "giant-ancestry",
+          "id": "storm",
+          "cantrips": [],
+          "not_in_play": [
+            "Storm's Thunder: Thunder damage dealt in reply with a Reaction"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "halfling",
+      "cantrips": [],
+      "not_in_play": [
+        "Brave: advantage against Frightened",
+        "Naturally Stealthy: Hide"
+      ],
+      "lineages": []
+    },
+    {
+      "id": "human",
+      "cantrips": [],
+      "not_in_play": [
+        "Resourceful: Heroic Inspiration"
+      ],
+      "lineages": []
+    },
+    {
+      "id": "orc",
+      "cantrips": [],
+      "not_in_play": [
+        "Adrenaline Rush: Bonus Action Dash and Temporary Hit Points"
+      ],
+      "lineages": []
+    },
+    {
+      "id": "tiefling",
+      "cantrips": [
+        "thaumaturgy"
+      ],
+      "not_in_play": [],
+      "lineages": [
+        {
+          "group": "fiendish-legacy",
+          "id": "abyssal",
+          "cantrips": [
+            "poison-spray"
+          ],
+          "not_in_play": []
+        },
+        {
+          "group": "fiendish-legacy",
+          "id": "chthonic",
+          "cantrips": [
+            "chill-touch"
+          ],
+          "not_in_play": []
+        },
+        {
+          "group": "fiendish-legacy",
+          "id": "infernal",
+          "cantrips": [
+            "fire-bolt"
+          ],
+          "not_in_play": []
+        }
+      ]
+    }
+  ]
+}

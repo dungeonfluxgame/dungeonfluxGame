@@ -24,7 +24,9 @@ use crate::role::PageRole;
 use crate::scene::SceneOverlay;
 use crate::seat::play::SeatPlay;
 use crate::seat::screen::HeroHeader;
-use crate::timeline::{ErrorSource, FixtureLoadCause};
+use crate::timeline::ErrorSource;
+#[cfg(feature = "studio")]
+use crate::timeline::FixtureLoadCause;
 
 pub const ROOT_ID: &str = "playground";
 pub const THEME_ID: &str = "playground-theme";
@@ -41,6 +43,10 @@ pub enum PageError {
         cause: serde_json::Error,
     },
     /// The host refused a change the page sent; `message` is its sentence.
+    #[cfg_attr(
+        not(feature = "studio"),
+        expect(dead_code, reason = "only the studio sends changes to the host")
+    )]
     Rejected {
         address: &'static str,
         message: String,
@@ -118,6 +124,7 @@ impl std::error::Error for FixtureLoadError {}
 
 impl FixtureLoadError {
     /// The closed cause the report carries.
+    #[cfg(feature = "studio")]
     pub fn cause(&self) -> FixtureLoadCause {
         match self {
             Self::Fetch(_) => FixtureLoadCause::FetchFailed,
@@ -150,7 +157,14 @@ pub struct App {
     /// What the page is for, read from its address when it starts.
     pub role: PageRole,
     /// The text of the last report sent, so an unchanged report is not sent again.
+    #[cfg(feature = "studio")]
     pub last_report: Option<String>,
+    /// Whether the host has the `/dev/` routes the page may call (`path::CAPABILITIES`), once the
+    /// host has said; asked again when the host restarts.
+    pub dev_host: Option<bool>,
+    /// Whether the listener the page came from serves the speech status and the personas, once the
+    /// host has said (`HostCapabilities::dev_speech`).
+    pub dev_speech: Option<bool>,
     pub polls_since_report: u32,
     /// How many times in a row the host could not be reached, for the retry wait.
     pub failures: u32,

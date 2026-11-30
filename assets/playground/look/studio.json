@@ -88,6 +88,7 @@
     {
       "id": "barbarian",
       "label": "Barbarian",
+      "icon": "axe",
       "example": {
         "picture": "look-class-barbarian.png",
         "line": "Fury and a great axe",
@@ -98,6 +99,7 @@
     {
       "id": "bard",
       "label": "Bard",
+      "icon": "lute",
       "example": {
         "picture": "look-class-bard.png",
         "line": "Songs that work magic",
@@ -108,6 +110,7 @@
     {
       "id": "cleric",
       "label": "Cleric",
+      "icon": "sun",
       "example": {
         "picture": "look-class-cleric.png",
         "line": "A god's power in armour",
@@ -118,6 +121,7 @@
     {
       "id": "druid",
       "label": "Druid",
+      "icon": "leaf",
       "example": {
         "picture": "look-class-druid.png",
         "line": "Nature's magic and wild shapes",
@@ -128,6 +132,7 @@
     {
       "id": "fighter",
       "label": "Fighter",
+      "icon": "sword",
       "example": {
         "picture": "look-class-fighter.png",
         "line": "Trained steel, any weapon",
@@ -138,6 +143,7 @@
     {
       "id": "monk",
       "label": "Monk",
+      "icon": "fist",
       "example": {
         "picture": "look-class-monk.png",
         "line": "Swift fists and inner calm",
@@ -148,6 +154,7 @@
     {
       "id": "paladin",
       "label": "Paladin",
+      "icon": "shield",
       "example": {
         "picture": "look-class-paladin.png",
         "line": "A holy oath and heavy plate",
@@ -158,6 +165,7 @@
     {
       "id": "ranger",
       "label": "Ranger",
+      "icon": "bow",
       "example": {
         "picture": "look-class-ranger.png",
         "line": "Bow and blade of the wilds",
@@ -168,6 +176,7 @@
     {
       "id": "rogue",
       "label": "Rogue",
+      "icon": "mask",
       "example": {
         "picture": "look-class-rogue.png",
         "line": "Quiet steps and a quick knife",
@@ -178,6 +187,7 @@
     {
       "id": "sorcerer",
       "label": "Sorcerer",
+      "icon": "star",
       "example": {
         "picture": "look-class-sorcerer.png",
         "line": "Magic born in the blood",
@@ -188,6 +198,7 @@
     {
       "id": "warlock",
       "label": "Warlock",
+      "icon": "eye",
       "example": {
         "picture": "look-class-warlock.png",
         "line": "Power bargained from the dark",
@@ -198,6 +209,7 @@
     {
       "id": "wizard",
       "label": "Wizard",
+      "icon": "book",
       "example": {
         "picture": "look-class-wizard.png",
         "line": "Spellbooks and arcane study",
@@ -209,6 +221,7 @@
   "species": {
     "dragonborn": {
       "label": "Dragonborn",
+      "icon": "flame",
       "frame": "medium",
       "height_in": [
         60,
@@ -225,6 +238,7 @@
     },
     "dwarf": {
       "label": "Dwarf",
+      "icon": "hammer",
       "frame": "medium",
       "height_in": [
         48,
@@ -238,6 +252,7 @@
     },
     "elf": {
       "label": "Elf",
+      "icon": "feather",
       "frame": "medium",
       "height_in": [
         60,
@@ -254,6 +269,7 @@
     },
     "gnome": {
       "label": "Gnome",
+      "icon": "cap",
       "frame": "small",
       "height_in": [
         36,
@@ -267,6 +283,7 @@
     },
     "goliath": {
       "label": "Goliath",
+      "icon": "peak",
       "frame": "tall",
       "height_in": [
         84,
@@ -280,6 +297,7 @@
     },
     "halfling": {
       "label": "Halfling",
+      "icon": "mug",
       "frame": "small",
       "height_in": [
         24,
@@ -293,6 +311,7 @@
     },
     "human": {
       "label": "Human",
+      "icon": "crown",
       "frame": "medium",
       "height_in": [
         48,
@@ -306,6 +325,7 @@
     },
     "orc": {
       "label": "Orc",
+      "icon": "tusk",
       "frame": "medium",
       "height_in": [
         72,
@@ -322,6 +342,7 @@
     },
     "tiefling": {
       "label": "Tiefling",
+      "icon": "horns",
       "frame": "medium",
       "height_in": [
         48,

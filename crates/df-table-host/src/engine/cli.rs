@@ -14,6 +14,10 @@
 //! the operator tools of a local build, and their routes are the only way in.
 
 mod observe;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub mod play;
 
 use serde::Serialize;
@@ -21,8 +25,9 @@ use serde::de::DeserializeOwned;
 
 use df_rules::roll::RollRequest;
 
+use crate::adapters::dev_check::RulesCheckRequest;
 use crate::adapters::dev_check::{
-    RULES_CHECK_USAGE, RULES_ROLL_USAGE, RulesCheckRequest, parse as parse_rules_check,
+    RULES_CHECK_USAGE, RULES_ROLL_USAGE, parse as parse_rules_check,
     parse_roll as parse_rules_roll, run as run_rules_check, run_roll as run_rules_roll,
 };
 use crate::command::CommandError;

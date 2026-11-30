@@ -4589,16 +4589,16 @@ and where it is accepted. It was written from a review of the plan against the c
   host writes none for it. A refused batch is undone by the checkpoint and by giving its dice back, and
   the same inputs then give equal records (stages are re-entrant), and a commit failure fails the whole batch with a typed cause (no input
   is reported applied that was not committed). The one-commit-per-input wording of L.7 and H.5 is amended
-  to "one commit per drained batch, at least one per input burst". The commit has a deadline
-  (`commit_deadline_ms`, a setting with a large default, tuned from measurement) after which the batch is
-  refused `table_busy` as a typed event and the queue backs off, instead of piling up behind a stalled
-  `fsync`. H0 builds the seam (`CommitPolicy`), C3 keeps stages pure so they run inside a batch, and S1 is
+  to "one commit per drained batch, at least one per input burst". A store that does not take
+  a write (`NotCommitted`) refuses the batch `table_busy` as a typed event and the queue backs off. *Amended by F1
+  (#1856):* the deadline is now two, `commit_alarm_ms` (new mutations are refused retryable, not admitted) and
+  `commit_fault_ms` (the outcome is unknown and the host exits 69), instead of a refused batch. H0 builds the seam (`CommitPolicy`), C3 keeps stages pure so they run inside a batch, and S1 is
   rerun at H0 and H3 against the real commit. *Amended after review (#1708, #1712).* The batch is formed
   from the whole mailbox: every submit already waiting joins it, within the time slice and the count, so
   inputs that pile up behind a commit are one batch (a live test: six concurrent submits make two commits,
-  not six). **The owner enforces the deadline**, not the store: the write runs on a committer thread and
-  the owner waits for it at most `commit_deadline_ms`, so a hung store costs one refused batch and never
-  the owner thread; while that write is still stuck, a new attempt is refused `unavailable` at once. Every
+  not six). **The owner enforces the deadlines**, not the store: the write runs on a committer thread, the
+  owner serves reads and fence updates while it waits, and a write not back by `commit_fault_ms` ends the
+  host instead of being given up and retried (F1). Every
   attempt has its own commit id and a failed attempt's id is burned, never reused, because a write whose
   outcome is unknown may still land. The in-memory table, the staged events and the views of a failed
   batch are dropped and its operation ids are released (H.2).
@@ -4619,8 +4619,8 @@ and where it is accepted. It was written from a review of the plan against the c
   when RR shows its rules calls exist or are declined `not_supported_yet` by the adapter (RES31).
   *Status (2026-11-02).* Gate A is not passed. Its parts: B0 and the C0 to C2 foundations are done; C3 is built in
   the working tree; S1 is measured, but its verdict missed the 400 ms budget at 18 simultaneous inputs with the
-  stand-in step, and the group-commit decision (`CommitPolicy` in `engine/commit.rs`, deadline
-  `DEFAULT_COMMIT_DEADLINE_MS`, a named default to tune from measurement) is built in H0. The S1 rerun on the
+  stand-in step, and the group-commit decision (`CommitPolicy` in `engine/commit.rs`, with the
+  alarm and fault deadlines `DEFAULT_COMMIT_ALARM_MS` and `DEFAULT_COMMIT_FAULT_MS` that F1 replaced the one deadline by) is built in H0. The S1 rerun on the
   real commit that the plan asks for at H0 is recorded above (the H3 rerun, over the real actor and commit). Gate B is
   not reached: H3 is built and runs natively and through the command line, and waits for RES44.
 - **Order of the machines after H3, and why.** *Decision (round 7, #1598):* creation (Fighter 1 and

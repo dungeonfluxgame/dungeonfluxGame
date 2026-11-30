@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use df_ai::text::{TextProfile, TextPurpose, TextRequest};
 use df_ai::text_attempts::OperationKey;
+use df_content::persona::Persona;
 use df_content::persona::backfill::NarrativeGuidance;
 use df_content::persona::generation::{
     self, GenerationError, GenerationRequest, INSTRUCTION, OUTPUT_NAME, SceneContext,
@@ -26,7 +27,7 @@ use df_content::persona::privacy::{LEAK_REPORT_INSTRUCTION, split_leak_report, w
 use df_content::persona::voice::{
     VOICE_INSTRUCTION, VOICE_OUTPUT_NAME, read_voice, voice_facts, voice_schema,
 };
-use df_content::persona::{Persona, PersonaEdit, PersonaId, PersonaState};
+use df_content::persona::{PersonaEdit, PersonaId, PersonaState};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 use tokio::time::Instant;

@@ -63,7 +63,9 @@ pub enum RoomState {
     Gathering,
     /// The game has started: only a phone that holds a seat comes back.
     Playing,
-    /// The table is not running.
+    /// No table has been opened in the host's run. A table that ran and stopped is refused
+    /// `SeatErrorKind::TableClosed` instead, and one the host cannot read is refused too: neither
+    /// is ever answered `Closed`.
     Closed,
 }
 
@@ -475,7 +477,8 @@ pub enum SeatIntentReply {
     Declined {
         reason: String,
     },
-    /// The seat left the table; the key no longer holds it.
+    /// The seat left the table; the key no longer holds it. Once the game has started the seat
+    /// stays reserved for the player, who has left the game and returns by rejoining.
     Left,
 }
 
@@ -544,6 +547,10 @@ pub enum SeatAction {
         level: u8,
         #[serde(default)]
         as_ritual: bool,
+        /// The source of the grant cast (`class`, `feat`, `species`, `feature`): the grant the
+        /// button shows, so another grant's ability or free use never answers for it.
+        #[serde(default)]
+        source: Option<String>,
     },
 }
 
@@ -664,10 +671,12 @@ pub enum CastErrorKind {
     NoSlot,
     /// The hero's vitals refused the slot for another reason.
     InvalidVitals,
+    /// No consumer in this build applies a cast, so nothing was spent.
+    NotAvailable,
 }
 
 impl CastErrorKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::NotACaster,
         Self::UnknownSpell,
         Self::NotKnown,
@@ -676,6 +685,7 @@ impl CastErrorKind {
         Self::InvalidLevel,
         Self::NoSlot,
         Self::InvalidVitals,
+        Self::NotAvailable,
     ];
 
     pub fn key(self) -> &'static str {
@@ -688,6 +698,7 @@ impl CastErrorKind {
             Self::InvalidLevel => "invalid_level",
             Self::NoSlot => "no_slot",
             Self::InvalidVitals => "invalid_vitals",
+            Self::NotAvailable => "not_available",
         }
     }
 
@@ -702,6 +713,7 @@ impl CastErrorKind {
             Self::InvalidLevel => "That spell can't be cast at that level.",
             Self::NoSlot => "No spell slot of that level is left.",
             Self::InvalidVitals => SEAT_TROUBLE_WORDS,
+            Self::NotAvailable => "Casting is not available at this table yet; nothing was spent.",
         }
     }
 }
@@ -1070,8 +1082,10 @@ pub enum SeatRolled {
 }
 
 /// A roll the dungeon master called for the seat's hero, waiting for the player to roll it: the
-/// table is paused on it until the seat answers (or the wait runs out and the host rolls), and the
-/// host rolls the dice when it does. The phone names nothing but `roll_id` back.
+/// table is paused on it until the seat answers, and the host rolls the dice when it does. There
+/// is no deadline and nobody rolls for the player: a player who leaves the game withdraws the roll
+/// (the card goes from the seat's view), and the table goes on without them. The phone names
+/// nothing but `roll_id` back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PendingRoll {

@@ -7,7 +7,7 @@ use df_table::creation::{CreationTable, HeroStart};
 use df_table::identity::SeatId;
 use df_table::machine::{CarryItem, Entry};
 
-use super::cast::{CastError, cast_spell};
+use super::cast::{CastError, cast_spell, require_cast_consumer};
 use crate::creation::rules::HeroRules;
 use crate::creation::store;
 use crate::creation::vitals::{apply_vitals, hero_vitals};
@@ -16,8 +16,12 @@ use crate::state::AppState;
 const WIZARD: u64 = 21;
 
 /// The picks that finish a Dwarf Wizard Sage begun from the look studio's species and class.
-const WIZARD_PICKS: [(&str, &str); 29] = [
+const WIZARD_PICKS: [(&str, &str); 33] = [
     ("background", "sage"),
+    ("background-cantrip-1", "light"),
+    ("background-cantrip-2", "mage-hand"),
+    ("background-spell", "detect-magic"),
+    ("background-casting-ability", "intelligence"),
     ("ability-method", "point-buy"),
     ("strength", "8"),
     ("dexterity", "14"),
@@ -238,7 +242,7 @@ fn the_phone_is_shown_the_spells_the_slots_left_and_each_option_detail() {
         view.features
             .iter()
             .any(|feature| feature.name == "Arcane Recovery"
-                && feature.status.as_deref() == Some("in_play"))
+                && feature.status.as_deref() == Some("not_applied"))
     );
     let shown = creation_view(Some(creation));
     let detail = |group: &str, option: &str| {
@@ -262,4 +266,85 @@ fn the_phone_is_shown_the_spells_the_slots_left_and_each_option_detail() {
     let light = detail("cantrips", "light").expect("a cantrip has a detail");
     assert!(light.starts_with("Cantrip · Evocation · "), "{light}");
     assert_eq!(detail("alignment", "neutral-good"), None);
+}
+
+#[tokio::test]
+async fn a_cast_is_refused_before_anything_is_spent_when_no_consumer_applies_it() {
+    let (_directory, app) = app_with_a_wizard().await;
+    let before = hero_vitals(&app, WIZARD)
+        .await
+        .expect("reads")
+        .expect("vitals");
+    // The seat route asks first (`require_cast_consumer(cast_consumer_ready())`): without a
+    // consumer the cast stops there, with its own refusal, and the slot is still there.
+    let refused = require_cast_consumer(false).expect_err("no consumer");
+    assert_eq!(refused, CastError::NotAvailable);
+    assert_eq!(refused.key(), "not_available");
+    assert!(refused.to_string().contains("nothing was spent"));
+    let after = hero_vitals(&app, WIZARD)
+        .await
+        .expect("reads")
+        .expect("vitals");
+    assert_eq!(before, after);
+    // With a consumer the same cast goes through and spends the slot.
+    require_cast_consumer(true).expect("a consumer applies it");
+    cast_spell(&app, WIZARD, "magic-missile", 1, false)
+        .await
+        .expect("castable");
+    let spent = hero_vitals(&app, WIZARD)
+        .await
+        .expect("reads")
+        .expect("vitals");
+    assert_ne!(before, spent);
+}
+
+#[test]
+fn only_a_development_host_has_a_consumer_for_a_players_cast() {
+    // The dungeon master's inbox is a development surface: the shipped phone's cast route is
+    // refused there until a production consumer exists.
+    assert_eq!(
+        super::cast::cast_consumer_ready(),
+        cfg!(feature = "dev-surfaces")
+    );
+}
+
+#[test]
+fn a_refused_cast_reaches_the_phone_as_its_own_kind_and_the_sheet_says_casting_is_not_offered() {
+    use crate::seat::request::SeatActionError;
+    use df_playground::seat::wire::CastErrorKind;
+    let error: SeatActionError = CastError::NotAvailable.into();
+    assert!(matches!(
+        error,
+        SeatActionError::Cast(ref refusal) if refusal.error == CastErrorKind::NotAvailable
+    ));
+    // The sheet the phone is sent carries the same server decision the route makes.
+    let picks = std::collections::BTreeMap::from([
+        ("species".to_owned(), "human".to_owned()),
+        ("class".to_owned(), "wizard".to_owned()),
+    ]);
+    let filled = df_rules::hero::fill_build(&picks, &Default::default(), &mut |count| count / 2)
+        .expect("fills");
+    let sheet = df_rules::hero::derive_hero("hero-1", "Brin", &filled).expect("legal");
+    let view = crate::creation::sheet_view(&sheet);
+    assert_eq!(
+        view.spellcasting.expect("casts").casting_available,
+        super::cast::cast_consumer_ready()
+    );
+}
+
+#[tokio::test]
+async fn a_cast_has_a_consumer_only_while_a_runner_is_asking_the_inbox() {
+    // The capability is read at the moment of the cast from what runs, not compiled in.
+    let directory = tempfile::TempDir::new().expect("makes a directory");
+    let seats = crate::seat::SeatDesk::new(directory.path().to_path_buf());
+    assert!(!seats.cast_consumer_ready(1), "nothing has asked an inbox");
+    let none = seats
+        .next_line(&[1], std::time::Duration::from_millis(1))
+        .await;
+    assert!(none.is_none());
+    assert!(seats.cast_consumer_ready(1), "a runner just asked");
+    assert!(
+        !seats.cast_consumer_ready(2),
+        "asking seat 1's inbox credits no other seat"
+    );
 }

@@ -250,12 +250,12 @@ impl DevWorld {
         }])
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dev-surfaces"))]
     pub fn pause(&mut self) -> Result<(), WorldError> {
         self.apply(&[TableEffect::TablePaused])
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dev-surfaces"))]
     pub fn resume(&mut self) -> Result<(), WorldError> {
         self.apply(&[TableEffect::TableResumed])
     }

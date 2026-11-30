@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<title>Gameplay display playground</title>
+<title>DungeonFlux</title>
 <style>body { margin: 0; background: #09131d; color: #f2e8d5; font: 15px/1.5 system-ui, sans-serif; }</style>
 </head>
 <body>
-<p id="boot" style="padding: 16px">Starting the playground</p>
+<p id="boot" style="padding: 16px">Loading DungeonFlux</p>
 <script type="module">
 // Loads the compiled package. All playground logic is Rust; this only starts it.
 const boot = document.getElementById("boot");
@@ -16,7 +16,20 @@ try {
   await init();
   boot.remove();
 } catch (error) {
-  boot.textContent = "The playground could not start (" + error + "). Run development/playground.sh build, then reload.";
+  const reference = Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  console.error("boot failed " + reference, error);
+  boot.textContent = "The game couldn't load. Please reload. (reference " + reference + ")";
+  // development-only begin: the release build (development/release-page.py) leaves this out.
+  // Only a development host (it says so in its capabilities) gets the build instructions.
+  try {
+    const offered = await (await fetch("/playground/capabilities.json")).json();
+    if (offered.dev_surfaces === true) {
+      boot.textContent += " Development: " + error + ". Rebuild the client, then reload.";
+    }
+  } catch (_) {
+    // A host that cannot say gets the customer text only.
+  }
+  // development-only end
 }
 </script>
 </body>

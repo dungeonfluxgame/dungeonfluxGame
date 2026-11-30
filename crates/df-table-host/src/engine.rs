@@ -26,12 +26,16 @@
 
 pub mod adapters;
 pub mod audit;
-mod audit_fields;
+pub(crate) mod audit_fields;
 mod broker_fields;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 pub mod commit;
-mod committer;
+pub mod committer;
 pub mod extras;
+pub mod fence;
 mod format;
 mod fresh_id;
 pub mod handle;
@@ -44,39 +48,53 @@ pub mod projection_adapter;
 pub mod replay;
 pub mod report;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
 pub mod setup;
 mod turn;
 mod verb_set;
 
 pub use self::broker_fields::SinkBrokerAudit;
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::play::{PlayCommand, parse_scene_start};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::play::{PlayCommand, parse_scene_start};
 pub use self::cli::{EngineCommand, help_text, parse as parse_verb, run, verb_usages};
 pub use self::extras::Extras;
 pub use self::handle::EngineHandle;
 pub use self::replay::{PendingReplay, ReplayError, Replayer};
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::router;
 
 /// The verbs of the engine's command line, for the dispatch in `command::parse`.
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::VERBS;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::VERBS;
 
 #[cfg(test)]
 mod adapters_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod batch_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cli_tests;
 #[cfg(test)]
+mod fence_tests;
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod fixtures;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod machine_io_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod observe_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod owner_tests;
 #[cfg(test)]
 mod report_tests;
 #[cfg(test)]
 mod request_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
+#[cfg(all(test, feature = "dev-surfaces"))]
+mod write_tests;

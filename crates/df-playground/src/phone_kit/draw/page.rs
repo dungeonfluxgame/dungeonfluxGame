@@ -337,6 +337,7 @@ fn stage(
     (picture, state): (Option<&str>, StageState),
     caption: &str,
     action: Option<&str>,
+    words: Option<&str>,
 ) -> Result<Element, JsValue> {
     let wrap = element(document, "figure", "ph-stage-wrap")?;
     let stage = element(document, "div", "ph-stage")?;
@@ -351,9 +352,12 @@ fn stage(
             StageState::Failed => "failed",
         },
     )?;
-    match photo(document, "ph-stage-image", picture, caption)? {
-        Some(image) => append(&stage, &image)?,
-        None => append(
+    match (photo(document, "ph-stage-image", picture, caption)?, words) {
+        (Some(image), _) => append(&stage, &image)?,
+        (None, Some(words)) if state != StageState::Generating => {
+            append(&stage, &hero_text(document, words)?)?;
+        }
+        (None, _) => append(
             &stage,
             &icon(document, Icon::Silhouette, "ph-stage-silhouette")?,
         )?,
@@ -367,6 +371,25 @@ fn stage(
         &text_element(document, "figcaption", "ph-stage-caption", caption)?,
     )?;
     Ok(wrap)
+}
+
+/// A hero with no picture, as text: an initial on a tile and the hero in words beneath it.
+fn hero_text(document: &Document, words: &str) -> Result<Element, JsValue> {
+    let card = element(document, "div", "ph-stage-words")?;
+    let initial = words
+        .chars()
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+    append(
+        &card,
+        &text_element(document, "div", "ph-stage-initial", &initial)?,
+    )?;
+    append(
+        &card,
+        &text_element(document, "div", "ph-stage-hero", words)?,
+    )?;
+    Ok(card)
 }
 
 fn compare(
@@ -763,11 +786,13 @@ pub fn block(document: &Document, block: &Block) -> Result<Element, JsValue> {
             state,
             caption,
             action,
+            words,
         } => stage(
             document,
             (picture.as_deref(), *state),
             caption,
             action.as_deref(),
+            words.as_deref(),
         ),
         Block::Compare {
             kept,

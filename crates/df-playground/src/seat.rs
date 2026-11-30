@@ -1,6 +1,6 @@
 //! The phone's identity and seat machine (`planning/phone-and-creation.md`, "State machines",
 //! phone machine 2): `room` > `who_are_you` > `guest` | `friend` > `awaiting_approval` |
-//! `signing_in` > `choose_hero` > `seated`, ended by `refused` or `room_ended`.
+//! `signing_in` > `choose_hero` > `seated`, ended by `refused`, `room_ended` or `room_not_open`.
 //!
 //! It owns presentation only. Every move that matters follows a host answer (`wire`): the host
 //! decides the seat and the kind from the phone's key, the approval or the sign-in, and the phone
@@ -94,8 +94,10 @@ pub enum SeatState {
         view: Option<Box<SeatView>>,
     },
     Refused(RefusedReason),
-    /// The table is not running.
+    /// The table ended while the phone was at it (the host answered `TableClosed`).
     RoomEnded,
+    /// The table has not been opened: the room's answer is `closed` before any game ran.
+    RoomNotOpen,
 }
 
 impl SeatState {
@@ -113,6 +115,7 @@ impl SeatState {
             Self::Seated { .. } => "seated",
             Self::Refused(_) => "refused",
             Self::RoomEnded => "room_ended",
+            Self::RoomNotOpen => "room_not_open",
         }
     }
 }
@@ -222,7 +225,7 @@ impl SeatMachine {
                 let closed = room.state == RoomState::Closed;
                 self.room = Some(room);
                 if closed {
-                    return self.go(SeatState::RoomEnded);
+                    return self.go(SeatState::RoomNotOpen);
                 }
                 true
             }

@@ -15,7 +15,11 @@ use crate::event_log::EventLog;
 
 use super::adapters::{Adapters, BrokerSide, DevDice, DevNarrator, DevRulesOwner};
 use super::audit::LogBrokerAudit;
-use super::commit::{CommitPolicy, ScriptedCommit, ScriptedCommitStore};
+use super::commit::{
+    CommitPolicy, CommitStore, MemoryCommitStore, ScriptControl, ScriptedCommit,
+    ScriptedCommitStore,
+};
+use super::committer::{ManualStorageClock, OpenedStore};
 use super::handle::EngineHandle;
 use super::request::{InputBody, InputRequest, ProposalSource};
 use super::setup::{EngineConfig, dev_machines};
@@ -46,7 +50,8 @@ impl Clock for TickingClock {
 pub struct RigOptions {
     pub held: bool,
     pub policy: CommitPolicy,
-    pub commit_deadline_ms: u64,
+    pub commit_alarm_ms: u64,
+    pub commit_fault_ms: u64,
     pub commit_backoff_ms: u64,
     pub script: Vec<ScriptedCommit>,
     /// The seat limits of J.4 (3 pending, 3 burst, 1 a second) when true; far above any test when
@@ -59,7 +64,8 @@ impl Default for RigOptions {
         Self {
             held: false,
             policy: CommitPolicy::per_batch(),
-            commit_deadline_ms: 1_000,
+            commit_alarm_ms: 1_000,
+            commit_fault_ms: 60_000,
             commit_backoff_ms: 5_000,
             script: Vec::new(),
             default_seat_limits: false,
@@ -71,8 +77,28 @@ impl Default for RigOptions {
 pub struct Rig {
     pub handle: EngineHandle,
     pub log: Arc<EventLog>,
-    pub store: Arc<ScriptedCommitStore>,
+    pub store: Arc<ScriptControl>,
     pub clock: Arc<ManualClock>,
+}
+
+/// A scripted store over `control`, opened and ready to hand to an engine.
+pub fn opened(control: &Arc<ScriptControl>) -> OpenedStore {
+    try_opened(control).expect("the store opens")
+}
+
+/// `opened`, or why the store did not open.
+pub fn try_opened(
+    control: &Arc<ScriptControl>,
+) -> Result<OpenedStore, super::setup::EngineStartError> {
+    OpenedStore::open(
+        Box::new(ScriptedCommitStore::new(Arc::clone(control))),
+        std::time::Duration::from_secs(10),
+    )
+}
+
+/// `store`, opened on its own thread.
+pub fn open(store: Box<dyn CommitStore>) -> OpenedStore {
+    OpenedStore::open(store, std::time::Duration::from_secs(10)).expect("the store opens")
 }
 
 fn settings(default_seat_limits: bool) -> Settings {
@@ -94,7 +120,8 @@ pub fn config(options: &RigOptions) -> EngineConfig {
     EngineConfig {
         settings: settings(options.default_seat_limits),
         policy: options.policy,
-        commit_deadline_ms: options.commit_deadline_ms,
+        commit_alarm_ms: options.commit_alarm_ms,
+        commit_fault_ms: options.commit_fault_ms,
         commit_backoff_ms: options.commit_backoff_ms,
         start_held: options.held,
         ..EngineConfig::dev()
@@ -148,11 +175,11 @@ pub fn rig() -> Rig {
 pub fn rig_with(options: RigOptions) -> Rig {
     let clock = Arc::new(ManualClock::default());
     let log = Arc::new(EventLog::default());
-    let store = Arc::new(ScriptedCommitStore::scripted(options.script.clone()));
+    let store = ScriptControl::scripted(options.script.clone());
     let handle = EngineHandle::start(
         config(&options),
         adapters(clock.clone(), &log),
-        store.clone(),
+        opened(&store),
         Arc::clone(&log),
     )
     .expect("the owner starts");
@@ -243,27 +270,30 @@ impl df_table::ports::Interpreter for FailingInterpreter {
 /// A store whose commit signals that it has begun and then waits to be released, so a test can
 /// hold the owner thread inside a commit.
 pub struct BlockingStore {
+    inner: MemoryCommitStore,
     entered: std::sync::mpsc::Sender<()>,
-    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    release: std::sync::mpsc::Receiver<()>,
     /// The id and input count of every checkpoint the store was handed, in order.
-    attempts: std::sync::Mutex<Vec<(u64, usize)>>,
+    attempts: Arc<std::sync::Mutex<Vec<(u64, usize)>>>,
+    /// The committer thread the store runs on, known once its first write begins.
+    thread: Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
 }
 
-impl BlockingStore {
-    /// The store, the receiver that hears each commit begin, and the sender that releases one.
-    pub fn new() -> (
-        Arc<Self>,
-        std::sync::mpsc::Receiver<()>,
-        std::sync::mpsc::Sender<()>,
-    ) {
-        let (entered, heard) = std::sync::mpsc::channel();
-        let (release_sender, release) = std::sync::mpsc::channel();
-        let store = Arc::new(Self {
-            entered,
-            release: std::sync::Mutex::new(release),
-            attempts: std::sync::Mutex::new(Vec::new()),
-        });
-        (store, heard, release_sender)
+/// What a test reads of a `BlockingStore` that moved to the committer thread.
+pub struct BlockingProbe {
+    attempts: Arc<std::sync::Mutex<Vec<(u64, usize)>>>,
+    thread: Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
+}
+
+impl BlockingProbe {
+    /// How many answers the store's thread has put on their tickets and woken the owner for: a
+    /// write the store returned is answered only once this counts it.
+    pub fn answered(&self) -> usize {
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        thread.map_or(0, super::committer::answered::count)
     }
 
     /// The attempt id and the number of inputs of every write begun, oldest first.
@@ -275,59 +305,109 @@ impl BlockingStore {
     }
 }
 
-impl super::commit::CommitStore for BlockingStore {
+impl BlockingStore {
+    /// The store, what reads its attempts, the receiver that hears each commit begin, and the
+    /// sender that releases one.
+    pub fn new() -> (
+        Self,
+        BlockingProbe,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (entered, heard) = std::sync::mpsc::channel();
+        let (release_sender, release) = std::sync::mpsc::channel();
+        let attempts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let thread = Arc::new(std::sync::Mutex::new(None));
+        let store = Self {
+            inner: MemoryCommitStore::default(),
+            entered,
+            release,
+            attempts: Arc::clone(&attempts),
+            thread: Arc::clone(&thread),
+        };
+        (
+            store,
+            BlockingProbe { attempts, thread },
+            heard,
+            release_sender,
+        )
+    }
+}
+
+impl CommitStore for BlockingStore {
+    fn open(&mut self) -> Result<super::commit::Opened, super::commit::RestoreError> {
+        self.inner.open()
+    }
+
     fn commit(
-        &self,
+        &mut self,
         checkpoint: &super::commit::Checkpoint,
-        _deadline_ms: u64,
-    ) -> Result<super::commit::CommitReceipt, super::commit::CommitError> {
+        expected: super::commit::Parent,
+        poison: &std::sync::atomic::AtomicBool,
+        remaining: std::time::Duration,
+    ) -> super::commit::CommitOutcome {
         self.attempts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((checkpoint.commit.get(), checkpoint.inputs));
+            .push((checkpoint.commit().get(), checkpoint.inputs()));
+        *self
+            .thread
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::thread::current().id());
         // The test is listening; a closed channel means it has finished and nothing matters.
         let _ = self.entered.send(());
-        let _ = self
-            .release
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recv();
-        Ok(super::commit::CommitReceipt { took_ms: 0 })
+        let _ = self.release.recv();
+        self.inner.commit(checkpoint, expected, poison, remaining)
     }
 
-    fn restore(&self) -> Option<super::commit::Restored> {
-        None
+    fn pin(&mut self, generation: u64, pinned: bool) -> super::commit::PinOutcome {
+        self.inner.pin(generation, pinned)
+    }
+
+    fn load(
+        &mut self,
+        generation: u64,
+    ) -> Result<super::commit::Head, super::commit::RestoreError> {
+        self.inner.load(generation)
+    }
+
+    fn sweep(&mut self) -> super::commit::SweepOutcome {
+        self.inner.sweep()
     }
 }
 
 /// An owner whose store blocks every write until the test releases it.
 pub struct BlockingRig {
     pub handle: Arc<EngineHandle>,
-    pub store: Arc<BlockingStore>,
+    pub store: BlockingProbe,
     pub entered: std::sync::mpsc::Receiver<()>,
     pub release: std::sync::mpsc::Sender<()>,
-    pub clock: Arc<ManualClock>,
+    pub log: Arc<EventLog>,
+    /// The clock the owner measures the alarm and the fault deadline on.
+    pub storage_clock: Arc<ManualStorageClock>,
 }
 
 pub fn blocking_rig(options: &RigOptions) -> BlockingRig {
-    let (store, entered, release) = BlockingStore::new();
+    let (store, probe, entered, release) = BlockingStore::new();
     let clock = Arc::new(ManualClock::default());
+    let storage_clock = Arc::new(ManualStorageClock::default());
     let log = Arc::new(EventLog::default());
     let handle = Arc::new(
         EngineHandle::start(
             config(options),
             adapters(clock.clone(), &log),
-            store.clone(),
+            open(Box::new(store)).with_clock(storage_clock.clone()),
             Arc::clone(&log),
         )
         .expect("the owner starts"),
     );
     BlockingRig {
         handle,
-        store,
+        store: probe,
         entered,
         release,
-        clock,
+        log,
+        storage_clock,
     }
 }
 
@@ -383,13 +463,13 @@ type StoryPorts = (
 /// The story table over the dev rules owner and dice, started with the options a test chooses
 /// (held, a commit script, the J.4 seat limits).
 pub fn story_rig_options(options: RigOptions) -> Rig {
-    let store = Arc::new(ScriptedCommitStore::scripted(options.script.clone()));
-    story_rig_started(options, store, no_dice)
+    let store = ScriptControl::scripted(options.script.clone());
+    story_rig_started(options, store, no_dice).expect("the owner starts")
 }
 
 /// The story table over a store the test keeps, so a second engine can be started over the same
-/// store, as a restart of the host is.
-pub fn story_rig_on(store: Arc<ScriptedCommitStore>) -> Rig {
+/// store, as a restart of the host is. A store that holds a saved table is refused (#1957).
+pub fn story_rig_on(store: Arc<ScriptControl>) -> Result<Rig, super::setup::EngineStartError> {
     story_rig_started(RigOptions::default(), store, no_dice)
 }
 
@@ -406,15 +486,15 @@ fn no_dice(machines: &super::setup::Machines) -> StoryPorts {
 
 fn story_rig_over(ports: impl FnOnce(&super::setup::Machines) -> StoryPorts) -> Rig {
     let options = RigOptions::default();
-    let store = Arc::new(ScriptedCommitStore::scripted(Vec::new()));
-    story_rig_started(options, store, ports)
+    let store = ScriptControl::scripted(Vec::new());
+    story_rig_started(options, store, ports).expect("the owner starts")
 }
 
 fn story_rig_started(
     options: RigOptions,
-    store: Arc<ScriptedCommitStore>,
+    store: Arc<ScriptControl>,
     ports: impl FnOnce(&super::setup::Machines) -> StoryPorts,
-) -> Rig {
+) -> Result<Rig, super::setup::EngineStartError> {
     let clock = Arc::new(ManualClock::default());
     let log = Arc::new(EventLog::default());
     let story = EngineConfig {
@@ -426,24 +506,23 @@ fn story_rig_started(
     let mut adapters = adapters(clock.clone(), &log);
     adapters.rules = rules;
     adapters.dice = dice;
-    let handle = EngineHandle::start(story, adapters, store.clone(), Arc::clone(&log))
-        .expect("the owner starts");
-    Rig {
+    let handle = EngineHandle::start(story, adapters, try_opened(&store)?, Arc::clone(&log))?;
+    Ok(Rig {
         handle,
         log,
         store,
         clock,
-    }
+    })
 }
 
 /// Starts an owner over adapters the test changes first.
 pub fn rig_customised(options: RigOptions, customise: impl FnOnce(&mut Adapters)) -> Rig {
     let clock = Arc::new(ManualClock::default());
     let log = Arc::new(EventLog::default());
-    let store = Arc::new(ScriptedCommitStore::scripted(options.script.clone()));
+    let store = ScriptControl::scripted(options.script.clone());
     let mut adapters = adapters(clock.clone(), &log);
     customise(&mut adapters);
-    let handle = EngineHandle::start(config(&options), adapters, store.clone(), Arc::clone(&log))
+    let handle = EngineHandle::start(config(&options), adapters, opened(&store), Arc::clone(&log))
         .expect("the owner starts");
     Rig {
         handle,

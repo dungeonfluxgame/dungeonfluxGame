@@ -1798,6 +1798,142 @@ async fn an_away_seat_bound_to_a_half_made_hero_never_joins_the_party_a_start_be
     // DF_RUN_PLAYERS="1,3" from the runner's environment.
 }
 
+/// Two guests ready and the first starts the game: the table plays (no scenario runs).
+async fn start_game(running: &Running, first: &str, second: &str) {
+    for seat_key in [first, second] {
+        call(
+            running,
+            "POST",
+            PLAY_SEAT_ACTION,
+            Some(seat_key),
+            Some(&action(r#"{"action":"lobby","step":"ready"}"#)),
+        )
+        .await;
+    }
+    let (_, started) = call(
+        running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(first),
+        Some(&action(r#"{"action":"lobby","step":"start"}"#)),
+    )
+    .await;
+    assert_eq!(started["value"]["lobby"]["outcome"], "applied", "{started}");
+}
+
+#[tokio::test]
+async fn a_seat_that_taps_leave_in_play_keeps_its_place_loses_its_asks_and_tells_the_runner() {
+    let running = start(&STARTER_FILES).await;
+    let (stays, goes) = (key(120), key(121));
+    join_as_guest(&running, &stays, "Mara").await;
+    join_as_guest(&running, &goes, "Wren").await;
+    start_game(&running, &stays, &goes).await;
+    let ask = r#"{"to":{"seats":[2]},"prompt":"Where do you go next?","cards":[]}"#;
+    call(&running, "POST", path::ASK, None, Some(ask)).await;
+    let (_, view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&goes), None).await;
+    assert_eq!(view["value"]["ask"]["prompt"], "Where do you go next?");
+
+    let (_, left) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&goes),
+        Some(&action(r#"{"action":"lobby","step":"leave"}"#)),
+    )
+    .await;
+    assert_eq!(left["value"]["lobby"]["outcome"], "left", "{left}");
+    // The seat is still the player's: in the book, its ask gone, a word from the table shown.
+    let (_, view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&goes), None).await;
+    assert!(view["value"]["ask"].is_null(), "the ask is dropped: {view}");
+    assert!(
+        view["value"]["notice"]
+            .as_str()
+            .is_some_and(|word| word.contains("left")),
+        "{view}"
+    );
+    assert_eq!(view["value"]["players"][1]["present"], false, "{view}");
+    assert!(
+        running
+            .state
+            .seats()
+            .open()
+            .await
+            .expect("opens")
+            .books()
+            .seat_of(&KeyHash::of(&goes))
+            .is_some()
+    );
+    // The runner learns of it from the seat's inbox, once, and never gets an answer for it.
+    let inbox = r#"{"from":{"seats":[2]},"wait_ms":0}"#;
+    let told = runner_call(&running, path::INBOX, None, inbox).await;
+    assert_eq!(told["value"]["outcome"], "left", "{told}");
+    assert_eq!(told["value"]["seat"], 2, "{told}");
+    let empty = runner_call(&running, path::INBOX, None, inbox).await;
+    assert_eq!(empty["value"]["outcome"], "empty", "{empty}");
+    let log = log_text(&running);
+    assert!(log.contains("SEAT left_play seat=2 reason=tap"), "{log}");
+    assert!(
+        !log.contains("SEAT left seat=2"),
+        "not taken off the table: {log}"
+    );
+
+    // Returning restores the player.
+    call(
+        &running,
+        "POST",
+        PLAY_JOIN,
+        Some(&goes),
+        Some(r#"{"kind":"returning"}"#),
+    )
+    .await;
+    let (_, view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&stays), None).await;
+    assert_eq!(view["value"]["players"][1]["present"], true, "{view}");
+    assert!(log_text(&running).contains("SEAT returned_play seat=2"));
+}
+
+#[tokio::test]
+async fn a_seat_away_ten_minutes_in_play_has_left_and_comes_back_when_seen_again() {
+    let running = start(&STARTER_FILES).await;
+    let (stays, goes) = (key(122), key(123));
+    join_as_guest(&running, &stays, "Mara").await;
+    join_as_guest(&running, &goes, "Wren").await;
+    start_game(&running, &stays, &goes).await;
+    let now = df_table::ports::Clock::now_ms(&crate::observe::WallClock);
+    let limit = u64::try_from(crate::limits::LEAVE_AFTER.as_millis()).expect("fits");
+    // Seat 2's phone was last seen at `now`; the clock moves on by less than the limit, then by it.
+    let seen = now;
+    {
+        let mut open = running.state.seats().open().await.expect("opens");
+        open.books().touch(&KeyHash::of(&goes), seen);
+    }
+    crate::seat::presence::sweep(&running.state, seen + limit - 1)
+        .await
+        .expect("sweeps");
+    assert!(!running.state.seats().presence().has_left(2), "not yet");
+    crate::seat::presence::sweep(&running.state, seen + limit)
+        .await
+        .expect("sweeps");
+    assert!(running.state.seats().presence().has_left(2));
+    let inbox = r#"{"from":{"seats":[2]},"wait_ms":0}"#;
+    let told = runner_call(&running, path::INBOX, None, inbox).await;
+    assert_eq!(told["value"]["outcome"], "left", "{told}");
+    assert!(log_text(&running).contains("SEAT left_play seat=2 reason=idle"));
+    // Seen again: back.
+    crate::seat::presence::sweep(&running.state, seen + limit + 1_000)
+        .await
+        .expect("sweeps");
+    {
+        let mut open = running.state.seats().open().await.expect("opens");
+        open.books()
+            .touch(&KeyHash::of(&goes), seen + limit + 1_000);
+    }
+    crate::seat::presence::sweep(&running.state, seen + limit + 1_001)
+        .await
+        .expect("sweeps");
+    assert!(!running.state.seats().presence().has_left(2));
+    assert!(log_text(&running).contains("SEAT returned_play seat=2"));
+}
+
 /// A dev seat call as a runner with `token` makes it (`x-df-dev-run`), or without one.
 fn runner_request(path: &str, token: Option<&str>, body: &str) -> String {
     let token_line = token.map_or_else(String::new, |token| format!("x-df-dev-run: {token}\r\n"));
@@ -1864,4 +2000,213 @@ async fn a_runner_left_behind_by_an_earlier_host_is_refused_not_this_run() {
         log.contains("SCENARIO stale_runner route=ask token=- seats=1"),
         "{log}"
     );
+}
+
+/// F1: a seat that is held right now is never told an ordinary success. Its action is done and
+/// its bookkeeping finished, the phone is answered "withheld" (not a success), the other phones
+/// are served as before, and after the hold the seat reads as it was left.
+#[tokio::test]
+async fn a_held_seats_action_is_done_but_its_phone_is_answered_withheld_not_success() {
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use df_table::identity::SeatId;
+
+    let running = start(&STARTER_FILES).await;
+    let first = key(7);
+    join_as_guest(&running, &first, "Mara").await;
+    join_as_guest(&running, &key(8), "Danny").await;
+    let engine = running.state.engine().expect("the dev engine runs");
+    let hold = HoldKey::SeatHeld {
+        seat: SeatId::new(1),
+    };
+    engine
+        .fence(FenceUpdate::Hold { hold })
+        .await
+        .expect("applied");
+
+    let (status, answer) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&action(r#"{"action":"lobby","step":"ready"}"#)),
+    )
+    .await;
+
+    assert_eq!(status, "503", "not a success: {answer}");
+    assert_eq!(
+        answer["error"]["cause"]["error"], "applied_withheld",
+        "{answer}"
+    );
+    let (other_status, other) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&key(8)), None).await;
+    assert_eq!(
+        other_status, "200",
+        "another seat's view is not broken by the hold: {other}"
+    );
+
+    engine
+        .fence(FenceUpdate::Clear { hold })
+        .await
+        .expect("cleared");
+    let (_, own) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&first), None).await;
+    assert_eq!(
+        own["value"]["ready"], true,
+        "the action had been done: {own}"
+    );
+}
+
+/// A repeat of a request that was done is answered from what was kept, and a held or revoked seat
+/// is not given that answer either: the phone is told to wait, then gets it after the hold, and
+/// nothing is done a second time.
+#[tokio::test]
+async fn a_repeat_of_a_done_request_is_withheld_while_the_seat_is_held_and_answered_after() {
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use df_table::identity::SeatId;
+
+    let running = start(&STARTER_FILES).await;
+    let first = key(7);
+    join_as_guest(&running, &first, "Mara").await;
+    join_as_guest(&running, &key(8), "Danny").await;
+    let engine = running.state.engine().expect("the dev engine runs");
+    let ready = action(r#"{"action":"lobby","step":"ready"}"#);
+    let (status, _) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&ready),
+    )
+    .await;
+    assert_eq!(status, "200", "the first try is answered");
+    let hold = HoldKey::SeatHeld {
+        seat: SeatId::new(1),
+    };
+    engine
+        .fence(FenceUpdate::Hold { hold })
+        .await
+        .expect("applied");
+
+    let (status, answer) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&ready),
+    )
+    .await;
+    assert_eq!(
+        status, "503",
+        "the stored answer is not delivered: {answer}"
+    );
+    assert_eq!(
+        answer["error"]["cause"]["error"], "applied_withheld",
+        "{answer}"
+    );
+    // A request that did nothing is withheld as nothing happened.
+    let leave_again = action(r#"{"action":"lobby","step":"start"}"#);
+    let (_, declined) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&leave_again),
+    )
+    .await;
+    assert_ne!(
+        declined["error"]["cause"]["error"], "applied_withheld",
+        "a request that was not done is not reported as done: {declined}"
+    );
+
+    engine
+        .fence(FenceUpdate::Clear { hold })
+        .await
+        .expect("cleared");
+    let before = engine.queue_show().await.expect("readable").last_turn_seq;
+    let (status, answer) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&ready),
+    )
+    .await;
+    assert_eq!(
+        status, "200",
+        "after the hold the answer is given: {answer}"
+    );
+    let after = engine.queue_show().await.expect("readable").last_turn_seq;
+    assert_eq!(before, after, "nothing was done again");
+}
+
+/// A held guest is still at the table: the room's roster shows it present and as ready as it is,
+/// and the held seat is not dropped from what the others read.
+#[tokio::test]
+async fn a_held_seat_still_shows_present_and_ready_in_the_roster() {
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use df_table::identity::SeatId;
+
+    let running = start(&STARTER_FILES).await;
+    let first = key(7);
+    join_as_guest(&running, &first, "Mara").await;
+    let other = key(8);
+    join_as_guest(&running, &other, "Danny").await;
+    let (status, _) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&action(r#"{"action":"lobby","step":"ready"}"#)),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let engine = running.state.engine().expect("the dev engine runs");
+    engine
+        .fence(FenceUpdate::Hold {
+            hold: HoldKey::SeatHeld {
+                seat: SeatId::new(1),
+            },
+        })
+        .await
+        .expect("applied");
+
+    let (status, view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&other), None).await;
+    assert_eq!(status, "200", "{view}");
+    let players = &view["value"]["players"];
+    assert_eq!(players[0]["name"], "Mara", "{view}");
+    assert_eq!(players[0]["present"], true, "{view}");
+    assert_eq!(players[0]["ready"], true, "{view}");
+}
+
+/// F1: a held seat is given neither its view nor its welcome back, whatever else the request did:
+/// the delivery check is the last thing before the answer, and the other phones are served.
+#[tokio::test]
+async fn a_held_seat_is_given_neither_its_view_nor_its_hello_and_the_other_phone_is_served() {
+    use crate::engine::fence::{FenceUpdate, HoldKey};
+    use df_table::identity::SeatId;
+
+    let running = start(&STARTER_FILES).await;
+    let first = key(7);
+    join_as_guest(&running, &first, "Mara").await;
+    join_as_guest(&running, &key(8), "Danny").await;
+    let engine = running.state.engine().expect("the dev engine runs");
+    let hold = HoldKey::SeatHeld {
+        seat: SeatId::new(1),
+    };
+    engine
+        .fence(FenceUpdate::Hold { hold })
+        .await
+        .expect("applied");
+
+    let (view_status, view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&first), None).await;
+    assert_eq!(view_status, "503", "no view for a held seat: {view}");
+    let (hello_status, hello) = call(&running, "POST", PLAY_HELLO, Some(&first), Some("{}")).await;
+    assert_eq!(hello_status, "503", "no welcome for a held seat: {hello}");
+    let (other_status, other) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&key(8)), None).await;
+    assert_eq!(other_status, "200", "the other phone is served: {other}");
+
+    engine
+        .fence(FenceUpdate::Clear { hold })
+        .await
+        .expect("cleared");
+    let (after_status, after) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&first), None).await;
+    assert_eq!(after_status, "200", "served again after the hold: {after}");
 }

@@ -162,7 +162,7 @@ impl Workbench {
     }
 
     /// The Director itself, for a test that asks it directly as the engine will.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dev-surfaces"))]
     pub(super) fn director_mut(&mut self) -> &mut Director {
         &mut self.director
     }

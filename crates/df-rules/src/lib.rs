@@ -24,7 +24,10 @@ pub mod hero;
 pub mod local_journey;
 pub mod species;
 pub mod spells;
+pub mod srd;
 pub mod srd_equipment_prices;
+#[cfg(test)]
+mod srd_tests;
 
 mod srd_creatures;
 pub use srd_creatures::{

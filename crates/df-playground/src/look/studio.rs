@@ -9,7 +9,7 @@
 
 use crate::look::wire::{
     ControlKind, ControlValue, LockState, LookControl, LookControls, LookDetails, LookDraft,
-    LookStartOptions, LookStudioView, LookVersion, StartCard, VersionState,
+    LookStartOptions, LookStudioView, LookVersion, NoPicture, StartCard, VersionState,
 };
 use crate::overlay::Glyph;
 use crate::phone_kit::page::{
@@ -161,6 +161,34 @@ pub struct LookPage {
 
 /// The number the player knows version `id` by: its place among this hero's versions, from 1.
 /// The host's ids run on across a seat's heroes.
+/// Why no picture can be made, as the warning the studio opens with; none when one can.
+fn no_picture_block(studio: &LookStudioView) -> Option<Block> {
+    let text = match studio.no_picture? {
+        NoPicture::ServiceOff => {
+            "Pictures are switched off at this table, so your hero has no portrait yet. \
+                You can still lock in and play; your hero shows as text until a picture exists."
+        }
+        NoPicture::NoBasePose => {
+            "The table has no picture of the body for your hero's size yet, so it cannot draw \
+                you. You can still lock in and play; your hero shows as text until a picture \
+             exists."
+        }
+    };
+    Some(Block::Notice {
+        tone: PillTone::Warn,
+        text: text.to_owned(),
+    })
+}
+
+/// Why a picture button is off, in a few words: the host decided no picture can be made.
+fn no_picture_reason(reason: NoPicture) -> String {
+    match reason {
+        NoPicture::ServiceOff => "Pictures are switched off at this table.",
+        NoPicture::NoBasePose => "The table has no picture of the body for your hero's size yet.",
+    }
+    .to_owned()
+}
+
 fn number_of(studio: &LookStudioView, id: u64) -> usize {
     studio
         .versions
@@ -390,7 +418,12 @@ impl LookPage {
                     title: card.label.clone(),
                     sub: Some(card.line.clone()),
                     picture: card.picture.clone(),
-                    glyph: Some(glyph),
+                    glyph: Some(
+                        card.icon
+                            .as_deref()
+                            .and_then(Glyph::from_key)
+                            .unwrap_or(glyph),
+                    ),
                     mark: None,
                     rarity: None,
                     selected: picked == Some(card.id.as_str()),
@@ -501,6 +534,7 @@ impl LookPage {
                 picture: fresh,
                 state: StageState::Ready,
                 caption: "Your first look. Keep it, or try again?".to_owned(),
+                words: None,
             };
         }
         let failed =
@@ -526,6 +560,7 @@ impl LookPage {
             picture: kept,
             state,
             caption: caption.to_owned(),
+            words: None,
         }
     }
 
@@ -596,8 +631,16 @@ impl LookPage {
         controls: &LookControls,
         phase: LookPhase,
     ) -> LookScreen {
-        let mut blocks = vec![self.stage(studio, phase)];
+        // What stops a picture is said first, where the player is looking, not below the stage.
+        let mut blocks = Vec::new();
+        if !controls.hero_words.is_empty() {
+            blocks.push(Block::Caption {
+                text: controls.hero_words.clone(),
+            });
+        }
+        blocks.extend(no_picture_block(studio));
         blocks.extend(self.notice_block());
+        blocks.push(self.stage(studio, phase));
         blocks.extend(Self::strip(studio));
         blocks.extend(
             controls
@@ -629,25 +672,27 @@ impl LookPage {
             }
             _ => {
                 let anew = studio.kept.is_none() || self.fresh;
+                let failed = newest(studio)
+                    .is_some_and(|fresh| matches!(fresh.state, VersionState::Failed { .. }));
+                let lockable = studio.kept.is_some() || studio.no_picture.is_some() || failed;
                 let mut lock = button(
                     "Lock in",
                     ButtonKind::Secondary,
-                    (free && studio.kept.is_some()).then_some(&LookTap::LockIn),
+                    (free && lockable).then_some(&LookTap::LockIn),
                 );
-                lock.reason = studio
-                    .kept
-                    .is_none()
-                    .then(|| "Keep a picture of your hero first.".to_owned());
+                lock.reason = (!lockable).then(|| "Keep a picture of your hero first.".to_owned());
+                let mut see = button(
+                    if anew {
+                        "See my hero"
+                    } else {
+                        "Show the changes"
+                    },
+                    ButtonKind::Primary,
+                    (free && studio.no_picture.is_none()).then_some(&LookTap::Refine),
+                );
+                see.reason = studio.no_picture.map(no_picture_reason);
                 vec![
-                    button(
-                        if anew {
-                            "See my hero"
-                        } else {
-                            "Show the changes"
-                        },
-                        ButtonKind::Primary,
-                        free.then_some(&LookTap::Refine),
-                    ),
+                    see,
                     button(
                         if studio.kept.is_none() {
                             "Roll a hero"
@@ -675,6 +720,8 @@ impl LookPage {
                 portrait.clone(),
                 if sheet.is_some() {
                     "Ready. Your hero is locked in."
+                } else if studio.no_picture.is_some() {
+                    "Ready. Your hero is locked in; it shows as text until a picture exists."
                 } else {
                     "Ready. Your hero is locked in; the reference sheet comes later."
                 },
@@ -723,6 +770,11 @@ impl LookPage {
                     StageState::Generating
                 },
                 caption: caption.to_owned(),
+                words: self
+                    .controls
+                    .as_ref()
+                    .map(|controls| controls.hero_words.clone())
+                    .filter(|words| !words.is_empty()),
             }]
             .into_iter()
             .chain(pair)
@@ -877,6 +929,7 @@ impl LookPage {
                     state: StageState::Generating,
                     caption: "Opening the look studio...".to_owned(),
                     action: None,
+                    words: None,
                 }]
                 .into_iter()
                 .chain(self.notice_block())

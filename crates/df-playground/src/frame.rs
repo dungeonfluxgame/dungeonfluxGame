@@ -72,6 +72,7 @@ pub fn player_controls(reply: ControlsReply) -> ControlsReply {
     let scene = reply.scene;
     ControlsReply {
         controls: Controls {
+            show_unavailable: defaults.show_unavailable,
             show_grid: defaults.show_grid,
             show_sam: defaults.show_sam,
             zoom_limit: defaults.zoom_limit,

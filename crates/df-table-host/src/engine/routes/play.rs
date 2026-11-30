@@ -11,25 +11,34 @@
 //! it reaches the owner (its seat's view could not be read, its operation id is zero) still
 //! writes its `wire_intent` line.
 
+#[cfg(feature = "dev-surfaces")]
 use axum::body::Bytes;
+#[cfg(feature = "dev-surfaces")]
 use axum::extract::rejection::{BytesRejection, QueryRejection};
+#[cfg(feature = "dev-surfaces")]
 use axum::extract::{Query, State};
+#[cfg(feature = "dev-surfaces")]
 use axum::response::Response;
 use df_protocol::common as wire;
+#[cfg(feature = "dev-surfaces")]
 use tokio::time::Instant;
 
 use crate::engine::audit::WireIntentOutcome;
 use crate::engine::fresh_id::random_u128;
 use crate::engine::handle::EngineHandle;
-use crate::engine::machine_io::{
-    WireIntentBody, WireReceiptReport, WireViewReport, receipt_report, view_report,
-};
+use crate::engine::machine_io::WireIntentBody;
+#[cfg(feature = "dev-surfaces")]
+use crate::engine::machine_io::{WireReceiptReport, WireViewReport, receipt_report, view_report};
 use crate::engine::report::EngineError;
-use crate::engine::request::{AudienceQuery, AudienceSpec};
+#[cfg(feature = "dev-surfaces")]
+use crate::engine::request::AudienceQuery;
 
+#[cfg(feature = "dev-surfaces")]
 use super::{EngineRoutes, answer, engine};
+#[cfg(feature = "dev-surfaces")]
 use crate::dev_http::{read_body, read_query};
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn wire_view(
     State(routes): State<EngineRoutes>,
     audience_query: Result<Query<AudienceQuery>, QueryRejection>,
@@ -49,15 +58,9 @@ async fn filled_request(
     engine: &EngineHandle,
     intent: &WireIntentBody,
 ) -> Result<wire::SubmitMachineIntentRequest, EngineError> {
-    let view = engine
-        .intent_view(AudienceSpec::Seat { seat: intent.seat })
-        .await?;
-    let machine = intent.machine.clone().unwrap_or(view.machine_id);
-    let observed = intent.observed.unwrap_or_else(|| {
-        view.revision
-            .and_then(|revision| revision.sequence)
-            .unwrap_or_default()
-    });
+    let drawn_from = engine.observed(intent.seat).await?;
+    let machine = intent.machine.clone().unwrap_or(drawn_from.machine);
+    let observed = intent.observed.unwrap_or(drawn_from.revision);
     let operation = match intent.operation {
         Some(0) => return Err(EngineError::ZeroOperation),
         Some(number) => u128::from(number),
@@ -88,6 +91,7 @@ pub(crate) async fn submit_intent(
     Ok(engine.machine_intent(intent.seat, &request).await?)
 }
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn wire_intent(
     State(routes): State<EngineRoutes>,
     bytes: Result<Bytes, BytesRejection>,

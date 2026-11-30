@@ -17,10 +17,12 @@ use df_table::machine::{CarryItem, Entry, Scope, StateName, entered_event};
 use df_table::table_state::MachineHome;
 
 use crate::engine::audit::EngineAudit;
+use crate::engine::fence::FenceClaim;
 use crate::engine::report::{CommitDisposition, EngineError, ForceCause, ForceReport};
 use crate::engine::request::ForceRequest;
 
 use super::Owner;
+use super::save::WriteEnd;
 
 fn invalid_name(text: &str) -> EngineError {
     EngineError::InvalidName {
@@ -145,8 +147,9 @@ impl Owner {
         let operation = self.mint_engine_operation();
         let correlation = self.correlation_for(operation);
         let last_turn = self.queue.last_turn_seq();
-        match self.commit_world(working, 0, 0, last_turn) {
-            Ok(saved) => {
+        match self.commit_world(working, &FenceClaim::none(), 0, 0, last_turn) {
+            WriteEnd::Committed { saved, table } => {
+                self.publish_committed(*table, &saved, 0);
                 self.sink.record(&entered_event(
                     &self.committed.scope(),
                     correlation,
@@ -166,7 +169,10 @@ impl Owner {
                     },
                 })
             }
-            Err(error) => Err(refused(ForceCause::CommitFailed, error)),
+            WriteEnd::NotCommitted(cause) => Err(refused(ForceCause::CommitFailed, cause)),
+            WriteEnd::Rejected(cause) => Err(EngineError::CheckpointRejected { cause }),
+            WriteEnd::Fenced(_) => Err(closed(ForceCause::CommitFailed)),
+            WriteEnd::Faulted => Err(self.fault_error()),
         }
     }
 }

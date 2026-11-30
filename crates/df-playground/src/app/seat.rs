@@ -34,7 +34,7 @@ use super::events::action_of;
 use super::frames::{seat_link_back, seat_link_lost, wait_or_wake};
 use super::kept_in_storage;
 use super::page::{redraw_part, render};
-use super::state::{ROOT_ID, log_error, with_app_mut};
+use super::state::{ROOT_ID, log_error, with_app, with_app_mut};
 use crate::backoff::retry_delay_ms;
 use crate::dev_reply::ErrorTag;
 use crate::dev_reply::Rejection;
@@ -319,6 +319,16 @@ fn draw() {
         } else {
             screen_of(&page.machine)
         };
+        // Friends and sign-in are the development host's stand-ins for accounts: a production host
+        // has no approval to wait for and no accounts yet (#1848), so its phones are not offered
+        // either.
+        if !with_app(|app| app.dev_host == Some(true))
+            && let Some(screen) = screen.as_mut()
+        {
+            screen
+                .cards
+                .retain(|card| !matches!(card.tap, SeatTap::Friend | SeatTap::SignIn));
+        }
         if let (
             Some(picture),
             SeatState::Seated {
@@ -604,7 +614,7 @@ pub async fn say(
 /// An action that did not reach the host, whose answer was lost on the way, or that the host is
 /// still doing (`in_flight`) is sent again with the same id after the backoff's wait, or at once
 /// when the link is back (`frames::wake`), until the host answers it: a tap made while the link is
-/// down is never dropped, and the link line says why it waits. Done or refused, it is settled; an
+/// down is never dropped, and the link line says why it waits. Done or refused (but for the table's own refusal, `settles`), it is settled; an
 /// answer that cannot be read, or a request that cannot be made, is returned as it is and the
 /// action stays unsettled for a tap again.
 pub(super) async fn act(
@@ -621,13 +631,27 @@ pub(super) async fn act(
         };
         let answer = seat_call::<SeatOutcome, SeatActionErrorKind>(request).await;
         if !answer_lost(&answer) {
-            if matches!(answer, Ok(_) | Err(CallError::Refused(_))) {
+            if settles(&answer) {
                 UNSETTLED.with(|unsettled| unsettled.borrow_mut().settle(action.said()));
             }
             return answer;
         }
         failures = failures.saturating_add(1);
         wait_or_wake(retry_delay_ms(failures)).await;
+    }
+}
+
+/// Whether the host's answer ends the action: done, or refused for good. The table's own refusal
+/// (`Engine`) does not: it is also what a held or revoked seat is answered, an action the table may
+/// already have done, so the next tap of the same action is sent again with the same id and the
+/// host answers it from what it did, never does it twice.
+fn settles(answer: &Result<SeatOutcome, CallError<SeatActionErrorKind>>) -> bool {
+    match answer {
+        Ok(_) => true,
+        Err(CallError::Refused(rejection)) => {
+            rejection.kind != Some(SeatActionErrorKind::Seat(SeatErrorKind::Engine))
+        }
+        _ => false,
     }
 }
 

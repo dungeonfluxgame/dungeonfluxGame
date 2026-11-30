@@ -8,7 +8,7 @@
 //! a slot anywhere but the vitals.
 use std::fmt;
 
-use df_rules::hero::{self, HeroSheet, VitalsChange, VitalsError, plan_cast};
+use df_rules::hero::{self, HeroSheet, VitalsChange, VitalsError, plan_cast_from};
 use serde::Serialize;
 
 use super::request::CreationRouteError;
@@ -35,6 +35,11 @@ pub struct CastOutcome {
     /// How long the casting takes, with a Ritual's 10 minutes added ("Action, plus 10 minutes as
     /// a Ritual").
     pub casting_time: String,
+    /// The sheet's short key of the ability the cast used (`cha`): the granting source's own.
+    pub ability: &'static str,
+    /// What the grant restricts the cast to (Armor of Shadows: on yourself only), for the dungeon
+    /// master to hold the cast to.
+    pub restriction: Option<&'static str>,
     pub concentration: bool,
     pub range: &'static str,
     pub duration: &'static str,
@@ -57,6 +62,9 @@ pub enum CastError {
     InvalidVitals { cause: VitalsError },
     /// The creation record or the hero's vitals could not be read or kept.
     Storage { cause: IoCause },
+    /// No consumer in this build applies a cast (the dungeon master's inbox is a development
+    /// surface), so nothing is spent.
+    NotAvailable,
     /// A task stopped without an answer.
     Stopped,
     /// The creation record answered another refusal, kept as it came.
@@ -71,6 +79,7 @@ impl CastError {
             Self::UnknownHero { .. } => "unknown_hero",
             Self::InvalidVitals { .. } => "invalid_vitals",
             Self::Storage { .. } => "storage",
+            Self::NotAvailable => "not_available",
             Self::Stopped => "stopped",
             Self::Creation { cause } => cause.key(),
         }
@@ -85,6 +94,9 @@ impl fmt::Display for CastError {
             Self::InvalidVitals { cause } => write!(formatter, "{cause}"),
             Self::Storage { cause } => {
                 write!(formatter, "the hero's record could not be kept: {cause}")
+            }
+            Self::NotAvailable => {
+                formatter.write_str("casting is not available at this table yet; nothing was spent")
             }
             Self::Stopped => formatter.write_str("the cast stopped without an answer"),
             Self::Creation { cause } => write!(formatter, "{cause}"),
@@ -118,10 +130,30 @@ impl From<CreationRouteError> for CastError {
             | CreationRouteError::Started
             | CreationRouteError::SeatsNotReady { .. }
             | CreationRouteError::TooManyPicks
+            | CreationRouteError::SlotFixed { .. }
+            | CreationRouteError::PickRefused { .. }
             | CreationRouteError::LobbyDeclined { .. }
+            | CreationRouteError::CatalogChanged { .. }
+            | CreationRouteError::KitNotGiven { .. }
+            | CreationRouteError::GearKept { .. }
             | CreationRouteError::HandOffRefused
             | CreationRouteError::Seat(_)) => Self::Creation { cause },
         }
+    }
+}
+
+/// Whether this build has a consumer that applies a player's cast: the dungeon master's inbox,
+/// which only a development host serves.
+pub(crate) fn cast_consumer_ready() -> bool {
+    cfg!(feature = "dev-surfaces")
+}
+
+/// Refuses a cast, before anything is spent, when no consumer will apply it.
+pub(crate) fn require_cast_consumer(ready: bool) -> Result<(), CastError> {
+    if ready {
+        Ok(())
+    } else {
+        Err(CastError::NotAvailable)
     }
 }
 
@@ -138,12 +170,25 @@ async fn sheet_of(app: &AppState, hero: u64) -> Result<HeroSheet, CastError> {
 /// Hero `hero` casts `spell` at `level` (0 for a cantrip), as a Ritual when `as_ritual`: the
 /// rules check the spell is known and prepared (or a Ritual of the spellbook) and the slot, the
 /// slot is spent, and the outcome is answered for the dungeon master. Refused with nothing spent.
+#[cfg(all(test, feature = "dev-surfaces"))]
 pub(crate) async fn cast_spell(
     app: &AppState,
     hero: u64,
     spell: &str,
     level: u8,
     as_ritual: bool,
+) -> Result<CastOutcome, CastError> {
+    cast_spell_from(app, hero, spell, level, as_ritual, None).await
+}
+
+/// `cast_spell` for the grant of `source` (a `SpellSource` key) when the phone names one.
+pub(crate) async fn cast_spell_from(
+    app: &AppState,
+    hero: u64,
+    spell: &str,
+    level: u8,
+    as_ritual: bool,
+    source: Option<&str>,
 ) -> Result<CastOutcome, CastError> {
     let refused = |error: &CastError| {
         format!(
@@ -152,7 +197,7 @@ pub(crate) async fn cast_spell(
             error.key()
         )
     };
-    match cast(app, hero, spell, level, as_ritual).await {
+    match cast(app, hero, (spell, level, as_ritual), source).await {
         Ok(outcome) => {
             app.record_line(format!(
                 "RULES cast hero={hero} spell={} level={} ritual={} slots_left={}",
@@ -170,27 +215,39 @@ pub(crate) async fn cast_spell(
 async fn cast(
     app: &AppState,
     hero: u64,
-    spell: &str,
-    level: u8,
-    as_ritual: bool,
+    (spell, level, as_ritual): (&str, u8, bool),
+    source: Option<&str>,
 ) -> Result<CastOutcome, CastError> {
     let sheet = sheet_of(app, hero).await?;
-    let plan =
-        plan_cast(&sheet, spell, level, as_ritual).map_err(|cause| CastError::Refused { cause })?;
-    let vitals = match plan.slot {
-        Some(level) => apply_vitals(app, hero, VitalsChange::SpendSpellSlot { level }).await?,
-        None => hero_vitals(app, hero)
-            .await?
-            .ok_or(CastError::UnknownHero { hero })?,
+    let before = hero_vitals(app, hero)
+        .await?
+        .ok_or(CastError::UnknownHero { hero })?;
+    let use_left = |feature: &str| {
+        before
+            .features
+            .iter()
+            .any(|uses| uses.feature == feature && uses.left > 0)
+    };
+    let plan = plan_cast_from(&sheet, spell, level, as_ritual, source, &use_left)
+        .map_err(|cause| CastError::Refused { cause })?;
+    let vitals = match (plan.feature, plan.slot) {
+        (Some(feature), _) => {
+            let feature = feature.to_owned();
+            apply_vitals(app, hero, VitalsChange::UseFeature { feature }).await?
+        }
+        (None, Some(level)) => {
+            apply_vitals(app, hero, VitalsChange::SpendSpellSlot { level }).await?
+        }
+        (None, None) => before,
     };
     let facts = plan.spell;
     let casting_time = if plan.ritual {
         format!(
             "{}, plus {} minutes as a Ritual",
-            facts.casting_time, plan.extra_minutes
+            plan.casting_time, plan.extra_minutes
         )
     } else {
-        facts.casting_time.to_owned()
+        plan.casting_time.to_owned()
     };
     Ok(CastOutcome {
         hero,
@@ -201,6 +258,8 @@ async fn cast(
         slot_spent: plan.slot,
         slots_left: vitals.spell_slots.iter().map(|slots| slots.left).sum(),
         casting_time,
+        ability: plan.ability,
+        restriction: plan.restriction,
         concentration: facts.concentration,
         range: facts.range,
         duration: facts.duration,

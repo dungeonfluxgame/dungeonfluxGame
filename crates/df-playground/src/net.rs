@@ -196,6 +196,7 @@ impl<'a> Call<'a> {
     }
 
     /// A `POST` of JSON text already written to `address`.
+    #[cfg(feature = "studio")]
     pub fn post_text(address: &'a str, json: &str) -> Self {
         Self::of(address, Body::Json(Ok(json.to_owned())))
     }
@@ -390,6 +391,7 @@ pub async fn fetch_text(address: &str) -> Result<String, NetError> {
 }
 
 /// Posts `body` (JSON already written) to `address` and reads the answer as text.
+#[cfg(feature = "studio")]
 pub async fn post_json(address: &str, body: &str) -> Result<String, NetError> {
     text(Call::post_text(address, body)).await
 }

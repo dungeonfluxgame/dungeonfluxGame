@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = ["dev-surfaces"]
+# The password-less loopback developer API, the `df-table dev ...` verbs, the phone-link approval
+# page and the scenario runner that drives the host through them. The shipped host is built with
+# `--no-default-features`, which leaves only the player listener.
+dev-surfaces = []
+
 [lib]
 name = "df_table_host"
 path = "src/lib.rs"
@@ -32,7 +39,10 @@ df-scene-layout = { path = "../df-scene-layout" }
 df-telemetry = { path = "../df-telemetry" }
 df-types = { path = "../df-types" }
 axum = "=0.8.9"
+hyper = { version = "=1.11.1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["http1", "server-graceful", "service", "tokio"] }
 base64 = "=0.22.1"
+png = { version = "=0.18.1", default-features = false }
 prost.workspace = true
 qrcode = { version = "=0.14.1", default-features = false }
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
@@ -40,8 +50,10 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 sha2 = { version = "=0.10.9", default-features = false, features = ["std"] }
 tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "net", "time", "io-util", "io-std", "sync", "signal", "macros", "process"] }
+wasmparser = { version = "=0.252.0", default-features = false, features = ["std", "validate"] }
 
 [dev-dependencies]
 df-table = { path = "../df-table", features = ["testkit"] }
+df-rules = { path = "../df-rules", features = ["fixtures"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.1", default-features = false, features = ["test-util"] }

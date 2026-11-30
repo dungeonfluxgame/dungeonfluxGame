@@ -1,8 +1,7 @@
 //! A terminal that stops accepting output must not stop the host: the echo only queues lines for
 //! its own writer thread.
 
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use axum::http::StatusCode;

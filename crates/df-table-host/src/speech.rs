@@ -30,28 +30,52 @@
 //! `voices` and `clips` (the two stores), `cli` and `format`.
 
 mod cast;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod clips;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod format;
 pub mod limits;
 pub mod provider;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod service;
 mod voices;
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{SPEECH_USAGE, SpeechCommand, parse};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{SPEECH_USAGE, SpeechCommand, parse};
 pub use self::format::format_voiced;
 pub use self::provider::SpeechPort;
 pub use self::request::{SpeechError, SpeechFeature, Voiced};
 pub(crate) use self::routes::check_content_type;
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::router_with;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::router_with;
 pub use self::service::Speech;
 pub(crate) use self::service::sound_change;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cast_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 pub(crate) mod fixtures;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod speech_tests;

@@ -7,12 +7,14 @@
 //! judge reads. It fails only where `df-rules` refuses (a problem list), never by guessing.
 use std::collections::BTreeMap;
 
-use df_rules::hero::{HeroSheet, derive_hero, fill_build, surprise_build};
+use df_rules::hero::{
+    HeroSheet, check_choice, check_slot, derive_hero, fill_build, surprise_build,
+};
 use df_table::creation::{
     BuildDraft, BuildIssue, BuildRules, Derivation, DesignMark, HeroStart, SheetDocument,
 };
 
-use crate::adapters::{AdapterError, HeroProfile};
+use crate::adapters::{AdapterError, HeroProfile, Skill};
 
 /// The id a hero's sheet carries: the character id the check judge is asked about.
 pub(crate) fn sheet_id(hero: u64) -> String {
@@ -76,21 +78,44 @@ impl BuildRules for HeroRules {
         surprise_build(draft.picks(), pick)
     }
 
+    fn check_slot(&self, draft: &BuildDraft, slot: &str) -> Result<(), BuildIssue> {
+        check_slot(draft.picks(), slot).map_err(|problem| BuildIssue {
+            slot: problem.group,
+            sentence: problem.sentence,
+        })
+    }
+
+    fn check_choice(&self, draft: &BuildDraft, slot: &str, option: &str) -> Result<(), BuildIssue> {
+        check_choice(draft.picks(), slot, option).map_err(|problem| BuildIssue {
+            slot: problem.group,
+            sentence: problem.sentence,
+        })
+    }
+
     fn fill(
         &self,
         draft: &BuildDraft,
         pick: &mut dyn FnMut(usize) -> usize,
-    ) -> BTreeMap<String, String> {
-        fill_build(draft.picks(), draft.cleared(), pick)
+    ) -> Result<BTreeMap<String, String>, BuildIssue> {
+        fill_build(draft.picks(), draft.cleared(), pick).map_err(|problem| BuildIssue {
+            slot: problem.group,
+            sentence: problem.sentence,
+        })
     }
 }
 
 /// The check profile of a derived sheet: its scores, Proficiency Bonus and proficient skills, for
 /// the production rules adapter (`DfRulesOwner` over a `SeatRoster`).
 pub fn hero_profile(sheet: &HeroSheet) -> Result<HeroProfile, AdapterError> {
-    HeroProfile::new(
+    let profile = HeroProfile::new(
         sheet.abilities,
         sheet.proficiency_bonus,
         sheet.proficient_skills.iter().copied(),
-    )
+    )?;
+    Ok(profile.with_skill_totals(
+        sheet
+            .skills
+            .iter()
+            .filter_map(|(key, total)| Skill::from_key(key).map(|skill| (skill, *total))),
+    ))
 }

@@ -115,14 +115,22 @@ pub enum CreationErrorKind {
     NotReady,
     Started,
     TooManyPicks,
+    SlotFixed,
+    PickRefused,
     LobbyDeclined,
+    /// The hero's starting equipment could not be given yet, so the build is not ready.
+    KitNotGiven,
+    /// The hero carries things of its own, so its starting equipment does not change now.
+    GearKept,
+    /// The saved heroes were made under another catalog than this table runs.
+    CatalogChanged,
     Storage,
     Seat(SeatErrorKind),
 }
 
 impl CreationErrorKind {
     /// The creation routes' own kinds (a seat refusal is `SeatErrorKind`'s).
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 14] = [
         Self::InvalidBody,
         Self::NoHero,
         Self::SeatReady,
@@ -130,7 +138,12 @@ impl CreationErrorKind {
         Self::NotReady,
         Self::Started,
         Self::TooManyPicks,
+        Self::SlotFixed,
+        Self::PickRefused,
         Self::LobbyDeclined,
+        Self::KitNotGiven,
+        Self::GearKept,
+        Self::CatalogChanged,
         Self::Storage,
     ];
 
@@ -143,7 +156,12 @@ impl CreationErrorKind {
             Self::NotReady => "not_ready",
             Self::Started => "started",
             Self::TooManyPicks => "too_many_picks",
+            Self::SlotFixed => "slot_fixed",
+            Self::PickRefused => "pick_refused",
             Self::LobbyDeclined => "lobby_declined",
+            Self::KitNotGiven => "kit_not_given",
+            Self::GearKept => "gear_kept",
+            Self::CatalogChanged => "catalog_changed",
             Self::Storage => "storage",
             Self::Seat(kind) => kind.key(),
         }
@@ -154,11 +172,27 @@ impl CreationErrorKind {
         match self {
             Self::InvalidBody | Self::TooManyPicks => "That change could not be read. Try again.",
             Self::NoHero => "Make your hero's look first.",
+            Self::SlotFixed => {
+                "Your people and class were set with your look and cannot change here."
+            }
+            Self::PickRefused => {
+                "One of your picks does not go with the others. Change it, then try again."
+            }
             Self::SeatReady => "You are ready. Choose Not ready to change your hero.",
             Self::BuildIncomplete => "Your hero is not finished yet.",
             Self::NotReady => "You are not ready yet.",
             Self::Started => "The game has started.",
             Self::LobbyDeclined => "The table did not take that just now. Try again.",
+            Self::KitNotGiven => {
+                "Your starting equipment could not be given yet, so you are not ready. Try again."
+            }
+            Self::GearKept => {
+                "Your hero already carries things of their own, so their starting equipment \
+                 cannot change now. Choose the equipment they started with."
+            }
+            Self::CatalogChanged => {
+                "This table's saved heroes were made under other rules and cannot be used. Ask the host to open a fresh table."
+            }
             Self::Storage => "The table could not keep your hero just now. Try again.",
             Self::Seat(_) => "The table did not take that. Try again.",
         }

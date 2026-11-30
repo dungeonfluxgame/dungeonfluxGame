@@ -11,18 +11,30 @@
 //! so this is a read only. Reading order: `request` (the report and `ServicesError`), `routes`,
 //! `cli` (the grammar and the client call) and `format` (what the verb prints).
 
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 pub mod format;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{SERVICES_USAGE, Services, fetch, parse};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{SERVICES_USAGE, Services, fetch, parse};
 pub use self::format::format_services;
 pub use self::request::{
     ImageMode, ImagegenReport, LocateReport, ServicesError, ServicesReply, ServicesReport,
     SpeechReport, TextReport,
 };
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::{router, router_with};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::{router, router_with};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod services_tests;

@@ -32,20 +32,37 @@
 //!
 //! The dev CLI's `world` verbs are these routes.
 
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 mod facts;
 pub mod inventory;
 pub mod memory;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub mod quest;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub mod region;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
 mod store;
 mod town;
 mod visited;
 mod walk_note;
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{WorldCommand, parse};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{WorldCommand, parse};
 pub(crate) use self::inventory::logged_id;
 pub use self::inventory::{
     CoinPrice, DealRecord, DealState, GainSource, Inventory, InventoryApplied, InventoryChange,
@@ -58,7 +75,10 @@ pub(crate) use self::quest::clear_quests;
 pub use self::quest::{Quest, QuestRecord, QuestStanding, quests_of};
 pub use self::region::{Region, region_of};
 pub use self::request::WorldError;
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::router_with;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::router_with;
 pub use self::town::{Town, TownView, end_town, seed_town, town_of};
 pub use self::visited::{Visited, visited_of};
 pub use self::walk_note::{WalkNoted, WalkOutcome, WalkStageNote};
@@ -67,15 +87,15 @@ use df_content::world_bible::clamp_quote;
 
 use crate::state::AppState;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod inventory_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod memory_tests;
 #[cfg(test)]
 mod quest_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod town_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod world_tests;
 
 /// What the persona prompts take from the bible: the facts of the active place, and the voice

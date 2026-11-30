@@ -213,29 +213,128 @@ impl EngineAudit {
             Self::Committed {
                 commit,
                 revision,
+                generation,
                 inputs,
                 bytes,
                 ms,
+                build_ms,
                 policy,
             } => Parts::new("commit.applied", "applied")
                 .field("commit", whole(*commit))
                 .field("revision", whole(*revision))
+                .field("generation", whole(*generation))
                 .field("inputs", whole(*inputs))
                 .field("bytes", whole(*bytes))
                 .field("ms", whole(*ms))
+                .field("build_ms", whole(*build_ms))
                 .field("policy", text(policy)),
             Self::NothingToCommit { inputs } => {
                 Parts::new("commit.none", "none").field("inputs", whole(*inputs))
             }
             Self::CommitFailed {
                 inputs,
-                error,
+                cause,
                 discarded_events,
             } => Parts::new("commit.failed", "failed")
                 .severity(RecordSeverity::Error)
                 .field("inputs", whole(*inputs))
-                .field("cause", text(error.key()))
+                .field("cause", text(cause.key()))
                 .field("discarded_events", whole(*discarded_events)),
+            Self::CommitRejected { inputs, cause } => Parts::new("commit.rejected", "rejected")
+                .severity(RecordSeverity::Error)
+                .field("inputs", whole(*inputs))
+                .field("cause", text(cause.key())),
+            Self::CommitAlarm { attempt, waited_ms } => Parts::new("commit.alarm", "alarm")
+                .severity(RecordSeverity::Warn)
+                .field("attempt", whole(*attempt))
+                .field("waited_ms", whole(*waited_ms)),
+            Self::CommitFault {
+                attempt,
+                class,
+                cause,
+                detail,
+            } => {
+                let mut parts = Parts::new("commit.fault", "fault")
+                    .severity(RecordSeverity::Error)
+                    .field("attempt", whole(*attempt))
+                    .field("class", text(class.key()))
+                    .field("cause", text(cause));
+                if let Some(step) = detail.step {
+                    parts = parts.field("step", text(step));
+                }
+                if let Some(store_cause) = detail.store_cause {
+                    parts = parts.field("store_cause", text(store_cause));
+                }
+                parts
+            }
+            Self::CommitLateAnswer { attempt, outcome } => {
+                Parts::new("commit.late_answer", "late_answer")
+                    .severity(RecordSeverity::Warn)
+                    .field("attempt", whole(*attempt))
+                    .field("outcome", text(outcome))
+            }
+            Self::CommitSuperseded { operation, verdict } => {
+                Parts::new("commit.superseded", "superseded")
+                    .operation(operation.to_string())
+                    .field("verdict", text(verdict))
+            }
+            Self::CommitHeld { operation, keys } => Parts::new("commit.held", "held")
+                .operation(operation.to_string())
+                .field("keys", whole(*keys)),
+            Self::CommitParkFull { operation } => Parts::new("commit.park_full", "park_full")
+                .severity(RecordSeverity::Warn)
+                .operation(operation.to_string()),
+            Self::FenceUpdated { update, key, value } => {
+                let parts = Parts::new("fence.update", "update")
+                    .field("update", text(update))
+                    .field("key", text(key));
+                match value {
+                    Some(value) => parts.field("value", whole(*value)),
+                    None => parts,
+                }
+            }
+            Self::StoreOpened {
+                outcome,
+                generation,
+                durability,
+                open_ms,
+            } => Parts::new("store.opened", "opened")
+                .field("outcome", text(outcome))
+                .field("generation", whole(*generation))
+                .field("durability", text(durability))
+                .field("open_ms", whole(*open_ms)),
+            Self::StoreSwept {
+                generation,
+                deleted,
+                kept,
+                more,
+            } => Parts::new("store.swept", "swept")
+                .field("generation", whole(*generation))
+                .field("deleted", whole(*deleted))
+                .field("kept", whole(*kept))
+                .field("more", AttributeValue::Flag(*more)),
+            Self::StoreSweepFailed { generation, cause } => {
+                Parts::new("store.sweep_failed", "sweep_failed")
+                    .severity(RecordSeverity::Warn)
+                    .field("generation", whole(*generation))
+                    .field("cause", text(cause.key()))
+            }
+            Self::StoreChainCut { generation, cause } => Parts::new("store.chain_cut", "chain_cut")
+                .severity(RecordSeverity::Warn)
+                .field("generation", whole(*generation))
+                .field("cause", text(cause.key())),
+            Self::HostEngineEnded { cause, exit } => {
+                Parts::new("host.engine_ended", "engine_ended")
+                    .severity(RecordSeverity::Error)
+                    .field("cause", text(cause))
+                    .field("exit", whole(*exit))
+            }
+            Self::StorePinExpired {
+                generation,
+                version,
+            } => Parts::new("store.pin_expired", "pin_expired")
+                .field("generation", whole(*generation))
+                .field("version", whole(*version)),
             Self::BackingOff {
                 operation,
                 retry_after_ms,

@@ -8,6 +8,7 @@
 //! at either level. The level is an atomic of each sink, so it changes without the owner thread
 //! and also while the engine is not running.
 
+#[cfg(feature = "dev-surfaces")]
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -52,6 +53,7 @@ pub(super) async fn events_level(State(routes): State<EngineRoutes>) -> Response
     answer(&routes, "events_level", started, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn events_level_set(
     State(routes): State<EngineRoutes>,
     bytes: Result<Bytes, BytesRejection>,

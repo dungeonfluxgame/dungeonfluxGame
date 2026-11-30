@@ -68,11 +68,11 @@ impl BuildRules for FakeRules {
         &self,
         draft: &BuildDraft,
         pick: &mut dyn FnMut(usize) -> usize,
-    ) -> BTreeMap<String, String> {
+    ) -> Result<BTreeMap<String, String>, BuildIssue> {
         if draft.picks().contains_key("background") {
-            return draft.picks().clone();
+            return Ok(draft.picks().clone());
         }
-        self.surprise(draft, pick)
+        Ok(self.surprise(draft, pick))
     }
 }
 
@@ -364,4 +364,281 @@ fn a_build_belongs_to_its_hero_across_a_change_of_hero_a_leave_and_the_next_star
     );
     // Bran's build was a draft only: it is not kept when his seat leaves.
     assert!(creation.build_of(7).is_none());
+}
+
+#[test]
+fn the_species_and_class_the_look_studio_fixed_cannot_change_in_the_build() {
+    let mut table = CreationTable::enter(&lobby_hand_off()).expect("enters");
+    table
+        .begin(seat(1), hero(11, "Mara Vell", "fighter"), &FakeRules)
+        .expect("begins");
+    // The draft starts from the hero's own species and class.
+    let picks = table.seat(seat(1)).expect("seated").draft.picks().clone();
+    assert_eq!(picks.get("species").map(String::as_str), Some("human"));
+    assert_eq!(picks.get("class").map(String::as_str), Some("fighter"));
+    // Another species or class, or taking either back, is refused and changes nothing.
+    for (slot, option) in [("species", "dwarf"), ("class", "wizard")] {
+        assert_eq!(
+            table.choose(seat(1), slot, option, &FakeRules),
+            Err(CreationError::SlotFixed {
+                slot: slot.to_owned()
+            })
+        );
+    }
+    assert_eq!(
+        table.clear(seat(1), "class", &FakeRules),
+        Err(CreationError::SlotFixed {
+            slot: "class".to_owned()
+        })
+    );
+    // Choosing the same one again is no change, and a fill never replaces them.
+    table
+        .choose(seat(1), "species", "human", &FakeRules)
+        .expect("the same species");
+    table.fill(seat(1), &FakeRules, &mut |_| 0).expect("fills");
+    let after = table.seat(seat(1)).expect("seated").draft.picks().clone();
+    assert_eq!(after.get("species").map(String::as_str), Some("human"));
+    assert_eq!(after.get("class").map(String::as_str), Some("fighter"));
+}
+
+/// Rules whose fill refuses the player's pick instead of replacing it.
+struct RefusingFillRules;
+
+impl BuildRules for RefusingFillRules {
+    fn derive(&self, hero: &HeroStart, draft: &BuildDraft) -> Derivation {
+        FakeRules.derive(hero, draft)
+    }
+
+    fn surprise(
+        &self,
+        draft: &BuildDraft,
+        pick: &mut dyn FnMut(usize) -> usize,
+    ) -> BTreeMap<String, String> {
+        FakeRules.surprise(draft, pick)
+    }
+
+    fn fill(
+        &self,
+        _draft: &BuildDraft,
+        _pick: &mut dyn FnMut(usize) -> usize,
+    ) -> Result<BTreeMap<String, String>, BuildIssue> {
+        Err(BuildIssue {
+            slot: Some("class-skill-1".to_owned()),
+            sentence: "arcana is already a proficiency; pick a different skill.".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn a_fill_the_rules_refuse_leaves_the_draft_as_it_was_and_names_the_refusal() {
+    let mut table = CreationTable::enter(&lobby_hand_off()).expect("enters");
+    table
+        .begin(seat(1), hero(11, "Mara", "fighter"), &FakeRules)
+        .expect("begins");
+    let before = table.clone();
+    let refused = table.fill(seat(1), &RefusingFillRules, &mut |_| 0);
+    assert_eq!(
+        refused,
+        Err(CreationError::PickRefused {
+            slot: Some("class-skill-1".to_owned()),
+            sentence: "arcana is already a proficiency; pick a different skill.".to_owned(),
+        })
+    );
+    assert_eq!(table, before);
+}
+
+/// Rules that find every build short of a pick the older rules did not ask for.
+struct StricterRules;
+
+impl BuildRules for StricterRules {
+    fn derive(&self, hero: &HeroStart, draft: &BuildDraft) -> Derivation {
+        if draft.picks().contains_key("mastery-3") {
+            return FakeRules.derive(hero, draft);
+        }
+        Derivation::Incomplete {
+            issues: vec![BuildIssue {
+                slot: Some("mastery-3".to_owned()),
+                sentence: "Nothing is picked for Weapon Mastery.".to_owned(),
+            }],
+        }
+    }
+
+    fn surprise(
+        &self,
+        draft: &BuildDraft,
+        pick: &mut dyn FnMut(usize) -> usize,
+    ) -> BTreeMap<String, String> {
+        FakeRules.surprise(draft, pick)
+    }
+
+    fn fill(
+        &self,
+        draft: &BuildDraft,
+        pick: &mut dyn FnMut(usize) -> usize,
+    ) -> Result<BTreeMap<String, String>, BuildIssue> {
+        FakeRules.fill(draft, pick)
+    }
+}
+
+#[test]
+fn a_saved_build_the_newer_rules_refuse_is_not_ready_any_more() {
+    let mut table = CreationTable::enter(&lobby_hand_off()).expect("enters");
+    table
+        .begin(seat(1), hero(11, "Mara Vell", "fighter"), &FakeRules)
+        .expect("begins");
+    table
+        .choose(seat(1), "background", "soldier", &FakeRules)
+        .expect("chooses");
+    table.submit(seat(1)).expect("submits");
+    assert_eq!(
+        table.seat(seat(1)).expect("seated").state,
+        SeatCreationState::Ready
+    );
+    assert_eq!(table.revalidate(&FakeRules), 0);
+    assert_eq!(table.revalidate(&StricterRules), 1);
+    let seat = table.seat(seat(1)).expect("seated");
+    assert_eq!(seat.state, SeatCreationState::Drafting);
+    assert!(matches!(
+        &seat.derivation,
+        Some(Derivation::Incomplete { issues }) if issues[0].slot.as_deref() == Some("mastery-3")
+    ));
+}
+
+#[test]
+fn a_build_kept_from_the_last_day_is_derived_again_before_it_is_taken_up_ready() {
+    let mut table = CreationTable::enter(&lobby_hand_off()).expect("enters");
+    table.leave(seat(2));
+    table
+        .begin(seat(1), hero(11, "Mara Vell", "fighter"), &FakeRules)
+        .expect("begins");
+    table
+        .choose(seat(1), "background", "soldier", &FakeRules)
+        .expect("chooses");
+    assert_eq!(
+        table.first_not_ready(),
+        Some(seat(1)),
+        "a draft is not ready"
+    );
+    table.submit(seat(1)).expect("submits");
+    assert_eq!(table.first_not_ready(), None);
+    table.start().expect("starts");
+    assert!(table.reopen_for_next());
+    assert_eq!(table.revalidate(&StricterRules), 1);
+    let (back, _) = table
+        .take_up(seat(1), hero(11, "Mara Vell", "fighter"), &StricterRules)
+        .expect("takes up")
+        .expect("the hero changes the seat");
+    assert_eq!(
+        back.to,
+        Some(SeatCreationState::Drafting),
+        "never taken up Ready on a sheet the rules no longer give"
+    );
+    assert_eq!(table.first_not_ready(), Some(seat(1)));
+}
+
+/// Rules that refuse every explicit choice.
+struct RefusingChoiceRules;
+
+impl BuildRules for RefusingChoiceRules {
+    fn derive(&self, hero: &HeroStart, draft: &BuildDraft) -> Derivation {
+        FakeRules.derive(hero, draft)
+    }
+
+    fn surprise(
+        &self,
+        draft: &BuildDraft,
+        pick: &mut dyn FnMut(usize) -> usize,
+    ) -> BTreeMap<String, String> {
+        FakeRules.surprise(draft, pick)
+    }
+
+    fn check_slot(&self, _draft: &BuildDraft, slot: &str) -> Result<(), BuildIssue> {
+        Err(BuildIssue {
+            slot: Some(slot.to_owned()),
+            sentence: format!("\"{slot}\" is not a choice this build asks for."),
+        })
+    }
+
+    fn check_choice(
+        &self,
+        _draft: &BuildDraft,
+        slot: &str,
+        option: &str,
+    ) -> Result<(), BuildIssue> {
+        Err(BuildIssue {
+            slot: Some(slot.to_owned()),
+            sentence: format!("\"{option}\" is not an option here."),
+        })
+    }
+
+    fn fill(
+        &self,
+        draft: &BuildDraft,
+        pick: &mut dyn FnMut(usize) -> usize,
+    ) -> Result<BTreeMap<String, String>, BuildIssue> {
+        FakeRules.fill(draft, pick)
+    }
+}
+
+#[test]
+fn a_choice_the_rules_refuse_is_never_stored_for_a_fill_to_replace() {
+    let mut table = CreationTable::enter(&lobby_hand_off()).expect("enters");
+    table
+        .begin(seat(1), hero(11, "Mara", "fighter"), &FakeRules)
+        .expect("begins");
+    let before = table.clone();
+    let refused = table.choose(
+        seat(1),
+        "cantrip-1",
+        "no-such-cantrip",
+        &RefusingChoiceRules,
+    );
+    assert_eq!(
+        refused,
+        Err(CreationError::PickRefused {
+            slot: Some("cantrip-1".to_owned()),
+            sentence: "\"no-such-cantrip\" is not an option here.".to_owned(),
+        })
+    );
+    assert_eq!(table, before);
+}
+
+#[test]
+fn taking_back_a_slot_the_rules_do_not_ask_for_is_refused_and_never_kept() {
+    let mut table = CreationTable::enter(&lobby_hand_off()).expect("enters");
+    table
+        .begin(seat(1), hero(11, "Mara", "fighter"), &FakeRules)
+        .expect("begins");
+    let before = table.clone();
+    let refused = table.clear(seat(1), "no-such-slot", &RefusingChoiceRules);
+    assert_eq!(
+        refused,
+        Err(CreationError::PickRefused {
+            slot: Some("no-such-slot".to_owned()),
+            sentence: "\"no-such-slot\" is not a choice this build asks for.".to_owned(),
+        })
+    );
+    assert_eq!(table, before, "the cleared set did not grow");
+}
+
+#[test]
+fn a_table_the_lobby_start_has_claimed_is_not_reopened_by_a_gathering_lobby() {
+    let mut table = CreationTable::enter(&lobby_hand_off()).expect("enters");
+    table.leave(seat(2));
+    table
+        .begin(seat(1), hero(11, "Mara Vell", "fighter"), &FakeRules)
+        .expect("begins");
+    table
+        .choose(seat(1), "background", "soldier", &FakeRules)
+        .expect("chooses");
+    table.submit(seat(1)).expect("submits");
+    table.start().expect("starts");
+    table.set_claimed(1_000);
+    assert!(!table.claim_expired(1_500, 1_000));
+    assert!(table.claim_expired(2_500, 1_000));
+    assert!(!table.reopen_for_next(), "claimed: it stays");
+    assert!(table.is_started());
+    // The lobby committed: the claim ends and a later gathering reopens the table.
+    table.end_claim();
+    assert!(table.reopen_for_next());
 }

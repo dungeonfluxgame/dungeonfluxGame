@@ -2,6 +2,10 @@
 //! deadline, and only the seat's tap rolls it; a seat that leaves withdraws it unrolled. A
 //! character no seat plays rolls at once, as before.
 //!
+//! A player who leaves the game (a Leave tap, or away for `LEAVE_AFTER`) withdraws the roll at
+//! once,
+//! and nobody rolls for them.
+//!
 //! TODO(DEV-12): two check runs asked at once take the table's turn one after the other.
 
 use std::sync::Arc;
@@ -17,6 +21,9 @@ use super::request::{CheckRun, CheckRunRequest, Initiator};
 use super::routes::CheckRoutes;
 use crate::seat::book::Holder;
 use crate::seat::key::KeyHash;
+use crate::seat::{presence, table};
+use df_table::lobby::LobbyAction;
+use df_table::ports::Clock;
 
 fn answers() -> Vec<serde_json::Value> {
     let line = line_answer("The rock is cold.", "The ledge holds.");
@@ -39,7 +46,13 @@ async fn seat_the_warrior(table: &Table) {
     let mut open = table.app().seats().open().await.unwrap();
     let books = open.books();
     let key = KeyHash::of("seat-key-for-the-pending-roll-test");
-    books.seat(&key, 2, Holder::Guest, "Ann", 0);
+    books.seat(
+        &key,
+        2,
+        Holder::Guest,
+        "Ann",
+        crate::observe::WallClock.now_ms(),
+    );
     let card = books.add_hero(2, "Corwen", "human", "fighter").unwrap();
     books.choose_hero(&key, card.id).unwrap();
     books.bind_persona(2, Some(WARRIOR)).unwrap();
@@ -167,5 +180,87 @@ async fn a_character_no_seat_plays_is_rolled_at_once() {
     assert_eq!(
         routes.pending.answer(2, "any"),
         Err(PendingRollError::NoPendingRoll { seat: 2 })
+    );
+}
+
+/// The table plays: seat 2 sits down, is ready and starts the game.
+async fn start_play(table: &Table) {
+    let engine = table.app().engine().expect("the engine runs");
+    table::sit_down(engine, 2).await.expect("sits down");
+    for step in [LobbyAction::Ready, LobbyAction::Start] {
+        table::act(engine, 2, step).await.expect("steps");
+    }
+}
+
+fn now_ms() -> u64 {
+    crate::observe::WallClock.now_ms()
+}
+
+/// Runs a check for the seat's hero while `leave` waits for its roll to be called, then acts.
+async fn run_while<Leave, Left>(
+    table: &Table,
+    routes: &CheckRoutes,
+    leave: Leave,
+) -> Result<CheckRun, super::request::CheckRouteError>
+where
+    Leave: FnOnce() -> Left,
+    Left: std::future::Future<Output = ()>,
+{
+    let clock = VirtualClock::over(table.app());
+    let asked = request();
+    let act = async {
+        while routes.pending.of(2).is_none() {
+            tokio::task::yield_now().await;
+        }
+        leave().await;
+    };
+    let (run, ()) = tokio::join!(run_check(routes, &clock, &asked), act);
+    run
+}
+
+#[tokio::test]
+async fn a_seat_that_taps_leave_in_play_withdraws_its_roll_at_once_and_nobody_rolls_for_it() {
+    let table = table([answers(), answers()].concat()).await;
+    seat_the_warrior(&table).await;
+    start_play(&table).await;
+    // The watch is long: only the tap's own wake can end the wait.
+    let app = Arc::clone(table.app());
+    let routes = Arc::new(routes_over(&table, dice_showing(&[14])));
+    app.set_check_rolls(Arc::clone(&routes));
+    let run = run_while(&table, &routes, || async {
+        presence::leave_play(&app, 2, now_ms())
+            .await
+            .expect("leaves");
+    })
+    .await;
+    let Err(refused) = run else {
+        panic!("a check whose roller left was rolled");
+    };
+    assert!(refused.to_string().contains("nobody rolls"), "{refused}");
+    let withdrawn = table.lines_starting_with("CHECK roll_withdrawn");
+    assert!(withdrawn[0].contains("seat=2") && withdrawn[0].contains("reason=seat_left"));
+    assert!(table.lines_starting_with("CHECK rolled").is_empty());
+    assert!(table.lines_starting_with("CHECK roll_waited ").is_empty());
+    assert_eq!(routes.pending.of(2), None);
+    assert!(
+        table
+            .lines_starting_with("SEAT left_play seat=2 reason=tap")
+            .len()
+            == 1
+    );
+    assert!(app.seats().presence().has_left(2));
+    // The seat is still the player's, and the next call for its hero is not asked of it either.
+    let seated = app.seats().open().await.unwrap().books().records().len();
+    assert_eq!(seated, 1);
+    let clock = VirtualClock::over(table.app());
+    assert!(run_check(&routes, &clock, &request()).await.is_err());
+    assert_eq!(table.lines_starting_with("CHECK roll_withdrawn").len(), 2);
+    assert!(table.lines_starting_with("CHECK rolled").is_empty());
+    // Rejoining restores the player; the next roll waits for their tap again.
+    presence::returned(&app, 2);
+    assert!(!app.seats().presence().has_left(2));
+    assert_eq!(
+        table.lines_starting_with("SEAT returned_play seat=2").len(),
+        1
     );
 }

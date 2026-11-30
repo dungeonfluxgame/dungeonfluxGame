@@ -188,3 +188,64 @@ async fn the_same_check_again_at_the_same_place_reaches_the_judge_as_already_rol
     let told = table.facts_of(3);
     assert_eq!(told["already_checked"][0]["skill"], "athletics", "{told}");
 }
+
+#[tokio::test]
+async fn a_thaumaturge_clerics_live_arcana_roll_adds_the_sheets_wisdom_bonus() {
+    // The sheet the phone's roll reads is the derived one, read as the route reads it: its Arcana
+    // total holds the Thaumaturge's Wisdom bonus, which the roll must add (SRD 5.2.1 p. 53).
+    let picks: std::collections::BTreeMap<String, String> = [
+        ("species", "dwarf"),
+        ("class", "cleric"),
+        ("background", "sage"),
+        ("divine-order", "thaumaturge"),
+    ]
+    .into_iter()
+    .map(|(slot, option)| (slot.to_owned(), option.to_owned()))
+    .collect();
+    let picks = df_rules::hero::fill_build(&picks, &Default::default(), &mut |count| count / 2)
+        .expect("a legal fill");
+    let derived = df_rules::hero::derive_hero(&sheet().id, "Brin", &picks).expect("a legal build");
+    let total = derived.skills["arcana"];
+    let file = serde_json::to_value(&derived).expect("the sheet writes");
+    let sheet = super::sheet::read_sheet(&file.to_string()).expect("the route reads the sheet");
+    assert_eq!(sheet.skill_totals[&df_rules::roll::Skill::Arcana], total);
+    let mut answer = athletics_answer();
+    answer["ability"] = json!("intelligence");
+    answer["skill"] = json!("arcana");
+    let table = table(vec![
+        narrator(answer, "narrator_obstacle"),
+        line_answer("The sigil hums.", "You read it."),
+        line_answer("The sigil hums.", "You read it."),
+    ])
+    .await;
+    let routes = routes_over(&table, dice_showing(&[10]));
+    let clock = VirtualClock::over(table.app());
+    let ask = SeatRoll {
+        check: SeatCheck::Skill {
+            skill: "arcana".to_owned(),
+        },
+        about: None,
+    };
+    let rolled = roll_for_seat(&routes, &clock, (3, sheet), &ask)
+        .await
+        .expect("the roll runs");
+    let SeatRolled::Rolled {
+        roll,
+        modifier,
+        total: rolled_total,
+        ..
+    } = rolled
+    else {
+        panic!("a roll was made");
+    };
+    assert_eq!(i16::from(total), i16::try_from(modifier).unwrap());
+    assert_eq!(rolled_total, roll + modifier);
+    assert!(
+        derived
+            .proficient_skills
+            .contains(&df_rules::roll::Skill::Arcana)
+    );
+    let without_the_order =
+        i32::from(derived.ability_modifiers.intelligence) + i32::from(derived.proficiency_bonus);
+    assert!(modifier > without_the_order, "the order's bonus is added");
+}

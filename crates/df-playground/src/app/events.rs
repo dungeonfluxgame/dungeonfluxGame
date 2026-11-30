@@ -2,17 +2,23 @@
 //! loads or fails.
 
 use wasm_bindgen::JsCast;
+#[cfg(feature = "studio")]
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, Event, HtmlImageElement, HtmlSelectElement};
 
+#[cfg(feature = "studio")]
 use super::frames::send_change;
 use super::page::{on_animation_end, on_animation_start, place_bubbles, render};
+#[cfg(feature = "studio")]
 use super::report::schedule_report;
 use super::sound;
+#[cfg(feature = "studio")]
 use super::state::with_app;
 use super::voice;
 use crate::audio;
+#[cfg(feature = "studio")]
 use crate::controls::{ControlsChange, Device, Switch};
+#[cfg(feature = "studio")]
 use crate::copy::ReadingPace;
 use crate::page_log;
 use crate::timeline::ErrorSource;
@@ -30,6 +36,7 @@ pub(super) fn action_of(event: &Event) -> Option<(Element, String)> {
 pub fn note_gesture() {
     if audio::unlock() {
         render();
+        #[cfg(feature = "studio")]
         schedule_report();
     }
 }
@@ -51,6 +58,7 @@ pub fn on_input(event: &Event) {
 /// The page was hidden or shown. Shown again, it asks the host at once (`frames::wake`).
 pub fn on_visibility_change() {
     voice::on_visibility_change();
+    #[cfg(feature = "studio")]
     super::toolbar::refresh_plate();
     let shown = web_sys::window()
         .and_then(|window| window.document())
@@ -76,6 +84,7 @@ pub fn on_media_event(event: &Event, failed: bool) {
             ErrorSource::Asset,
             &format!("dice picture '{die}' did not load"),
         );
+        #[cfg(feature = "studio")]
         schedule_report();
         return;
     }
@@ -94,6 +103,7 @@ pub fn on_media_event(event: &Event, failed: bool) {
         // A speaker's portrait can change the size of the bubble that holds it.
         place_bubbles();
     }
+    #[cfg(feature = "studio")]
     schedule_report();
 }
 
@@ -112,18 +122,24 @@ pub fn on_click(event: &Event) {
     if super::pages::dispatch(&action) {
         return;
     }
-    if voice::on_action(&action) {
-        return;
+    let handled = voice::on_action(&action);
+    // The studio's controls change what the development host shows; the release client has none.
+    #[cfg(feature = "studio")]
+    if !handled {
+        let change = with_app(|app| match action.split_once(':') {
+            Some(("device", key)) => Device::from_key(key).map(ControlsChange::Device),
+            Some(("pace", key)) => ReadingPace::from_key(key).map(ControlsChange::Pace),
+            Some(("toggle", key)) => {
+                Switch::from_key(key).map(|switch| switch.toggled(&app.controls))
+            }
+            _ => None,
+        });
+        if let Some(change) = change {
+            spawn_local(send_change(change));
+        }
     }
-    let change = with_app(|app| match action.split_once(':') {
-        Some(("device", key)) => Device::from_key(key).map(ControlsChange::Device),
-        Some(("pace", key)) => ReadingPace::from_key(key).map(ControlsChange::Pace),
-        Some(("toggle", key)) => Switch::from_key(key).map(|switch| switch.toggled(&app.controls)),
-        _ => None,
-    });
-    if let Some(change) = change {
-        spawn_local(send_change(change));
-    }
+    #[cfg(not(feature = "studio"))]
+    let _ = handled;
 }
 
 pub fn on_change(event: &Event) {
@@ -137,17 +153,13 @@ pub fn on_change(event: &Event) {
         return;
     };
     let value = select.value();
-    if action == "talk-to" {
-        voice::select(value);
-        return;
-    }
-    let change = match action.as_str() {
-        "fixture" => Some(ControlsChange::Fixture(value)),
-        "status" => Some(ControlsChange::Status(value)),
-        _ => None,
-    };
-    if let Some(change) = change {
-        spawn_local(send_change(change));
+    match action.as_str() {
+        "talk-to" => voice::select(value),
+        #[cfg(feature = "studio")]
+        "fixture" => spawn_local(send_change(ControlsChange::Fixture(value))),
+        #[cfg(feature = "studio")]
+        "status" => spawn_local(send_change(ControlsChange::Status(value))),
+        _ => {}
     }
 }
 

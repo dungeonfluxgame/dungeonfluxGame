@@ -63,6 +63,7 @@ pub(crate) fn mp4_version_one(timescale: u32, units: u64) -> Vec<u8> {
 /// The start of an mp4 that is `total_bytes` long: a one-second video and the header of an `mdat`
 /// box that covers the rest of the file. The rest is padding; a file of this size is this prefix
 /// followed by zeros, so a sparse file can stand for it.
+#[cfg(feature = "dev-surfaces")]
 pub(crate) fn mp4_of_size_prefix(total_bytes: usize) -> Vec<u8> {
     let mut bytes = mp4_of_seconds(1);
     let padding = total_bytes
@@ -75,6 +76,7 @@ pub(crate) fn mp4_of_size_prefix(total_bytes: usize) -> Vec<u8> {
 }
 
 /// An mp4 that is `total_bytes` long: a one-second video followed by an `mdat` box of padding.
+#[cfg(feature = "dev-surfaces")]
 pub(crate) fn mp4_of_size(total_bytes: usize) -> Vec<u8> {
     let mut bytes = mp4_of_size_prefix(total_bytes);
     bytes.resize(total_bytes, 0);

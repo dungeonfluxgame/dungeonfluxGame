@@ -140,12 +140,22 @@ impl SharedPathCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedPathError {
     pub cause: SharedPathCause,
+    /// Records the producer refused over the run (a full queue, a closed sink): lost.
+    pub refused: u64,
+    /// Admitted records whose receipt failed, found while running or at the stop: lost.
+    pub receipt_failures: u64,
 }
 
 impl SharedPathError {
     fn of(error: &TelemetryError) -> Self {
+        Self::caused(SharedPathCause::of(error))
+    }
+
+    fn caused(cause: SharedPathCause) -> Self {
         Self {
-            cause: SharedPathCause::of(error),
+            cause,
+            refused: 0,
+            receipt_failures: 0,
         }
     }
 }
@@ -154,8 +164,13 @@ impl fmt::Display for SharedPathError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "the telemetry store's shared path is unavailable ({})",
-            self.cause.key()
+            concat!(
+                "the telemetry store's shared path is unavailable ",
+                "({}; {} records refused, {} receipts failed)"
+            ),
+            self.cause.key(),
+            self.refused,
+            self.receipt_failures
         )
     }
 }
@@ -228,9 +243,8 @@ impl ComposedSharedPath {
     /// Opens (creating it) the store at `root` and the host's producer onto it. It does disk
     /// work, so an async caller runs it in `spawn_blocking`.
     pub fn open(root: &Path) -> Result<Self, SharedPathError> {
-        let root = std::path::absolute(root).map_err(|_| SharedPathError {
-            cause: SharedPathCause::ForeignRoot,
-        })?;
+        let root = std::path::absolute(root)
+            .map_err(|_| SharedPathError::caused(SharedPathCause::ForeignRoot))?;
         let store = Store::open_configured(&root, TelemetryLimits::default())
             .map_err(|error| SharedPathError::of(&error))?;
         let version = concat!("df-table-host-", env!("CARGO_PKG_VERSION"));
@@ -241,9 +255,7 @@ impl ComposedSharedPath {
             Some("df-table-host-telemetry-v1"),
             Some("not-applicable"),
         )
-        .map_err(|_| SharedPathError {
-            cause: SharedPathCause::InvalidConfiguration,
-        })?;
+        .map_err(|_| SharedPathError::caused(SharedPathCause::InvalidConfiguration))?;
         let producer = NativeProducer::for_service(
             ProducerId::new(producer_identity()).map_err(|error| SharedPathError::of(&error))?,
             SourceSequence::new(1).map_err(|error| SharedPathError::of(&error))?,
@@ -276,13 +288,33 @@ impl ComposedSharedPath {
 
     /// Waits up to `timeout` for the receipts already admitted, then commits and stops the store.
     /// It blocks, so an async caller runs it in `spawn_blocking`.
+    ///
+    /// A stop is clean only when nothing was lost over the whole run: the drain finished, and the
+    /// producer neither refused a record nor saw a receipt fail (`drain_verdict`).
     pub fn shutdown(mut self, timeout: Duration) -> Result<(), SharedPathError> {
         let drained = self.diagnostics.shutdown(timeout);
         let stopped = self.store.shutdown(timeout);
+        let verdict = drain_verdict(&self.diagnostics);
         drained
             .and(stopped)
-            .map_err(|error| SharedPathError::of(&error))
+            .map_err(|error| SharedPathError::of(&error))?;
+        verdict
     }
+}
+
+/// Whether the producer lost anything over its run, read after its drain: a refused record, or an
+/// admitted one whose receipt failed (whenever the failure was found), is a loss the stop must
+/// not hide.
+pub(crate) fn drain_verdict(diagnostics: &NativeDiagnosticSink) -> Result<(), SharedPathError> {
+    let health = diagnostics.health();
+    if health.refused == 0 && health.receipt_failures == 0 {
+        return Ok(());
+    }
+    Err(SharedPathError {
+        cause: SharedPathCause::Unavailable,
+        refused: health.refused,
+        receipt_failures: health.receipt_failures,
+    })
 }
 
 /// The shared diagnostic path as an outlet.

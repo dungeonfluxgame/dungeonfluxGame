@@ -54,7 +54,7 @@ pub(super) const PERSONA_INTENT_SCENE: &str = "/dev/persona/intent/scene";
 pub const PERSONA_INTENT_USAGE: &str = concat!(
     "persona intent scene <speaker> | persona intent [recent=<line>]... [way=<id>|<meaning>]... ",
     "[distance=<id>:<band>]... [approaching=<id>|<name>|<steps>] [visited=<id>|<name>]... ",
-    "[picked=<id>] ",
+    "[picked=<id>] [to=<person id>] ",
     "[model=<name>] <speaker> <line...>"
 );
 
@@ -227,6 +227,10 @@ pub struct IntentRequest {
     pub visited: Vec<VisitedPlace>,
     #[serde(default)]
     pub picked: Option<String>,
+    /// The person the Talk page put the line to: a talk or a trade is with them, and a person
+    /// not in the scene is refused ([`IntentReply::gone`]).
+    #[serde(default)]
+    pub addressee: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -458,6 +462,10 @@ impl Intent {
 pub struct IntentReply {
     pub intent: Intent,
     pub scene: IntentScene,
+    /// The addressee the line was put to who is no longer in the scene: nothing was read, and
+    /// the player is told they are gone.
+    #[serde(default)]
+    pub gone: Option<String>,
 }
 
 const OUTPUT_NAME: &str = "player_intent";
@@ -466,7 +474,8 @@ const INSTRUCTION: &str = concat!(
     "You read one line a player said for their character in free roam and say what they mean to ",
     "do now, as one intent of a closed list. now.line is the line and now.recent the talk before ",
     "it, oldest first; now.picked, when given, is the id the player picked on the phone with ",
-    "this line (a suggested card's thing, or whom they addressed). context is the scene: ",
+    "this line (a suggested card's thing, or whom they addressed); now.addressee, when given, is ",
+    "the person the line is put to, whom a talk or a trade is with. context is the scene: ",
     "context.place the active place, context.things what is in sight there worth a close look ",
     "(id, name, look and, when known, distance), context.people who is there (id, the name the ",
     "character knows them by, whether they sell and, when known, distance), context.ways the ways ",
@@ -608,9 +617,11 @@ const INSTRUCTION: &str = concat!(
     "is a step's own part of the line, in its words (count the coins in my purse); null on the ",
     "first intent. spoken is the words the hero says aloud in the line, exactly as the line has ",
     "them (I wave and shout Hello, anyone home: Hello, anyone home), the whole line for a line ",
-    "that is all speech, and null when the line is only a deed (I crouch and strike a pose); for ",
-    "reported speech to someone (I ask her where the inn is) a short first-person rendering of ",
-    "what is said, or null. sets, for an act on a thing of context.things (target), is the state ",
+    "that is all speech, and null when the line is only a deed (I crouch and strike a pose), or ",
+    "when the line only reports speech without its words (I ask her where the inn is). spoken is ",
+    "never a deed's words: what a move, a look or an act does is its words, never spoken. sets, ",
+    "for ",
+    "an act on a thing of context.things (target), is the state ",
     "the deed leaves it in when it changes one: open, closed, locked or broken (I open the door: ",
     "open); null otherwise. renamed, with sets, is the thing's name as it reads in that state ",
     "when its name tells the state it had (the open timber gate, shut: timber gate), so the same ",
@@ -747,6 +758,9 @@ pub(super) fn read_intent(answer: &Value) -> Result<IntentAnswer, LineError> {
 pub(super) struct IntentBounds<'a> {
     /// The line itself, against which what is said aloud is checked.
     pub(super) line: &'a str,
+    /// The person the Talk page put the line to (a person of the scene: the route refuses one
+    /// who is not): a talk or a trade is with them.
+    pub(super) addressee: Option<&'a str>,
     pub(super) ways: &'a [IntentWay],
     pub(super) distances: &'a [TargetDistance],
     pub(super) approaching: Option<&'a Approaching>,
@@ -946,6 +960,7 @@ fn continued(
             dropped.push(field.to_owned());
         }
     }
+    check_spoken(answer.spoken.as_deref(), bounds)?;
     Ok(Intent {
         target: Some(approaching.id.clone()),
         pace: answer.pace,
@@ -998,6 +1013,7 @@ pub(super) fn intent_of(
         intent.dropped.push("depends".to_owned());
     }
     if follow_ons.is_empty() {
+        speech_apart_from_deeds(&intent)?;
         return Ok(intent);
     }
     if matches!(intent.kind, IntentKind::Clarify | IntentKind::Done) {
@@ -1049,7 +1065,46 @@ pub(super) fn intent_of(
         }
         intent.then.push(step);
     }
+    speech_apart_from_deeds(&intent)?;
     Ok(intent)
+}
+
+/// Refuses speech that holds the words of a deed of the plan (a move, a look or an act): the
+/// words a step does are never said aloud, whatever the judge labelled them.
+fn speech_apart_from_deeds(intent: &Intent) -> Result<(), JudgeMiss> {
+    let steps = || std::iter::once(intent).chain(&intent.then);
+    let deeds: Vec<&str> = steps()
+        .filter(|step| {
+            matches!(
+                step.kind,
+                IntentKind::Move | IntentKind::Look | IntentKind::Act
+            )
+        })
+        .filter_map(|step| step.words.as_deref())
+        .collect();
+    for said in steps().filter_map(|step| step.spoken.as_deref()) {
+        if deeds.iter().any(|deed| said.contains(deed)) {
+            return Err(miss(
+                "spoken_is_deed",
+                "spoken is only what the hero says aloud: the words of a deed (a move, a look or \
+                 an act) are never spoken"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses words said aloud that the line does not have, whatever the step's kind: only what the
+/// line speaks is ever voiced.
+fn check_spoken(spoken: Option<&str>, bounds: &IntentBounds<'_>) -> Result<(), JudgeMiss> {
+    match words(spoken.map(str::to_owned)) {
+        Some(said) if !bounds.line.contains(said.as_str()) => Err(miss(
+            "unspoken_words",
+            "spoken is the words said aloud exactly as the line has them, or null".to_owned(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `kind` is speech to someone there (a talk or a trade): said whatever it says, a refusal
@@ -1058,9 +1113,16 @@ fn speaks(kind: IntentKind) -> bool {
     matches!(kind, IntentKind::Talk | IntentKind::Trade)
 }
 
+/// Whether `step` has no words of its own to say beyond `before`'s: a step with a distinct spoken
+/// part is never merged into the one before it, or those words would be lost.
+fn adds_no_speech(before: &Intent, step: &Intent) -> bool {
+    step.spoken.is_none() || step.spoken == before.spoken
+}
+
 /// Whether `before` and `step` are each a talk or a trade, both with the same person.
 fn same_person(before: &Intent, step: &Intent) -> bool {
-    speaks(before.kind)
+    adds_no_speech(before, step)
+        && speaks(before.kind)
         && speaks(step.kind)
         && before.target.is_some()
         && before.target == step.target
@@ -1068,7 +1130,8 @@ fn same_person(before: &Intent, step: &Intent) -> bool {
 
 /// Whether `step` does what `before` does, to the same one, the same way.
 fn same_step(before: &Intent, step: &Intent) -> bool {
-    before.kind == step.kind
+    adds_no_speech(before, step)
+        && before.kind == step.kind
         && before.target == step.target
         && before.way == step.way
         && before.direction == step.direction
@@ -1137,6 +1200,14 @@ fn step_of(
             format!("'{target}' is no id of context.things or context.people"),
         ));
     }
+    // A talk or a trade put to the person the Talk page chose is put to them, whoever
+    // else the judge read: the seller and person checks below hold for that person.
+    if speaks(kind)
+        && let Some(addressee) = bounds.addressee.filter(|id| person(id).is_some())
+    {
+        answer.target = Some(addressee.to_owned());
+        answer.addressees.clear();
+    }
     let addressees = addressees_of(&mut answer, |id| person(id).is_some())?;
     if let Some(way) = &answer.way
         && !bounds.ways.iter().any(|known| &known.id == way)
@@ -1146,15 +1217,7 @@ fn step_of(
             format!("'{way}' is no id of context.ways"),
         ));
     }
-    if let Some(said) = words(answer.spoken.clone())
-        && !matches!(kind, IntentKind::Talk | IntentKind::Trade)
-        && !bounds.line.contains(said.as_str())
-    {
-        return Err(miss(
-            "unspoken_words",
-            "spoken is the words said aloud exactly as the line has them, or null".to_owned(),
-        ));
-    }
+    check_spoken(answer.spoken.as_deref(), bounds)?;
     // A way on (a thing whose id is a direction's key: the road ahead) has no state of its own.
     if answer.sets.is_some()
         && answer
@@ -1586,10 +1649,12 @@ async fn judge_intent(
             "line": request.line,
             "recent": request.recent,
             "picked": request.picked,
+            "addressee": request.addressee,
         }),
     };
     let bounds = IntentBounds {
         line: &request.line,
+        addressee: request.addressee.as_deref(),
         ways: &request.ways,
         distances: &request.distances,
         approaching: request.approaching.as_ref(),
@@ -1663,6 +1728,21 @@ async fn intent(
     super::generate::load_persona(&routes.app, &request.speaker).await?;
     let route = persona_route(&routes.text, request.model.as_deref())?;
     let scene = scene_of(&routes.app, &request.speaker).await;
+    if let Some(gone) = request
+        .addressee
+        .as_ref()
+        .filter(|id| scene.people.iter().all(|person| &person.id != *id))
+    {
+        routes.app.record_line(format!(
+            "INTENT addressee_gone speaker={} addressee={gone}",
+            request.speaker
+        ));
+        return Ok(IntentReply {
+            intent: Intent::empty(IntentKind::Clarify, "the addressee is gone".to_owned()),
+            scene,
+            gone: Some(gone.clone()),
+        });
+    }
     let started = Instant::now();
     let judged = judge_intent(&routes.app, &route, request, &scene).await?;
     let ms = millis(started);
@@ -1679,7 +1759,11 @@ async fn intent(
             Intent::fallback()
         }
     };
-    Ok(IntentReply { intent, scene })
+    Ok(IntentReply {
+        intent,
+        scene,
+        gone: None,
+    })
 }
 
 /// The `INTENT judged` line of `intent` (ids and keys only, never the line), and one `INTENT then`
@@ -1766,13 +1850,14 @@ pub enum IntentCommand {
     Scene(IntentSceneRequest),
 }
 
-const INTENT_KEYS: [&str; 7] = [
+const INTENT_KEYS: [&str; 8] = [
     "recent",
     "way",
     "distance",
     "approaching",
     "visited",
     "picked",
+    "to",
     "model",
 ];
 
@@ -1802,6 +1887,7 @@ pub(super) fn parse_intent(words: &[String]) -> Result<IntentCommand, CommandErr
         approaching: None,
         visited: Vec::new(),
         picked: None,
+        addressee: None,
         model: None,
     };
     for &(key, value) in &given {
@@ -1855,6 +1941,7 @@ pub(super) fn parse_intent(words: &[String]) -> Result<IntentCommand, CommandErr
                 );
             }
             "picked" => request.picked = Some(value.to_owned()),
+            "to" => request.addressee = Some(value.to_owned()),
             _ => request.model = Some(value.to_owned()),
         }
     }
@@ -1887,9 +1974,7 @@ fn scene_lines(scene: &IntentScene) -> Vec<String> {
 /// `step=<n> <field>=<value>` line per field, `-` for none, a value's line breaks as spaces, so
 /// every step is printed and read back the same way (`intent_load` in the runner).
 fn step_lines(at: usize, step: &Intent) -> Vec<String> {
-    let text = |value: Option<&str>| {
-        value.map_or_else(|| "-".to_owned(), |text| text.replace(['\n', '\r'], " "))
-    };
+    let text = |value: Option<&str>| value.map_or_else(|| "-".to_owned(), one_line);
     let list = |values: &[String]| {
         if values.is_empty() {
             "-".to_owned()
@@ -1940,6 +2025,47 @@ fn step_lines(at: usize, step: &Intent) -> Vec<String> {
     .collect()
 }
 
+/// One line of text: every line break and control character a space, so a value (the judge's
+/// own words included) is never read back as a line of its own.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|letter| if letter.is_control() { ' ' } else { letter })
+        .collect()
+}
+
+/// The lines `persona intent` prints for a reply: the validated steps (`step=<n> <field>=<value>`,
+/// the first intent as step 0), then `addressee_gone=` when the addressee left, the first
+/// intent's `candidates=`, `question=`, `fallback=`, `unused_field=` and `because=`, then the
+/// scene's lines. Each is one line whatever the model's words hold, so the runner reads the
+/// steps from the lines that begin `step=` and no other.
+pub(super) fn judge_lines(answered: &IntentReply) -> Vec<String> {
+    let intent = &answered.intent;
+    let mut lines: Vec<String> = std::iter::once(intent)
+        .chain(&intent.then)
+        .enumerate()
+        .flat_map(|(at, step)| step_lines(at, step))
+        .collect();
+    if let Some(gone) = &answered.gone {
+        lines.push(format!("addressee_gone={}", one_line(gone)));
+    }
+    lines.extend([
+        format!("candidates={}", one_line(&intent.candidates.join(","))),
+        format!(
+            "question={}",
+            one_line(intent.question.as_deref().unwrap_or("-"))
+        ),
+        format!("fallback={}", intent.fallback),
+        format!("unused_field={}", one_line(&intent.dropped.join(","))),
+        format!("because={}", one_line(&intent.because)),
+    ]);
+    lines.extend(
+        scene_lines(&answered.scene)
+            .iter()
+            .map(|line| one_line(line)),
+    );
+    lines
+}
+
 /// Runs a `persona intent` command: the reading's steps ([`step_lines`], the first intent as step
 /// 0), then the first intent's `candidates=`, `question=`, `fallback=`, `unused_field=` and
 /// `because=`, then the scene's lines; or the scene's lines alone.
@@ -1953,22 +2079,7 @@ pub(super) async fn run(port: u16, command: IntentCommand) -> Result<String, Dev
         IntentCommand::Judge(request) => {
             let reply: PersonaReply<IntentReply> =
                 post_json(port, PERSONA_INTENT, &request).await?;
-            let answered = reply_value(reply)?;
-            let intent = &answered.intent;
-            let mut lines: Vec<String> = std::iter::once(intent)
-                .chain(&intent.then)
-                .enumerate()
-                .flat_map(|(at, step)| step_lines(at, step))
-                .collect();
-            lines.extend([
-                format!("candidates={}", intent.candidates.join(",")),
-                format!("question={}", intent.question.as_deref().unwrap_or("-")),
-                format!("fallback={}", intent.fallback),
-                format!("unused_field={}", intent.dropped.join(",")),
-                format!("because={}", intent.because),
-            ]);
-            lines.extend(scene_lines(&answered.scene));
-            Ok(lines.join("\n"))
+            Ok(judge_lines(&reply_value(reply)?).join("\n"))
         }
     }
 }

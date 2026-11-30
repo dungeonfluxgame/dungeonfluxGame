@@ -13,8 +13,8 @@ use df_playground::pages::wire::{
     SheetSpell, SheetSpellcasting, SheetUses,
 };
 use df_rules::hero::{
-    HeroSheet, HeroVitals, OfferStatus, Spellcasting, because, build_groups, hero_offers,
-    option_detail,
+    HeroSheet, HeroVitals, OfferStatus, SpellSource, Spellcasting, because, build_groups,
+    hero_offers, option_detail,
 };
 use df_rules::roll::{Ability, Skill};
 use df_table::creation::{Derivation, SeatCreation, SeatCreationState};
@@ -88,6 +88,16 @@ pub fn sheet_view(sheet: &HeroSheet) -> HeroSheetView {
     };
     let mut features = named(&sheet.class_features);
     features.extend(named(&sheet.species_traits));
+    for (name, trained) in [
+        ("Weapon training", &sheet.weapon_proficiencies),
+        ("Armor training", &sheet.armor_training),
+    ] {
+        features.push(SheetFeature {
+            name: name.to_owned(),
+            text: trained.join(", "),
+            status: None,
+        });
+    }
     HeroSheetView {
         species: sheet.species.clone(),
         class: sheet.class.clone(),
@@ -98,6 +108,7 @@ pub fn sheet_view(sheet: &HeroSheet) -> HeroSheetView {
         armor_class: sheet.armor_class.value,
         armor_note: sheet.armor_class.note.clone(),
         speed_feet: sheet.speed_feet,
+        size: sheet.size.map(titled),
         initiative: sheet.initiative_modifier.value,
         passive_perception: sheet.passive_perception,
         proficiency_bonus: sheet.proficiency_bonus,
@@ -149,17 +160,40 @@ fn spellcasting_view(casting: &Spellcasting) -> SheetSpellcasting {
         save_dc: casting.save_dc,
         attack_bonus: casting.attack_bonus,
         prepared_max: casting.prepared_max,
+        // The host decides: a table with no consumer for a cast lists spells without Cast.
+        casting_available: super::cast::cast_consumer_ready(),
         spells: casting
             .spells
             .iter()
             .map(|spell| SheetSpell {
                 id: spell.id.to_owned(),
+                source: spell.source.key().to_owned(),
+                grant: spell.grant_id(),
                 name: spell.name.to_owned(),
                 level: spell.level,
                 school: titled(spell.school),
-                ritual: spell.ritual,
+                // A Ritual needs a grant that may be cast as one: prepared and not an at-will
+                // Invocation spell, or a spell of the Wizard's spellbook.
+                ritual: spell.ritual
+                    && ((spell.prepared && !spell.slotless)
+                        || (spell.source == SpellSource::Class && !spell.prepared)),
                 concentration: spell.concentration,
                 prepared: spell.prepared,
+                // Only the class's own picks count against the prepared limit: a feat's or an
+                // Invocation's spell is prepared by its source.
+                counted: spell.source == SpellSource::Class
+                    && spell.level > 0
+                    && spell.prepared
+                    && !spell.always,
+                granted_by: (spell.source != SpellSource::Class)
+                    .then(|| titled(spell.source.key())),
+                ability: (spell.source != SpellSource::Class).then(|| {
+                    Ability::ALL
+                        .iter()
+                        .find(|ability| df_rules::hero::short_key(**ability) == spell.ability)
+                        .map_or_else(|| spell.ability.to_owned(), |ability| titled(ability.key()))
+                }),
+                restriction: spell.restriction.map(str::to_owned),
                 casting_time: spell.casting_time.to_owned(),
                 range: spell.range.to_owned(),
                 duration: spell.duration.to_owned(),

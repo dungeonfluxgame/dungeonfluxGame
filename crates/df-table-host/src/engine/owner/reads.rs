@@ -17,7 +17,10 @@ use crate::broker::purpose::QueueClass;
 use crate::broker::report::LedgerReport;
 use crate::engine::audit::{DumpOf, EngineAudit};
 use crate::engine::cli::verb_usages;
-use crate::engine::commit::{CommitId, ScriptedCommit};
+use crate::engine::commit::{
+    CheckpointError, CommitId, CommitOutcome, FsOp, IoKind, ScriptedCommit, StoreCause,
+};
+use crate::engine::fence::{DeliveryFilter, Recipient};
 use crate::engine::labels::sender_label;
 use crate::engine::limits::{MAXIMUM_LEDGER_ENTRIES_PER_ANSWER, MAXIMUM_LINES_PER_ANSWER};
 use crate::engine::projection_adapter::project_view;
@@ -25,7 +28,8 @@ use crate::engine::report::reach::{BrokerLimitsReport, BrokerQueuesReport, Queue
 use crate::engine::report::{
     BrokerRequested, ChaosReport, ClockReport, CommitReport, Description, DevControl, DiceReport,
     EngineDump, EngineError, HandOffDump, HealthReport, InProgressReport, LaneDepth,
-    MachineDescription, QueueReport, SeatPending, TableDump, ViableReport, ViewCause,
+    MachineDescription, QueueReport, SeatPending, SlotPayload, StoreHealth, TableDump,
+    ViableReport, ViewCause,
 };
 use crate::engine::request::{AudienceSpec, ChaosRequest, ClockControl, CommitFault, DiceControl};
 use crate::engine::setup::WIRED_PORTS;
@@ -88,7 +92,7 @@ impl Owner {
             machine,
             state,
             schema_version: active.slot().schema_version(),
-            slot: active.slot().payload().clone(),
+            slot: SlotPayload::new(active.slot().payload().clone()),
             table: table_dump(table),
         })
     }
@@ -142,7 +146,19 @@ impl Owner {
         })
     }
 
+    /// Whether `spec` may be shown output now: the delivery filter, against the fence state of
+    /// this moment.
+    pub(super) fn admit_recipient(&self, spec: AudienceSpec) -> Result<(), EngineError> {
+        let recipient = match spec {
+            AudienceSpec::Tv => Recipient::Tv,
+            AudienceSpec::Seat { seat } => Recipient::Seat(SeatId::new(seat)),
+        };
+        DeliveryFilter::admits(recipient, &self.fence)
+            .map_err(|reason| EngineError::Withheld { reason })
+    }
+
     pub(super) fn projection(&self, spec: AudienceSpec) -> Result<serde_json::Value, EngineError> {
+        self.admit_recipient(spec)?;
         let audience = spec.audience();
         if let AudienceSpec::Seat { seat } = spec {
             self.seat_is_at_the_table(seat)?;
@@ -197,7 +213,9 @@ impl Owner {
             last_turn_seq: self.queue.last_turn_seq().get(),
             commit: CommitReport {
                 policy: self.config.policy.key().to_owned(),
-                deadline_ms: self.config.commit_deadline_ms,
+                alarm_ms: self.config.commit_alarm_ms,
+                fault_ms: self.config.commit_fault_ms,
+                generation: self.parent.generation(),
                 commits: self.stats.commits,
                 failures: self.stats.failures,
                 last_commit: (self.commit_id.get() > 0).then(|| self.commit_id.get()),
@@ -296,6 +314,11 @@ impl Owner {
             broker_epoch: queues.epoch,
             broker_closed: queues.closed,
             now_ms,
+            store: StoreHealth {
+                durability: self.durability.to_owned(),
+                generation: self.parent.generation(),
+                fault: self.fault,
+            },
             events: self.observer.health(),
         }
     }
@@ -365,14 +388,17 @@ impl Owner {
                     .ok_or_else(|| not_available(DevControl::CommitStore))?;
                 let scripted = match fault {
                     CommitFault::Unavailable => {
-                        ScriptedCommit::Fails(crate::engine::commit::CommitError::Unavailable)
+                        ScriptedCommit::Outcome(CommitOutcome::NotCommitted {
+                            cause: StoreCause::Io {
+                                kind: IoKind::Other,
+                                op: FsOp::WriteNew,
+                            },
+                        })
                     }
-                    CommitFault::Refused => {
-                        ScriptedCommit::Fails(crate::engine::commit::CommitError::Refused)
-                    }
-                    CommitFault::Deadline => ScriptedCommit::Succeeds {
-                        latency_ms: u64::MAX,
-                    },
+                    CommitFault::Refused => ScriptedCommit::Outcome(CommitOutcome::Rejected {
+                        cause: CheckpointError::TooLarge,
+                    }),
+                    CommitFault::Deadline => ScriptedCommit::Blocks,
                 };
                 store.push(scripted, u64::from(count));
                 let fault_key = fault.key();

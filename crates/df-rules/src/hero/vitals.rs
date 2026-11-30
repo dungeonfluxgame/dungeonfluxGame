@@ -1,13 +1,14 @@
 //! A hero's live vitals: current and temporary Hit Points, Hit Point Dice left, the uses of the
-//! limited features in play and the spell slots left (SRD 5.2.1 pp. 17-18, 23, 47, 78, 104,
-//! 186-187).
+//! limited features in play and the spell slots left (SRD 5.2.1 pp. 17-18, 23, 28, 47, 71, 78,
+//! 104, 186-187).
 //!
 //! Owns `HeroVitals` (made whole from a derived sheet) and `HeroVitals::apply`, which checks one
 //! `VitalsChange` and answers the vitals after it: damage takes Temporary Hit Points first and
 //! leaves Hit Points at 0 at the least; healing stops at the maximum; Temporary Hit Points do not
 //! add up, the higher stands; a Hit Point Die spent heals its face plus the Constitution modifier
-//! (at least 1); a Short Rest gives back one Second Wind use; a spell slot spent is gone until a
-//! Long Rest (p. 104) or Arcane Recovery (p. 78); a Long Rest gives back every Hit Point, every
+//! (at least 1); a Short Rest gives back one Second Wind or Rage use and every Pact Magic slot
+//! (pp. 28, 47, 71); a spell slot spent is gone until a Long Rest (p. 104) or Arcane Recovery
+//! (p. 78); a Long Rest gives back every Hit Point, every
 //! Hit Point Die, every use and every slot, and ends Temporary Hit Points. Never does: roll a
 //! die (a face arrives in the change), track death saves or conditions, or heal by a feature's
 //! own dice (a feature use and its healing are two changes). Fails with a typed `VitalsError`.
@@ -20,8 +21,11 @@ use crate::roll::DieSize;
 
 /// The feature id of the Fighter's Second Wind.
 pub const SECOND_WIND: &str = "second_wind";
-/// Second Wind uses at Fighter level 1 (Fighter Features table, SRD p. 47).
-const SECOND_WIND_USES_LEVEL_ONE: u8 = 2;
+/// The feature id of the Barbarian's Rage.
+const RAGE: &str = "rage";
+/// The limited features that give one use back on a Short Rest: Second Wind (Fighter, SRD p. 47)
+/// and Rage (Barbarian, p. 28).
+const SHORT_REST_FEATURES: [&str; 2] = [SECOND_WIND, RAGE];
 /// The feature id of the Wizard's Arcane Recovery: once, then not again until a Long Rest (p. 78).
 pub const ARCANE_RECOVERY: &str = "arcane_recovery";
 /// Arcane Recovery recovers no slot of this level or higher (SRD p. 78).
@@ -65,6 +69,9 @@ pub struct HeroVitals {
     /// (SRD p. 78); 0 for a hero without it.
     #[serde(default)]
     pub recovery_levels: u8,
+    /// Whether the slots are Pact Magic slots, which a Short Rest gives back too (SRD p. 71).
+    #[serde(default)]
+    pub pact_magic: bool,
 }
 
 /// One change to a hero's vitals.
@@ -217,22 +224,16 @@ impl HeroVitals {
     /// The vitals of a hero fresh from its sheet: every Hit Point, every Hit Point Die (one per
     /// level, p. 23) and every use of its limited features in play.
     pub fn fresh(sheet: &HeroSheet) -> Self {
-        let mut features = Vec::new();
-        if sheet.class_features.contains_key(SECOND_WIND) {
-            features.push(FeatureUses {
-                feature: SECOND_WIND.to_owned(),
-                left: SECOND_WIND_USES_LEVEL_ONE,
-                maximum: SECOND_WIND_USES_LEVEL_ONE,
-            });
-        }
+        let features = sheet
+            .limited_uses
+            .iter()
+            .map(|uses| FeatureUses {
+                feature: uses.feature.to_owned(),
+                left: uses.maximum,
+                maximum: uses.maximum,
+            })
+            .collect();
         let has_recovery = sheet.class_features.contains_key(ARCANE_RECOVERY);
-        if has_recovery {
-            features.push(FeatureUses {
-                feature: ARCANE_RECOVERY.to_owned(),
-                left: 1,
-                maximum: 1,
-            });
-        }
         let spell_slots = sheet
             .spellcasting
             .iter()
@@ -259,6 +260,7 @@ impl HeroVitals {
             } else {
                 0
             },
+            pact_magic: sheet.class_features.contains_key("pact_magic"),
         }
     }
 
@@ -283,6 +285,7 @@ impl HeroVitals {
             && self.hit_die == whole.hit_die
             && self.hit_dice_max == whole.hit_dice_max
             && self.recovery_levels == whole.recovery_levels
+            && self.pact_magic == whole.pact_magic
             && uses(self) == uses(whole)
             && slots(self) == slots(whole)
     }
@@ -384,10 +387,16 @@ impl HeroVitals {
             }
             VitalsChange::ArcaneRecovery { levels } => after.recover_slots(levels)?,
             VitalsChange::ShortRest => {
-                // Second Wind: one expended use back on a Short Rest (SRD p. 47).
+                // Second Wind and Rage: one expended use back on a Short Rest (SRD pp. 28, 47).
                 for uses in &mut after.features {
-                    if uses.feature == SECOND_WIND {
+                    if SHORT_REST_FEATURES.contains(&uses.feature.as_str()) {
                         uses.left = (uses.left + 1).min(uses.maximum);
+                    }
+                }
+                // Pact Magic slots return on a Short Rest (SRD p. 71).
+                if after.pact_magic {
+                    for slots in &mut after.spell_slots {
+                        slots.left = slots.maximum;
                     }
                 }
             }

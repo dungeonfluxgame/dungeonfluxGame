@@ -656,9 +656,12 @@ fn ended(heading: &str, lead: &str) -> JoinScreen {
 /// the lobby (the play screen shows then).
 pub fn screen_of(machine: &SeatMachine) -> Option<JoinScreen> {
     Some(match machine.state() {
+        // A room the host could not read says so while the phone asks again: never that the table
+        // is not open.
         SeatState::Room => JoinScreen {
             room: banner(machine),
             loading: loading("Finding the table"),
+            notice: problem(machine),
             ..JoinScreen::default()
         },
         SeatState::WhoAreYou => who_are_you(machine),
@@ -724,6 +727,13 @@ pub fn screen_of(machine: &SeatMachine) -> Option<JoinScreen> {
                 "A new player cannot take a seat now. Ask the host.",
             ),
         },
-        SeatState::RoomEnded => ended("This table is closed", "Ask the host to open it again."),
+        SeatState::RoomEnded => ended(
+            "This table has ended",
+            "The game at this table is over. Start a new one from the website.",
+        ),
+        SeatState::RoomNotOpen => ended(
+            "This table isn't open yet",
+            "Check back in a little while, or open it from the website.",
+        ),
     })
 }

@@ -15,16 +15,30 @@
 //! composer and its ElevenLabs adapter), `routes` (the route and the reuse-or-compose flow) and
 //! `cli` (sending the verb and printing its answer). The grammar is in `command::scene`.
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod backend;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 pub mod limits;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+#[allow(dead_code, unused_imports, reason = "developer-only code")]
+pub(crate) mod routes;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 pub(crate) use self::backend::{ComposeFuture, Composer};
 pub use self::request::{MusicError, MusicPlayed, MusicProviderCause, MusicRequest, MusicSource};
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::MusicService;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::MusicService;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod music_tests;

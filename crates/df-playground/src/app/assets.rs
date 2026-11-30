@@ -9,6 +9,8 @@ use crate::decisions::scene_changed;
 use crate::dom::{document, js_message, with_continuity};
 use crate::draw_plan::transition_for;
 use crate::fixture::{Fixture, FixtureTitle};
+#[cfg(feature = "studio")]
+use crate::media::HostCapabilities;
 use crate::net::fetch_text;
 use crate::path;
 use crate::timeline::ErrorSource;
@@ -41,6 +43,48 @@ async fn read_titles(names: Vec<String>) -> Vec<FixtureTitle> {
         });
     }
     titles
+}
+
+/// Whether the host has the `/dev/` routes this page may call (its report, the speech status, the
+/// personas): the host says so in `path::CAPABILITIES`, which is asked once for each run of the
+/// host. A host that cannot be asked is taken to have none until it can.
+#[cfg(feature = "studio")]
+pub async fn dev_routes_available() -> bool {
+    if let Some(known) = with_app(|app| app.dev_host) {
+        return known;
+    }
+    let capabilities = match fetch_text(path::CAPABILITIES).await {
+        Ok(text) => {
+            serde_json::from_str::<HostCapabilities>(&text).map_err(|error| error.to_string())
+        }
+        Err(error) => Err(error.to_string()),
+    };
+    match capabilities {
+        Ok(capabilities) => {
+            with_app_mut(|app| {
+                app.dev_host = Some(capabilities.dev_surfaces);
+                app.dev_speech = Some(capabilities.dev_speech);
+            });
+            // The join screens drew without the friend picker until the host said.
+            super::seat::redraw();
+            capabilities.dev_surfaces
+        }
+        Err(cause) => {
+            log_error(
+                ErrorSource::Asset,
+                &format!("could not read what the host offers: {cause}"),
+            );
+            false
+        }
+    }
+}
+
+/// Whether the listener this page came from serves the speech status and the personas: the host
+/// says so in `path::CAPABILITIES` (`HostCapabilities::dev_speech`). A phone on the player listener
+/// is told no, so it never asks for routes that answer 404.
+#[cfg(feature = "studio")]
+pub async fn dev_speech_available() -> bool {
+    dev_routes_available().await && with_app(|app| app.dev_speech == Some(true))
 }
 
 /// Reads the theme and the fixture list. The revision of the files is the frame's

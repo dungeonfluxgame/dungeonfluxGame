@@ -11,7 +11,9 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element};
 
 use crate::dom::{append, clear, element, js_message, set_action};
-use crate::phone_kit::draw::{body, ensure_style, screen, shell};
+#[cfg(debug_assertions)]
+use crate::phone_kit::draw::ensure_style;
+use crate::phone_kit::draw::{body, screen, shell};
 use crate::phone_kit::nav::{CLOSE_MORE_ACTION, NavAction, PhoneNav, page_action};
 use crate::phone_kit::shell::{EmptyState, MoreLink, TabBar, TabKey};
 use crate::phone_kit::{AutoNext, PhonePanels, PhoneScreen};

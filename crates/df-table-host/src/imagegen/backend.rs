@@ -378,6 +378,12 @@ pub trait ImageBackend: Send + Sync {
     /// Looks at every precondition without starting any work.
     fn check(&self) -> Result<(), BackendError>;
 
+    /// Whether the backend makes pictures at all; a host that was not told to generate pictures
+    /// does not, and the look studio then lets a hero lock in without one.
+    fn generates(&self) -> bool {
+        true
+    }
+
     /// What the backend takes.
     fn limits(&self) -> BackendLimits {
         BackendLimits::REQUEST
@@ -412,6 +418,10 @@ impl ImageBackend for SwitchedOff {
 
     fn check(&self) -> Result<(), BackendError> {
         Err(BackendError::NotSwitchedOn)
+    }
+
+    fn generates(&self) -> bool {
+        false
     }
 
     fn generate<'a>(

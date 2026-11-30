@@ -31,7 +31,12 @@ pub const FRAME: &str = "/playground/frame";
 pub const CONTROLS: &str = "/playground/controls.json";
 /// Changes what the playground shows (POST a `controls::ControlsChange`).
 pub const CONTROLS_CHANGE: &str = "/dev/playground/controls";
-/// A page tells the host what it is showing and playing (POST a `media::ClientReportPost`).
+/// What this host offers a page (GET, a `media::HostCapabilities`): a page calls the `/dev/` routes
+/// below (the report, the speech status, the personas) only when the host says it has them.
+pub const CAPABILITIES: &str = "/playground/capabilities.json";
+/// A page tells the host what it is showing and playing (POST a `media::ClientReportPost`). Only a
+/// development host (`HostCapabilities::dev_surfaces`) has this route; a production host answers
+/// 404.
 pub const CLIENT_REPORT: &str = "/dev/playground/report";
 /// Whether speech to text is set up on the host (GET).
 pub const SPEECH_STATUS: &str = "/dev/speech/status";

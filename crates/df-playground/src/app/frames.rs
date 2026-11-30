@@ -14,6 +14,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::assets::{load_selected_fixture, refresh_assets};
 use super::page::{render, update_stage};
+#[cfg(feature = "studio")]
 use super::report::{schedule_forced_report, send_report};
 use super::sound::{sync_audio, take_host_prefs};
 use super::state::{PageError, log_error, set_problem, with_app, with_app_mut};
@@ -21,7 +22,9 @@ use super::voice;
 use crate::audio;
 use crate::backoff::retry_delay_ms;
 use crate::continuity::{Admit, canvas_accepts};
-use crate::controls::{ControlsChange, ControlsReply};
+#[cfg(feature = "studio")]
+use crate::controls::ControlsChange;
+use crate::controls::ControlsReply;
 use crate::decisions::{controls_effect, fixture_load_needed};
 use crate::dom::{js_message, with_continuity};
 use crate::draw_plan::{frame_action, wants_live};
@@ -29,10 +32,13 @@ use crate::frame::{Frame, FrameCanvas, FrameReply, frame_address, parse_frame_re
 use crate::limits::{
     FRAME_REQUEST_TIMEOUT_MS, HEARTBEAT_POLLS, LONGEST_BROWSER_TIMER_MS, POLL_MS, WAKE_CHECK_MS,
 };
-use crate::net::{Call, CallError, NetError, call, text};
+use crate::net::{Call, NetError, text};
+#[cfg(feature = "studio")]
+use crate::net::{CallError, call};
 use crate::path;
 use crate::sound_plan::AudioPrefs;
 use crate::timeline::ErrorSource;
+#[cfg(feature = "studio")]
 use crate::voice_wire::SpeechErrorKind;
 
 /// What a look at the host's controls found.
@@ -80,6 +86,7 @@ pub fn apply_controls(reply: ControlsReply) -> ControlsUpdate {
             first,
             boot_changed,
         );
+        #[cfg(feature = "studio")]
         super::toolbar::note_plate_reply(reply.controls.plate.now_ms);
         let audio_before = app.controls.audio;
         let audio_after = reply.controls.audio;
@@ -95,12 +102,18 @@ pub fn apply_controls(reply: ControlsReply) -> ControlsUpdate {
             stale_run: false,
         }
     });
+    #[cfg(feature = "studio")]
     if update.changed {
         super::toolbar::refresh_plate();
     }
     if update.boot_changed && following {
         // The host restarted: its media links died with it, and a phone says hello again.
         crate::path::forget_media_links();
+        // The restarted host may offer different routes; it is asked again.
+        with_app_mut(|app| {
+            app.dev_host = None;
+            app.dev_speech = None;
+        });
         super::seat::host_restarted();
     }
     if let Some(prefs) = update.audio {
@@ -126,6 +139,7 @@ fn apply_canvas(boot_id: &str, canvas: FrameCanvas) -> bool {
     })
 }
 
+#[cfg(feature = "studio")]
 /// Sends one change to the host and draws what it answers: the controls after it, or the host's
 /// sentence when it refused. An answer that is neither is noted.
 pub async fn send_change(change: ControlsChange) {
@@ -171,6 +185,7 @@ async fn follow_files(revision: String) -> bool {
         return false;
     }
     refresh_assets().await;
+    #[cfg(feature = "studio")]
     schedule_forced_report();
     true
 }
@@ -270,6 +285,7 @@ async fn follow_frames() {
                     render();
                     // The link went down: the report may still reach the host if only the frame
                     // poll failed.
+                    #[cfg(feature = "studio")]
                     schedule_forced_report();
                 }
                 wait_or_wake(retry_delay_ms(failures)).await;
@@ -296,6 +312,7 @@ async fn heartbeat() {
             false
         }
     });
+    #[cfg(feature = "studio")]
     send_report(beat).await;
     if beat {
         voice::refresh_host_state().await;
@@ -333,6 +350,7 @@ thread_local! {
 pub(super) fn wake() {
     WAKES.with(|wakes| wakes.set(wakes.get().wrapping_add(1)));
     with_app_mut(|app| app.failures = 0);
+    #[cfg(feature = "studio")]
     schedule_forced_report();
 }
 
@@ -343,6 +361,7 @@ pub(super) fn seat_link_lost(error: NetError) {
     set_problem(error);
     if first {
         render();
+        #[cfg(feature = "studio")]
         schedule_forced_report();
     }
 }

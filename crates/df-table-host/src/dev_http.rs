@@ -87,6 +87,7 @@ pub struct BodyError {
 }
 
 impl BodyError {
+    #[cfg(feature = "dev-surfaces")]
     /// A body over `maximum_bytes`, refused before it is read.
     pub(crate) fn too_large(maximum_bytes: usize) -> Self {
         Self {

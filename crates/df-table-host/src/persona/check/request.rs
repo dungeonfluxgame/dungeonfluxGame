@@ -551,6 +551,11 @@ pub struct CheckSheet {
     pub skill_proficiencies: Vec<Skill>,
     #[serde(default)]
     pub skill_expertise: Vec<Skill>,
+    /// The total the sheet shows for each skill (modifier, proficiency and anything beyond them,
+    /// such as a sacred order's Wisdom bonus). A skill check adds what the total holds beyond the
+    /// ability modifier and proficiency, so the live roll and the sheet agree.
+    #[serde(default)]
+    pub skill_totals: BTreeMap<Skill, i8>,
     /// The tools the character is proficient with, by the catalog's keys
     /// (`df_rules::hero::Tool::key`, such as `thieves_tools`).
     #[serde(default)]

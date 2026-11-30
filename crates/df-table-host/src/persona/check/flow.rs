@@ -531,15 +531,24 @@ pub(super) async fn run_check<P: Pacer>(
         Some(seat) => {
             let said = say_call.await?;
             // The player rolls: the call waits on their seat until they do, with no deadline.
-            // Nobody rolls in their place; a seat that no longer plays the hero ends the check.
+            // Nobody rolls in their place; a seat that no longer plays the hero, or whose player
+            // left the game, ends the check.
             let pending = pending_of(id.clone(), &call, &roll);
             let character = request.judge.character.as_str();
             let waited = routes
                 .pending
                 .wait(app, (seat, pending), routes.roll_watch, || async move {
-                    rolling_seat(app, character)
-                        .await
-                        .is_some_and(|(playing, _)| playing == seat)
+                    // Looking also notices a seat gone for good while every phone is silent.
+                    if let Err(error) = crate::seat::presence::sweep_now(app).await {
+                        app.record_line(format!(
+                            "CHECK presence_unavailable error={}",
+                            error.key()
+                        ));
+                    }
+                    !app.seats().presence().has_left(seat)
+                        && rolling_seat(app, character)
+                            .await
+                            .is_some_and(|(playing, _)| playing == seat)
                 })
                 .await;
             if waited == RollWait::Withdrawn {

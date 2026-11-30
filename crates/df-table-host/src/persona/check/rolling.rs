@@ -30,6 +30,35 @@ fn skill_proficiency(sheet: &CheckSheet, skill: Skill) -> Proficiency {
     }
 }
 
+/// The modifier added to a check of `skill`: its ability's modifier, plus what the sheet's total
+/// for the skill holds beyond that modifier and the Proficiency Bonus (a sacred order's Wisdom
+/// bonus).
+fn skill_modifier(sheet: &CheckSheet, skill: Skill) -> Result<i8, CheckError> {
+    let base = sheet.modifier(skill.ability())?;
+    let Some(total) = sheet.skill_totals.get(&skill) else {
+        return Ok(base);
+    };
+    let held = match skill_proficiency(sheet, skill) {
+        Proficiency::Expertise { bonus } => i16::from(bonus) * 2,
+        Proficiency::Proficient { bonus } => i16::from(bonus),
+        _ => 0,
+    };
+    let rest = i16::from(*total) - i16::from(base) - held;
+    Ok(base.saturating_add(i8::try_from(rest).unwrap_or(if rest < 0 { i8::MIN } else { i8::MAX })))
+}
+
+/// `request` with the modifier of `skill` as the sheet's total gives it.
+fn with_skill_modifier(
+    mut request: RollRequest,
+    sheet: &CheckSheet,
+    skill: Skill,
+) -> Result<RollRequest, CheckError> {
+    if let RollRequest::D20(d20) = &mut request {
+        d20.ability_modifier = skill_modifier(sheet, skill)?;
+    }
+    Ok(request)
+}
+
 fn difficulty(call: &CheckCall, label: TargetLabel) -> Result<Target, CheckError> {
     // An attack's target number is the target's Armor Class from its stat block.
     if let (TargetLabel::ArmorClass, Some(armor_class)) = (label, call.target_ac) {
@@ -132,7 +161,7 @@ pub(super) fn roll_request(
                 }
             };
             let target = difficulty(call, TargetLabel::DifficultyClass)?;
-            d20(
+            let request = d20(
                 sheet,
                 call,
                 test,
@@ -140,7 +169,11 @@ pub(super) fn roll_request(
                 proficiency,
                 Some(target),
                 inspiration,
-            )
+            )?;
+            match call.skill {
+                Some(skill) => with_skill_modifier(request, sheet, skill),
+                None => Ok(request),
+            }
         }
         // An ability check with a tool: the Proficiency Bonus is added when the character is
         // proficient with that tool (SRD 5.2.1 p. 93, Tools); Expertise doubles it for a skill only
@@ -239,7 +272,7 @@ pub(super) fn roll_request(
             inspiration,
         ),
         CheckKind::Passive => Ok(RollRequest::PassivePerception(PassivePerceptionRequest {
-            ability_modifier: sheet.modifier(Ability::Wisdom)?,
+            ability_modifier: skill_modifier(sheet, Skill::Perception)?,
             proficiency: skill_proficiency(sheet, Skill::Perception),
             mode: call.mode,
         })),
@@ -251,7 +284,7 @@ pub(super) fn roll_request(
                 TargetLabel::EscapeDc
             };
             let target = difficulty(call, label)?;
-            d20(
+            let request = d20(
                 sheet,
                 call,
                 D20Test::SkillCheck(skill),
@@ -259,7 +292,8 @@ pub(super) fn roll_request(
                 skill_proficiency(sheet, skill),
                 Some(target),
                 inspiration,
-            )
+            )?;
+            with_skill_modifier(request, sheet, skill)
         }
         CheckKind::Damage => {
             let attack = weapon()?;

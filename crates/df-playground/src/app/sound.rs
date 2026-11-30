@@ -4,13 +4,17 @@
 //! the others.
 
 use wasm_bindgen::JsCast;
+#[cfg(feature = "studio")]
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Event, HtmlInputElement};
 
+#[cfg(feature = "studio")]
 use super::frames::send_change;
+#[cfg(feature = "studio")]
 use super::report::schedule_report;
 use super::state::with_app;
 use crate::audio;
+#[cfg(feature = "studio")]
 use crate::controls::ControlsChange;
 use crate::sound_plan::AudioPrefs;
 
@@ -39,6 +43,7 @@ pub fn on_input(event: &Event) -> bool {
         volume_percent,
         ..audio::prefs()
     });
+    #[cfg(feature = "studio")]
     schedule_report();
     true
 }
@@ -49,7 +54,10 @@ pub fn on_release(event: &Event) -> bool {
     let Some(volume_percent) = slider_of(event) else {
         return false;
     };
+    #[cfg(feature = "studio")]
     spawn_local(send_change(ControlsChange::Volume(volume_percent)));
+    #[cfg(not(feature = "studio"))]
+    let _ = volume_percent;
     true
 }
 
@@ -57,6 +65,7 @@ pub fn on_release(event: &Event) -> bool {
 /// left alone until the host's own volume changes, because the host only hears it on release.
 pub fn take_host_prefs(prefs: AudioPrefs) {
     audio::set_prefs(prefs);
+    #[cfg(feature = "studio")]
     schedule_report();
 }
 

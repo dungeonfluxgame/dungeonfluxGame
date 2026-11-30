@@ -10,14 +10,18 @@
 //! missing, is recorded as `PLAYGROUND file_unreadable kind= name= status=`; a successful read
 //! is not recorded.
 
+#[cfg(feature = "dev-surfaces")]
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
+#[cfg(feature = "dev-surfaces")]
 use std::hash::{Hash, Hasher};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(feature = "dev-surfaces")]
 use std::time::UNIX_EPOCH;
 
+#[cfg(feature = "dev-surfaces")]
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -26,37 +30,92 @@ use serde::{Deserialize, Serialize};
 
 use super::audit::playground_line;
 use crate::blocking::run_blocking;
-use crate::limits::{FILES_WATCH_INTERVAL, MAXIMUM_ASSET_FILE_BYTES, MAXIMUM_PACKAGE_FILE_BYTES};
-use crate::media_library::{entity_tag, read_in_chunks};
+#[cfg(feature = "dev-surfaces")]
+use crate::limits::MAXIMUM_PACKAGE_FILE_BYTES;
+use crate::limits::{FILES_WATCH_INTERVAL, MAXIMUM_ASSET_FILE_BYTES};
+#[cfg(feature = "dev-surfaces")]
+use crate::media_library::entity_tag;
+#[cfg(feature = "dev-surfaces")]
+use crate::media_library::read_in_chunks;
 use crate::state::AppState;
 
+#[cfg(feature = "dev-surfaces")]
 const INDEX_FILE: &str = "index.html";
+#[cfg(feature = "dev-surfaces")]
 const THEME_FILE: &str = "theme.css";
 pub(super) const FIXTURE_DIRECTORY: &str = "fixtures";
 pub(super) const FIXTURE_EXTENSIONS: [&str; 1] = ["json"];
 const DICE_DIRECTORY: &str = "dice";
 const DICE_EXTENSIONS: [&str; 1] = ["png"];
 const DICE_CACHE_CONTROL: &str = "max-age=600";
+#[cfg(feature = "dev-surfaces")]
 const PACKAGE_EXTENSIONS: [&str; 2] = ["js", "wasm"];
+#[cfg(feature = "dev-surfaces")]
 const ASSET_EXTENSIONS: [&str; 2] = ["html", "css"];
+#[cfg(feature = "dev-surfaces")]
 const LAYOUT_EXTENSIONS: [&str; 1] = ["json"];
+#[cfg(not(feature = "dev-surfaces"))]
+mod served;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(super) use self::served::{dice, fixture, package_file, page, theme};
 
 /// Where the playground's files are: the hand-written assets and the compiled package.
 #[derive(Debug, Clone)]
 pub struct PlaygroundFiles {
     assets: PathBuf,
     package: PathBuf,
+    /// The verified release package the production host serves its client files and fixtures
+    /// from, held in memory (`package::load_package`); none until it is loaded.
+    #[cfg(not(feature = "dev-surfaces"))]
+    served: Option<std::sync::Arc<super::package::VerifiedPackage>>,
 }
 
 impl PlaygroundFiles {
+    /// The files under `assets` (the page, the theme, the fixtures, the dice) and the compiled
+    /// package in `package`. The production host serves neither directory: see `with_package`.
     pub fn new(assets: PathBuf, package: PathBuf) -> Self {
-        Self { assets, package }
+        Self {
+            assets,
+            package,
+            #[cfg(not(feature = "dev-surfaces"))]
+            served: None,
+        }
     }
 
+    /// The same files, serving the client files and fixtures of `package` to the player listener
+    /// from memory (the production host).
+    #[cfg(not(feature = "dev-surfaces"))]
+    pub fn with_package(self, package: super::package::VerifiedPackage) -> Self {
+        Self {
+            served: Some(std::sync::Arc::new(package)),
+            ..self
+        }
+    }
+
+    /// The bytes of the fixture `name` as the verified package holds them: the one copy the phone
+    /// is served and the server draws on. None when no package is held or it lists no such fixture.
+    #[cfg(not(feature = "dev-surfaces"))]
+    pub(crate) fn verified_fixture(&self, name: &str) -> Option<std::sync::Arc<[u8]>> {
+        let file = self.served.as_ref()?.fixtures.get(name)?;
+        Some(std::sync::Arc::clone(&file.bytes))
+    }
+
+    /// The fixture the TV shows behind the lobby: the package's `lobby` role in the production
+    /// host, `seat::lobby::LOBBY_FIXTURE` in a development host (which has no package roles).
+    pub(crate) fn lobby_fixture(&self) -> String {
+        #[cfg(not(feature = "dev-surfaces"))]
+        if let Some(served) = &self.served {
+            return served.roles.lobby.clone();
+        }
+        crate::seat::lobby::LOBBY_FIXTURE.to_owned()
+    }
+
+    /// The assets directory.
     pub fn assets(&self) -> &Path {
         &self.assets
     }
 
+    /// The compiled package directory.
     pub fn package(&self) -> &Path {
         &self.package
     }
@@ -102,22 +161,13 @@ impl FileError {
             Self::Stopped => "stopped",
         }
     }
-
-    /// Transitional: the sentence for the error, kept while `serve.rs` still calls it; new code
-    /// formats the error itself.
-    pub fn message(&self) -> String {
-        self.to_string()
-    }
 }
 
 impl fmt::Display for FileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidName => formatter.write_str("no such playground file"),
-            Self::NotFound => formatter.write_str(concat!(
-                "that playground file is missing ",
-                "(is the directory right? see df-table serve --help)"
-            )),
+            Self::NotFound => formatter.write_str("that playground file is missing"),
             Self::TooLarge { maximum_bytes } => {
                 write!(formatter, "the file is larger than {maximum_bytes} bytes")
             }
@@ -214,6 +264,7 @@ fn open_plain_file(path: &Path, maximum_bytes: u64) -> Result<std::fs::File, Fil
 
 /// The plain files in `directory` with one of `extensions`, sorted by name. A missing directory
 /// has none.
+#[cfg(feature = "dev-surfaces")]
 fn plain_files(
     directory: &Path,
     extensions: &[&str],
@@ -242,6 +293,7 @@ fn plain_files(
 }
 
 /// The names of the fixture files, sorted.
+#[cfg(feature = "dev-surfaces")]
 pub fn fixture_names(files: &PlaygroundFiles) -> Result<Vec<String>, FileError> {
     let directory = files.assets.join(FIXTURE_DIRECTORY);
     Ok(plain_files(&directory, &FIXTURE_EXTENSIONS)?
@@ -250,6 +302,20 @@ pub fn fixture_names(files: &PlaygroundFiles) -> Result<Vec<String>, FileError> 
         .collect())
 }
 
+/// The names of the fixtures the release package lists, sorted: the production host knows no
+/// others, so the scene it starts on is one it serves.
+#[cfg(not(feature = "dev-surfaces"))]
+pub fn fixture_names(files: &PlaygroundFiles) -> Result<Vec<String>, FileError> {
+    let mut names: Vec<String> = files
+        .served
+        .as_ref()
+        .map(|served| served.fixtures.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    Ok(names)
+}
+
+#[cfg(feature = "dev-surfaces")]
 fn stamp(
     directory: &Path,
     extensions: &[&str],
@@ -270,6 +336,7 @@ fn stamp(
 
 /// A text that changes when any playground file does, as `<assets>.<package>`: the page reloads
 /// its styles and fixtures when the first part changes and reloads itself when the second does.
+#[cfg(feature = "dev-surfaces")]
 pub fn revision(files: &PlaygroundFiles) -> Result<String, FileError> {
     let mut assets = DefaultHasher::new();
     stamp(&files.assets, &ASSET_EXTENSIONS, &mut assets)?;
@@ -292,6 +359,17 @@ pub fn revision(files: &PlaygroundFiles) -> Result<String, FileError> {
         assets.finish(),
         package.finish()
     ))
+}
+
+/// The production host's revision: it changes only when a file of the verified package does, never
+/// because a file on disk did.
+#[cfg(not(feature = "dev-surfaces"))]
+pub fn revision(files: &PlaygroundFiles) -> Result<String, FileError> {
+    Ok(files
+        .served
+        .as_ref()
+        .map(|served| served.revision.clone())
+        .unwrap_or_default())
 }
 
 /// Reads the playground's files every `FILES_WATCH_INTERVAL` and announces a new revision as a
@@ -434,6 +512,7 @@ async fn blocking(
     )
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn asset(state: &AppState, kind: ServedFileKind, name: &'static str) -> Response {
     let files = state.playground().files().clone();
     blocking(state, kind, Some(name), move || {
@@ -442,10 +521,12 @@ async fn asset(state: &AppState, kind: ServedFileKind, name: &'static str) -> Re
     .await
 }
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn page(State(state): State<Arc<AppState>>) -> Response {
     asset(&state, ServedFileKind::Asset, INDEX_FILE).await
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// What a read of a file the page keeps found: the page's copy is current, or the current file
 /// (`body`). Either way `tag` is the current file's entity tag.
 enum TaggedRead<T> {
@@ -477,6 +558,7 @@ fn not_modified(tag: &str) -> Response {
     response
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// The theme, unless `held` is its current entity tag. The tag and the bytes come from one open
 /// handle, so a file replaced meanwhile cannot pair one version's tag with another's bytes.
 fn read_theme(assets: &Path, held: Option<&str>) -> Result<TaggedRead<Vec<u8>>, FileError> {
@@ -491,6 +573,7 @@ fn read_theme(assets: &Path, held: Option<&str>) -> Result<TaggedRead<Vec<u8>>, 
     })
 }
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn theme(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let files = state.playground().files().clone();
     let held = held_tag(&headers);
@@ -515,6 +598,7 @@ pub(super) async fn theme(State(state): State<Arc<AppState>>, headers: HeaderMap
     }
 }
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn fixture(
     State(state): State<Arc<AppState>>,
     UrlPath(name): UrlPath<String>,
@@ -540,6 +624,7 @@ pub(super) async fn fixture(
     .await
 }
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn dice(
     State(state): State<Arc<AppState>>,
     UrlPath(name): UrlPath<String>,
@@ -563,6 +648,7 @@ pub(super) async fn dice(
     response
 }
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn package_file(
     State(state): State<Arc<AppState>>,
     UrlPath(name): UrlPath<String>,
@@ -599,6 +685,7 @@ pub(super) async fn package_file(
     }
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// Opens the package file `name` and measures it, if it is a plain name with a package extension
 /// and at most `MAXIMUM_PACKAGE_FILE_BYTES`, unless `held` is its current entity tag.
 fn open_package_file(
@@ -633,6 +720,7 @@ pub(super) async fn fixture_list(State(state): State<Arc<AppState>>) -> Response
     .await
 }
 
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn revision_text(State(state): State<Arc<AppState>>) -> Response {
     let files = state.playground().files().clone();
     blocking(&state, ServedFileKind::Revision, None, move || {
@@ -648,5 +736,5 @@ pub(super) async fn current_fixture_names(
     run_blocking(move || fixture_names(&files), FileError::Stopped).await
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod files_tests;

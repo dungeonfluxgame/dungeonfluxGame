@@ -14,12 +14,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "dev-surfaces")]
 use axum::Router;
+#[cfg(feature = "dev-surfaces")]
 use axum::body::Bytes;
+#[cfg(feature = "dev-surfaces")]
 use axum::extract::State;
+#[cfg(feature = "dev-surfaces")]
 use axum::response::Response;
+#[cfg(feature = "dev-surfaces")]
 use axum::routing::post;
 use df_playground::media::{MediaEntry, MediaKind};
+#[cfg(feature = "dev-surfaces")]
 use df_playground::scene::SceneChange;
 use df_types::saturating_millis;
 use tokio::sync::Mutex;
@@ -28,6 +34,7 @@ use super::backend::{Composer, ElevenLabsComposer};
 use super::limits::{COMPOSE_DEADLINE, COMPOSED_EXTENSION};
 use super::request::{MusicError, MusicPlayed, MusicProviderCause, MusicRequest, MusicSource};
 use crate::blocking::{run_blocking, run_owned};
+#[cfg(feature = "dev-surfaces")]
 use crate::dev_http::{parse_body, reply};
 use crate::io_cause::IoCause;
 use crate::media_library::{media_directory, media_entries, store_bytes};
@@ -195,6 +202,7 @@ async fn compose_and_store(
 /// Plays `request`'s track looping, composing and storing it first when the library has no sound
 /// of its name; requests for one name take turns on `tracks`. Nothing on the scene changes unless
 /// the music change itself is made.
+#[cfg(feature = "dev-surfaces")]
 pub(super) async fn play(
     app: &AppState,
     composer: &dyn Composer,
@@ -274,6 +282,7 @@ async fn ensure_in_turn(
 }
 
 /// [`play`] once the request's turn for its name has come.
+#[cfg(feature = "dev-surfaces")]
 async fn play_in_turn(
     app: &AppState,
     composer: &dyn Composer,
@@ -318,6 +327,7 @@ pub struct MusicService {
 
 impl MusicService {
     /// The service over ElevenLabs, with the speech key from the environment.
+    #[cfg(feature = "dev-surfaces")]
     pub fn from_environment() -> Self {
         Self::with_composer(Arc::new(ElevenLabsComposer::from_environment()))
     }
@@ -369,11 +379,13 @@ pub(crate) async fn held_files(
         .collect())
 }
 
+#[cfg(feature = "dev-surfaces")]
 struct MusicRoutes {
     app: Arc<AppState>,
     service: MusicService,
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn scene_music(State(routes): State<Arc<MusicRoutes>>, bytes: Bytes) -> Response {
     let result = match parse_body::<MusicRequest>(&bytes) {
         Ok(request) => {
@@ -404,6 +416,7 @@ async fn scene_music(State(routes): State<Arc<MusicRoutes>>, bytes: Bytes) -> Re
 }
 
 /// The music route over `service`.
+#[cfg(feature = "dev-surfaces")]
 pub fn router_over(app: Arc<AppState>, service: MusicService) -> Router {
     Router::new()
         .route(path::SCENE_MUSIC, post(scene_music))

@@ -13,6 +13,7 @@ fn each_role_key_is_its_serde_name_and_reads_back() {
 }
 
 #[test]
+#[cfg(feature = "studio")]
 fn the_play_address_is_a_phone_and_every_playground_address_is_not() {
     assert_eq!(PageRole::of_path("/play"), PageRole::Phone);
     assert_eq!(PageRole::of_path("/play/"), PageRole::Phone);
@@ -20,6 +21,14 @@ fn the_play_address_is_a_phone_and_every_playground_address_is_not() {
     assert_eq!(PageRole::of_path("/playground/"), PageRole::Playground);
     assert_eq!(PageRole::of_path("/player"), PageRole::Playground);
     assert_eq!(PageRole::of_path("/"), PageRole::Playground);
+}
+
+#[test]
+#[cfg(not(feature = "studio"))]
+fn without_the_studio_every_address_is_a_phone() {
+    for address in ["/play", "/playground", "/player", "/"] {
+        assert_eq!(PageRole::of_path(address), PageRole::Phone, "{address}");
+    }
 }
 
 #[test]

@@ -224,6 +224,8 @@ pub enum PageTap {
         spell: String,
         level: u8,
         ritual: bool,
+        /// The source of the grant the button shows (`class`, `feat`, `species`, `feature`).
+        source: String,
     },
 }
 
@@ -259,8 +261,9 @@ impl PageTap {
                 spell,
                 level,
                 ritual,
+                source,
             } => format!(
-                "cast-{}{level}-{spell}",
+                "cast-{}{level}-{source}.{spell}",
                 if *ritual { "ritual-" } else { "" }
             ),
         };
@@ -323,11 +326,13 @@ impl PageTap {
                         Some(rest) => (true, rest),
                         None => (false, cast),
                     };
-                    let (level, spell) = cast.split_once('-')?;
+                    let (level, grant) = cast.split_once('-')?;
+                    let (source, spell) = grant.split_once('.')?;
                     Some(Self::Cast {
                         spell: Some(spell).filter(|spell| !spell.is_empty())?.to_owned(),
                         level: level.parse().ok()?,
                         ritual,
+                        source: Some(source).filter(|source| !source.is_empty())?.to_owned(),
                     })
                 }),
         }

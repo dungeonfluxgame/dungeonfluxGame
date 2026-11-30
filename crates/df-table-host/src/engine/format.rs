@@ -41,7 +41,10 @@ fn commit_text(commit: &CommitDisposition) -> String {
     match commit {
         CommitDisposition::Committed { id } => format!("committed as {id}"),
         CommitDisposition::NothingToCommit => "nothing to save".to_owned(),
-        CommitDisposition::Failed(error) => format!("not saved ({})", error.key()),
+        CommitDisposition::Failed { cause } => format!("not saved ({})", cause.key()),
+        CommitDisposition::Rejected { cause } => format!("rejected ({})", cause.key()),
+        CommitDisposition::Superseded => "superseded by a fence".to_owned(),
+        CommitDisposition::ParkFull => "not parked: the parking is full".to_owned(),
     }
 }
 
@@ -142,8 +145,13 @@ pub fn format_view(view: &serde_json::Value) -> Result<String, serde_json::Error
 
 fn commit_report_text(commit: &CommitReport) -> String {
     let mut text = format!(
-        "commit: {} policy, deadline {} ms, {} commits, {} failures",
-        commit.policy, commit.deadline_ms, commit.commits, commit.failures
+        "commit: {} policy, alarm {} ms, fault {} ms, generation {}, {} commits, {} failures",
+        commit.policy,
+        commit.alarm_ms,
+        commit.fault_ms,
+        commit.generation,
+        commit.commits,
+        commit.failures
     );
     if let (Some(last), Some(bytes)) = (commit.last_commit, commit.last_checkpoint_bytes) {
         text.push_str(&format!(", last commit {last} of {bytes} bytes"));

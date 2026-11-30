@@ -1,0 +1,13 @@
+{
+  "content": "srd-manifest",
+  "source": "SRD 5.2.1 (CC-BY-4.0): development/rules-sources/srd-5.2.1-en.pdf",
+  "revision": 1,
+  "content_digest": "ce0a40664a672d20",
+  "files": {
+    "spells": "spells.json",
+    "classes": "classes.json",
+    "kits": "kits.json",
+    "backgrounds": "backgrounds.json",
+    "species": "species.json"
+  }
+}

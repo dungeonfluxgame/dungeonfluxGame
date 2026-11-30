@@ -27,7 +27,8 @@ use serde::de::DeserializeOwned;
 use super::desk;
 use super::request::{CreationRouteError, SeatAsk, TableAsk};
 use crate::dev_http::{parse_body, read_query, reply};
-use crate::seat::key::SeatCaller;
+use crate::seat::key::{KeyHash, SeatCaller};
+use crate::seat::routes::still_holds;
 use crate::state::AppState;
 
 /// The addresses of the creation dev routes (loopback only).
@@ -63,15 +64,51 @@ fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, CreationRouteError> {
     parse_body(bytes).map_err(CreationRouteError::InvalidBody)
 }
 
-/// The seat the request's key holds.
-async fn seat_of(app: &AppState, headers: &HeaderMap) -> Result<u64, CreationRouteError> {
-    Ok(SeatCaller::of(app, headers).await?.seat())
+/// The seat the request's key holds, and that key.
+async fn seat_of(
+    app: &AppState,
+    headers: &HeaderMap,
+) -> Result<(u64, KeyHash), CreationRouteError> {
+    let caller = SeatCaller::of(app, headers).await?;
+    Ok((caller.seat(), caller.record.key))
+}
+
+/// The seat for a step: the request's key, still holding the seat when the step begins
+/// (`seat::routes::still_holds`), so a request let in before the seat changed hands never acts
+/// on its next holder's hero.
+async fn acting_seat(
+    app: &AppState,
+    headers: &HeaderMap,
+) -> Result<(u64, KeyHash), CreationRouteError> {
+    let (seat, holder) = seat_of(app, headers).await?;
+    still_holds(app, &holder, seat).await?;
+    Ok((seat, holder))
+}
+
+/// `answer` for `seat` as the seat is given it, after every await that made it: while the seat is
+/// held or revoked the phone is told the withheld answer (`seat::table::withheld_gate`), never the
+/// ordinary success, `AppliedWithheld` when `applied` and the step was done (the phone must not
+/// do it again); a key that no longer holds the seat is `unknown_key` and is told nothing of it.
+/// A host with no engine has no fence to check.
+async fn delivered<T>(
+    app: &AppState,
+    (seat, holder): (u64, KeyHash),
+    applied: bool,
+    answer: Result<T, CreationRouteError>,
+) -> Result<T, CreationRouteError> {
+    if let Ok(engine) = app.engine() {
+        crate::seat::table::withheld_gate(engine, seat, applied && answer.is_ok()).await?;
+    }
+    still_holds(app, &holder, seat).await?;
+    answer
 }
 
 async fn build(State(app): AppRoutes, headers: HeaderMap) -> Response {
     let result = async {
-        let seat = seat_of(&app, &headers).await?;
-        desk::view(&app, seat).await
+        let caller = seat_of(&app, &headers).await?;
+        let view = desk::view(&app, caller.0).await;
+        // A read did nothing: a held seat is told it waits, as nothing happened.
+        delivered(&app, caller, false, view).await
     }
     .await;
     answer(&app, "build", result)
@@ -79,9 +116,10 @@ async fn build(State(app): AppRoutes, headers: HeaderMap) -> Response {
 
 async fn choose(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
     let result = async {
-        let seat = seat_of(&app, &headers).await?;
         let choose: BuildChoose = body(&bytes)?;
-        desk::choose(&app, seat, choose).await
+        let caller = acting_seat(&app, &headers).await?;
+        let chosen = desk::choose(&app, caller.0, choose).await;
+        delivered(&app, caller, true, chosen).await
     }
     .await;
     answer(&app, "choose", result)
@@ -89,9 +127,10 @@ async fn choose(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Resp
 
 async fn surprise(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
     let result = async {
-        let seat = seat_of(&app, &headers).await?;
         let BuildStep {} = body(&bytes)?;
-        desk::surprise(&app, seat).await
+        let caller = acting_seat(&app, &headers).await?;
+        let surprised = desk::surprise(&app, caller.0).await;
+        delivered(&app, caller, true, surprised).await
     }
     .await;
     answer(&app, "surprise", result)
@@ -99,9 +138,13 @@ async fn surprise(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Re
 
 async fn submit(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
     let result = async {
-        let seat = seat_of(&app, &headers).await?;
         let BuildStep {} = body(&bytes)?;
-        desk::submit(&app, seat).await
+        let caller = acting_seat(&app, &headers).await?;
+        // The holder is checked again where the lobby's Ready is written (`desk::submit`), and the
+        // lobby's Ready may have been committed while a hold landed: the phone is told so
+        // (`AppliedWithheld`), never that it is ready.
+        let submitted = desk::submit(&app, caller.0, &caller.1).await;
+        delivered(&app, caller, true, submitted).await
     }
     .await;
     answer(&app, "submit", result)
@@ -109,9 +152,10 @@ async fn submit(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Resp
 
 async fn reopen(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
     let result = async {
-        let seat = seat_of(&app, &headers).await?;
         let BuildStep {} = body(&bytes)?;
-        desk::reopen(&app, seat).await
+        let caller = acting_seat(&app, &headers).await?;
+        let reopened = desk::reopen(&app, caller.0).await;
+        delivered(&app, caller, true, reopened).await
     }
     .await;
     answer(&app, "reopen", result)

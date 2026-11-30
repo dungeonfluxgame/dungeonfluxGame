@@ -1,0 +1,358 @@
+//! The developer API's routes, the viewer and the loopback listener (`dev-surfaces`).
+//!
+//! Everything here is mounted only on the loopback listener and has no password; the production
+//! host is built without this module. `server` keeps what the player listener shares.
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, MatchedPath, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use df_table::canvas::{Canvas, CanvasEffect};
+use df_table::element::{Degrees, ElementId};
+use df_table::event::{EffectKind, RejectionCause, TableEvent};
+use df_table::ports::EventSink;
+use df_types::saturating_millis;
+
+use super::request::{EventsQuery, HostError, QueriedRoute, RequestMethod};
+use super::{
+    FrameQuery, ListenerGuard, announce_changes, frame_route, guard_requests, path, refuse_query,
+    view_failed,
+};
+use crate::kind_files::load_kind_files_async;
+use crate::limits::{MAXIMUM_EVENTS_PER_ANSWER, MAXIMUM_REQUEST_BYTES};
+use crate::request::RequestError;
+use crate::state::{AppState, FrameAudience};
+use crate::view::{CanvasView, ViewError};
+use crate::wire::{Changed, EffectRequest, EventsReply, capped, route};
+use crate::{dev_http, guard};
+use crate::{media_library, playground, render};
+
+/// Whether an answer of `route` gets an `HTTP served` line: a `/dev/` route but a page's report,
+/// unless it is a read that succeeded.
+fn logs_served(route: &str, method: RequestMethod, status: StatusCode) -> bool {
+    let quiet_read = method.reads() && !status.is_client_error() && !status.is_server_error();
+    route.starts_with("/dev/") && route != route::DEV_CLIENT_REPORT && !quiet_read
+}
+
+/// Records `HTTP served method= route= status= duration_ms=` for a `/dev/` route's answer,
+/// including the 400 and 413 answers of the body and query readers. It runs as a route layer, so
+/// the route is the matched template, never the raw path.
+async fn record_served(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = RequestMethod::of(request.method());
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|matched| matched.as_str().to_owned());
+    let started = tokio::time::Instant::now();
+    let response = next.run(request).await;
+    let status = response.status();
+    if let Some(route) = route.filter(|route| logs_served(route, method, status)) {
+        state.record_line(format!(
+            "HTTP served method={} route={route} status={} duration_ms={}",
+            method.key(),
+            status.as_u16(),
+            saturating_millis(started.elapsed())
+        ));
+    }
+    response
+}
+
+/// A copy of the canvas for the viewer or `canvas.json`, or a 500 that says why and is logged: a
+/// value that cannot be written must not become a quiet `null`.
+fn canvas_view(state: &AppState) -> Result<CanvasView, ViewError> {
+    CanvasView::from_canvas(&state.canvas())
+}
+
+async fn index(State(state): State<Arc<AppState>>) -> Response {
+    match canvas_view(&state) {
+        Ok(view) => Html(render::page(
+            &view,
+            &state.log().newest(MAXIMUM_EVENTS_PER_ANSWER),
+        ))
+        .into_response(),
+        Err(error) => view_failed(&state, &error),
+    }
+}
+
+async fn canvas_json(State(state): State<Arc<AppState>>) -> Response {
+    match canvas_view(&state) {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => view_failed(&state, &error),
+    }
+}
+
+/// The current frame. With `after=N`, a request made while the host is still at frame N is held
+/// until the next change (or `FRAME_WAIT`), so a page learns of a change as it happens instead of
+/// by asking again and again. A different count, or a `boot` that names another run of the host
+/// (after a restart), answers at once.
+/// The frame is built once for each change count and every page is sent the same bytes.
+pub(crate) async fn frame_json(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    query: Result<Query<FrameQuery>, QueryRejection>,
+) -> Response {
+    frame_route(&state, &headers, query, FrameAudience::Shared).await
+}
+
+/// Events newer than `after`, or the newest page when `after` is absent or beyond the newest
+/// sequence (which means the host restarted since the reader last looked); only the lines of
+/// `area` when it is given, and at most `limit` (never more than `MAXIMUM_EVENTS_PER_ANSWER`). A
+/// query that does not read is refused and recorded.
+async fn events_json(
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<EventsQuery>, QueryRejection>,
+) -> Response {
+    let query = match query {
+        Ok(Query(query)) => query,
+        Err(rejection) => return refuse_query(&state, QueriedRoute::Events, &rejection),
+    };
+    let log = state.log();
+    let latest = log.latest_sequence();
+    let limit = query.limit.map_or(MAXIMUM_EVENTS_PER_ANSWER, |limit| {
+        limit.min(MAXIMUM_EVENTS_PER_ANSWER)
+    });
+    let after = query.after.filter(|after| *after <= latest);
+    let events = match (after, &query.area) {
+        (Some(after), None) => log.after_sequence(after, limit),
+        (Some(after), Some(area)) => log.after_sequence_in(after, limit, area.as_str()),
+        (None, None) => log.newest(limit),
+        (None, Some(area)) => log.newest_in(limit, area.as_str()),
+    };
+    Json(EventsReply {
+        events,
+        latest,
+        forgotten: log.forgotten(),
+    })
+    .into_response()
+}
+
+/// What the host's log, event sink and clock are doing.
+async fn host_status(State(state): State<Arc<AppState>>) -> Response {
+    dev_http::reply::<_, HostError>(Ok(state.host_status()))
+}
+
+async fn apply_effect(
+    State(state): State<Arc<AppState>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    dev_http::reply(apply_effect_body(state.as_ref(), body))
+}
+
+/// Reads an effect and applies it to the canvas: the revision after it, or why it was refused
+/// (recorded as a rejection event).
+fn apply_effect_body(
+    state: &AppState,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Changed, HostError> {
+    let request: EffectRequest = dev_http::read_body(body).map_err(|error| {
+        state.record_rejection(None, None, RejectionCause::MalformedRequest);
+        HostError::InvalidBody(error)
+    })?;
+    let effect_kind = request.effect_kind();
+    let element = request.element();
+    let mut canvas = state.canvas();
+    let effect = match request.into_effect(&canvas) {
+        Ok(effect) => effect,
+        Err(error) => return Err(reject_conversion(state, effect_kind, element, &error)),
+    };
+    if let Err(error) = pivot_has_settled(state, &canvas, &effect) {
+        return Err(reject_conversion(state, effect_kind, element, &error));
+    }
+    let follow = Follow::of(&canvas, &effect);
+    let applied = canvas.apply(effect, state.sink());
+    if canvas.is_moving() {
+        state.wake_clock();
+    }
+    let revision = canvas.revision();
+    drop(canvas);
+    applied.map_err(|error| HostError::InvalidEffect {
+        cause: error.cause(),
+        detail: error.to_string(),
+    })?;
+    follow.apply(state);
+    Ok(Changed {
+        revision,
+        notices: Vec::new(),
+    })
+}
+
+/// Refuses a new pivot for an element whose turn the page is still gliding. The canvas judges the
+/// stored rotation, which is 0 the moment `rotate ID 0` is applied, but `transform-origin` does
+/// not glide, so a pivot that changes during the glide makes the figure jump.
+fn pivot_has_settled(
+    state: &AppState,
+    canvas: &Canvas,
+    effect: &CanvasEffect,
+) -> Result<(), RequestError> {
+    let CanvasEffect::Transform {
+        id,
+        pivot: Some(new_pivot),
+        ..
+    } = effect
+    else {
+        return Ok(());
+    };
+    // While the element is still turned the canvas refuses a new pivot itself, with its own
+    // message; this is about the turn that has just ended.
+    let changes_it = canvas.element(id).is_some_and(|element| {
+        element.appearance.pivot != *new_pivot && element.appearance.rotation == Degrees::default()
+    });
+    match state.turn_settling(id) {
+        Some(remaining) if changes_it => Err(RequestError::PivotDuringTurn {
+            element: id.to_string(),
+            wait_ms: saturating_millis(remaining).saturating_add(1),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// What the playground must follow once an effect has been applied.
+enum Follow {
+    Nothing,
+    /// The element's rotation changed, so the page glides it.
+    Turned(ElementId),
+    /// These elements are gone (despawned or cleared): a camera on one goes back to the stage.
+    Gone(Vec<String>),
+}
+
+impl Follow {
+    /// Reads what `effect` is about to change, before it is applied.
+    fn of(canvas: &Canvas, effect: &CanvasEffect) -> Self {
+        match effect {
+            CanvasEffect::Transform { id, rotation, .. } => canvas
+                .element(id)
+                .filter(|element| element.appearance.rotation != *rotation)
+                .map_or(Self::Nothing, |_| Self::Turned(id.clone())),
+            CanvasEffect::Despawn { id } => Self::Gone(vec![id.to_string()]),
+            CanvasEffect::Clear => Self::Gone(
+                canvas
+                    .elements()
+                    .map(|element| element.id.to_string())
+                    .collect(),
+            ),
+            _ => Self::Nothing,
+        }
+    }
+
+    /// Acts on it after the canvas lock is released.
+    fn apply(self, state: &AppState) {
+        match self {
+            Self::Nothing => {}
+            Self::Turned(id) => state.note_turn(id),
+            Self::Gone(ids) => {
+                state.forget_turns(&ids);
+                playground::release_camera_from(state, &ids);
+            }
+        }
+    }
+}
+
+/// Records a request that did not become an effect and gives its refusal.
+fn reject_conversion(
+    state: &AppState,
+    effect: EffectKind,
+    element: Option<ElementId>,
+    error: &RequestError,
+) -> HostError {
+    state.record_rejection(Some(effect), element, error.cause());
+    HostError::InvalidEffect {
+        cause: error.cause(),
+        detail: error.to_string(),
+    }
+}
+
+async fn reload(State(state): State<Arc<AppState>>) -> Response {
+    let loaded = load_kind_files_async(state.kind_directory().to_path_buf()).await;
+    let result = match loaded {
+        Ok(registry) => {
+            let mut canvas = state.canvas();
+            let report = canvas.replace_registry(registry, state.sink());
+            let notices = report
+                .problems
+                .iter()
+                .map(|problem| format!("element '{}': {}", problem.element, problem.problem))
+                .collect();
+            Ok(Changed {
+                revision: canvas.revision(),
+                notices: capped(notices),
+            })
+        }
+        Err(problems) => {
+            state.sink().record(&TableEvent::KindsRejected {
+                errors: problems.len(),
+            });
+            Err(HostError::InvalidKinds {
+                problems: capped(problems.messages()),
+            })
+        }
+    };
+    dev_http::reply(result)
+}
+
+/// The routes of the developer API, the viewer and the playground.
+pub fn router(state: Arc<AppState>) -> Router {
+    let api = Router::new()
+        .route("/", get(index))
+        .route(route::CANVAS, get(canvas_json))
+        .route(route::EVENTS, get(events_json))
+        .route(route::PLAYGROUND_FRAME, get(frame_json))
+        .route(route::EFFECT, post(apply_effect))
+        .route(route::RELOAD, post(reload))
+        .route(path::HOST_STATUS, get(host_status))
+        .with_state(state.clone());
+    // One music service, so the scene route and the tempo director share a composer and its turns.
+    let music = crate::music::MusicService::from_environment();
+    api.merge(playground::router(state.clone()))
+        .merge(media_library::router(state.clone()))
+        .merge(crate::engine::router(state.clone()))
+        .merge(crate::scene_builder::router(state.clone()))
+        .merge(crate::director::router(state.clone()))
+        // The services router holds the imagegen and locate routes over one text runtime and one
+        // picture generator.
+        .merge(crate::services::routes::router(state.clone()))
+        .merge(crate::cast::routes::router(state.clone()))
+        .merge(crate::music::routes::router_over(
+            state.clone(),
+            music.clone(),
+        ))
+        .merge(crate::tempo::routes::router(state.clone(), music))
+        .merge(crate::player::dev_router(state.clone()))
+        // A route layer sees the matched route, and the answers of the body and query readers.
+        .route_layer(middleware::from_fn_with_state(state.clone(), record_served))
+        .layer(DefaultBodyLimit::max(MAXIMUM_REQUEST_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            announce_changes,
+        ))
+        .layer(middleware::from_fn_with_state(
+            ListenerGuard::new(state, guard::Audience::Developer),
+            guard_requests,
+        ))
+}
+
+/// Binds the loopback address only (port zero picks a free port), so the caller can report the
+/// real port.
+pub async fn bind(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind(("127.0.0.1", port)).await
+}
+
+/// Serves on a bound listener until `shutdown` completes.
+pub async fn serve_listener(
+    listener: tokio::net::TcpListener,
+    state: Arc<AppState>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, router(state))
+        .with_graceful_shutdown(shutdown)
+        .await
+}

@@ -10,6 +10,7 @@
 //! scan is the plate's own layout, so an accepted picture keeps it. Nothing here reads words; it
 //! counts what the scan found. Only declared plates use it now (`plate::make_declared`).
 
+#[cfg(feature = "dev-surfaces")]
 use std::future::Future;
 use std::time::Duration;
 

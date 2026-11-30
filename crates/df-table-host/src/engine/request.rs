@@ -92,6 +92,99 @@ impl ProposalSource {
     }
 }
 
+/// The body of `POST /dev/engine/fence`: one fence update, written as `FenceUpdate` is
+/// (`{"update":"hold","hold":{"hold":"seat_held","seat":2}}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct FenceRequest(pub super::fence::FenceUpdate);
+
+impl<'de> Deserialize<'de> for FenceRequest {
+    /// Reads an update and refuses a body that says more than the update does: an unknown field
+    /// at any depth (the tagged unit variants of the keys cannot refuse one themselves) and a key
+    /// given twice (which a value tree would silently collapse).
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let StrictJson(body) = StrictJson::deserialize(deserializer)?;
+        let update: super::fence::FenceUpdate =
+            serde_json::from_value(body.clone()).map_err(serde::de::Error::custom)?;
+        match serde_json::to_value(update) {
+            Ok(written) if written == body => Ok(Self(update)),
+            _ => Err(serde::de::Error::custom(
+                "the update has a field it does not know",
+            )),
+        }
+    }
+}
+
+/// A JSON value read in one streaming pass that refuses a repeated key in any object.
+struct StrictJson(serde_json::Value);
+
+impl<'de> Deserialize<'de> for StrictJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = serde_json::Value;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON value")
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(serde_json::Value::Null)
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(serde_json::Number::from_f64(value)
+                    .map_or(serde_json::Value::Null, serde_json::Value::Number))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(value.into())
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(StrictJson(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(serde_json::Value::Array(items))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut object = serde_json::Map::new();
+                while let Some((key, StrictJson(value))) = map.next_entry::<String, StrictJson>()? {
+                    if object.insert(key.clone(), value).is_some() {
+                        return Err(serde::de::Error::custom(format!(
+                            "the key {key} is given twice"
+                        )));
+                    }
+                }
+                Ok(serde_json::Value::Object(object))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor).map(StrictJson)
+    }
+}
+
 /// One input to submit. `operation` is the operation id the sender minted (a duplicate of it is a
 /// retry); left out, the owner mints one. `operation_id` is the same for a sender that has all 128
 /// bits (a wire intent, whose id is 16 bytes) and wins when both are given. `view` is the revision

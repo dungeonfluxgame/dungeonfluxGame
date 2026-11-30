@@ -74,13 +74,18 @@ impl BuildPart {
     fn of(group: &str) -> Option<Self> {
         Some(match group {
             "species" | "class" => return None,
-            "background" | "gaming-set" => Self::Background,
+            "background"
+            | "gaming-set"
+            | "background-cantrips"
+            | "background-spell"
+            | "background-casting-ability" => Self::Background,
             ABILITY_METHOD | ABILITY_SCORES | "ability-increase" | "increases" => Self::Abilities,
             "class-skills" | "instruments" | "monk-tool" => Self::Skills,
             "languages" | "alignment" => Self::Languages,
             "class-equipment" | "background-equipment" | "fighting-style" => Self::Equipment,
             "expertise" | "weapon-mastery" | "rogue-language" | "cantrips" | "spellbook"
-            | "prepared-spells" => Self::Class,
+            | "prepared-spells" | "divine-order" | "primal-order" | "invocation"
+            | "tome-cantrips" | "tome-rituals" => Self::Class,
             _ => Self::Species,
         })
     }

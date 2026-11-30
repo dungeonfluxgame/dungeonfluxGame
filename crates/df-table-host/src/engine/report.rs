@@ -26,7 +26,8 @@ use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
 use crate::observe::SinkHealth;
 
 use self::observe::NotBuiltVerb;
-use super::commit::CommitError;
+use super::commit::{CheckpointError, StoreCause};
+use super::fence::WithholdReason;
 use super::setup::StartCause;
 use super::verb_set::VerbLine;
 
@@ -55,16 +56,41 @@ pub struct HandOffDump {
     pub carried: usize,
 }
 
+/// A machine's saved state as the dump holds it. The serialization library's value type stays
+/// inside this module; the rest of the host and other crates see an opaque payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SlotPayload(serde_json::Value);
+
+impl SlotPayload {
+    /// Wraps the value a machine wrote as its saved state.
+    pub(crate) fn new(payload: serde_json::Value) -> Self {
+        Self(payload)
+    }
+
+    /// The payload as the machine wrote it.
+    pub(crate) fn json(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
+
 /// The committed state of the table: what `dump` prints and what a commit writes as its
 /// checkpoint. `revision` is the commit sequence and `commit` the id of the batch that wrote it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EngineDump {
+    /// The commit sequence.
     pub revision: u64,
+    /// The id of the batch that wrote it.
     pub commit: u64,
+    /// The machine the table runs.
     pub machine: String,
+    /// The machine's state.
     pub state: String,
+    /// The version of the checkpoint's schema.
     pub schema_version: u32,
-    pub slot: serde_json::Value,
+    /// The machine's own payload (`SlotPayload`).
+    pub slot: SlotPayload,
+    /// The table's facts.
     pub table: TableDump,
 }
 
@@ -73,7 +99,9 @@ pub struct EngineDump {
 /// operations committed so far, which answer a duplicate after a restart, H.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckpointDocument {
+    /// The table as of the commit.
     pub dump: EngineDump,
+    /// What the pipeline holds beside the table's facts.
     pub record: PipelineRecord,
 }
 
@@ -117,6 +145,29 @@ pub struct SubmissionReport {
     pub refusal: Option<RefusalReport>,
 }
 
+/// What a seat's repeat of an operation finds: the turn the operation ran, that it has not
+/// finished, or that no receipt of it is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Receipt {
+    /// The turn the operation ran, as the seat may be shown it.
+    Kept(Box<TurnReport>),
+    /// The queue still holds the operation, queued or in progress: there is nothing to replay yet.
+    Unfinished,
+    /// The queue does not hold the operation and the owner keeps no turn of it.
+    Expired,
+}
+
+impl Receipt {
+    /// The kept turn, if the receipt is one.
+    #[cfg(test)]
+    pub(crate) fn into_turn(self) -> Option<TurnReport> {
+        match self {
+            Self::Kept(turn) => Some(*turn),
+            Self::Unfinished | Self::Expired => None,
+        }
+    }
+}
+
 /// What became of an input's commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "commit", rename_all = "snake_case")]
@@ -125,9 +176,49 @@ pub enum CommitDisposition {
     Committed { id: u64 },
     /// Nothing in its batch needed saving.
     NothingToCommit,
-    /// The batch it belonged to failed to commit, so nothing it did was kept. Written as the
-    /// error's own fields beside the tag (`"cause": "unavailable"`).
-    Failed(CommitError),
+    /// The batch it belonged to failed to commit (the store did not take it, and the head was
+    /// never renamed), so nothing it did was kept.
+    Failed { cause: StoreCause },
+    /// The store will never take its checkpoint: the same state fails again.
+    Rejected { cause: CheckpointError },
+    /// A fence invalidated the work before it was committed.
+    Superseded,
+    /// The work could not be parked behind a hold: the parking bounds were full.
+    ParkFull,
+}
+
+/// Why the host's store stopped taking writes, as every waiter and later caller is told. The
+/// outcome of the write in flight is unknown unless the class says otherwise (`Corrupt` and
+/// `AuthorityLost` are known to have changed nothing of ours).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultClass {
+    /// Another owner holds the table: the host exits 70.
+    AuthorityLost,
+    /// The head is missing, malformed or unsupported.
+    Corrupt,
+    /// A store step failed after the commit point, or the commit-point check could not read.
+    Storage,
+    /// The committer ended without answering.
+    LostAnswer,
+    /// The committer thread panicked.
+    Panic,
+    /// The write was not back by `commit_fault_ms`.
+    Deadline,
+}
+
+impl FaultClass {
+    /// The closed key of the class: its serde name, used in the log lines and records.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::AuthorityLost => "authority_lost",
+            Self::Corrupt => "corrupt",
+            Self::Storage => "storage",
+            Self::LostAnswer => "lost_answer",
+            Self::Panic => "panic",
+            Self::Deadline => "deadline",
+        }
+    }
 }
 
 /// One input as the owner served it.
@@ -194,7 +285,10 @@ pub struct InProgressReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitReport {
     pub policy: String,
-    pub deadline_ms: u64,
+    pub alarm_ms: u64,
+    pub fault_ms: u64,
+    /// The generation of the head the store made durable, 0 before the first commit.
+    pub generation: u64,
     pub commits: u64,
     pub failures: u64,
     pub last_commit: Option<u64>,
@@ -231,9 +325,21 @@ pub struct HealthReport {
     pub broker_epoch: u64,
     pub broker_closed: bool,
     pub now_ms: u64,
+    pub store: StoreHealth,
     /// The event stream: what was seen by class, what each outlet confirmed and lost, and how far
     /// behind ingestion is (`lag_ms`).
     pub events: SinkHealth,
+}
+
+/// How the store stands: what it opened as and the generation it has made durable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreHealth {
+    /// `power_safe` or `process_crash_only`.
+    pub durability: String,
+    /// The generation of the head the store has made durable, 0 before the first commit.
+    pub generation: u64,
+    /// The class the owner faulted with, once it has.
+    pub fault: Option<FaultClass>,
 }
 
 /// `clock`: the owner's time.
@@ -479,9 +585,30 @@ pub enum EngineError {
     Stopped,
     /// The owner took the command and ended without answering.
     NoAnswer,
-    /// The owner thread panicked; the table is stopped and nothing it held was saved after its
-    /// last commit.
+    /// The owner thread panicked; the table is stopped. A write in flight may or may not have
+    /// landed.
     OwnerPanicked,
+    /// The store faulted: the outcome of the write in flight is unknown (or another owner holds
+    /// the table) and the host ends. Resend the same operation id to the next process.
+    StoreFault {
+        class: FaultClass,
+    },
+    /// A write is out past its alarm: the input was not admitted. Retry the same operation id.
+    StoreUnavailable,
+    /// The recipient is withheld output now (a hold or a revocation); what was done is kept and
+    /// the same call answers once the hold clears.
+    Withheld {
+        reason: WithholdReason,
+    },
+    /// The store will never take the checkpoint of the work: the same state fails again.
+    CheckpointRejected {
+        cause: CheckpointError,
+    },
+    /// The input ran and is committed, and its answer is withheld from its seat now (a hold or a
+    /// revocation arrived). Nothing is to be run again; the answer is read once the hold clears.
+    AppliedWithheld {
+        reason: WithholdReason,
+    },
     /// The owner never started, so the routes have nobody to talk to.
     NotStarted {
         cause: StartCause,
@@ -606,6 +733,11 @@ impl EngineError {
             Self::Stopped => "stopped",
             Self::NoAnswer => "no_answer",
             Self::OwnerPanicked => "owner_panicked",
+            Self::StoreFault { .. } => "store_fault",
+            Self::StoreUnavailable => "store_unavailable",
+            Self::Withheld { .. } => "withheld",
+            Self::CheckpointRejected { .. } => "checkpoint_rejected",
+            Self::AppliedWithheld { .. } => "applied_withheld",
             Self::NotStarted { .. } => "not_started",
             Self::InvalidBody(_) => "invalid_body",
             Self::InvalidQuery(_) => "invalid_query",
@@ -648,6 +780,26 @@ impl fmt::Display for EngineError {
             Self::NoAnswer => formatter.write_str("the owner ended without answering"),
             Self::OwnerPanicked => formatter.write_str(
                 "the owner thread panicked and the table is stopped; see the log for the line",
+            ),
+            Self::StoreFault { class } => write!(
+                formatter,
+                "the store faulted ({}) and the host is ending; send the same operation id again \
+                 to the next process",
+                class.key()
+            ),
+            Self::StoreUnavailable => formatter
+                .write_str("a save is taking too long; the input was not admitted, retry it"),
+            Self::Withheld { reason } => write!(
+                formatter,
+                "the answer is withheld from this recipient now ({}); ask again",
+                reason.key()
+            ),
+            Self::CheckpointRejected { cause } => write!(formatter, "{cause}"),
+            Self::AppliedWithheld { reason } => write!(
+                formatter,
+                "that was done, and its answer is withheld from this recipient now ({}); ask \
+                 again after the hold clears",
+                reason.key()
             ),
             Self::NotStarted { cause, detail } => {
                 write!(
@@ -805,6 +957,10 @@ impl RouteError for EngineError {
             Self::MailboxFull
             | Self::Stopped
             | Self::OwnerPanicked
+            | Self::StoreFault { .. }
+            | Self::StoreUnavailable
+            | Self::Withheld { .. }
+            | Self::AppliedWithheld { .. }
             | Self::NotStarted { .. }
             | Self::Port { .. }
             | Self::Stalled
@@ -816,6 +972,7 @@ impl RouteError for EngineError {
             Self::TooFast { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::InvalidBody(error) => error.status(),
             Self::NoAnswer
+            | Self::CheckpointRejected { .. }
             | Self::SettingSpecInvalid { .. }
             | Self::NoMachineRunning
             | Self::ViewUnavailable { .. }

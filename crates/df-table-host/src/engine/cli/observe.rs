@@ -12,8 +12,9 @@ use crate::engine::format::observe::{format_config, format_history, format_repla
 use crate::engine::request::{
     ClassFilter, ConfigControl, HistoryRequest, ReplayRequest, TraceOperation,
 };
+use crate::engine::routes::path;
 use crate::engine::routes::{
-    AREA_PARAMETER, CLASS_PARAMETER, LIMIT_PARAMETER, OPERATION_PARAMETER, path,
+    AREA_PARAMETER, CLASS_PARAMETER, LIMIT_PARAMETER, OPERATION_PARAMETER,
 };
 
 use super::{fetch, send, whole_number, with_query};

@@ -247,6 +247,20 @@ fn showcase(document: &Document, hero: &Showcase) -> Result<Element, JsValue> {
         &hero.name,
     )? {
         Some(image) => append(&stage, &image)?,
+        // Until a picture exists the hero shows as text: an initial, with the name and build in
+        // the caption below.
+        None if !hero.making && !hero.name.is_empty() => {
+            let initial = hero
+                .name
+                .chars()
+                .next()
+                .map(|first| first.to_uppercase().collect::<String>())
+                .unwrap_or_default();
+            append(
+                &stage,
+                &text_element(document, "div", "ph-stage-initial", &initial)?,
+            )?;
+        }
         None => append(
             &stage,
             &icon(document, Icon::Silhouette, "ph-stage-silhouette")?,

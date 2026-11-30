@@ -10,7 +10,8 @@ use df_table::outcome::{DeclineCode, OutcomeKind};
 use df_table::owner_queue::NotDeclinedCause;
 use prost::Message;
 
-use super::commit::{CommitError, ScriptedCommit, ScriptedCommitStore};
+use super::commit::{CommitOutcome, FsOp, IoKind, ScriptControl, ScriptedCommit, StoreCause};
+use super::fence::{FenceUpdate, HoldKey, WithholdReason};
 use super::fixtures::{
     Rig, RigOptions, count_lines, story_rig, story_rig_df_rules, story_rig_on, story_rig_options,
     tap, text, with_operation,
@@ -1088,7 +1089,12 @@ async fn a_guest_seat_joins_the_table_through_the_wire() {
 #[tokio::test]
 async fn a_commit_failure_during_an_intent_answers_busy_and_frees_the_operation_id() {
     let rig = story_rig_options(RigOptions {
-        script: vec![ScriptedCommit::Fails(CommitError::Unavailable)],
+        script: vec![ScriptedCommit::Outcome(CommitOutcome::NotCommitted {
+            cause: StoreCause::Io {
+                kind: IoKind::Other,
+                op: FsOp::WriteNew,
+            },
+        })],
         ..RigOptions::default()
     });
     let observed = revision_of(&rig, 1).await;
@@ -1172,61 +1178,96 @@ async fn a_view_read_between_two_submits_does_not_split_their_commit() {
     assert_eq!(rig.store.attempts(), [(1, 1), (2, 2)]);
 }
 
-/// #1754: ids minted after a restart over the same store do not repeat the ones a checkpoint
-/// remembers, so a new input is never answered as the replay of an old one.
+/// #1957: a restart over a store that holds a saved table is refused, not started over it, so the
+/// ids a checkpoint remembers can never be minted again by a new run.
 #[tokio::test]
-async fn operation_ids_minted_after_a_restart_do_not_collide_with_the_saved_ones() {
-    let store = std::sync::Arc::new(ScriptedCommitStore::scripted(Vec::new()));
-    let first = story_rig_on(std::sync::Arc::clone(&store));
-    let one = first.handle.submit(tap(1, "join")).await.expect("joined");
-    let two = first.handle.submit(tap(2, "join")).await.expect("joined");
-    let wire_before = random_u128();
-    let observed = revision_of(&first, 3).await;
-    let before = intent_for("lobby", 3, tap_kind("join"), wire_before, observed);
-    first
-        .handle
-        .machine_intent(3, &before)
-        .await
-        .expect("a receipt");
+async fn a_restart_over_a_saved_table_is_refused_until_the_table_can_be_rebuilt() {
+    let store = ScriptControl::scripted(Vec::new());
+    let first = story_rig_on(std::sync::Arc::clone(&store)).expect("a fresh store starts");
+    first.handle.submit(tap(1, "join")).await.expect("joined");
     drop(first);
 
-    let restarted = story_rig_on(store);
-    let three = restarted
-        .handle
-        .submit(tap(1, "join"))
-        .await
-        .expect("answered");
-    for earlier in [&one, &two] {
-        assert_ne!(
-            three.submission.operation, earlier.submission.operation,
-            "the owner's own ids do not restart where they began"
-        );
+    let mut refused = None;
+    for _ in 0..500 {
+        // The store's lock is released when the committer thread ends.
+        match story_rig_on(std::sync::Arc::clone(&store)) {
+            Err(super::setup::EngineStartError::Store(super::commit::RestoreError::Locked)) => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            other => {
+                refused = Some(other.err());
+                break;
+            }
+        }
     }
-    let wire_after = random_u128();
-    assert_ne!(wire_after, wire_before);
-    let observed = revision_of(&restarted, 4).await;
-    let after = intent_for("lobby", 4, tap_kind("join"), wire_after, observed);
-    let response = restarted
+
+    assert!(
+        matches!(
+            refused,
+            Some(Some(super::setup::EngineStartError::SavedTableUnsupported))
+        ),
+        "a head is not discarded and not rebuilt: {refused:?}"
+    );
+}
+
+/// F1 (verdict D5): a receipt that is withheld at the moment it is built stays kept, and the same
+/// intent resent after the hold clears is answered from the kept turn, not committed again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_wire_receipt_withheld_by_a_hold_is_answered_from_the_kept_turn_once_it_clears() {
+    let rig = super::fixtures::blocking_rig(&RigOptions::default());
+    let request = intent_for("lobby", 2, tap_kind("join"), 7_000, 0);
+    let call = tokio::spawn({
+        let handle = std::sync::Arc::clone(&rig.handle);
+        let request = request.clone();
+        async move { handle.machine_intent(2, &request).await }
+    });
+    tokio::task::yield_now().await;
+    rig.entered.recv().expect("the write began");
+    let held = HoldKey::SeatHeld {
+        seat: df_table::identity::SeatId::new(2),
+    };
+    rig.handle
+        .fence(FenceUpdate::Hold { hold: held })
+        .await
+        .expect("applied while the write is out");
+    rig.release.send(()).expect("the store waits");
+
+    let withheld = call
+        .await
+        .expect("joined")
+        .expect_err("no receipt while held");
+
+    let reason = WithholdReason::SeatHeld;
+    assert_eq!(
+        withheld,
+        WireIntentError::Engine(EngineError::AppliedWithheld { reason })
+    );
+    assert_eq!(withheld.status(), CallStatus::Unavailable);
+    assert_eq!(
+        rig.handle
+            .machine_intent(2, &request)
+            .await
+            .expect_err("still held"),
+        WireIntentError::Engine(EngineError::Withheld { reason }),
+        "a repeat is answered from the kept turn, through the delivery filter"
+    );
+    rig.handle
+        .fence(FenceUpdate::Clear { hold: held })
+        .await
+        .expect("cleared");
+
+    let replayed = rig
         .handle
-        .machine_intent(4, &after)
+        .machine_intent(2, &request)
         .await
         .expect("a receipt");
-    assert!(!receipt(&response).replayed);
+
+    assert!(receipt(&replayed).replayed);
     assert!(matches!(
-        receipt(&response).result,
+        receipt(&replayed).result,
         Some(wire::machine_receipt::Result::Applied(_))
     ));
-    assert!(
-        restarted
-            .handle
-            .dump()
-            .await
-            .expect("dump")
-            .table
-            .seats
-            .contains(&4),
-        "the new input took effect"
-    );
+    assert_eq!(rig.store.attempts().len(), 1, "nothing was committed again");
 }
 
 /// #1754: the ids the route mints are 128 random bits, never zero and never a counter.

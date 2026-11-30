@@ -119,6 +119,7 @@ fn apply_prefs(audio: &HtmlAudioElement, prefs: &AudioPrefs) {
 }
 
 /// What the page can say about its sound.
+#[cfg(feature = "studio")]
 pub struct Status {
     pub state: AudioState,
     pub last_cue: u64,
@@ -416,6 +417,7 @@ fn hold_effect(audio: &HtmlAudioElement) {
     }
 }
 
+#[cfg(feature = "studio")]
 pub fn status() -> Status {
     let state = state();
     with_engine(|engine| Status {

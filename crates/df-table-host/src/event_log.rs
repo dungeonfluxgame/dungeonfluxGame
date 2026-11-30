@@ -8,9 +8,11 @@
 //!
 //! It is also where the audit lines of the libraries the host runs arrive: `install_as_audit_sink`
 //! makes a log the df-observe audit sink, so `df_observe::record_audit_line` lands here instead of
-//! only being counted as undelivered.
+//! only being counted as undelivered. A line that finds no log is counted too
+//! (`lost_audit_lines`), never dropped unseen.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use df_table::ports::Clock;
@@ -67,7 +69,13 @@ pub struct EventLog {
     maximum_bytes: usize,
     /// Reads the time a line is recorded at: the wall clock outside tests.
     clock: Arc<dyn Clock>,
+    /// Where every line pushed with `push` is also given, once the host has set it: the durable
+    /// outlets of the sink, so no audit line stays only in this bounded memory.
+    tap: OnceLock<LineTap>,
 }
+
+/// What a tapped line is given to.
+type LineTap = Box<dyn Fn(&str) + Send + Sync>;
 
 impl std::fmt::Debug for EventLog {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -94,6 +102,7 @@ impl EventLog {
             maximum_lines,
             maximum_bytes,
             clock: Arc::new(WallClock),
+            tap: OnceLock::new(),
         }
     }
 
@@ -112,7 +121,23 @@ impl EventLog {
         self.lines.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Gives every line pushed from now on to `tap` as well (the durable outlets). Set once:
+    /// `false` when a tap is already set.
+    pub fn set_tap(&self, tap: impl Fn(&str) + Send + Sync + 'static) -> bool {
+        self.tap.set(Box::new(tap)).is_ok()
+    }
+
+    /// Keeps `text` and gives it to the tap, so the line reaches the durable outlets too.
     pub fn push(&self, text: String) {
+        if let Some(tap) = self.tap.get() {
+            tap(&text);
+        }
+        self.keep(text);
+    }
+
+    /// Keeps `text` without giving it to the tap: the sink's own records, which it has already
+    /// delivered to its outlets.
+    pub(crate) fn keep(&self, text: String) {
         // The clock is read before the lock, so a slow clock never holds up another writer.
         let at_ms = self.clock.now_ms();
         let mut lines = self.lock();
@@ -204,23 +229,59 @@ impl EventLog {
     }
 }
 
-/// The log that df-observe's audit lines go to, set once per process.
-static AUDIT_SINK_LOG: OnceLock<Arc<EventLog>> = OnceLock::new();
+/// The logs df-observe's audit lines may go to, oldest first: the newest (last) takes them. A host
+/// started again in the same process takes them over (`install_as_audit_sink`); when it stops
+/// (`release_audit_sink`) the one still running before it takes them again.
+static AUDIT_SINK_LOGS: Mutex<Vec<Arc<EventLog>>> = Mutex::new(Vec::new());
 
-/// Receives one df-observe audit line. `install_as_audit_sink` sets the log before it installs
-/// this, so a line always finds it.
+/// Whether df-observe's one audit callback is this module's, decided on the first install.
+static OBSERVE_SINK_IS_OURS: OnceLock<bool> = OnceLock::new();
+
+/// Audit lines this module's callback received while no log held the sink.
+static UNHELD_AUDIT_LINES: AtomicU64 = AtomicU64::new(0);
+
+fn audit_targets() -> std::sync::MutexGuard<'static, Vec<Arc<EventLog>>> {
+    AUDIT_SINK_LOGS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Receives one df-observe audit line and pushes it to the log that is the sink now; with none,
+/// the line is counted in `lost_audit_lines`.
 fn record_observe_line(_event: &'static str, line: String) {
-    if let Some(log) = AUDIT_SINK_LOG.get() {
-        log.push(line);
+    let target = audit_targets().last().cloned();
+    match target {
+        Some(log) => log.push(line),
+        None => {
+            UNHELD_AUDIT_LINES.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
+/// How many df-observe audit lines this process lost since it started: recorded before any sink
+/// was installed or from inside the sink (`df_observe::undelivered_audit_lines`), or while no
+/// host's log held this module's sink. A host compares it across its life to know whether every
+/// library line reached its log.
+pub fn lost_audit_lines() -> u64 {
+    df_observe::undelivered_audit_lines().saturating_add(UNHELD_AUDIT_LINES.load(Ordering::Relaxed))
+}
+
 /// Makes `log` the df-observe audit sink of this process: every `df_observe::record_audit_line`
-/// from then on is pushed to it (and echoed with the host's next echo). The sink is process-wide
-/// and set once: `true` when `log` became it, `false` when an earlier log or another df-observe
-/// sink already is and keeps the lines.
+/// from then on is pushed to it (and echoed with the host's next echo), until another log is
+/// installed after it or `release_audit_sink` gives it up. `true` when it is the sink; `false`
+/// when another df-observe sink was installed first and keeps the lines.
 pub fn install_as_audit_sink(log: &Arc<EventLog>) -> bool {
-    let installed = AUDIT_SINK_LOG.set(Arc::clone(log)).is_ok();
-    let observe_installed = df_observe::install_audit_sink(record_observe_line);
-    installed && observe_installed
+    let ours =
+        *OBSERVE_SINK_IS_OURS.get_or_init(|| df_observe::install_audit_sink(record_observe_line));
+    if ours {
+        audit_targets().push(Arc::clone(log));
+    }
+    ours
+}
+
+/// Stops `log` being a target of the audit lines: the newest log still installed takes them, and
+/// with none they are counted in `lost_audit_lines`. A log that was never installed releases
+/// nothing.
+pub fn release_audit_sink(log: &Arc<EventLog>) {
+    audit_targets().retain(|held| !Arc::ptr_eq(held, log));
 }

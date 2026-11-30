@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 autotests = false
 
+[features]
+# Installs the bundled SRD content files (`content/srd-5.2.1/`) as the process's ruleset when none
+# was installed (`srd::ruleset`), for the tests of crates that build heroes (`df-table-host` has it
+# as a dev-dependency). Never enabled in a shipped build: the host installs the manifest's files.
+fixtures = []
+
 [dependencies]
 df-types = { path = "../df-types" }
 df-model = { path = "../df-model" }

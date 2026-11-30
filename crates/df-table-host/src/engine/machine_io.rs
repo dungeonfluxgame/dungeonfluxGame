@@ -51,11 +51,11 @@ use crate::machine_wire::{WireDecline, wire_decline, wire_revision};
 
 use super::audit::{EngineAudit, WireIntentOutcome};
 use super::handle::EngineHandle;
-use super::owner::{STATUS_IN_PROGRESS, STATUS_QUEUED};
 use super::report::{
-    EngineError, RefusalCause, RefusalReport, SubmitReply, TurnReport, WireIntentCause,
+    CommitDisposition, EngineError, Receipt, RefusalCause, RefusalReport, SubmitReply, TurnReport,
+    WireIntentCause,
 };
-use super::request::{InputBody, InputRequest, TraceOperation};
+use super::request::{InputBody, InputRequest};
 
 /// What a refused wire intent is, so every service answers the same way (RES40).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,9 +126,14 @@ impl WireIntentError {
             Self::UnknownSeat { .. } => CallStatus::InvalidArgument,
             Self::Stalled
             | Self::NotServedYet
-            | Self::Engine(EngineError::MailboxFull | EngineError::Stopped) => {
-                CallStatus::Unavailable
-            }
+            | Self::Engine(
+                EngineError::MailboxFull
+                | EngineError::Stopped
+                | EngineError::StoreFault { .. }
+                | EngineError::StoreUnavailable
+                | EngineError::Withheld { .. }
+                | EngineError::AppliedWithheld { .. },
+            ) => CallStatus::Unavailable,
             Self::Engine(_)
             | Self::Receipt(_)
             | Self::UnknownRefusal { .. }
@@ -355,6 +360,11 @@ pub(super) fn result_of_turn(
     turn: &TurnReport,
     observed: u64,
 ) -> Result<(wire::machine_receipt::Result, u64), WireIntentError> {
+    if let CommitDisposition::Rejected { cause } = turn.commit {
+        return Err(WireIntentError::Engine(EngineError::CheckpointRejected {
+            cause,
+        }));
+    }
     let sequence = turn.revision.unwrap_or(observed);
     let result = match turn.outcome {
         OutcomeKind::Applied => wire::machine_receipt::Result::Applied(wire::MachineApplied {}),
@@ -434,6 +444,9 @@ impl EngineHandle {
         let observed = intent.observed_revision.sequence();
         let (response, decline) = match input_for(seat, intent) {
             None => {
+                self.delivery_open(seat)
+                    .await
+                    .map_err(WireIntentError::Engine)?;
                 let code = DeclineCode::NotSupportedYet;
                 let result = declined(
                     code,
@@ -458,8 +471,8 @@ impl EngineHandle {
                     .refusal
                     .as_ref()
                     .filter(|refusal| refusal.cause == DUPLICATE_CAUSE);
-                if let Some(first) = repeat {
-                    self.repeat_answer(seat, intent, observed, first).await?
+                if repeat.is_some() {
+                    self.repeat_answer(seat, intent, observed).await?
                 } else {
                     let (result, sequence, replayed) = result_of(&reply, observed, seat)?;
                     (
@@ -476,7 +489,9 @@ impl EngineHandle {
 
 impl EngineHandle {
     /// The answer to a repeat of an operation the queue already admitted: the receipt of the turn
-    /// the first delivery ran (from the trace the owner keeps), marked replayed, so a retry gets
+    /// the first delivery ran (from the owner's receipt read, which is a delivery and so is
+    /// withheld while the seat is held, and not from the operator's trace), marked replayed, so a
+    /// retry gets
     /// what the first send got and nothing runs twice (H.2). While the first copy still waits or
     /// runs there is nothing to replay yet, which is `NotServedYet` (retry the same id); only when
     /// the owner no longer holds the finished turn is the answer the observation that the
@@ -486,26 +501,20 @@ impl EngineHandle {
         seat: u64,
         intent: &AdmittedMachineIntent,
         observed: u64,
-        first: &RefusalReport,
     ) -> Answered {
-        let unfinished = first.first_status.as_deref().is_some_and(|status| {
-            status.starts_with(STATUS_QUEUED) || status.starts_with(STATUS_IN_PROGRESS)
-        });
-        if unfinished {
-            return Err(WireIntentError::NotServedYet);
-        }
         // An admitted operation id is never zero, so the conversion only guards the type change.
         let operation = OperationId::from_bytes(intent.operation.as_bytes())
             .map_err(|_| WireIntentError::Engine(EngineError::ZeroOperation))?;
-        let trace = self
-            .trace(TraceOperation::from(operation))
+        let turn = match self
+            .receipt(operation, seat)
             .await
-            .map_err(WireIntentError::Engine)?;
-        let sender = format!("seat:{seat}");
-        let Some(turn) = trace.turns.iter().find(|turn| turn.sender == sender) else {
-            return Ok((forgotten(), None));
+            .map_err(WireIntentError::Engine)?
+        {
+            Receipt::Kept(turn) => turn,
+            Receipt::Unfinished => return Err(WireIntentError::NotServedYet),
+            Receipt::Expired => return Ok((forgotten(), None)),
         };
-        let (result, sequence) = result_of_turn(turn, observed)?;
+        let (result, sequence) = result_of_turn(&turn, observed)?;
         Ok((receipt_for(intent, sequence, true, result), turn.decline))
     }
 }

@@ -378,6 +378,9 @@ pub struct HeroSheetView {
     /// None when the species gives no Speed in play.
     #[serde(default)]
     pub speed_feet: Option<u16>,
+    /// The hero's size, by name ("Medium"); none for a species with no admitted size.
+    #[serde(default)]
+    pub size: Option<String>,
     pub initiative: i16,
     pub passive_perception: i16,
     pub proficiency_bonus: u8,
@@ -416,20 +419,49 @@ pub struct SheetSpellcasting {
     pub attack_bonus: i16,
     /// How many level 1 and higher spells the hero may have prepared.
     pub prepared_max: u8,
+    /// Whether this table can apply a cast (the host decides): when it cannot, the spells are
+    /// listed without Cast buttons and say so.
+    #[serde(default = "casting_available")]
+    pub casting_available: bool,
     pub spells: Vec<SheetSpell>,
     pub slots: Vec<SheetSlots>,
+}
+
+fn casting_available() -> bool {
+    true
 }
 
 /// One spell the hero knows. Level 0 is a cantrip, always prepared.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SheetSpell {
     pub id: String,
+    /// The grant the row shows, by its source key (`class`, `feat`, `species`, `feature`): the
+    /// cast the row's buttons ask for is this grant's.
+    #[serde(default)]
+    pub source: String,
+    /// The id of this grant (`<source>~<ability>~<free use or ->`), which the row's buttons send
+    /// so two grants of one spell are told apart.
+    #[serde(default)]
+    pub grant: String,
     pub name: String,
     pub level: u8,
     pub school: String,
     pub ritual: bool,
     pub concentration: bool,
     pub prepared: bool,
+    /// A level 1+ spell the hero prepared by its own pick: only these count in the sheet's
+    /// "Prepared" tally, not the spells a class, species or feat grants.
+    #[serde(default)]
+    pub counted: bool,
+    /// Where the spell comes from in words, when not the hero's class list (`Species`, `Feat`).
+    #[serde(default)]
+    pub granted_by: Option<String>,
+    /// The ability this grant casts with, by name, when it is not the class's (a feat's own).
+    #[serde(default)]
+    pub ability: Option<String>,
+    /// What the grant restricts the cast to (`On yourself only.`).
+    #[serde(default)]
+    pub restriction: Option<String>,
     pub casting_time: String,
     pub range: String,
     pub duration: String,

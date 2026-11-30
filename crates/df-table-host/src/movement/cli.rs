@@ -25,9 +25,10 @@ use super::routes::{
     path as move_path,
 };
 use super::transition::{Deadlines, Transition, format_trace};
+use super::types::{Clarification, Interpreted};
 use super::types::{
-    Clarification, Declared, Interpreted, MoveIntent, MoveKind, PartyMember, PlateBrief, Resident,
-    SceneDesign, TownRole, TransitionStage, Unclear,
+    Declared, MoveIntent, MoveKind, PartyMember, PlateBrief, Resident, SceneDesign, TownRole,
+    TransitionStage, Unclear,
 };
 use super::walk::{Impulse, MINIMUM_HOLD, Through, WalkOptions, walk_through};
 use crate::cast::request::{CastList, CastReply};
@@ -49,12 +50,11 @@ use crate::persona::{
     Painting, deliver_plate, image_limits, inventory_sheets, items_that_fit, sheets_for_gains,
 };
 use crate::shown_scene::ShownSceneError;
-use crate::world::InventoryItem;
-use crate::world::ShopStock;
 use crate::world::inventory::request::{InventoryReply, InventoryView};
 use crate::world::inventory::routes::path as inventory_path;
 use crate::world::request::{ArriveRequest, PlaceSet, WorldReply};
 use crate::world::routes::path as world_path;
+use crate::world::{InventoryItem, ShopStock};
 use df_content::world_bible::{Place, Thing};
 
 /// Every `move` stage verb, for the unknown-verb refusal and the help.

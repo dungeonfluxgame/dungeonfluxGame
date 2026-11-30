@@ -23,20 +23,46 @@
 //! file), `request` (bodies, replies, `TempoError`), `run` (the engine), `cue` (the choice),
 //! `routes` (the boundary, the fade and the routes) and `cli`.
 
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod cue;
 pub mod limits;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+#[allow(dead_code, unused_imports, reason = "developer-only code")]
+pub(crate) mod routes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod run;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub mod table;
 
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{TempoCommand, parse};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{TempoCommand, parse};
 pub use self::request::TempoError;
 
 #[cfg(test)]
 mod cue_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
 #[cfg(test)]
 mod table_tests;

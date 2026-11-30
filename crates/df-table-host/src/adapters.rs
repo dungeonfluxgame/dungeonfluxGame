@@ -16,6 +16,10 @@
 
 mod action_book;
 pub mod backend;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub mod dev_check;
 pub mod dev_route;
 mod dice;
@@ -39,9 +43,9 @@ pub use self::rules::DfRulesOwner;
 
 #[cfg(test)]
 mod backend_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod contract_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod dev_check_tests;
 #[cfg(test)]
 mod dice_tests;

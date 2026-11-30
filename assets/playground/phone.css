@@ -486,6 +486,9 @@
 }
 .ph-stage-image { width: 100%; height: 100%; object-fit: contain; object-position: 50% 0; }
 .ph-stage-silhouette { width: 46%; color: #a9c6f044; }
+.ph-stage-words { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; text-align: center; }
+.ph-stage-initial { display: grid; place-items: center; width: 96px; height: 96px; border: 1px solid var(--ui-gold-base, #c9a45c); border-radius: 12px; font: 600 48px/1 var(--ui-font); color: var(--ui-gold-base, #c9a45c); background: #ffffff0d; }
+.ph-stage-hero { font: 600 var(--ph-t-body)/1.3 var(--ui-font); color: var(--ui-text, #e8e4da); }
 .ph-stage[data-state="generating"] .ph-stage-image { opacity: .35; filter: blur(2px); }
 .ph-stage[data-state="generating"] .ph-loader { position: absolute; }
 .ph-stage[data-state="failed"] { border-color: var(--ui-danger); box-shadow: 0 0 18px color-mix(in srgb, var(--ui-danger) 40%, transparent); }

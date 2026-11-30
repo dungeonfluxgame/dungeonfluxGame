@@ -60,6 +60,9 @@ struct SheetFile {
     skill_proficiencies: BTreeMap<String, Value>,
     #[serde(default)]
     expertise: Vec<String>,
+    /// The total the sheet shows for each skill, by the roll vocabulary's keys.
+    #[serde(default)]
+    skills: BTreeMap<String, i8>,
     /// The tools the hero is proficient with, as the hero sheet names them (`Thieves' Tools`) or
     /// by the catalog's keys.
     #[serde(default)]
@@ -262,6 +265,11 @@ pub(super) fn read_sheet(text: &str) -> Result<CheckSheet, String> {
             .iter()
             .map(|key| skill_of(key))
             .collect::<Result<_, _>>()?,
+        skill_totals: file
+            .skills
+            .iter()
+            .map(|(key, total)| Ok((skill_of(key)?, *total)))
+            .collect::<Result<_, String>>()?,
         tool_proficiencies: file
             .tool_proficiencies
             .iter()

@@ -428,12 +428,16 @@ pub enum Block {
         tone: PillTone,
     },
     /// The look studio's stage: a large figure, with a loader over the
-    /// silhouette while one is made.
+    /// silhouette while one is made. With no picture and `words` (the hero's name, species and
+    /// class), the hero shows as text on an initial instead of an empty silhouette.
     Stage {
         picture: Option<String>,
         #[serde(default)]
         state: StageState,
         caption: String,
+        /// The hero in words, shown in place of a picture that does not exist (yet).
+        #[serde(default)]
+        words: Option<String>,
         /// What a tap on the picture asks for (opening it full screen).
         #[serde(default)]
         action: Option<String>,

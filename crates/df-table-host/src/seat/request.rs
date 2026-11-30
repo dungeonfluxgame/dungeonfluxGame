@@ -180,6 +180,17 @@ impl SeatError {
     pub fn key(&self) -> &'static str {
         self.kind().key()
     }
+
+    /// Whether the table's answer to the seat is being withheld (a hold or a revocation of its
+    /// delivery), whether or not the request ran.
+    pub(crate) fn is_withheld(&self) -> bool {
+        matches!(
+            self,
+            Self::Engine {
+                cause: EngineError::Withheld { .. } | EngineError::AppliedWithheld { .. }
+            }
+        )
+    }
 }
 
 impl From<BodyError> for SeatError {
@@ -402,6 +413,10 @@ impl From<crate::creation::CastError> for SeatActionError {
             }
             CastError::UnknownHero { hero } => Self::Seat(SeatError::UnknownHero { hero }),
             CastError::Storage { cause } => Self::Seat(SeatError::Storage { cause }),
+            CastError::NotAvailable => refused(
+                CastErrorKind::NotAvailable,
+                "casting is not available at this table yet; nothing was spent".to_owned(),
+            ),
             CastError::Stopped => Self::Seat(SeatError::Storage {
                 cause: IoCause::Other,
             }),
@@ -584,6 +599,15 @@ pub enum Inbox {
         level: u8,
         ritual: bool,
         summary: String,
+        /// The casting time of the grant used.
+        #[serde(default)]
+        casting_time: String,
+        /// The short key of the ability the cast used.
+        #[serde(default)]
+        ability: String,
+        /// What the grant restricts the cast to; the narrator holds the cast to it.
+        #[serde(default)]
+        restriction: Option<String>,
         at_ms: u64,
     },
     /// The seat `seat` said `text`, in answer to ask `ask` or as talk (`kind`), to the character
@@ -604,6 +628,10 @@ pub enum Inbox {
         #[serde(default)]
         at_ms: u64,
     },
+    /// The player of seat `seat` left the game (it tapped Leave, or was away longer than
+    /// `limits::LEAVE_AFTER`): its asks and unread lines are dropped, nobody acts for it, and the
+    /// dungeon master writes its hero out. The seat stays reserved for the player.
+    Left { seat: u64, at_ms: u64 },
     /// Nothing came before the wait ran out.
     Empty,
 }

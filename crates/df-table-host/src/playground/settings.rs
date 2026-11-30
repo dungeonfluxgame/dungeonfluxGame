@@ -6,7 +6,12 @@
 //! does not read, leaves every switch at its default, and every default that can spend money or
 //! open a microphone is off (owner, 2026-11-10: a restart must never turn a paid switch back on).
 //! An unreadable file is named in one audit line and never changes a switch by guessing.
+//!
+//! The file is a development host's: the production host (no `dev-surfaces`) neither reads nor
+//! writes it, so a switch saved while developing (a mute, a voice switch) never reaches a
+//! customer's phone. It starts every run at the release defaults (`Restore::Release`).
 
+#[cfg(feature = "dev-surfaces")]
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -19,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use super::audit::playground_line;
 use super::files::FileError;
 use crate::blocking::{WriteLock, run_blocking};
+#[cfg(feature = "dev-surfaces")]
 use crate::io_cause::IoCause;
 use crate::state::AppState;
 
@@ -80,6 +86,7 @@ impl StoredSettings {
 }
 
 /// Why the saved switches were not taken.
+#[cfg(feature = "dev-surfaces")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsError {
     /// The file exists and could not be read.
@@ -88,6 +95,7 @@ pub(super) enum SettingsError {
     Malformed,
 }
 
+#[cfg(feature = "dev-surfaces")]
 impl SettingsError {
     /// A closed word for the audit line.
     fn key(self) -> &'static str {
@@ -98,6 +106,7 @@ impl SettingsError {
     }
 }
 
+#[cfg(feature = "dev-surfaces")]
 impl fmt::Display for SettingsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -109,25 +118,36 @@ impl fmt::Display for SettingsError {
     }
 }
 
+#[cfg(feature = "dev-surfaces")]
 impl std::error::Error for SettingsError {}
 
 /// How the switches of this run came to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Restore {
     /// There was no file: the defaults.
+    #[cfg(feature = "dev-surfaces")]
     Defaults,
     /// The file was read.
+    #[cfg(feature = "dev-surfaces")]
     Saved(StoredSettings),
     /// The file was there and could not be taken: the defaults.
+    #[cfg(feature = "dev-surfaces")]
     Unusable(SettingsError),
+    /// A production host, which never reads the development file: the defaults.
+    #[cfg(not(feature = "dev-surfaces"))]
+    Release,
 }
 
 impl Restore {
     /// The switches this run starts with.
     pub(super) fn settings(&self) -> StoredSettings {
         match self {
+            #[cfg(feature = "dev-surfaces")]
             Self::Saved(settings) => settings.clone(),
+            #[cfg(feature = "dev-surfaces")]
             Self::Defaults | Self::Unusable(_) => StoredSettings::default(),
+            #[cfg(not(feature = "dev-surfaces"))]
+            Self::Release => StoredSettings::default(),
         }
     }
 
@@ -136,12 +156,18 @@ impl Restore {
         let mut pairs = vec![(
             "source",
             match self {
+                #[cfg(feature = "dev-surfaces")]
                 Self::Defaults => "defaults",
+                #[cfg(feature = "dev-surfaces")]
                 Self::Saved(_) => "file",
+                #[cfg(feature = "dev-surfaces")]
                 Self::Unusable(_) => "defaults_after_error",
+                #[cfg(not(feature = "dev-surfaces"))]
+                Self::Release => "release_defaults",
             }
             .to_owned(),
         )];
+        #[cfg(feature = "dev-surfaces")]
         if let Self::Unusable(error) = self {
             pairs.push(("error", error.key().to_owned()));
         }
@@ -150,7 +176,15 @@ impl Restore {
     }
 }
 
+/// Reads the saved switches in `directory`. A start-up read, before the host listens. The
+/// production host reads nothing: its switches are the release defaults.
+#[cfg(not(feature = "dev-surfaces"))]
+pub(super) fn restore(_directory: &Path) -> Restore {
+    Restore::Release
+}
+
 /// Reads the saved switches in `directory`. A start-up read, before the host listens.
+#[cfg(feature = "dev-surfaces")]
 pub(super) fn restore(directory: &Path) -> Restore {
     let bytes = match std::fs::read(directory.join(SETTINGS_FILE)) {
         Ok(bytes) => bytes,
@@ -173,9 +207,10 @@ fn write(directory: &Path, settings: &StoredSettings) -> Result<(), FileError> {
     crate::atomic_file::write_atomically(directory, SETTINGS_FILE, &text).map_err(FileError::from)
 }
 
-/// Whether the change from `before` to `after` altered a switch the host remembers.
+/// Whether the change from `before` to `after` altered a switch the host remembers. The
+/// production host remembers none, so it never writes the development file.
 pub(super) fn is_remembered_change(before: &Controls, after: &Controls) -> bool {
-    StoredSettings::of(before) != StoredSettings::of(after)
+    cfg!(feature = "dev-surfaces") && StoredSettings::of(before) != StoredSettings::of(after)
 }
 
 /// Saves the switches as they stand now, on the blocking pool, and writes the audit line of it:
@@ -202,5 +237,8 @@ pub(super) async fn save(state: &Arc<AppState>) -> Result<(), FileError> {
     saved.map(|_| ())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod settings_tests;
+
+#[cfg(all(test, not(feature = "dev-surfaces")))]
+mod release_tests;

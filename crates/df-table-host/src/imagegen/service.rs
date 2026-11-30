@@ -257,6 +257,11 @@ impl ImageGenerator {
         Arc::clone(&self.backend.read().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Whether the backend new jobs start on makes pictures at all.
+    pub fn generates(&self) -> bool {
+        self.backend().generates()
+    }
+
     /// The backend's name, as provenance and audit lines show it.
     pub fn backend_name(&self) -> &'static str {
         self.backend().name()

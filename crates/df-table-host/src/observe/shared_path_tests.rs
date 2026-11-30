@@ -19,6 +19,7 @@ use tempfile::TempDir;
 use crate::event_log::EventLog;
 
 use super::fixtures::{dice_drawn, operation_of, received, spawned};
+use super::shared_path::drain_verdict;
 use super::{
     HostEventSink, SharedPathCause, SharedPathHealth, SharedPathOutlet, compose_shared_path,
     shared_path_line,
@@ -347,4 +348,39 @@ fn shared_health_reads_lag_and_loss_from_the_outlet() {
         })
     );
     ingress.answer_all();
+}
+
+#[test]
+fn a_stop_is_not_clean_when_a_record_was_refused_or_a_receipt_failed_earlier() {
+    // A queue that refuses: the loss was counted when it happened, the drain has nothing pending.
+    let refusing = diagnostics(Arc::new(FullIngress));
+    let (sink, _clock) = sink_over(&refusing);
+    sink.record(&received(1));
+    assert_eq!(
+        refusing.shutdown(SETTLE),
+        Ok(()),
+        "the drain alone finds nothing wrong"
+    );
+    let lost = drain_verdict(&refusing).expect_err("the refused record is a loss");
+    assert_eq!((lost.refused, lost.receipt_failures), (1, 0));
+
+    // A receipt that failed before the stop was harvested by an earlier poll.
+    let failing = diagnostics(Arc::new(DroppingIngress));
+    let (sink, _clock) = sink_over(&failing);
+    sink.record(&received(1));
+    failing.poll_receipts();
+    let _ = failing.shutdown(SETTLE);
+    let lost = drain_verdict(&failing).expect_err("the failed receipt is a loss");
+    assert!(lost.receipt_failures >= 1);
+
+    // Nothing lost: clean.
+    let directory = TempDir::new().expect("a directory");
+    let mut store = Store::open_configured(&directory.path().join("t"), TelemetryLimits::default())
+        .expect("a store");
+    let healthy = diagnostics(store.ingress());
+    let (sink, _clock) = sink_over(&healthy);
+    sink.record(&received(1));
+    healthy.shutdown(SETTLE).expect("drained");
+    assert_eq!(drain_verdict(&healthy), Ok(()));
+    store.shutdown(SETTLE).expect("the store stops");
 }

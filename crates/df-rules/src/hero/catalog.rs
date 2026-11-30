@@ -4,6 +4,8 @@
 //! their creation facts, and the core ones the SRD does not print, by name only), the level 1
 //! facts of each class (Core Traits tables, SRD pp. 28-77), the four SRD backgrounds (p. 83), the
 //! weapons and armour of the starting kits (pp. 91-92), and the tools a build may name (pp. 93-95).
+//! A class's level 1 weapon training, Weapon Mastery, spellcasting numbers, sacred order and
+//! Warlock invocations are facts here too, so a class's features are a row of this catalog.
 //! Never does: derive a number, read a choice, or offer an option the SRD does not print. A name
 //! with no admitted source carries no facts (`HeroBackground::srd` and `CoreSpecies::srd` are
 //! `None`), so nothing can be derived from it.
@@ -95,28 +97,20 @@ pub struct ArmorTraining {
     pub shields: bool,
 }
 
-const NO_ARMOR: ArmorTraining = ArmorTraining {
-    light: false,
-    medium: false,
-    heavy: false,
-    shields: false,
-};
-const LIGHT: ArmorTraining = ArmorTraining {
-    light: true,
-    ..NO_ARMOR
-};
-const LIGHT_SHIELDS: ArmorTraining = ArmorTraining {
-    shields: true,
-    ..LIGHT
-};
-const LIGHT_MEDIUM_SHIELDS: ArmorTraining = ArmorTraining {
-    medium: true,
-    ..LIGHT_SHIELDS
-};
-const ALL_ARMOR: ArmorTraining = ArmorTraining {
-    heavy: true,
-    ..LIGHT_MEDIUM_SHIELDS
-};
+impl ArmorTraining {
+    /// The training in words for a sheet: "Light armor, Medium armor, Shields"; "None" without any.
+    pub fn titles(self) -> Vec<&'static str> {
+        let all = [
+            (self.light, "Light armor"),
+            (self.medium, "Medium armor"),
+            (self.heavy, "Heavy armor"),
+            (self.shields, "Shields"),
+        ];
+        all.into_iter()
+            .filter_map(|(trained, title)| trained.then_some(title))
+            .collect()
+    }
+}
 
 /// The tool proficiencies a class grants at level 1 (Core Traits tables).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -167,228 +161,282 @@ impl HeroClass {
 
     /// The printed SRD page of the class's Core Traits table.
     pub fn page(self) -> u16 {
-        match self {
-            Self::Barbarian => 28,
-            Self::Bard => 31,
-            Self::Cleric => 36,
-            Self::Druid => 41,
-            Self::Fighter => 47,
-            Self::Monk => 49,
-            Self::Paladin => 53,
-            Self::Ranger => 57,
-            Self::Rogue => 61,
-            Self::Sorcerer => 64,
-            Self::Warlock => 70,
-            Self::Wizard => 77,
-        }
+        crate::srd::ruleset().hero().class(self).page
     }
 
     /// The Hit Point Die (Core Traits; the level 1 maximum is its largest face, SRD p. 23).
     pub fn hit_die(self) -> DieSize {
-        match self {
-            Self::Barbarian => DieSize::D12,
-            Self::Fighter | Self::Paladin | Self::Ranger => DieSize::D10,
-            Self::Bard | Self::Cleric | Self::Druid | Self::Monk | Self::Rogue | Self::Warlock => {
-                DieSize::D8
-            }
-            Self::Sorcerer | Self::Wizard => DieSize::D6,
-        }
+        crate::srd::ruleset().hero().class(self).hit_die
     }
 
     pub fn saving_throws(self) -> [Ability; 2] {
-        use Ability::{Charisma, Constitution, Dexterity, Intelligence, Strength, Wisdom};
-        match self {
-            Self::Barbarian | Self::Fighter => [Strength, Constitution],
-            Self::Bard => [Dexterity, Charisma],
-            Self::Cleric | Self::Paladin | Self::Warlock => [Wisdom, Charisma],
-            Self::Druid | Self::Wizard => [Intelligence, Wisdom],
-            Self::Monk | Self::Ranger => [Strength, Dexterity],
-            Self::Rogue => [Dexterity, Intelligence],
-            Self::Sorcerer => [Constitution, Charisma],
-        }
+        crate::srd::ruleset().hero().class(self).saving_throws
     }
 
     /// How many skills the class lets the player choose.
     pub fn skill_count(self) -> usize {
-        match self {
-            Self::Bard | Self::Ranger => 3,
-            Self::Rogue => 4,
-            _ => 2,
-        }
+        crate::srd::ruleset().hero().class(self).skill_count
     }
 
     /// The skills the class's choice is made from (the Bard chooses any skill).
     pub fn skill_options(self) -> &'static [Skill] {
-        use Skill::*;
-        match self {
-            Self::Barbarian => &[
-                AnimalHandling,
-                Athletics,
-                Intimidation,
-                Nature,
-                Perception,
-                Survival,
-            ],
-            Self::Bard => Skill::ALL,
-            Self::Cleric => &[History, Insight, Medicine, Persuasion, Religion],
-            Self::Druid => &[
-                AnimalHandling,
-                Arcana,
-                Insight,
-                Medicine,
-                Nature,
-                Perception,
-                Religion,
-                Survival,
-            ],
-            Self::Fighter => &[
-                Acrobatics,
-                AnimalHandling,
-                Athletics,
-                History,
-                Insight,
-                Intimidation,
-                Persuasion,
-                Perception,
-                Survival,
-            ],
-            Self::Monk => &[Acrobatics, Athletics, History, Insight, Religion, Stealth],
-            Self::Paladin => &[
-                Athletics,
-                Insight,
-                Intimidation,
-                Medicine,
-                Persuasion,
-                Religion,
-            ],
-            Self::Ranger => &[
-                AnimalHandling,
-                Athletics,
-                Insight,
-                Investigation,
-                Nature,
-                Perception,
-                Stealth,
-                Survival,
-            ],
-            Self::Rogue => &[
-                Acrobatics,
-                Athletics,
-                Deception,
-                Insight,
-                Intimidation,
-                Investigation,
-                Perception,
-                Persuasion,
-                SleightOfHand,
-                Stealth,
-            ],
-            Self::Sorcerer => &[
-                Arcana,
-                Deception,
-                Insight,
-                Intimidation,
-                Persuasion,
-                Religion,
-            ],
-            Self::Warlock => &[
-                Arcana,
-                Deception,
-                History,
-                Intimidation,
-                Investigation,
-                Nature,
-                Religion,
-            ],
-            Self::Wizard => &[
-                Arcana,
-                History,
-                Insight,
-                Investigation,
-                Medicine,
-                Nature,
-                Religion,
-            ],
-        }
+        crate::srd::ruleset().hero().class(self).skills
     }
 
     pub fn armor_training(self) -> ArmorTraining {
-        match self {
-            Self::Barbarian | Self::Cleric | Self::Ranger => LIGHT_MEDIUM_SHIELDS,
-            Self::Bard | Self::Rogue | Self::Warlock => LIGHT,
-            Self::Druid => LIGHT_SHIELDS,
-            Self::Fighter | Self::Paladin => ALL_ARMOR,
-            Self::Monk | Self::Sorcerer | Self::Wizard => NO_ARMOR,
-        }
+        crate::srd::ruleset().hero().class(self).armor
     }
 
     pub fn tools(self) -> ClassTools {
-        match self {
-            Self::Bard => ClassTools::ThreeInstruments,
-            Self::Druid => ClassTools::Fixed(Tool::HerbalismKit),
-            Self::Monk => ClassTools::ArtisanOrInstrument,
-            Self::Rogue => ClassTools::Fixed(Tool::ThievesTools),
-            _ => ClassTools::None,
-        }
+        crate::srd::ruleset().hero().class(self).tools
     }
 
     /// The level 1 class features, as the class's features table names them.
     pub fn level_one_features(self) -> &'static [&'static str] {
-        match self {
-            Self::Barbarian => &["Rage", "Unarmored Defense", "Weapon Mastery"],
-            Self::Bard => &["Bardic Inspiration", "Spellcasting"],
-            Self::Cleric => &["Spellcasting", "Divine Order"],
-            Self::Druid => &["Spellcasting", "Druidic", "Primal Order"],
-            Self::Fighter => &["Fighting Style", "Second Wind", "Weapon Mastery"],
-            Self::Monk => &["Martial Arts", "Unarmored Defense"],
-            Self::Paladin => &["Lay On Hands", "Spellcasting", "Weapon Mastery"],
-            Self::Ranger => &["Spellcasting", "Favored Enemy", "Weapon Mastery"],
-            Self::Rogue => &[
-                "Expertise",
-                "Sneak Attack",
-                "Thieves' Cant",
-                "Weapon Mastery",
-            ],
-            Self::Sorcerer => &["Spellcasting", "Innate Sorcery"],
-            Self::Warlock => &["Eldritch Invocations", "Pact Magic"],
-            Self::Wizard => &["Spellcasting", "Ritual Adept", "Arcane Recovery"],
-        }
+        crate::srd::ruleset().hero().class(self).features
     }
 
     /// The class's row of the Standard Array by Class table (SRD p. 21): where the rules suggest
     /// the standard array goes, in the order of `Ability::ALL`.
     pub fn suggested_array(self) -> [u8; 6] {
-        match self {
-            Self::Barbarian => [15, 13, 14, 10, 12, 8],
-            Self::Bard => [8, 14, 12, 13, 10, 15],
-            Self::Cleric => [14, 8, 13, 10, 15, 12],
-            Self::Druid => [8, 12, 14, 13, 15, 10],
-            Self::Fighter => [15, 14, 13, 8, 10, 12],
-            Self::Monk => [12, 15, 13, 10, 14, 8],
-            Self::Paladin => [15, 10, 13, 8, 12, 14],
-            Self::Ranger => [12, 15, 13, 8, 14, 10],
-            Self::Rogue => [12, 15, 13, 14, 10, 8],
-            Self::Sorcerer => [10, 13, 14, 8, 12, 15],
-            Self::Warlock => [8, 14, 13, 12, 10, 15],
-            Self::Wizard => [8, 12, 13, 15, 14, 10],
-        }
+        crate::srd::ruleset().hero().class(self).suggested_array
     }
 
     /// The starting equipment choices, in the order the table gives them (A, B, then C).
     pub fn kits(self) -> &'static [Kit] {
+        crate::srd::ruleset().hero().class(self).kits
+    }
+}
+
+/// The weapons a class is trained with at level 1 (Core Traits tables); read from the class file
+/// by these snake_case names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WeaponTraining {
+    Simple,
+    SimpleAndMartial,
+    /// Simple weapons and Martial weapons with the Light property (Monk).
+    SimpleAndLightMartial,
+    /// Simple weapons and Martial weapons with the Finesse or Light property (Rogue).
+    SimpleAndFinesseOrLightMartial,
+}
+
+impl WeaponTraining {
+    /// Whether the training covers `weapon`.
+    pub fn includes(self, weapon: Weapon) -> bool {
+        if !weapon.martial() {
+            return true;
+        }
         match self {
-            Self::Barbarian => BARBARIAN_KITS,
-            Self::Bard => BARD_KITS,
-            Self::Cleric => CLERIC_KITS,
-            Self::Druid => DRUID_KITS,
-            Self::Fighter => FIGHTER_KITS,
-            Self::Monk => MONK_KITS,
-            Self::Paladin => PALADIN_KITS,
-            Self::Ranger => RANGER_KITS,
-            Self::Rogue => ROGUE_KITS,
-            Self::Sorcerer => SORCERER_KITS,
-            Self::Warlock => WARLOCK_KITS,
-            Self::Wizard => WIZARD_KITS,
+            Self::Simple => false,
+            Self::SimpleAndMartial => true,
+            Self::SimpleAndLightMartial => weapon.light(),
+            Self::SimpleAndFinesseOrLightMartial => weapon.facts().finesse || weapon.light(),
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Simple => "Simple weapons",
+            Self::SimpleAndMartial => "Simple and Martial weapons",
+            Self::SimpleAndLightMartial => "Simple weapons and Martial weapons with Light",
+            Self::SimpleAndFinesseOrLightMartial => {
+                "Simple weapons and Martial weapons with Finesse or Light"
+            }
+        }
+    }
+}
+
+/// How a class casts at level 1 (the class's Core Traits and Features tables, Spellcasting or Pact
+/// Magic feature).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClassCasting {
+    /// The spellcasting ability the class's spells cast with.
+    pub ability: Ability,
+    /// The cantrips known (without a Divine or Primal Order's extra one).
+    pub cantrips: u8,
+    /// The level 1 spells prepared at once (for a Wizard, from the spellbook).
+    pub prepared: u8,
+    /// The spell slots: their level and how many (a Warlock's are Pact Magic slots).
+    pub slot_level: u8,
+    pub slot_count: u8,
+    /// Whether the slots return on a Short Rest too (Pact Magic).
+    pub pact: bool,
+    /// Whether the class keeps a spellbook of six level 1 spells (Wizard).
+    pub spellbook: bool,
+    /// The spell ids the class always has prepared at level 1; they count against no limit.
+    pub always_prepared: &'static [&'static str],
+}
+
+impl HeroClass {
+    /// The weapons the class is trained with (Core Traits tables).
+    pub fn weapon_training(self) -> WeaponTraining {
+        crate::srd::ruleset().hero().class(self).weapons
+    }
+
+    /// How many kinds of weapon the class masters at level 1, or none (Weapon Mastery feature,
+    /// SRD pp. 28, 47, 53, 57, 62: two kinds for the Barbarian, Paladin, Ranger and Rogue, three
+    /// for the Fighter).
+    pub fn mastery_count(self) -> usize {
+        crate::srd::ruleset().hero().class(self).mastery_count
+    }
+
+    /// Whether the class's Weapon Mastery may name `weapon`: any Melee weapon for the Barbarian
+    /// (p. 28), any weapon the class is proficient with for the rest.
+    pub fn may_master(self, weapon: Weapon) -> bool {
+        match self {
+            Self::Barbarian => weapon.facts().reach != WeaponReach::Ranged,
+            _ => self.weapon_training().includes(weapon),
+        }
+    }
+
+    /// How the class casts at level 1, or `None` for a class that casts no spells then.
+    pub fn casting(self) -> Option<ClassCasting> {
+        crate::srd::ruleset().hero().class(self).casting
+    }
+}
+
+/// The level 1 spells a Wizard's spellbook starts with (Spellbook, SRD p. 78).
+pub const SPELLBOOK_SPELLS: usize = 6;
+
+listed_enum! {
+    /// The sacred role a Cleric (Divine Order, SRD p. 37) or a Druid (Primal Order, p. 42) takes at
+    /// level 1.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum ClassOrder {
+        Protector,
+        Thaumaturge,
+        Magician,
+        Warden,
+    }
+}
+
+impl ClassOrder {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Protector => "protector",
+            Self::Thaumaturge => "thaumaturge",
+            Self::Magician => "magician",
+            Self::Warden => "warden",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Protector => "Protector",
+            Self::Thaumaturge => "Thaumaturge",
+            Self::Magician => "Magician",
+            Self::Warden => "Warden",
+        }
+    }
+
+    /// The class that takes this order.
+    pub fn class(self) -> HeroClass {
+        match self {
+            Self::Protector | Self::Thaumaturge => HeroClass::Cleric,
+            Self::Magician | Self::Warden => HeroClass::Druid,
+        }
+    }
+
+    /// Whether the order trains the hero with Martial weapons (Protector, Warden).
+    pub fn martial_weapons(self) -> bool {
+        matches!(self, Self::Protector | Self::Warden)
+    }
+
+    /// The armour training the order adds: Heavy for the Protector, Medium for the Warden.
+    pub fn armor_added(self) -> Option<&'static str> {
+        match self {
+            Self::Protector => Some("Heavy armor"),
+            Self::Warden => Some("Medium armor"),
+            Self::Thaumaturge | Self::Magician => None,
+        }
+    }
+
+    /// Whether the order gives one extra cantrip and a bonus to two Intelligence skills.
+    pub fn extra_cantrip(self) -> bool {
+        matches!(self, Self::Thaumaturge | Self::Magician)
+    }
+
+    /// The two Intelligence skills the extra-cantrip orders add the Wisdom modifier (minimum +1)
+    /// to: Arcana and Religion for the Thaumaturge, Arcana and Nature for the Magician.
+    pub fn bonus_skills(self) -> [Skill; 2] {
+        match self {
+            Self::Magician => [Skill::Arcana, Skill::Nature],
+            _ => [Skill::Arcana, Skill::Religion],
+        }
+    }
+
+    /// What the order gives, in a sentence of our own.
+    pub fn effect(self) -> &'static str {
+        match self {
+            Self::Protector => "Trained for battle: Martial weapons and Heavy armor.",
+            Self::Thaumaturge => {
+                "One extra cantrip, and your Wisdom modifier (at least +1) added to Arcana and \
+                    Religion, on your sheet and at the table."
+            }
+            Self::Magician => {
+                "One extra cantrip, and your Wisdom modifier (at least +1) added to Arcana and \
+                    Nature, on your sheet and at the table."
+            }
+            Self::Warden => "Trained for battle: Martial weapons and Medium armor.",
+        }
+    }
+}
+
+listed_enum! {
+    /// The Eldritch Invocations a level 1 Warlock may take: the ones of the "Eldritch Invocation
+    /// Options" (SRD pp. 72-74) with no prerequisite.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum Invocation {
+        ArmorOfShadows,
+        EldritchMind,
+        PactOfTheBlade,
+        PactOfTheChain,
+        PactOfTheTome,
+    }
+}
+
+impl Invocation {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ArmorOfShadows => "armor_of_shadows",
+            Self::EldritchMind => "eldritch_mind",
+            Self::PactOfTheBlade => "pact_of_the_blade",
+            Self::PactOfTheChain => "pact_of_the_chain",
+            Self::PactOfTheTome => "pact_of_the_tome",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::ArmorOfShadows => "Armor of Shadows",
+            Self::EldritchMind => "Eldritch Mind",
+            Self::PactOfTheBlade => "Pact of the Blade",
+            Self::PactOfTheChain => "Pact of the Chain",
+            Self::PactOfTheTome => "Pact of the Tome",
+        }
+    }
+
+    /// What the invocation gives, in a sentence of our own (SRD pp. 72-73).
+    pub fn effect(self) -> &'static str {
+        match self {
+            Self::ArmorOfShadows => "Cast Mage Armor on yourself at will, with no spell slot.",
+            Self::EldritchMind => {
+                "Advantage on Constitution saving throws to maintain Concentration."
+            }
+            Self::PactOfTheBlade => {
+                "A Bonus Action conjures a bonded Simple or Martial Melee pact weapon: you are \
+                    proficient with it, attack with Charisma, and may deal Necrotic, Psychic or \
+                    Radiant damage."
+            }
+            Self::PactOfTheChain => {
+                "You learn Find Familiar and cast it with a Magic action and no slot; the \
+                    familiar may take a special form."
+            }
+            Self::PactOfTheTome => {
+                "A Book of Shadows holds three cantrips and two level 1 Ritual spells from any \
+                    class's list, prepared as Warlock spells while you hold it."
+            }
         }
     }
 }
@@ -435,12 +483,14 @@ pub struct SrdBackground {
     pub feat_list: Option<&'static str>,
     pub skills: [Skill; 2],
     pub tool: BackgroundTool,
-    /// Equipment choice A; choice B is `BACKGROUND_GOLD_GP` gold pieces.
+    /// Equipment choice A; choice B is `background_gold_gp` gold pieces.
     pub kit: Kit,
 }
 
-/// The gold of a background's equipment choice B (p. 83).
-pub const BACKGROUND_GOLD_GP: u32 = 50;
+/// The gold of a background's equipment choice B (p. 83), as the background file gives it.
+pub fn background_gold_gp() -> u32 {
+    crate::srd::ruleset().hero().background_gold_gp()
+}
 
 impl HeroBackground {
     pub fn key(self) -> &'static str {
@@ -487,88 +537,7 @@ impl HeroBackground {
 
     /// What the background grants, or `None` for a background SRD 5.2.1 does not print.
     pub fn srd(self) -> Option<SrdBackground> {
-        use Ability::{Charisma, Constitution, Dexterity, Intelligence, Strength, Wisdom};
-        Some(match self {
-            Self::Acolyte => SrdBackground {
-                abilities: [Intelligence, Wisdom, Charisma],
-                feat: OriginFeat::MagicInitiate,
-                feat_list: Some("Cleric"),
-                skills: [Skill::Insight, Skill::Religion],
-                tool: BackgroundTool::Fixed(Tool::CalligraphersSupplies),
-                kit: Kit {
-                    armor: None,
-                    shield: false,
-                    weapons: &[],
-                    gear: &[
-                        ("Calligrapher's Supplies", 1),
-                        ("Book (prayers)", 1),
-                        ("Holy Symbol", 1),
-                        ("Parchment (sheets)", 10),
-                        ("Robe", 1),
-                    ],
-                    gold_gp: 8,
-                },
-            },
-            Self::Criminal => SrdBackground {
-                abilities: [Dexterity, Constitution, Intelligence],
-                feat: OriginFeat::Alert,
-                feat_list: None,
-                skills: [Skill::SleightOfHand, Skill::Stealth],
-                tool: BackgroundTool::Fixed(Tool::ThievesTools),
-                kit: Kit {
-                    armor: None,
-                    shield: false,
-                    weapons: &[(Weapon::Dagger, 2)],
-                    gear: &[
-                        ("Thieves' Tools", 1),
-                        ("Crowbar", 1),
-                        ("Pouch", 2),
-                        ("Traveler's Clothes", 1),
-                    ],
-                    gold_gp: 16,
-                },
-            },
-            Self::Sage => SrdBackground {
-                abilities: [Constitution, Intelligence, Wisdom],
-                feat: OriginFeat::MagicInitiate,
-                feat_list: Some("Wizard"),
-                skills: [Skill::Arcana, Skill::History],
-                tool: BackgroundTool::Fixed(Tool::CalligraphersSupplies),
-                kit: Kit {
-                    armor: None,
-                    shield: false,
-                    weapons: &[(Weapon::Quarterstaff, 1)],
-                    gear: &[
-                        ("Calligrapher's Supplies", 1),
-                        ("Book (history)", 1),
-                        ("Parchment (sheets)", 8),
-                        ("Robe", 1),
-                    ],
-                    gold_gp: 8,
-                },
-            },
-            Self::Soldier => SrdBackground {
-                abilities: [Strength, Dexterity, Constitution],
-                feat: OriginFeat::SavageAttacker,
-                feat_list: None,
-                skills: [Skill::Athletics, Skill::Intimidation],
-                tool: BackgroundTool::GamingSet,
-                kit: Kit {
-                    armor: None,
-                    shield: false,
-                    weapons: &[(Weapon::Spear, 1), (Weapon::Shortbow, 1)],
-                    gear: &[
-                        ("Arrows", 20),
-                        (CHOSEN_TOOL_GEAR, 1),
-                        ("Healer's Kit", 1),
-                        ("Quiver", 1),
-                        ("Traveler's Clothes", 1),
-                    ],
-                    gold_gp: 14,
-                },
-            },
-            _ => return None,
-        })
+        crate::srd::ruleset().hero().background(self)
     }
 }
 
@@ -576,6 +545,9 @@ impl HeroBackground {
 /// with counts) and gold. A choice that is only gold has nothing else.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Kit {
+    /// The kit's id in the kits file (`a`, `b`, `c`): the option a build's pick names. Empty for a
+    /// background's two choices, which are always A (its kit) and B (its gold).
+    pub id: &'static str,
     pub armor: Option<Armor>,
     pub shield: bool,
     pub weapons: &'static [(Weapon, u16)],
@@ -586,6 +558,12 @@ pub struct Kit {
 impl Kit {
     /// What the kit holds, in one line: "Chain Mail, Greatsword, Javelin (8), 4 GP".
     pub fn summary(&self) -> String {
+        self.summary_for(None)
+    }
+
+    /// `summary` for `class`'s own kit: the Druid's and the Wizard's Quarterstaff reads as their
+    /// Druidic or Arcane Focus, as the sheet and the inventory name it.
+    pub fn summary_for(&self, class: Option<HeroClass>) -> String {
         let counted = |title: &str, count: u16| {
             if count == 1 {
                 title.to_owned()
@@ -601,7 +579,11 @@ impl Kit {
             parts.push("Shield".to_owned());
         }
         for (weapon, count) in self.weapons {
-            parts.push(counted(weapon.facts().title, *count));
+            let title = class.map_or_else(
+                || weapon.facts().title.to_owned(),
+                |class| class_weapon_name(class, true, *weapon),
+            );
+            parts.push(counted(&title, *count));
         }
         for (gear, count) in self.gear {
             let title = if *gear == CHOSEN_TOOL_GEAR {
@@ -616,13 +598,27 @@ impl Kit {
     }
 }
 
-const fn gold(gold_gp: u32) -> Kit {
-    Kit {
-        armor: None,
-        shield: false,
-        weapons: &[],
-        gear: &[],
-        gold_gp,
+/// The equipment catalog id of the focus a class kit's weapon is, when it is one: the Wizard's
+/// Arcane Focus and the Druid's Druidic Focus are staves (SRD pp. 96-97).
+pub(super) fn focus_item_id(
+    class: HeroClass,
+    class_kit: bool,
+    weapon: Weapon,
+) -> Option<&'static str> {
+    match (class, class_kit, weapon) {
+        (HeroClass::Druid, true, Weapon::Quarterstaff) => Some("druidic-focus-wooden-staff"),
+        (HeroClass::Wizard, true, Weapon::Quarterstaff) => Some("arcane-focus-staff"),
+        _ => None,
+    }
+}
+
+/// The name of a kit's weapon as an item: the Druid's and the Wizard's Quarterstaff in their class
+/// kit is their Druidic or Arcane Focus (SRD p. 91, Starting Equipment), still a Quarterstaff.
+pub(super) fn class_weapon_name(class: HeroClass, class_kit: bool, weapon: Weapon) -> String {
+    match (class, class_kit, weapon) {
+        (HeroClass::Druid, true, Weapon::Quarterstaff) => "Druidic Focus (Quarterstaff)".to_owned(),
+        (HeroClass::Wizard, true, Weapon::Quarterstaff) => "Arcane Focus (Quarterstaff)".to_owned(),
+        _ => weapon.facts().title.to_owned(),
     }
 }
 
@@ -633,164 +629,6 @@ pub const CONSUMABLE_GEAR: [&str; 2] = ["Arrows", "Parchment (sheets)"];
 /// The place in a kit of the tool the player chose for the proficiency: the Bard's first
 /// instrument, the Monk's tool, the Soldier's gaming set ("same as above").
 pub const CHOSEN_TOOL_GEAR: &str = "(the tool chosen for the proficiency)";
-
-const BARBARIAN_KITS: &[Kit] = &[
-    Kit {
-        armor: None,
-        shield: false,
-        weapons: &[(Weapon::Greataxe, 1), (Weapon::Handaxe, 4)],
-        gear: &[("Explorer's Pack", 1)],
-        gold_gp: 15,
-    },
-    gold(75),
-];
-const BARD_KITS: &[Kit] = &[
-    Kit {
-        armor: Some(Armor::Leather),
-        shield: false,
-        weapons: &[(Weapon::Dagger, 2)],
-        gear: &[(CHOSEN_TOOL_GEAR, 1), ("Entertainer's Pack", 1)],
-        gold_gp: 19,
-    },
-    gold(90),
-];
-const CLERIC_KITS: &[Kit] = &[
-    Kit {
-        armor: Some(Armor::ChainShirt),
-        shield: true,
-        weapons: &[(Weapon::Mace, 1)],
-        gear: &[("Holy Symbol", 1), ("Priest's Pack", 1)],
-        gold_gp: 7,
-    },
-    gold(110),
-];
-const DRUID_KITS: &[Kit] = &[
-    Kit {
-        armor: Some(Armor::Leather),
-        shield: true,
-        weapons: &[(Weapon::Sickle, 1), (Weapon::Quarterstaff, 1)],
-        gear: &[("Explorer's Pack", 1), ("Herbalism Kit", 1)],
-        gold_gp: 9,
-    },
-    gold(50),
-];
-const FIGHTER_KITS: &[Kit] = &[
-    Kit {
-        armor: Some(Armor::ChainMail),
-        shield: false,
-        weapons: &[
-            (Weapon::Greatsword, 1),
-            (Weapon::Flail, 1),
-            (Weapon::Javelin, 8),
-        ],
-        gear: &[("Dungeoneer's Pack", 1)],
-        gold_gp: 4,
-    },
-    Kit {
-        armor: Some(Armor::StuddedLeather),
-        shield: false,
-        weapons: &[
-            (Weapon::Scimitar, 1),
-            (Weapon::Shortsword, 1),
-            (Weapon::Longbow, 1),
-        ],
-        gear: &[("Arrows", 20), ("Quiver", 1), ("Dungeoneer's Pack", 1)],
-        gold_gp: 11,
-    },
-    gold(155),
-];
-const MONK_KITS: &[Kit] = &[
-    Kit {
-        armor: None,
-        shield: false,
-        weapons: &[(Weapon::Spear, 1), (Weapon::Dagger, 5)],
-        gear: &[(CHOSEN_TOOL_GEAR, 1), ("Explorer's Pack", 1)],
-        gold_gp: 11,
-    },
-    gold(50),
-];
-const PALADIN_KITS: &[Kit] = &[
-    Kit {
-        armor: Some(Armor::ChainMail),
-        shield: true,
-        weapons: &[(Weapon::Longsword, 1), (Weapon::Javelin, 6)],
-        gear: &[("Holy Symbol", 1), ("Priest's Pack", 1)],
-        gold_gp: 9,
-    },
-    gold(150),
-];
-const RANGER_KITS: &[Kit] = &[
-    Kit {
-        armor: Some(Armor::StuddedLeather),
-        shield: false,
-        weapons: &[
-            (Weapon::Scimitar, 1),
-            (Weapon::Shortsword, 1),
-            (Weapon::Longbow, 1),
-        ],
-        gear: &[
-            ("Arrows", 20),
-            ("Quiver", 1),
-            ("Druidic Focus (sprig of mistletoe)", 1),
-            ("Explorer's Pack", 1),
-        ],
-        gold_gp: 7,
-    },
-    gold(150),
-];
-const ROGUE_KITS: &[Kit] = &[
-    Kit {
-        armor: Some(Armor::Leather),
-        shield: false,
-        weapons: &[
-            (Weapon::Dagger, 2),
-            (Weapon::Shortsword, 1),
-            (Weapon::Shortbow, 1),
-        ],
-        gear: &[
-            ("Arrows", 20),
-            ("Quiver", 1),
-            ("Thieves' Tools", 1),
-            ("Burglar's Pack", 1),
-        ],
-        gold_gp: 8,
-    },
-    gold(100),
-];
-const SORCERER_KITS: &[Kit] = &[
-    Kit {
-        armor: None,
-        shield: false,
-        weapons: &[(Weapon::Spear, 1), (Weapon::Dagger, 2)],
-        gear: &[("Arcane Focus (crystal)", 1), ("Dungeoneer's Pack", 1)],
-        gold_gp: 28,
-    },
-    gold(50),
-];
-const WARLOCK_KITS: &[Kit] = &[
-    Kit {
-        armor: Some(Armor::Leather),
-        shield: false,
-        weapons: &[(Weapon::Sickle, 1), (Weapon::Dagger, 2)],
-        gear: &[
-            ("Arcane Focus (orb)", 1),
-            ("Book (occult lore)", 1),
-            ("Scholar's Pack", 1),
-        ],
-        gold_gp: 15,
-    },
-    gold(100),
-];
-const WIZARD_KITS: &[Kit] = &[
-    Kit {
-        armor: None,
-        shield: false,
-        weapons: &[(Weapon::Dagger, 2), (Weapon::Quarterstaff, 1)],
-        gear: &[("Robe", 1), ("Spellbook", 1), ("Scholar's Pack", 1)],
-        gold_gp: 5,
-    },
-    gold(55),
-];
 
 /// Whether a weapon is swung or shot (Weapons table, p. 91).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -852,24 +690,36 @@ impl MasteryProperty {
 }
 
 listed_enum! {
-    /// The weapons of the starting kits and those a Rogue may master (Weapons table, p. 91).
+    /// The weapons of the Weapons table (p. 91) a build may name, as a starting kit or a Weapon
+    /// Mastery pick.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum Weapon {
+        Battleaxe,
+        Blowgun,
         Club,
         Dagger,
         Dart,
         Flail,
+        Glaive,
         Greataxe,
         Greatclub,
         Greatsword,
+        Halberd,
         HandCrossbow,
         Handaxe,
+        HeavyCrossbow,
         Javelin,
+        Lance,
         LightCrossbow,
         LightHammer,
         Longbow,
         Longsword,
         Mace,
+        Maul,
+        Morningstar,
+        Musket,
+        Pike,
+        Pistol,
         Quarterstaff,
         Rapier,
         Scimitar,
@@ -878,6 +728,9 @@ listed_enum! {
         Sickle,
         Sling,
         Spear,
+        Trident,
+        WarPick,
+        Warhammer,
         Whip,
     }
 }
@@ -887,6 +740,7 @@ listed_enum! {
 pub struct WeaponFacts {
     pub id: &'static str,
     pub title: &'static str,
+    /// How many dice the damage rolls; none for the Blowgun's flat 1 damage, which no die writes.
     pub dice: u8,
     pub die: DieSize,
     pub damage_type: &'static str,
@@ -895,15 +749,29 @@ pub struct WeaponFacts {
 }
 
 impl Weapon {
+    /// The weapon whose `facts().id` is `id`, if any.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|weapon| weapon.facts().id == id)
+    }
+
     /// Whether the weapon has the Two-Handed property (Weapons table, p. 91).
     pub fn two_handed(self) -> bool {
         matches!(
             self,
-            Self::Greataxe
+            Self::Glaive
+                | Self::Greataxe
                 | Self::Greatclub
                 | Self::Greatsword
+                | Self::Halberd
+                | Self::HeavyCrossbow
                 | Self::LightCrossbow
                 | Self::Longbow
+                | Self::Maul
+                | Self::Musket
+                | Self::Pike
                 | Self::Shortbow
         )
     }
@@ -923,19 +791,34 @@ impl Weapon {
         )
     }
 
-    /// Whether the weapon is a Martial weapon; every other weapon here is Simple (p. 91).
+    /// Whether the weapon is a Martial weapon (the Blowgun is Martial Ranged); every other weapon
+    /// here is Simple (p. 91).
     pub fn martial(self) -> bool {
         matches!(
             self,
-            Self::Flail
+            Self::Battleaxe
+                | Self::Blowgun
+                | Self::Flail
+                | Self::Glaive
                 | Self::Greataxe
                 | Self::Greatsword
+                | Self::Halberd
                 | Self::HandCrossbow
+                | Self::HeavyCrossbow
+                | Self::Lance
                 | Self::Longbow
                 | Self::Longsword
+                | Self::Maul
+                | Self::Morningstar
+                | Self::Musket
+                | Self::Pike
+                | Self::Pistol
                 | Self::Rapier
                 | Self::Scimitar
                 | Self::Shortsword
+                | Self::Trident
+                | Self::WarPick
+                | Self::Warhammer
                 | Self::Whip
         )
     }
@@ -948,20 +831,30 @@ impl Weapon {
             | Self::Javelin
             | Self::LightCrossbow
             | Self::Longbow
+            | Self::Musket
             | Self::Sling
             | Self::Whip => Slow,
             Self::Dagger | Self::LightHammer | Self::Scimitar | Self::Sickle => Nick,
-            Self::Dart
+            Self::Blowgun
+            | Self::Dart
             | Self::HandCrossbow
             | Self::Handaxe
+            | Self::Pistol
             | Self::Rapier
             | Self::Shortbow
             | Self::Shortsword => Vex,
-            Self::Flail | Self::Longsword | Self::Mace | Self::Spear => Sap,
-            Self::Greataxe => Cleave,
-            Self::Greatclub => Push,
-            Self::Greatsword => Graze,
-            Self::Quarterstaff => Topple,
+            Self::Flail
+            | Self::Longsword
+            | Self::Mace
+            | Self::Morningstar
+            | Self::Spear
+            | Self::WarPick => Sap,
+            Self::Greataxe | Self::Halberd => Cleave,
+            Self::Greatclub | Self::HeavyCrossbow | Self::Pike | Self::Warhammer => Push,
+            Self::Glaive | Self::Greatsword => Graze,
+            Self::Battleaxe | Self::Lance | Self::Maul | Self::Quarterstaff | Self::Trident => {
+                Topple
+            }
         }
     }
 
@@ -977,6 +870,15 @@ impl Weapon {
             finesse,
         };
         match self {
+            Self::Blowgun => row(
+                "blowgun",
+                "Blowgun",
+                0,
+                DieSize::D4,
+                "piercing",
+                Ranged,
+                false,
+            ),
             Self::Club => row("club", "Club", 1, DieSize::D4, "bludgeoning", Melee, false),
             Self::Dart => row("dart", "Dart", 1, DieSize::D4, "piercing", Ranged, true),
             Self::Greatclub => row(
@@ -1136,6 +1038,99 @@ impl Weapon {
                 true,
             ),
             Self::Sickle => row("sickle", "Sickle", 1, DieSize::D4, "slashing", Melee, false),
+            Self::Battleaxe => row(
+                "battleaxe",
+                "Battleaxe",
+                1,
+                DieSize::D8,
+                "slashing",
+                Melee,
+                false,
+            ),
+            Self::Glaive => row(
+                "glaive",
+                "Glaive",
+                1,
+                DieSize::D10,
+                "slashing",
+                Melee,
+                false,
+            ),
+            Self::Halberd => row(
+                "halberd",
+                "Halberd",
+                1,
+                DieSize::D10,
+                "slashing",
+                Melee,
+                false,
+            ),
+            Self::HeavyCrossbow => row(
+                "heavy_crossbow",
+                "Heavy Crossbow",
+                1,
+                DieSize::D10,
+                "piercing",
+                Ranged,
+                false,
+            ),
+            Self::Lance => row("lance", "Lance", 1, DieSize::D10, "piercing", Melee, false),
+            Self::Maul => row("maul", "Maul", 2, DieSize::D6, "bludgeoning", Melee, false),
+            Self::Morningstar => row(
+                "morningstar",
+                "Morningstar",
+                1,
+                DieSize::D8,
+                "piercing",
+                Melee,
+                false,
+            ),
+            Self::Musket => row(
+                "musket",
+                "Musket",
+                1,
+                DieSize::D12,
+                "piercing",
+                Ranged,
+                false,
+            ),
+            Self::Pike => row("pike", "Pike", 1, DieSize::D10, "piercing", Melee, false),
+            Self::Pistol => row(
+                "pistol",
+                "Pistol",
+                1,
+                DieSize::D10,
+                "piercing",
+                Ranged,
+                false,
+            ),
+            Self::Trident => row(
+                "trident",
+                "Trident",
+                1,
+                DieSize::D8,
+                "piercing",
+                MeleeOrThrown,
+                false,
+            ),
+            Self::WarPick => row(
+                "war_pick",
+                "War Pick",
+                1,
+                DieSize::D8,
+                "piercing",
+                Melee,
+                false,
+            ),
+            Self::Warhammer => row(
+                "warhammer",
+                "Warhammer",
+                1,
+                DieSize::D8,
+                "bludgeoning",
+                Melee,
+                false,
+            ),
             Self::Spear => row(
                 "spear",
                 "Spear",
@@ -1172,6 +1167,28 @@ pub struct ArmorFacts {
 }
 
 impl Armor {
+    /// The armour's id in the content files.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Leather => "leather",
+            Self::StuddedLeather => "studded_leather",
+            Self::ChainShirt => "chain_shirt",
+            Self::ChainMail => "chain_mail",
+        }
+    }
+
+    /// The armour whose `key()` is `text`, if any.
+    pub fn from_key(text: &str) -> Option<Self> {
+        [
+            Self::Leather,
+            Self::StuddedLeather,
+            Self::ChainShirt,
+            Self::ChainMail,
+        ]
+        .into_iter()
+        .find(|armor| armor.key() == text)
+    }
+
     pub fn facts(self) -> ArmorFacts {
         match self {
             Self::Leather => ArmorFacts {
@@ -1246,6 +1263,14 @@ listed_enum! {
         Viol,
         HerbalismKit,
         ThievesTools,
+        DisguiseKit,
+        ForgeryKit,
+        NavigatorsTools,
+        PoisonersKit,
+        DiceSet,
+        DragonchessSet,
+        PlayingCardSet,
+        ThreeDragonAnteSet,
     }
 }
 
@@ -1289,6 +1314,14 @@ impl Tool {
             Self::Viol => "viol",
             Self::HerbalismKit => "herbalism_kit",
             Self::ThievesTools => "thieves_tools",
+            Self::DisguiseKit => "disguise_kit",
+            Self::ForgeryKit => "forgery_kit",
+            Self::NavigatorsTools => "navigators_tools",
+            Self::PoisonersKit => "poisoners_kit",
+            Self::DiceSet => "dice_set",
+            Self::DragonchessSet => "dragonchess_set",
+            Self::PlayingCardSet => "playing_card_set",
+            Self::ThreeDragonAnteSet => "three_dragon_ante_set",
         }
     }
 
@@ -1323,6 +1356,14 @@ impl Tool {
             Self::Viol => "Viol",
             Self::HerbalismKit => "Herbalism Kit",
             Self::ThievesTools => "Thieves' Tools",
+            Self::DisguiseKit => "Disguise Kit",
+            Self::ForgeryKit => "Forgery Kit",
+            Self::NavigatorsTools => "Navigator's Tools",
+            Self::PoisonersKit => "Poisoner's Kit",
+            Self::DiceSet => "Gaming Set (Dice)",
+            Self::DragonchessSet => "Gaming Set (Dragonchess)",
+            Self::PlayingCardSet => "Gaming Set (Playing Cards)",
+            Self::ThreeDragonAnteSet => "Gaming Set (Three-Dragon Ante)",
         }
     }
 
@@ -1338,7 +1379,16 @@ impl Tool {
             | Self::PanFlute
             | Self::Shawm
             | Self::Viol => ToolKind::Instrument,
-            Self::HerbalismKit | Self::ThievesTools => ToolKind::Other,
+            Self::HerbalismKit
+            | Self::ThievesTools
+            | Self::DisguiseKit
+            | Self::ForgeryKit
+            | Self::NavigatorsTools
+            | Self::PoisonersKit
+            | Self::DiceSet
+            | Self::DragonchessSet
+            | Self::PlayingCardSet
+            | Self::ThreeDragonAnteSet => ToolKind::Other,
             _ => ToolKind::Artisan,
         }
     }

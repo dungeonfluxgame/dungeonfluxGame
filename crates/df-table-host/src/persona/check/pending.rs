@@ -2,8 +2,9 @@
 //! call is said, and then the table waits for the player to roll (`PendingRoll`, which the seat's
 //! view shows) before the host draws the dice. The seat's tap answers it
 //! (`answer_pending_roll`). There is no deadline: the host never rolls in a player's place. The
-//! roll is withdrawn only when the run ends (its future dropped) or the seat no longer plays the
-//! hero, which the wait looks at every `ROLL_WATCH_MS`. One roll waits at a time: check runs take
+//! roll is withdrawn only when the run ends (its future dropped), the player left the game
+//! (`withdraw_pending_roll`, at once), or the seat no longer plays the hero or its player has
+//! left, which the wait looks at every `ROLL_WATCH_MS`. One roll waits at a time: check runs take
 //! the table's turn one after another.
 //!
 //! Audit lines: `CHECK awaiting_roll seat= roll_id=`, `CHECK roll_waited seat= roll_id= ms=` each
@@ -87,11 +88,20 @@ impl Drop for Withdraw<'_> {
     }
 }
 
+/// Why the check run waiting for a roll is woken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Woken {
+    /// The player tapped.
+    Tapped,
+    /// The player left the game: nobody rolls.
+    Left,
+}
+
 /// The roll waiting for a seat, and the way to wake the check run that waits for it.
 struct Waiting {
     seat: u64,
     roll: PendingRoll,
-    tapped: oneshot::Sender<()>,
+    woken: oneshot::Sender<Woken>,
 }
 
 /// The roll a seat is asked to make now; at most one, as one check runs at a time.
@@ -127,9 +137,20 @@ impl PendingRolls {
         }
         if let Some(waiting) = slot.take() {
             // The run may have just stopped waiting; then the tap simply finds it gone.
-            let _ = waiting.tapped.send(());
+            let _ = waiting.woken.send(Woken::Tapped);
         }
         Ok(())
+    }
+
+    /// The player of `seat` left the game: the roll waiting for it is withdrawn at once, and the
+    /// check run waiting for it ends unrolled. Whether a roll waited.
+    pub(super) fn withdraw(&self, seat: u64) -> bool {
+        let mut slot = self.slot();
+        if slot.as_ref().is_none_or(|waiting| waiting.seat != seat) {
+            return false;
+        }
+        slot.take()
+            .is_some_and(|waiting| waiting.woken.send(Woken::Left).is_ok())
     }
 
     /// Publishes `roll` for `seat` and waits for its tap with no deadline: every `watch` it logs
@@ -146,9 +167,9 @@ impl PendingRolls {
         Seated: Fn() -> Asked,
         Asked: Future<Output = bool>,
     {
-        let (tapped, mut tap) = oneshot::channel();
+        let (woken, mut tap) = oneshot::channel();
         let roll_id = roll.roll_id.clone();
-        *self.slot() = Some(Waiting { seat, roll, tapped });
+        *self.slot() = Some(Waiting { seat, roll, woken });
         let _withdraw = Withdraw {
             rolls: self,
             roll_id: roll_id.clone(),
@@ -163,9 +184,14 @@ impl PendingRolls {
             ));
             RollWait::Withdrawn
         };
+        // A seat whose player already left is not asked to roll.
+        if !still_seated().await {
+            return withdrawn("seat_left");
+        }
         loop {
             match tokio::time::timeout(watch, &mut tap).await {
-                Ok(Ok(())) => {
+                Ok(Ok(Woken::Left)) => return withdrawn("seat_left"),
+                Ok(Ok(Woken::Tapped)) => {
                     app.record_line(format!(
                         "CHECK roll_tapped seat={seat} waited_ms={}",
                         waited_ms()
@@ -215,6 +241,13 @@ pub(super) fn pending_of(roll_id: String, call: &CheckCall, request: &RollReques
 /// The roll the dungeon master is waiting for `seat` to make, if any (the seat's view shows it).
 pub(crate) fn pending_roll(app: &AppState, seat: u64) -> Option<PendingRoll> {
     app.check_rolls()?.pending.of(seat)
+}
+
+/// The player of `seat` left the game: the roll waiting for it is withdrawn, unrolled
+/// (`CHECK roll_withdrawn reason=seat_left`). Whether a roll waited.
+pub(crate) fn withdraw_pending_roll(app: &AppState, seat: u64) -> bool {
+    app.check_rolls()
+        .is_some_and(|checks| checks.pending.withdraw(seat))
 }
 
 /// The seat's tap on its waiting roll `roll_id`: the check goes on, and the host rolls the dice.

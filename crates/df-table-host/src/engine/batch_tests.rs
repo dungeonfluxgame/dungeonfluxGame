@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use df_table::outcome::{DeclineCode, OutcomeKind};
 
-use super::commit::{CommitError, CommitPolicy, ScriptedCommit};
+use super::commit::{
+    CheckpointError, CommitOutcome, CommitPolicy, FsOp, IoKind, ScriptedCommit, StoreCause,
+};
 use super::fixtures::{
     RigOptions, TickingClock, adapters, config, count_lines, lines, rig_with, tap,
 };
@@ -13,6 +15,18 @@ use super::handle::EngineHandle;
 use super::report::{CommitDisposition, TurnReport};
 use super::request::QueueControl;
 use crate::event_log::EventLog;
+
+/// What a store that did not take the write answers: the head was never renamed.
+fn io_cause() -> StoreCause {
+    StoreCause::Io {
+        kind: IoKind::Other,
+        op: FsOp::WriteNew,
+    }
+}
+
+fn not_committed() -> ScriptedCommit {
+    ScriptedCommit::Outcome(CommitOutcome::NotCommitted { cause: io_cause() })
+}
 
 async fn join_and_release(
     rig: &super::fixtures::Rig,
@@ -107,7 +121,7 @@ async fn inputs_are_served_in_order_and_each_sees_what_the_ones_before_it_did_in
 #[tokio::test]
 async fn a_failed_commit_fails_the_whole_batch_and_nothing_of_it_is_kept_or_reported_applied() {
     let rig = rig_with(RigOptions {
-        script: vec![ScriptedCommit::Fails(CommitError::Unavailable)],
+        script: vec![not_committed()],
         ..held()
     });
 
@@ -117,20 +131,14 @@ async fn a_failed_commit_fails_the_whole_batch_and_nothing_of_it_is_kept_or_repo
     for turn in &turns {
         assert_eq!(turn.outcome, OutcomeKind::Declined);
         assert_eq!(turn.decline, Some(DeclineCode::TableBusy));
-        assert_eq!(
-            turn.commit,
-            CommitDisposition::Failed(CommitError::Unavailable)
-        );
+        assert_eq!(turn.commit, CommitDisposition::Failed { cause: io_cause() });
         assert_eq!(turn.effects, 0);
         assert_eq!(turn.state_after, turn.state_before);
     }
     let dump = rig.handle.dump().await.expect("answered");
     assert_eq!((dump.revision, dump.table.seats.len()), (0, 0));
     assert!(rig.store.records().is_empty());
-    assert_eq!(
-        count_lines(&rig.log, "COMMIT failed inputs=2 cause=unavailable"),
-        1
-    );
+    assert_eq!(count_lines(&rig.log, "COMMIT failed inputs=2 cause=io"), 1);
     assert_eq!(
         count_lines(&rig.log, "EFFECT applied"),
         0,
@@ -143,38 +151,68 @@ async fn a_failed_commit_fails_the_whole_batch_and_nothing_of_it_is_kept_or_repo
 }
 
 #[tokio::test]
-async fn a_commit_that_misses_its_deadline_refuses_the_batch_table_busy_and_keeps_nothing() {
+async fn a_checkpoint_the_store_will_never_take_is_final_for_its_callers_and_keeps_nothing() {
     let rig = rig_with(RigOptions {
-        commit_deadline_ms: 1_000,
-        script: vec![ScriptedCommit::Succeeds { latency_ms: 1_001 }],
+        script: vec![ScriptedCommit::Outcome(CommitOutcome::Rejected {
+            cause: CheckpointError::TooLarge,
+        })],
         ..RigOptions::default()
     });
 
-    let reply = rig.handle.submit(tap(1, "join")).await.expect("answered");
+    let reply = rig.handle.submit(tap(1, "join")).await;
 
-    let turn = &reply.turns[0];
-    assert_eq!(turn.decline, Some(DeclineCode::TableBusy));
     assert_eq!(
-        turn.commit,
-        CommitDisposition::Failed(CommitError::DeadlineExceeded { deadline_ms: 1_000 })
+        reply,
+        Err(super::report::EngineError::CheckpointRejected {
+            cause: CheckpointError::TooLarge
+        })
     );
     assert!(rig.store.records().is_empty());
     assert_eq!(rig.store.attempts(), 1);
     assert_eq!(
-        count_lines(
-            &rig.log,
-            "COMMIT failed inputs=1 cause=deadline_exceeded discarded_events=",
-        ),
+        count_lines(&rig.log, "COMMIT rejected inputs=1 cause=too_large"),
         1
     );
-    assert_eq!(count_lines(&rig.log, "deadline_ms=1000"), 1);
+    let dump = rig.handle.dump().await.expect("answered");
+    assert_eq!(dump.table.seats.len(), 0, "nothing of the batch was kept");
+}
+
+#[tokio::test]
+async fn a_rejected_operation_id_is_not_released_for_a_rerun() {
+    let rig = rig_with(RigOptions {
+        script: vec![ScriptedCommit::Outcome(CommitOutcome::Rejected {
+            cause: CheckpointError::TooLarge,
+        })],
+        ..RigOptions::default()
+    });
+    let rejected = rig
+        .handle
+        .submit(super::fixtures::with_operation(tap(1, "join"), 9))
+        .await;
+    assert!(matches!(
+        rejected,
+        Err(super::report::EngineError::CheckpointRejected { .. })
+    ));
+
+    let again = rig
+        .handle
+        .submit(super::fixtures::with_operation(tap(1, "join"), 9))
+        .await
+        .expect("answered");
+
+    assert_eq!(
+        again.submission.refusal.expect("remembered").cause.key(),
+        "duplicate",
+        "the store will never take it, so the id does not run again"
+    );
+    assert_eq!(rig.store.attempts(), 1);
 }
 
 #[tokio::test]
 async fn after_a_failed_commit_the_owner_refuses_new_input_until_the_backoff_ends() {
     let rig = rig_with(RigOptions {
         commit_backoff_ms: 5_000,
-        script: vec![ScriptedCommit::Fails(CommitError::Refused)],
+        script: vec![not_committed()],
         ..RigOptions::default()
     });
     rig.handle.submit(tap(1, "join")).await.expect("answered");
@@ -212,7 +250,7 @@ async fn after_a_failed_commit_the_owner_refuses_new_input_until_the_backoff_end
 #[tokio::test]
 async fn an_operation_id_of_a_failed_batch_is_released_so_the_same_id_can_be_retried() {
     let rig = rig_with(RigOptions {
-        script: vec![ScriptedCommit::Fails(CommitError::Unavailable)],
+        script: vec![not_committed()],
         ..RigOptions::default()
     });
     let failed = rig
@@ -261,34 +299,9 @@ async fn an_operation_id_of_a_failed_batch_is_released_so_the_same_id_can_be_ret
 }
 
 #[tokio::test]
-async fn an_attempt_that_failed_after_its_write_landed_still_burns_its_id() {
-    let rig = rig_with(RigOptions {
-        script: vec![ScriptedCommit::FailsButLands(CommitError::Unavailable)],
-        ..RigOptions::default()
-    });
-    rig.handle.submit(tap(1, "join")).await.expect("answered");
-    rig.clock.advance_ms(5_000);
-
-    let next = rig.handle.submit(tap(2, "join")).await.expect("answered");
-
-    assert_eq!(next.turns[0].commit, CommitDisposition::Committed { id: 2 });
-    let ids: Vec<u64> = rig
-        .store
-        .records()
-        .iter()
-        .map(|record| record.commit.get())
-        .collect();
-    assert_eq!(
-        ids,
-        [1, 2],
-        "the write that landed and the next one never share an id"
-    );
-}
-
-#[tokio::test]
 async fn a_view_is_released_with_its_commit_and_never_after_a_failed_one() {
     let rig = rig_with(RigOptions {
-        script: vec![ScriptedCommit::Fails(CommitError::Refused)],
+        script: vec![not_committed()],
         ..RigOptions::default()
     });
     let failed = rig.handle.submit(tap(1, "join")).await.expect("answered");
@@ -351,49 +364,6 @@ async fn inputs_that_pile_up_during_a_commit_are_served_together_so_n_submits_ma
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn the_owner_gives_up_on_a_write_past_its_deadline_and_takes_no_second_one_meanwhile() {
-    let rig = super::fixtures::blocking_rig(&RigOptions {
-        commit_deadline_ms: 50,
-        commit_backoff_ms: 1_000,
-        ..RigOptions::default()
-    });
-
-    let first = rig.handle.submit(tap(1, "join")).await.expect("answered");
-
-    assert_eq!(
-        first.turns[0].commit,
-        CommitDisposition::Failed(CommitError::DeadlineExceeded { deadline_ms: 50 }),
-        "the owner enforces the deadline itself; the store never returned"
-    );
-    assert_eq!(first.turns[0].decline, Some(DeclineCode::TableBusy));
-    rig.clock.advance_ms(1_000);
-    let second = rig.handle.submit(tap(1, "join")).await.expect("answered");
-    assert_eq!(
-        second.turns[0].commit,
-        CommitDisposition::Failed(CommitError::Unavailable),
-        "the first write is still stuck, so no second one is started"
-    );
-    assert_eq!(rig.store.attempts().len(), 1);
-
-    // One permit lets the stuck write return; the rest let every later write return at once.
-    for _ in 0..64 {
-        rig.release.send(()).expect("the store is waiting");
-    }
-    let mut committed = None;
-    for _ in 0..200 {
-        rig.clock.advance_ms(1_000);
-        let reply = rig.handle.submit(tap(1, "join")).await.expect("answered");
-        if let CommitDisposition::Committed { id } = reply.turns[0].commit {
-            committed = Some(id);
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let id = committed.expect("the owner recovers once the stuck write returns");
-    assert!(id >= 3, "the ids of the refused attempts are burned: {id}");
-}
-
 #[tokio::test]
 async fn a_batch_that_changed_nothing_worth_saving_writes_no_checkpoint() {
     let rig = rig_with(held());
@@ -420,39 +390,60 @@ async fn a_batch_that_changed_nothing_worth_saving_writes_no_checkpoint() {
 
 #[test]
 fn a_scripted_run_answers_each_of_its_writes_in_order_then_the_store_succeeds() {
-    use super::commit::{Checkpoint, CommitId, CommitStore, ScriptedCommitStore};
-    let store = ScriptedCommitStore::default();
-    store.push(ScriptedCommit::Fails(CommitError::Refused), 2);
-    store.push(ScriptedCommit::Fails(CommitError::Unavailable), 0);
-    store.push(ScriptedCommit::Fails(CommitError::Unavailable), 1);
-    assert_eq!(store.scripted_remaining(), 3);
-    let checkpoint = Checkpoint {
-        commit: CommitId::new(1),
-        inputs: 1,
-        bytes: b"{}".to_vec(),
-    };
+    use super::commit::{Checkpoint, CommitId, CommitStore, Parent, ScriptedCommitStore, Segments};
+    let control = super::commit::ScriptControl::new();
+    let rejected = ScriptedCommit::Outcome(CommitOutcome::Rejected {
+        cause: CheckpointError::TooLarge,
+    });
+    control.push(rejected.clone(), 2);
+    control.push(not_committed(), 0);
+    control.push(not_committed(), 1);
+    assert_eq!(control.scripted_remaining(), 3);
+    let mut store = ScriptedCommitStore::new(Arc::clone(&control));
+    store.open().expect("opens");
+    let payload = super::commit::conformance_tests::payload(1);
+    let checkpoint = Checkpoint::new(CommitId::new(1), 1, Segments::engine(payload));
+    let never = std::sync::atomic::AtomicBool::new(false);
 
     let answers: Vec<_> = (0..4)
-        .map(|_| store.commit(&checkpoint, u64::MAX).map(|_| ()))
+        .map(|_| {
+            store.commit(
+                &checkpoint,
+                Parent::Empty,
+                &never,
+                std::time::Duration::from_secs(1),
+            )
+        })
         .collect();
 
     assert_eq!(
-        answers,
-        [
-            Err(CommitError::Refused),
-            Err(CommitError::Refused),
-            Err(CommitError::Unavailable),
-            Ok(()),
-        ]
+        answers[0],
+        CommitOutcome::Rejected {
+            cause: CheckpointError::TooLarge
+        }
     );
-    assert_eq!(store.scripted_remaining(), 0);
-    assert_eq!(store.attempts(), 4);
+    assert_eq!(
+        answers[1],
+        CommitOutcome::Rejected {
+            cause: CheckpointError::TooLarge
+        }
+    );
+    assert_eq!(
+        answers[2],
+        CommitOutcome::NotCommitted { cause: io_cause() }
+    );
+    assert!(matches!(
+        answers[3],
+        CommitOutcome::Committed { generation: 1, .. }
+    ));
+    assert_eq!(control.scripted_remaining(), 0);
+    assert_eq!(control.attempts(), 4);
 }
 
 #[tokio::test]
 async fn the_time_slice_cuts_a_burst_into_several_batches_and_every_input_is_still_saved() {
     let log = Arc::new(EventLog::default());
-    let store = Arc::new(super::commit::ScriptedCommitStore::default());
+    let store = super::commit::ScriptControl::new();
     let options = RigOptions {
         held: true,
         policy: CommitPolicy::PerBatch {
@@ -464,7 +455,7 @@ async fn the_time_slice_cuts_a_burst_into_several_batches_and_every_input_is_sti
     let handle = EngineHandle::start(
         config(&options),
         adapters(Arc::new(TickingClock::stepping(10)), &log),
-        store.clone(),
+        super::fixtures::opened(&store),
         Arc::clone(&log),
     )
     .expect("starts");
@@ -546,4 +537,31 @@ fn dev_dice_serve_what_a_refused_batch_gave_back_before_they_roll_again() {
         .collect();
     let expected: Vec<_> = turn_one.iter().chain(&turn_two).copied().collect();
     assert_eq!(again, expected, "the same values in the same order");
+}
+
+/// F1: a phone's lobby tap whose checkpoint the store will never take is `not_applied` at the seat
+/// layer, an answer the phone settles, so its next tap carries a new `said` and is a new
+/// operation that the table does, never the rejected one answered again.
+#[tokio::test]
+async fn a_lobby_tap_the_store_rejected_for_good_is_not_applied_and_the_next_tap_is_done() {
+    use crate::seat::key::KeyHash;
+    use crate::seat::request::SeatError;
+    use crate::seat::table::{self, ActionResult};
+    use df_table::lobby::LobbyAction;
+
+    let rig = rig_with(RigOptions {
+        script: vec![ScriptedCommit::Outcome(CommitOutcome::Rejected {
+            cause: CheckpointError::TooLarge,
+        })],
+        ..RigOptions::default()
+    });
+    let holder = KeyHash::of(&"07".repeat(32));
+
+    let rejected = table::act_as(&rig.handle, &holder, 1, LobbyAction::Join, 1).await;
+    assert_eq!(rejected, Err(SeatError::NotApplied), "settled by the phone");
+
+    rig.clock.advance_ms(5_000);
+    let next = table::act_as(&rig.handle, &holder, 1, LobbyAction::Join, 2).await;
+    assert_eq!(next, Ok(ActionResult::Applied), "the next tap is done");
+    assert_eq!(rig.store.records().len(), 1);
 }

@@ -12,10 +12,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use df_playground::seat::wire::{AskKind, SuggestedLine};
 use df_playground::seat::wire::{
-    AskKind, SayKind, SeatAction, SeatAsk, SeatOutcome, SeatThought, StoryLine, SuggestedLine,
+    SayKind, SeatAction, SeatAsk, SeatIntentReply, SeatOutcome, SeatThought, StoryLine,
 };
 
+use super::key::KeyHash;
 use super::request::SeatError;
 use crate::limits::{MAXIMUM_INBOX_LINES, MAXIMUM_SAID_IDS, MAXIMUM_STORY_LINES};
 use df_playground::fixture::RollView;
@@ -45,21 +47,30 @@ pub(crate) struct CastNote {
     pub(crate) level: u8,
     pub(crate) ritual: bool,
     pub(crate) summary: String,
+    /// The casting time of the grant used (Pact of the Chain's Magic action).
+    pub(crate) casting_time: String,
+    /// The short key of the ability the cast used.
+    pub(crate) ability: String,
+    /// What the grant restricts the cast to (Armor of Shadows: on yourself only).
+    pub(crate) restriction: Option<String>,
 }
 
-/// What waits in a seat's inbox for the runner: a line it said, or a spell its hero cast.
+/// What waits in a seat's inbox for the runner: a line it said, a spell its hero cast, or that
+/// its player left the game (`SeatTalk::leave`), so the narrator writes the hero out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InboxEntry {
     Line(InboxLine),
     Cast { note: CastNote, at_ms: u64 },
+    Left { at_ms: u64 },
 }
 
 impl InboxEntry {
+    #[cfg(feature = "dev-surfaces")]
     /// When the host took it, in milliseconds since the Unix epoch.
     fn at_ms(&self) -> u64 {
         match self {
             Self::Line(line) => line.at_ms,
-            Self::Cast { at_ms, .. } => *at_ms,
+            Self::Cast { at_ms, .. } | Self::Left { at_ms } => *at_ms,
         }
     }
 
@@ -106,6 +117,27 @@ struct Heard {
     text: String,
 }
 
+/// What one of a seat's actions came to, kept for a repeat: the key that held the seat and did
+/// it, the action as sent, and its outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Receipt {
+    holder: KeyHash,
+    action: SeatAction,
+    outcome: SeatOutcome,
+}
+
+/// The answer to `action`, a repeat of the id of `before`: the same outcome, or `said_changed`
+/// when the id came with another body.
+fn repeat_of(before: &Receipt, action: &SeatAction) -> Result<SeatOutcome, SeatError> {
+    if before.action == *action {
+        Ok(before.outcome.clone())
+    } else {
+        Err(SeatError::SaidChanged {
+            said: action.said(),
+        })
+    }
+}
+
 /// Whether a seat action may start (`SeatTalk::begin`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Begun {
@@ -126,9 +158,10 @@ pub(crate) struct SeatTalk {
     /// Each seat's party ask answered from another seat, until the seat's next ask.
     answered: BTreeMap<u64, Answered>,
     inboxes: BTreeMap<u64, VecDeque<InboxEntry>>,
-    /// Each seat's actions taken, by the phone's id for them, with what they came to, oldest
-    /// first: a repeat is answered from here (`done_before`).
-    said: BTreeMap<u64, VecDeque<(SeatAction, SeatOutcome)>>,
+    /// Each seat's actions taken, with the key that held the seat when it took them, by the
+    /// phone's id for them, with what they came to, oldest first: a repeat from the same key is
+    /// answered from here (`done_before`), and another holder of the seat never is.
+    said: BTreeMap<u64, VecDeque<Receipt>>,
     /// Each seat's actions being done now, by the phone's id for them (`begin` to `finish`).
     doing: BTreeMap<u64, std::collections::BTreeSet<u64>>,
     heard: VecDeque<Heard>,
@@ -225,12 +258,13 @@ impl SeatTalk {
     }
 
     /// Forgets what `seat` was asked and the lines it said that no runner took: the seat changed
-    /// hands (it left, or another key took it).
+    /// hands (it left, or another key took it). The answers kept for repeats stay: each is the
+    /// key's that did it, so no other key ever meets one, and the key that left can still be told
+    /// its Leave (`left_receipt`).
     pub(crate) fn forget_seat(&mut self, seat: u64) {
         self.asks.remove(&seat);
         self.answered.remove(&seat);
         self.inboxes.remove(&seat);
-        self.said.remove(&seat);
         self.notices.remove(&seat);
         self.rolls.remove(&seat);
         self.stt_on.remove(&seat);
@@ -278,6 +312,22 @@ impl SeatTalk {
         self.stt_on.contains(&seat)
     }
 
+    /// The player of `seat` left the game: what the seat was asked and the lines it said that no
+    /// runner took are dropped, so nothing waits on an answer that will not come, and a `Left`
+    /// entry is put in its inbox for the runner (the first thing it takes from the seat). `notice`
+    /// is the word its phone shows.
+    pub(crate) fn leave(&mut self, seat: u64, notice: &str, at_ms: u64) {
+        self.asks.remove(&seat);
+        self.answered.remove(&seat);
+        self.inboxes.remove(&seat);
+        let asks = &self.asks;
+        self.parties
+            .retain(|party, _| asks.values().any(|open| open.id == *party));
+        self.notices.insert(seat, notice.to_owned());
+        self.put_in_inbox(seat, InboxEntry::Left { at_ms });
+    }
+
+    #[cfg(feature = "dev-surfaces")]
     /// Stops asking `seat`; whether it was asked something.
     pub(crate) fn clear_ask(&mut self, seat: u64) -> bool {
         self.asks.remove(&seat).is_some()
@@ -287,12 +337,12 @@ impl SeatTalk {
         self.asks.get(&seat)
     }
 
-    /// Starts `seat`'s `action`, in one step with the look for a repeat, so two copies of one
-    /// action never both run: `Before` with what it came to when it was done (or `said_changed`
-    /// when its id came with another body), `in_flight` while a copy is being done, else
-    /// `Started`, after which `finish` must follow.
-    pub(crate) fn begin(&mut self, seat: u64, action: &SeatAction) -> Begun {
-        if let Some(before) = self.done_before(seat, action) {
+    /// Starts `seat`'s `action` sent by `holder`, in one step with the look for a repeat, so two
+    /// copies of one action never both run: `Before` with what it came to when it was done (or
+    /// `said_changed` when its id came with another body), `in_flight` while a copy is being done,
+    /// else `Started`, after which `finish` must follow.
+    pub(crate) fn begin(&mut self, seat: u64, holder: &KeyHash, action: &SeatAction) -> Begun {
+        if let Some(before) = self.done_before(seat, holder, action) {
             return Begun::Before(before);
         }
         let said = action.said();
@@ -313,35 +363,63 @@ impl SeatTalk {
         }
     }
 
-    /// What `seat`'s action with `action`'s id came to, when one was taken: the same outcome for a
-    /// repeat, or a refusal when the same id came with another body.
+    /// What `holder`'s action at `seat` with `action`'s id came to, when one was taken: the same
+    /// outcome for a repeat, or a refusal when the same id came with another body.
     fn done_before(
         &self,
         seat: u64,
+        holder: &KeyHash,
         action: &SeatAction,
     ) -> Option<Result<SeatOutcome, SeatError>> {
-        let (before, outcome) = self
+        let before = self
             .said
             .get(&seat)?
             .iter()
-            .find(|(before, _)| before.said() == action.said())?;
-        Some(if before == action {
-            Ok(outcome.clone())
-        } else {
-            Err(SeatError::SaidChanged {
-                said: action.said(),
-            })
+            .find(|before| before.holder == *holder && before.action.said() == action.said())?;
+        Some(repeat_of(before, action))
+    }
+
+    /// What `holder`'s lobby Leave with `action`'s id came to, and the seat it left, when the key
+    /// left the table with it: the book no longer seats the key, and this is how its phone is
+    /// still told the Leave was done when the first answer was withheld or lost on the way.
+    pub(crate) fn left_receipt(
+        &self,
+        holder: &KeyHash,
+        action: &SeatAction,
+    ) -> Option<(u64, Result<SeatOutcome, SeatError>)> {
+        self.said.iter().find_map(|(seat, taken)| {
+            taken
+                .iter()
+                .find(|before| {
+                    before.holder == *holder
+                        && before.action.said() == action.said()
+                        && before.outcome
+                            == (SeatOutcome::Lobby {
+                                lobby: SeatIntentReply::Left,
+                            })
+                })
+                .map(|before| (*seat, repeat_of(before, action)))
         })
     }
 
-    /// Keeps what `seat`'s `action` came to, so a repeat of it is answered as before (the oldest
-    /// forgotten first when the seat's list is full).
-    pub(crate) fn remember(&mut self, seat: u64, action: SeatAction, outcome: SeatOutcome) {
+    /// Keeps what `holder`'s `action` at `seat` came to, so a repeat of it is answered as before
+    /// (the oldest forgotten first when the seat's list is full).
+    pub(crate) fn remember(
+        &mut self,
+        seat: u64,
+        holder: &KeyHash,
+        action: SeatAction,
+        outcome: SeatOutcome,
+    ) {
         let taken = self.said.entry(seat).or_default();
         if taken.len() >= MAXIMUM_SAID_IDS {
             taken.pop_front();
         }
-        taken.push_back((action, outcome));
+        taken.push_back(Receipt {
+            holder: holder.clone(),
+            action,
+            outcome,
+        });
     }
 
     /// Takes `line` as `seat`'s, which waits in the seat's inbox (the oldest forgotten first when
@@ -411,6 +489,13 @@ impl SeatTalk {
         self.put_in_inbox(seat, InboxEntry::Cast { note, at_ms });
     }
 
+    /// Whether `seat`'s inbox can take another entry without forgetting the oldest.
+    pub(crate) fn inbox_has_room(&self, seat: u64) -> bool {
+        self.inboxes
+            .get(&seat)
+            .is_none_or(|inbox| inbox.len() < MAXIMUM_INBOX_LINES)
+    }
+
     /// Puts `entry` last in `seat`'s inbox, the oldest forgotten first when it is full.
     fn put_in_inbox(&mut self, seat: u64, entry: InboxEntry) {
         let inbox = self.inboxes.entry(seat).or_default();
@@ -458,6 +543,7 @@ impl SeatTalk {
         dropped
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// The oldest entry waiting in the inboxes of `seats` (the earlier seat of the list first when
     /// two were taken at once), taken out of it, with its seat.
     pub(crate) fn take_line(&mut self, seats: &[u64]) -> Option<(u64, InboxEntry)> {

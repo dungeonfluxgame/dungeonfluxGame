@@ -93,6 +93,9 @@ fn build_report() -> Option<ClientReport> {
 /// records to deliver, or when `force` says to (a sign of life, a change of link or revision, a
 /// panic). The records are forgotten only once a report carrying them is delivered.
 pub async fn send_report(force: bool) {
+    if !super::assets::dev_routes_available().await {
+        return;
+    }
     let Some(report) = build_report() else {
         return;
     };

@@ -298,12 +298,13 @@ fn problem_of(answer: Result<SeatOutcome, CallError<SeatActionErrorKind>>) -> Op
 /// Casts the spell `spell` at `level`, as a ritual when `as_ritual`, as the seat: the host checks
 /// the spell and the slot, spends it and hands the cast to the dungeon master, which may take a
 /// while. A refusal is shown on the Hero page; the slots left follow from the next answer.
-async fn send_cast(spell: String, level: u8, as_ritual: bool) {
+async fn send_cast(spell: String, level: u8, as_ritual: bool, source: String) {
     let action = SeatAction::Cast {
         said: 0,
         spell,
         level,
         as_ritual,
+        source: Some(source),
     };
     let problem = problem_of(act(action, Some(WORK_REQUEST_TIMEOUT_MS)).await);
     with_pages(|state| state.ui.problem = problem);
@@ -660,7 +661,8 @@ async fn on_tap(tap: PageTap) {
             spell,
             level,
             ritual,
-        } => send_cast(spell, level, ritual).await,
+            source,
+        } => send_cast(spell, level, ritual, source).await,
         PageTap::Buy { shop, item, qty } => send_buy(shop, item, qty).await,
     }
 }
@@ -807,14 +809,17 @@ fn settle_build(answer: Result<CreationView, CallError<CreationErrorKind>>) {
             with_build(|build| build.view = Some(view));
             None
         }
-        Err(CallError::Refused(rejection)) => Some(
-            rejection
-                .kind
+        // A refused pick says which pick and why, in the rules' own sentence.
+        Err(CallError::Refused(rejection)) => Some(match rejection.kind {
+            Some(CreationErrorKind::PickRefused) if !rejection.message.is_empty() => {
+                rejection.message
+            }
+            kind => kind
                 .map_or("The table did not take that. Try again.", |kind| {
                     kind.words()
                 })
                 .to_owned(),
-        ),
+        }),
         Err(_) => Some("The table could not be reached. Try again.".to_owned()),
     };
     with_build(|build| {
@@ -828,8 +833,19 @@ fn settle_build(answer: Result<CreationView, CallError<CreationErrorKind>>) {
 /// slot chosen at random) when it has not begun.
 pub(super) async fn poll_build() {
     let answer = seat_call::<CreationView, CreationErrorKind>(Call::get(PLAY_CREATION)).await;
-    let Ok(view) = answer else {
-        return;
+    let view = match answer {
+        Ok(view) => view,
+        // A saved hero the table can no longer read says so, instead of a build that never loads.
+        Err(CallError::Refused(rejection)) => {
+            if rejection.kind == Some(CreationErrorKind::CatalogChanged) {
+                with_build(|build| {
+                    build.ui.problem = Some(CreationErrorKind::CatalogChanged.words().to_owned());
+                });
+                super::seat::redraw();
+            }
+            return;
+        }
+        Err(_) => return,
     };
     // A build that has begun lets the next one begin too: after a change of hero, or at the next
     // start, the host shows the seat's build as not begun again.

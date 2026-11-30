@@ -34,10 +34,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::event_log::EventLog;
 
-use super::limits::{MAXIMUM_RETAINED_BYTES, UNQUERIED_HISTORY_RECORDS};
+use super::limits::{MAXIMUM_LINE_AREA_CHARS, MAXIMUM_RETAINED_BYTES, UNQUERIED_HISTORY_RECORDS};
 use super::memory::{HistoryFilter, HistoryPage, MemoryOutlet};
 use super::outlet::{DegradedNotice, LossCause, OutletStatus, RecordOutlet};
-use super::record::{ObservedRecord, RecordClass, RecordDraft};
+use super::record::{ObservedRecord, RecordClass, RecordDraft, RecordSeverity};
 use super::shared_path::{SHARED_PATH_OUTLET, SharedPathHealth};
 use super::spool::{FileSpool, SpoolError};
 
@@ -242,7 +242,7 @@ impl HostEventSink {
     }
 
     fn write(&self, draft: RecordDraft) {
-        self.log.push(draft.audit_line.clone());
+        self.log.keep(draft.audit_line.clone());
         let audit_id = self.next_audit_id.fetch_add(1, Ordering::Relaxed);
         let record = ObservedRecord::stamp(draft, audit_id, self.clock.now_ms());
         self.deliver(&record);
@@ -261,6 +261,39 @@ impl HostEventSink {
                     .first_loss(outlet.name(), LossCause::Refused(error), lost_always);
             }
         }
+    }
+
+    /// Gives one audit line that is not a table event (a seat, playground or library line) to
+    /// the history and every outlet, so the durable store holds it too. The line is already in
+    /// the log (`EventLog::push` calls this through its tap).
+    pub fn deliver_line(&self, line: &str) {
+        if !self.admits(RecordClass::Always) {
+            return;
+        }
+        let area: String = line
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(MAXIMUM_LINE_AREA_CHARS)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let kind = if area.is_empty() {
+            "other"
+        } else {
+            area.as_str()
+        };
+        let draft = RecordDraft::new(
+            RecordClass::Always,
+            RecordSeverity::Info,
+            "host",
+            "host.audit_line",
+            kind,
+            line.to_owned(),
+        );
+        let audit_id = self.next_audit_id.fetch_add(1, Ordering::Relaxed);
+        self.deliver(&ObservedRecord::stamp(draft, audit_id, self.clock.now_ms()));
     }
 
     pub fn health(&self) -> SinkHealth {

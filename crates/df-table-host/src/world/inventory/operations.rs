@@ -6,14 +6,15 @@ use std::path::Path;
 use df_playground::kit::ledger::{Ledger, LedgerItem, LedgerKind};
 
 use super::bag::{Bought, DealPaid, Paid, check_load, deal_transfers, paying, purchase, with_till};
+use super::request::{Changed, InventoryError, InventoryView, SetRequest};
 use super::request::{
-    Changed, History, HistoryEntry, HistoryQuery, InventoryError, InventoryView, OwnerList,
-    PriceRequest, Priced, SetRequest, TransferRequest,
+    History, HistoryEntry, HistoryQuery, OwnerList, PriceRequest, Priced, TransferRequest,
 };
 use super::store::{read_index, read_inventory, transact};
+use super::transfer;
 use super::{
     Inventory, InventoryApplied, InventoryChange, ItemCount, OwnerKind, apply_changes, check_owner,
-    exchange, transfer,
+    exchange,
 };
 use crate::event_log::EventLog;
 use df_rules::srd_equipment_prices::Weight;

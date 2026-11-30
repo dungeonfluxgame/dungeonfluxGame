@@ -48,8 +48,10 @@ impl AbilityModifiers {
     }
 }
 
-/// What a skill check adds to the die: the ability modifier and the proficiency bonus, which is
-/// zero when the hero lacks the skill (`df-rules` reads zero as "no proficiency").
+/// What a skill check adds to the die: the ability modifier (with any flat bonus the sheet's skill
+/// total holds beyond proficiency, such as a Thaumaturge's Wisdom bonus or the second half of
+/// Expertise) and the proficiency bonus, which is zero when the hero lacks the skill (`df-rules`
+/// reads zero as "no proficiency").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillBonus {
     pub ability_modifier: i8,
@@ -62,6 +64,8 @@ pub struct HeroProfile {
     modifiers: AbilityModifiers,
     proficiency_bonus: u8,
     proficient_skills: BTreeSet<Skill>,
+    /// The flat part of a skill's total beyond its ability modifier and proficiency bonus.
+    adjustments: BTreeMap<Skill, i8>,
 }
 
 impl HeroProfile {
@@ -80,12 +84,35 @@ impl HeroProfile {
             modifiers: AbilityModifiers::from_scores(scores)?,
             proficiency_bonus,
             proficient_skills: proficient_skills.into_iter().collect(),
+            adjustments: BTreeMap::new(),
         })
+    }
+
+    /// The profile checking each skill to the total `totals` gives it (a hero sheet's skill
+    /// totals): whatever a total holds beyond the ability modifier and the proficiency bonus
+    /// (Expertise, a sacred order's Wisdom bonus) joins the skill's modifier, so a live check and
+    /// the sheet add up to the same number.
+    #[must_use]
+    pub fn with_skill_totals(mut self, totals: impl IntoIterator<Item = (Skill, i8)>) -> Self {
+        for (skill, total) in totals {
+            let held = self.skill_bonus(skill);
+            let rest = i16::from(total)
+                - i16::from(held.ability_modifier)
+                - i16::from(held.proficiency_bonus);
+            let rest = i8::try_from(rest).unwrap_or(if rest < 0 { i8::MIN } else { i8::MAX });
+            if rest != 0 {
+                self.adjustments.insert(skill, rest);
+            }
+        }
+        self
     }
 
     pub fn skill_bonus(&self, skill: Skill) -> SkillBonus {
         SkillBonus {
-            ability_modifier: self.modifiers.of(skill.ability()),
+            ability_modifier: self
+                .modifiers
+                .of(skill.ability())
+                .saturating_add(self.adjustments.get(&skill).copied().unwrap_or(0)),
             proficiency_bonus: if self.proficient_skills.contains(&skill) {
                 self.proficiency_bonus
             } else {

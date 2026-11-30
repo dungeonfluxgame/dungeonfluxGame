@@ -9,15 +9,18 @@ use df_imagery::picture_check::measure_picture;
 use df_playground::kit::ledger::{Ledger, LedgerItem, LedgerKind};
 
 use super::limits::{DEFAULT_PAGE, MAXIMUM_PAGE};
+use super::request::MemoryError;
 use super::request::{
     CaptureRequest, ComposeRequest, Deleted, GetQuery, History, HistoryEntry, HistoryQuery,
-    InspectQuery, Inspected, ListQuery, MemoryError, MemoryPage, OwnerList, ReferencesRequest,
+    InspectQuery, Inspected, ListQuery, MemoryPage, OwnerList, ReferencesRequest,
 };
 use super::store::{GallerySidecar, read_book, read_index, transact, write_sidecar};
 use super::{
-    Memory, MemoryBook, MemoryDraft, MemoryFilter, Put, References, SCHEMA, check_draft,
-    check_kind, check_memory_id, check_owner, check_picture_name, derived_id, named, page,
-    put_into, references_for, select,
+    Memory, MemoryFilter, References, SCHEMA, check_memory_id, check_picture_name, named, page,
+    references_for, select,
+};
+use super::{
+    MemoryBook, MemoryDraft, Put, check_draft, check_kind, check_owner, derived_id, put_into,
 };
 use crate::event_log::EventLog;
 use crate::io_cause::IoCause;

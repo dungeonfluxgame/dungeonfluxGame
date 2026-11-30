@@ -23,9 +23,10 @@ use axum::routing::{get, post};
 use df_types::saturating_millis;
 use tokio::time::Instant;
 
+use super::request::LocateError;
 use super::request::{
-    FindRequest, FoundRegions, IdentifiedLayout, IdentifyRequest, LabelRequest, LocateError,
-    LocateRequest, LocateStage, LocateStageError, LocatedLayout, ShowQuery, StoredLayout,
+    FindRequest, FoundRegions, IdentifiedLayout, IdentifyRequest, LabelRequest, LocateRequest,
+    LocateStage, LocateStageError, LocatedLayout, ShowQuery, StoredLayout,
 };
 use super::scan::{ScanSupplier, find_regions, scan_stages};
 use super::storage::LAYOUT_WRITES;

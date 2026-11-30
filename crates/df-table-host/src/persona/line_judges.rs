@@ -27,10 +27,11 @@ use super::line::{millis, nullable};
 use super::request::{LineError, PersonaError};
 use crate::state::AppState;
 use crate::text::{TextAskError, TextRoute};
+use crate::world::DealState;
 use crate::world::inventory::{CoinAmount, coin_of};
 use crate::world::{
-    DealRecord, DealState, GainSource, InventoryDelta, InventoryItem, InventoryReason, ItemCount,
-    ItemUse, without_deal,
+    DealRecord, GainSource, InventoryDelta, InventoryItem, InventoryReason, ItemCount, ItemUse,
+    without_deal,
 };
 use df_rules::coins::Denomination;
 

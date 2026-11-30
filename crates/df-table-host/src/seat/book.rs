@@ -19,7 +19,9 @@ use super::key::KeyHash;
 use super::request::{PendingLine, PendingState, PlayersReport, SeatError, SeatLine};
 use crate::engine::limits::DEV_SEAT_COUNT;
 use crate::io_cause::IoCause;
-use crate::limits::{MAXIMUM_FRIEND_PROFILES, MAXIMUM_HEROES, MAXIMUM_PENDING_APPROVALS};
+use crate::limits::MAXIMUM_HEROES;
+#[cfg(feature = "dev-surfaces")]
+use crate::limits::{MAXIMUM_FRIEND_PROFILES, MAXIMUM_PENDING_APPROVALS};
 
 /// The directory of the players books, under the playground's directory.
 pub(crate) const PLAYERS_DIRECTORY: &str = "players";
@@ -168,6 +170,13 @@ struct HeroesFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Book {
     Seats,
+    #[cfg_attr(
+        not(feature = "dev-surfaces"),
+        expect(
+            dead_code,
+            reason = "only the dev friends routes change the friends book"
+        )
+    )]
     Friends,
     Heroes,
 }
@@ -186,6 +195,10 @@ pub(crate) struct Books {
     friends: Vec<FriendProfile>,
     heroes: Vec<HeroRecord>,
     pending: Vec<PendingApproval>,
+    #[cfg_attr(
+        not(feature = "dev-surfaces"),
+        expect(dead_code, reason = "only a dev friend request takes a number")
+    )]
     next_request: u64,
 }
 
@@ -260,6 +273,7 @@ impl Books {
         self.seats.iter().find(|record| record.seat == seat)
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// The seat friend `profile` holds, from whichever phone.
     pub(crate) fn profile_seat(&self, profile: u64) -> Option<u64> {
         self.seats
@@ -341,6 +355,7 @@ impl Books {
         Some(self.seats.remove(index))
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// A request for a seat as friend `profile`. A key that already waits keeps its request, now
     /// for `profile`; a full list first forgets the oldest refusal no phone read, then refuses.
     pub(crate) fn ask_as_friend(
@@ -379,6 +394,7 @@ impl Books {
         Ok(request)
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// The waiting request numbered `request`.
     pub(crate) fn waiting(&self, request: u64) -> Result<&PendingApproval, SeatError> {
         self.pending
@@ -387,6 +403,7 @@ impl Books {
             .ok_or(SeatError::UnknownRequest { request })
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// Takes the waiting request numbered `request` off the list: it was approved.
     pub(crate) fn take_waiting(&mut self, request: u64) -> Result<PendingApproval, SeatError> {
         self.waiting(request)?;
@@ -398,6 +415,7 @@ impl Books {
         Ok(self.pending.remove(index))
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// Marks the waiting request numbered `request` refused, until its phone reads that.
     pub(crate) fn refuse(&mut self, request: u64) -> Result<u64, SeatError> {
         self.waiting(request)?;
@@ -431,6 +449,7 @@ impl Books {
         }
     }
 
+    #[cfg(feature = "dev-surfaces")]
     pub(crate) fn add_friend(&mut self, name: &str) -> Result<FriendCard, SeatError> {
         if self.friends.len() >= MAXIMUM_FRIEND_PROFILES {
             return Err(SeatError::FriendsFull);
@@ -452,6 +471,7 @@ impl Books {
         })
     }
 
+    #[cfg(feature = "dev-surfaces")]
     /// Removes a friend profile and its waiting requests. A seat it holds stays until it leaves.
     pub(crate) fn remove_friend(&mut self, profile: u64) -> Result<(), SeatError> {
         let before = self.friends.len();

@@ -42,6 +42,22 @@ pub enum StudioCause {
     InvalidHeight {
         species: String,
     },
+    /// The SRD roster has a species or class the studio gives no look.
+    UnmappedRoster {
+        kind: String,
+        id: String,
+    },
+    /// The studio defines a species or class the SRD roster does not have: the studio only maps
+    /// the rules' roster to looks.
+    ExtraRoster {
+        kind: String,
+        id: String,
+    },
+    /// A species or class card names a drawing that is not one of the page's glyphs.
+    UnknownIcon {
+        card: String,
+        icon: String,
+    },
 }
 
 /// What is wrong with a draft the phone sent.
@@ -100,6 +116,18 @@ impl fmt::Display for StudioCause {
             ),
             Self::InvalidHeight { species } => {
                 write!(formatter, "the height range of {species} runs backwards")
+            }
+            Self::UnmappedRoster { kind, id } => {
+                write!(formatter, "the SRD {kind} {id:?} has no look in the studio")
+            }
+            Self::ExtraRoster { kind, id } => {
+                write!(
+                    formatter,
+                    "the studio has the {kind} {id:?}, which the SRD roster does not"
+                )
+            }
+            Self::UnknownIcon { card, icon } => {
+                write!(formatter, "{card} names the unknown icon {icon:?}")
             }
         }
     }

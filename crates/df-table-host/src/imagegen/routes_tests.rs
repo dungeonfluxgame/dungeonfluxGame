@@ -21,10 +21,9 @@ use super::service::ImageGenerator;
 use crate::client::{get, post_json};
 use crate::dev::{DevError, ReplyError, run_dev};
 use crate::dev_http::{BodyCause, DevReply};
-use crate::guard;
-use crate::server;
 use crate::test_support::{Running, post_request, raw_exchange, start};
 use crate::wire::route;
+use crate::{guard, server};
 
 /// The route over `generator`, behind the host's own guard check, on an ephemeral port.
 async fn serve_route(running: &Running, generator: Arc<ImageGenerator>) -> u16 {

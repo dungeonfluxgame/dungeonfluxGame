@@ -18,8 +18,9 @@ use super::request::{
     SheetHealing,
 };
 use super::routes::CheckRoutes;
-use crate::adapters::SeatRoster;
-use crate::adapters::{ActionBook, DfRulesOwner, EntropySource, RecordedDice, RulesCheckKit};
+use crate::adapters::{
+    ActionBook, DfRulesOwner, EntropySource, RecordedDice, RulesCheckKit, SeatRoster,
+};
 use crate::persona::routes::PersonaRoutes;
 use crate::speech::fixtures::silent_speech;
 use crate::state::AppState;
@@ -54,6 +55,7 @@ pub(super) fn sheet() -> CheckSheet {
             Skill::Survival,
         ],
         skill_expertise: Vec::new(),
+        skill_totals: BTreeMap::new(),
         tool_proficiencies: Vec::new(),
         stealth_disadvantage: Some("Chain Mail".to_owned()),
         initiative_proficient: true,

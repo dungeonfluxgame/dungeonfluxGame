@@ -19,7 +19,17 @@
 mod audit;
 pub(crate) mod clients;
 mod controls_state;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod files;
+#[cfg(not(feature = "dev-surfaces"))]
+pub mod package;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod request;
 #[cfg(test)]
 mod request_tests;
@@ -31,10 +41,15 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::State;
+#[cfg(feature = "dev-surfaces")]
 use axum::extract::rejection::BytesRejection;
-use axum::http::{HeaderMap, StatusCode};
+#[cfg(feature = "dev-surfaces")]
+use axum::http::HeaderMap;
+use axum::http::StatusCode;
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::get;
+#[cfg(feature = "dev-surfaces")]
+use axum::routing::post;
 use axum::{Json, Router};
 use df_playground::controls::{ControlsChange, ControlsReply};
 use df_playground::fixture::{ElementSource, Fixture, FixtureError};
@@ -49,8 +64,9 @@ pub use self::clients::{ClientNameError, ClientTimelineReply, ClientsError, chec
 pub use self::controls_state::{
     ControlsChangeError, ControlsRefusal, PlaygroundState, SceneChangeError,
 };
+use self::files::current_fixture_names;
 pub(crate) use self::files::spawn_files_watch;
-use self::files::{FIXTURE_DIRECTORY, FIXTURE_EXTENSIONS, current_fixture_names};
+use self::files::{FIXTURE_DIRECTORY, FIXTURE_EXTENSIONS};
 pub use self::files::{
     FileError, PlaygroundFiles, ServedFileKind, content_type, fixture_names, is_plain_file_name,
     read_file, revision,
@@ -157,6 +173,7 @@ async fn reconcile_after_files_changed(state: &Arc<AppState>) -> Result<(), File
         .map(|_| ())
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// What the playground shows now: the same snapshot the frame carries. A read changes nothing.
 async fn controls_json(State(state): State<Arc<AppState>>) -> Json<ControlsReply> {
     Json(state.party_with_sheets(state.playground().snapshot()).await)
@@ -199,6 +216,7 @@ fn refuse_controls(
     error.into()
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// The change of the controls in a body, or its refusal (recorded): a body too large or broken
 /// off, or one that is not the JSON the route reads.
 fn read_controls_body<T: serde::de::DeserializeOwned>(
@@ -276,6 +294,7 @@ pub(crate) async fn go_fixture(
     Ok(reply)
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn change_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -289,6 +308,7 @@ async fn change_controls(
     reply(result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// Several changes of the controls as one: all are applied, or none is.
 async fn change_controls_batch(
     State(state): State<Arc<AppState>>,
@@ -311,17 +331,21 @@ fn fixture_text_problem(file_name: &str, error: &FixtureError) -> String {
     )
 }
 
-/// Reads and checks the fixture `name` in `directory`, on the blocking pool.
-async fn read_fixture(
-    directory: std::path::PathBuf,
-    name: String,
-) -> Result<Fixture, SceneApplyError> {
-    let read_name = name.clone();
-    let bytes = run_blocking(
-        move || read_file(&directory, &read_name, &FIXTURE_EXTENSIONS),
-        FileError::Stopped,
-    )
-    .await?;
+/// Reads and checks the fixture `name`, on the blocking pool. The production host reads the
+/// verified package's copy, the one the phone is served; a development host reads the file.
+async fn read_fixture(files: &PlaygroundFiles, name: String) -> Result<Fixture, SceneApplyError> {
+    #[cfg(feature = "dev-surfaces")]
+    let bytes = {
+        let directory = files.assets().join(FIXTURE_DIRECTORY);
+        let read_name = name.clone();
+        run_blocking(
+            move || read_file(&directory, &read_name, &FIXTURE_EXTENSIONS),
+            FileError::Stopped,
+        )
+        .await?
+    };
+    #[cfg(not(feature = "dev-surfaces"))]
+    let bytes = files.verified_fixture(&name).ok_or(FileError::NotFound)?;
     Fixture::parse(&String::from_utf8_lossy(&bytes)).map_err(|error| SceneApplyError {
         status: StatusCode::BAD_REQUEST,
         message: fixture_text_problem(&name, &error),
@@ -416,8 +440,7 @@ async fn read_shown_fixture(state: &AppState) -> Result<(Fixture, u64, String), 
     let Some((name, generation)) = state.playground().scene_target() else {
         return Err(ShownFixtureError::NoneShown);
     };
-    let directory = state.playground().files().assets().join(FIXTURE_DIRECTORY);
-    match read_fixture(directory, name.clone()).await {
+    match read_fixture(state.playground().files(), name.clone()).await {
         Ok(base) => Ok((base, generation, name)),
         Err(error) => Err(ShownFixtureError::Unreadable { name, error }),
     }
@@ -520,6 +543,7 @@ pub(crate) async fn apply_scene_changes(
         })
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn change_scene(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let result = match parse_body::<SceneChange>(&body) {
         Ok(change) => apply_scene_change(&state, change)
@@ -553,6 +577,7 @@ pub fn camera_problem(change: &SceneChange, stage_ids: &[String]) -> Option<Stri
     })
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// Pulls the camera back to the whole stage if it looks at one of the elements in `gone`
 /// (despawned or cleared), as a recorded change: `PLAYGROUND camera_wide reason=target_gone
 /// element=.. over=0 serial=.. revision=..`, and announces it.
@@ -658,11 +683,13 @@ async fn write_fixture_body(
         .map_err(|error| refuse_fixture_file(state, &file_name, error))
 }
 
+#[cfg(feature = "dev-surfaces")]
 async fn remove_fixture(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let result = remove_fixture_body(&state, &body).await;
     answer_change(&state, result)
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// Removes the fixture a body names, then reconciles the playground with its files.
 async fn remove_fixture_body(
     state: &Arc<AppState>,
@@ -708,6 +735,7 @@ async fn remove_fixture_body(
         .map_err(|error| refuse_fixture_file(state, &file_name, error))
 }
 
+#[cfg(feature = "dev-surfaces")]
 /// The playground's routes: its files, what it is showing, and the fixture commands. The page
 /// reads the canvas from the host's own `/canvas.json`. The phone page is served here too, for
 /// the live phone the playground shows beside the shared screen (`view::live_phone`).
@@ -729,6 +757,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(change_controls_batch),
         )
         .route(path::DEV_PLAYGROUND_SCENE, post(change_scene))
+        .route(path::PLAYGROUND_CAPABILITIES, get(capabilities))
         .route(path::PLAYGROUND_CLIENTS, get(clients::clients_json))
         .route(path::DEV_CLIENT_REPORT, post(clients::receive_report))
         .route(
@@ -749,21 +778,43 @@ pub(crate) fn sweep_clients(state: &AppState) {
     }
 }
 
+/// What this host offers a page (`path::PLAYGROUND_CAPABILITIES`), decided when the host is built.
+#[cfg(feature = "dev-surfaces")]
+async fn capabilities() -> Json<df_playground::media::HostCapabilities> {
+    Json(df_playground::media::HostCapabilities {
+        dev_surfaces: cfg!(feature = "dev-surfaces"),
+        dev_speech: cfg!(feature = "dev-surfaces"),
+    })
+}
+
+/// What the player listener offers a page: the page's report on a development host, never the
+/// speech status or the personas, which that listener does not serve.
+async fn player_capabilities() -> Json<df_playground::media::HostCapabilities> {
+    Json(df_playground::media::HostCapabilities {
+        dev_surfaces: cfg!(feature = "dev-surfaces"),
+        dev_speech: false,
+    })
+}
+
 /// The playground routes the player listener serves (`player::router`): the phone page at
 /// `df_playground::path::PLAY`, the files it reads and the page's own report. What the playground
 /// shows reaches a phone only in its frame (`server::player_frame_json`), as a phone draws it:
 /// never the whole controls, nothing that changes what the playground shows, and no other `/dev/`
 /// route.
 pub(crate) fn player_router(state: Arc<AppState>) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route(df_playground::path::PLAY, get(files::page))
         .route(path::PLAYGROUND_THEME, get(files::theme))
         .route(path::PLAYGROUND_FIXTURE_LIST, get(files::fixture_list))
         .route(path::PLAYGROUND_FIXTURE, get(files::fixture))
         .route(path::PLAYGROUND_DICE_FILE, get(files::dice))
         .route(path::PLAYGROUND_PACKAGE_FILE, get(files::package_file))
-        .route(path::DEV_CLIENT_REPORT, post(clients::receive_report))
-        .with_state(state)
+        .route(path::PLAYGROUND_CAPABILITIES, get(player_capabilities));
+    // Only a development host takes a page's report: the production host has no such route, and
+    // its client sends none (it asks `path::CAPABILITIES` first).
+    #[cfg(feature = "dev-surfaces")]
+    let routes = routes.route(path::DEV_CLIENT_REPORT, post(clients::receive_report));
+    routes.with_state(state)
 }
 
 /// A live change of the backdrop picture carries that picture's current layout (`media locate`),

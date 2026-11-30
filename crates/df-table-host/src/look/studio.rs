@@ -13,9 +13,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use df_imagery::CreatorCategory;
+use df_playground::look::wire::BodyFrame;
 use df_playground::look::wire::{
-    BodyFrame, HeroPack, LockState, LookControls, LookDetails, LookDraft, LookLock, LookLockAsk,
-    LookPackAsk, LookRefineAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion,
+    HeroPack, LockState, LookControls, LookDetails, LookDraft, LookLock, LookLockAsk, LookPackAsk,
+    LookRefineAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion, NoPicture,
     PackItem, PackStatus, PictureFailure, VersionState,
 };
 use df_rules::local_journey::valid_character_name;
@@ -55,6 +56,7 @@ use crate::text::TextRuntime;
 #[derive(Debug, Clone)]
 struct SeatHero {
     hero: u64,
+    name: String,
     public: PublicHero,
 }
 
@@ -374,6 +376,7 @@ impl LookStudio {
         let found = books.hero(hero).ok_or(SeatError::UnknownHero { hero })?;
         Ok(SeatHero {
             hero,
+            name: found.name.clone(),
             public: PublicHero::of(found),
         })
     }
@@ -421,13 +424,47 @@ impl LookStudio {
         seat: u64,
     ) -> Result<LookStudioView, LookError> {
         let hero = Self::seat_hero_id(app, seat).await?;
-        self.with_record(app, seat, |record| {
-            Ok(match hero {
-                Some(hero) if record.hero == Some(hero) => record.view.clone(),
-                _ => LookStudioView::default(),
+        let view = self
+            .with_record(app, seat, |record| {
+                Ok(match hero {
+                    Some(hero) if record.hero == Some(hero) => record.view.clone(),
+                    _ => LookStudioView::default(),
+                })
             })
-        })
-        .await
+            .await?;
+        Ok(self.supplied(app, seat, view).await)
+    }
+
+    /// `view` with why no picture can be made for the seat's hero now, if none can.
+    async fn supplied(
+        &self,
+        app: &AppState,
+        seat: u64,
+        mut view: LookStudioView,
+    ) -> LookStudioView {
+        view.no_picture = self.no_picture(app, seat).await;
+        view
+    }
+
+    /// Why the studio cannot make a picture of the seat's hero: the image service is off, or the
+    /// hero's body frame has no base pose chosen yet. None when it can, or when the seat has no
+    /// hero to look up.
+    async fn no_picture(&self, app: &AppState, seat: u64) -> Option<NoPicture> {
+        if !self.generator.generates() {
+            return Some(NoPicture::ServiceOff);
+        }
+        let hero = Self::seat_hero(app, seat).await.ok()?;
+        let frame = Self::studio(app)
+            .await
+            .ok()?
+            .frame_of(&hero.public.species)
+            .ok()?;
+        let poses = Self::poses_now(app).await.ok()?;
+        let base = poses
+            .frames
+            .get(&frame)
+            .and_then(|poses| poses.base.as_ref());
+        base.is_none().then_some(NoPicture::NoBasePose)
     }
 
     /// The hero the player at `seat` plays, if any.
@@ -447,9 +484,11 @@ impl LookStudio {
         seat: u64,
     ) -> Result<LookControls, LookError> {
         let hero = Self::seat_hero(app, seat).await?;
-        Self::studio(app)
-            .await?
-            .controls(&hero.public.species, hero.hero)
+        let studio = Self::studio(app).await?;
+        let mut controls = studio.controls(&hero.public.species, hero.hero)?;
+        controls.hero_words =
+            studio.hero_words(&hero.name, &hero.public.species, &hero.public.class);
+        Ok(controls)
     }
 
     /// The player's `words` read by Jev, for the hero at `seat`: the controls they set and the
@@ -701,7 +740,7 @@ impl LookStudio {
             "LOOK kept seat={seat} version={version} previous={}",
             parent_key(previous)
         ));
-        Ok(view)
+        Ok(self.supplied(app, seat, view).await)
     }
 
     /// The player kept the old version over `version`.
@@ -724,7 +763,7 @@ impl LookStudio {
             })
             .await?;
         app.record_line(format!("LOOK discarded seat={seat} version={version}"));
-        Ok(view)
+        Ok(self.supplied(app, seat, view).await)
     }
 
     /// Start again: the next refine renders anew from the base pose. After a lock-in it also
@@ -756,7 +795,7 @@ impl LookStudio {
             "LOOK again seat={seat} cleared={}",
             if cleared { "yes" } else { "no" }
         ));
-        Ok(view)
+        Ok(self.supplied(app, seat, view).await)
     }
 
     /// Locks the look at `seat` in for the seat's hero: the kept version (or one rendered now from
@@ -803,7 +842,7 @@ impl LookStudio {
         });
         if !wait {
             self.keep(task);
-            return Ok(view);
+            return Ok(self.supplied(app, seat, view).await);
         }
         task.await.map_err(|_| LookError::Stopped)?;
         self.view(app, seat).await
@@ -837,6 +876,10 @@ impl LookStudio {
                 hero.hero,
                 error.key()
             ));
+            // The hero is not locked in the library, so it is not locked in at all: the studio
+            // opens again for another Lock in, never a success screen over a hero not saved.
+            self.unlock(app, seat, hero.hero).await;
+            return;
         }
         let state = LockState::Sheet {
             portrait: portrait.clone(),
@@ -1233,6 +1276,31 @@ impl LookStudio {
         }
     }
 
+    /// Clears the lock-in under way at `seat` for `hero`, when the seat's studio is still that
+    /// hero's; a studio that cannot be written is logged.
+    async fn unlock(&self, app: &AppState, seat: u64, hero: u64) {
+        let cleared = self
+            .with_record(app, seat, |record| {
+                if record.hero == Some(hero)
+                    && record
+                        .view
+                        .lock
+                        .as_ref()
+                        .is_some_and(|lock| lock.hero == hero)
+                {
+                    record.view.lock = None;
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(error) = cleared {
+            app.record_line_and_echo(format!(
+                "LOOK failed seat={seat} hero={hero} stage=record cause={}",
+                error.key()
+            ));
+        }
+    }
+
     async fn set_lock(&self, app: &AppState, seat: u64, hero: u64, state: LockState) {
         let set = self
             .with_record(app, seat, |record| {
@@ -1501,12 +1569,27 @@ impl LookStudio {
         .await?;
         let hero = {
             let mut open = app.seats().open().await?;
+            // The day's Start holds the party it claimed: a new hero is not bound under it. Checked
+            // while the seat book is held, as the Hero action does (`seat::routes::choose_hero`).
+            if crate::creation::start_claimed(app).await {
+                return Err(SeatError::NotApplied.into());
+            }
             let key = open
                 .books()
                 .record_at(seat)
                 .ok_or(SeatError::UnknownSeat { seat })?
                 .key
                 .clone();
+            // The seat's lobby Ready was for its old hero: taken back first, under the same lock,
+            // and a Ready that cannot be taken back keeps the old hero (the phone may ask again).
+            if let Ok(engine) = app.engine()
+                && !matches!(
+                    crate::seat::table::take_ready_back(engine, seat).await,
+                    Ok(true)
+                )
+            {
+                return Err(SeatError::NotApplied.into());
+            }
             let card = open
                 .books()
                 .add_hero(seat, name, &ask.species, &ask.class)?;
@@ -1524,13 +1607,16 @@ impl LookStudio {
             })
             .await?;
         app.record_line(format!("LOOK start seat={seat} hero={hero}"));
-        Ok(view)
+        Ok(self.supplied(app, seat, view).await)
     }
 
     /// Makes `bind.hero`, one of the seat player's own heroes, the hero they play: the dev command
     /// line's way to what the phone's hero choice does.
     pub(crate) async fn bind_hero(app: &AppState, bind: HeroBind) -> Result<HeroBind, LookError> {
         let mut open = app.seats().open().await?;
+        if crate::creation::start_claimed(app).await {
+            return Err(SeatError::NotApplied.into());
+        }
         let key = open
             .books()
             .record_at(bind.seat)

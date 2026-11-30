@@ -40,7 +40,8 @@ impl PageRole {
         let is_play = pathname
             .strip_prefix(PLAY)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-        if is_play {
+        // The release client is built without the `studio` feature: every address is a phone's.
+        if is_play || !cfg!(feature = "studio") {
             Self::Phone
         } else {
             Self::Playground

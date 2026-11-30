@@ -7,7 +7,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -37,21 +36,21 @@ use serde::Deserialize;
 
 use super::book::{Book, Books, Holder, SeatRecord};
 use super::key::{KeyHash, SeatCaller};
-use super::request::{
-    ApprovalAnswer, Approved, AskClear, AskSet, Asked, FriendAdd, FriendRemove, HeroAdd, HeroAdded,
-    Inbox, InboxWait, PersonaBind, PlayersReport, SeatActionError, SeatError, SeatNote, SeatRemove,
-    SeatsNamed,
-};
+use super::request::{SeatActionError, SeatError};
 use super::room::Missed;
 use super::scenario::{self, HeroLaunch, persona_of};
 use super::table::{self, ActionResult};
-use super::talk::{Asking, Begun, CastNote, InboxEntry, Line};
-use crate::blocking::{run_blocking, run_owned};
+use super::talk::{Begun, CastNote, Line};
+use crate::blocking::{run_blocking, run_tracked};
 use crate::dev_http::{read_body, reply};
 use crate::engine::request::AudienceSpec;
-use crate::limits::LONGEST_INBOX_WAIT;
 use crate::observe::WallClock;
 use crate::state::AppState;
+
+#[cfg(feature = "dev-surfaces")]
+mod dev;
+#[cfg(feature = "dev-surfaces")]
+pub(crate) use self::dev::dev_router;
 
 /// The addresses of the seat dev routes (loopback only).
 pub mod path {
@@ -134,13 +133,17 @@ async fn room(State(state): State<Arc<AppState>>) -> Response {
                     .collect()
             })
             .unwrap_or_default();
+        // `closed` says one thing only: no table was opened in this run. A table that ran and
+        // stopped is refused `TableClosed`, and one whose state cannot be read is refused as the
+        // engine's trouble: the phone never takes either for a table not open yet.
         let room = match state.engine() {
             Ok(engine) => match engine.intent_view(AudienceSpec::Tv).await {
                 Ok(view) if table::is_gathering(&view) => RoomState::Gathering,
                 Ok(_) => RoomState::Playing,
-                Err(_) => RoomState::Closed,
+                Err(cause) => return Err(SeatError::from(cause)),
             },
-            Err(_) => RoomState::Closed,
+            Err(crate::engine::report::EngineError::Stopped) => RoomState::Closed,
+            Err(cause) => return Err(SeatError::Engine { cause }),
         };
         let (adventure, picture) = adventure(&state);
         Ok::<_, SeatError>(RoomReply {
@@ -151,7 +154,7 @@ async fn room(State(state): State<Arc<AppState>>) -> Response {
         })
     }
     .await;
-    reply(result)
+    answer_phone(&state, result)
 }
 
 /// `POST PLAY_HELLO`.
@@ -164,43 +167,64 @@ async fn hello(
         let key = KeyHash::from_headers(&headers)?;
         let HelloBody {} = read_body(bytes)?;
         let mut open = state.seats().open().await?;
+        // The friends book is the dev stand-in for accounts (#1848): a production host offers none.
+        #[cfg(feature = "dev-surfaces")]
         let friends = open.books().friend_cards();
+        #[cfg(not(feature = "dev-surfaces"))]
+        let friends = Vec::new();
         let Some(record) = open.books().seat_of(&key).cloned() else {
             state.record_line("SEAT hello known=no".to_owned());
             return Ok(HelloReply::Unknown { friends });
         };
-        let view = table::quiet_view(state.engine()?, record.seat).await?;
-        let seated = table::is_seated(&view);
-        state.record_line(format!(
-            "SEAT hello known=yes seat={} seated={}",
-            record.seat,
-            if seated { "yes" } else { "no" }
-        ));
-        // A phone whose key holds a seat goes straight back to it: the table seats it again by
-        // itself (the host restarted). Only when that is refused does it ask to continue.
-        if !seated {
-            drop(open);
-            return match rejoin(&state, &key).await {
-                Ok(JoinStatus::Seated { seat }) => Ok(HelloReply::Seated { seat }),
-                refused => {
-                    state.record_line(format!(
-                        "SEAT hello rejoin_refused seat={} error={}",
-                        record.seat,
-                        refused.err().map_or("not_seated", |error| error.key())
-                    ));
-                    let mut open = state.seats().open().await?;
-                    Ok(HelloReply::Returning {
-                        seat: open.books().card_of(&record),
-                        friends,
-                    })
-                }
-            };
+        let seat = record.seat;
+        let unknown = HelloReply::Unknown {
+            friends: friends.clone(),
+        };
+        let built = async {
+            let view = table::quiet_view(state.engine()?, record.seat).await?;
+            let seated = table::is_seated(&view);
+            state.record_line(format!(
+                "SEAT hello known=yes seat={} seated={}",
+                record.seat,
+                if seated { "yes" } else { "no" }
+            ));
+            // A phone whose key holds a seat goes straight back to it: the table seats it again by
+            // itself (the host restarted). Only when that is refused does it ask to continue.
+            if !seated {
+                drop(open);
+                return match rejoin(&state, &key).await {
+                    Ok(JoinStatus::Seated { seat }) => Ok(HelloReply::Seated { seat }),
+                    // A seat that is held is not a refusal to seat it: the phone is told to wait.
+                    Err(error @ SeatError::Engine { .. }) if error.is_withheld() => Err(error),
+                    refused => {
+                        state.record_line(format!(
+                            "SEAT hello rejoin_refused seat={} error={}",
+                            record.seat,
+                            refused.err().map_or("not_seated", |error| error.key())
+                        ));
+                        let mut open = state.seats().open().await?;
+                        Ok(HelloReply::Returning {
+                            seat: open.books().card_of(&record),
+                            friends,
+                        })
+                    }
+                };
+            }
+            open.books().touch(&key, now_ms());
+            open.save(Book::Seats).await?;
+            Ok::<_, SeatError>(HelloReply::Seated {
+                seat: open.books().card_of(&record),
+            })
         }
-        open.books().touch(&key, now_ms());
-        open.save(Book::Seats).await?;
-        Ok::<_, SeatError>(HelloReply::Seated {
-            seat: open.books().card_of(&record),
-        })
+        .await;
+        match gated(&state, &key, seat, built).await {
+            // The seat changed hands while the welcome was made: the key holds none now.
+            Err(SeatError::UnknownKey) => {
+                state.record_line("SEAT hello known=no".to_owned());
+                Ok(unknown)
+            }
+            answer => answer,
+        }
     }
     .await;
     answer_phone(&state, result)
@@ -318,11 +342,16 @@ async fn join(
             JoinRequest::Account { .. } => Err(SeatError::AccountsNotAvailable),
             JoinRequest::Returning => rejoin(&state, &key).await,
             JoinRequest::Guest { name, .. } => seat_guest(&state, &key, checked_name(&name)?).await,
+            // A friend's profile waits for the host's approval, which only the dev routes give;
+            // the production host has no approval to wait for until accounts exist (#1848).
+            #[cfg(feature = "dev-surfaces")]
             JoinRequest::Friend { profile, .. } => {
                 let mut open = state.seats().open().await?;
                 let request = open.books().ask_as_friend(&key, profile, now_ms())?;
                 Ok(JoinStatus::AwaitingApproval { request })
             }
+            #[cfg(not(feature = "dev-surfaces"))]
+            JoinRequest::Friend { .. } => Err(SeatError::AccountsNotAvailable),
         }
     }
     .await;
@@ -337,10 +366,12 @@ async fn rejoin(state: &AppState, key: &KeyHash) -> Result<JoinStatus, SeatError
         .seat_of(key)
         .cloned()
         .ok_or(SeatError::UnknownKey)?;
-    table::sit_down(state.engine()?, record.seat).await?;
+    let joined = table::sit_down(state.engine()?, record.seat).await?;
     open.books().touch(key, now_ms());
     open.save(Book::Seats).await?;
     state.record_line(format!("SEAT rejoined seat={}", record.seat));
+    super::presence::returned(state, record.seat);
+    table::withheld_gate(state.engine()?, record.seat, joined).await?;
     Ok(JoinStatus::Seated {
         seat: open.books().card_of(&record),
     })
@@ -366,6 +397,8 @@ async fn seat_guest(state: &AppState, key: &KeyHash, name: &str) -> Result<JoinS
     let card = open.books().seat(key, seat, Holder::Guest, name, now_ms());
     open.save(Book::Seats).await?;
     record_seated(state, &card);
+    // The book now holds the seat whatever the table did, so the answer is withheld as applied.
+    table::withheld_gate(engine, seat, true).await?;
     Ok(JoinStatus::Seated { seat: card })
 }
 
@@ -381,7 +414,14 @@ fn record_seated(state: &AppState, card: &SeatCard) {
 async fn join_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
         let key = KeyHash::from_headers(&headers)?;
-        Ok::<_, SeatError>(state.seats().open().await?.books().status(&key))
+        let status = state.seats().open().await?.books().status(&key);
+        // A seated answer is a delivery to that seat: held or revoked, it is withheld.
+        if let JoinStatus::Seated { seat } = &status
+            && let Ok(engine) = state.engine()
+        {
+            table::withheld_gate(engine, seat.seat, false).await?;
+        }
+        Ok::<_, SeatError>(status)
     }
     .await;
     reply(result)
@@ -409,10 +449,12 @@ pub(crate) async fn table_players(
     let heroes = table_heroes(state, records).await?;
     let mut players = Vec::with_capacity(records.len());
     for (record, hero) in records.iter().zip(heroes) {
-        let view = table::quiet_view(engine, record.seat).await?;
+        // The roster is the table's own state: a seat that is held or revoked is still at the
+        // table and ready or not, and only its own delivery is withheld.
+        let view = table::authoritative(engine, record.seat).await?;
         players.push(TablePlayer {
             name: record.name.clone(),
-            present: table::is_seated(&view),
+            present: table::is_seated(&view) && !state.seats().presence().has_left(record.seat),
             ready: table::is_ready(&view),
             you: own == Some(&record.key),
             hero,
@@ -449,95 +491,137 @@ async fn table_heroes(
 async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
-        let (key, seat, persona) = (record.key, record.seat, record.persona);
-        // Who went away or came back shows on every phone's next look (`presence`).
-        super::presence::sweep(&state, now_ms()).await?;
-        // The TV lobby follows the table while it gathers.
-        super::lobby::show(&state).await;
-        let records = state.seats().open().await?.books().records().to_vec();
-        let view = state
-            .engine()?
-            .machine_view(AudienceSpec::Seat { seat })
-            .await?;
-        let players = table_players(&state, &records, Some(&key)).await?;
-        // The play screen shows only once the table started; with a scenario, only while the
-        // seat's day runs or after it ended (a binding left from an earlier host never shows).
-        let playing = match state.seats().scenario() {
-            Some(scenario) => scenario.playing(seat).await,
-            None => persona,
-        };
-        let story = match playing.filter(|_| !table::is_gathering(&view)) {
-            Some(persona) => Some(Box::new(story_of(&state, &persona).await)),
-            None => None,
-        };
-        let ask = state.seats().talk().ask_of(seat).cloned();
-        // Each read of the seat's talk is its own statement: the talk is locked while one runs.
-        let talk_waiting = state.seats().talk().talk_waiting(seat);
-        let notice = state.seats().talk().notice_of(seat);
-        // The roll called for this seat's hero, and the card the shared screen showed for it: the
-        // phone shows both as the screen does.
-        let pending_roll = crate::persona::check::pending_roll(&state, seat);
-        if let Some(pending) = &pending_roll {
-            state.seats().talk().roll_called(seat, &pending.roll_id);
-        }
-        let shown_roll = match state.playground().snapshot().scene.roll {
-            Edit::Set(shown) => Some(shown.view),
-            Edit::Keep | Edit::Clear => None,
-        };
-        let last_roll = state
-            .seats()
-            .talk()
-            .last_roll(seat, shown_roll.as_ref())
-            .map(Box::new);
-        let stt = stt_of(&state, seat);
-        let answered = state.seats().talk().answered_of(seat).cloned();
-        let answered_by = match answered {
-            Some(answered) => {
-                let mut open = state.seats().open().await?;
-                Some(AnsweredBy {
-                    ask: answered.ask,
-                    seat: answered.seat,
-                    hero: seat_hero_name(open.books(), answered.seat),
-                    said: answered.said,
-                })
+        let (seat, holder) = (record.seat, record.key.clone());
+        let built = async {
+            let (key, persona) = (record.key, record.persona);
+            // Who went away or came back shows on every phone's next look (`presence`).
+            super::presence::sweep(&state, now_ms()).await?;
+            // The TV lobby follows the table while it gathers.
+            super::lobby::show(&state).await;
+            let records = state.seats().open().await?.books().records().to_vec();
+            let view = state
+                .engine()?
+                .machine_view(AudienceSpec::Seat { seat })
+                .await?;
+            let players = table_players(&state, &records, Some(&key)).await?;
+            // The play screen shows only once the table started; with a scenario, only while the
+            // seat's day runs or after it ended (a binding left from an earlier host never shows).
+            let playing = match state.seats().scenario() {
+                Some(scenario) => scenario.playing(seat).await,
+                None => persona,
+            };
+            let story = match playing.filter(|_| !table::is_gathering(&view)) {
+                Some(persona) => Some(Box::new(story_of(&state, &persona).await)),
+                None => None,
+            };
+            let ask = state.seats().talk().ask_of(seat).cloned();
+            // Each read of the seat's talk is its own statement: the talk is locked while one runs.
+            let talk_waiting = state.seats().talk().talk_waiting(seat);
+            let notice = state.seats().talk().notice_of(seat);
+            // The roll called for this seat's hero, and the card the shared screen showed for it:
+            // the phone shows both as the screen does.
+            let pending_roll = crate::persona::check::pending_roll(&state, seat);
+            if let Some(pending) = &pending_roll {
+                state.seats().talk().roll_called(seat, &pending.roll_id);
             }
-            None => None,
-        };
-        Ok::<_, SeatError>(SeatView {
-            revision: view
-                .revision
-                .as_ref()
-                .and_then(|revision| revision.sequence)
-                .unwrap_or_default(),
-            stage: if table::is_gathering(&view) {
-                TableStage::Gathering
-            } else {
-                TableStage::Playing
-            },
-            ready: table::is_ready(&view),
-            can_toggle_ready: table::offers(&view, LobbyAction::Ready) || table::is_ready(&view),
-            can_start: table::offers(&view, LobbyAction::Start),
-            players,
-            ask,
-            story,
-            day_end: state
+            let shown_roll = match state.playground().snapshot().scene.roll {
+                Edit::Set(shown) => Some(shown.view),
+                Edit::Keep | Edit::Clear => None,
+            };
+            let last_roll = state
                 .seats()
-                .scenario()
-                .and_then(|scenario| scenario.day_end(seat)),
-            start_problem: state
-                .seats()
-                .scenario()
-                .and_then(|scenario| scenario.start_problem(seat)),
-            talk_waiting,
-            stt,
-            notice,
-            pending_roll: pending_roll.map(Box::new),
-            last_roll,
-            answered_by,
-        })
+                .talk()
+                .last_roll(seat, shown_roll.as_ref())
+                .map(Box::new);
+            let stt = stt_of(&state, seat);
+            let answered = state.seats().talk().answered_of(seat).cloned();
+            let answered_by = match answered {
+                Some(answered) => {
+                    let mut open = state.seats().open().await?;
+                    Some(AnsweredBy {
+                        ask: answered.ask,
+                        seat: answered.seat,
+                        hero: seat_hero_name(open.books(), answered.seat),
+                        said: answered.said,
+                    })
+                }
+                None => None,
+            };
+            Ok::<_, SeatError>(SeatView {
+                revision: view
+                    .revision
+                    .as_ref()
+                    .and_then(|revision| revision.sequence)
+                    .unwrap_or_default(),
+                stage: if table::is_gathering(&view) {
+                    TableStage::Gathering
+                } else {
+                    TableStage::Playing
+                },
+                ready: table::is_ready(&view),
+                can_toggle_ready: table::offers(&view, LobbyAction::Ready)
+                    || table::is_ready(&view),
+                can_start: table::offers(&view, LobbyAction::Start),
+                players,
+                ask,
+                story,
+                day_end: state
+                    .seats()
+                    .scenario()
+                    .and_then(|scenario| scenario.day_end(seat)),
+                start_problem: state
+                    .seats()
+                    .scenario()
+                    .and_then(|scenario| scenario.start_problem(seat)),
+                talk_waiting,
+                stt,
+                notice,
+                pending_roll: pending_roll.map(Box::new),
+                last_roll,
+                answered_by,
+            })
+        }
+        .await;
+        gated(&state, &holder, seat, built).await
     }
     .await;
     reply(result)
+}
+
+/// `answer` for `holder`'s `seat`, given only if the seat is not withheld at this moment and the
+/// key still holds it, after every await that built it: a hold or a revocation that landed while
+/// the answer was being made wins, for a success and for a failure alike (a failure can tell the
+/// seat what the table holds), and a seat that changed hands meanwhile is `unknown_key`.
+async fn gated<T>(
+    state: &AppState,
+    holder: &KeyHash,
+    seat: u64,
+    answer: Result<T, SeatError>,
+) -> Result<T, SeatError> {
+    if let Ok(engine) = state.engine() {
+        table::withheld_gate(engine, seat, false).await?;
+    }
+    still_holds(state, holder, seat).await?;
+    answer
+}
+
+/// Whether the book seats `holder` at `seat` now: a request let in before the seat changed hands
+/// (its key left, or the seat went to another phone) is `unknown_key`, and never acts on the seat
+/// or is told about it.
+pub(crate) fn holds(books: &mut Books, holder: &KeyHash, seat: u64) -> Result<(), SeatError> {
+    match books.seat_of(holder) {
+        Some(record) if record.seat == seat => Ok(()),
+        _ => Err(SeatError::UnknownKey),
+    }
+}
+
+/// [`holds`], with the book locked for the look only.
+pub(crate) async fn still_holds(
+    state: &AppState,
+    holder: &KeyHash,
+    seat: u64,
+) -> Result<(), SeatError> {
+    holds(state.seats().open().await?.books(), holder, seat)
 }
 
 /// The name of the hero `seat` plays, from the hero library; the player's name while it plays
@@ -764,7 +848,8 @@ async fn seat_transcribe(
         let speech = speech.ok_or(SpeechError::Stopped)?;
         crate::speech::check_content_type(&headers)?;
         let pcm = Vec::from(body);
-        crate::blocking::run_owned(
+        crate::blocking::run_tracked(
+            state.owned_work(),
             async move { speech.transcribe(pcm, Vec::new()).await },
             SpeechError::Stopped,
         )
@@ -834,19 +919,62 @@ async fn seat_action(
     bytes: Result<Bytes, BytesRejection>,
 ) -> Response {
     let result = async {
-        let caller = SeatCaller::of(&state, &headers).await?;
+        let caller = match SeatCaller::of(&state, &headers).await {
+            // A key that left the table with a Leave is still told that Leave.
+            Err(SeatError::UnknownKey) => return left_again(&state, &headers, bytes).await,
+            caller => caller?,
+        };
         let action: SeatAction = read_body(bytes).map_err(SeatError::from)?;
+        let (seat, holder) = (caller.seat(), caller.record.key.clone());
         let (doer, done) = (Arc::clone(&state), action.clone());
-        once(&state, caller.seat(), action, async move {
+        let answer = once(&state, &holder, seat, action, async move {
             act(&doer, &caller, done).await
         })
-        .await
+        .await;
+        // A withheld answer says nothing, and a Leave is its own key's to be told whoever holds
+        // the seat now; any other answer goes only to the key that still holds the seat, after
+        // every await that made it.
+        let own = match &answer {
+            Ok(SeatOutcome::Lobby {
+                lobby: SeatIntentReply::Left,
+            }) => true,
+            Err(SeatActionError::Seat(error)) => error.is_withheld(),
+            _ => false,
+        };
+        if !own {
+            still_holds(&state, &holder, seat).await?;
+        }
+        answer
     }
     .await;
     if let Err(error) = &result {
         state.record_line(format!("SEAT refused reason={}", error.key()));
     }
     reply(result)
+}
+
+/// The answer to a seat action from a key the book no longer seats: the repeat of the lobby Leave
+/// it left the table with (`SeatTalk::left_receipt`), delivered as any answer to that seat is
+/// (`delivered`), so a phone whose first answer was withheld or lost is still told its Leave was
+/// done; anything else is `unknown_key`.
+async fn left_again(
+    state: &AppState,
+    headers: &HeaderMap,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Result<SeatOutcome, SeatActionError> {
+    let key = KeyHash::from_headers(headers)?;
+    let Ok(action) = read_body::<SeatAction>(bytes) else {
+        return Err(SeatError::UnknownKey.into());
+    };
+    let Some((seat, before)) = state.seats().talk().left_receipt(&key, &action) else {
+        return Err(SeatError::UnknownKey.into());
+    };
+    let outcome = delivered(state, seat, before.map_err(SeatActionError::from)).await?;
+    state.record_line(format!(
+        "SEAT action seat={seat} action={} repeat=yes",
+        action.key()
+    ));
+    Ok(outcome)
 }
 
 /// A seat action being done: its id is free again when it ends, however it ends (done, refused,
@@ -863,12 +991,14 @@ impl Drop for Doing {
     }
 }
 
-/// Does `seat`'s `action` once by its `said` id, by `work`: marked as being done in the same step
-/// as the look for a repeat (`SeatTalk::begin`), then done on a task of its own (`run_owned`), so a
-/// request the player listener cut off at its deadline still finishes, writes its lines and keeps
-/// its outcome for the phone's retry. One `SEAT action seat= action= repeat=` line when done.
+/// Does `seat`'s `action`, sent by `holder`, once by its `said` id, by `work`: marked as being
+/// done in the same step as the look for a repeat of the same key (`SeatTalk::begin`), then done
+/// on a task the host tracks (`run_tracked`), so a request the player listener cut off at its
+/// deadline still finishes, writes its lines and keeps its outcome for the phone's retry. One
+/// `SEAT action seat= action= repeat=` line when done.
 async fn once<Work>(
     state: &Arc<AppState>,
+    holder: &KeyHash,
     seat: u64,
     action: SeatAction,
     work: Work,
@@ -876,9 +1006,11 @@ async fn once<Work>(
 where
     Work: Future<Output = Result<SeatOutcome, SeatActionError>> + Send + 'static,
 {
-    let begun = state.seats().talk().begin(seat, &action);
+    let begun = state.seats().talk().begin(seat, holder, &action);
     if let Begun::Before(before) = begun {
-        let outcome = before?;
+        // A stored answer is a delivery like a new one: a seat held or revoked is not given it,
+        // whether it is a success or a refusal.
+        let outcome = delivered(state, seat, before.map_err(SeatActionError::from)).await?;
         state.record_line(format!(
             "SEAT action seat={seat} action={} repeat=yes",
             action.key()
@@ -890,33 +1022,79 @@ where
         seat,
         said: action.said(),
     };
-    run_owned(
+    let (gating, holder) = (Arc::clone(state), holder.clone());
+    run_tracked(
+        state.owned_work(),
         async move {
-            let outcome = work.await?;
-            doing.state.record_line(format!(
-                "SEAT action seat={seat} action={} repeat=no",
-                action.key()
-            ));
-            doing
-                .state
-                .seats()
-                .talk()
-                .remember(seat, action, outcome.clone());
+            let done = work.await;
+            if let Ok(outcome) = &done {
+                doing.state.record_line(format!(
+                    "SEAT action seat={seat} action={} repeat=no",
+                    action.key()
+                ));
+                doing
+                    .state
+                    .seats()
+                    .talk()
+                    .remember(seat, &holder, action, outcome.clone());
+            }
             drop(doing);
-            Ok(outcome)
+            // Kept first: the phone's retry after the hold is answered from what was done.
+            delivered(&gating, seat, done).await
         },
         SeatActionError::Seat(SeatError::NotApplied),
     )
     .await
 }
 
-/// Does `action` for the seat of `caller`, by its kind.
+/// `result` as the seat is given it: a seat held or revoked is told the withheld answer in place
+/// of a success (`delivery_gate`) and in place of a refusal, which can say what the table holds.
+async fn delivered(
+    state: &AppState,
+    seat: u64,
+    result: Result<SeatOutcome, SeatActionError>,
+) -> Result<SeatOutcome, SeatActionError> {
+    match &result {
+        Ok(outcome) => delivery_gate(state, seat, outcome).await?,
+        Err(_) => {
+            if let Ok(engine) = state.engine() {
+                table::withheld_gate(engine, seat, false).await?;
+            }
+        }
+    }
+    result
+}
+
+/// The delivery check every answer to a seat action passes, new or repeated: an answer for a seat
+/// that is held or revoked is withheld (`AppliedWithheld` when the action did something, `Withheld`
+/// for a decline). A host with no engine has no fence to check.
+async fn delivery_gate(
+    state: &AppState,
+    seat: u64,
+    outcome: &SeatOutcome,
+) -> Result<(), SeatActionError> {
+    let Ok(engine) = state.engine() else {
+        return Ok(());
+    };
+    let applied = !matches!(
+        outcome,
+        SeatOutcome::Lobby {
+            lobby: SeatIntentReply::Declined { .. }
+        }
+    );
+    Ok(table::withheld_gate(engine, seat, applied).await?)
+}
+
+/// Does `action` for the seat of `caller`, by its kind. The caller was let in before awaits of
+/// its own (presence): its key must still hold the seat now (`still_holds`), or a phone that left
+/// would act on the seat's next holder.
 async fn act(
     state: &Arc<AppState>,
     caller: &SeatCaller,
     action: SeatAction,
 ) -> Result<SeatOutcome, SeatActionError> {
     let seat = caller.seat();
+    still_holds(state, &caller.record.key, seat).await?;
     Ok(match action {
         SeatAction::Answer {
             ask,
@@ -948,8 +1126,8 @@ async fn act(
                 ask: say_line(state, caller, line).await?,
             }
         }
-        SeatAction::Lobby { step, .. } => SeatOutcome::Lobby {
-            lobby: lobby_step(state, seat, step).await?,
+        SeatAction::Lobby { said, step } => SeatOutcome::Lobby {
+            lobby: lobby_step(state, &caller.record.key, seat, said, step).await?,
         },
         SeatAction::Hero { hero, .. } => SeatOutcome::Hero {
             seat: choose_hero(state, &caller.record.key, hero).await?,
@@ -983,9 +1161,10 @@ async fn act(
             spell,
             level,
             as_ritual,
+            source,
             ..
         } => SeatOutcome::Cast {
-            cast: cast(state, caller, &spell, level, as_ritual).await?,
+            cast: cast(state, caller, (&spell, level, as_ritual), source.as_deref()).await?,
         },
     })
 }
@@ -1065,20 +1244,24 @@ async fn close_clue(state: &AppState, seat: u64) -> Result<Option<String>, SeatE
     Ok(Some(clue))
 }
 
-/// `SeatAction::Cast`: the seat's hero casts `spell` at `level` through the rules
-/// (`creation::cast_spell`, which spends the slot and writes its `RULES cast` line), and the cast
-/// waits in the seat's inbox for the runner, who hands it to the dungeon master. One `SEAT cast
-/// seat= hero= spell= level= ritual=` line.
+/// `SeatAction::Cast`: the seat's hero casts `spell` at `level` from the grant of `source`
+/// through the rules (`creation::cast_spell_from`, which spends the slot and writes its `RULES
+/// cast` line), and the cast waits in the seat's inbox, with its casting time, ability and
+/// restriction, for the runner, who hands it to the dungeon master. Refused with nothing spent
+/// when no consumer applies a cast (`creation::require_cast_consumer`). One `SEAT cast seat= hero=
+/// spell= level= ritual=` line.
 async fn cast(
     state: &AppState,
     caller: &SeatCaller,
-    spell: &str,
-    level: u8,
-    as_ritual: bool,
+    (spell, level, as_ritual): (&str, u8, bool),
+    source: Option<&str>,
 ) -> Result<CastDone, SeatActionError> {
     let seat = caller.seat();
     let hero = caller.record.hero.ok_or(SeatError::NoHeroToPlay)?;
-    let outcome = crate::creation::cast_spell(state, hero, spell, level, as_ritual).await?;
+    // Nothing is spent unless a consumer will apply the cast (`creation::require_cast_consumer`).
+    crate::creation::require_cast_consumer(state.seats().cast_consumer_ready(seat))?;
+    let outcome =
+        crate::creation::cast_spell_from(state, hero, spell, level, as_ritual, source).await?;
     state.seats().cast(
         seat,
         CastNote {
@@ -1087,6 +1270,9 @@ async fn cast(
             level: outcome.level,
             ritual: outcome.ritual,
             summary: outcome.summary.to_owned(),
+            casting_time: outcome.casting_time.clone(),
+            ability: outcome.ability.to_owned(),
+            restriction: outcome.restriction.map(str::to_owned),
         },
     );
     state.record_line(format!(
@@ -1104,237 +1290,6 @@ async fn cast(
     })
 }
 
-/// `POST path::PERSONA`: the character the hero at a seat plays, or none.
-async fn bind_persona(
-    State(state): State<Arc<AppState>>,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let PersonaBind { seat, persona } = read_body(bytes)?;
-        if let Some(persona) = &persona {
-            crate::persona::generate::load_persona(&state, persona)
-                .await
-                .map_err(|_| SeatError::UnknownPersona {
-                    persona: persona.clone(),
-                })?;
-        }
-        let mut open = state.seats().open().await?;
-        open.books().bind_persona(seat, persona.as_deref())?;
-        open.save(Book::Seats).await?;
-        state.record_line(format!(
-            "SEAT persona seat={seat} persona={}",
-            persona.as_deref().unwrap_or("-")
-        ));
-        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::ASK`: what the table asks a seat now, replacing what it was asked.
-/// That a runner's seat call (`ask`, `inbox`, `note`) about `seats` is the current day's: its run
-/// token (`DEV_RUN_HEADER`) is the running day's, or it sends none and none of `seats` plays a day
-/// (a developer's own call). A runner an earlier host left behind is refused `not_this_run`, with
-/// one `SCENARIO stale_runner route= token= seats=` line.
-async fn check_run(
-    state: &AppState,
-    headers: &HeaderMap,
-    route: &str,
-    seats: &[u64],
-) -> Result<(), SeatError> {
-    let sent = headers
-        .get(super::key::DEV_RUN_HEADER)
-        .and_then(|value| value.to_str().ok());
-    let running = match state.seats().scenario() {
-        Some(scenario) => scenario.run().await,
-        None => None,
-    };
-    let current = match (sent, &running) {
-        (Some(sent), Some((token, _))) => sent == token,
-        (Some(_), None) => false,
-        (None, Some((_, party))) => !seats.iter().any(|seat| party.contains(seat)),
-        (None, None) => true,
-    };
-    if current {
-        return Ok(());
-    }
-    state.record_line_and_echo(format!(
-        "SCENARIO stale_runner route={route} token={} seats={}",
-        sent.map_or("-", super::scenario::token_prefix),
-        scenario::seats_text(seats.iter().copied())
-    ));
-    Err(SeatError::NotThisRun)
-}
-
-async fn set_ask(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let AskSet {
-            to,
-            kind,
-            prompt,
-            cards,
-            note,
-        } = read_body(bytes)?;
-        let seats = seats_named(&state, &to).await?;
-        check_run(&state, &headers, "ask", &seats).await?;
-        let card_count = cards.len();
-        let ask = state.seats().talk().ask(
-            &seats,
-            Asking {
-                kind,
-                prompt,
-                cards,
-                note,
-            },
-        );
-        state.record_line(format!(
-            "SEAT asked seat={} ask={ask} kind={} cards={card_count} party={}",
-            scenario::seats_text(seats.iter().copied()),
-            kind.key(),
-            seats.len() > 1
-        ));
-        Ok::<_, SeatError>(Asked { ask, seats })
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::ASK_CLEAR`: the table stops asking a seat.
-async fn clear_ask(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let AskClear { to } = read_body(bytes)?;
-        let seats = seats_named(&state, &to).await?;
-        check_run(&state, &headers, "ask_clear", &seats).await?;
-        for seat in seats {
-            if state.seats().talk().clear_ask(seat) {
-                state.record_line(format!("SEAT ask_cleared seat={seat}"));
-            }
-        }
-        Ok::<_, SeatError>(Inbox::Empty)
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::NOTE`: a word from the table for a seat, shown on its phone until the next ask. The
-/// words are never logged, only their length.
-async fn note(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let SeatNote { seat, text } = read_body(bytes)?;
-        check_run(&state, &headers, "note", &[seat]).await?;
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(SeatError::EmptyLine);
-        }
-        state.seats().talk().note(seat, text);
-        state.record_line(format!(
-            "SEAT noted seat={seat} chars={}",
-            text.chars().count()
-        ));
-        Ok::<_, SeatError>(Inbox::Empty)
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::INBOX`: the next line a seat says, waiting for it up to the asked time (at most
-/// `LONGEST_INBOX_WAIT`).
-async fn inbox(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let InboxWait { from, wait_ms } = read_body(bytes)?;
-        let patience = Duration::from_millis(wait_ms).min(LONGEST_INBOX_WAIT);
-        // A seat named is waited on as named, held or not; the party is the day's seats.
-        let seats = match &from {
-            SeatsNamed::Seats(seats) => seats.clone(),
-            SeatsNamed::Party => seats_named(&state, &from).await?,
-        };
-        check_run(&state, &headers, "inbox", &seats).await?;
-        Ok::<_, SeatError>(match state.seats().next_line(&seats, patience).await {
-            Some((seat, InboxEntry::Line(line))) => Inbox::Said {
-                seat,
-                ask: line.ask,
-                kind: line.kind,
-                thing: line.thing,
-                text: line.text,
-                to: line.to,
-                at_ms: line.at_ms,
-            },
-            Some((seat, InboxEntry::Cast { note, at_ms })) => Inbox::Cast {
-                seat,
-                spell: note.spell,
-                name: note.name,
-                level: note.level,
-                ritual: note.ritual,
-                summary: note.summary,
-                at_ms,
-            },
-            None => Inbox::Empty,
-        })
-    }
-    .await;
-    reply(result)
-}
-
-/// The seats `named` names, each once, in the order given: the seats named, each held in the book
-/// (`unknown_seat` otherwise); or the party, the seats of the day running now, else every seat that
-/// plays a character, in seat order (`no_party` when there is none).
-async fn seats_named(state: &AppState, named: &SeatsNamed) -> Result<Vec<u64>, SeatError> {
-    let mut open = state.seats().open().await?;
-    let books = open.books();
-    let seats = match named {
-        SeatsNamed::Seats(seats) => {
-            let mut unique: Vec<u64> = Vec::with_capacity(seats.len());
-            for seat in seats {
-                if books.record_at(*seat).is_none() {
-                    return Err(SeatError::UnknownSeat { seat: *seat });
-                }
-                if !unique.contains(seat) {
-                    unique.push(*seat);
-                }
-            }
-            unique
-        }
-        SeatsNamed::Party => {
-            let running = match state.seats().scenario() {
-                Some(scenario) => scenario.party().await,
-                None => Vec::new(),
-            };
-            if running.is_empty() {
-                let mut playing: Vec<u64> = books
-                    .records()
-                    .iter()
-                    .filter(|record| record.persona.is_some())
-                    .map(|record| record.seat)
-                    .collect();
-                playing.sort_unstable();
-                playing
-            } else {
-                running
-            }
-        }
-    };
-    if seats.is_empty() {
-        return Err(SeatError::NoParty);
-    }
-    Ok(seats)
-}
-
 /// The hero the player plays at their seat, one of their own (`SeatAction::Hero`).
 async fn choose_hero(
     state: &Arc<AppState>,
@@ -1342,6 +1297,24 @@ async fn choose_hero(
     hero: u64,
 ) -> Result<SeatCard, SeatError> {
     let mut open = state.seats().open().await?;
+    // The day's Start holds the party it claimed: a seat does not change hero under it. Checked
+    // while the seat book is held, and the Start reads its party from the book only after its
+    // claim, so either this change is in the party the Start reads or it is refused here.
+    if crate::creation::start_claimed(state).await {
+        return Err(SeatError::NotApplied);
+    }
+    // A seat's lobby Ready was for the hero it had: it is taken back first, under the same lock,
+    // and a Ready that cannot be taken back keeps the old hero (the phone may ask again).
+    let playing = open
+        .books()
+        .seat_of(key)
+        .map(|record| (record.seat, record.hero));
+    if let (Some((seat, current)), Ok(engine)) = (playing, state.engine())
+        && current != Some(hero)
+        && !matches!(table::take_ready_back(engine, seat).await, Ok(true))
+    {
+        return Err(SeatError::NotApplied);
+    }
     let card = open.books().choose_hero(key, hero)?;
     open.save(Book::Seats).await?;
     drop(open);
@@ -1370,9 +1343,18 @@ fn lobby_action(action: LobbyStep) -> LobbyAction {
     }
 }
 
-/// Takes `seat` off the table (when the table has it) and out of the book.
-async fn leave(state: &AppState, seat: u64) -> Result<SeatIntentReply, SeatError> {
+/// Takes `seat` off the table (when the table has it) and out of the book. A phone's Leave names
+/// its key (`holder`), which must still hold the seat once the book is locked (`holds`); the dev
+/// route (`None`) takes the seat from whoever holds it.
+async fn leave(
+    state: &AppState,
+    holder: Option<&KeyHash>,
+    seat: u64,
+) -> Result<SeatIntentReply, SeatError> {
     let mut open = state.seats().open().await?;
+    if let Some(holder) = holder {
+        holds(open.books(), holder, seat)?;
+    }
     let engine = state.engine()?;
     let view = table::quiet_view(engine, seat).await?;
     if table::is_seated(&view) {
@@ -1398,44 +1380,189 @@ async fn leave(state: &AppState, seat: u64) -> Result<SeatIntentReply, SeatError
 /// table's scenario runs), leave the table.
 async fn lobby_step(
     state: &Arc<AppState>,
+    holder: &KeyHash,
     seat: u64,
+    said: u64,
     action: LobbyStep,
 ) -> Result<SeatIntentReply, SeatError> {
     if action == LobbyStep::Leave {
-        return leave(state, seat).await;
+        // Once the game has started the seat is not taken off the table: its player has left the
+        // game, and the seat stays reserved for them (`presence`).
+        if !table::is_gathering(&table::quiet_view(state.engine()?, seat).await?) {
+            super::presence::leave_play(state, seat, now_ms()).await?;
+            return Ok(SeatIntentReply::Left);
+        }
+        return leave(state, Some(holder), seat).await;
     }
-    // The party a Start begins the day for, read while the lobby still gathers: once it has
-    // moved on, every seat of the book reads as seated.
-    let party = if action == LobbyStep::Start {
-        // A seat gone away leaves the lobby first: it neither blocks the start nor joins the day.
-        let now = now_ms();
-        super::presence::sweep(state, now).await?;
-        let party = start_party(state, now).await?;
-        check_scenario(state, seat, &party).await?;
-        party
-    } else {
-        Vec::new()
-    };
+    // A seat gone away leaves the lobby first: it neither blocks the start nor joins the day.
+    if action == LobbyStep::Start {
+        super::presence::sweep(state, now_ms()).await?;
+        // A Start the lobby committed whose scenario never launched is launched again, not
+        // started a second time.
+        if crate::creation::start_committed(state).await {
+            // The intent to commit is recorded before the lobby commits. A lobby that still
+            // gathers never committed (the host stopped in between): the stale intent is released
+            // and this Start goes on as a new one. A lobby that moved on is launched again.
+            if table::is_gathering(&table::quiet_view(state.engine()?, seat).await?) {
+                // A live intent belongs to the Start that wrote it: only an intent past its lease
+                // (a host that stopped) is released.
+                if !crate::creation::start_intent_stale(state).await {
+                    return Ok(SeatIntentReply::Declined {
+                        reason: "A Start is already under way. Wait a moment.".to_owned(),
+                    });
+                }
+                crate::creation::release_start(state).await?;
+            } else {
+                return relaunch(state, seat).await;
+            }
+        }
+    }
     // A seat building a hero is ready when its build is submitted (`creation`).
     if action == LobbyStep::Ready
         && let Some(reason) = crate::creation::ready_waits(state, seat).await?
     {
         return Ok(SeatIntentReply::Declined { reason });
     }
-    let reply = match table::act(state.engine()?, seat, lobby_action(action)).await? {
-        ActionResult::Applied => SeatIntentReply::Applied,
-        ActionResult::Declined(reason) => SeatIntentReply::Declined { reason },
-        ActionResult::NotApplied => return Err(SeatError::NotApplied),
+    // The day does not start while a build is unfinished. Creation is claimed first, readiness
+    // checked and the table marked started in one locked step, so no phone can reopen a draft
+    // between the check and the lobby's commit; a lobby that then declines releases the claim.
+    let mut claimed = None;
+    let mut party = Vec::new();
+    if action == LobbyStep::Start {
+        match crate::creation::claim_start(state, seat).await? {
+            crate::creation::StartClaim::Waits(reason) => {
+                return Ok(SeatIntentReply::Declined { reason });
+            }
+            crate::creation::StartClaim::Claimed(started) => claimed = Some(started),
+            crate::creation::StartClaim::NoTable => {}
+        }
+        // One sequence: claim, then read the party (the Hero action is refused while claimed, and
+        // is in this read when it came first), then commit. A party whose heroes are not the ones
+        // creation claimed is not launched.
+        let read = async {
+            let party = start_party(state, now_ms()).await?;
+            check_scenario(state, seat, &party).await?;
+            Ok::<_, SeatError>(party)
+        }
+        .await;
+        match read {
+            Ok(read) => party = read,
+            Err(error) => {
+                release_claim(state, claimed.is_some()).await;
+                return Err(error);
+            }
+        }
+        if claimed.is_some() && !crate::creation::party_matches(state, &party).await {
+            release_claim(state, true).await;
+            return Ok(SeatIntentReply::Declined {
+                reason: "A hero changed while the day was starting. Try Start again.".to_owned(),
+            });
+        }
+    }
+    // The commit is recorded durably BEFORE the lobby commits (an intent), so a stop between the
+    // two is recoverable either way (see above): a write that fails stops the Start here.
+    if claimed.is_some()
+        && let Err(error) = crate::creation::mark_committed(
+            state,
+            party
+                .iter()
+                .filter_map(|record| record.hero.map(|hero| (record.seat, hero)))
+                .collect(),
+        )
+        .await
+    {
+        release_claim(state, true).await;
+        return Err(error);
+    }
+    // The seat is still the holder's when the table is asked: the book is held across the
+    // submission, as every handoff of a seat holds it, so no other phone takes the seat between
+    // this look and the action.
+    let acted = async {
+        let mut open = state.seats().open().await?;
+        holds(open.books(), holder, seat)?;
+        table::act_as(state.engine()?, holder, seat, lobby_action(action), said).await
+    }
+    .await;
+    let reply = match acted {
+        Ok(ActionResult::Applied) => SeatIntentReply::Applied,
+        Ok(ActionResult::Declined(reason)) => SeatIntentReply::Declined { reason },
+        Ok(ActionResult::NotApplied) => {
+            release_claim(state, claimed.is_some()).await;
+            return Err(SeatError::NotApplied);
+        }
+        Err(error) => {
+            release_claim(state, claimed.is_some()).await;
+            return Err(error);
+        }
     };
+    if reply != SeatIntentReply::Applied {
+        release_claim(state, claimed.is_some()).await;
+    }
+    // A Ready the lobby took is for the hero the seat is bound to: else it is taken back.
+    if action == LobbyStep::Ready
+        && reply == SeatIntentReply::Applied
+        && !crate::creation::ready_bound(state, seat).await
+    {
+        let _ = table::take_ready_back(state.engine()?, seat).await;
+        return Ok(SeatIntentReply::Declined {
+            reason: "Your hero changed: choose I'm ready again.".to_owned(),
+        });
+    }
     if action == LobbyStep::Unready && reply == SeatIntentReply::Applied {
         crate::creation::reopen_after_unready(state, seat).await?;
     }
     if action == LobbyStep::Start && reply == SeatIntentReply::Applied {
         super::room::close_lobby(state).await;
-        start_scenario(state, seat, party).await?;
-        crate::creation::start_play(state).await;
+        let scenario = start_scenario(state, seat, party).await;
+        if scenario.is_ok()
+            && let Some(started) = claimed
+        {
+            crate::creation::start_play(state, started).await;
+        }
+        scenario?;
     }
     Ok(reply)
+}
+
+/// Launches again the scenario of a Start the lobby committed and creation still holds (the host
+/// stopped between the commit and the launch, or the launch failed): the party is the seats the
+/// lobby seated that are here, and the claim ends only when the launch succeeds.
+async fn relaunch(state: &Arc<AppState>, seat: u64) -> Result<SeatIntentReply, SeatError> {
+    // Exactly the party the intent recorded, not whoever the seat book shows now.
+    let recorded = crate::creation::intent_party(state).await;
+    let party: Vec<SeatRecord> = party_of(state, now_ms(), false)
+        .await?
+        .into_iter()
+        .filter(|record| {
+            record
+                .hero
+                .is_some_and(|hero| recorded.contains(&(record.seat, hero)))
+        })
+        .collect();
+    if party.len() != recorded.len() {
+        state.record_line(format!(
+            "SEAT start_relaunch_refused seat={seat} recorded={} here={}",
+            recorded.len(),
+            party.len()
+        ));
+        return Ok(SeatIntentReply::Declined {
+            reason: "The party that was starting is not all here. Wait for them.".to_owned(),
+        });
+    }
+    state.record_line(format!(
+        "SEAT start_relaunch seat={seat} party={}",
+        party.len()
+    ));
+    start_scenario(state, seat, party).await?;
+    crate::creation::end_launch(state).await;
+    Ok(SeatIntentReply::Applied)
+}
+
+/// Gives back creation's claim on the day's start when the lobby did not start the day.
+async fn release_claim(state: &AppState, claimed: bool) {
+    if claimed && let Err(error) = crate::creation::release_start(state).await {
+        state.record_line(format!("CREATION release_failed error={}", error.key()));
+    }
 }
 
 /// The party a Start begins the day for, read while the lobby gathers: the book's records of every
@@ -1445,14 +1572,25 @@ pub(crate) async fn start_party(
     state: &AppState,
     now_ms: u64,
 ) -> Result<Vec<SeatRecord>, SeatError> {
+    party_of(state, now_ms, true).await
+}
+
+/// The seats that are here and seated, in seat order; those of a lobby that still gathers when
+/// `gathering`, else of one that has committed.
+async fn party_of(
+    state: &AppState,
+    now_ms: u64,
+    gathering: bool,
+) -> Result<Vec<SeatRecord>, SeatError> {
     let mut records = state.seats().open().await?.books().records().to_vec();
     records.sort_by_key(|record| record.seat);
     let engine = state.engine()?;
     let mut party = Vec::with_capacity(records.len());
     for record in records {
-        let view = table::quiet_view(engine, record.seat).await?;
+        // A held seat is still at the table: the party is the table's, whoever is held.
+        let view = table::authoritative(engine, record.seat).await?;
         let here = !super::presence::is_away(record.last_seen_ms, now_ms);
-        if table::is_gathering(&view) && table::is_seated(&view) && here {
+        if table::is_gathering(&view) == gathering && table::is_seated(&view) && here {
             party.push(record);
         }
     }
@@ -1508,7 +1646,7 @@ async fn start_scenario(
                     party.iter().map(|record| (record.seat, None)).collect();
                 drop(open);
                 scenario::not_started(state, &unbound, "no_hero").await;
-                return Ok(());
+                return Err(SeatError::NotApplied);
             };
             launches.push(launch);
         }
@@ -1520,193 +1658,14 @@ async fn start_scenario(
     };
     if launches.is_empty() {
         scenario::not_started(state, &[(seat, None)], "no_party").await;
-        return Ok(());
+        return Err(SeatError::NotApplied);
     }
-    scenario::launch(state, scenario, launches).await;
-    Ok(())
-}
-
-/// `GET path::PLAYERS`.
-async fn players(State(state): State<Arc<AppState>>) -> Response {
-    let result = async {
-        Ok::<PlayersReport, SeatError>(
-            state
-                .seats()
-                .open()
-                .await?
-                .books()
-                .report(state.seats().room_code()),
-        )
+    // A day that did not start is not an answered Start: the claim stays, to be launched again.
+    if scenario::launch(state, scenario, launches).await {
+        Ok(())
+    } else {
+        Err(SeatError::NotApplied)
     }
-    .await;
-    reply(result)
-}
-
-/// `POST path::FRIEND_ADD`.
-async fn friend_add(
-    State(state): State<Arc<AppState>>,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let FriendAdd { name } = read_body(bytes)?;
-        let mut open = state.seats().open().await?;
-        let friend = open.books().add_friend(checked_name(&name)?)?;
-        open.save(Book::Friends).await?;
-        state.record_line(format!("SEAT friend_added profile={}", friend.id));
-        Ok::<_, SeatError>(friend)
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::FRIEND_REMOVE`.
-async fn friend_remove(
-    State(state): State<Arc<AppState>>,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let FriendRemove { profile } = read_body(bytes)?;
-        let mut open = state.seats().open().await?;
-        open.books().remove_friend(profile)?;
-        open.save(Book::Friends).await?;
-        state.record_line(format!("SEAT friend_removed profile={profile}"));
-        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::APPROVE`: the friend takes the seat their profile holds (handed over from another
-/// phone), the seat this key holds, or the first free one.
-async fn approve(
-    State(state): State<Arc<AppState>>,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let ApprovalAnswer { request } = read_body(bytes)?;
-        let mut open = state.seats().open().await?;
-        let engine = state.engine()?;
-        let books = open.books();
-        let pending = books.waiting(request)?.clone();
-        let name = books
-            .friend(pending.profile)
-            .ok_or(SeatError::UnknownFriend {
-                profile: pending.profile,
-            })?
-            .name
-            .clone();
-        let own = books.seat_of(&pending.key).map(|record| record.seat);
-        let held = books.profile_seat(pending.profile).or(own);
-        let free = books.free_seats();
-        let seat = match held {
-            Some(seat) => {
-                table::sit_down(engine, seat).await?;
-                seat
-            }
-            None => table::take_free_seat(engine, &free).await?,
-        };
-        // The phone moves to the friend's seat: the seat it held leaves the table, and a seat
-        // that changes hands forgets what it was asked.
-        if let Some(old) = own.filter(|old| *old != seat) {
-            let view = table::quiet_view(engine, old).await?;
-            if table::is_seated(&view) {
-                table::act(engine, old, LobbyAction::Leave).await?;
-            }
-            state.seats().talk().forget_seat(old);
-            state.record_line(format!("SEAT left seat={old} moved_to={seat}"));
-        }
-        if own != Some(seat) {
-            state.seats().talk().forget_seat(seat);
-        }
-        let books = open.books();
-        books.take_waiting(request)?;
-        let holder = Holder::Friend {
-            profile: pending.profile,
-        };
-        let card = books.seat(&pending.key, seat, holder, &name, now_ms());
-        open.save(Book::Seats).await?;
-        state.record_line(format!("SEAT approved request={request} seat={seat}"));
-        record_seated(&state, &card);
-        Ok::<_, SeatError>(Approved { seat: card })
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::REFUSE`.
-async fn refuse(
-    State(state): State<Arc<AppState>>,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let ApprovalAnswer { request } = read_body(bytes)?;
-        let mut open = state.seats().open().await?;
-        open.books().refuse(request)?;
-        state.record_line(format!(
-            "SEAT refused reason=refused_by_host request={request}"
-        ));
-        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::HERO_ADD`.
-async fn hero_add(
-    State(state): State<Arc<AppState>>,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let HeroAdd {
-            seat,
-            name,
-            species,
-            class,
-        } = read_body(bytes)?;
-        let mut open = state.seats().open().await?;
-        let hero = open.books().add_hero(
-            seat,
-            checked_name(&name)?,
-            checked_name(&species)?,
-            checked_name(&class)?,
-        )?;
-        open.save(Book::Heroes).await?;
-        state.record_line(format!("SEAT hero_added seat={seat} hero={}", hero.id));
-        Ok::<_, SeatError>(HeroAdded { hero })
-    }
-    .await;
-    reply(result)
-}
-
-/// `POST path::SEAT_REMOVE`.
-async fn seat_remove(
-    State(state): State<Arc<AppState>>,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Response {
-    let result = async {
-        let SeatRemove { seat } = read_body(bytes)?;
-        let known = state
-            .seats()
-            .open()
-            .await?
-            .books()
-            .record_at(seat)
-            .is_some();
-        if !known {
-            return Err(SeatError::UnknownSeat { seat });
-        }
-        leave(&state, seat).await?;
-        Ok::<_, SeatError>(
-            state
-                .seats()
-                .open()
-                .await?
-                .books()
-                .report(state.seats().room_code()),
-        )
-    }
-    .await;
-    reply(result)
 }
 
 /// The phone's seat routes, for the player listener and the loopback listener.
@@ -1735,23 +1694,9 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .merge(crate::persona::check::seat_router(state))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
+mod holder_tests;
+#[cfg(all(test, not(feature = "dev-surfaces")))]
+mod production_tests;
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
-
-/// The dev routes that manage the players books, for the loopback listener only.
-pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
-    Router::new()
-        .route(path::PLAYERS, get(players))
-        .route(path::FRIEND_ADD, post(friend_add))
-        .route(path::FRIEND_REMOVE, post(friend_remove))
-        .route(path::APPROVE, post(approve))
-        .route(path::REFUSE, post(refuse))
-        .route(path::HERO_ADD, post(hero_add))
-        .route(path::SEAT_REMOVE, post(seat_remove))
-        .route(path::PERSONA, post(bind_persona))
-        .route(path::ASK, post(set_ask))
-        .route(path::ASK_CLEAR, post(clear_ask))
-        .route(path::NOTE, post(note))
-        .route(path::INBOX, post(inbox))
-        .with_state(state)
-}

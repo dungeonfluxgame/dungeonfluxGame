@@ -11,8 +11,20 @@
 //! number adds one at the end. A range is checked by the host when the change arrives, so the
 //! words here only say whether a value is of the right kind.
 
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(in crate::command) mod adventure;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(in crate::command) mod campaigns;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(in crate::command) mod configure;
 
 #[cfg(test)]

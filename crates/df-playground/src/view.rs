@@ -10,6 +10,7 @@ pub mod home;
 pub mod icons;
 pub mod inventory;
 pub mod kit;
+#[cfg(feature = "studio")]
 pub mod live_phone;
 pub mod lobby;
 pub mod look;

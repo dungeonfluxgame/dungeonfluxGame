@@ -122,8 +122,15 @@ up close or to walk forever towards it".
 
 - **Only spoken words are said aloud.** Owner, 2026-11-17: "actions shouldnt be said out alout
   unless the prompt says to say it out loud". The judge gives `spoken`, the exact words of the
-  line said aloud (a substring of it, checked in code; a talk or a trade may render reported
-  speech). A deed alone is logged `[said NN] .. spoken=none | does: ..` and never voiced.
+  line said aloud (a substring of it, checked in code for every kind and every step; a step
+  with its own words is never merged into the one before it). A deed alone is logged
+  `[deed NN] .. kind=.. chars=..` (never the line) and not voiced. A line from the Talk page is
+  read the same way, its person given as the addressee (`to=`; one no longer in the scene is
+  refused and told to the seat), and a Talk line that comes during another turn waits its turn
+  in arrival order. In the log, `[said NN]` is a line voiced and cued with its bubble,
+  `[caption NN]` one shown without a voice, `[said-failed NN]` one not said or whose voice
+  failed. The CLI prints each model-written field on one line, so only the lines that begin
+  `step=` carry the validated reading.
 - **A line to several people is answered by each.** For a talk or a trade said to more than one
   person present ("good day to you both"), the judge lists `addressees` (ids of the people there,
   in the order they answer, the target first). Each answers in turn and is told what was just

@@ -245,11 +245,24 @@ pub fn join_samples() -> Vec<(&'static str, SeatMachine)> {
             )),
         ),
         (
-            "Room ended",
+            "Room not open yet",
             driven(vec![SeatEvent::RoomLoaded(RoomReply {
                 state: RoomState::Closed,
                 ..room()
             })]),
+        ),
+        (
+            "Room ended",
+            driven(then(
+                at_who_are_you(false),
+                [
+                    SeatEvent::ChoseGuest,
+                    SeatEvent::Refused {
+                        kind: Some(SeatErrorKind::TableClosed),
+                        message: String::new(),
+                    },
+                ],
+            )),
         ),
     ]
 }

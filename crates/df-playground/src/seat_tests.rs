@@ -239,7 +239,57 @@ fn a_full_table_a_started_game_and_a_closed_room_end_the_way_in() {
     }
     let mut closed = SeatMachine::default();
     closed.apply(SeatEvent::RoomLoaded(room(RoomState::Closed)));
-    assert_eq!(closed.state(), &SeatState::RoomEnded);
+    assert_eq!(closed.state(), &SeatState::RoomNotOpen);
+}
+
+#[test]
+fn a_table_not_open_and_one_that_ended_each_say_so_and_name_no_recovery_a_phone_cannot_make() {
+    let mut closed = SeatMachine::default();
+    closed.apply(SeatEvent::RoomLoaded(room(RoomState::Closed)));
+    let screen = crate::seat::screen::screen_of(&closed).expect("a screen");
+    let words = format!("{:?} {:?}", screen.heading, screen.lead).to_lowercase();
+    assert!(words.contains("isn't open yet"), "{words}");
+    assert!(words.contains("website"), "{words}");
+    assert!(!words.contains("ask the host"), "{words}");
+
+    // A table that ended under the phone is not "not open yet".
+    let mut ended = at_who_are_you();
+    ended.apply(SeatEvent::ChoseGuest);
+    ended.apply(SeatEvent::Refused {
+        kind: Some(SeatErrorKind::TableClosed),
+        message: String::new(),
+    });
+    assert_eq!(ended.state(), &SeatState::RoomEnded);
+    let screen = crate::seat::screen::screen_of(&ended).expect("a screen");
+    let words = format!("{:?} {:?}", screen.heading, screen.lead).to_lowercase();
+    assert!(words.contains("has ended"), "{words}");
+    assert!(
+        !words.contains("ask the host") && !words.contains("isn't open yet"),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_fresh_phone_whose_room_cannot_be_read_is_told_so_and_not_that_the_table_never_opened() {
+    // The host could not read the table: the phone keeps finding it and says the ask failed.
+    let mut unread = SeatMachine::default();
+    unread.apply(SeatEvent::Refused {
+        kind: Some(SeatErrorKind::Engine),
+        message: "That didn't reach the table; try again.".to_owned(),
+    });
+    assert_eq!(unread.state(), &SeatState::Room);
+    let screen = crate::seat::screen::screen_of(&unread).expect("a screen");
+    let notice = screen.notice.expect("the failed read is said");
+    assert!(notice.text.contains("didn't reach the table"), "{notice:?}");
+    let words = format!("{:?} {:?}", screen.heading, screen.lead).to_lowercase();
+    assert!(!words.contains("isn't open yet"), "{words}");
+    // A table that ran and stopped, met by a fresh phone, has ended.
+    let mut ended = SeatMachine::default();
+    ended.apply(SeatEvent::Refused {
+        kind: Some(SeatErrorKind::TableClosed),
+        message: String::new(),
+    });
+    assert_eq!(ended.state(), &SeatState::RoomEnded);
 }
 
 #[test]
@@ -509,6 +559,7 @@ fn the_join_board_has_one_screen_for_every_join_state() {
         "seated",
         "refused",
         "room_ended",
+        "room_not_open",
     ] {
         assert!(keys.contains(&state), "{state} is on the board");
     }

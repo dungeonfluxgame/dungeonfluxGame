@@ -1,0 +1,578 @@
+{
+  "content": "srd-classes",
+  "source": "SRD 5.2.1 (CC-BY-4.0): development/rules-sources/srd-5.2.1-en.pdf, Core Traits and Features tables, pp. 28-82",
+  "revision": 1,
+  "classes": [
+    {
+      "id": "barbarian",
+      "page": 28,
+      "hit_die": "d12",
+      "saving_throws": [
+        "strength",
+        "constitution"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "animal_handling",
+        "athletics",
+        "intimidation",
+        "nature",
+        "perception",
+        "survival"
+      ],
+      "armor": [
+        "light",
+        "medium",
+        "shields"
+      ],
+      "weapons": "simple_and_martial",
+      "tools": "none",
+      "tool": null,
+      "features": [
+        "Rage",
+        "Unarmored Defense",
+        "Weapon Mastery"
+      ],
+      "suggested_array": [
+        15,
+        13,
+        14,
+        10,
+        12,
+        8
+      ],
+      "mastery_count": 2,
+      "casting": null
+    },
+    {
+      "id": "bard",
+      "page": 31,
+      "hit_die": "d8",
+      "saving_throws": [
+        "dexterity",
+        "charisma"
+      ],
+      "skill_count": 3,
+      "skills": [
+        "acrobatics",
+        "animal_handling",
+        "arcana",
+        "athletics",
+        "deception",
+        "history",
+        "insight",
+        "intimidation",
+        "investigation",
+        "medicine",
+        "nature",
+        "perception",
+        "performance",
+        "persuasion",
+        "religion",
+        "sleight_of_hand",
+        "stealth",
+        "survival"
+      ],
+      "armor": [
+        "light"
+      ],
+      "weapons": "simple",
+      "tools": "three_instruments",
+      "tool": null,
+      "features": [
+        "Bardic Inspiration",
+        "Spellcasting"
+      ],
+      "suggested_array": [
+        8,
+        14,
+        12,
+        13,
+        10,
+        15
+      ],
+      "mastery_count": 0,
+      "casting": {
+        "ability": "charisma",
+        "cantrips": 2,
+        "prepared": 4,
+        "slot_level": 1,
+        "slot_count": 2,
+        "pact": false,
+        "spellbook": false,
+        "always_prepared": []
+      }
+    },
+    {
+      "id": "cleric",
+      "page": 36,
+      "hit_die": "d8",
+      "saving_throws": [
+        "wisdom",
+        "charisma"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "history",
+        "insight",
+        "medicine",
+        "persuasion",
+        "religion"
+      ],
+      "armor": [
+        "light",
+        "medium",
+        "shields"
+      ],
+      "weapons": "simple",
+      "tools": "none",
+      "tool": null,
+      "features": [
+        "Spellcasting",
+        "Divine Order"
+      ],
+      "suggested_array": [
+        14,
+        8,
+        13,
+        10,
+        15,
+        12
+      ],
+      "mastery_count": 0,
+      "casting": {
+        "ability": "wisdom",
+        "cantrips": 3,
+        "prepared": 4,
+        "slot_level": 1,
+        "slot_count": 2,
+        "pact": false,
+        "spellbook": false,
+        "always_prepared": []
+      }
+    },
+    {
+      "id": "druid",
+      "page": 41,
+      "hit_die": "d8",
+      "saving_throws": [
+        "intelligence",
+        "wisdom"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "animal_handling",
+        "arcana",
+        "insight",
+        "medicine",
+        "nature",
+        "perception",
+        "religion",
+        "survival"
+      ],
+      "armor": [
+        "light",
+        "shields"
+      ],
+      "weapons": "simple",
+      "tools": "fixed",
+      "tool": "herbalism_kit",
+      "features": [
+        "Spellcasting",
+        "Druidic",
+        "Primal Order"
+      ],
+      "suggested_array": [
+        8,
+        12,
+        14,
+        13,
+        15,
+        10
+      ],
+      "mastery_count": 0,
+      "casting": {
+        "ability": "wisdom",
+        "cantrips": 2,
+        "prepared": 4,
+        "slot_level": 1,
+        "slot_count": 2,
+        "pact": false,
+        "spellbook": false,
+        "always_prepared": [
+          "speak-with-animals"
+        ]
+      }
+    },
+    {
+      "id": "fighter",
+      "page": 47,
+      "hit_die": "d10",
+      "saving_throws": [
+        "strength",
+        "constitution"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "acrobatics",
+        "animal_handling",
+        "athletics",
+        "history",
+        "insight",
+        "intimidation",
+        "persuasion",
+        "perception",
+        "survival"
+      ],
+      "armor": [
+        "light",
+        "medium",
+        "heavy",
+        "shields"
+      ],
+      "weapons": "simple_and_martial",
+      "tools": "none",
+      "tool": null,
+      "features": [
+        "Fighting Style",
+        "Second Wind",
+        "Weapon Mastery"
+      ],
+      "suggested_array": [
+        15,
+        14,
+        13,
+        8,
+        10,
+        12
+      ],
+      "mastery_count": 3,
+      "casting": null
+    },
+    {
+      "id": "monk",
+      "page": 49,
+      "hit_die": "d8",
+      "saving_throws": [
+        "strength",
+        "dexterity"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "acrobatics",
+        "athletics",
+        "history",
+        "insight",
+        "religion",
+        "stealth"
+      ],
+      "armor": [],
+      "weapons": "simple_and_light_martial",
+      "tools": "artisan_or_instrument",
+      "tool": null,
+      "features": [
+        "Martial Arts",
+        "Unarmored Defense"
+      ],
+      "suggested_array": [
+        12,
+        15,
+        13,
+        10,
+        14,
+        8
+      ],
+      "mastery_count": 0,
+      "casting": null
+    },
+    {
+      "id": "paladin",
+      "page": 53,
+      "hit_die": "d10",
+      "saving_throws": [
+        "wisdom",
+        "charisma"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "athletics",
+        "insight",
+        "intimidation",
+        "medicine",
+        "persuasion",
+        "religion"
+      ],
+      "armor": [
+        "light",
+        "medium",
+        "heavy",
+        "shields"
+      ],
+      "weapons": "simple_and_martial",
+      "tools": "none",
+      "tool": null,
+      "features": [
+        "Lay On Hands",
+        "Spellcasting",
+        "Weapon Mastery"
+      ],
+      "suggested_array": [
+        15,
+        10,
+        13,
+        8,
+        12,
+        14
+      ],
+      "mastery_count": 2,
+      "casting": {
+        "ability": "charisma",
+        "cantrips": 0,
+        "prepared": 2,
+        "slot_level": 1,
+        "slot_count": 2,
+        "pact": false,
+        "spellbook": false,
+        "always_prepared": []
+      }
+    },
+    {
+      "id": "ranger",
+      "page": 57,
+      "hit_die": "d10",
+      "saving_throws": [
+        "strength",
+        "dexterity"
+      ],
+      "skill_count": 3,
+      "skills": [
+        "animal_handling",
+        "athletics",
+        "insight",
+        "investigation",
+        "nature",
+        "perception",
+        "stealth",
+        "survival"
+      ],
+      "armor": [
+        "light",
+        "medium",
+        "shields"
+      ],
+      "weapons": "simple_and_martial",
+      "tools": "none",
+      "tool": null,
+      "features": [
+        "Spellcasting",
+        "Favored Enemy",
+        "Weapon Mastery"
+      ],
+      "suggested_array": [
+        12,
+        15,
+        13,
+        8,
+        14,
+        10
+      ],
+      "mastery_count": 2,
+      "casting": {
+        "ability": "wisdom",
+        "cantrips": 0,
+        "prepared": 2,
+        "slot_level": 1,
+        "slot_count": 2,
+        "pact": false,
+        "spellbook": false,
+        "always_prepared": [
+          "hunters-mark"
+        ]
+      }
+    },
+    {
+      "id": "rogue",
+      "page": 61,
+      "hit_die": "d8",
+      "saving_throws": [
+        "dexterity",
+        "intelligence"
+      ],
+      "skill_count": 4,
+      "skills": [
+        "acrobatics",
+        "athletics",
+        "deception",
+        "insight",
+        "intimidation",
+        "investigation",
+        "perception",
+        "persuasion",
+        "sleight_of_hand",
+        "stealth"
+      ],
+      "armor": [
+        "light"
+      ],
+      "weapons": "simple_and_finesse_or_light_martial",
+      "tools": "fixed",
+      "tool": "thieves_tools",
+      "features": [
+        "Expertise",
+        "Sneak Attack",
+        "Thieves' Cant",
+        "Weapon Mastery"
+      ],
+      "suggested_array": [
+        12,
+        15,
+        13,
+        14,
+        10,
+        8
+      ],
+      "mastery_count": 2,
+      "casting": null
+    },
+    {
+      "id": "sorcerer",
+      "page": 64,
+      "hit_die": "d6",
+      "saving_throws": [
+        "constitution",
+        "charisma"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "arcana",
+        "deception",
+        "insight",
+        "intimidation",
+        "persuasion",
+        "religion"
+      ],
+      "armor": [],
+      "weapons": "simple",
+      "tools": "none",
+      "tool": null,
+      "features": [
+        "Spellcasting",
+        "Innate Sorcery"
+      ],
+      "suggested_array": [
+        10,
+        13,
+        14,
+        8,
+        12,
+        15
+      ],
+      "mastery_count": 0,
+      "casting": {
+        "ability": "charisma",
+        "cantrips": 4,
+        "prepared": 2,
+        "slot_level": 1,
+        "slot_count": 2,
+        "pact": false,
+        "spellbook": false,
+        "always_prepared": []
+      }
+    },
+    {
+      "id": "warlock",
+      "page": 70,
+      "hit_die": "d8",
+      "saving_throws": [
+        "wisdom",
+        "charisma"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "arcana",
+        "deception",
+        "history",
+        "intimidation",
+        "investigation",
+        "nature",
+        "religion"
+      ],
+      "armor": [
+        "light"
+      ],
+      "weapons": "simple",
+      "tools": "none",
+      "tool": null,
+      "features": [
+        "Eldritch Invocations",
+        "Pact Magic"
+      ],
+      "suggested_array": [
+        8,
+        14,
+        13,
+        12,
+        10,
+        15
+      ],
+      "mastery_count": 0,
+      "casting": {
+        "ability": "charisma",
+        "cantrips": 2,
+        "prepared": 2,
+        "slot_level": 1,
+        "slot_count": 1,
+        "pact": true,
+        "spellbook": false,
+        "always_prepared": []
+      }
+    },
+    {
+      "id": "wizard",
+      "page": 77,
+      "hit_die": "d6",
+      "saving_throws": [
+        "intelligence",
+        "wisdom"
+      ],
+      "skill_count": 2,
+      "skills": [
+        "arcana",
+        "history",
+        "insight",
+        "investigation",
+        "medicine",
+        "nature",
+        "religion"
+      ],
+      "armor": [],
+      "weapons": "simple",
+      "tools": "none",
+      "tool": null,
+      "features": [
+        "Spellcasting",
+        "Ritual Adept",
+        "Arcane Recovery"
+      ],
+      "suggested_array": [
+        8,
+        12,
+        13,
+        15,
+        14,
+        10
+      ],
+      "mastery_count": 0,
+      "casting": {
+        "ability": "intelligence",
+        "cantrips": 3,
+        "prepared": 4,
+        "slot_level": 1,
+        "slot_count": 2,
+        "pact": false,
+        "spellbook": true,
+        "always_prepared": []
+      }
+    }
+  ]
+}

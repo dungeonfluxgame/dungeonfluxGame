@@ -45,13 +45,13 @@ pub use self::shared_path::{
 pub use self::sink::{EventLevel, HostEventSink, SinkHealth, WallClock};
 pub use self::spool::{FileSpool, SpoolError};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod fixtures;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod record_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod shared_path_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod sink_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod spool_tests;

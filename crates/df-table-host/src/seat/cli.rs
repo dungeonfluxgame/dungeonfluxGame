@@ -410,11 +410,19 @@ pub async fn run(port: u16, command: PlayersCommand) -> Result<String, DevError>
                     level,
                     ritual,
                     summary,
+                    casting_time,
+                    ability,
+                    restriction,
                     at_ms,
                 } => format!(
                     "cast at_ms={at_ms} seat={seat} spell={spell} level={level} ritual={ritual} \
-                     | {name}: {summary}"
+                     time={} ability={ability}{} | {name}: {summary}",
+                    casting_time.replace(' ', "_"),
+                    restriction
+                        .map(|only| format!(" only={}", only.replace(' ', "_")))
+                        .unwrap_or_default()
                 ),
+                Inbox::Left { seat, at_ms } => format!("left at_ms={at_ms} seat={seat}"),
                 Inbox::Empty => "none".to_owned(),
             })
         }

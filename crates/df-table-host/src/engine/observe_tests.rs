@@ -19,7 +19,7 @@ use crate::test_support::{STARTER_FILES, post_request, raw_exchange, start};
 
 use super::adapters::BrokerSide;
 use super::broker_fields::SinkBrokerAudit;
-use super::commit::ScriptedCommitStore;
+use super::commit::ScriptControl;
 use super::extras::Extras;
 use super::fixtures::{RigOptions, adapters, config, lines, rig, tap, with_operation};
 use super::handle::EngineHandle;
@@ -332,7 +332,7 @@ fn start_with(extras: Extras, log: &Arc<EventLog>) -> EngineHandle {
     EngineHandle::start_with_extras(
         config(&RigOptions::default()),
         adapters(clock, log),
-        Arc::new(ScriptedCommitStore::scripted(Vec::new())),
+        super::fixtures::opened(&ScriptControl::new()),
         extras,
         COMMAND_MAILBOX_CAPACITY,
     )
@@ -597,7 +597,7 @@ async fn a_broker_request_is_a_record_with_its_operation_and_trace_finds_the_bro
     let handle = EngineHandle::start_with_extras(
         config(&RigOptions::default()),
         wired,
-        Arc::new(ScriptedCommitStore::scripted(Vec::new())),
+        super::fixtures::opened(&ScriptControl::new()),
         extras,
         COMMAND_MAILBOX_CAPACITY,
     )

@@ -18,20 +18,33 @@
 //! as a PNG (no encoder is reachable from the host), and it does not choose or judge pictures.
 
 pub mod backend;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
 pub mod events;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 pub(crate) mod format;
 pub mod limits;
 pub mod model;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
 pub mod service;
 
 pub use self::backend::{
     BackendError, BackendLimits, CodexBackend, CodexSettings, ImageBackend, SwitchedOff,
     backend_for, backend_from_environment, backend_of,
 };
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{MediaGenerate, run};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{MediaGenerate, run};
 pub use self::events::ImageGenEvent;
 pub use self::limits::{DEFAULT_DEADLINE, MAXIMUM_NAME_CHARS};
 pub use self::model::{
@@ -42,22 +55,25 @@ pub use self::request::{
     BackendSwitch, BackendView, GenerateError, GenerateReply, GenerateRequest, JobState, JobView,
     PictureCause, Provenance, Sidecar,
 };
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::{router, router_with};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::{router, router_with};
 pub use self::service::{ImageGenerator, Started};
 
 #[cfg(test)]
 mod backend_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cli_tests;
 #[cfg(test)]
 mod events_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod fixtures;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]
 mod request_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod service_tests;

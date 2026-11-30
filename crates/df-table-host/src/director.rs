@@ -21,27 +21,50 @@
 
 #[cfg(test)]
 mod apply_hook;
+#[cfg(feature = "dev-surfaces")]
 pub mod cli;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod cli;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod format;
 pub mod limits;
 pub mod request;
+#[cfg(feature = "dev-surfaces")]
 pub mod routes;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) mod routes;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod workbench;
 
 /// The old name of `run`, kept only because `dev.rs` (another owner's file) still calls it.
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::run as execute;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::run as execute;
+#[cfg(feature = "dev-surfaces")]
 pub use self::cli::{DirectorCommand, help_text, parse, run, verb_usages};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::cli::{DirectorCommand, help_text, parse, run, verb_usages};
 pub use self::request::{ActReply, DirectorAct, DirectorError, DirectorReply, ShowReply};
+#[cfg(feature = "dev-surfaces")]
 pub use self::routes::{router, router_for};
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::{router, router_for};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod fixtures;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod cli_tests;
 #[cfg(test)]
 mod request_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev-surfaces"))]
 mod workbench_tests;

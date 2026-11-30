@@ -14,15 +14,21 @@
 use std::collections::HashMap;
 
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Document, Element, HtmlElement};
+#[cfg(feature = "studio")]
+use web_sys::HtmlElement;
+use web_sys::{Document, Element};
 
 use super::state::{App, ROOT_ID, log_error, stage_elements_of, with_app, with_app_mut};
+#[cfg(feature = "studio")]
 use super::toolbar::toolbar;
 use crate::audio;
+#[cfg(feature = "studio")]
 use crate::choices::build;
 use crate::controls::{Transition, TransitionStyle};
 use crate::decisions::is_animating;
-use crate::dom::{append, clear, document, element, js_message, text_element};
+#[cfg(feature = "studio")]
+use crate::dom::text_element;
+use crate::dom::{append, clear, document, element, js_message};
 use crate::draw_plan::{DrawPlan, Part, is_leaving, leaving_class};
 use crate::fixture::Fixture;
 use crate::media::AudioState;
@@ -46,7 +52,8 @@ pub struct Page {
 enum Chrome {
     /// The playground: the toolbar, the scenario strip and the live phones. The strip is kept and
     /// only its words are redrawn, so it stays open or closed; the live phones are only shown or
-    /// hidden, so they never reload (`view::live_phone`).
+    /// hidden, so they never reload (`view::live_phone`). Only the studio client has it.
+    #[cfg(feature = "studio")]
     Studio {
         toolbar: Element,
         notes: Notes,
@@ -56,6 +63,7 @@ enum Chrome {
     Phone { link: Element },
 }
 
+#[cfg(feature = "studio")]
 /// The scenario strip: the `details`, its `summary` and its body, each kept across redraws.
 struct Notes {
     details: Element,
@@ -63,6 +71,7 @@ struct Notes {
     body: Element,
 }
 
+#[cfg(feature = "studio")]
 impl Notes {
     fn new(document: &Document) -> Result<Self, JsValue> {
         let details = element(document, "details", "studio-notes")?;
@@ -172,8 +181,11 @@ fn build_devices(document: &Document, app: &App) -> Result<Devices, JsValue> {
         tv = Some(handles);
     }
     // Beside the shared screen the playground shows the live phone, drawn apart from the devices.
+    #[cfg(feature = "studio")]
     let live_phone =
         app.role == PageRole::Playground && view::live_phone::shows(app.controls.device);
+    #[cfg(not(feature = "studio"))]
+    let live_phone = false;
     if app.controls.device.shows_phone() && !live_phone {
         let shell = view::phone::shell(document, app.role)?;
         view::phone::paint_scene(&shell.section, app.role, view::phone::scene_of(&fixture.tv))?;
@@ -190,12 +202,14 @@ fn build_devices(document: &Document, app: &App) -> Result<Devices, JsValue> {
     })
 }
 
+#[cfg(feature = "studio")]
 fn pill(document: &Document, kind: &str, text: &str) -> Result<Element, JsValue> {
     let pill = text_element(document, "span", &format!("studio-pill {kind}"), text)?;
     pill.set_attribute("title", text)?;
     Ok(pill)
 }
 
+#[cfg(feature = "studio")]
 /// The words of the scenario strip, written into the strip `details`, `summary` and body that the
 /// page keeps, so whether it is open and a focus on its summary survive every redraw. Closed, the
 /// strip still shows the scenario's title, its file, and a pill for live changes, for contract
@@ -404,6 +418,7 @@ pub fn on_animation_end(target: &Element) {
     }
 }
 
+#[cfg(feature = "studio")]
 /// Replaces the toolbar, and gives the focus back to the same control when it had it.
 fn rebuild_toolbar(document: &Document, current: &mut Element, app: &App) -> Result<(), JsValue> {
     let focused = document
@@ -441,6 +456,7 @@ fn rebuild_devices(
     if let Some(copy) = copy {
         append(&page.wrap, &copy)?;
     }
+    #[cfg(feature = "studio")]
     if let Chrome::Studio { live_phones, .. } = &page.chrome {
         live_phones.show(app.controls.device)?;
     }
@@ -479,11 +495,27 @@ fn redraw_parts(
 }
 
 /// Builds the page from nothing: the studio around the devices, or a phone's own screen.
+/// A real phone's page: its own screen filling the window, and the line that says its link is down.
+fn phone_chrome(
+    document: &Document,
+    wrap: &Element,
+    app: &App,
+) -> Result<(Element, Chrome), JsValue> {
+    crate::phone_kit::draw::ensure_style(document)?;
+    let shell = element(document, "div", "phone-role")?;
+    let link = view::phone::link_line(document)?;
+    view::phone::show_link_line(&link, app.connection_problem.is_some())?;
+    append(&shell, &link)?;
+    append(&shell, wrap)?;
+    Ok((shell, Chrome::Phone { link }))
+}
+
 fn build_page(document: &Document, root: &Element, app: &App) -> Result<Page, JsValue> {
     let wrap = element(document, "div", "stage-wrap")?;
     let built = build_devices(document, app)?;
     append(&wrap, &built.element)?;
     let (shell, chrome) = match app.role {
+        #[cfg(feature = "studio")]
         PageRole::Playground => {
             let shell = element(document, "div", "studio")?;
             let bar = toolbar(document, app)?;
@@ -506,15 +538,11 @@ fn build_page(document: &Document, root: &Element, app: &App) -> Result<Page, Js
             };
             (shell, chrome)
         }
-        PageRole::Phone => {
-            crate::phone_kit::draw::ensure_style(document)?;
-            let shell = element(document, "div", "phone-role")?;
-            let link = view::phone::link_line(document)?;
-            view::phone::show_link_line(&link, app.connection_problem.is_some())?;
-            append(&shell, &link)?;
-            append(&shell, &wrap)?;
-            (shell, Chrome::Phone { link })
-        }
+        // The release client has no studio: every page is a phone's.
+        #[cfg(feature = "studio")]
+        PageRole::Phone => phone_chrome(document, &wrap, app)?,
+        #[cfg(not(feature = "studio"))]
+        PageRole::Phone | PageRole::Playground => phone_chrome(document, &wrap, app)?,
     };
     clear(root);
     append(root, &shell)?;
@@ -613,6 +641,7 @@ fn draw(document: &Document, root: &Element, app: &mut App) -> Result<(), JsValu
         redraw_parts(document, page, app, std::iter::once(Part::TvInventory))?;
     }
     // The toolbar or the scenario strip may have changed height: the live phones fit below them.
+    #[cfg(feature = "studio")]
     if let Some(Page {
         chrome: Chrome::Studio { live_phones, .. },
         ..
@@ -632,6 +661,7 @@ fn apply_plan(
     plan: &DrawPlan,
 ) -> Result<DrawnChange, JsValue> {
     let mut change = DrawnChange::default();
+    #[cfg(feature = "studio")]
     if plan.toolbar
         && let Chrome::Studio { toolbar, .. } = &mut page.chrome
     {
@@ -663,6 +693,7 @@ fn apply_plan(
     // The notes follow the connection problem, so a phone's link line follows them too.
     if plan.notes {
         match &page.chrome {
+            #[cfg(feature = "studio")]
             Chrome::Studio { notes, .. } => fill_notes(document, notes, app)?,
             Chrome::Phone { link } => {
                 view::phone::show_link_line(link, app.connection_problem.is_some())?;

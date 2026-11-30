@@ -46,3 +46,6 @@ pub const MAXIMUM_SHARED_PATH_PENDING_RECEIPTS: usize = 1_000_000;
 pub const EVENT_SPOOL_VARIABLE: &str = "DF_TABLE_EVENT_SPOOL";
 /// The spool's file inside that directory: one JSON record per line.
 pub const SPOOL_FILE_NAME: &str = "table-events.jsonl";
+
+/// Most characters of an audit line's first word that become its record's kind.
+pub const MAXIMUM_LINE_AREA_CHARS: usize = 32;

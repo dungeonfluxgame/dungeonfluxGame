@@ -991,8 +991,37 @@ pub(crate) async fn gain_coins(
     count: u64,
     why: &str,
 ) -> Result<Vec<InventoryApplied>, InventoryError> {
+    gain_coins_checked(app, owner, (coin, count), why, true).await
+}
+
+/// `gain_coins` for a hero's starting gold, which carrying capacity never refuses: the SRD has a
+/// hero carry gear and treasure without worrying about its weight unless the dungeon master asks
+/// for the carrying capacity rules (5.2.1 p. 15, Carrying Objects), so a legal build is never
+/// stopped by its own equipment's weight.
+pub(crate) async fn gain_starting_coins(
+    app: &AppState,
+    owner: &str,
+    coin: Denomination,
+    count: u64,
+    why: &str,
+) -> Result<Vec<InventoryApplied>, InventoryError> {
+    gain_coins_checked(app, owner, (coin, count), why, false).await
+}
+
+async fn gain_coins_checked(
+    app: &AppState,
+    owner: &str,
+    (coin, count): (Denomination, u64),
+    why: &str,
+    enforce_capacity: bool,
+) -> Result<Vec<InventoryApplied>, InventoryError> {
     let words = why.to_owned();
     let result = take_in(app, owner, move |inventory, capacity| {
+        let capacity = if enforce_capacity {
+            capacity
+        } else {
+            Weight::pounds(1_000_000)
+        };
         gaining_coins(inventory, (coin, count), &words, capacity)
     })
     .await;

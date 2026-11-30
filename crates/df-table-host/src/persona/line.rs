@@ -17,8 +17,9 @@
 
 use df_content::persona::backfill::{Gap, NarrativeGuidance, check_gaps, gaps_schema};
 use df_content::persona::privacy::{LEAK_REPORT_INSTRUCTION, split_leak_report, with_leak_report};
-use df_content::persona::{Appraisal, EmotionConfig, EmotionalTrigger, Persona, PersonaState};
-use df_content::persona::{BriefScope, PersonaBrief};
+use df_content::persona::{
+    Appraisal, BriefScope, EmotionConfig, EmotionalTrigger, Persona, PersonaBrief, PersonaState,
+};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
