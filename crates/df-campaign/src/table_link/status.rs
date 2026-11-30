@@ -8,7 +8,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::descriptor::SessionPhase;
-use super::{PlacementId, WireId};
+use super::{PlacementId, SecretText, WireId};
 use df_types::{CampaignId, SessionId};
 
 /// Why a host did not start or stopped starting (2.4). The process exit code is [`Self::code`];
@@ -186,20 +186,33 @@ pub enum RunState {
 }
 
 impl RunState {
-    /// Whether this state is what the portal's `phase` expects. `AwaitingClaim` is none of them,
-    /// so an unclaimed table is never ready. `Ended` matches `SessionPhase::Ended` only for a
-    /// real end of the session (`End`, `Abandoned`): a `StartAborted` head leaves the session open
-    /// and is never taken as ready or as an ended session (`in-host-runner.md` A13).
-    pub fn matches(&self, phase: SessionPhase) -> bool {
-        match (self, phase) {
+    /// Whether the table is ready for the portal's `phase`. Readiness never accepts a terminal
+    /// boot: a host whose head is `Ended` (any kind) reports `Ended` from boot and is not ready
+    /// (`in-host-runner.md` A13), and `AwaitingClaim` is not ready either. Ended tables are
+    /// reconciled with [`Self::matches_terminal`].
+    pub fn is_ready_for(&self, phase: SessionPhase) -> bool {
+        matches!(
+            (self, phase),
             (Self::Lobby { .. }, SessionPhase::Lobby)
-            | (Self::Preparing {}, SessionPhase::Preparing)
-            | (Self::Active { .. }, SessionPhase::Active) => true,
-            (Self::Ended { kind, .. }, SessionPhase::Ended) => {
-                matches!(kind, EndKind::End | EndKind::Abandoned)
-            }
-            _ => false,
-        }
+                | (Self::Preparing {}, SessionPhase::Preparing)
+                | (Self::Active { .. }, SessionPhase::Active)
+        )
+    }
+
+    /// Whether this is the end the portal is reconciling: an `Ended` head of kind `End` or
+    /// `Abandoned` while the portal's phase is `Ended`. A `StartAborted` head leaves the session
+    /// open and matches nothing. Never a readiness test.
+    pub fn matches_terminal(&self, phase: SessionPhase) -> bool {
+        matches!(
+            (self, phase),
+            (
+                Self::Ended {
+                    kind: EndKind::End | EndKind::Abandoned,
+                    ..
+                },
+                SessionPhase::Ended
+            )
+        )
     }
 }
 
@@ -218,7 +231,10 @@ pub enum StartPhase {
 }
 
 /// The body of `GET /control/status`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+///
+/// The room code is a guest admission factor: it is a [`SecretText`], so no `Debug` of the report
+/// prints it, and the report has no `Clone`.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusReport {
     /// The placement the host was started for.
@@ -250,5 +266,5 @@ pub struct StatusReport {
     /// The membership revision the host applies.
     pub members_revision: u64,
     /// The room code the host shows.
-    pub room_code: Option<String>,
+    pub room_code: Option<SecretText>,
 }

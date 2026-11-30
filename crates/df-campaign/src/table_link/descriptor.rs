@@ -373,8 +373,14 @@ impl fmt::Debug for StartDescriptor {
     }
 }
 
-/// An origin is `http|https://host[:port]`: dot-separated labels of letters, digits and inner
-/// hyphens, an optional port of 1 to 65535 without a leading zero, and nothing after.
+/// The longest DNS label and host name, in bytes.
+const MAXIMUM_LABEL_BYTES: usize = 63;
+const MAXIMUM_HOST_BYTES: usize = 253;
+
+/// An origin is `http|https://host[:port]`. The host is a DNS name (dot-separated labels of
+/// letters, digits and inner hyphens, each at most 63 bytes, at most 253 in all) or, when its last
+/// label is all digits, a valid IPv4 address. The port, if present, is 1 to 65535 with no leading
+/// zero. Nothing may follow.
 fn is_origin(text: &str) -> bool {
     let Some((scheme, authority)) = text.split_once("://") else {
         return false;
@@ -388,6 +394,7 @@ fn is_origin(text: &str) -> bool {
     };
     let label = |label: &str| {
         !label.is_empty()
+            && label.len() <= MAXIMUM_LABEL_BYTES
             && !label.starts_with('-')
             && !label.ends_with('-')
             && label
@@ -397,9 +404,16 @@ fn is_origin(text: &str) -> bool {
     let port_ok = port.is_none_or(|port| {
         !port.starts_with('0')
             && port.parse::<u16>().is_ok()
-            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.bytes().all(|byte| byte.is_ascii_digit())
     });
-    host.split('.').all(label) && port_ok
+    let numeric = host
+        .rsplit('.')
+        .next()
+        .is_some_and(|last| !last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit()));
+    host.len() <= MAXIMUM_HOST_BYTES
+        && host.split('.').all(label)
+        && (!numeric || host.parse::<std::net::Ipv4Addr>().is_ok())
+        && port_ok
 }
 
 impl StartDescriptor {
@@ -426,16 +440,16 @@ impl StartDescriptor {
     /// rejects. The bytes hold secrets and are wiped on drop and on growth.
     pub fn to_frame(&self) -> Result<SecretBuffer, DescriptorError> {
         self.check()?;
-        let mut buffer = SecretBuffer::new();
-        serde_json::to_writer(&mut buffer, self).map_err(|_| DescriptorError {
-            cause: DescriptorCause::Malformed,
-        })?;
-        if buffer.len() > MAXIMUM_FRAME_BYTES {
-            return Err(DescriptorError {
+        let mut buffer = SecretBuffer::with_limit(MAXIMUM_FRAME_BYTES);
+        match serde_json::to_writer(&mut buffer, self) {
+            Ok(()) => Ok(buffer),
+            Err(_) if buffer.overflowed() => Err(DescriptorError {
                 cause: DescriptorCause::TooLarge,
-            });
+            }),
+            Err(_) => Err(DescriptorError {
+                cause: DescriptorCause::Malformed,
+            }),
         }
-        Ok(buffer)
     }
 
     fn check(&self) -> Result<(), DescriptorError> {
@@ -456,12 +470,13 @@ impl StartDescriptor {
         {
             return refuse(DescriptorCause::InvalidTraceParent);
         }
-        let mut providers = SecretBuffer::new();
-        serde_json::to_writer(&mut providers, &self.providers).map_err(|_| DescriptorError {
-            cause: DescriptorCause::Malformed,
-        })?;
-        if providers.len() > MAXIMUM_PROVIDER_BYTES {
-            return refuse(DescriptorCause::ProvidersTooLarge);
+        let mut providers = SecretBuffer::with_limit(MAXIMUM_PROVIDER_BYTES);
+        if serde_json::to_writer(&mut providers, &self.providers).is_err() {
+            return refuse(if providers.overflowed() {
+                DescriptorCause::ProvidersTooLarge
+            } else {
+                DescriptorCause::Malformed
+            });
         }
         self.providers.check()
     }

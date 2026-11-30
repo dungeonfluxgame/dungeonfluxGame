@@ -456,21 +456,39 @@ fn a_status_report_round_trips_and_refuses_unknown_fields() {
         "kind": "start_aborted", "cause": "faulted"
     }))
     .unwrap();
-    // A Start that was aborted leaves the session open: it is not an ended session.
-    assert!(!ended.matches(SessionPhase::Ended));
+    // A Start that was aborted leaves the session open: it is neither ready nor an end.
+    assert!(!ended.is_ready_for(SessionPhase::Ended));
+    assert!(!ended.matches_terminal(SessionPhase::Ended));
     for kind in ["end", "abandoned"] {
         let real_end: RunState = serde_json::from_value(json!({
             "state": "ended", "session": hex(&id16(1)), "run_generation": 1,
             "kind": kind, "cause": "completed"
         }))
         .unwrap();
-        assert!(real_end.matches(SessionPhase::Ended));
-        assert!(!real_end.matches(SessionPhase::Active));
+        // A booted Ended head is never ready, for any phase (A13); it only reconciles an end.
+        for phase in [
+            SessionPhase::Lobby,
+            SessionPhase::Preparing,
+            SessionPhase::Active,
+            SessionPhase::Ended,
+        ] {
+            assert!(!real_end.is_ready_for(phase), "{kind} {phase:?}");
+        }
+        assert!(real_end.matches_terminal(SessionPhase::Ended));
+        assert!(!real_end.matches_terminal(SessionPhase::Active));
     }
-    assert!(!RunState::AwaitingClaim {}.matches(SessionPhase::Lobby));
-    assert!(RunState::Lobby { open: true }.matches(SessionPhase::Lobby));
-    assert!(!RunState::Preparing {}.matches(SessionPhase::Active));
-    assert!(RunState::Preparing {}.matches(SessionPhase::Preparing));
+    assert!(!RunState::AwaitingClaim {}.is_ready_for(SessionPhase::Lobby));
+    assert!(!RunState::AwaitingClaim {}.matches_terminal(SessionPhase::Ended));
+    assert!(RunState::Lobby { open: true }.is_ready_for(SessionPhase::Lobby));
+    assert!(!RunState::Lobby { open: true }.matches_terminal(SessionPhase::Lobby));
+    assert!(!RunState::Preparing {}.is_ready_for(SessionPhase::Active));
+    assert!(RunState::Preparing {}.is_ready_for(SessionPhase::Preparing));
+    assert!(
+        RunState::Active {
+            paused_causes: vec![]
+        }
+        .is_ready_for(SessionPhase::Active)
+    );
 }
 
 #[test]
@@ -975,10 +993,34 @@ fn the_nonce_cache_forgets_as_monotonic_time_passes() {
 }
 
 #[test]
+fn a_request_signed_ahead_never_makes_a_fresh_one_stale() {
+    let key = control_key();
+    let clock = FakeClock::at(NOW_MS);
+    let (mut cache, _) = cache_of(8);
+    let mut admit = |seed: u8, ts: u64| {
+        let header = key.sign_request(&request(), ts, &nonce(seed));
+        key.verify_request(header.as_header_value(), &request(), &clock, &mut cache)
+    };
+    // Both are inside the 30 s skew of the receiver's clock at NOW_S.
+    assert!(admit(1, NOW_S + 30).is_ok());
+    assert!(admit(2, NOW_S - 1).is_ok());
+    assert!(admit(3, NOW_S - 30).is_ok());
+    assert_eq!(
+        control_failure(admit(1, NOW_S + 30)),
+        ControlAuthCause::Replayed
+    );
+    assert_eq!(
+        control_failure(admit(4, NOW_S - 31)),
+        ControlAuthCause::Skewed
+    );
+}
+
+#[test]
 fn a_wall_clock_step_back_cannot_revive_an_evicted_request() {
     let key = control_key();
     let clock = FakeClock::at(NOW_MS);
-    let (mut cache, mono) = cache_of(8);
+    // Capacity one: the second request below is admitted only if the first was evicted.
+    let (mut cache, mono) = cache_of(1);
     let original = key.sign_request(&request(), NOW_S, &nonce(1));
     let check = |cache: &mut ControlNonceCache, clock: &FakeClock| {
         key.verify_request(original.as_header_value(), &request(), clock, cache)
@@ -988,31 +1030,33 @@ fn a_wall_clock_step_back_cannot_revive_an_evicted_request() {
         control_failure(check(&mut cache, &clock)),
         ControlAuthCause::Replayed
     );
-    // Sixty-one real seconds pass, then the wall clock is corrected back to inside the request's
-    // window. The entry has aged out, but the monotonic estimate still refuses the replay.
+    // Sixty-one real seconds pass and a later request is admitted: that evicts the original.
     mono.advance_ms(61_000);
+    clock.set_ms((NOW_S + 61) * 1_000);
+    let later = key.sign_request(&request(), NOW_S + 61, &nonce(2));
+    assert!(
+        key.verify_request(later.as_header_value(), &request(), &clock, &mut cache)
+            .is_ok()
+    );
+    // The wall clock is corrected back to inside the original request's window. Its entry is
+    // gone (the answer is not Replayed), and the monotonic estimate still refuses it.
     clock.set_ms((NOW_S - 20) * 1_000);
     assert_eq!(
         control_failure(check(&mut cache, &clock)),
         ControlAuthCause::Stale
     );
-    // The same correction with a forward step first: still refused.
     clock.set_ms((NOW_S + 3_600) * 1_000);
     assert_eq!(
         control_failure(check(&mut cache, &clock)),
         ControlAuthCause::Skewed
     );
-    clock.set_ms(NOW_MS);
-    assert_eq!(
-        control_failure(check(&mut cache, &clock)),
-        ControlAuthCause::Stale
-    );
-    // A request signed for the corrected time is still welcome.
-    let fresh = key.sign_request(&request(), NOW_S - 20, &nonce(9));
+    // Cost of the rule, stated: after a step back of more than the skew, a request signed for
+    // the rolled-back time is refused as Stale until monotonic time catches up.
+    let rolled_back = key.sign_request(&request(), NOW_S - 20, &nonce(9));
     clock.set_ms((NOW_S - 20) * 1_000);
     assert_eq!(
         control_failure(key.verify_request(
-            fresh.as_header_value(),
+            rolled_back.as_header_value(),
             &request(),
             &clock,
             &mut cache
@@ -1096,19 +1140,16 @@ fn a_sealed_heartbeat_answer_opens_only_for_its_report() {
         failure(&root(2).control_key(&placement(5), 2), &nonce(1), &sealed),
         ControlAuthCause::BadMac
     );
-    let tampered = SealedAnswer {
-        body: SecretText::new(sealed.body.expose().replace("\"fence\":12", "\"fence\":13"))
-            .unwrap(),
-        mac: sealed.mac.clone(),
-    };
+    let json = std::str::from_utf8(sealed.body.as_bytes()).unwrap();
+    let tampered = SealedAnswer::from_json(
+        &json.replace("\"fence\":12", "\"fence\":13"),
+        sealed.mac.clone(),
+    );
     assert_eq!(
         failure(&key, &nonce(1), &tampered),
         ControlAuthCause::BadMac
     );
-    let short = SealedAnswer {
-        body: SecretText::new(sealed.body.expose().to_owned()).unwrap(),
-        mac: "ab".into(),
-    };
+    let short = SealedAnswer::from_json(json, "ab".into());
     assert_eq!(
         failure(&key, &nonce(1), &short),
         ControlAuthCause::Malformed
@@ -1117,8 +1158,14 @@ fn a_sealed_heartbeat_answer_opens_only_for_its_report() {
 
 #[test]
 fn an_answer_with_an_unknown_field_is_not_a_heartbeat_answer() {
-    let mut body: Value =
-        serde_json::from_str(control_key().seal_answer(&answer(1)).unwrap().body.expose()).unwrap();
+    let mut body: Value = serde_json::from_slice(
+        control_key()
+            .seal_answer(&answer(1))
+            .unwrap()
+            .body
+            .as_bytes(),
+    )
+    .unwrap();
     body["extra"] = json!(1);
     assert!(serde_json::from_value::<HeartbeatAnswer>(body).is_err());
 }
@@ -1217,15 +1264,113 @@ fn no_envelope_prints_the_signing_key_the_join_token_or_a_provider_key() {
 }
 
 #[test]
-fn a_secret_buffer_grows_without_leaving_the_old_allocation_unwiped() {
+fn a_secret_buffer_keeps_every_byte_across_growth() {
     use std::io::Write;
     let mut buffer = SecretBuffer::new();
     for _ in 0..1_000 {
         buffer.write_all(b"0123456789").unwrap();
     }
     assert_eq!(buffer.len(), 10_000);
-    assert!(buffer.as_bytes().starts_with(b"0123456789"));
-    assert!(!buffer.is_empty());
+    assert!(
+        buffer
+            .as_bytes()
+            .chunks(10)
+            .all(|chunk| chunk == b"0123456789")
+    );
+    assert!(!buffer.is_empty() && !buffer.overflowed());
+}
+
+#[test]
+fn a_limited_secret_buffer_fails_on_the_write_that_passes_the_limit() {
+    use std::io::Write;
+    let mut buffer = SecretBuffer::with_limit(10);
+    buffer.write_all(b"0123456789").unwrap();
+    assert!(!buffer.overflowed());
+    assert!(buffer.write_all(b"x").is_err());
+    assert!(buffer.overflowed());
+    assert_eq!(buffer.len(), 10);
+    // A single oversized write is refused before anything is allocated for it.
+    let mut other = SecretBuffer::with_limit(4);
+    assert!(other.write_all(&[0; 1 << 20]).is_err());
+    assert_eq!(other.len(), 0);
+}
+
+#[test]
+fn encoding_stops_at_the_limit_without_building_the_whole_payload() {
+    let mut big = descriptor();
+    big.providers.keys[0].key = SecretText::new("k".repeat(10 * MAXIMUM_FRAME_BYTES)).unwrap();
+    assert_eq!(
+        big.to_frame().unwrap_err().cause,
+        DescriptorCause::ProvidersTooLarge
+    );
+    let mut wide = descriptor();
+    wide.safety.lines = vec!["x".repeat(1_000); 200];
+    assert_eq!(
+        wide.to_frame().unwrap_err().cause,
+        DescriptorCause::TooLarge
+    );
+}
+
+#[test]
+fn an_inbound_answer_decodes_from_borrowed_hex_only() {
+    let key = control_key();
+    let sealed = key.seal_answer(&answer(1)).unwrap();
+    let wire = serde_json::to_vec(&sealed).unwrap();
+    let text = std::str::from_utf8(&wire).unwrap();
+    // The body travels as hex, so the secrets never appear in the wire text as such.
+    assert!(!text.contains("join-token-text") && !text.contains("fence"));
+    let read: SealedAnswer = serde_json::from_slice(&wire).unwrap();
+    assert!(key.open_answer(&nonce(1), &read).unwrap() == answer(1));
+    // An escaped digit would force the decoder to unescape into a scratch buffer: refused.
+    let escaped = text.replacen("\"body\":\"", "\"body\":\"\\u0030", 1);
+    assert!(serde_json::from_slice::<SealedAnswer>(escaped.as_bytes()).is_err());
+    // So is any decoder that cannot borrow, upper case, odd length and a non-string.
+    assert!(
+        serde_json::from_value::<SealedAnswer>(serde_json::to_value(&sealed).unwrap()).is_err()
+    );
+    let body = text
+        .split("\"body\":\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    for bad in [
+        body.to_uppercase(),
+        body[..body.len() - 1].to_owned(),
+        String::new(),
+    ] {
+        let frame = text.replacen(body, &bad, 1);
+        assert!(
+            serde_json::from_slice::<SealedAnswer>(frame.as_bytes()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_status_report_never_prints_the_room_code() {
+    let report: StatusReport = serde_json::from_value(status_json()).unwrap();
+    for shown in [
+        format!("{report:?}"),
+        format!("{report:#?}"),
+        format!("{:?}", report.room_code),
+    ] {
+        assert!(!shown.contains("ABCD"), "{shown}");
+        assert!(shown.contains("redacted"));
+    }
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["room_code"],
+        json!("ABCD")
+    );
+}
+
+#[test]
+fn the_fake_monotonic_clock_saturates_and_never_goes_back() {
+    let clock = FakeMonotonicClock::new();
+    clock.advance_ms(u64::MAX - 1);
+    clock.advance_ms(5);
+    assert_eq!(crate::clock::MonotonicClock::elapsed_ms(&clock), u64::MAX);
 }
 
 fn provider_frame_change(edit: &dyn Fn(&mut Value)) -> Result<StartDescriptor, DescriptorCause> {
@@ -1330,6 +1475,9 @@ fn the_origin_rule_is_exact() {
         "https://0123456789abcdef.tables.example:443",
         "http://127.0.0.1:65535",
         "https://a-b.example",
+        "https://1.2.3.4",
+        "https://999.example",
+        "https://1.example",
     ];
     let refused = [
         "",
@@ -1353,6 +1501,11 @@ fn the_origin_rule_is_exact() {
         "HTTPS://a.example",
         "https://[::1]",
         "a.example",
+        "https://256.0.0.1",
+        "https://1.2.3",
+        "https://01.2.3.4",
+        "https://1.2.3.4.5",
+        "https://999",
     ];
     for origin in accepted {
         let mut descriptor = descriptor();
@@ -1368,4 +1521,32 @@ fn the_origin_rule_is_exact() {
             "{origin}"
         );
     }
+}
+
+#[test]
+fn origin_hosts_are_bounded_per_label_and_in_total() {
+    let label = |length: usize| "a".repeat(length);
+    let host = |labels: &[usize]| {
+        labels
+            .iter()
+            .map(|length| label(*length))
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    let origin = |host: String| {
+        let mut descriptor = descriptor();
+        descriptor.public_origin = format!("https://{host}");
+        descriptor
+            .to_frame()
+            .map(|_| ())
+            .map_err(|error| error.cause)
+    };
+    assert_eq!(origin(host(&[63])), Ok(()));
+    assert_eq!(origin(host(&[64])), Err(DescriptorCause::InvalidOrigin));
+    // 63 + 1 + 63 + 1 + 63 + 1 + 61 = 253 bytes is the longest host; one more is refused.
+    assert_eq!(origin(host(&[63, 63, 63, 61])), Ok(()));
+    assert_eq!(
+        origin(host(&[63, 63, 63, 62])),
+        Err(DescriptorCause::InvalidOrigin)
+    );
 }

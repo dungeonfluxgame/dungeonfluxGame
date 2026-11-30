@@ -68,3 +68,12 @@ buffers; serde_json's intermediate output buffer when the placer serializes the 
 - **Readiness**: `Ended` matches `Ended` only for `End` and `Abandoned`; `StartAborted` never matches. An unclaimed table is never ready.
 - **Symmetry**: `to_frame` runs the reader's checks (version, origin, providers, size); the origin rule is exact (labels, port 1 to 65535).
 - **No third-party type**: `to_frame` returns `SecretBuffer`.
+
+## Round 3 decisions (Sol round 2)
+
+- **Replay estimate** is anchored at the receiver's time capped at the request's timestamp, so a request signed up to 30 s ahead never makes one signed for now `Stale`. Entries are dropped only when that estimate says they are older than the skew. Cost, stated and tested: after a wall-clock step back of more than the skew, requests signed for the rolled-back time are `Stale` until monotonic time catches up (the heartbeat retries); this is what keeps an evicted request from being revived.
+- **Readiness** is `RunState::is_ready_for`, false for `AwaitingClaim` and every `Ended`; `matches_terminal` is the end reconciliation (`End`, `Abandoned`).
+- **Room code** in `StatusReport` is a `SecretText`; the report has no `Clone`.
+- **Inbound heartbeat**: the body travels as hex and decodes from the borrowed input straight into a wiped `SecretBuffer`; no unescaped scratch copy exists. The provider keys inside the body are read from that buffer by `serde_json::from_slice`, whose strings are hex or token text without escapes.
+- **Origins**: IPv4-shaped hosts must be valid IPv4; labels at most 63 bytes, host at most 253.
+- **Limits** are enforced by a size-limited writer while serializing (`SecretBuffer::with_limit`).

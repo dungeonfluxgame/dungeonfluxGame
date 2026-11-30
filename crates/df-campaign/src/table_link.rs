@@ -221,43 +221,83 @@ pub(crate) use secret_32;
 
 /// Bytes that hold secrets: wiped on drop and, unlike a plain `Vec`, wiped when they grow (each
 /// growth copies into a new zeroizing allocation and wipes the old one). No `Clone`, redacted
-/// `Debug`. It is a writer, so serializers fill it directly.
-#[derive(Default)]
-pub struct SecretBuffer(Zeroizing<Vec<u8>>);
+/// `Debug`. It is a writer, so serializers fill it directly; [`SecretBuffer::with_limit`] makes
+/// the writer fail on the write that would pass a size, before anything larger is allocated.
+pub struct SecretBuffer {
+    bytes: Zeroizing<Vec<u8>>,
+    limit: usize,
+    overflowed: bool,
+}
+
+impl Default for SecretBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl SecretBuffer {
-    /// An empty buffer.
+    /// An empty, unbounded buffer.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_limit(usize::MAX)
+    }
+
+    /// An empty buffer that refuses any write that would take it past `limit` bytes.
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            bytes: Zeroizing::new(Vec::new()),
+            limit,
+            overflowed: false,
+        }
+    }
+
+    /// A buffer holding a copy of `bytes`.
+    pub fn from_slice(bytes: &[u8]) -> Self {
+        let mut buffer = Self::new();
+        buffer.bytes.extend_from_slice(bytes);
+        buffer
     }
 
     /// The bytes written so far.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 
     /// The number of bytes written.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.bytes.len()
     }
 
     /// Whether nothing was written.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.bytes.is_empty()
+    }
+
+    /// Whether a write was refused for passing the limit.
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
     }
 }
 
 impl std::io::Write for SecretBuffer {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let needed = self.0.len() + bytes.len();
-        if needed > self.0.capacity() {
-            let mut grown = Zeroizing::new(Vec::with_capacity(
-                needed.max(256).max(self.0.capacity() * 2),
+        let needed = self.bytes.len().saturating_add(bytes.len());
+        if needed > self.limit {
+            self.overflowed = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                "the secret buffer limit was reached",
             ));
-            grown.extend_from_slice(&self.0);
-            self.0 = grown;
         }
-        self.0.extend_from_slice(bytes);
+        if needed > self.bytes.capacity() {
+            let capacity = needed
+                .max(256)
+                .max(self.bytes.capacity().saturating_mul(2))
+                .min(self.limit);
+            let mut grown = Zeroizing::new(Vec::with_capacity(capacity));
+            grown.extend_from_slice(&self.bytes);
+            self.bytes = grown;
+        }
+        self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 

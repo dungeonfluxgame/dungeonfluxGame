@@ -91,7 +91,12 @@ mod fake {
 
         /// Moves the clock forward.
         pub fn advance_ms(&self, by_ms: u64) {
-            self.0.fetch_add(by_ms, Ordering::SeqCst);
+            // Saturates, like the arithmetic that reads it: the clock never wraps back.
+            let _ = self
+                .0
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+                    Some(now.saturating_add(by_ms))
+                });
         }
     }
 

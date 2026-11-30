@@ -221,17 +221,107 @@ impl HeartbeatAnswer {
     }
 }
 
-/// A heartbeat answer on the wire: the exact JSON text and the MAC over it.
+/// The JSON of a [`HeartbeatAnswer`] as it travels: lowercase hexadecimal of its bytes. Hex has
+/// no escapes, so a decoder borrows the text straight from the input and this type decodes it into
+/// a [`SecretBuffer`] without any intermediate copy of the credential. Deserialize it from a slice
+/// or string (`serde_json::from_slice`, `from_str`); a decoder that cannot borrow (`from_reader`,
+/// `from_value`) or a text with escapes is refused. Wiped on drop, no `Clone`, redacted `Debug`.
+#[derive(Eq, PartialEq)]
+pub struct SealedBody(SecretBuffer);
+
+impl SealedBody {
+    /// The JSON bytes (the MAC covers exactly these).
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+impl PartialEq for SecretBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        let (left, right) = (self.as_bytes(), other.as_bytes());
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
+                == 0
+    }
+}
+
+impl Eq for SecretBuffer {}
+
+impl fmt::Debug for SealedBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SealedBody(redacted)")
+    }
+}
+
+impl Serialize for SealedBody {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = SecretText::new(hex(self.0.as_bytes()))
+            .ok_or_else(|| serde::ser::Error::custom("an answer body cannot be empty"))?;
+        serializer.serialize_str(text.expose())
+    }
+}
+
+impl<'de> Deserialize<'de> for SealedBody {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = SealedBody;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("lowercase hexadecimal text without escapes")
+            }
+
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                text: &'de str,
+            ) -> Result<Self::Value, E> {
+                let invalid = || E::custom("expected lowercase hexadecimal digits");
+                if text.is_empty() || !text.len().is_multiple_of(2) {
+                    return Err(invalid());
+                }
+                let nibble = |byte: u8| match byte {
+                    b'0'..=b'9' => Some(byte - b'0'),
+                    b'a'..=b'f' => Some(byte - b'a' + 10),
+                    _ => None,
+                };
+                let mut bytes = SecretBuffer::new();
+                let (pairs, _) = text.as_bytes().as_chunks::<2>();
+                for pair in pairs {
+                    let value = (nibble(pair[0]).ok_or_else(invalid)? << 4)
+                        | nibble(pair[1]).ok_or_else(invalid)?;
+                    std::io::Write::write_all(&mut bytes, &[value]).map_err(|_| invalid())?;
+                }
+                Ok(SealedBody(bytes))
+            }
+        }
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
+/// A heartbeat answer on the wire: the JSON bytes and the MAC over them.
 ///
-/// The body carries the link key and the join token, so it is a [`SecretText`] (wiped on drop, no
-/// `Clone`) and `Debug` prints field names only.
+/// The body carries the link key and the join token, so it is a [`SealedBody`] (wiped, no
+/// `Clone`, decoded without a scratch copy) and `Debug` prints field names only.
 #[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SealedAnswer {
     /// The JSON of a [`HeartbeatAnswer`]; the MAC covers these exact bytes.
-    pub body: SecretText,
+    pub body: SealedBody,
     /// 64 lowercase hexadecimal digits.
     pub mac: String,
+}
+
+impl SealedAnswer {
+    /// An answer around JSON text, for tests and relays; a copy of `json` is made.
+    pub fn from_json(json: &str, mac: String) -> Self {
+        Self {
+            body: SealedBody(SecretBuffer::from_slice(json.as_bytes())),
+            mac,
+        }
+    }
 }
 
 impl fmt::Debug for SealedAnswer {
@@ -330,13 +420,13 @@ fn request_mac(
     mac
 }
 
-fn answer_mac(key: &ControlKey, nonce: &TokenNonce, body: &str) -> HmacSha256 {
+fn answer_mac(key: &ControlKey, nonce: &TokenNonce, body: &[u8]) -> HmacSha256 {
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key.expose())
         .unwrap_or_else(|_| unreachable!("HMAC takes keys of any length"));
     mac.update(b"df heartbeat answer v1");
     mac.update(&[0]);
     mac.update(nonce.as_bytes());
-    mac.update(body.as_bytes());
+    mac.update(body);
     mac
 }
 
@@ -350,10 +440,15 @@ fn mac_bytes(text: &str) -> Option<[u8; 32]> {
 /// The nonces seen inside the skew window, bounded. A nonce is recorded only after its MAC
 /// verified, so an unauthenticated caller cannot fill it.
 ///
-/// Expiry never reads the wall clock. The cache keeps a monotone estimate of "now" in Unix
-/// seconds: the highest timestamp it admitted, advanced by the injected monotonic clock. A request
-/// whose timestamp is more than [`CONTROL_SKEW_S`] behind that estimate is `Stale`, and an entry
-/// that old is dropped, so stepping the wall clock back cannot make an evicted request valid again.
+/// Entries are not aged by the wall clock. The cache keeps a monotone estimate of "now" in Unix
+/// seconds: the receiver time (capped at the request's own timestamp) of the latest admission,
+/// advanced by the injected monotonic clock, so a request signed ahead of the receiver never moves
+/// it past the receiver. An entry is dropped only when that estimate says it is older than
+/// [`CONTROL_SKEW_S`]; a request older than the estimate by more than that is `Stale`. Every
+/// request within the skew of an undisturbed receiver clock is therefore admitted exactly once.
+/// If the receiver's wall clock is stepped back by more than the skew, requests signed for the
+/// rolled-back time are refused as `Stale` until monotonic time catches up: a deliberate loss of
+/// availability, so that a correction can never revive a request that was already evicted.
 pub struct ControlNonceCache {
     capacity: usize,
     seen: HashMap<[u8; 16], u64>,
@@ -388,7 +483,7 @@ impl ControlNonceCache {
         Some(ts_s.saturating_add(mono_ms.saturating_sub(anchored_ms) / 1_000))
     }
 
-    fn admit(&mut self, nonce: &TokenNonce, ts_s: u64) -> Result<(), ControlAuthCause> {
+    fn admit(&mut self, nonce: &TokenNonce, ts_s: u64, now_s: u64) -> Result<(), ControlAuthCause> {
         let mono_ms = self.clock.elapsed_ms();
         let estimate = self.estimate_s(mono_ms);
         if let Some(estimate) = estimate {
@@ -405,8 +500,11 @@ impl ControlNonceCache {
             return Err(ControlAuthCause::CacheFull);
         }
         self.seen.insert(*nonce.as_bytes(), ts_s);
-        if estimate.is_none_or(|estimate| ts_s > estimate) {
-            self.anchor = Some((ts_s, mono_ms));
+        // The estimate follows the receiver's own time, never a timestamp from the future: a
+        // request signed up to 30 s ahead must not make requests signed for now look stale.
+        let anchored = ts_s.min(now_s);
+        if estimate.is_none_or(|estimate| anchored > estimate) {
+            self.anchor = Some((anchored, mono_ms));
         }
         Ok(())
     }
@@ -480,7 +578,7 @@ impl ControlKey {
         if now_s.abs_diff(ts_s) > CONTROL_SKEW_S {
             return fail(ControlAuthCause::Skewed);
         }
-        cache.admit(&nonce, ts_s).or_else(fail)
+        cache.admit(&nonce, ts_s, now_s).or_else(fail)
     }
 
     /// Seals an answer to the report that carried `report_nonce`.
@@ -490,13 +588,12 @@ impl ControlKey {
         };
         let mut buffer = SecretBuffer::new();
         serde_json::to_writer(&mut buffer, answer).map_err(|_| fail())?;
-        let body = SecretText::from_buffer(&buffer).ok_or_else(fail)?;
-        let mac: [u8; 32] = answer_mac(self, &answer.nonce, body.expose())
+        let mac: [u8; 32] = answer_mac(self, &answer.nonce, buffer.as_bytes())
             .finalize()
             .into_bytes()
             .into();
         Ok(SealedAnswer {
-            body,
+            body: SealedBody(buffer),
             mac: hex(&mac),
         })
     }
@@ -510,13 +607,13 @@ impl ControlKey {
     ) -> Result<HeartbeatAnswer, ControlAuthError> {
         let fail = |cause| ControlAuthError { cause };
         let mac = mac_bytes(&sealed.mac).ok_or(fail(ControlAuthCause::Malformed))?;
-        if answer_mac(self, report_nonce, sealed.body.expose())
+        if answer_mac(self, report_nonce, sealed.body.as_bytes())
             .verify_slice(&mac)
             .is_err()
         {
             return Err(fail(ControlAuthCause::BadMac));
         }
-        let answer: HeartbeatAnswer = serde_json::from_str(sealed.body.expose())
+        let answer: HeartbeatAnswer = serde_json::from_slice(sealed.body.as_bytes())
             .map_err(|_| fail(ControlAuthCause::Malformed))?;
         Ok(answer)
     }
