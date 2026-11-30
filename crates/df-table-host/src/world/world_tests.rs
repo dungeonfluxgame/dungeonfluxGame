@@ -721,7 +721,7 @@ async fn a_thing_dropped_from_the_bag_lies_in_sight_at_that_place_only() {
         }
     };
     done(arrive(field("field-1")).await);
-    let applied = super::drop_own(&host.state, "hero-11", "dagger", 1, None).unwrap();
+    let applied = super::drop_own(&host.state, "hero-11", "dagger", 1, (None, None)).unwrap();
     assert_eq!(applied[0].after, 1);
     let lying = PlaceItem {
         id: "dagger".to_owned(),

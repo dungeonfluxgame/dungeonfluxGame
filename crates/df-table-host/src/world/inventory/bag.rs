@@ -993,24 +993,13 @@ pub(super) fn gaining_coins(
     Ok((gained, applied, weight))
 }
 
-/// Hero `owner` gains `count` coins of `coin` ([`gaining_coins`]): starting gold, a quest's
-/// advance. One `INVENTORY gain_coins owner= coin= count= why= weight= capacity=` line (`why` as an
-/// id), each change one `WORLD inventory_changed` line; a refusal changes nothing and is one
-/// `INVENTORY gain_coins_refused owner= coin= count= reason=` line.
-pub(crate) async fn gain_coins(
-    app: &AppState,
-    owner: &str,
-    coin: Denomination,
-    count: u64,
-    why: &str,
-) -> Result<Vec<InventoryApplied>, InventoryError> {
-    gain_coins_checked(app, owner, (coin, count), why, true).await
-}
-
-/// `gain_coins` for a hero's starting gold, which carrying capacity never refuses: the SRD has a
-/// hero carry gear and treasure without worrying about its weight unless the dungeon master asks
-/// for the carrying capacity rules (5.2.1 p. 15, Carrying Objects), so a legal build is never
-/// stopped by its own equipment's weight.
+/// Hero `owner` gains `count` coins of `coin` ([`gaining_coins`]) as starting gold, which carrying
+/// capacity never refuses: the SRD has a hero carry gear and treasure without worrying about its
+/// weight unless the dungeon master asks for the carrying capacity rules (5.2.1 p. 15, Carrying
+/// Objects), so a legal build is never stopped by its own equipment's weight. One `INVENTORY
+/// gain_coins owner= coin= count= why= weight= capacity=` line (`why` as an id), each change one
+/// `WORLD inventory_changed` line; a refusal changes nothing and is one `INVENTORY
+/// gain_coins_refused owner= coin= count= reason=` line.
 pub(crate) async fn gain_starting_coins(
     app: &AppState,
     owner: &str,

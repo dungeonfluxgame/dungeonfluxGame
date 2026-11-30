@@ -1885,16 +1885,22 @@ GRANT EXECUTE ON FUNCTION finance.now_ms(), finance.period_for(bigint), finance.
     TO df_finance;
 
 -- Timeouts the service role carries from login, so no flow pays a round trip to set them (19.1).
-ALTER ROLE df_finance_service SET lock_timeout = '2s';
-ALTER ROLE df_finance_service SET statement_timeout = '10s';
-ALTER ROLE df_finance_service SET idle_in_transaction_session_timeout = '15s';
-ALTER ROLE df_finance_replay SET lock_timeout = '5s';
-ALTER ROLE df_finance_replay SET statement_timeout = '120s';
-ALTER ROLE df_finance_replay SET idle_in_transaction_session_timeout = '60s';
+-- Role defaults need a role administrator: a superuser migrator (development, the test harnesses)
+-- sets them here; a production migrator (`df_migrator`, NOCREATEROLE) skips them, and the
+-- administrator's bootstrap (`deploy/db/create-roles.sh`) sets the same values (#1974 round 5). A
+-- database that already recorded this migration is unaffected.
 DO $$
 BEGIN
-    IF current_setting('server_version_num')::integer >= 170000 THEN
-        EXECUTE 'ALTER ROLE df_finance_service SET transaction_timeout = ''20s''';
-        EXECUTE 'ALTER ROLE df_finance_replay SET transaction_timeout = ''300s''';
+    IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        ALTER ROLE df_finance_service SET lock_timeout = '2s';
+        ALTER ROLE df_finance_service SET statement_timeout = '10s';
+        ALTER ROLE df_finance_service SET idle_in_transaction_session_timeout = '15s';
+        ALTER ROLE df_finance_replay SET lock_timeout = '5s';
+        ALTER ROLE df_finance_replay SET statement_timeout = '120s';
+        ALTER ROLE df_finance_replay SET idle_in_transaction_session_timeout = '60s';
+        IF current_setting('server_version_num')::integer >= 170000 THEN
+            EXECUTE 'ALTER ROLE df_finance_service SET transaction_timeout = ''20s''';
+            EXECUTE 'ALTER ROLE df_finance_replay SET transaction_timeout = ''300s''';
+        END IF;
     END IF;
 END $$;

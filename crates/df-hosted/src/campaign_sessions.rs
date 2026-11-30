@@ -421,12 +421,18 @@ impl Sessions {
     }
 
     /// The active campaigns the account is an active member of, most recently active first, at
-    /// most `limit`, each with its open session, in one read.
+    /// most `limit`, each with its open session, in one read; narrowed to one campaign or to one
+    /// open session when given (the narrowing is applied before the limit, so a target is found
+    /// however many campaigns the account belongs to).
     pub(super) async fn funding_campaigns(
         &self,
         account: df_types::AccountId,
         limit: i64,
+        only_campaign: Option<CampaignId>,
+        only_session: Option<SessionId>,
     ) -> StoreResult<Vec<FundingCampaign>> {
+        let campaign_filter = only_campaign.map(|id| id.as_bytes().to_vec());
+        let session_filter = only_session.map(|id| id.as_bytes().to_vec());
         let rows = self
             .0
             .lock()
@@ -440,8 +446,15 @@ impl Sessions {
                                     FROM df_runtime.portal_live_sessions(ARRAY[c.campaign_id]) t \
                                    LIMIT 1) live ON true \
               WHERE m.account_id = $1 AND m.status = 'active' AND c.status = 'active' \
+                AND ($3::bytea IS NULL OR c.campaign_id = $3) \
+                AND ($4::bytea IS NULL OR live.session_id = $4) \
               ORDER BY c.last_event_at_ms DESC, c.campaign_id LIMIT $2",
-                &[&account.as_bytes().as_slice(), &limit],
+                &[
+                    &account.as_bytes().as_slice(),
+                    &limit,
+                    &campaign_filter,
+                    &session_filter,
+                ],
             )
             .await
             .map_err(query_error)?;
@@ -519,118 +532,6 @@ impl Sessions {
                 })
             })
             .collect()
-    }
-}
-
-/// Where a table-pace change stands, by its operation id.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PaceOperation {
-    /// No change was recorded under this operation: it was recorded now, as started.
-    New,
-    /// The same change was started before and never finished: apply it again.
-    Retry,
-    /// The same change was applied; answer as it was answered, change nothing.
-    Applied,
-    /// The same change was started and a later change to the campaign has been recorded since:
-    /// never apply it over that.
-    Superseded,
-    /// The operation was used for another campaign or pace.
-    Conflict,
-}
-
-impl Sessions {
-    /// Records the start of a pace change, or says what became of it before, in one statement
-    /// each way. An operation is applied once: a retry carrying the same operation never applies
-    /// the old choice over a later one.
-    pub(super) async fn begin_pace_operation(
-        &self,
-        account: df_types::AccountId,
-        operation: df_types::OperationId,
-        campaign: CampaignId,
-        preset: &str,
-        custom_hourly_micro_dollars: Option<i64>,
-    ) -> StoreResult<PaceOperation> {
-        let connection = self.0.lock().await;
-        let inserted = connection
-            .client
-            .execute(
-                "INSERT INTO hosted.pace_operation (account_id, operation_id, campaign_id, \
-                    preset, custom_hourly_micro_dollars, state, at_ms) \
-                 VALUES ($1, $2, $3, $4, $5, 'started', \
-                    (extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
-                 ON CONFLICT (account_id, operation_id) DO NOTHING",
-                &[
-                    &account.as_bytes().as_slice(),
-                    &operation.as_bytes().as_slice(),
-                    &campaign.as_bytes().as_slice(),
-                    &preset,
-                    &custom_hourly_micro_dollars,
-                ],
-            )
-            .await
-            .map_err(query_error)?;
-        if inserted == 1 {
-            return Ok(PaceOperation::New);
-        }
-        let row = connection
-            .client
-            .query_one(
-                "SELECT o.campaign_id = $3 AND o.preset = $4 \
-                        AND o.custom_hourly_micro_dollars IS NOT DISTINCT FROM $5, \
-                        o.state, \
-                        EXISTS (SELECT 1 FROM hosted.pace_operation later \
-                                 WHERE later.campaign_id = o.campaign_id AND later.seq > o.seq) \
-                   FROM hosted.pace_operation o WHERE o.account_id = $1 AND o.operation_id = $2",
-                &[
-                    &account.as_bytes().as_slice(),
-                    &operation.as_bytes().as_slice(),
-                    &campaign.as_bytes().as_slice(),
-                    &preset,
-                    &custom_hourly_micro_dollars,
-                ],
-            )
-            .await
-            .map_err(query_error)?;
-        let same: bool = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
-        let state: String = row.try_get(1).map_err(|_| StoreError::InvalidRecord)?;
-        let superseded: bool = row.try_get(2).map_err(|_| StoreError::InvalidRecord)?;
-        Ok(match (same, state.as_str(), superseded) {
-            (false, _, _) => PaceOperation::Conflict,
-            (true, "applied", _) => PaceOperation::Applied,
-            (true, _, true) => PaceOperation::Superseded,
-            (true, _, false) => PaceOperation::Retry,
-        })
-    }
-
-    /// Marks a started pace change applied, or, when it was refused for good, forgets it so the
-    /// same operation can be asked again.
-    pub(super) async fn finish_pace_operation(
-        &self,
-        account: df_types::AccountId,
-        operation: df_types::OperationId,
-        applied: bool,
-    ) -> StoreResult<()> {
-        let sql = if applied {
-            "UPDATE hosted.pace_operation SET state = 'applied' \
-              WHERE account_id = $1 AND operation_id = $2"
-        } else {
-            "DELETE FROM hosted.pace_operation \
-              WHERE account_id = $1 AND operation_id = $2 AND state = 'started'"
-        };
-        self.0
-            .lock()
-            .await
-            .client
-            .execute(
-                sql,
-                &[
-                    &account.as_bytes().as_slice(),
-                    &operation.as_bytes().as_slice(),
-                ],
-            )
-            .await
-            .map_err(query_error)?;
-        Ok(())
     }
 }
 

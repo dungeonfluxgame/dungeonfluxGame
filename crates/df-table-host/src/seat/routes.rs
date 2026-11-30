@@ -48,6 +48,7 @@ use crate::observe::WallClock;
 use crate::state::AppState;
 use crate::world::InventoryError;
 use crate::world::book::WorldCommitError;
+use crate::world::document::OperationKey;
 
 #[cfg(feature = "dev-surfaces")]
 mod dev;
@@ -1154,8 +1155,8 @@ async fn act(
         SeatAction::Note { note, .. } => SeatOutcome::Noted {
             note: crate::seat_pages::keep_note(state, caller, note).await?,
         },
-        SeatAction::Bag { bag, .. } => SeatOutcome::Bag {
-            bag: crate::seat_pages::bag_act(state, caller, bag).await?,
+        SeatAction::Bag { said, bag } => SeatOutcome::Bag {
+            bag: crate::seat_pages::bag_act(state, caller, said, bag).await?,
         },
         SeatAction::Roll { call, .. } => {
             crate::persona::check::answer_pending_roll(state, seat, &call)?;
@@ -1219,7 +1220,13 @@ async fn buy(
     let seat = caller.seat();
     // The seat's `said` names this purchase to the world: a repeat of it after a restart (the
     // phone sends it again) is answered from the first purchase and moves nothing twice.
-    let operation = format!("seat-{seat}-said-{said}");
+    let operation = OperationKey::new(
+        &format!("seat-{seat}-said-{said}"),
+        "buy",
+        &caller.record.key,
+        &(shop, item, qty),
+    )
+    .map_err(|_| InventoryError::InvalidOperation)?;
     let claim = match state.engine() {
         Ok(engine) => Some(engine.seat_claim(seat).await.map_err(SeatError::from)?),
         Err(_) => None,

@@ -145,12 +145,18 @@ REVOKE ALL ON imagery.image_job_result, imagery.image_result_variant FROM PUBLIC
 CREATE INDEX IF NOT EXISTS image_job_result_recipe ON imagery.image_job_result(owner_scope, recipe_digest);
 
 -- The publication service has no finance membership and owns no tables.
+-- Role statements run only when they would change something, so a production migrator
+-- (NOCREATEROLE) passes once the administrator's bootstrap (deploy/db/create-roles.sh) made the role
+-- and its membership (#1974 round 5); a database that recorded this migration is unaffected.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_imagery_publication') THEN
         CREATE ROLE df_imagery_publication NOLOGIN;
     END IF;
-    ALTER ROLE df_imagery_publication NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_imagery_publication' AND (rolsuper OR rolcreatedb
+            OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
+        ALTER ROLE df_imagery_publication NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
 END $$;
 GRANT USAGE ON SCHEMA media, imagery TO df_imagery_publication;
 GRANT SELECT, INSERT, UPDATE ON media.quota_usage TO df_imagery_publication;
@@ -250,9 +256,17 @@ REVOKE ALL ON FUNCTION imagery.allocate_local_output(bytea,bytea,bytea,bytea,byt
 DO $$
 BEGIN
     IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='df_imagery_output') THEN CREATE ROLE df_imagery_output NOLOGIN; END IF;
-    ALTER ROLE df_imagery_output NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_imagery_output' AND (rolsuper OR rolcreatedb
+            OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
+        ALTER ROLE df_imagery_output NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
 END $$;
-GRANT df_imagery_publication TO df_imagery_output;
+DO $$
+BEGIN
+    IF NOT pg_has_role('df_imagery_output', 'df_imagery_publication', 'MEMBER') THEN
+        GRANT df_imagery_publication TO df_imagery_output;
+    END IF;
+END $$;
 DO $$ BEGIN
     IF to_regclass('media.schema_migration') IS NOT NULL THEN
         GRANT SELECT ON media.schema_migration TO df_imagery_output;

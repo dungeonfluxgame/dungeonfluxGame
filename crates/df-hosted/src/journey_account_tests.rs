@@ -1000,24 +1000,28 @@ async fn provision_portal_roles() {
     )
     .await
     .unwrap();
-    admin
-        .client
-        .batch_execute(
-            "SELECT pg_advisory_lock(7000021); \
-             DO $$ BEGIN \
-               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_owner') THEN \
-                 CREATE ROLE df_portal_owner NOLOGIN; END IF; \
-               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_migrator') THEN \
-                 CREATE ROLE df_portal_migrator LOGIN; END IF; \
-               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_runtime') THEN \
-                 CREATE ROLE df_portal_runtime LOGIN; END IF; \
-             END $$; \
-             ALTER ROLE df_portal_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE \
-               NOREPLICATION NOBYPASSRLS; \
-             SELECT pg_advisory_unlock(7000021)",
-        )
-        .await
-        .unwrap();
+    // The roles are made once with the attributes provisioning gives them and never altered here:
+    // changing a role the other tests are using at the same moment is what PostgreSQL refuses.
+    for attempt in 0..6 {
+        let made = admin
+            .client
+            .batch_execute(
+                "SELECT pg_advisory_lock(7000021);                  DO $$ BEGIN                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_owner') THEN                      CREATE ROLE df_portal_owner NOLOGIN; END IF;                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_migrator') THEN                      CREATE ROLE df_portal_migrator LOGIN; END IF;                    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_portal_runtime') THEN                      CREATE ROLE df_portal_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE                        NOREPLICATION NOBYPASSRLS; END IF;                  END $$;                  SELECT pg_advisory_unlock(7000021)",
+            )
+            .await;
+        match made {
+            Ok(()) => return,
+            Err(error) if attempt < 5 => {
+                let _ = error;
+                let _ = admin
+                    .client
+                    .batch_execute("SELECT pg_advisory_unlock_all()")
+                    .await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            Err(error) => panic!("provisioning the roles: {error:?}"),
+        }
+    }
 }
 
 /// The grants provisioning gives the runtime login on a database whose objects migrations made
@@ -1156,7 +1160,10 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
             "history is readable: the table-session read is a definer"
         );
         assert!(played[0].ended_at_ms.is_some());
-        let campaigns = sessions.funding_campaigns(account, 10).await.unwrap();
+        let campaigns = sessions
+            .funding_campaigns(account, 10, None, None)
+            .await
+            .unwrap();
         assert_eq!(campaigns.len(), 1);
         assert!(campaigns[0].is_host && campaigns[0].live_session.is_none());
 
@@ -1258,9 +1265,181 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
                     1,
                 )
                 .await,
-            Err(AllocateError::NotMember)
+            Err(AllocateError::SessionNotOpen)
         );
         drop(service);
+        drop(admin);
+        drop(browser);
+        hosted.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_table_lifecycle_works_for_the_provisioned_runtime_login() {
+    use df_campaign::lobby_state::SeatedMember;
+    use df_campaign::store::{SessionDirectory, SessionPhase};
+    provision_portal_roles().await;
+    with_fixture(async |fixture| {
+        // The first start migrates as the migrator and makes an account; provisioning's grants
+        // are then given on what it made, as its header says a re-run does.
+        let first = Hosted::open(fixture.config()).await.unwrap();
+        let mut browser = Browser::new(first.router());
+        browser.verified(fixture).await;
+        drop(browser);
+        first.shutdown().await;
+        db(fixture)
+            .await
+            .client
+            .batch_execute(PORTAL_RUNTIME_GRANTS)
+            .await
+            .unwrap();
+
+        // From here the service connects as the runtime login only.
+        fixture.as_runtime_login.set(true);
+        let hosted = Hosted::open(fixture.config()).await.unwrap();
+        let mut browser = Browser::new(hosted.router());
+        assert_eq!(
+            browser
+                .request("GET", "/app/api/session", Value::Null)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let (status, signed_in) = browser
+            .request(
+                "POST",
+                "/app/api/sign-in",
+                json!({"email": "journey@example.test", "password": PASSWORD}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{signed_in}");
+        // Your tables, then Open (Play now opens the lobby), then the lobby page.
+        let (status, tables) = browser
+            .request("GET", "/app/api/campaigns", Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{tables}");
+        let operation = browser.operation().await;
+        let (status, opened) = browser
+            .request(
+                "POST",
+                "/app/api/campaigns/play-now",
+                json!({"operation": operation, "adventure_id": "town-to-tomb"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        let session = opened["lobby"]["session_id"].as_str().unwrap().to_owned();
+        let campaign = opened["campaign_id"].as_str().unwrap().to_owned();
+        let (status, lobby) = browser
+            .request(
+                "GET",
+                &format!("/app/api/sessions/{session}/lobby"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{lobby}");
+        let (status, tables) = browser
+            .request("GET", "/app/api/campaigns", Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{tables}");
+        assert_eq!(
+            tables["campaigns"][0]["live_session_id"], session,
+            "Your tables shows the open table"
+        );
+        let (status, page) = browser
+            .request(
+                "GET",
+                &format!("/app/api/sessions/{session}/game"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+
+        // Start, through the session directory on a runtime-login connection, under the owner's
+        // fence (the fixture stands in for the runtime owner, as the other start tests do).
+        let session_id = df_types::SessionId::from_hex(&session).unwrap();
+        let campaign_id = df_types::CampaignId::from_hex(&campaign).unwrap();
+        let admin = db(fixture).await;
+        let row = admin
+            .client
+            .query_one(
+                "SELECT member_id, account_id FROM campaigns.campaign_member \
+                 WHERE campaign_id = $1",
+                &[&campaign_id.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
+        let member = df_types::MemberId::from_bytes(&row.get::<_, Vec<u8>>(0)).unwrap();
+        let account = df_types::AccountId::from_bytes(&row.get::<_, Vec<u8>>(1)).unwrap();
+        admin
+            .client
+            .execute(
+                "INSERT INTO campaigns.lobby_member (session_id, member_id, campaign_id, \
+                 character_choice, character_ref, ready, updated_at_ms) \
+                 VALUES ($1, $2, $3, 'template', $4, true, 1) \
+                 ON CONFLICT (session_id, member_id) DO UPDATE SET ready = true",
+                &[
+                    &session_id.as_bytes().as_slice(),
+                    &member.as_bytes().as_slice(),
+                    &campaign_id.as_bytes().as_slice(),
+                    &vec![12_u8; 16],
+                ],
+            )
+            .await
+            .unwrap();
+        admin
+            .client
+            .execute(
+                "INSERT INTO df_runtime.campaign_owners (tenant_id, campaign_id, \
+                 recovery_epoch, claim_seq, state, placement_id, lease_until) \
+                 SELECT tenant_id, campaign_id, 1, 1, 'serving', $2, \
+                 clock_timestamp() + interval '1 hour' FROM campaigns.campaign \
+                 WHERE campaign_id = $1",
+                &[&campaign_id.as_bytes().as_slice(), &vec![13_u8; 16]],
+            )
+            .await
+            .unwrap();
+        let runtime_url: tokio_postgres::Config = format!(
+            "host=127.0.0.1 port=55911 user=df_portal_runtime dbname={}",
+            fixture.database
+        )
+        .parse()
+        .unwrap();
+        let sessions = crate::campaign_sessions::Sessions::new(
+            Connection::open(
+                &runtime_url,
+                &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
+            )
+            .await
+            .unwrap(),
+        );
+        sessions
+            .start_session(session_id, campaign_id, &[SeatedMember { member, account }])
+            .await
+            .unwrap();
+        assert_eq!(
+            sessions.session(session_id).await.unwrap().unwrap().phase,
+            SessionPhase::PreparingFundingOpen
+        );
+        // Only what the lifecycle needs is open to the login: it cannot write the owner rows.
+        let denied = Connection::open(
+            &runtime_url,
+            &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
+        )
+        .await
+        .unwrap();
+        assert!(
+            denied
+                .client
+                .execute(
+                    "UPDATE df_runtime.campaign_owners SET state = 'released'",
+                    &[]
+                )
+                .await
+                .is_err()
+        );
+        drop(sessions);
+        drop(denied);
         drop(admin);
         drop(browser);
         hosted.shutdown().await;

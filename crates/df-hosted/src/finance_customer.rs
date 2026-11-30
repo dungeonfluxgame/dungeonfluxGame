@@ -297,22 +297,18 @@ impl Finance {
     /// The money parts of the dashboard stats: this month's spend and the lifetime spend.
     pub(super) async fn money_stats(&self, account: AccountId) -> PortResult<AccountStats> {
         self.ensure_connected().await?;
-        let service = self.inner.service.lock().await;
-        let spent_this_month = service
-            .account_overview(payer(account))
+        let spent = self
+            .inner
+            .service
+            .lock()
             .await
-            .map_err(overview_failed)?
-            .consumed_this_month_micro_dollars;
-        let lifetime: u64 = service
-            .statement_sums_for(payer(account), reads::StatementFilter::Spend, &[])
+            .spend_summary(payer(account))
             .await
-            .map_err(read_failed)?
-            .iter()
-            .map(|sum| sum.micro_dollars)
-            .sum();
+            .map_err(read_failed)?;
         Ok(AccountStats {
-            spent_this_month_micro_dollars: spent_this_month,
-            spent_lifetime_micro_dollars: lifetime,
+            spent_this_month_micro_dollars: spent.this_month_micro_dollars,
+            spent_lifetime_micro_dollars: spent.lifetime_micro_dollars,
+            spent_at_tables_micro_dollars: spent.at_tables_micro_dollars,
             ..AccountStats::default()
         })
     }
@@ -432,21 +428,13 @@ impl Finance {
                     .map(|(_, pot)| *pot)
             });
             let (preset, ceiling) = match (pot, label.spend_preset.as_str()) {
+                // An open table is labelled by the pace it was opened at, which its funding recorded.
                 (Some(pot), _) => (
-                    // A table whose host chose a custom rate is "Custom" even when that rate
-                    // equals a preset's price: the host's own choice decides the label.
-                    if label.spend_preset == "custom"
-                        && label.custom_hourly_micro_dollars
-                            == i64::try_from(pot.hourly_ceiling_micro_dollars).ok()
-                    {
-                        PacePreset::Custom
-                    } else {
-                        match pot.pace {
-                            reads::PinnedPace::Story => PacePreset::Story,
-                            reads::PinnedPace::Immersive => PacePreset::Immersive,
-                            reads::PinnedPace::Cinematic => PacePreset::Cinematic,
-                            reads::PinnedPace::Custom => PacePreset::Custom,
-                        }
+                    match pot.pace {
+                        reads::PinnedPace::Story => PacePreset::Story,
+                        reads::PinnedPace::Immersive => PacePreset::Immersive,
+                        reads::PinnedPace::Cinematic => PacePreset::Cinematic,
+                        reads::PinnedPace::Custom => PacePreset::Custom,
                     },
                     Some(cents(pot.hourly_ceiling_micro_dollars)?),
                 ),
@@ -597,7 +585,8 @@ impl Finance {
         match outcome {
             Ok(reads::AllocateOutcome::Applied | reads::AllocateOutcome::Replayed) => Ok(()),
             Err(reads::AllocateError::NotMember) => Err(PortError::NotFound),
-            Err(reads::AllocateError::SessionNotOpen) => Err(PortError::NOT_OPENABLE),
+            // A table the account belongs to that has no funding yet: say so, as a refusal.
+            Err(reads::AllocateError::SessionNotOpen) => Err(PortError::NOT_FUNDED),
             Err(reads::AllocateError::RequestConflict) => Err(PortError::OPERATION_REUSED),
             Err(reads::AllocateError::Refused(
                 FundingRefusal::Draw(_) | FundingRefusal::NothingToAllocate,

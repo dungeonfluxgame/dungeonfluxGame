@@ -69,11 +69,11 @@ mod walk_note;
 pub use self::cli::{WorldCommand, parse};
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) use self::cli::{WorldCommand, parse};
-pub(crate) use self::inventory::logged_id;
+pub(crate) use self::inventory::{change_own, drop_own, logged_id};
 pub use self::inventory::{
     CoinPrice, DealRecord, DealState, GainSource, Inventory, InventoryApplied, InventoryChange,
     InventoryDelta, InventoryError, InventoryItem, InventoryMiss, InventoryReason, ItemCount,
-    ItemUse, OpenDeal, OpenDeals, ShopStock, change_own, deal_miss, drop_own, follow_judged,
+    ItemUse, OpenDeal, OpenDeals, ShopStock, deal_miss, follow_judged,
     inventory_of, judged_miss, prices_in_coin, settle_deal, sheet_name, stock_shop,
     take_judged_changes, without_deal, worth_cp,
 };

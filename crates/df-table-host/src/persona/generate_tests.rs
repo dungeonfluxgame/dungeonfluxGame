@@ -446,6 +446,20 @@ async fn whether_a_name_is_taken_is_the_judges_answer_by_id_never_a_comparison_o
         host.file("innkeeper.persona.json").is_none(),
         "no persona was stored"
     );
+    // Anything that is not exactly the closed schema is no answer: a missing `because`, an extra
+    // property, a field that is not a string.
+    let mut missing = name_fit("none");
+    missing.as_object_mut().unwrap().remove("because");
+    let mut extra = name_fit("none");
+    extra["note"] = json!("ok");
+    let mut wrong = name_fit("none");
+    wrong["because"] = json!(3);
+    let host = scripted_host(vec![bad(), missing, extra, wrong]).await;
+    let refused = generate(&host, json!({"names_taken": ["Someone Else"]})).await;
+    assert!(
+        matches!(&refused, DevReply::Rejected { error, .. } if error.key() == "name_not_judged"),
+        "{refused:?}"
+    );
     // A judge that answers validly on a later try establishes the name.
     let host = scripted_host(vec![bad(), name_fit("taken-9"), name_fit("none")]).await;
     let written = done(generate(&host, json!({"names_taken": ["Someone Else"]})).await);

@@ -10,11 +10,10 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use super::status::{EndCause, StartExit};
 use super::token::{CallbackToken, ControlKey, EdgeToken, LinkKey};
-use super::{PlacementId, SecretText, WireId};
+use super::{PlacementId, SecretBuffer, SecretText, WireId};
 use df_types::{CampaignId, MemberId, OperationId, SessionId, TenantId};
 
 /// The one descriptor version this module reads and writes.
@@ -55,7 +54,7 @@ pub struct AdventureRef {
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GrantState {
     /// No Start decision exists.
-    None,
+    None {},
     /// The portal granted the Start; the host has not yet reported `activated`.
     Granted {
         /// The grant's operation.
@@ -133,6 +132,19 @@ pub enum ProviderCapability {
     Music,
     /// Speech to text.
     Speech,
+}
+
+impl ProviderCapability {
+    /// The serde name.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Image => "image",
+            Self::Voice => "voice",
+            Self::Music => "music",
+            Self::Speech => "speech",
+        }
+    }
 }
 
 /// The provider and model chosen for one capability, by configuration.
@@ -264,8 +276,11 @@ pub enum DescriptorCause {
     PlacementMismatch,
     /// `providers` serializes to more than [`MAXIMUM_PROVIDER_BYTES`].
     ProvidersTooLarge,
-    /// A chosen provider has no key.
+    /// The text capability has no chosen provider or no key (exit 65); other media without a key
+    /// are only unavailable.
     ProviderKeyMissing,
+    /// A capability is chosen twice or a provider is keyed twice.
+    ProviderConflict,
     /// `public_origin` is not `scheme://host[:port]`.
     InvalidOrigin,
     /// `max_seats` is zero.
@@ -299,7 +314,8 @@ impl fmt::Display for DescriptorError {
             DescriptorCause::UnsupportedVersion => "the start frame version is not supported",
             DescriptorCause::PlacementMismatch => "the start frame is for another placement",
             DescriptorCause::ProvidersTooLarge => "the provider section is too large",
-            DescriptorCause::ProviderKeyMissing => "a chosen provider has no key",
+            DescriptorCause::ProviderKeyMissing => "the text provider has no key",
+            DescriptorCause::ProviderConflict => "a provider choice or key is given twice",
             DescriptorCause::InvalidOrigin => "the public origin is not an origin",
             DescriptorCause::NoSeats => "the table has no seats",
             DescriptorCause::InvalidTraceParent => "the trace parent is too long",
@@ -357,16 +373,33 @@ impl fmt::Debug for StartDescriptor {
     }
 }
 
-/// An origin is `scheme://host[:port]` with nothing after it.
+/// An origin is `http|https://host[:port]`: dot-separated labels of letters, digits and inner
+/// hyphens, an optional port of 1 to 65535 without a leading zero, and nothing after.
 fn is_origin(text: &str) -> bool {
     let Some((scheme, authority)) = text.split_once("://") else {
         return false;
     };
-    matches!(scheme, "http" | "https")
-        && !authority.is_empty()
-        && authority
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
+    if !matches!(scheme, "http" | "https") {
+        return false;
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    let port_ok = port.is_none_or(|port| {
+        !port.starts_with('0')
+            && port.parse::<u16>().is_ok()
+            && port.bytes().all(|b| b.is_ascii_digit())
+    });
+    host.split('.').all(label) && port_ok
 }
 
 impl StartDescriptor {
@@ -379,34 +412,37 @@ impl StartDescriptor {
         let Ok(descriptor) = serde_json::from_slice::<Self>(frame) else {
             return refuse(DescriptorCause::Malformed);
         };
-        if descriptor.version != DESCRIPTOR_VERSION {
-            return refuse(DescriptorCause::UnsupportedVersion);
-        }
+        descriptor.check()?;
         if descriptor.placement_id.0 != expected.placement_id
             || descriptor.generation != expected.generation
         {
             return refuse(DescriptorCause::PlacementMismatch);
         }
-        descriptor.check().map(|()| descriptor)
+        Ok(descriptor)
     }
 
-    /// Writes the frame; refuses a descriptor [`Self::from_frame`] would refuse for size or shape.
-    /// The bytes hold secrets and are wiped on drop.
-    pub fn to_frame(&self) -> Result<Zeroizing<Vec<u8>>, DescriptorError> {
+    /// Writes the frame; refuses exactly what [`Self::from_frame`] would refuse of the same
+    /// descriptor (version, shape, providers, size), so no frame is emitted that its reader
+    /// rejects. The bytes hold secrets and are wiped on drop and on growth.
+    pub fn to_frame(&self) -> Result<SecretBuffer, DescriptorError> {
         self.check()?;
-        let bytes = Zeroizing::new(serde_json::to_vec(self).map_err(|_| DescriptorError {
+        let mut buffer = SecretBuffer::new();
+        serde_json::to_writer(&mut buffer, self).map_err(|_| DescriptorError {
             cause: DescriptorCause::Malformed,
-        })?);
-        if bytes.len() > MAXIMUM_FRAME_BYTES {
+        })?;
+        if buffer.len() > MAXIMUM_FRAME_BYTES {
             return Err(DescriptorError {
                 cause: DescriptorCause::TooLarge,
             });
         }
-        Ok(bytes)
+        Ok(buffer)
     }
 
     fn check(&self) -> Result<(), DescriptorError> {
         let refuse = |cause| Err(DescriptorError { cause });
+        if self.version != DESCRIPTOR_VERSION {
+            return refuse(DescriptorCause::UnsupportedVersion);
+        }
         if !is_origin(&self.public_origin) {
             return refuse(DescriptorCause::InvalidOrigin);
         }
@@ -420,27 +456,55 @@ impl StartDescriptor {
         {
             return refuse(DescriptorCause::InvalidTraceParent);
         }
-        let providers =
-            Zeroizing::new(
-                serde_json::to_vec(&self.providers).map_err(|_| DescriptorError {
-                    cause: DescriptorCause::Malformed,
-                })?,
-            );
+        let mut providers = SecretBuffer::new();
+        serde_json::to_writer(&mut providers, &self.providers).map_err(|_| DescriptorError {
+            cause: DescriptorCause::Malformed,
+        })?;
         if providers.len() > MAXIMUM_PROVIDER_BYTES {
             return refuse(DescriptorCause::ProvidersTooLarge);
         }
-        let keyed = |provider: &str| {
-            self.providers
-                .keys
-                .iter()
-                .any(|key| key.provider == provider)
-        };
-        if !self
-            .providers
+        self.providers.check()
+    }
+}
+
+impl ProviderGrant {
+    /// The key of the provider chosen for `capability`; `None` when nothing is chosen or the
+    /// chosen provider has no key, which makes that medium unavailable (5.1, #1867).
+    pub fn key_for(&self, capability: ProviderCapability) -> Option<&SecretText> {
+        let choice = self
             .selection
             .iter()
-            .all(|choice| keyed(&choice.provider))
+            .find(|choice| choice.capability == capability)?;
+        self.keys
+            .iter()
+            .find(|key| key.provider == choice.provider)
+            .map(|key| &key.key)
+    }
+
+    /// 5.1: the text capability is required, with a key (exit 65 otherwise); every other medium
+    /// without a key is only unavailable. A capability chosen twice or a provider keyed twice is
+    /// ambiguous and refuses the whole frame.
+    fn check(&self) -> Result<(), DescriptorError> {
+        let refuse = |cause| Err(DescriptorError { cause });
+        let repeats = |seen: &mut Vec<String>, name: String| {
+            let repeated = seen.contains(&name);
+            seen.push(name);
+            repeated
+        };
+        let mut capabilities = Vec::new();
+        let mut providers = Vec::new();
+        if self
+            .selection
+            .iter()
+            .any(|choice| repeats(&mut capabilities, choice.capability.key().to_owned()))
+            || self
+                .keys
+                .iter()
+                .any(|key| repeats(&mut providers, key.provider.clone()))
         {
+            return refuse(DescriptorCause::ProviderConflict);
+        }
+        if self.key_for(ProviderCapability::Text).is_none() {
             return refuse(DescriptorCause::ProviderKeyMissing);
         }
         Ok(())

@@ -482,7 +482,12 @@ impl RouteError for SeatActionError {
             // A table that could not save the purchase is unavailable for it and the phone may
             // send it again (503); any other refusal is the purchase not standing as the bag, the
             // purse and the shop are now (409).
-            Self::Buy(refusal) if refusal.error == PagesErrorKind::StoreUnavailable => {
+            Self::Buy(refusal)
+                if matches!(
+                    refusal.error,
+                    PagesErrorKind::StoreUnavailable | PagesErrorKind::StoreUnconfirmed
+                ) =>
+            {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::Buy(_) => StatusCode::CONFLICT,

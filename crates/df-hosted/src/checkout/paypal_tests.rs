@@ -971,7 +971,18 @@ async fn paypal_return_is_mounted_in_the_real_hosted_composition_with_fake_confi
             ("DF_PAYPAL_CLIENT_SECRET", "fake-secret".to_owned()),
             ("DF_PAYPAL_WEBHOOK_ID", "fake-webhook".to_owned()),
         ]);
-        let mut config = crate::config::Config::parse(|key| values.get(key).cloned()).unwrap();
+        let mut config = crate::config::Config::parse(|key| {
+            if key == "DF_CUSTOMER_PRICES" {
+                Some(
+                    crate::database::approved_test_catalog()
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            } else {
+                values.get(key).cloned()
+            }
+        })
+        .unwrap();
         assert!(config.paypal.as_ref().unwrap().is_test_mode);
         config.paypal.as_mut().unwrap().endpoint = Some(fake.endpoint.clone());
         let hosted = crate::runtime::Hosted::open(config).await.unwrap();

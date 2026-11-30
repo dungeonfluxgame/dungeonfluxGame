@@ -236,6 +236,9 @@ const NAME_ATTEMPTS: u32 = 3;
 
 const NAME_FIT_OUTPUT: &str = "name_fit";
 
+/// The fields of the name-fit answer, the schema's `required` list: no more and no fewer.
+const NAME_FIT_FIELDS: [&str; 4] = ["person_presents", "name_suits", "collides_with", "because"];
+
 /// How many times the name-fit judge is asked for one name before the name is left unjudged.
 const NAME_JUDGE_TRIES: u32 = 3;
 
@@ -324,6 +327,18 @@ async fn name_misfit(
         };
         let asked = route
             .ask(&key, &request, |answer| {
+                // The whole closed schema is checked here, not trusted to the text layer: exactly
+                // the four fields, each a string (`because` included), and nothing else.
+                let Some(fields) = answer.as_object() else {
+                    return Err("the answer is not an object");
+                };
+                if fields.len() != NAME_FIT_FIELDS.len()
+                    || !NAME_FIT_FIELDS
+                        .iter()
+                        .all(|name| fields.get(*name).is_some_and(Value::is_string))
+                {
+                    return Err("the answer is not exactly the four string fields of the schema");
+                }
                 let field = |key: &str| answer.get(key).and_then(Value::as_str);
                 let collides = match field("collides_with") {
                     Some(NO_COLLISION) => false,

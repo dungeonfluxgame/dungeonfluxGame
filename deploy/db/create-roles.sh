@@ -57,18 +57,47 @@ for r in $roles; do
   printf "SELECT 'CREATE ROLE df_%s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION INHERIT' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_%s') \\\\gexec\n" "$r" "$r"
   printf "ALTER ROLE df_%s PASSWORD '%s';\n" "$r" "$verifier"
 done
-# The finance migrations' own roles, NOLOGIN, made here because df_migrator is NOCREATEROLE: the
-# migrations create them only when absent (0020 df_finance_definer, 0024 df_finance_service and
-# df_finance_replay, 0077 df_finance_operator). df_finance_service and df_finance_operator are
-# members of df_finance, as the migrations make them. df_migrator is a member of
-# df_finance_definer so the migrations can give it their definer functions (ALTER FUNCTION ... OWNER
-# TO df_finance_definer). The operator's login that S2 provisions is granted df_finance_operator
-# (TODO(FIN-11)); no login here is.
-nologin_roles="finance_definer finance_service finance_replay finance_operator"
+# The migrations' own roles, NOLOGIN, are made here because df_migrator is NOCREATEROLE: the
+# migrations create them only when absent and skip every role-level statement unless the migrator is
+# a superuser (#1974 round 5). The attributes, memberships and role defaults below are the ones those
+# migrations set on a superuser's run: 0018 (runtime definer and roles), 0020/0024 (finance definer,
+# service, replay), 0039/0042/0044 (imagery), 0077 (df_finance_operator, a member of df_finance; the
+# operator's login that S2 provisions is granted it, TODO(FIN-11)). df_migrator is a member of each
+# definer, so the migrations can give their definer functions to it (ALTER ... OWNER TO).
+nologin_roles="runtime_definer story_maintenance importer finance_definer finance_service finance_replay finance_operator imagery_admission imagery_output imagery_publication imagery_usage"
 for r in $nologin_roles; do
   printf "SELECT 'CREATE ROLE df_%s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION INHERIT' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_%s') \\\\gexec\n" "$r" "$r"
 done
-echo 'GRANT df_finance TO df_finance_service, df_finance_operator;'
-echo 'GRANT df_finance_definer TO df_migrator;'
+echo 'GRANT df_finance TO df_finance_service, df_finance_operator, df_imagery_admission;'
+echo 'GRANT df_imagery_publication TO df_imagery_output;'
+echo 'GRANT df_runtime_definer, df_finance_definer TO df_migrator;'
+echo 'GRANT pg_signal_backend TO df_runtime_definer;'
+echo 'ALTER ROLE df_finance_replay CONNECTION LIMIT 2;'
 printf "\\\\set db '%s'\n" "$database"
 cat "$here/grants.sql"
+# Role defaults the migrations set only on a superuser's run (0018, 0024), after grants.sql so these
+# values win where both name a role, as they did when the migrations ran after the bootstrap.
+cat <<'SQL'
+SELECT format('GRANT CONNECT ON DATABASE %I TO df_story_maintenance, df_finance_replay, df_importer', :'db') \gexec
+-- The migrations build some tables through temporary ones (0020 onwards).
+SELECT format('GRANT TEMP ON DATABASE %I TO df_migrator', :'db') \gexec
+ALTER ROLE df_campaign_runtime SET statement_timeout = '30s';
+ALTER ROLE df_campaign_runtime SET idle_in_transaction_session_timeout = '5s';
+ALTER ROLE df_control SET statement_timeout = '30s';
+ALTER ROLE df_control SET idle_in_transaction_session_timeout = '5s';
+ALTER ROLE df_runner SET statement_timeout = '10s';
+ALTER ROLE df_runner SET idle_in_transaction_session_timeout = '5s';
+ALTER ROLE df_egress SET statement_timeout = '30s';
+ALTER ROLE df_egress SET idle_in_transaction_session_timeout = '5s';
+ALTER ROLE df_finance SET idle_in_transaction_session_timeout = '5s';
+ALTER ROLE df_finance_replay SET idle_in_transaction_session_timeout = '5s';
+ALTER ROLE df_control CONNECTION LIMIT 24;
+ALTER ROLE df_finance_service SET lock_timeout = '2s';
+ALTER ROLE df_finance_service SET statement_timeout = '10s';
+ALTER ROLE df_finance_service SET idle_in_transaction_session_timeout = '15s';
+ALTER ROLE df_finance_service SET transaction_timeout = '20s';
+ALTER ROLE df_finance_replay SET lock_timeout = '5s';
+ALTER ROLE df_finance_replay SET statement_timeout = '120s';
+ALTER ROLE df_finance_replay SET idle_in_transaction_session_timeout = '60s';
+ALTER ROLE df_finance_replay SET transaction_timeout = '300s';
+SQL

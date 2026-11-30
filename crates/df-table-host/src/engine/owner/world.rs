@@ -147,7 +147,9 @@ impl Owner {
                     }));
                 }
             }
-            WriteEnd::Faulted => answer_all(taken, Err(WorldCommitError::Unavailable)),
+            // The owner faulted while the write was out (or after the commit point): the head may
+            // hold the change, so it is unconfirmed, never a safe refusal.
+            WriteEnd::Faulted => answer_all(taken, Err(WorldCommitError::Unconfirmed)),
         }
     }
 

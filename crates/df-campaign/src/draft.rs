@@ -486,6 +486,20 @@ pub struct SettingsUpdate {
     /// only to that revision and refuses it as stale otherwise, so a change made meanwhile is
     /// never overwritten; `None` writes over whatever is there.
     pub expected_revision: Option<u64>,
+    /// The operation this change was made under, with a digest of what it asks for. When set, the
+    /// store records it as an operation receipt in the same transaction, under the campaign row
+    /// lock: a repeat of an operation already applied (even after later changes) is answered as
+    /// applied and changes nothing, and the same operation with another digest is refused as an
+    /// operation conflict.
+    pub receipt: Option<SettingsReceipt>,
+}
+
+/// The operation a settings change was made under (see [`SettingsUpdate::receipt`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SettingsReceipt {
+    pub operation: df_types::OperationId,
+    /// A digest of what the operation asks for, so a repeat can be told from a different request.
+    pub fingerprint: [u8; 32],
 }
 
 impl SettingsUpdate {

@@ -453,6 +453,7 @@ async fn lobbyfix_native_settings_are_durable_host_only_and_remember_the_hosts_o
             sponsor: Some(host),
         },
         expected_revision: None,
+        receipt: None,
     };
     assert!(
         world

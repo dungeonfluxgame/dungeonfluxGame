@@ -14,7 +14,7 @@ use super::request::{
     CaptureRequest, ComposeRequest, Deleted, GetQuery, History, HistoryEntry, HistoryQuery,
     InspectQuery, Inspected, ListQuery, MemoryPage, OwnerList, ReferencesRequest,
 };
-use super::store::{keep_gallery, read_book, read_index, transact};
+use super::store::{keep_gallery, read_book, read_index, transact, transact_once};
 use super::{
     Memory, MemoryFilter, References, SCHEMA, check_memory_id, check_picture_name, named, page,
     references_for, select,
@@ -25,7 +25,7 @@ use super::{
 use crate::event_log::EventLog;
 use crate::io_cause::IoCause;
 use crate::world::book::WorldBook;
-use crate::world::document::GallerySidecar;
+use crate::world::document::{GallerySidecar, OperationKey};
 
 /// Where the memories and the pictures they name live.
 pub(super) struct Paths {
@@ -150,13 +150,17 @@ pub(super) fn put_next(
 
 /// A memory of one existing picture: the next `seq` gives its id when none is asked for, its title
 /// its description. Refused as `duplicate_id` when the id is kept.
-pub(super) fn capture(paths: &Paths, request: CaptureRequest) -> Result<Put, MemoryError> {
+pub(super) fn capture(
+    paths: &Paths,
+    operation: &OperationKey,
+    request: CaptureRequest,
+) -> Result<Put, MemoryError> {
     check_owner(&request.owner)?;
     check_kind(&request.kind)?;
     check_picture_name(&request.picture)?;
     check_in_library(&paths.media, std::slice::from_ref(&request.picture))?;
     let owner = request.owner.clone();
-    transact(&paths.memory, &owner, |stored| {
+    transact_once(&paths.memory, operation, &owner, |stored| {
         let mut book = match stored {
             Some(book) => book,
             None => MemoryBook::new(&request.owner)?,
@@ -251,6 +255,9 @@ pub(super) struct Prepared {
     pub columns: u32,
     pub rows: u32,
     pub sheet: Vec<u8>,
+    /// The file the sheet's picture is stored in: its name and a digest of its bytes, so two
+    /// sheets never share one unless they are the same picture.
+    pub picture: String,
     /// The number the sheet's automatic name took (`gallery-<owner>-<n>`), to be taken from the
     /// owner's counter when the sheet is kept; none for a name asked for.
     pub auto_number: Option<u64>,
@@ -327,9 +334,12 @@ pub(super) fn prepare_compose(
         }
     };
     let sidecar_before = paths.memory.snapshot().galleries.get(&name).cloned();
+    let digest = crate::engine::commit::Digest::of(&gallery.png).to_string();
+    let picture = format!("{name}-{}.png", &digest[..16]);
     Ok(Prepared {
         owner: request.owner.clone(),
         name,
+        picture,
         members: shown.iter().map(|(memory, _)| memory.id.clone()).collect(),
         pictures: shown
             .iter()
@@ -353,7 +363,7 @@ fn keep_members(book: &WorldBook, prepared: &Prepared) -> Result<(), MemoryError
         GallerySidecar {
             schema: SCHEMA,
             owner: prepared.owner.clone(),
-            picture: format!("{}.png", prepared.name),
+            picture: prepared.picture.clone(),
             members: prepared.members.clone(),
             pictures: prepared.pictures.clone(),
             columns: prepared.columns,
@@ -362,30 +372,29 @@ fn keep_members(book: &WorldBook, prepared: &Prepared) -> Result<(), MemoryError
     )
 }
 
-/// Keeps the sheet `prepared` made, whose picture is stored under the unique name `pending` in
-/// `media`: the counter and the sidecar are committed first (one change, checked against what the
-/// plan read), and only a committed sheet has its picture renamed into place as `<name>.png`. A
-/// sheet that lost (a conflict, a save that did not happen) removes its pending picture and never
-/// touches the winner's.
+/// Keeps the sheet `prepared` made, whose picture is already stored in `media` under its own name
+/// (`Prepared::picture`, named by its bytes, so it can never be another sheet's): the counter and
+/// the sidecar are committed in one change, checked against what the plan read, and the sidecar
+/// points at a file that exists. A sheet that lost (a conflict, a save that did not happen)
+/// removes its picture unless a sidecar of the world names it (the same bytes under the same name
+/// are the winner's), so nothing the world points at is ever missing or replaced.
 pub(super) fn publish_sheet(
     media: &Path,
     book: &WorldBook,
     prepared: Prepared,
-    pending: &str,
 ) -> Result<Prepared, MemoryError> {
     if let Err(error) = keep_members(book, &prepared) {
-        // Nothing of the sheet was kept; the pending picture is the only thing left of it, and a
-        // failure to remove it only leaves a file of its own name in the library.
-        let _ = std::fs::remove_file(media.join(pending));
+        let named = book
+            .snapshot()
+            .galleries
+            .values()
+            .any(|sidecar| sidecar.picture == prepared.picture);
+        if !named {
+            // A failure to remove only leaves a file of its own name in the library.
+            let _ = std::fs::remove_file(media.join(&prepared.picture));
+        }
         return Err(error);
     }
-    std::fs::rename(
-        media.join(pending),
-        media.join(format!("{}.png", prepared.name)),
-    )
-    .map_err(|error| MemoryError::PictureNotStored {
-        detail: error.to_string(),
-    })?;
     Ok(prepared)
 }
 

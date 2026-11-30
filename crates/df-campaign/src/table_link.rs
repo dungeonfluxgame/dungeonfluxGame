@@ -83,7 +83,10 @@ impl WireIdentity for PlacementId {
 
 /// An identity as it appears on the wire: 32 lowercase hexadecimal digits.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct WireId<T>(pub T);
+pub struct WireId<T>(
+    /// The identity.
+    pub T,
+);
 
 impl<T: WireIdentity> Serialize for WireId<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -216,6 +219,59 @@ macro_rules! secret_32 {
 }
 pub(crate) use secret_32;
 
+/// Bytes that hold secrets: wiped on drop and, unlike a plain `Vec`, wiped when they grow (each
+/// growth copies into a new zeroizing allocation and wipes the old one). No `Clone`, redacted
+/// `Debug`. It is a writer, so serializers fill it directly.
+#[derive(Default)]
+pub struct SecretBuffer(Zeroizing<Vec<u8>>);
+
+impl SecretBuffer {
+    /// An empty buffer.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The bytes written so far.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The number of bytes written.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether nothing was written.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::io::Write for SecretBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let needed = self.0.len() + bytes.len();
+        if needed > self.0.capacity() {
+            let mut grown = Zeroizing::new(Vec::with_capacity(
+                needed.max(256).max(self.0.capacity() * 2),
+            ));
+            grown.extend_from_slice(&self.0);
+            self.0 = grown;
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl fmt::Debug for SecretBuffer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SecretBuffer(redacted)")
+    }
+}
+
 /// A secret text (a provider key). Wiped on drop, `Debug` prints nothing of it, no `Clone`.
 pub struct SecretText(Zeroizing<String>);
 
@@ -223,6 +279,12 @@ impl SecretText {
     /// Wraps a secret; an empty text is not a key.
     pub fn new(text: String) -> Option<Self> {
         (!text.is_empty()).then(|| Self(Zeroizing::new(text)))
+    }
+
+    /// The text of a buffer that holds UTF-8; `None` if it does not (or is empty). The buffer is
+    /// wiped when dropped.
+    pub fn from_buffer(buffer: &SecretBuffer) -> Option<Self> {
+        Self::new(std::str::from_utf8(buffer.as_bytes()).ok()?.to_owned())
     }
 
     /// The text, for the provider call only.

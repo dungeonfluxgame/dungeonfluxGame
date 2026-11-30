@@ -563,12 +563,15 @@ pub enum PagesErrorKind {
     /// The table could not save the change just now (its store is busy, away or refused): nothing
     /// changed, and the same action may be sent again in a moment.
     StoreUnavailable,
+    /// The table could not confirm whether the change was saved (its store or owner failed while
+    /// it was being written): it may have gone through, so the player checks before sending again.
+    StoreUnconfirmed,
     Seat(SeatErrorKind),
 }
 
 impl PagesErrorKind {
     /// The pages routes' own kinds (a seat refusal is `SeatErrorKind`'s).
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Memory,
         Self::UnknownLine,
         Self::NothingShown,
@@ -591,6 +594,7 @@ impl PagesErrorKind {
         Self::ZeroCount,
         Self::CoinMismatch,
         Self::StoreUnavailable,
+        Self::StoreUnconfirmed,
     ];
 
     pub fn key(self) -> &'static str {
@@ -617,6 +621,7 @@ impl PagesErrorKind {
             Self::ZeroCount => "zero_count",
             Self::CoinMismatch => "coin_mismatch",
             Self::StoreUnavailable => "store_unavailable",
+            Self::StoreUnconfirmed => "store_unconfirmed",
             Self::Seat(kind) => kind.key(),
         }
     }
@@ -648,6 +653,7 @@ impl PagesErrorKind {
             Self::ZeroCount => "Choose how many to buy.",
             Self::CoinMismatch => "Those coins can't be counted together. Ask the table.",
             Self::StoreUnavailable => "The table couldn't save that just now. Nothing changed: try again in a moment.",
+            Self::StoreUnconfirmed => "We couldn't confirm that went through. Check your bag before you try again.",
             Self::Seat(kind) => kind.player_words(),
         }
     }

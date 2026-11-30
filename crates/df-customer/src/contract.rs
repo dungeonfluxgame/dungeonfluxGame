@@ -1288,6 +1288,57 @@ pub async fn two_sign_ins_for_an_address_run_at_once_and_a_third_waits<S: Accoun
     ));
 }
 
+/// With one password attempt left, a check that is already running holds it: a second check is
+/// refused while the first is still verifying, and the first still completes. The first check is
+/// polled once by hand and left suspended, so the order is fixed and no scheduler decides it.
+pub async fn a_data_check_holding_the_last_password_attempt_keeps_it_until_it_ends<
+    S: AccountStore + Clone,
+>(
+    store: S,
+) {
+    use crate::DataProofResult;
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    let harness = Harness::start(store).await;
+    let (caller, _) = harness.verified_account("robin@example.test").await;
+    // Four wrong passwords: one attempt left before the ceiling of five.
+    for _ in 0..4 {
+        let result = harness
+            .service
+            .verify_data_proof(&caller, crate::Reauthentication::Password("wrong words here!"))
+            .await
+            .unwrap();
+        assert!(matches!(result, DataProofResult::NotReauthenticated));
+    }
+    let mut first = Box::pin(
+        harness
+            .service
+            .verify_data_proof(&caller, crate::Reauthentication::Password(PASSWORD)),
+    );
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(
+        first.as_mut().poll(&mut context).is_pending(),
+        "the check is suspended while the password is hashed"
+    );
+    let second = harness
+        .service
+        .verify_data_proof(&caller, crate::Reauthentication::Password(PASSWORD))
+        .await
+        .unwrap();
+    assert!(matches!(second, DataProofResult::Throttled));
+    let first = first.await.unwrap();
+    assert!(matches!(first, DataProofResult::Verified(_)));
+    // The right password gave its attempt back: another check may run.
+    let third = harness
+        .service
+        .verify_data_proof(&caller, crate::Reauthentication::Password(PASSWORD))
+        .await
+        .unwrap();
+    assert!(matches!(third, DataProofResult::Verified(_)));
+}
+
 pub async fn a_pass_closes_out_a_bounded_batch_and_the_next_pass_continues<
     S: AccountStore + Clone,
 >(
@@ -1724,6 +1775,7 @@ macro_rules! store_contract_tests {
             a_login_that_read_the_clock_in_the_window_cannot_reopen_a_completing_account,
             closing_needs_a_fresh_proof_within_five_minutes,
             two_sign_ins_for_an_address_run_at_once_and_a_third_waits,
+            a_data_check_holding_the_last_password_attempt_keeps_it_until_it_ends,
             a_pass_closes_out_a_bounded_batch_and_the_next_pass_continues,
             a_provider_failure_keeps_one_account_and_the_pass_goes_on,
             provider_sign_up_takes_the_same_time_for_a_new_and_a_registered_address,

@@ -1381,6 +1381,9 @@ fn every_error_has_its_own_key_a_sentence_and_a_status() {
         InventoryError::NotSaved {
             cause: crate::world::book::WorldCommitError::NotCommitted,
         },
+        InventoryError::InvalidOperation,
+        InventoryError::OperationRequired,
+        InventoryError::OperationReused,
         InventoryError::Stopped,
     ];
     let mut keys: Vec<&str> = errors.iter().map(InventoryError::key).collect();

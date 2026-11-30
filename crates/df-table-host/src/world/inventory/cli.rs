@@ -104,6 +104,16 @@ fn pairs<'a>(words: &'a [String], keys: &[&str]) -> Result<Vec<(&'a str, &'a str
     Ok(taken)
 }
 
+/// The operation id of a change the command line sends: the one it was given (`operation=<id>`, so
+/// a script that sends the same change again keeps it), else one made for this command.
+fn operation_of(taken: &[(&str, &str)]) -> String {
+    value_of(taken, "operation").map_or_else(fresh_operation, str::to_owned)
+}
+
+fn fresh_operation() -> String {
+    format!("cli-{:032x}", crate::engine::fresh_id::random_u128())
+}
+
 fn value_of<'a>(taken: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
     taken
         .iter()
@@ -135,7 +145,7 @@ pub fn parse(words: &[String]) -> Result<InventoryCommand, CommandError> {
             file: PathBuf::from(file),
         }),
         ("add", [owner, item, count, tail @ ..]) => {
-            let taken = pairs(tail, &["name", "look", "use", "price", "why"])?;
+            let taken = pairs(tail, &["name", "look", "use", "price", "why", "operation"])?;
             Ok(InventoryCommand::Add(AddRequest {
                 owner: owner.clone(),
                 item: item.clone(),
@@ -150,6 +160,7 @@ pub fn parse(words: &[String]) -> Result<InventoryCommand, CommandError> {
                     .transpose()?,
                 price_cp: value_of(&taken, "price").map(price_word).transpose()?,
                 why: value_of(&taken, "why").unwrap_or_default().to_owned(),
+                operation: Some(operation_of(&taken)),
             }))
         }
         ("price", [owner, item, price, tail @ ..]) => {
@@ -162,12 +173,13 @@ pub fn parse(words: &[String]) -> Result<InventoryCommand, CommandError> {
             }))
         }
         ("remove" | "consume", [owner, item, count, tail @ ..]) => {
-            let taken = pairs(tail, &["why"])?;
+            let taken = pairs(tail, &["why", "operation"])?;
             let request = TakeRequest {
                 owner: owner.clone(),
                 item: item.clone(),
                 count: count_word(count)?,
                 why: value_of(&taken, "why").unwrap_or_default().to_owned(),
+                operation: Some(operation_of(&taken)),
             };
             Ok(if verb == "remove" {
                 InventoryCommand::Remove(request)
@@ -187,11 +199,11 @@ pub fn parse(words: &[String]) -> Result<InventoryCommand, CommandError> {
                 item: item.clone(),
                 count: count_word(count)?,
                 why: value_of(&taken, "why").unwrap_or_default().to_owned(),
-                operation: value_of(&taken, "operation").map(str::to_owned),
+                operation: Some(operation_of(&taken)),
             }))
         }
         ("pay", [from, to, amount, tail @ ..]) => {
-            let taken = pairs(tail, &["why"])?;
+            let taken = pairs(tail, &["why", "operation"])?;
             Ok(InventoryCommand::Pay(PayRequest {
                 from: from.clone(),
                 to: to.clone(),
@@ -199,6 +211,7 @@ pub fn parse(words: &[String]) -> Result<InventoryCommand, CommandError> {
                     .parse::<u64>()
                     .map_err(|_| bad_choice("cp", amount, "a whole number of copper pieces"))?,
                 why: value_of(&taken, "why").unwrap_or_default().to_owned(),
+                operation: Some(operation_of(&taken)),
             }))
         }
         ("till", [owner]) => Ok(InventoryCommand::Till(TillRequest {
@@ -351,7 +364,11 @@ pub async fn run(port: u16, command: InventoryCommand) -> Result<String, DevErro
             post(
                 port,
                 path::INVENTORY_BATCH,
-                &BatchRequest { owner, changes },
+                &BatchRequest {
+                    owner,
+                    changes,
+                    operation: Some(fresh_operation()),
+                },
             )
             .await
         }

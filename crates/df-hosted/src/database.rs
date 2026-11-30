@@ -100,17 +100,26 @@ static MIGRATION_LOCK: Mutex<()> = Mutex::const_new(());
 /// `finance::DEFAULT_CUSTOMER_PRICES`, a path relative to the working directory.
 #[cfg(test)]
 pub(crate) async fn migrate(connection: &mut Connection) -> Result<(), DatabaseError> {
-    // The tests exercise purchases and funding, which need an approved price version; the repository
-    // catalog is not approved yet, so they publish an approved copy of it.
-    let approved = std::fs::read_to_string(crate::finance::DEFAULT_CUSTOMER_PRICES)
-        .map_err(|_| DatabaseError::Connect)?
-        .replacen("\"approved\": false", "\"approved\": true", 1);
-    let path = std::env::temp_dir().join(format!(
-        "df-hosted-approved-prices-{}.json",
-        std::process::id()
-    ));
-    std::fs::write(&path, approved).map_err(|_| DatabaseError::Connect)?;
-    migrate_with_prices(connection, &path).await
+    migrate_with_prices(connection, approved_test_catalog()).await
+}
+
+/// Test builds only: an approved copy of the repository customer price file. The tests exercise
+/// purchases and funding, which need an approved price version, and the repository catalog is not
+/// approved yet. Written once per process, so concurrent tests never read a half-written file.
+#[cfg(test)]
+pub(crate) fn approved_test_catalog() -> &'static std::path::Path {
+    static APPROVED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    APPROVED.get_or_init(|| {
+        let approved = std::fs::read_to_string(crate::finance::DEFAULT_CUSTOMER_PRICES)
+            .expect("the repository customer price file")
+            .replacen("\"approved\": false", "\"approved\": true", 1);
+        let path = std::env::temp_dir().join(format!(
+            "df-hosted-approved-prices-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, approved).expect("the approved test catalog");
+        path
+    })
 }
 
 /// Applies the hosted migrations, then publishes the customer prices read from `prices` (found by
@@ -393,7 +402,23 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
         include_str!("../../df-persistence/migrations/0079_portal_runtime_account_reads.sql"),
     ),
     (
+        81,
+        include_str!("../../df-persistence/migrations/0081_session_pace.sql"),
+    ),
+    (
+        82,
+        include_str!("../../df-persistence/migrations/0082_campaign_settings_operation.sql"),
+    ),
+    (
+        83,
+        include_str!("../../df-persistence/migrations/0083_portal_runtime_session_lifecycle.sql"),
+    ),
+    (
         80,
         include_str!("../../df-persistence/migrations/0080_held_back_balance.sql"),
     ),
 ];
+
+#[cfg(test)]
+#[path = "database_deploy_tests.rs"]
+mod deploy_tests;

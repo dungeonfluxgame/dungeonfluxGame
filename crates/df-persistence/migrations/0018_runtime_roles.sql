@@ -4,9 +4,16 @@
 -- security or owns a table it uses at runtime; the directory tables and functions belong to
 -- the NOLOGIN definer role.
 
+-- Role and database-level statements run only where the migrator may run them (a superuser, as in
+-- development and the test harnesses). A production migrator (`df_migrator`, NOSUPERUSER
+-- NOCREATEROLE) skips them: the administrator's bootstrap (`deploy/db/create-roles.sh`) has
+-- already created these roles with exactly these attributes, made the migrator a member of the
+-- definer, and applied the database grants and role defaults below (#1974 round 5). A database
+-- that already recorded this migration is unaffected.
 DO $$
 DECLARE
     v_role text;
+    v_superuser boolean := (SELECT rolsuper FROM pg_roles WHERE rolname = current_user);
 BEGIN
     FOREACH v_role IN ARRAY ARRAY['df_runtime_definer', 'df_control', 'df_runner',
         'df_campaign_runtime', 'df_egress', 'df_story_maintenance', 'df_finance',
@@ -15,11 +22,13 @@ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
             EXECUTE format('CREATE ROLE %I NOLOGIN', v_role);
         END IF;
-        EXECUTE format('ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
-            v_role);
-        -- The definer owns every directory object and bypasses nothing: it never logs in.
-        IF v_role = 'df_runtime_definer' THEN
-            EXECUTE format('ALTER ROLE %I NOLOGIN', v_role);
+        IF v_superuser THEN
+            EXECUTE format('ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
+                v_role);
+            -- The definer owns every directory object and bypasses nothing: it never logs in.
+            IF v_role = 'df_runtime_definer' THEN
+                EXECUTE format('ALTER ROLE %I NOLOGIN', v_role);
+            END IF;
         END IF;
     END LOOP;
     -- Needed for the ownership transfers below when the migrator is not a superuser; revoked
@@ -28,30 +37,38 @@ BEGIN
         EXECUTE format('GRANT df_runtime_definer TO %I', current_user);
         PERFORM set_config('df.granted_definer_membership', 'yes', true);
     END IF;
-    EXECUTE format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', current_database());
-    EXECUTE format('REVOKE TEMP ON DATABASE %I FROM df_control, df_runner, df_campaign_runtime, '
-        'df_egress, df_story_maintenance, df_finance, df_finance_replay, df_importer, '
-        'df_runtime_definer', current_database());
-    EXECUTE format('GRANT CONNECT ON DATABASE %I TO df_control, df_runner, df_campaign_runtime, '
-        'df_egress, df_story_maintenance, df_finance, df_finance_replay, df_importer', current_database());
-    -- The definer may terminate backends that hold the service lock when it halts or restores
-    -- the service (acquire_exclusive_service_lock); no other role holds the privilege.
-    EXECUTE 'GRANT pg_signal_backend TO df_runtime_definer';
+    IF v_superuser THEN
+        EXECUTE format('REVOKE TEMP ON DATABASE %I FROM PUBLIC', current_database());
+        EXECUTE format('REVOKE TEMP ON DATABASE %I FROM df_control, df_runner, df_campaign_runtime, '
+            'df_egress, df_story_maintenance, df_finance, df_finance_replay, df_importer, '
+            'df_runtime_definer', current_database());
+        EXECUTE format('GRANT CONNECT ON DATABASE %I TO df_control, df_runner, df_campaign_runtime, '
+            'df_egress, df_story_maintenance, df_finance, df_finance_replay, df_importer', current_database());
+        -- The definer may terminate backends that hold the service lock when it halts or restores
+        -- the service (acquire_exclusive_service_lock); no other role holds the privilege.
+        EXECUTE 'GRANT pg_signal_backend TO df_runtime_definer';
+    END IF;
 END $$;
 
 -- Every role that takes the shared service lock lets go of an idle transaction in 5 seconds,
 -- so one stuck transaction cannot hold a halt, and all fenced work behind it, for long (6.1).
-ALTER ROLE df_campaign_runtime SET statement_timeout = '30s';
-ALTER ROLE df_campaign_runtime SET idle_in_transaction_session_timeout = '5s';
-ALTER ROLE df_control SET statement_timeout = '30s';
-ALTER ROLE df_control SET idle_in_transaction_session_timeout = '5s';
-ALTER ROLE df_runner SET statement_timeout = '10s';
-ALTER ROLE df_runner SET idle_in_transaction_session_timeout = '5s';
-ALTER ROLE df_egress SET statement_timeout = '30s';
-ALTER ROLE df_egress SET idle_in_transaction_session_timeout = '5s';
-ALTER ROLE df_finance SET idle_in_transaction_session_timeout = '5s';
-ALTER ROLE df_finance_replay SET idle_in_transaction_session_timeout = '5s';
-ALTER ROLE df_control CONNECTION LIMIT 24;
+-- (Role defaults: a superuser migrator sets them; production's bootstrap sets the same values.)
+DO $$
+BEGIN
+    IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        ALTER ROLE df_campaign_runtime SET statement_timeout = '30s';
+        ALTER ROLE df_campaign_runtime SET idle_in_transaction_session_timeout = '5s';
+        ALTER ROLE df_control SET statement_timeout = '30s';
+        ALTER ROLE df_control SET idle_in_transaction_session_timeout = '5s';
+        ALTER ROLE df_runner SET statement_timeout = '10s';
+        ALTER ROLE df_runner SET idle_in_transaction_session_timeout = '5s';
+        ALTER ROLE df_egress SET statement_timeout = '30s';
+        ALTER ROLE df_egress SET idle_in_transaction_session_timeout = '5s';
+        ALTER ROLE df_finance SET idle_in_transaction_session_timeout = '5s';
+        ALTER ROLE df_finance_replay SET idle_in_transaction_session_timeout = '5s';
+        ALTER ROLE df_control CONNECTION LIMIT 24;
+    END IF;
+END $$;
 
 -- Row security. The directory tables carry one policy for the definer role, because FORCE
 -- applies to table owners; placement_secrets has none and is granted to nobody, so the scope

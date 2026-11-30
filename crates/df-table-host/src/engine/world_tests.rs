@@ -364,3 +364,55 @@ async fn a_change_made_for_a_seat_that_is_held_revoked_or_paused_before_the_comm
         "only the first name was kept"
     );
 }
+
+#[tokio::test]
+async fn a_commit_whose_answer_was_lost_is_unconfirmed_and_the_same_operation_resolves_it() {
+    use crate::world::document::{OperationKey, Replay};
+    let rig = rig_with(RigOptions {
+        script: vec![ScriptedCommit::Lands],
+        ..RigOptions::default()
+    });
+    let book = rig.handle.world().clone();
+    let key = OperationKey::new("op-1", "name", &"http", &"Mara").expect("a key");
+    let delta = WorldDelta::name("Mara").then(WorldDelta::operation(
+        key.id(),
+        key.request(),
+        serde_json::json!("done"),
+    ));
+
+    // The head moved and the answer never came: the owner ends, and the change is not "refused".
+    let answered = committed(&book, delta).await;
+
+    assert_eq!(answered, Err(WorldCommitError::Unconfirmed));
+    assert_eq!(
+        WorldCommitError::Unconfirmed.status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    let store = Arc::clone(&rig.store);
+    drop(rig);
+    let mut restarted = None;
+    for _ in 0..500 {
+        match super::fixtures::story_rig_on(Arc::clone(&store)) {
+            Err(super::setup::EngineStartError::Store(super::commit::RestoreError::Locked)) => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            other => {
+                restarted = Some(other.expect("the store opens over the head that moved"));
+                break;
+            }
+        }
+    }
+    let restarted = restarted.expect("the lock was released");
+
+    let world = restarted.handle.world().snapshot();
+    assert!(world.names.contains("Mara"), "the change was in the head");
+    assert!(
+        matches!(world.replay(&key), Replay::Done(_)),
+        "the same operation id is answered from the first, not applied again"
+    );
+    let other = OperationKey::new("op-1", "name", &"http", &"Aldric").expect("a key");
+    assert!(
+        matches!(world.replay(&other), Replay::Reused),
+        "the same id for another request is never the old answer"
+    );
+}

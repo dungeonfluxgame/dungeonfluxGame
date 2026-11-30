@@ -146,14 +146,12 @@ pub(super) async fn set_pace<S: AccountStore, M: EmailSender, P: Ports>(
 ) -> ApiResult<FundingView> {
     let campaign = ids::campaign(&body.campaign_id)?;
     let operation = ids::operation(&body.operation)?;
-    let targets = state
+    // The target is looked up for itself, never found in the bounded list shown on the page.
+    let target = state
         .ports
         .campaigns()
-        .funding_targets(caller.account.id)
-        .await?;
-    let target = targets
-        .iter()
-        .find(|target| target.campaign == campaign)
+        .funding_target_of_campaign(caller.account.id, campaign)
+        .await?
         .ok_or_else(|| ApiFailure::of(ErrorCode::NotFound))?;
     if !target.can_choose_pace {
         return Err(ApiFailure::of(ErrorCode::Forbidden));
@@ -172,6 +170,11 @@ pub(super) async fn set_pace<S: AccountStore, M: EmailSender, P: Ports>(
             operation,
         )
         .await?;
+    let targets = state
+        .ports
+        .campaigns()
+        .funding_targets(caller.account.id)
+        .await?;
     reply(funding_view(&state, caller.account.id, &targets).await?)
 }
 
@@ -183,21 +186,26 @@ pub(super) async fn allocate<S: AccountStore, M: EmailSender, P: Ports>(
     require_verified(&caller)?;
     let session = ids::session(&body.session_id)?;
     let operation = ids::operation(&body.operation)?;
-    let targets = state
-        .ports
-        .campaigns()
-        .funding_targets(caller.account.id)
-        .await?;
     if !body.consents_to_host_spending {
         return Err(refused(Refusal::ConsentRequired));
     }
     if body.amount_cents == 0 {
         return Err(refused(Refusal::AmountOutOfRange));
     }
-    if !targets
-        .iter()
-        .any(|target| target.live_session == Some(session))
-    {
+    // Whether the account may add to this table is decided for the table itself, never from the
+    // bounded list shown on the page.
+    let eligible = state
+        .ports
+        .campaigns()
+        .funding_target_of_session(caller.account.id, session)
+        .await?
+        .is_some();
+    let targets = state
+        .ports
+        .campaigns()
+        .funding_targets(caller.account.id)
+        .await?;
+    if !eligible {
         // The table is no longer one the account can add to (it ended, or the account left). A
         // retry of a request that already moved credit still gets its original answer: the
         // operation is looked up before the target is refused; anything else is a missing table.
@@ -433,7 +441,7 @@ pub(super) async fn account_stats<S: AccountStore, M: EmailSender, P: Ports>(
         .map(|row| seconds_since(row, month_start_ms))
         .sum();
     stats.average_spend_per_table_hour_micro_dollars = stats
-        .spent_lifetime_micro_dollars
+        .spent_at_tables_micro_dollars
         .saturating_mul(3600)
         .checked_div(stats.played_seconds_total)
         .unwrap_or(0);

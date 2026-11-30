@@ -742,7 +742,11 @@ pub struct AccountStats {
     pub assets_generated: u64,
     pub spent_this_month_micro_dollars: u64,
     pub spent_lifetime_micro_dollars: u64,
-    /// Lifetime spend divided by total table-hours; zero when nothing was played.
+    /// The part of the lifetime spend that was spent at tables (time and what the table's
+    /// requests cost), not on things made for the account itself such as a hero's portrait.
+    #[serde(default)]
+    pub spent_at_tables_micro_dollars: u64,
+    /// Table spend divided by total table-hours; zero when nothing was played.
     pub average_spend_per_table_hour_micro_dollars: u64,
 }
 

@@ -80,7 +80,7 @@ pub use self::bag::{
     standard_coin_of,
 };
 pub(crate) use self::bag::{
-    bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins, gain_coins,
+    bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins,
     gain_starting_coins, purse_of, receive, shop_view, shop_view_in,
 };
 pub(crate) use self::bag::{capacity_of, coin_of};
@@ -88,6 +88,7 @@ pub use self::request::InventoryError;
 use self::routes::{record_changed, record_refused};
 pub use self::screen::follow_judged;
 use crate::engine::fence::FenceClaim;
+use crate::world::document::OperationKey;
 use crate::state::AppState;
 
 #[cfg(test)]
@@ -1437,15 +1438,18 @@ pub fn take_judged_changes(
 /// whole: each change one `WORLD inventory_changed` line, a refusal one `WORLD refused
 /// verb=inventory_bag` line. `claim` is the seat's fence claim, checked again where the change is
 /// committed (none for a change no seat made).
-pub fn change_own(
+pub(crate) fn change_own(
     app: &AppState,
     owner: &str,
     change: InventoryChange,
-    claim: Option<FenceClaim>,
+    (claim, operation): (Option<FenceClaim>, Option<OperationKey>),
 ) -> Result<Vec<InventoryApplied>, InventoryError> {
     let book = store::inventory_book_claimed(app, claim);
-    match operations::change(&book, owner, &[change], None, None) {
-        Ok(changed) => {
+    match operations::change_keyed(&book, operation.as_ref(), owner, &[change], None, None) {
+        // A repeat of a change already applied answers what it changed and records nothing.
+        Ok(once) if once.replayed => Ok(once.value.applied),
+        Ok(once) => {
+            let changed = once.value;
             record_changed(app, &changed);
             Ok(changed.applied)
         }
@@ -1460,12 +1464,12 @@ pub fn change_own(
 /// of the place they are at, as a line that leaves it there does: it lies there to be picked back
 /// up. With no active place it is only gone from the bag. Taken or refused whole, as
 /// [`change_own`]; each thing left is one `INVENTORY left` line.
-pub fn drop_own(
+pub(crate) fn drop_own(
     app: &AppState,
     owner: &str,
     item: &str,
     count: u64,
-    claim: Option<FenceClaim>,
+    (claim, operation): (Option<FenceClaim>, Option<OperationKey>),
 ) -> Result<Vec<InventoryApplied>, InventoryError> {
     let book = store::inventory_book_claimed(app, claim);
     let change = InventoryChange::Remove {
@@ -1484,8 +1488,10 @@ pub fn drop_own(
         left: &left,
         picked: &[],
     });
-    match operations::change(&book, owner, &[change], None, moves) {
-        Ok(changed) => {
+    match operations::change_keyed(&book, operation.as_ref(), owner, &[change], None, moves) {
+        Ok(once) if once.replayed => Ok(once.value.applied),
+        Ok(once) => {
+            let changed = once.value;
             record_changed(app, &changed);
             if place.is_some() {
                 record_left(app, owner, &left, place.as_deref());

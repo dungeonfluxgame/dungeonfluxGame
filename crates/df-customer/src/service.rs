@@ -26,7 +26,7 @@ use crate::{
     ports::{AccountStore, EmailSender, StoreError, StoreResult},
     provider::{IdentityFailure, IdentitySource},
     records::{AccountEvent, DeviceLabel},
-    throttle::{Subject, ThrottleScope, Throttles},
+    throttle::{AttemptToken, Subject, ThrottleScope, Throttles},
     tokens::RandomUnavailable,
     tunables::Tunables,
 };
@@ -357,9 +357,33 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         self.record_throttle(scope, decision)
     }
 
-    /// Gives back the attempt `admit` counted (see `Throttles::refund`).
-    pub(crate) fn refund_attempt(&self, scope: ThrottleScope, subject: Subject<'_>) {
-        self.shared.throttles.refund(scope, subject);
+    /// Counts one attempt like `admit`, and keeps the token that can give exactly that attempt
+    /// back (`None` when throttled).
+    pub(crate) fn reserve_attempt(
+        &self,
+        scope: ThrottleScope,
+        subject: Subject<'_>,
+    ) -> Option<AttemptToken> {
+        let policy = self.shared.tunables.policy(scope);
+        match self
+            .shared
+            .throttles
+            .reserve(scope, subject, policy, self.now_ms())
+        {
+            Ok(token) => {
+                self.record_throttle(scope, ThrottleDecision::Allowed);
+                Some(token)
+            }
+            Err(decision) => {
+                self.record_throttle(scope, decision);
+                None
+            }
+        }
+    }
+
+    /// Gives back the attempt `reserve_attempt` counted (see `Throttles::refund`).
+    pub(crate) fn refund_attempt(&self, token: AttemptToken) {
+        self.shared.throttles.refund(token);
     }
 
     pub(crate) fn count_failure(&self, scope: ThrottleScope, subject: Subject<'_>) {

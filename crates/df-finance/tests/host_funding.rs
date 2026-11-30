@@ -1205,3 +1205,162 @@ fn fundingwire_cancel_releases_a_contributors_allocation_as_well_as_the_hosts() 
         fixture.finish().await;
     });
 }
+
+#[test]
+fn fundingwire_cancel_and_a_contributors_allocate_never_wait_on_each_other() {
+    use df_finance::customer_reads::{AllocateError, AllocateOutcome};
+    support::run(async {
+        let mut fixture = Fixture::new(2 * HOUR).await;
+        fixture.consent().await;
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
+            .await
+            .unwrap();
+        let (admin, admin_driver) = connect(&fixture.database).await;
+        let contributor = PayerId::from_array([0x35; 16]);
+        admin
+            .execute(
+                "INSERT INTO accounts.account VALUES ($1,'active')",
+                &[&contributor.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
+        admin
+            .execute(
+                "INSERT INTO campaigns.campaign_member VALUES ($1,$2,'player','active')",
+                &[
+                    &CAMPAIGN.as_bytes().as_slice(),
+                    &contributor.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .unwrap();
+        let mut service = fixture.service(501, now() + 1).await;
+        service
+            .apply_purchase(PurchaseCommand {
+                payer: contributor,
+                processor: "fake",
+                payment_ref: "contributor-credit-2",
+                currency: df_commerce::ledger::CurrencyTag::USD,
+                amount_micro_dollars: HOUR,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            service
+                .allocate_at_session_policy(
+                    contributor,
+                    SESSION,
+                    OperationKey::from_array([0x46; 16]),
+                    HOUR
+                )
+                .await,
+            Ok::<_, AllocateError>(AllocateOutcome::Applied)
+        );
+        // An allocation of the contributor's is part-way through: it holds the payer's row and has
+        // not yet asked for the table's funding row. The close starts now.
+        let (holder, holder_driver) = connect(&fixture.database).await;
+        holder.batch_execute("BEGIN").await.unwrap();
+        holder
+            .query(
+                "SELECT account_id FROM finance.payer WHERE account_id = $1 FOR UPDATE",
+                &[&contributor.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
+        let cancel = tokio::spawn(async move { service.cancel_host_lobby(SESSION, HOST).await });
+        let mut waiting = 0_i64;
+        for _ in 0..200 {
+            waiting = admin
+                .query_one(
+                    "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                     WHERE NOT l.granted AND a.datname = current_database()",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(waiting > 0, "the close waits for the payer's row");
+        // The allocation goes on to the funding row: the close holds no lock the allocation
+        // needs, so this neither waits nor is chosen as a deadlock victim.
+        holder
+            .query(
+                "SELECT session_id FROM finance.session_funding WHERE session_id = $1 FOR UPDATE",
+                &[&SESSION.as_bytes().as_slice()],
+            )
+            .await
+            .expect("no deadlock with the close");
+        holder.batch_execute("COMMIT").await.unwrap();
+        cancel.await.unwrap().expect("the close completes");
+        let returned: i64 = admin
+            .query_one(
+                "SELECT coalesce(sum(b.natural_micro_dollars),0)::bigint \
+                 FROM finance.account_balance b JOIN finance.account_key k USING(key_id) \
+                 WHERE k.payer_account_id=$1 AND k.code IN (2110,2210)",
+                &[&contributor.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(returned, i64::try_from(HOUR).unwrap());
+        for driver in [admin_driver, holder_driver] {
+            driver.abort();
+            let _ = driver.await;
+        }
+        fixture.finish().await;
+    });
+}
+
+#[test]
+fn fundingwire_opening_records_the_pace_and_a_later_campaign_change_does_not_relabel_it() {
+    use df_finance::customer_reads::PinnedPace;
+    support::run(async {
+        let mut fixture = Fixture::new(2 * HOUR).await;
+        fixture.consent().await;
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
+            .await
+            .unwrap();
+        let (admin, admin_driver) = connect(&fixture.database).await;
+        let recorded: String = admin
+            .query_one("SELECT pace FROM finance.session_pace", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(recorded, "story");
+        // The host then makes the campaign's default a custom rate that equals no preset, and
+        // another that equals Story's price: the open table stays what it opened as.
+        admin
+            .batch_execute(&format!(
+                "UPDATE campaigns.campaign SET spend_preset = 'custom', \
+                 custom_hourly_micro_dollars = {HOUR}"
+            ))
+            .await
+            .unwrap();
+        let service = fixture.service(601, now() + 1).await;
+        let pots = service.session_pots(&[SESSION], HOST).await.unwrap();
+        assert_eq!(pots[0].1.pace, PinnedPace::Story);
+        // Opened again, nothing is recorded twice.
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now() + 2)
+            .await
+            .unwrap();
+        let rows: i64 = admin
+            .query_one("SELECT count(*) FROM finance.session_pace", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rows, 1);
+        admin_driver.abort();
+        let _ = admin_driver.await;
+        fixture.finish().await;
+    });
+}

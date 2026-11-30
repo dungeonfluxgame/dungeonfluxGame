@@ -6,7 +6,7 @@ use crate::world::book::{WorldBook, WorldCommitError};
 use crate::world::document::WorldPart;
 use crate::world::memory::MemoryError;
 
-fn prepared(name: &str) -> Prepared {
+fn prepared(name: &str, picture: &str) -> Prepared {
     Prepared {
         owner: "danny".to_owned(),
         name: name.to_owned(),
@@ -15,22 +15,24 @@ fn prepared(name: &str) -> Prepared {
         columns: 1,
         rows: 1,
         sheet: Vec::new(),
+        picture: picture.to_owned(),
         auto_number: None,
         sidecar_before: None,
     }
 }
 
 #[test]
-fn the_compose_that_loses_never_replaces_the_winners_picture() {
+fn the_sidecar_is_committed_only_over_a_picture_that_exists_and_the_loser_never_touches_the_winners() {
     let media = tempfile::tempdir().expect("a library");
     let book = WorldBook::in_memory();
-    std::fs::write(media.path().join("sheet-pending-0.png"), b"winner").unwrap();
-    std::fs::write(media.path().join("sheet-pending-1.png"), b"loser").unwrap();
+    // Each picture is stored under the name its bytes give it, before anything is committed.
+    std::fs::write(media.path().join("sheet-aaaa.png"), b"winner").unwrap();
+    std::fs::write(media.path().join("sheet-bbbb.png"), b"loser").unwrap();
     // Both were planned when the name was free.
-    let (first, second) = (prepared("sheet"), prepared("sheet"));
+    let (first, second) = (prepared("sheet", "sheet-aaaa.png"), prepared("sheet", "sheet-bbbb.png"));
 
-    publish_sheet(media.path(), &book, first, "sheet-pending-0.png").expect("the winner is kept");
-    let lost = publish_sheet(media.path(), &book, second, "sheet-pending-1.png");
+    publish_sheet(media.path(), &book, first).expect("the winner is kept");
+    let lost = publish_sheet(media.path(), &book, second);
 
     assert_eq!(
         lost.err(),
@@ -40,16 +42,30 @@ fn the_compose_that_loses_never_replaces_the_winners_picture() {
             }
         })
     );
+    let kept = &book.snapshot().galleries["sheet"];
+    assert_eq!(kept.picture, "sheet-aaaa.png");
     assert_eq!(
-        std::fs::read(media.path().join("sheet.png")).unwrap(),
-        b"winner"
+        std::fs::read(media.path().join(&kept.picture)).unwrap(),
+        b"winner",
+        "the metadata points at a file that exists, with the winner's bytes"
     );
+    assert!(!media.path().join("sheet-bbbb.png").exists(), "the loser's picture is removed");
+}
+
+#[test]
+fn a_loser_with_the_winners_very_picture_leaves_it_in_place() {
+    let media = tempfile::tempdir().expect("a library");
+    let book = WorldBook::in_memory();
+    std::fs::write(media.path().join("sheet-aaaa.png"), b"same bytes").unwrap();
+    publish_sheet(media.path(), &book, prepared("sheet", "sheet-aaaa.png")).expect("kept");
+
+    let lost = publish_sheet(media.path(), &book, prepared("sheet", "sheet-aaaa.png"));
+
+    assert!(lost.is_err());
     assert!(
-        !media.path().join("sheet-pending-1.png").exists(),
-        "the loser's pending picture is removed"
+        media.path().join("sheet-aaaa.png").exists(),
+        "the world names it: it is never removed"
     );
-    assert!(!media.path().join("sheet-pending-0.png").exists());
-    assert!(book.snapshot().galleries.contains_key("sheet"));
 }
 
 #[test]
@@ -57,18 +73,12 @@ fn a_sheet_that_was_not_saved_leaves_no_picture_at_all() {
     let media = tempfile::tempdir().expect("a library");
     // No owner book exists, so a sheet named by its number cannot take the counter.
     let book = WorldBook::in_memory();
-    std::fs::write(media.path().join("gallery-danny-1-pending-0.png"), b"sheet").unwrap();
-    let mut numbered = prepared("gallery-danny-1");
+    std::fs::write(media.path().join("gallery-danny-1-cccc.png"), b"sheet").unwrap();
+    let mut numbered = prepared("gallery-danny-1", "gallery-danny-1-cccc.png");
     numbered.auto_number = Some(1);
 
-    let refused = publish_sheet(
-        media.path(),
-        &book,
-        numbered,
-        "gallery-danny-1-pending-0.png",
-    );
+    let refused = publish_sheet(media.path(), &book, numbered);
 
     assert!(refused.is_err());
-    assert!(!media.path().join("gallery-danny-1.png").exists());
-    assert!(!media.path().join("gallery-danny-1-pending-0.png").exists());
+    assert!(!media.path().join("gallery-danny-1-cccc.png").exists());
 }

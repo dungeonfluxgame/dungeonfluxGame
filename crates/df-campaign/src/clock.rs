@@ -22,8 +22,37 @@ impl Clock for SystemClock {
     }
 }
 
+/// A source of elapsed time that never goes back, whatever happens to the wall clock. Used where
+/// a wall-clock correction must not revive something (replay tracking).
+pub trait MonotonicClock: Send + Sync + 'static {
+    /// Milliseconds since an arbitrary fixed start of this clock.
+    fn elapsed_ms(&self) -> u64;
+}
+
+/// The operating system's monotonic clock, from when it was created.
+pub struct InstantClock(std::time::Instant);
+
+impl InstantClock {
+    /// A clock that reads zero now.
+    pub fn new() -> Self {
+        Self(std::time::Instant::now())
+    }
+}
+
+impl Default for InstantClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MonotonicClock for InstantClock {
+    fn elapsed_ms(&self) -> u64 {
+        saturating_millis(self.0.elapsed())
+    }
+}
+
 #[cfg(any(test, feature = "test-fakes"))]
-pub use fake::FakeClock;
+pub use fake::{FakeClock, FakeMonotonicClock};
 
 #[cfg(any(test, feature = "test-fakes"))]
 mod fake {
@@ -47,6 +76,34 @@ mod fake {
 
         pub fn advance_ms(&self, by_ms: u64) {
             self.0.fetch_add(by_ms, Ordering::SeqCst);
+        }
+    }
+
+    /// A monotonic clock tests move by hand; it only moves forward. Clones share one time.
+    #[derive(Clone)]
+    pub struct FakeMonotonicClock(Arc<AtomicU64>);
+
+    impl FakeMonotonicClock {
+        /// A clock reading zero.
+        pub fn new() -> Self {
+            Self(Arc::new(AtomicU64::new(0)))
+        }
+
+        /// Moves the clock forward.
+        pub fn advance_ms(&self, by_ms: u64) {
+            self.0.fetch_add(by_ms, Ordering::SeqCst);
+        }
+    }
+
+    impl Default for FakeMonotonicClock {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl super::MonotonicClock for FakeMonotonicClock {
+        fn elapsed_ms(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
         }
     }
 

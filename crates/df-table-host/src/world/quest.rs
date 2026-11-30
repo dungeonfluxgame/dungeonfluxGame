@@ -35,7 +35,6 @@ use df_content::world_bible::is_valid_id;
 use df_playground::overlay::{Progress, StoryMark};
 use df_playground::pages::wire::KeptKind;
 use df_playground::scene::SceneChange;
-use df_rules::coins::Denomination;
 use serde::{Deserialize, Serialize};
 
 use super::book::WorldCommitError;
@@ -306,7 +305,14 @@ pub(super) fn accept(
         .filter(|hero| !record.accepted_by.contains(hero))
         .cloned()
         .collect();
-    record.standing = QuestStanding::Accepted;
+    // A quest done stays done: a repeat of an acceptance (a retry, a replay after a restart) is
+    // answered and changes nothing, and new heroes cannot take a quest already completed.
+    if record.standing == QuestStanding::Completed && !newly.is_empty() {
+        return Err(invalid(format!("{id} is completed, not a quest to take")));
+    }
+    if record.standing == QuestStanding::Offered {
+        record.standing = QuestStanding::Accepted;
+    }
     record.accepted_by.extend(newly.iter().cloned());
     Ok((record.quest.clone(), newly))
 }
@@ -336,48 +342,6 @@ pub(super) fn complete(
 pub(super) fn share_of(reward_gp: u64, heroes: usize, position: usize) -> u64 {
     let count = heroes as u64;
     reward_gp / count + if position == 0 { reward_gp % count } else { 0 }
-}
-
-/// Pays `quest`'s advance to `hero` in gold pieces through the inventory's coin gain
-/// (`gain_coins`: into the hero's gold, or a new gold item when the purse holds none; its own
-/// `INVENTORY gain_coins` line, whose why names the giver and the quest). The advance is the
-/// giver's reward paid out, not coins taken from anyone's bag: the giver is the quest's words, no
-/// inventory owner, so no other bag changes.
-async fn pay(app: &AppState, quest: &Quest, hero: &str) -> GoldPaid {
-    let why = format!("a reward advance from {} on {}", quest.giver, quest.title);
-    pay_gp(app, quest, hero, quest.advance_gp, &why).await
-}
-
-/// Pays `gp` gold pieces of `quest` to `hero` for `why`: one `QUEST paid` line, or `QUEST
-/// pay_refused`.
-async fn pay_gp(app: &AppState, quest: &Quest, hero: &str, gp: u64, why: &str) -> GoldPaid {
-    match super::inventory::gain_coins(app, hero, Denomination::Gp, gp, why).await {
-        Ok(applied) => {
-            let item = applied
-                .first()
-                .map_or_else(String::new, |applied| applied.item.clone());
-            app.record_line(format!(
-                "QUEST paid id={} hero={hero} gp={gp} item={item} count={gp}",
-                quest.id
-            ));
-            GoldPaid::Paid {
-                hero: hero.to_owned(),
-                item,
-                count: gp,
-            }
-        }
-        Err(error) => {
-            let reason = error.key().to_owned();
-            app.record_line(format!(
-                "QUEST pay_refused id={} hero={hero} reason={reason}",
-                quest.id
-            ));
-            GoldPaid::Refused {
-                hero: hero.to_owned(),
-                reason,
-            }
-        }
-    }
 }
 
 /// Keeps `quest` in `hero`'s notebook as a note: taken, or `done` (beside the one made when it was
@@ -510,17 +474,8 @@ async fn post_offer(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response 
 async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: QuestAccept = parse_body(&bytes)?;
-        let home = world_directory(&app);
         let heroes = request.heroes.clone();
-        let (_, (quest, newly)) = run_blocking(
-            move || {
-                write_quests(&home, |records| {
-                    accept(records, &request.quest, &request.heroes)
-                })
-            },
-            WorldError::Stopped,
-        )
-        .await?;
+        let (quest, newly, items) = accept_and_pay(&app, &request.quest, &request.heroes).await?;
         let already: Vec<String> = heroes
             .iter()
             .filter(|hero| !newly.contains(hero))
@@ -546,7 +501,16 @@ async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
         let mut noted = Vec::new();
         for hero in &newly {
             if quest.advance_gp > 0 {
-                paid.push(pay(&app, &quest, hero).await);
+                let item = items.get(hero).cloned().unwrap_or_default();
+                app.record_line(format!(
+                    "QUEST paid id={} hero={hero} gp={} item={item} count={}",
+                    quest.id, quest.advance_gp, quest.advance_gp
+                ));
+                paid.push(GoldPaid::Paid {
+                    hero: hero.clone(),
+                    item,
+                    count: quest.advance_gp,
+                });
             }
             if let Some(memory) = note(&app, &quest, hero, false).await {
                 noted.push((hero.clone(), memory));
@@ -563,6 +527,174 @@ async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
     .await;
     answer(&app, "quest_accept", result)
 }
+
+/// What accepting a quest came to: the quest, the heroes who took it now and the item each was
+/// paid the advance into.
+type Accepted = (Quest, Vec<String>, BTreeMap<String, String>);
+
+/// What one try at accepting a quest came to.
+enum StagedAcceptance {
+    Done(Box<Accepted>),
+    /// The heroes who are new to the quest now, one of whom has no capacity asked yet.
+    NeedCapacity(Vec<String>),
+}
+
+/// Accepts the quest `id` for `heroes` and pays each new hero the advance, as ONE committed
+/// change: the hero's place among those who hold the quest and the advance are one delta, so a kill
+/// cannot lose the advance or pay it twice (a repeat finds the hero already holding the quest and
+/// pays nothing). Capacities are asked for the new heroes read now and again under the lock, as
+/// completion does.
+async fn accept_and_pay(
+    app: &Arc<AppState>,
+    id: &str,
+    heroes: &[String],
+) -> Result<Accepted, WorldError> {
+    let mut capacities: BTreeMap<String, df_rules::srd_equipment_prices::Weight> = BTreeMap::new();
+    let mut asked: Vec<String> = heroes_not_holding(app, id, heroes)?;
+    for _ in 0..COMPLETION_ROUNDS {
+        for hero in &asked {
+            if capacities.contains_key(hero) {
+                continue;
+            }
+            let capacity = super::inventory::capacity_of(app, hero)
+                .await
+                .map_err(|error| WorldError::PayoutRefused {
+                    hero: hero.clone(),
+                    reason: error.key().to_owned(),
+                })?;
+            capacities.insert(hero.clone(), capacity);
+        }
+        let (reader, quest_id, taking, known) = (
+            Arc::clone(app),
+            id.to_owned(),
+            heroes.to_vec(),
+            capacities.clone(),
+        );
+        let staged = run_blocking(
+            move || commit_acceptance(&reader, &quest_id, &taking, &known),
+            WorldError::Stopped,
+        )
+        .await?;
+        match staged {
+            StagedAcceptance::Done(done) => return Ok(*done),
+            StagedAcceptance::NeedCapacity(newly) => asked = newly,
+        }
+    }
+    Err(WorldError::NotSaved {
+        cause: WorldCommitError::Conflict {
+            part: WorldPart::Place,
+        },
+    })
+}
+
+/// The heroes of `heroes` who do not hold the quest `id` yet, when it pays an advance (none are
+/// asked for capacity otherwise).
+fn heroes_not_holding(
+    app: &Arc<AppState>,
+    id: &str,
+    heroes: &[String],
+) -> Result<Vec<String>, WorldError> {
+    let records = read_quests(&world_directory(app))?;
+    let record = records
+        .iter()
+        .find(|record| record.quest.id == id)
+        .ok_or_else(|| WorldError::UnknownQuest { id: id.to_owned() })?;
+    if record.quest.advance_gp == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(heroes
+        .iter()
+        .filter(|hero| !record.accepted_by.contains(hero))
+        .cloned()
+        .collect())
+}
+
+/// Accepts and pays in one committed change, from the heroes read under the locks.
+fn commit_acceptance(
+    app: &Arc<AppState>,
+    id: &str,
+    heroes: &[String],
+    known: &BTreeMap<String, df_rules::srd_equipment_prices::Weight>,
+) -> Result<StagedAcceptance, WorldError> {
+    let _world = super::store::WORLD_WRITES.lock();
+    let _inventories = super::inventory::writing();
+    let snapshot = app.world_book().snapshot();
+    let before = (*snapshot.place).clone();
+    let mut state = before.clone();
+    let (quest, newly) = accept(&mut state.quests, id, heroes)?;
+    let paying = quest.advance_gp > 0;
+    if paying && newly.iter().any(|hero| !known.contains_key(hero)) {
+        return Ok(StagedAcceptance::NeedCapacity(newly));
+    }
+    let why = format!("a reward advance from {} on {}", quest.giver, quest.title);
+    let payouts: Vec<(String, u64)> = if paying {
+        newly
+            .iter()
+            .map(|hero| (hero.clone(), quest.advance_gp))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let (expect, puts, items) = plan_payouts(&snapshot, &payouts, known, &why)?;
+    if state == before {
+        return Ok(StagedAcceptance::Done(Box::new((quest, newly, items))));
+    }
+    let mut delta = WorldDelta::place(before, state);
+    if !puts.is_empty() {
+        delta = delta.then(WorldDelta::inventories(expect, puts));
+    }
+    app.world_book()
+        .commit(delta)
+        .map_err(|cause| WorldError::NotSaved { cause })?;
+    Ok(StagedAcceptance::Done(Box::new((quest, newly, items))))
+}
+
+/// What paying each of `payouts` (hero, gold pieces) does to the inventories of `snapshot`: the
+/// inventories each plan read, the ones to put and the item each was paid into. A hero who cannot
+/// be paid refuses the whole.
+fn plan_payouts(
+    snapshot: &super::document::WorldDocument,
+    payouts: &[(String, u64)],
+    known: &BTreeMap<String, df_rules::srd_equipment_prices::Weight>,
+    why: &str,
+) -> Result<PayoutPlan, WorldError> {
+    let (mut expect, mut puts, mut items) = (Vec::new(), Vec::new(), BTreeMap::new());
+    for (hero, gp) in payouts {
+        let refused = |reason: &str| WorldError::PayoutRefused {
+            hero: hero.clone(),
+            reason: reason.to_owned(),
+        };
+        let held = snapshot
+            .inventories
+            .get(hero)
+            .ok_or_else(|| refused("unknown_owner"))?;
+        if *gp == 0 {
+            continue;
+        }
+        let capacity = known
+            .get(hero)
+            .copied()
+            .ok_or_else(|| refused("no_capacity"))?;
+        let (after, applied, _) = super::inventory::plan_gold(held, *gp, why, capacity)
+            .map_err(|error| refused(error.key()))?;
+        items.insert(
+            hero.clone(),
+            applied
+                .first()
+                .map_or_else(String::new, |applied| applied.item.clone()),
+        );
+        expect.push((hero.clone(), Some(held.clone())));
+        puts.push(after);
+    }
+    Ok((expect, puts, items))
+}
+
+/// The inventories each payout read, the ones to put, and the item each hero was paid into.
+type PayoutPlan = (
+    Vec<(String, Option<super::inventory::Inventory>)>,
+    Vec<super::inventory::Inventory>,
+    BTreeMap<String, String>,
+);
 
 /// Completes the quest `id` and pays each hero who holds it their share of the reward, as ONE
 /// committed change: the quest's standing and every hero's gold are one delta, so a refusal (a hero
@@ -649,34 +781,8 @@ fn commit_completion(
     let shares: Vec<u64> = (0..heroes.len())
         .map(|position| share_of(quest.reward_gp, heroes.len(), position))
         .collect();
-    let (mut expect, mut puts, mut items) = (Vec::new(), Vec::new(), BTreeMap::new());
-    for (hero, gp) in heroes.iter().zip(&shares) {
-        let refused = |reason: &str| WorldError::PayoutRefused {
-            hero: hero.clone(),
-            reason: reason.to_owned(),
-        };
-        let held = snapshot
-            .inventories
-            .get(hero)
-            .ok_or_else(|| refused("unknown_owner"))?;
-        if *gp == 0 {
-            continue;
-        }
-        let capacity = known
-            .get(hero)
-            .copied()
-            .ok_or_else(|| refused("no_capacity"))?;
-        let (after, applied, _) = super::inventory::plan_gold(held, *gp, &why, capacity)
-            .map_err(|error| refused(error.key()))?;
-        items.insert(
-            hero.clone(),
-            applied
-                .first()
-                .map_or_else(String::new, |applied| applied.item.clone()),
-        );
-        expect.push((hero.clone(), Some(held.clone())));
-        puts.push(after);
-    }
+    let payouts: Vec<(String, u64)> = heroes.iter().cloned().zip(shares.iter().copied()).collect();
+    let (expect, puts, items) = plan_payouts(&snapshot, &payouts, known, &why)?;
     let mut delta = WorldDelta::place(before, state);
     if !puts.is_empty() {
         delta = delta.then(WorldDelta::inventories(expect, puts));

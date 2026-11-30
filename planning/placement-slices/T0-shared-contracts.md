@@ -58,3 +58,13 @@ Section 13 lists no finding for T0; the decisions below close the gaps T0 found 
 
 Gaps: the canary test against a started host (H1) and the host's use of every refusal (H3) are theirs. `Zeroizing` wipes the owned
 buffers; serde_json's intermediate output buffer when the placer serializes the frame is wiped only through `to_frame`'s `Zeroizing<Vec<u8>>`.
+
+## Round 2 decisions (Sol round 1)
+
+- **Heartbeat body is a secret**: `SealedAnswer.body` is `SecretText`; sealing writes into a `SecretBuffer` (wiped on growth); `Debug` of the envelope prints field names only; no `Clone`.
+- **Strict decoding**: `GrantState::None {}`, `RunState::AwaitingClaim {}` and `Preparing {}` are struct variants, so unknown fields are refused on every tagged variant.
+- **Replay**: the nonce cache never reads the wall clock for expiry. It keeps a monotone estimate of now (highest admitted timestamp plus injected monotonic time); a request more than 30 s behind it is `Stale`. A wall-clock step back cannot revive an evicted request.
+- **Providers (5.1)**: text must be chosen and keyed (exit 65); an unkeyed other medium is unavailable, not a refusal (`key_for`); duplicates refuse the frame (`ProviderConflict`).
+- **Readiness**: `Ended` matches `Ended` only for `End` and `Abandoned`; `StartAborted` never matches. An unclaimed table is never ready.
+- **Symmetry**: `to_frame` runs the reader's checks (version, origin, providers, size); the origin rule is exact (labels, port 1 to 65535).
+- **No third-party type**: `to_frame` returns `SecretBuffer`.

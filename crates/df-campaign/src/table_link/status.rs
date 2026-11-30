@@ -159,14 +159,14 @@ pub enum PauseCause {
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunState {
     /// Booted; the portal has not delivered the owner fence.
-    AwaitingClaim,
+    AwaitingClaim {},
     /// The session-zero lobby; `open` is whether it takes joins.
     Lobby {
         /// Whether the lobby takes joins.
         open: bool,
     },
     /// A Start is being prepared.
-    Preparing,
+    Preparing {},
     /// The run is live.
     Active {
         /// Why play is paused; empty when it is not.
@@ -186,16 +186,20 @@ pub enum RunState {
 }
 
 impl RunState {
-    /// Whether this state is the descriptor's `phase`. `AwaitingClaim` is none of them, so a table
-    /// that has not been claimed is never ready.
+    /// Whether this state is what the portal's `phase` expects. `AwaitingClaim` is none of them,
+    /// so an unclaimed table is never ready. `Ended` matches `SessionPhase::Ended` only for a
+    /// real end of the session (`End`, `Abandoned`): a `StartAborted` head leaves the session open
+    /// and is never taken as ready or as an ended session (`in-host-runner.md` A13).
     pub fn matches(&self, phase: SessionPhase) -> bool {
-        matches!(
-            (self, phase),
+        match (self, phase) {
             (Self::Lobby { .. }, SessionPhase::Lobby)
-                | (Self::Preparing, SessionPhase::Preparing)
-                | (Self::Active { .. }, SessionPhase::Active)
-                | (Self::Ended { .. }, SessionPhase::Ended)
-        )
+            | (Self::Preparing {}, SessionPhase::Preparing)
+            | (Self::Active { .. }, SessionPhase::Active) => true,
+            (Self::Ended { kind, .. }, SessionPhase::Ended) => {
+                matches!(kind, EndKind::End | EndKind::Abandoned)
+            }
+            _ => false,
+        }
     }
 }
 

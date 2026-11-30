@@ -1384,11 +1384,23 @@ mod tests {
     #[test]
     fn customer_prices_are_unapproved_unless_the_catalog_says_approved() {
         let bytes = include_str!("../../../content/customer-prices.json");
-        assert!(!super::CustomerPrices::parse(bytes.as_bytes()).unwrap().approved);
+        assert!(
+            !super::CustomerPrices::parse(bytes.as_bytes())
+                .unwrap()
+                .approved
+        );
         let approved = bytes.replacen("\"approved\": false", "\"approved\": true", 1);
-        assert!(super::CustomerPrices::parse(approved.as_bytes()).unwrap().approved);
+        assert!(
+            super::CustomerPrices::parse(approved.as_bytes())
+                .unwrap()
+                .approved
+        );
         let unmarked = bytes.replacen("\"approved\": false,", "", 1);
-        assert!(!super::CustomerPrices::parse(unmarked.as_bytes()).unwrap().approved);
+        assert!(
+            !super::CustomerPrices::parse(unmarked.as_bytes())
+                .unwrap()
+                .approved
+        );
     }
 
     #[test]

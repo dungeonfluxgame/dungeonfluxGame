@@ -65,20 +65,3 @@ CREATE TABLE hosted.data_action (
     at_ms bigint NOT NULL CHECK (at_ms >= 0)
 );
 CREATE INDEX data_action_account ON hosted.data_action (account_id, at_ms);
-
--- The table-pace changes a host made, by operation id, so a retry of a change that was applied
--- (or superseded by a later one) never applies the old choice over a newer one. `seq` orders the
--- changes of a campaign; `started` is a change not yet marked applied.
-CREATE TABLE hosted.pace_operation (
-    seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
-    account_id bytea NOT NULL CHECK (octet_length(account_id) = 16)
-        REFERENCES accounts.account (account_id) ON DELETE CASCADE,
-    operation_id bytea NOT NULL CHECK (octet_length(operation_id) = 16),
-    campaign_id bytea NOT NULL CHECK (octet_length(campaign_id) = 16),
-    preset text NOT NULL CHECK (preset IN ('story', 'immersive', 'cinematic', 'custom')),
-    custom_hourly_micro_dollars bigint CHECK (custom_hourly_micro_dollars > 0),
-    state text NOT NULL CHECK (state IN ('started', 'applied')),
-    at_ms bigint NOT NULL CHECK (at_ms >= 0),
-    PRIMARY KEY (account_id, operation_id)
-);
-CREATE INDEX pace_operation_campaign ON hosted.pace_operation (campaign_id, seq);

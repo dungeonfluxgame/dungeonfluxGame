@@ -6,8 +6,8 @@ use super::callback::*;
 use super::descriptor::*;
 use super::status::*;
 use super::token::*;
-use super::{PlacementId, SecretText, WireId, WireIdentity};
-use crate::clock::FakeClock;
+use super::{PlacementId, SecretBuffer, SecretText, WireId, WireIdentity};
+use crate::clock::{FakeClock, FakeMonotonicClock};
 use crate::secrets::hex;
 use df_types::{CampaignId, MemberId, OperationId, SessionId, TenantId};
 
@@ -210,37 +210,47 @@ fn the_mac_is_checked_before_anything_the_token_claims() {
 #[test]
 fn changing_any_signed_field_or_the_key_breaks_the_mac() {
     let clock = FakeClock::at(NOW_MS);
+    let mutate = |role: LinkRole, index: usize, replacement: &str| {
+        let text = link_key().mint(&claims(role)).unwrap().as_str().to_owned();
+        let mut fields: Vec<&str> = text.split('.').collect();
+        fields[index] = replacement;
+        fields.join(".")
+    };
+    // Every signed field of a seat grant, then the join epoch and the role of other tokens: each
+    // mutation is well formed, so the only thing wrong with it is the signature.
+    let mutations = [
+        (LinkRole::Seat, 2, "02020202020202020202020202020202"),
+        (LinkRole::Seat, 3, "4"),
+        (LinkRole::Seat, 5, "1800000061"),
+        (LinkRole::Seat, 6, "ffffffffffffffffffffffffffffffff"),
+        (LinkRole::Seat, 7, "03030303030303030303030303030303"),
+        (LinkRole::Join, 4, "8"),
+        (LinkRole::Display, 1, "probe"),
+    ];
+    for (role, index, replacement) in mutations {
+        let variant = mutate(role, index, replacement);
+        assert_eq!(
+            refusal(verify(
+                &variant,
+                LinkRole::from_key(variant.split('.').nth(1).unwrap()).unwrap(),
+                &clock
+            )),
+            TokenCause::BadMac,
+            "{index}: {variant}"
+        );
+    }
     let text = link_key()
         .mint(&claims(LinkRole::Seat))
         .unwrap()
         .as_str()
         .to_owned();
-    let fields: Vec<&str> = text.split('.').collect();
-    let mut variants = Vec::new();
-    for (index, replacement) in [
-        (1, "join"),
-        (3, "4"),
-        (4, "1"),
-        (5, "99999999999"),
-        (6, "ffffffffffffffffffffffffffffffff"),
-        (7, "03030303030303030303030303030303"),
-    ] {
-        let mut changed = fields.clone();
-        changed[index] = replacement;
-        variants.push(changed.join("."));
-    }
     let mut flipped = text.clone();
     flipped.pop();
     flipped.push(if text.ends_with('0') { '1' } else { '0' });
-    variants.push(flipped);
-    for variant in variants {
-        let cause = refusal(verify(&variant, LinkRole::Seat, &clock));
-        // A join token must name no member, so that variant is refused as malformed first.
-        assert!(
-            matches!(cause, TokenCause::BadMac | TokenCause::Malformed),
-            "{variant}: {cause:?}"
-        );
-    }
+    assert_eq!(
+        refusal(verify(&flipped, LinkRole::Seat, &clock)),
+        TokenCause::BadMac
+    );
     let wrong_key = root(1).link_key(&session(1), 4);
     assert_eq!(
         wrong_key
@@ -446,10 +456,72 @@ fn a_status_report_round_trips_and_refuses_unknown_fields() {
         "kind": "start_aborted", "cause": "faulted"
     }))
     .unwrap();
-    assert!(ended.matches(SessionPhase::Ended));
-    assert!(!RunState::AwaitingClaim.matches(SessionPhase::Lobby));
+    // A Start that was aborted leaves the session open: it is not an ended session.
+    assert!(!ended.matches(SessionPhase::Ended));
+    for kind in ["end", "abandoned"] {
+        let real_end: RunState = serde_json::from_value(json!({
+            "state": "ended", "session": hex(&id16(1)), "run_generation": 1,
+            "kind": kind, "cause": "completed"
+        }))
+        .unwrap();
+        assert!(real_end.matches(SessionPhase::Ended));
+        assert!(!real_end.matches(SessionPhase::Active));
+    }
+    assert!(!RunState::AwaitingClaim {}.matches(SessionPhase::Lobby));
     assert!(RunState::Lobby { open: true }.matches(SessionPhase::Lobby));
-    assert!(!RunState::Preparing.matches(SessionPhase::Active));
+    assert!(!RunState::Preparing {}.matches(SessionPhase::Active));
+    assert!(RunState::Preparing {}.matches(SessionPhase::Preparing));
+}
+
+#[test]
+fn every_tagged_variant_refuses_unexpected_fields() {
+    let id = hex(&id16(8));
+    let states = [
+        json!({"state": "awaiting_claim"}),
+        json!({"state": "lobby", "open": true}),
+        json!({"state": "preparing"}),
+        json!({"state": "active", "paused_causes": []}),
+        json!({"state": "ended", "session": hex(&id16(1)), "run_generation": 1,
+            "kind": "end", "cause": "completed"}),
+    ];
+    for state in states {
+        assert!(
+            serde_json::from_value::<RunState>(state.clone()).is_ok(),
+            "{state}"
+        );
+        let mut extra = state.clone();
+        extra["extra"] = json!(1);
+        assert!(
+            serde_json::from_value::<RunState>(extra).is_err(),
+            "{state}"
+        );
+    }
+    let grants = [
+        json!({"state": "none"}),
+        json!({"state": "granted", "id": id}),
+        json!({"state": "activated", "id": id}),
+        json!({"state": "aborted", "id": id}),
+    ];
+    for grant in grants {
+        assert!(
+            serde_json::from_value::<GrantState>(grant.clone()).is_ok(),
+            "{grant}"
+        );
+        let mut extra = grant.clone();
+        extra["extra"] = json!(1);
+        assert!(
+            serde_json::from_value::<GrantState>(extra).is_err(),
+            "{grant}"
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(RunState::Preparing {}).unwrap(),
+        json!({"state": "preparing"})
+    );
+    assert_eq!(
+        serde_json::to_value(GrantState::None {}).unwrap(),
+        json!({"state": "none"})
+    );
 }
 
 // ---- descriptor ------------------------------------------------------------------------------
@@ -526,7 +598,7 @@ fn descriptor() -> StartDescriptor {
 }
 
 fn frame_json() -> Value {
-    serde_json::from_slice(&descriptor().to_frame().unwrap()).unwrap()
+    serde_json::from_slice(descriptor().to_frame().unwrap().as_bytes()).unwrap()
 }
 
 fn refused(frame: &[u8]) -> DescriptorCause {
@@ -538,7 +610,7 @@ fn refused(frame: &[u8]) -> DescriptorCause {
 #[test]
 fn a_descriptor_frame_round_trips_through_stdin_bytes() {
     let frame = descriptor().to_frame().unwrap();
-    let read = StartDescriptor::from_frame(&frame, &expected()).unwrap();
+    let read = StartDescriptor::from_frame(frame.as_bytes(), &expected()).unwrap();
     assert!(read == descriptor());
     assert_eq!(read.link_key, descriptor().link_key);
 }
@@ -821,50 +893,131 @@ fn skew_is_thirty_seconds_either_way() {
     assert_eq!(control_failure(at(NOW_S + 31)), ControlAuthCause::Skewed);
 }
 
+fn cache_of(capacity: usize) -> (ControlNonceCache, FakeMonotonicClock) {
+    let mono = FakeMonotonicClock::new();
+    (
+        ControlNonceCache::new(capacity, Box::new(mono.clone())),
+        mono,
+    )
+}
+
 #[test]
-fn the_nonce_cache_forgets_with_the_window_and_is_bounded() {
+fn the_nonce_cache_is_bounded() {
     let key = control_key();
     let clock = FakeClock::at(NOW_MS);
-    let mut cache = ControlNonceCache::new(2);
-    let signed = |seed: u8, ts: u64| key.sign_request(&request(), ts, &nonce(seed));
-    for seed in [1, 2] {
-        assert!(
-            key.verify_request(
-                signed(seed, NOW_S).as_header_value(),
-                &request(),
-                &clock,
-                &mut cache
-            )
-            .is_ok()
+    let (mut cache, _) = cache_of(2);
+    let mut admit = |seed: u8| {
+        let header = key.sign_request(&request(), NOW_S, &nonce(seed));
+        key.verify_request(header.as_header_value(), &request(), &clock, &mut cache)
+    };
+    assert!(admit(1).is_ok());
+    assert!(admit(2).is_ok());
+    assert_eq!(control_failure(admit(3)), ControlAuthCause::CacheFull);
+    assert_eq!(control_failure(admit(1)), ControlAuthCause::Replayed);
+}
+
+#[test]
+fn a_forged_request_never_occupies_a_cache_slot() {
+    let key = control_key();
+    let clock = FakeClock::at(NOW_MS);
+    let (mut cache, _) = cache_of(1);
+    let mut forged = key
+        .sign_request(&request(), NOW_S, &nonce(4))
+        .as_header_value()
+        .to_owned();
+    forged.pop();
+    forged.push(if forged.ends_with('0') { '1' } else { '0' });
+    for _ in 0..3 {
+        assert_eq!(
+            control_failure(key.verify_request(&forged, &request(), &clock, &mut cache)),
+            ControlAuthCause::BadMac
         );
     }
+    let honest = key.sign_request(&request(), NOW_S, &nonce(5));
+    assert!(
+        key.verify_request(honest.as_header_value(), &request(), &clock, &mut cache)
+            .is_ok()
+    );
+}
+
+#[test]
+fn the_nonce_cache_forgets_as_monotonic_time_passes() {
+    let key = control_key();
+    let clock = FakeClock::at(NOW_MS);
+    let (mut cache, mono) = cache_of(1);
+    let first = key.sign_request(&request(), NOW_S, &nonce(1));
+    assert!(
+        key.verify_request(first.as_header_value(), &request(), &clock, &mut cache)
+            .is_ok()
+    );
+    // Capacity one: a second request fits only once the first has left the window.
+    let second = |ts: u64| key.sign_request(&request(), ts, &nonce(2));
     assert_eq!(
         control_failure(key.verify_request(
-            signed(3, NOW_S).as_header_value(),
+            second(NOW_S).as_header_value(),
             &request(),
             &clock,
             &mut cache
         )),
         ControlAuthCause::CacheFull
     );
-    // A forged request never occupies a slot, and a full cache still answers a replay as one.
-    let mut forged = signed(4, NOW_S).as_header_value().to_owned();
-    forged.pop();
-    forged.push('0');
-    assert_ne!(
-        control_failure(key.verify_request(&forged, &request(), &clock, &mut cache)),
-        ControlAuthCause::Replayed
-    );
-    // After the window the old nonces are gone; the same nonce with a fresh timestamp works.
+    mono.advance_ms(31_000);
     clock.set_ms((NOW_S + 31) * 1_000);
     assert!(
         key.verify_request(
-            signed(1, NOW_S + 31).as_header_value(),
+            second(NOW_S + 31).as_header_value(),
             &request(),
             &clock,
             &mut cache
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn a_wall_clock_step_back_cannot_revive_an_evicted_request() {
+    let key = control_key();
+    let clock = FakeClock::at(NOW_MS);
+    let (mut cache, mono) = cache_of(8);
+    let original = key.sign_request(&request(), NOW_S, &nonce(1));
+    let check = |cache: &mut ControlNonceCache, clock: &FakeClock| {
+        key.verify_request(original.as_header_value(), &request(), clock, cache)
+    };
+    assert!(check(&mut cache, &clock).is_ok());
+    assert_eq!(
+        control_failure(check(&mut cache, &clock)),
+        ControlAuthCause::Replayed
+    );
+    // Sixty-one real seconds pass, then the wall clock is corrected back to inside the request's
+    // window. The entry has aged out, but the monotonic estimate still refuses the replay.
+    mono.advance_ms(61_000);
+    clock.set_ms((NOW_S - 20) * 1_000);
+    assert_eq!(
+        control_failure(check(&mut cache, &clock)),
+        ControlAuthCause::Stale
+    );
+    // The same correction with a forward step first: still refused.
+    clock.set_ms((NOW_S + 3_600) * 1_000);
+    assert_eq!(
+        control_failure(check(&mut cache, &clock)),
+        ControlAuthCause::Skewed
+    );
+    clock.set_ms(NOW_MS);
+    assert_eq!(
+        control_failure(check(&mut cache, &clock)),
+        ControlAuthCause::Stale
+    );
+    // A request signed for the corrected time is still welcome.
+    let fresh = key.sign_request(&request(), NOW_S - 20, &nonce(9));
+    clock.set_ms((NOW_S - 20) * 1_000);
+    assert_eq!(
+        control_failure(key.verify_request(
+            fresh.as_header_value(),
+            &request(),
+            &clock,
+            &mut cache
+        )),
+        ControlAuthCause::Stale
     );
 }
 
@@ -944,7 +1097,8 @@ fn a_sealed_heartbeat_answer_opens_only_for_its_report() {
         ControlAuthCause::BadMac
     );
     let tampered = SealedAnswer {
-        body: sealed.body.replace("\"fence\":12", "\"fence\":13"),
+        body: SecretText::new(sealed.body.expose().replace("\"fence\":12", "\"fence\":13"))
+            .unwrap(),
         mac: sealed.mac.clone(),
     };
     assert_eq!(
@@ -952,7 +1106,7 @@ fn a_sealed_heartbeat_answer_opens_only_for_its_report() {
         ControlAuthCause::BadMac
     );
     let short = SealedAnswer {
-        body: sealed.body.clone(),
+        body: SecretText::new(sealed.body.expose().to_owned()).unwrap(),
         mac: "ab".into(),
     };
     assert_eq!(
@@ -964,7 +1118,7 @@ fn a_sealed_heartbeat_answer_opens_only_for_its_report() {
 #[test]
 fn an_answer_with_an_unknown_field_is_not_a_heartbeat_answer() {
     let mut body: Value =
-        serde_json::from_str(&control_key().seal_answer(&answer(1)).unwrap().body).unwrap();
+        serde_json::from_str(control_key().seal_answer(&answer(1)).unwrap().body.expose()).unwrap();
     body["extra"] = json!(1);
     assert!(serde_json::from_value::<HeartbeatAnswer>(body).is_err());
 }
@@ -1023,4 +1177,195 @@ fn heartbeat_reports_and_calls_are_closed_vocabularies() {
         None
     );
     assert_eq!(PlacementId::from_wire(&"0".repeat(32)), None);
+}
+
+// ---- round 2: secrets in every envelope, providers, symmetric frames --------------------------
+
+#[test]
+fn no_envelope_prints_the_signing_key_the_join_token_or_a_provider_key() {
+    let key = control_key();
+    let sealed = key.seal_answer(&answer(1)).unwrap();
+    let link_hex = hex(link_key().expose());
+    let control_hex = hex(key.expose());
+    let frame = descriptor().to_frame().unwrap();
+    let shown = [
+        format!("{sealed:?}"),
+        format!("{:#?}", sealed),
+        format!("{:?}", answer(1)),
+        format!("{:#?}", answer(1)),
+        format!("{:?}", answer(1).links),
+        format!("{:?}", descriptor()),
+        format!("{:#?}", descriptor()),
+        format!("{:?}", descriptor().providers),
+        format!("{:?}", descriptor().providers.keys),
+        format!("{frame:?}"),
+        format!("{:?}", key.sign_request(&request(), NOW_S, &nonce(1))),
+        format!("{:?}", ControlNonceCache::default()),
+        format!("{:?}", SecretBuffer::new()),
+    ];
+    for text in shown {
+        for secret in [
+            "join-token-text",
+            "sk-canary-123",
+            link_hex.as_str(),
+            control_hex.as_str(),
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+    assert_eq!(format!("{sealed:?}"), "SealedAnswer { body: _, mac: _ }");
+}
+
+#[test]
+fn a_secret_buffer_grows_without_leaving_the_old_allocation_unwiped() {
+    use std::io::Write;
+    let mut buffer = SecretBuffer::new();
+    for _ in 0..1_000 {
+        buffer.write_all(b"0123456789").unwrap();
+    }
+    assert_eq!(buffer.len(), 10_000);
+    assert!(buffer.as_bytes().starts_with(b"0123456789"));
+    assert!(!buffer.is_empty());
+}
+
+fn provider_frame_change(edit: &dyn Fn(&mut Value)) -> Result<StartDescriptor, DescriptorCause> {
+    let mut value = frame_json();
+    edit(&mut value);
+    StartDescriptor::from_frame(&serde_json::to_vec(&value).unwrap(), &expected())
+        .map_err(|error| error.cause)
+}
+
+#[test]
+fn the_text_provider_is_required_and_other_media_only_become_unavailable() {
+    // No selection at all, or a selection without text: exit 65.
+    for edit in [
+        (&|v: &mut Value| {
+            v["providers"] = json!({"selection": [], "keys": []});
+        }) as &dyn Fn(&mut Value),
+        &|v: &mut Value| v["providers"]["selection"] = json!([]),
+        &|v: &mut Value| {
+            v["providers"]["selection"][0]["capability"] = json!("image");
+        },
+        &|v: &mut Value| v["providers"]["keys"] = json!([]),
+        &|v: &mut Value| v["providers"]["keys"][0]["provider"] = json!("other"),
+    ] {
+        let cause = provider_frame_change(edit).unwrap_err();
+        assert_eq!(cause, DescriptorCause::ProviderKeyMissing);
+        assert_eq!(
+            DescriptorError { cause }.exit(),
+            StartExit::ProviderKeyMissing
+        );
+    }
+    // An image provider chosen without a key leaves text working and images unavailable.
+    let read = provider_frame_change(&|v| {
+        v["providers"]["selection"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"capability": "image", "provider": "pictures", "model": "p1"}));
+    })
+    .unwrap();
+    assert!(read.providers.key_for(ProviderCapability::Text).is_some());
+    assert!(read.providers.key_for(ProviderCapability::Image).is_none());
+    assert!(read.providers.key_for(ProviderCapability::Voice).is_none());
+}
+
+#[test]
+fn a_provider_chosen_or_keyed_twice_refuses_the_frame() {
+    let twice = json!({"capability": "text", "provider": "acme", "model": "m2"});
+    assert_eq!(
+        provider_frame_change(&|v| v["providers"]["selection"]
+            .as_array_mut()
+            .unwrap()
+            .push(twice.clone()))
+        .unwrap_err(),
+        DescriptorCause::ProviderConflict
+    );
+    assert_eq!(
+        provider_frame_change(&|v| {
+            let key = v["providers"]["keys"][0].clone();
+            v["providers"]["keys"].as_array_mut().unwrap().push(key);
+        })
+        .unwrap_err(),
+        DescriptorCause::ProviderConflict
+    );
+}
+
+#[test]
+fn to_frame_refuses_what_from_frame_refuses() {
+    let mut old = descriptor();
+    old.version = DESCRIPTOR_VERSION + 1;
+    assert_eq!(
+        old.to_frame().unwrap_err().cause,
+        DescriptorCause::UnsupportedVersion
+    );
+    for origin in [
+        "https://a.example:bogus",
+        "ftp://a.example",
+        "https://a.example/x",
+    ] {
+        let mut bad = descriptor();
+        bad.public_origin = origin.into();
+        assert_eq!(
+            bad.to_frame().unwrap_err().cause,
+            DescriptorCause::InvalidOrigin,
+            "{origin}"
+        );
+    }
+    let mut conflict = descriptor();
+    conflict
+        .providers
+        .selection
+        .push(conflict.providers.selection[0].clone());
+    assert_eq!(
+        conflict.to_frame().unwrap_err().cause,
+        DescriptorCause::ProviderConflict
+    );
+}
+
+#[test]
+fn the_origin_rule_is_exact() {
+    let accepted = [
+        "https://a.example",
+        "http://localhost:7879",
+        "https://0123456789abcdef.tables.example:443",
+        "http://127.0.0.1:65535",
+        "https://a-b.example",
+    ];
+    let refused = [
+        "",
+        "https://",
+        "https://a.example:",
+        "https://a.example:0",
+        "https://a.example:070",
+        "https://a.example:65536",
+        "https://a.example:bogus",
+        "https://a.example:80:80",
+        "https://a.example/",
+        "https://a.example?x",
+        "https://a.example#x",
+        "https://user@a.example",
+        "https://-a.example",
+        "https://a-.example",
+        "https://a..example",
+        "https://a.example.",
+        "https://a b.example",
+        "https://a_b.example",
+        "HTTPS://a.example",
+        "https://[::1]",
+        "a.example",
+    ];
+    for origin in accepted {
+        let mut descriptor = descriptor();
+        descriptor.public_origin = origin.into();
+        assert!(descriptor.to_frame().is_ok(), "{origin}");
+    }
+    for origin in refused {
+        let mut descriptor = descriptor();
+        descriptor.public_origin = origin.into();
+        assert_eq!(
+            descriptor.to_frame().unwrap_err().cause,
+            DescriptorCause::InvalidOrigin,
+            "{origin}"
+        );
+    }
 }

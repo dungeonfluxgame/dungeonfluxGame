@@ -49,8 +49,13 @@ pub enum WorldCommitError {
     NotCommitted,
     /// The store will never take this checkpoint.
     Rejected,
+    /// The change was handed to the owner and its answer never came (the owner or its store
+    /// faulted, or the wait ran out): it may or may not be in the durable head. A caller does not
+    /// call it undone; it sends the same operation id again after the owner is back, which resolves
+    /// it.
+    Unconfirmed,
     /// There is no owner to take the change (none started, or it stopped or faulted), the lane is
-    /// full, or its answer did not come within `WORLD_CHANGE_WAIT`.
+    /// full.
     Unavailable,
 }
 
@@ -70,6 +75,7 @@ impl std::fmt::Display for WorldCommitError {
             Self::Full { .. } => "the campaign keeps no more of these",
             Self::TooLarge => "the campaign's world is too large to change",
             Self::Withheld => "the table is paused or the seat is held",
+            Self::Unconfirmed => "the table could not confirm whether the change was saved",
             Self::Busy => "the table is busy saving; try again",
             Self::NotCommitted => "the store did not take the change",
             Self::Rejected => "the store will never take the change",
@@ -88,7 +94,9 @@ impl WorldCommitError {
             Self::Conflict { .. } => StatusCode::CONFLICT,
             Self::Full { .. } | Self::TooLarge => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Withheld => StatusCode::LOCKED,
-            Self::Busy | Self::NotCommitted | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Busy | Self::NotCommitted | Self::Unavailable | Self::Unconfirmed => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::Rejected => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -100,6 +108,7 @@ impl WorldCommitError {
             Self::Full { .. } => "full",
             Self::TooLarge => "too_large",
             Self::Withheld => "withheld",
+            Self::Unconfirmed => "unconfirmed",
             Self::Busy => "busy",
             Self::NotCommitted => "not_committed",
             Self::Rejected => "rejected",
@@ -219,8 +228,9 @@ impl WorldBook {
         link.send(delta, self.claim.clone(), reply)?;
         match answer.recv_timeout(WORLD_CHANGE_WAIT) {
             Ok(result) => result,
+            // Sent, and no answer: the change may have been committed.
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                Err(WorldCommitError::Unavailable)
+                Err(WorldCommitError::Unconfirmed)
             }
         }
     }

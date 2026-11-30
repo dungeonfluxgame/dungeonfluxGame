@@ -37,7 +37,7 @@ pub mod committer;
 pub mod extras;
 pub mod fence;
 mod format;
-mod fresh_id;
+pub(crate) mod fresh_id;
 pub mod handle;
 pub mod jev;
 mod labels;

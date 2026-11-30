@@ -53,6 +53,10 @@ pub struct AddRequest {
     pub price_cp: Option<u64>,
     #[serde(default)]
     pub why: String,
+    /// Names this change so a retry of it is answered with the first answer and changes nothing a
+    /// second time; the route refuses a request without one.
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 /// `POST /dev/world/inventory/price`: `owner`'s `item` is priced at `price_cp` when it has no
@@ -84,6 +88,9 @@ pub struct TakeRequest {
     pub count: u64,
     #[serde(default)]
     pub why: String,
+    /// Names this change (see `AddRequest::operation`).
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 /// `POST /dev/world/inventory/batch`: several changes to one owner, all taken or none.
@@ -92,6 +99,9 @@ pub struct TakeRequest {
 pub struct BatchRequest {
     pub owner: String,
     pub changes: Vec<InventoryChange>,
+    /// Names this change (see `AddRequest::operation`).
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 /// `POST /dev/world/inventory/transfer`: `count` of `item` from one owner to another, both sides
@@ -121,6 +131,9 @@ pub struct PayRequest {
     pub amount_cp: u64,
     #[serde(default)]
     pub why: String,
+    /// Names this payment (see `AddRequest::operation`).
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 /// `POST /dev/world/inventory/till`: `owner` keeps a till that can make change (a keeper or a
@@ -401,6 +414,10 @@ impl InventoryError {
                     | WorldCommitError::NotCommitted
                     | WorldCommitError::Unavailable,
             } => PagesErrorKind::StoreUnavailable,
+            // Handed to the owner and never answered: it may be in the head.
+            Self::NotSaved {
+                cause: WorldCommitError::Unconfirmed,
+            } => PagesErrorKind::StoreUnconfirmed,
             _ => PagesErrorKind::Inventory,
         }
     }

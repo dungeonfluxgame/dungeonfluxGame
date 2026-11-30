@@ -479,7 +479,7 @@ async fn add_carried(
     let reader = Arc::clone(app);
     let owner = owner.to_owned();
     run_blocking(
-        move || change_own(&reader, &owner, change, None).map(|_| ()),
+        move || change_own(&reader, &owner, change, (None, None)).map(|_| ()),
         InventoryError::Stopped,
     )
     .await

@@ -332,6 +332,12 @@ async fn open(
         }),
     )
     .await?;
+    // The pace the table opens at, from the campaign's setting at this moment, kept with the funding.
+    tx.execute(
+        "SELECT finance.record_session_pace($1)",
+        &[&session.as_bytes().as_slice()],
+    )
+    .await?;
     let mut raw = snapshot(
         &tx,
         "allocate",
@@ -407,13 +413,46 @@ async fn cancel_lobby(
     close_with(client, session, now_ms, Some(host)).await
 }
 
+/// How many times a close starts again when an allocation was posted between its first look at the
+/// table's payers and its lock on the table.
+const CLOSE_ATTEMPTS: usize = 4;
+
 async fn close_with(
     client: &mut Client,
     session: SessionKey,
     now_ms: i64,
     ending_host: Option<PayerId>,
 ) -> Result<(), Error> {
+    for _ in 0..CLOSE_ATTEMPTS {
+        if close_once(client, session, now_ms, ending_host).await? {
+            return Ok(());
+        }
+    }
+    Err(Error::Finance(FinanceError::Stale))
+}
+
+/// One try at closing; `false` when a new allocation appeared after the payers were locked, so the
+/// close must start again with that payer locked too.
+///
+/// Lock order: the table's flight lock, then every allocating payer's row in payer order
+/// (`finance.lock_close_payers`), before anything else. Allocating takes a payer's row and then the
+/// table's funding row, so a close that took the funding row first could wait for a payer row an
+/// allocation holds while that allocation waits for the funding row.
+async fn close_once(
+    client: &mut Client,
+    session: SessionKey,
+    now_ms: i64,
+    ending_host: Option<PayerId>,
+) -> Result<bool, Error> {
     let tx = client.transaction().await?;
+    let mut locked: Vec<Vec<u8>> = tx
+        .query_one(
+            "SELECT finance.lock_close_payers($1)",
+            &[&session.as_bytes().as_slice()],
+        )
+        .await?
+        .try_get(0)?;
+    locked.sort();
     if let Some(host) = ending_host {
         let ended: bool = tx
             .query_one(
@@ -454,6 +493,14 @@ async fn close_with(
             &[&session.as_bytes().as_slice()],
         )
         .await?;
+    let found: Vec<Vec<u8>> = allocations
+        .iter()
+        .map(|row| row.try_get(0))
+        .collect::<Result<_, _>>()?;
+    if found != locked {
+        tx.rollback().await?;
+        return Ok(false);
+    }
     for row in allocations {
         let payer_bytes: Vec<u8> = row.try_get(0)?;
         let allocation_id: Vec<u8> = row.try_get(1)?;
@@ -499,7 +546,7 @@ async fn close_with(
     )
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Publishes a customer price version with a fixed effective date and replay identity.

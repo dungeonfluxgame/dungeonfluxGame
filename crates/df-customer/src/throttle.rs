@@ -68,6 +68,14 @@ struct Key {
     digest: [u8; 16],
 }
 
+/// One attempt counted by `Throttles::reserve`, tied to the exact window it was counted in. Not
+/// `Copy`: a refund consumes it, so an attempt is given back at most once.
+#[derive(Debug)]
+pub struct AttemptToken {
+    key: Key,
+    window_started_at_ms: u64,
+}
+
 pub struct Throttles {
     key: [u8; 32],
     windows: Mutex<HashMap<Key, Window>>,
@@ -191,25 +199,46 @@ impl Throttles {
         policy: ThrottlePolicy,
         now_ms: u64,
     ) -> ThrottleDecision {
+        match self.reserve(scope, subject, policy, now_ms) {
+            Ok(_) => ThrottleDecision::Allowed,
+            Err(decision) => decision,
+        }
+    }
+
+    /// Like `admit`, and the counted attempt comes back as an `AttemptToken` that can give it back
+    /// later. The error is always `Throttled`.
+    pub fn reserve(
+        &self,
+        scope: ThrottleScope,
+        subject: Subject<'_>,
+        policy: ThrottlePolicy,
+        now_ms: u64,
+    ) -> Result<AttemptToken, ThrottleDecision> {
         let key = self.key(scope, subject);
         let mut windows = self.windows();
         let current = windows.get(&key).copied();
         let decision = decide(policy, current, now_ms);
-        if decision == ThrottleDecision::Allowed {
-            let next = counted(policy, current, now_ms);
-            if current.is_none() && windows.len() >= MAXIMUM_TRACKED_KEYS {
-                evict(&mut windows, policy, now_ms);
-            }
-            windows.insert(key, next);
+        if decision != ThrottleDecision::Allowed {
+            return Err(decision);
         }
-        decision
+        let next = counted(policy, current, now_ms);
+        if current.is_none() && windows.len() >= MAXIMUM_TRACKED_KEYS {
+            evict(&mut windows, policy, now_ms);
+        }
+        windows.insert(key, next);
+        Ok(AttemptToken {
+            key,
+            window_started_at_ms: next.started_at_ms,
+        })
     }
 
-    /// Gives back one counted attempt (the one an `admit` took for an attempt that turned out to
-    /// be fine, such as a password that was right).
-    pub fn refund(&self, scope: ThrottleScope, subject: Subject<'_>) {
-        let key = self.key(scope, subject);
-        if let Some(window) = self.windows().get_mut(&key) {
+    /// Gives back the attempt `token` reserved (a password that turned out right). It touches only
+    /// the window the attempt was counted in: when that window has ended and a newer one has begun
+    /// (or the key was evicted), nothing is subtracted from the newer window.
+    pub fn refund(&self, token: AttemptToken) {
+        if let Some(window) = self.windows().get_mut(&token.key)
+            && window.started_at_ms == token.window_started_at_ms
+        {
             window.count = window.count.saturating_sub(1);
         }
     }
@@ -308,9 +337,38 @@ mod tests {
             throttles.admit(scope, subject, POLICY, 0),
             ThrottleDecision::Throttled { .. }
         ));
-        throttles.refund(scope, subject);
+        let other = Subject::Email("b@example.test");
+        let held = throttles.reserve(scope, other, POLICY, 0).unwrap();
+        throttles.reserve(scope, other, POLICY, 0).unwrap();
+        assert!(throttles.reserve(scope, other, POLICY, 0).is_err());
+        throttles.refund(held);
         assert_eq!(
-            throttles.admit(scope, subject, POLICY, 0),
+            throttles.check(scope, other, POLICY, 0),
+            ThrottleDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn a_refund_gives_back_the_attempt_in_its_own_window_and_never_touches_a_newer_one() {
+        let throttles = Throttles::new().unwrap();
+        let subject = Subject::Email("a@example.test");
+        let scope = ThrottleScope::LoginFailuresPerEmail;
+        let old = throttles.reserve(scope, subject, POLICY, 0).unwrap();
+        // The window (60 s) ends; a newer one starts and takes both of its places.
+        let later = 61_000;
+        let first = throttles.reserve(scope, subject, POLICY, later).unwrap();
+        let _second = throttles.reserve(scope, subject, POLICY, later).unwrap();
+        throttles.refund(old);
+        assert!(
+            matches!(
+                throttles.check(scope, subject, POLICY, later),
+                ThrottleDecision::Throttled { .. }
+            ),
+            "the old window's refund must not free a place in the new one"
+        );
+        throttles.refund(first);
+        assert_eq!(
+            throttles.check(scope, subject, POLICY, later),
             ThrottleDecision::Allowed
         );
     }

@@ -142,15 +142,26 @@ REVOKE ALL ON imagery.image_finance_admission_binding FROM PUBLIC;
 -- - USAGE on schemas media and imagery so the role resolves those tables. Finance schema USAGE
 --   arrives through the df_finance membership.
 
+-- Role statements run only when they would change something, so a production migrator
+-- (NOCREATEROLE) passes once the administrator's bootstrap (deploy/db/create-roles.sh) made the role
+-- and its membership (#1974 round 5); a database that recorded this migration is unaffected.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_imagery_admission') THEN
         CREATE ROLE df_imagery_admission NOLOGIN;
     END IF;
-    EXECUTE 'ALTER ROLE df_imagery_admission NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS';
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_imagery_admission' AND (rolsuper OR rolcreatedb
+            OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
+        ALTER ROLE df_imagery_admission NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
 END $$;
 
-GRANT df_finance TO df_imagery_admission;
+DO $$
+BEGIN
+    IF NOT pg_has_role('df_imagery_admission', 'df_finance', 'MEMBER') THEN
+        GRANT df_finance TO df_imagery_admission;
+    END IF;
+END $$;
 
 GRANT USAGE ON SCHEMA media TO df_imagery_admission;
 GRANT USAGE ON SCHEMA imagery TO df_imagery_admission;

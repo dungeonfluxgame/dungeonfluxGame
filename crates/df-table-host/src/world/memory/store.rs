@@ -14,7 +14,9 @@ use crate::blocking::WriteLock;
 use crate::state::AppState;
 use crate::world::book::WorldBook;
 use crate::world::book::WorldCommitError;
-use crate::world::document::{GallerySidecar, WorldDelta, WorldPart};
+use crate::world::document::{GallerySidecar, OperationKey, Replay, WorldDelta, WorldPart};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use super::request::{MemoryError, OwnerSummary};
 use super::{MemoryBook, check_owner};
@@ -62,6 +64,41 @@ pub(super) fn transact<T>(
     let stored = read_optional(book, owner)?;
     let (updated, value) = change(stored.clone())?;
     book.commit(WorldDelta::memory(owner, stored, updated))
+        .map_err(|cause| MemoryError::NotSaved { cause })?;
+    Ok(value)
+}
+
+/// `transact` for a change the caller may send again: `operation` names it. An id the world has
+/// applied (for this request) answers its first result and changes nothing; another request under
+/// the same id is `OperationReused`; a new one is recorded in the same committed change as what it
+/// did.
+pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
+    book: &WorldBook,
+    operation: &OperationKey,
+    owner: &str,
+    change: impl FnOnce(Option<MemoryBook>) -> Result<(MemoryBook, T), MemoryError>,
+) -> Result<T, MemoryError> {
+    let _writing = MEMORY_WRITES.lock();
+    match book.snapshot().replay(operation) {
+        Replay::Done(result) => {
+            return serde_json::from_value(result.clone()).map_err(|_| MemoryError::NotSaved {
+                cause: WorldCommitError::Rejected,
+            });
+        }
+        Replay::Reused => return Err(MemoryError::OperationReused),
+        Replay::New => {}
+    }
+    let stored = read_optional(book, owner)?;
+    let (updated, value) = change(stored.clone())?;
+    let result = serde_json::to_value(&value).map_err(|_| MemoryError::NotSaved {
+        cause: WorldCommitError::Rejected,
+    })?;
+    let delta = WorldDelta::memory(owner, stored, updated).then(WorldDelta::operation(
+        operation.id(),
+        operation.request(),
+        result,
+    ));
+    book.commit(delta)
         .map_err(|cause| MemoryError::NotSaved { cause })?;
     Ok(value)
 }

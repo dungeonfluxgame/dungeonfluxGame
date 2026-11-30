@@ -34,6 +34,15 @@ impl ServicePorts for Owners {
     type Time = df_campaign::clock::SystemClock;
 }
 
+fn funding_target(campaign: crate::campaign_sessions::FundingCampaign) -> FundingTarget {
+    FundingTarget {
+        campaign: campaign.campaign,
+        name: campaign.name,
+        can_choose_pace: campaign.is_host,
+        live_session: campaign.live_session,
+    }
+}
+
 /// How many sessions one page of the play history holds.
 const PLAY_HISTORY_PAGE: i64 = 50;
 
@@ -62,8 +71,8 @@ impl<S: crate::campaign_media::CampaignStorage> Campaigns<S> {
     /// Changes the table pace of a campaign the account hosts and keeps every other setting as it
     /// is. A custom pace keeps the campaign's session ceiling when that covers the hour, and
     /// otherwise raises it to one hour, so the settings stay valid. The write carries the revision
-    /// the settings were read at: a campaign changed meanwhile is a stale-revision refusal, never
-    /// overwritten.
+    /// the settings were read at (a campaign changed meanwhile is a stale-revision refusal, never
+    /// overwritten) and the operation, recorded as a receipt in the same transaction.
     pub(crate) async fn set_table_pace(
         &self,
         account: AccountId,
@@ -71,50 +80,6 @@ impl<S: crate::campaign_media::CampaignStorage> Campaigns<S> {
         spend_preset: df_campaign::draft::SpendPreset,
         custom_hourly_micro_dollars: Option<u64>,
         operation: OperationId,
-    ) -> PortResult<()> {
-        use crate::campaign_sessions::PaceOperation;
-        // An operation is applied once: a retry of an applied change answers as it did, and one
-        // that a later change has superseded is never applied over it.
-        let custom_hourly = custom_hourly_micro_dollars
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| PortError::Refused(df_account_app::wire::Refusal::CeilingOutOfRange))?;
-        match self
-            .sessions
-            .begin_pace_operation(
-                account,
-                operation,
-                campaign,
-                spend_preset.text(),
-                custom_hourly,
-            )
-            .await
-            .map_err(|_| PortError::Unavailable)?
-        {
-            PaceOperation::Applied | PaceOperation::Superseded => return Ok(()),
-            PaceOperation::Conflict => return Err(PortError::OPERATION_REUSED),
-            PaceOperation::New | PaceOperation::Retry => {}
-        }
-        let result = self
-            .apply_table_pace(account, campaign, spend_preset, custom_hourly_micro_dollars)
-            .await;
-        // A refused change is forgotten so the operation can be asked again; one whose outcome is
-        // unknown stays started and is applied again by the retry.
-        if result != Err(PortError::UnknownOutcome) {
-            let _ = self
-                .sessions
-                .finish_pace_operation(account, operation, result.is_ok())
-                .await;
-        }
-        result
-    }
-
-    async fn apply_table_pace(
-        &self,
-        account: AccountId,
-        campaign: CampaignId,
-        spend_preset: df_campaign::draft::SpendPreset,
-        custom_hourly_micro_dollars: Option<u64>,
     ) -> PortResult<()> {
         let view = self
             .service
@@ -132,6 +97,20 @@ impl<S: crate::campaign_media::CampaignStorage> Campaigns<S> {
         });
         let update = df_campaign::draft::SettingsUpdate {
             expected_revision: Some(view.campaign.revision),
+            // The receipt is written with the change, in its transaction under the campaign row
+            // lock: a repeat of the operation answers as applied and never applies over a later
+            // change, and two copies of it return one result.
+            receipt: Some(df_campaign::draft::SettingsReceipt {
+                operation,
+                fingerprint: df_commerce::digest::business_key(
+                    "change_pace",
+                    &[
+                        campaign.as_bytes(),
+                        spend_preset.text().as_bytes(),
+                        &custom_hourly_micro_dollars.unwrap_or(0).to_be_bytes(),
+                    ],
+                ),
+            }),
             name: view.campaign.name,
             content_rating: view.campaign.content_rating,
             seat_count: view.campaign.seat_count,
@@ -152,6 +131,9 @@ impl<S: crate::campaign_media::CampaignStorage> Campaigns<S> {
                 df_campaign::errors::Failure::Refused(
                     df_campaign::errors::Refusal::StaleRevision,
                 ) => PortError::STALE_REVISION,
+                df_campaign::errors::Failure::Refused(
+                    df_campaign::errors::Refusal::OperationConflict,
+                ) => PortError::OPERATION_REUSED,
                 other => failure(other),
             })
     }
@@ -537,17 +519,42 @@ impl<S: crate::campaign_media::CampaignStorage> CampaignDirectory for Campaigns<
         // every campaign the account belongs to has its spending controls, up to the bound.
         Ok(self
             .sessions
-            .funding_campaigns(account, FUNDING_TARGET_LIMIT)
+            .funding_campaigns(account, FUNDING_TARGET_LIMIT, None, None)
             .await
             .map_err(|_| PortError::Unavailable)?
             .into_iter()
-            .map(|campaign| FundingTarget {
-                campaign: campaign.campaign,
-                name: campaign.name,
-                can_choose_pace: campaign.is_host,
-                live_session: campaign.live_session,
-            })
+            .map(funding_target)
             .collect())
+    }
+
+    async fn funding_target_of_session(
+        &self,
+        account: AccountId,
+        session: SessionId,
+    ) -> PortResult<Option<FundingTarget>> {
+        Ok(self
+            .sessions
+            .funding_campaigns(account, 1, None, Some(session))
+            .await
+            .map_err(|_| PortError::Unavailable)?
+            .into_iter()
+            .next()
+            .map(funding_target))
+    }
+
+    async fn funding_target_of_campaign(
+        &self,
+        account: AccountId,
+        campaign: CampaignId,
+    ) -> PortResult<Option<FundingTarget>> {
+        Ok(self
+            .sessions
+            .funding_campaigns(account, 1, Some(campaign), None)
+            .await
+            .map_err(|_| PortError::Unavailable)?
+            .into_iter()
+            .next()
+            .map(funding_target))
     }
 
     async fn closure_blockers(&self, account: AccountId) -> PortResult<Vec<String>> {

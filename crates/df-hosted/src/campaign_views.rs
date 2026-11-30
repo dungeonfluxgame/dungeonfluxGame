@@ -217,6 +217,7 @@ pub(super) fn settings_update(
             sponsor: domain::sponsor_of(funding_model, account),
         },
         expected_revision: None,
+        receipt: None,
     })
 }
 

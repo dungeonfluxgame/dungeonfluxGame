@@ -16,6 +16,11 @@ BEGIN
         CREATE ROLE df_finance NOLOGIN;
     END IF;
 END $$;
+-- The definer owns the boundary's definer functions; giving it a function (ALTER FUNCTION ... OWNER
+-- TO, in this and later migrations) needs CREATE on the schema unless the migrator is a superuser,
+-- as a production migrator is not (#1974 round 5). The definer never logs in. A database that
+-- already recorded this migration had a superuser migrator and needs nothing.
+GRANT CREATE ON SCHEMA finance TO df_finance_definer;
 
 CREATE SEQUENCE finance.global_seq;
 

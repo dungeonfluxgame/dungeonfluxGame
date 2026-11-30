@@ -84,6 +84,10 @@ pub struct CaptureRequest {
     pub tags: Vec<String>,
     #[serde(default)]
     pub created_by: Option<String>,
+    /// Names this capture so a retry of it is answered with the first answer and keeps nothing a
+    /// second time; the route refuses a request without one.
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 /// `POST /dev/world/memory/references`: the pictures of an owner's memories to attach to a plate,
@@ -342,6 +346,11 @@ pub enum MemoryError {
     PictureNotStored {
         detail: String,
     },
+    /// The route changes the world and the request carries no operation id (a retry could keep
+    /// the memory twice), or the id is empty or too long.
+    OperationRequired,
+    /// The operation id was applied for another request.
+    OperationReused,
     /// The change was not saved with the table (nothing was changed); `cause` says whether to try
     /// again.
     NotSaved {
@@ -386,6 +395,8 @@ impl MemoryError {
             Self::PictureUnreadable { .. } => "picture_unreadable",
             Self::PictureNotStored { .. } => "picture_not_stored",
             Self::NotSaved { .. } => "not_saved",
+            Self::OperationRequired => "operation_required",
+            Self::OperationReused => "operation_reused",
             Self::Stopped => "stopped",
         }
     }
@@ -492,6 +503,11 @@ impl fmt::Display for MemoryError {
             Self::NotSaved { cause } => {
                 write!(formatter, "the memory change was not saved: {cause}")
             }
+            Self::OperationRequired => formatter
+                .write_str("this change needs an operation id (1 to 128 characters)"),
+            Self::OperationReused => {
+                formatter.write_str("that operation id was used for another request")
+            }
             Self::Stopped => formatter.write_str("the host stopped before the work finished"),
         }
     }
@@ -536,6 +552,8 @@ impl RouteError for MemoryError {
             | Self::PictureNotStored { .. }
             | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
             Self::NotSaved { cause } => cause.status(),
+            Self::OperationRequired => StatusCode::BAD_REQUEST,
+            Self::OperationReused => StatusCode::CONFLICT,
         }
     }
 }

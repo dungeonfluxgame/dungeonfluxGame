@@ -216,19 +216,22 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                 account_subject
             }
         };
-        // Held until the check ends.
+        // Held until the check ends. The token is tied to the window the attempt was counted in. A
+        // check that is dropped before it ends keeps the attempt counted, as a failure.
         let mut _slot = None;
+        let mut reserved = None;
         if is_password {
-            if !self.admit(scope, subject) {
+            let Some(token) = self.reserve_attempt(scope, subject) else {
                 return Ok(DataProofResult::Throttled);
-            }
+            };
             if let Some(email) = normalized.as_deref() {
                 _slot = self.shared.throttles.enter_sign_in(email);
                 if _slot.is_none() {
-                    self.refund_attempt(scope, subject);
+                    self.refund_attempt(token);
                     return Ok(DataProofResult::Throttled);
                 }
             }
+            reserved = Some(token);
         }
         let verified = match self
             .is_reauthenticated(caller, proof, RECENT_SIGN_IN_MS)
@@ -237,15 +240,15 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             Ok(verified) => verified,
             Err(error) => {
                 // The check itself could not run: it was not a wrong password.
-                if is_password {
-                    self.refund_attempt(scope, subject);
+                if let Some(token) = reserved {
+                    self.refund_attempt(token);
                 }
                 return Err(error);
             }
         };
         if verified {
-            if is_password {
-                self.refund_attempt(scope, subject);
+            if let Some(token) = reserved {
+                self.refund_attempt(token);
             }
             return Ok(DataProofResult::Verified(VerifiedDataProof {
                 caller: Box::new(caller.clone()),

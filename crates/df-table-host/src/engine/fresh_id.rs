@@ -18,7 +18,7 @@ fn random_u64(salt: u64) -> u64 {
 }
 
 /// 128 random bits, never zero (the wire refuses a zero operation id).
-pub(super) fn random_u128() -> u128 {
+pub(crate) fn random_u128() -> u128 {
     let wide = (u128::from(random_u64(1)) << 64) | u128::from(random_u64(2));
     wide.max(1)
 }

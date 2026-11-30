@@ -21,8 +21,8 @@ use sha2::{Digest, Sha256};
 use super::descriptor::{CreditSignal, MembershipSnapshot, SafetyProfile};
 use super::status::StartPhase;
 use super::token::{ControlKey, LinkKey, TokenNonce};
-use super::{PlacementId, SecretText, WireId, WireIdentity};
-use crate::clock::Clock;
+use super::{PlacementId, SecretBuffer, SecretText, WireId, WireIdentity};
+use crate::clock::{Clock, InstantClock, MonotonicClock};
 use crate::secrets::{hex, unhex};
 use df_types::OperationId;
 
@@ -222,13 +222,26 @@ impl HeartbeatAnswer {
 }
 
 /// A heartbeat answer on the wire: the exact JSON text and the MAC over it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+///
+/// The body carries the link key and the join token, so it is a [`SecretText`] (wiped on drop, no
+/// `Clone`) and `Debug` prints field names only.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SealedAnswer {
     /// The JSON of a [`HeartbeatAnswer`]; the MAC covers these exact bytes.
-    pub body: String,
+    pub body: SecretText,
     /// 64 lowercase hexadecimal digits.
     pub mac: String,
+}
+
+impl fmt::Debug for SealedAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SealedAnswer")
+            .field("body", &format_args!("_"))
+            .field("mac", &format_args!("_"))
+            .finish()
+    }
 }
 
 /// Why a control request or heartbeat answer is refused.
@@ -240,6 +253,9 @@ pub enum ControlAuthCause {
     BadMac,
     /// The timestamp is more than [`CONTROL_SKEW_S`] from now.
     Skewed,
+    /// The timestamp is older than the cache's monotonic estimate of now allows: a request that
+    /// old was either already evicted or is a replay revived by a wall-clock correction.
+    Stale,
     /// The nonce was already used inside the window.
     Replayed,
     /// The nonce cache holds only live entries and is full; nothing else is admitted.
@@ -259,6 +275,7 @@ impl fmt::Display for ControlAuthError {
             ControlAuthCause::Malformed => "the authorization is malformed",
             ControlAuthCause::BadMac => "the authorization does not verify",
             ControlAuthCause::Skewed => "the authorization is too old or too new",
+            ControlAuthCause::Stale => "the authorization is older than any still tracked",
             ControlAuthCause::Replayed => "the authorization was already used",
             ControlAuthCause::CacheFull => "too many recent authorizations",
         })
@@ -332,24 +349,55 @@ fn mac_bytes(text: &str) -> Option<[u8; 32]> {
 
 /// The nonces seen inside the skew window, bounded. A nonce is recorded only after its MAC
 /// verified, so an unauthenticated caller cannot fill it.
-#[derive(Debug)]
+///
+/// Expiry never reads the wall clock. The cache keeps a monotone estimate of "now" in Unix
+/// seconds: the highest timestamp it admitted, advanced by the injected monotonic clock. A request
+/// whose timestamp is more than [`CONTROL_SKEW_S`] behind that estimate is `Stale`, and an entry
+/// that old is dropped, so stepping the wall clock back cannot make an evicted request valid again.
 pub struct ControlNonceCache {
     capacity: usize,
     seen: HashMap<[u8; 16], u64>,
+    /// The estimate's anchor: a timestamp and the monotonic reading when it was admitted.
+    anchor: Option<(u64, u64)>,
+    clock: Box<dyn MonotonicClock>,
+}
+
+impl fmt::Debug for ControlNonceCache {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ControlNonceCache")
+            .field("capacity", &self.capacity)
+            .field("entries", &self.seen.len())
+            .finish()
+    }
 }
 
 impl ControlNonceCache {
-    /// An empty cache that holds at most `capacity` live nonces.
-    pub fn new(capacity: usize) -> Self {
+    /// An empty cache that holds at most `capacity` live nonces, aged by `clock`.
+    pub fn new(capacity: usize, clock: Box<dyn MonotonicClock>) -> Self {
         Self {
             capacity,
             seen: HashMap::new(),
+            anchor: None,
+            clock,
         }
     }
 
-    fn admit(&mut self, nonce: &TokenNonce, ts_s: u64, now_s: u64) -> Result<(), ControlAuthCause> {
-        self.seen
-            .retain(|_, seen_ts| seen_ts.saturating_add(CONTROL_SKEW_S) >= now_s);
+    fn estimate_s(&self, mono_ms: u64) -> Option<u64> {
+        let (ts_s, anchored_ms) = self.anchor?;
+        Some(ts_s.saturating_add(mono_ms.saturating_sub(anchored_ms) / 1_000))
+    }
+
+    fn admit(&mut self, nonce: &TokenNonce, ts_s: u64) -> Result<(), ControlAuthCause> {
+        let mono_ms = self.clock.elapsed_ms();
+        let estimate = self.estimate_s(mono_ms);
+        if let Some(estimate) = estimate {
+            if ts_s.saturating_add(CONTROL_SKEW_S) < estimate {
+                return Err(ControlAuthCause::Stale);
+            }
+            self.seen
+                .retain(|_, seen_ts| seen_ts.saturating_add(CONTROL_SKEW_S) >= estimate);
+        }
         if self.seen.contains_key(nonce.as_bytes()) {
             return Err(ControlAuthCause::Replayed);
         }
@@ -357,13 +405,17 @@ impl ControlNonceCache {
             return Err(ControlAuthCause::CacheFull);
         }
         self.seen.insert(*nonce.as_bytes(), ts_s);
+        if estimate.is_none_or(|estimate| ts_s > estimate) {
+            self.anchor = Some((ts_s, mono_ms));
+        }
         Ok(())
     }
 }
 
 impl Default for ControlNonceCache {
+    /// [`CONTROL_NONCE_CAPACITY`] entries aged by the operating system's monotonic clock.
     fn default() -> Self {
-        Self::new(CONTROL_NONCE_CAPACITY)
+        Self::new(CONTROL_NONCE_CAPACITY, Box::new(InstantClock::new()))
     }
 }
 
@@ -428,15 +480,18 @@ impl ControlKey {
         if now_s.abs_diff(ts_s) > CONTROL_SKEW_S {
             return fail(ControlAuthCause::Skewed);
         }
-        cache.admit(&nonce, ts_s, now_s).or_else(fail)
+        cache.admit(&nonce, ts_s).or_else(fail)
     }
 
     /// Seals an answer to the report that carried `report_nonce`.
     pub fn seal_answer(&self, answer: &HeartbeatAnswer) -> Result<SealedAnswer, ControlAuthError> {
-        let body = serde_json::to_string(answer).map_err(|_| ControlAuthError {
+        let fail = || ControlAuthError {
             cause: ControlAuthCause::Malformed,
-        })?;
-        let mac: [u8; 32] = answer_mac(self, &answer.nonce, &body)
+        };
+        let mut buffer = SecretBuffer::new();
+        serde_json::to_writer(&mut buffer, answer).map_err(|_| fail())?;
+        let body = SecretText::from_buffer(&buffer).ok_or_else(fail)?;
+        let mac: [u8; 32] = answer_mac(self, &answer.nonce, body.expose())
             .finalize()
             .into_bytes()
             .into();
@@ -455,14 +510,14 @@ impl ControlKey {
     ) -> Result<HeartbeatAnswer, ControlAuthError> {
         let fail = |cause| ControlAuthError { cause };
         let mac = mac_bytes(&sealed.mac).ok_or(fail(ControlAuthCause::Malformed))?;
-        if answer_mac(self, report_nonce, &sealed.body)
+        if answer_mac(self, report_nonce, sealed.body.expose())
             .verify_slice(&mac)
             .is_err()
         {
             return Err(fail(ControlAuthCause::BadMac));
         }
-        let answer: HeartbeatAnswer =
-            serde_json::from_str(&sealed.body).map_err(|_| fail(ControlAuthCause::Malformed))?;
+        let answer: HeartbeatAnswer = serde_json::from_str(sealed.body.expose())
+            .map_err(|_| fail(ControlAuthCause::Malformed))?;
         Ok(answer)
     }
 }

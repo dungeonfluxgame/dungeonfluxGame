@@ -177,7 +177,10 @@ pub fn parse(words: &[String]) -> Result<MemoryCommand, CommandError> {
             id: id.clone(),
         })),
         ("capture", [owner, kind, picture, title, tail @ ..]) => {
-            let taken = pairs(tail, &["place", "tag", "id", "description", "by", "link"])?;
+            let taken = pairs(
+                tail,
+                &["place", "tag", "id", "description", "by", "link", "operation"],
+            )?;
             Ok(MemoryCommand::Capture(CaptureRequest {
                 owner: owner.clone(),
                 kind: kind.clone(),
@@ -195,6 +198,9 @@ pub fn parse(words: &[String]) -> Result<MemoryCommand, CommandError> {
                     .map(str::to_owned)
                     .collect(),
                 created_by: text_of(&taken, "by")?,
+                operation: Some(text_of(&taken, "operation")?.unwrap_or_else(|| {
+                    format!("cli-{:032x}", crate::engine::fresh_id::random_u128())
+                })),
             }))
         }
         ("references", [owner, budget, tail @ ..]) => {

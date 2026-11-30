@@ -23,6 +23,9 @@ struct Fixture {
     database: String,
     url: String,
     root: PathBuf,
+    /// Whether `config` names the provisioned runtime login (`df_portal_runtime`) for the
+    /// service's own connections, the migrator staying the superuser.
+    as_runtime_login: std::cell::Cell<bool>,
 }
 
 impl Fixture {
@@ -59,6 +62,7 @@ impl Fixture {
             url: format!("host=127.0.0.1 port=55911 user=postgres dbname={database}"),
             database,
             root,
+            as_runtime_login: std::cell::Cell::new(false),
         }
     }
 
@@ -75,7 +79,17 @@ impl Fixture {
             ("DF_CAMPAIGN_CODE_KEY", "22".repeat(32)),
             ("DF_GAMEPLAY_PUBLIC_URL", ORIGIN.to_owned()),
             ("DF_GAMEPLAY_DATABASE_TLS", "loopback-plaintext".to_owned()),
-            ("DF_PORTAL_DATABASE_URL", self.url.clone()),
+            (
+                "DF_PORTAL_DATABASE_URL",
+                if self.as_runtime_login.get() {
+                    format!(
+                        "host=127.0.0.1 port=55911 user=df_portal_runtime dbname={}",
+                        self.database
+                    )
+                } else {
+                    self.url.clone()
+                },
+            ),
             ("DF_PORTAL_MIGRATOR_DATABASE_URL", self.url.clone()),
             (
                 "DF_PORTAL_BUNDLE_DIR",
@@ -86,6 +100,12 @@ impl Fixture {
                 self.root.join("outbox").to_string_lossy().into_owned(),
             ),
         ]);
+        values.insert(
+            "DF_CUSTOMER_PRICES",
+            crate::database::approved_test_catalog()
+                .to_string_lossy()
+                .into_owned(),
+        );
         if let Some(dir) = telemetry_dir {
             values.insert("DF_TELEMETRY_DIR", dir.to_string_lossy().into_owned());
         }

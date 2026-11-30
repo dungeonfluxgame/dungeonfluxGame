@@ -69,26 +69,44 @@ runner or beats were dirty, and the SHA-256 of the runner, the beats and the hos
 - **ADs that change a field** are on the action (`ads`): AD-4 reports `sights`, AD-5 and AD-6 `speech` and `visibility`,
   AD-9 `notice`; AD-1 and AD-3 differ in no row under barriers.
 
-## 4. The baselines recorded
+## 4. The baselines
 
-BASELINE_TABLE
+All six play `development/parity/explore.beats` from `S0` (a human fighter, text-made, the first hero of a fresh table;
+the opening place has no things, so every script's first action is a move by `town`). One seat, as the catalog gives
+`explore`. Each place has two things and, but the road, one seller (a persona the script's design names).
 
-## 5. What bash cannot show and what is not built
+| Id | Actions | What it plays | Rolls | Status |
+| --- | --- | --- | --- | --- |
+| R1 | 20 | look, talk, ask, clarify (and the line that answers it), done | none | RESULT_R1 |
+| R2 | 14 | trades, acts that call for a roll, two hostile acts (AD-10), a move, looks, a talk, an ask | 5 rows | RESULT_R2 |
+| R3 | 10 | close looks at six things in three places | none | RESULT_R3 |
+| R4 | 11 | ways on, ways back to places gone to (the answer points at the place's id), looks, a trade, an ask | none | RESULT_R4 |
+| R5 | 9 | one-step approaches up to a thing across the square, a look at what was reached, a talk, an ask | none | RESULT_R5 |
+| J3 | 100 | seeded `0x4A330100`: 99 drawn actions of every kind above, four hostile, a Done last | many | RESULT_J3 |
+| J1, D1 | - | not recorded (section 5) | - | open |
 
-- **`handler` and `sights`** are read from bash's own log by number (`[intent NN] kind=`, `[walk NN] stage ..
-  shown_at_ms=`): bash has no host-visible handler. The runner reports its own; the comparison is on the row.
-- **Close looks** end `[insert NN] waited_out` on the fixture (90 s): the fixture's `frame` answers do not make the frame
-  watch cut to an insert. The baseline records bash's own wait-out; a runner that shows the insert differs in `picture`
-  (reported).
-- **Not recorded: J1 (the journey from J0) and D1 (the painter's day from D0).** They are other bash drivers (two seats,
-  quests and shops; a roam with no phone asks) that this harness's turn loop does not drive; the gap and its need are
-  F0's open items below. No bash line is deleted before they are there (A17).
-- **R5 approaches** and the `enter` of R4: see the table; approaches make steps ahead in background children, whose
-  designs and distances each need an answer the fixture has no script for.
+## 5. What bash cannot show, and what is not built
+
+- **`handler` and `sights`** are read from bash's own log by number (`[intent NN] kind=`, `[walk NN] stage .. shown_at_ms=`):
+  bash has no host-visible handler. The runner reports its own; the comparison is on the row. Every move carries AD-4:
+  whether a sight is shown or skipped as `late` depends on timing, and it differed between a record and its replay.
+- **Trades change nothing.** The fixture's deal judge answers "no trade" for a line it has no script for, and a scripted deal
+  (`persona_deal` offer then accept) made the seller's line invalid, so the trade rows hold the line, the answer and
+  `inventory_delta` and `coin_delta` of zero. A real deal needs the judge's answers worked out first (open item).
+- **Not recorded: J1 (the journey from `J0`) and D1 (the painter's day from `D0`).** They are other bash drivers (two seats,
+  quests, shops and a riddle; a roam with several asks a move and a study painting each) that this harness's one-ask turn
+  loop does not drive. Until they are there and replay, A17 says no bash line is deleted. **The `enter` of R4 is not
+  played** (a move into a thing needs the thing's inside designed).
+- **Approaches** are one step only (a target across the square): a longer one makes the next step ahead in a background
+  child, whose design call races the player's next input, so its place in a row is not fixed.
+- **The fixture's frame watch** cuts to a close look's insert only when the picture's people are named, which the derived
+  identity answer does; R3 shows inserts (`up_ms` in its log), the first R1 attempt (people unnamed) waited them out at 90 s.
+- **`position_shown`** is noted when a backdrop reaches the shared screen (`playground::apply_scene`); no row compares it.
 
 ## 6. Verification
 
-`cargo test -p df-table-host --test parity` (fast: files complete, dispositions, generator output);
-`parity -- --ignored --test-threads=1 record_<id>` writes a baseline; `replay_<id>` fails unless the tape replayed under its
-barriers reproduces the rows, rolls included, with no miss, mismatch or missed roll. Both need the host binary, Git Bash
-and `artifacts/playground/pkg`.
+`cargo test -p df-table-host --test parity` (fast: files complete, dispositions, generator output) and `--lib fixture_host`.
+`parity.exe --ignored --test-threads=1 record_<id>` writes a baseline; `replay_<id>` fails unless the tape replayed under its
+barriers reproduces the rows, rolls included, with no miss, mismatch or missed roll. Both need Git Bash, the host binary
+(`DF_PARITY_HOST` pins one) and `artifacts/playground/pkg`; one at a time, as bash's logs are in one folder. Records were made
+on a pinned host build and replayed on the final one (same behaviour; the later build only adds `FIXTURE` audit lines).

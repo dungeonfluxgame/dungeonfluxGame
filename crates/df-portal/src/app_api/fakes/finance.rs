@@ -925,6 +925,12 @@ impl FinancePort for FakeFinance {
         Ok(AccountStats {
             spent_this_month_micro_dollars: spent_this_month,
             spent_lifetime_micro_dollars: totals.spent_micro_dollars,
+            spent_at_tables_micro_dollars: wallet
+                .lines
+                .iter()
+                .filter(|line| line.category != StatementCategory::Portrait)
+                .map(|line| totals_of(std::slice::from_ref(line)).spent_micro_dollars)
+                .sum(),
             ..AccountStats::default()
         })
     }

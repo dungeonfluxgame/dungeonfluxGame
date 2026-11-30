@@ -101,25 +101,26 @@ impl Config {
             Profile::Demo => "demo",
             Profile::Production => "production",
         };
-        let published = match crate::database::Connection::open(&self.database, &self.transport).await {
-            Ok(connection) => connection
-                .client
-                .query_opt(
-                    concat!(
-                        "SELECT encode(price_version_id, 'hex'), proposed_pilot ",
-                        "FROM finance.price_version ",
-                        "WHERE status = 'published' AND currency = 'USD' ",
-                        "AND effective_from_ms <= (extract(epoch FROM now()) * 1000)::bigint ",
-                        "ORDER BY effective_from_ms DESC, price_version_id DESC LIMIT 1"
-                    ),
-                    &[],
-                )
-                .await
-                .ok()
-                .flatten()
-                .map(|row| (row.get::<_, String>(0), row.get::<_, bool>(1))),
-            Err(_) => None,
-        };
+        let published =
+            match crate::database::Connection::open(&self.database, &self.transport).await {
+                Ok(connection) => connection
+                    .client
+                    .query_opt(
+                        concat!(
+                            "SELECT encode(price_version_id, 'hex'), proposed_pilot ",
+                            "FROM finance.price_version ",
+                            "WHERE status = 'published' AND currency = 'USD' ",
+                            "AND effective_from_ms <= (extract(epoch FROM now()) * 1000)::bigint ",
+                            "ORDER BY effective_from_ms DESC, price_version_id DESC LIMIT 1"
+                        ),
+                        &[],
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|row| (row.get::<_, String>(0), row.get::<_, bool>(1))),
+                Err(_) => None,
+            };
         serde_json::json!({
             "profile": profile,
             "accounts_open": self.accounts_open,

@@ -20,6 +20,7 @@ use super::operations::{
     Paths, capture, delete, get as get_memory, history, inspect, list, list_owners,
     prepare_compose, publish_sheet, put, references,
 };
+use crate::world::document::OperationKey;
 use super::request::{
     CaptureRequest, ComposeRequest, Composed, DeleteRequest, GetQuery, HistoryQuery, InspectQuery,
     ListQuery, MemoryError, ReferencesRequest,
@@ -68,12 +69,6 @@ fn answer<T: Serialize>(app: &AppState, verb: &str, result: Result<T, MemoryErro
         record_refused(app, verb, error);
     }
     reply::<T, MemoryError>(result)
-}
-
-/// A number no other pending sheet of this process has had.
-fn next_pending() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(super) fn paths(app: &AppState) -> Paths {
@@ -145,8 +140,18 @@ async fn keep(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 async fn snap(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: CaptureRequest = parse_body(&bytes)?;
+        let identity = CaptureRequest {
+            operation: None,
+            ..request.clone()
+        };
+        let id = request
+            .operation
+            .as_deref()
+            .ok_or(MemoryError::OperationRequired)?;
+        let key = OperationKey::new(id, "capture", &"http", &identity)
+            .map_err(|_| MemoryError::OperationRequired)?;
         let paths = paths(&app);
-        run_blocking(move || capture(&paths, request), MemoryError::Stopped).await
+        run_blocking(move || capture(&paths, &key, request), MemoryError::Stopped).await
     }
     .await;
     if let Ok(put) = &result {
@@ -196,21 +201,22 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
             MemoryError::Stopped,
         )
         .await?;
-        // The picture is stored under a name of its own and renamed into place only once the
-        // sheet is committed, so a compose that loses never replaces the winner's picture.
-        let pending = format!("{}-pending-{}.png", prepared.name, next_pending());
-        store_bytes(media.clone(), &pending, &prepared.sheet)
+        // The picture is stored first, under the name its bytes give it, and the sheet's metadata
+        // is committed after, pointing at a file that exists: a kill between the two leaves an
+        // unnamed picture and no metadata, never metadata with no picture, and a compose that
+        // loses never replaces the winner's picture.
+        store_bytes(media.clone(), &prepared.picture, &prepared.sheet)
             .await
             .map_err(|failure| MemoryError::PictureNotStored {
                 detail: failure.to_string(),
             })?;
         run_blocking(
-            move || publish_sheet(&media, &book, prepared, &pending),
+            move || publish_sheet(&media, &book, prepared),
             MemoryError::Stopped,
         )
         .await
         .map(|prepared| Composed {
-            picture: format!("{}.png", prepared.name),
+            picture: prepared.picture,
             owner: prepared.owner,
             members: prepared.members,
             pictures: prepared.pictures,

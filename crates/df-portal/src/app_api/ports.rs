@@ -642,10 +642,46 @@ pub trait CampaignDirectory: Send + Sync + 'static {
         cursor: Option<&str>,
     ) -> impl Future<Output = PortResult<PlaySessionsView>> + Send;
 
+    /// The campaigns the account may see spending controls for, for display. This list may be
+    /// bounded: it is never what decides whether a write is allowed (see the two methods below).
     fn funding_targets(
         &self,
         account: AccountId,
     ) -> impl Future<Output = PortResult<Vec<FundingTarget>>> + Send;
+
+    /// The target of one open table the account is an active member of, found directly and never
+    /// through a bounded list; `None` when the account has no part in that table or it is not open.
+    /// The default searches `funding_targets`.
+    fn funding_target_of_session(
+        &self,
+        account: AccountId,
+        session: SessionId,
+    ) -> impl Future<Output = PortResult<Option<FundingTarget>>> + Send {
+        async move {
+            Ok(self
+                .funding_targets(account)
+                .await?
+                .into_iter()
+                .find(|target| target.live_session == Some(session)))
+        }
+    }
+
+    /// The target of one campaign the account is an active member of, found directly and never
+    /// through a bounded list; `None` when it has no part in it. The default searches
+    /// `funding_targets`.
+    fn funding_target_of_campaign(
+        &self,
+        account: AccountId,
+        campaign: CampaignId,
+    ) -> impl Future<Output = PortResult<Option<FundingTarget>>> + Send {
+        async move {
+            Ok(self
+                .funding_targets(account)
+                .await?
+                .into_iter()
+                .find(|target| target.campaign == campaign))
+        }
+    }
 
     /// Names of the active campaigns the account hosts or owns (closing is blocked by them).
     fn closure_blockers(

@@ -17,7 +17,9 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use serde::Serialize;
 
-use super::operations::{change, get as get_owner, history, list, move_between, price, set};
+use super::operations::{
+    change_keyed, get as get_owner, history, list, move_between, price, set,
+};
 use super::request::{
     AddRequest, BatchRequest, HistoryQuery, OwnerQuery, PayRequest, PriceRequest, TakeRequest,
     TillRequest, TransferRequest,
@@ -25,6 +27,7 @@ use super::request::{
 use super::request::{Changed, InventoryError, SetRequest};
 use super::screen::{self, ShowRequest, follow};
 use super::store::inventory_book;
+use crate::world::document::OperationKey;
 use super::{InventoryChange, InventoryItem, OwnerKind};
 use crate::blocking::run_blocking;
 use crate::dev_http::{parse_body, read_query, reply};
@@ -225,18 +228,43 @@ async fn changing(
     verb: &str,
     owner: String,
     changes: Vec<InventoryChange>,
+    operation: Option<String>,
 ) -> Response {
+    let key = key_of(verb, operation.as_deref(), &(&owner, &changes));
     let book = inventory_book(app);
-    let result = run_blocking(
-        move || change(&book, &owner, &changes, None, None),
-        InventoryError::Stopped,
-    )
-    .await;
-    if let Ok(changed) = &result {
+    let result = match key {
+        Ok(key) => {
+            run_blocking(
+                move || change_keyed(&book, Some(&key), &owner, &changes, None, None),
+                InventoryError::Stopped,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    // A repeat of a change already applied is answered with its first answer and records and
+    // shows nothing again.
+    let result = result.map(|once| (once.value, !once.replayed));
+    if let Ok((changed, true)) = &result {
         record_changed(app, changed);
         follow_changed(app, changed).await;
     }
-    answer(app, verb, result)
+    answer(app, verb, result.map(|(changed, _)| changed))
+}
+
+/// The holder of a change the developer API makes: no seat.
+const HTTP_HOLDER: &str = "http";
+
+/// The key of a world-changing request: the id the caller kept for it and the identity of the
+/// request. A request with no id is refused, since a retry after a lost answer could change the
+/// world twice.
+fn key_of(
+    kind: &str,
+    operation: Option<&str>,
+    body: &impl serde::Serialize,
+) -> Result<OperationKey, InventoryError> {
+    let id = operation.ok_or(InventoryError::OperationRequired)?;
+    OperationKey::new(id, kind, &HTTP_HOLDER, body).map_err(|_| InventoryError::InvalidOperation)
 }
 
 /// Prices an item that has no price yet (a painting to sell from the Bag): one `WORLD
@@ -272,7 +300,7 @@ async fn add(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
                 price_cp: request.price_cp,
                 why: request.why,
             };
-            changing(&app, "add", request.owner, vec![change]).await
+            changing(&app, "add", request.owner, vec![change], request.operation).await
         }
         Err(error) => answer::<Changed>(&app, "add", Err(error.into())),
     }
@@ -286,7 +314,7 @@ async fn remove(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
                 count: request.count,
                 why: request.why,
             };
-            changing(&app, "remove", request.owner, vec![change]).await
+            changing(&app, "remove", request.owner, vec![change], request.operation).await
         }
         Err(error) => answer::<Changed>(&app, "remove", Err(error.into())),
     }
@@ -300,7 +328,7 @@ async fn consume(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
                 count: request.count,
                 why: request.why,
             };
-            changing(&app, "consume", request.owner, vec![change]).await
+            changing(&app, "consume", request.owner, vec![change], request.operation).await
         }
         Err(error) => answer::<Changed>(&app, "consume", Err(error.into())),
     }
@@ -308,7 +336,16 @@ async fn consume(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 
 async fn batch(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     match parse_body::<BatchRequest>(&bytes) {
-        Ok(request) => changing(&app, "batch", request.owner, request.changes).await,
+        Ok(request) => {
+            changing(
+                &app,
+                "batch",
+                request.owner,
+                request.changes,
+                request.operation,
+            )
+            .await
+        }
         Err(error) => answer::<Changed>(&app, "batch", Err(error.into())),
     }
 }
@@ -316,9 +353,14 @@ async fn batch(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 async fn transfer(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: TransferRequest = parse_body(&bytes)?;
+        let identity = TransferRequest {
+            operation: None,
+            ..request.clone()
+        };
+        let key = key_of("transfer", request.operation.as_deref(), &identity)?;
         let book = inventory_book(&app);
         run_blocking(
-            move || move_between(&book, &request),
+            move || move_between(&book, Some(&key), &request),
             InventoryError::Stopped,
         )
         .await
@@ -338,11 +380,17 @@ async fn transfer(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 async fn pay(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: PayRequest = parse_body(&bytes)?;
+        let identity = PayRequest {
+            operation: None,
+            ..request.clone()
+        };
+        let key = key_of("pay", request.operation.as_deref(), &identity)?;
         super::bag::pay_coins(
             &app,
             (&request.from, &request.to),
             request.amount_cp,
             &request.why,
+            &key,
         )
         .await
     }

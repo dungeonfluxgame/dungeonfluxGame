@@ -29,11 +29,17 @@ CREATE INDEX image_dispatch_usage_pending ON imagery.image_dispatch_usage(job_id
     WHERE NOT projection_durable;
 
 REVOKE ALL ON imagery.image_dispatch_usage FROM PUBLIC;
+-- Role statements run only when they would change something, so a production migrator
+-- (NOCREATEROLE) passes once the administrator's bootstrap (deploy/db/create-roles.sh) made the role
+-- and its membership (#1974 round 5); a database that recorded this migration is unaffected.
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='df_imagery_usage') THEN
         CREATE ROLE df_imagery_usage NOLOGIN;
     END IF;
-    ALTER ROLE df_imagery_usage NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_imagery_usage' AND (rolsuper OR rolcreatedb
+            OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
+        ALTER ROLE df_imagery_usage NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
 END $$;
 GRANT USAGE ON SCHEMA imagery TO df_imagery_usage;
 GRANT SELECT ON imagery.image_job,imagery.image_execution_stage,imagery.image_dispatch_attempt

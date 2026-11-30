@@ -828,6 +828,7 @@ fn offer_terms(
 pub(crate) async fn bag_act(
     state: &Arc<AppState>,
     caller: &SeatCaller,
+    said: u64,
     act: BagAct,
 ) -> Result<BagDone, PagesError> {
     let result = async {
@@ -868,6 +869,16 @@ pub(crate) async fn bag_act(
                     Ok(engine) => Some(engine.seat_claim(seat).await.map_err(SeatError::from)?),
                     Err(_) => None,
                 };
+                // The seat's `said` names this change to the world, with who holds it and what it
+                // asks: a repeat after a restart is answered from the first and moves nothing.
+                let operation = crate::world::document::OperationKey::new(
+                    &format!("seat-{seat}-said-{said}"),
+                    "bag",
+                    &caller.record.key,
+                    &(bag_word(&act), &item.id),
+                )
+                .map_err(|_| InventoryError::InvalidOperation)
+                .map_err(|cause| PagesError::Inventory { cause })?;
                 let (writer, owner, item_id) = (Arc::clone(state), hero.clone(), item.id.clone());
                 let applied = match (using, item.usage == crate::world::ItemUse::Kept) {
                     (true, true) => None,
@@ -882,7 +893,7 @@ pub(crate) async fn bag_act(
                                         count: 1,
                                         why: "used".to_owned(),
                                     },
-                                    claim,
+                                    (claim, Some(operation)),
                                 )
                             },
                             crate::world::InventoryError::Stopped,
@@ -891,7 +902,15 @@ pub(crate) async fn bag_act(
                     ),
                     (false, _) => Some(
                         run_blocking(
-                            move || crate::world::drop_own(&writer, &owner, &item_id, 1, claim),
+                            move || {
+                                crate::world::drop_own(
+                                    &writer,
+                                    &owner,
+                                    &item_id,
+                                    1,
+                                    (claim, Some(operation)),
+                                )
+                            },
                             crate::world::InventoryError::Stopped,
                         )
                         .await,

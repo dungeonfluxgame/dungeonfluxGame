@@ -199,7 +199,7 @@ impl OperationKey {
     pub(crate) fn new(
         id: &str,
         kind: &str,
-        holder: &str,
+        holder: &impl Serialize,
         body: &impl Serialize,
     ) -> Result<Self, InvalidOperationId> {
         if id.is_empty() || id.chars().count() > MAXIMUM_OPERATION_ID_CHARS {

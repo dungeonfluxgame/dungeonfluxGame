@@ -650,6 +650,10 @@ impl Live<'_> {
             }],
             tags: Vec::new(),
             created_by: Some(MEMORY_AUTHOR.to_owned()),
+            operation: Some(format!(
+                "walk-{:032x}",
+                crate::engine::fresh_id::random_u128()
+            )),
         };
         let sent: Result<MemoryReply<Put>, _> =
             post_json(self.port, memory_path::MEMORY_CAPTURE, &request).await;

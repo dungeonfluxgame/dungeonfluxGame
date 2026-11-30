@@ -209,10 +209,14 @@ pub struct StatementRow {
 /// campaign from them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatementSum {
+    /// The UTC month of the lines, `YYYY-MM`.
     pub month: String,
     pub category: StatementCategory,
     pub direction: StatementDirection,
+    /// The campaign the lines belong to; `None` for money that belongs to none (a purchase, a
+    /// portrait for a hero, a refund).
     pub campaign: Option<[u8; 16]>,
+    /// The sum, in micro-dollars, always positive.
     pub micro_dollars: u64,
 }
 
@@ -228,6 +232,7 @@ pub struct StatementPage {
 /// The published customer preset prices, in micro-dollars per table-hour.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PublishedPresets {
+    /// What the Story preset costs per table-hour, in micro-dollars; the same for the next two.
     pub story_micro_dollars: u64,
     pub immersive_micro_dollars: u64,
     pub cinematic_micro_dollars: u64,
@@ -235,8 +240,10 @@ pub struct PublishedPresets {
     pub is_proposed_pilot: bool,
 }
 
-/// Which pace a session's pinned policy is: the preset whose price in the session's pinned price
-/// version equals its hourly maximum, else a custom figure.
+/// The pace a table was opened at: the one `finance.session_pace` recorded when its funding opened,
+/// whatever the campaign's setting is now. A funding opened before that record existed has none:
+/// its pace is the preset whose price in its pinned price version equals its hourly maximum, else
+/// custom.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PinnedPace {
     Story,
@@ -253,18 +260,35 @@ pub enum FundsState {
     FundingRequired,
 }
 
+/// What the payer has spent, by the same lines as the statement's spend (settled charges only).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpendSummary {
+    /// Spent since the first moment of the current UTC calendar month, in micro-dollars.
+    pub this_month_micro_dollars: u64,
+    /// Spent in all, in micro-dollars.
+    pub lifetime_micro_dollars: u64,
+    /// The part of the lifetime spend made at tables (not on a hero's portrait).
+    pub at_tables_micro_dollars: u64,
+}
+
 /// What a table's pot holds, what one payer put in it, and the policy it was opened with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionPot {
+    /// What every active allocation of the table holds unreserved, in micro-dollars.
     pub pot_available_micro_dollars: u64,
+    /// What is reserved by requests still in flight.
     pub open_holds_micro_dollars: u64,
+    /// What the table has been charged so far (requests and time).
     pub spent_micro_dollars: u64,
+    /// What the payer put into the pot.
     pub own_allocation_micro_dollars: u64,
+    /// What of the payer's own allocation is still unreserved.
     pub own_remaining_micro_dollars: u64,
     /// The hourly maximum the session was opened with: the one an allocation consents to.
     pub hourly_ceiling_micro_dollars: u64,
-    /// The pace of that hourly maximum in the session's pinned price version.
+    /// The pace the table was opened at (see [`PinnedPace`]).
     pub pace: PinnedPace,
+    /// Whether the table's members see each person's contribution.
     pub contributions_visible: bool,
 }
 
@@ -650,9 +674,10 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                            JOIN finance.account_balance b ON b.key_id = k.key_id \
                           WHERE a.session_id = s.session_id AND a.payer_account_id = $2 \
                             AND a.status = 'active' AND k.code IN (2120,2220)), 0)::bigint, \
-                        v.presets::text \
+                        v.presets::text, p.pace \
                    FROM finance.session_funding s \
                    JOIN finance.price_version v ON v.price_version_id = s.price_version_id \
+                   LEFT JOIN finance.session_pace p ON p.session_id = s.session_id \
                   WHERE s.session_id = ANY($1) AND s.status = 'open'",
                 &[&ids, &&payer.as_bytes()[..]],
             )
@@ -666,11 +691,17 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 };
                 let hourly = value(1)?;
                 let presets = preset_prices(&row.try_get::<_, String>(8).map_err(read_failed)?)?;
-                let pace = match presets {
-                    Some((story, _, _)) if story == hourly => PinnedPace::Story,
-                    Some((_, immersive, _)) if immersive == hourly => PinnedPace::Immersive,
-                    Some((_, _, cinematic)) if cinematic == hourly => PinnedPace::Cinematic,
-                    _ => PinnedPace::Custom,
+                let recorded: Option<String> = row.try_get(9).map_err(read_failed)?;
+                let pace = match (recorded.as_deref(), presets) {
+                    (Some("story"), _) => PinnedPace::Story,
+                    (Some("immersive"), _) => PinnedPace::Immersive,
+                    (Some("cinematic"), _) => PinnedPace::Cinematic,
+                    (Some("custom"), _) => PinnedPace::Custom,
+                    (Some(_), _) => return Err(ReadError::InvalidRecord),
+                    (None, Some((story, _, _))) if story == hourly => PinnedPace::Story,
+                    (None, Some((_, immersive, _))) if immersive == hourly => PinnedPace::Immersive,
+                    (None, Some((_, _, cinematic))) if cinematic == hourly => PinnedPace::Cinematic,
+                    (None, _) => PinnedPace::Custom,
                 };
                 Ok((
                     SessionKey::from_slice(&session).ok_or(ReadError::InvalidRecord)?,
@@ -687,6 +718,36 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 ))
             })
             .collect()
+    }
+
+    /// The payer's spend this month, in all and at tables, from the statement's own lines, so it can
+    /// never disagree with the Activity list.
+    pub async fn spend_summary(&self, payer: PayerId) -> Result<SpendSummary, ReadError> {
+        let row = self
+            .client()
+            .query_one(
+                &format!(
+                    "{} SELECT \
+                        coalesce(sum(amount) FILTER (WHERE at_ms >= (extract(epoch FROM \
+                            date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC') \
+                            AT TIME ZONE 'UTC') * 1000)::bigint), 0)::bigint, \
+                        coalesce(sum(amount), 0)::bigint, \
+                        coalesce(sum(amount) FILTER (WHERE category <> 'portrait'), 0)::bigint \
+                       FROM lines WHERE direction = 'charge' AND status = 'settled'",
+                    lines_ctes()
+                ),
+                &[&&payer.as_bytes()[..]],
+            )
+            .await
+            .map_err(read_failed)?;
+        let value = |index: usize| -> Result<u64, ReadError> {
+            amount(row.try_get::<_, i64>(index).map_err(read_failed)?)
+        };
+        Ok(SpendSummary {
+            this_month_micro_dollars: value(0)?,
+            lifetime_micro_dollars: value(1)?,
+            at_tables_micro_dollars: value(2)?,
+        })
     }
 
     /// What each of `sessions` cost the payer's own balances: the settled spend, in micro-dollars,
@@ -788,9 +849,10 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     ///    [`AllocateOutcome::Replayed`] when it moved the same amount into the same table, even if
     ///    the payer's credit is spent since, and is [`AllocateError::RequestConflict`] when it
     ///    named another table or amount.
-    /// 2. The payer must be an active member of the table's campaign now
+    /// 2. The session must have open funding ([`AllocateError::SessionNotOpen`]): a table that is
+    ///    not funded yet is told apart from one the payer has no part in.
+    /// 3. The payer must be an active member of the table's campaign now
     ///    ([`AllocateError::NotMember`]); the membership rows stay locked until the commit.
-    /// 3. The session must have open funding ([`AllocateError::SessionNotOpen`]).
     /// 4. The ledger plans and posts the allocation, or refuses it.
     pub async fn allocate_at_session_policy(
         &mut self,
@@ -828,6 +890,13 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 Err(AllocateError::RequestConflict)
             };
         }
+        let open = snapshot
+            .get("session")
+            .filter(|row| row.get("status").and_then(|status| status.as_str()) == Some("open"));
+        let Some(open) = open else {
+            transaction.rollback().await.map_err(database_error)?;
+            return Err(AllocateError::SessionNotOpen);
+        };
         let is_member: bool = transaction
             .query_one(
                 "SELECT finance.allocation_member($1, $2)",
@@ -841,13 +910,6 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             transaction.rollback().await.map_err(database_error)?;
             return Err(AllocateError::NotMember);
         }
-        let open = snapshot
-            .get("session")
-            .filter(|row| row.get("status").and_then(|status| status.as_str()) == Some("open"));
-        let Some(open) = open else {
-            transaction.rollback().await.map_err(database_error)?;
-            return Err(AllocateError::SessionNotOpen);
-        };
         let policy = |name: &str| open.get(name).and_then(serde_json::Value::as_u64);
         let (Some(hourly), Some(threshold)) = (
             policy("hourly_ceiling_micro_dollars"),

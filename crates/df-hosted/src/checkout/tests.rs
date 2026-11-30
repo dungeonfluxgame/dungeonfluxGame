@@ -446,7 +446,18 @@ impl Fixture {
                 self.root.join("outbox").to_string_lossy().into_owned(),
             ),
         ]);
-        let mut config = crate::config::Config::parse(|key| values.get(key).cloned()).unwrap();
+        let mut config = crate::config::Config::parse(|key| {
+            if key == "DF_CUSTOMER_PRICES" {
+                Some(
+                    crate::database::approved_test_catalog()
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            } else {
+                values.get(key).cloned()
+            }
+        })
+        .unwrap();
         config.stripe = Some(fake.settings());
         config
     }
@@ -1485,12 +1496,17 @@ async fn a_new_purchase_waits_for_an_approved_price_version_but_an_issued_checko
     with_fixture(async |fixture, fake| {
         let checkout = fixture.checkout(fake).await;
         let operation = OperationId::from_bytes(&[41; 16]).unwrap();
-        let issued = checkout.create(account(), 2000, operation, None).await.unwrap();
+        let issued = checkout
+            .create(account(), 2000, operation, None)
+            .await
+            .unwrap();
         // A proposed pilot price version takes effect now.
         let mut connection = fixture.connection().await;
         let version = df_commerce::price_schedule::PriceVersion {
-            id: df_commerce::finance_ids::PriceVersionId::from_hex("c0572026113000010000000000000002")
-                .unwrap(),
+            id: df_commerce::finance_ids::PriceVersionId::from_hex(
+                "c0572026113000010000000000000002",
+            )
+            .unwrap(),
             label: "proposed-pilot".to_owned(),
             currency: df_commerce::ledger::CurrencyTag::USD,
             platform_rate_micro_dollars_per_hour: 0,
@@ -1519,11 +1535,19 @@ async fn a_new_purchase_waits_for_an_approved_price_version_but_an_issued_checko
         .await
         .unwrap();
         let new_purchase = checkout
-            .create(account(), 2000, OperationId::from_bytes(&[42; 16]).unwrap(), None)
+            .create(
+                account(),
+                2000,
+                OperationId::from_bytes(&[42; 16]).unwrap(),
+                None,
+            )
             .await;
         assert!(matches!(new_purchase, Err(PortError::Forbidden)));
         // The checkout already issued replays, and the processor stays composed for settlement.
-        let replay = checkout.create(account(), 2000, operation, None).await.unwrap();
+        let replay = checkout
+            .create(account(), 2000, operation, None)
+            .await
+            .unwrap();
         assert_eq!(replay.checkout_id, issued.checkout_id);
         assert!(!checkout.offers().methods.is_empty());
     })
