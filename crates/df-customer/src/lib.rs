@@ -37,6 +37,8 @@ mod retention;
 mod service;
 mod throttle;
 mod tokens;
+pub mod seal;
+pub mod totp;
 mod tunables;
 
 #[cfg(any(test, feature = "test-fakes"))]

@@ -45,6 +45,52 @@ impl OperatorCapability {
     }
 }
 
+/// A staff role preset (`planning/staff-access.md` section 1): the server command expands it into
+/// capabilities and the grant stores the capabilities: changing a preset never rewrites a grant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StaffRole {
+    /// Look up accounts and tables, goodwill credit, support triage.
+    Support,
+    /// Look up accounts, refunds, the staff audit log.
+    Billing,
+}
+
+impl StaffRole {
+    pub const ALL: [Self; 2] = [Self::Support, Self::Billing];
+
+    pub fn capabilities(self) -> OperatorCapabilities {
+        let list = match self {
+            Self::Support => vec![
+                OperatorCapability::SupportInspect,
+                OperatorCapability::GoodwillCredit,
+                OperatorCapability::SessionInspect,
+                OperatorCapability::SupportTriage,
+            ],
+            Self::Billing => vec![
+                OperatorCapability::SupportInspect,
+                OperatorCapability::Refund,
+                OperatorCapability::AuditInspect,
+            ],
+        };
+        OperatorCapabilities::new(list).expect("a preset is a nonempty catalog set")
+    }
+
+    /// The command-line and page name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Support => "support",
+            Self::Billing => "billing",
+        }
+    }
+
+    /// The preset these capabilities are exactly, if any.
+    pub fn matching(capabilities: &OperatorCapabilities) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|role| &role.capabilities() == capabilities)
+    }
+}
+
 /// A nonempty canonical set, bounded by the closed capability catalog.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperatorCapabilities(Vec<OperatorCapability>);
