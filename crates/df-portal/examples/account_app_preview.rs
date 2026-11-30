@@ -24,6 +24,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "account_app_preview/dev_routes.rs"]
 mod dev_routes;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "account_app_preview/placement.rs"]
 mod placement;
 #[cfg(not(target_arch = "wasm32"))]

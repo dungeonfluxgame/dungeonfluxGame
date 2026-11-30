@@ -132,7 +132,16 @@ pub async fn run(arguments: &[String]) -> Result<String, String> {
                 .await
                 .map_err(|error| format!("mail: {error:?}"))?;
             sender
-                .send(MessageBuilder::new(&config.hosts).staff_enrolment(email.display(), &token))
+                // To the account's own verified address, as stored.
+                .send(
+                    MessageBuilder::new(&config.hosts).staff_enrolment(
+                        account
+                            .email
+                            .as_ref()
+                            .map_or(email.display(), |stored| stored.display()),
+                        &token,
+                    ),
+                )
                 .await
                 .map_err(|_| "the set-up email could not be sent; run the command again")?;
             Ok(format!("set-up link sent to {}", email.masked()))

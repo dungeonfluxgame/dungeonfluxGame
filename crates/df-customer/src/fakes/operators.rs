@@ -457,7 +457,9 @@ impl OperatorStore for MemoryOperatorStore {
             last_seen_at_ms: now_ms,
             revoked_at_ms: None,
         });
-        state.append(proof.account, proof.audit);
+        let mut audit = proof.audit;
+        audit.basis = crate::operator_contract::OperatorAuditBasis::Session(basis);
+        state.append(proof.account, audit);
         Ok(basis)
     }
 
@@ -498,7 +500,9 @@ impl OperatorStore for MemoryOperatorStore {
         let Some(proof) = found else {
             return Ok(None);
         };
-        proof.last_seen_at_ms = now_ms;
+        if now_ms.saturating_sub(proof.last_seen_at_ms) >= 60_000 {
+            proof.last_seen_at_ms = now_ms;
+        }
         Ok(Some((grant.clone(), proof.basis)))
     }
 

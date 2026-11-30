@@ -147,6 +147,8 @@ pub fn staff_port_error(error: OperatorError) -> PortError {
 
 /// What this session may do: the live second step's grant, or (before the second step) the
 /// account's single current grant with `has_second_factor: false`, so the page asks for the code.
+/// The account's grant is read first, so a customer's page load never reaches the second-step
+/// transaction.
 pub async fn session_operator_grant<
     A: AccountStore,
     S: df_customer::operator_ports::OperatorStore,
@@ -154,6 +156,13 @@ pub async fn session_operator_grant<
     service: &df_customer::OperatorService<A, S>,
     caller: StaffCaller,
 ) -> Result<Option<OperatorGrant>, PortError> {
+    let Some(account_grant) = service
+        .account_grant(caller.account)
+        .await
+        .map_err(staff_port_error)?
+    else {
+        return Ok(None);
+    };
     if let Some((grant, _)) = service
         .session_grant(caller)
         .await
@@ -164,14 +173,10 @@ pub async fn session_operator_grant<
             has_second_factor: true,
         }));
     }
-    Ok(service
-        .account_grant(caller.account)
-        .await
-        .map_err(staff_port_error)?
-        .map(|grant| OperatorGrant {
-            capabilities: console_capabilities(&grant.capabilities),
-            has_second_factor: false,
-        }))
+    Ok(Some(OperatorGrant {
+        capabilities: console_capabilities(&account_grant.capabilities),
+        has_second_factor: false,
+    }))
 }
 
 /// The Staff page from the service's (masked) rows.

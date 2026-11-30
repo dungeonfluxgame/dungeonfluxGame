@@ -903,8 +903,8 @@ fn staff_enrol_grant_and_second_step_hold_their_rules_in_postgres() {
                 .await
                 .unwrap()
                 .get(0);
-            // begin x2, confirm, grant, second step, refused code, reset.
-            assert_eq!(rows, 7);
+            // begin x2, secret shown, confirm, grant, second step, refused code, reset.
+            assert_eq!(rows, 8);
         })
     });
 }

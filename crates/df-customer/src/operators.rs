@@ -16,6 +16,11 @@ pub struct OperatorService<A, S> {
     /// Seals staff authenticator secrets; without it every staff two-step answers `Unavailable`
     /// (`DF_PORTAL_OPERATOR_SEAL_KEYS` absent).
     pub(crate) sealer: Option<Arc<dyn crate::seal::SecretSealer>>,
+    /// One staff code check at a time per account, from counting its refusals to recording the
+    /// result, so parallel guesses cannot pass the wait together.
+    pub(crate) staff_locks: std::sync::Mutex<
+        std::collections::HashMap<df_types::AccountId, Arc<tokio::sync::Mutex<()>>>,
+    >,
 }
 
 impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
@@ -25,6 +30,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             store,
             clock,
             sealer: None,
+            staff_locks: std::sync::Mutex::default(),
         }
     }
 

@@ -176,3 +176,19 @@ refuse without a proof; throttle and 24-hour lock; sealing binds account and gen
 fails closed; the command refuses without a reason; audit rows for each event. Browser: enrolment with a
 QR, the second step, the Staff page and (in the preview, whose finance fake answers) the console, at
 1280 px and 375 px; on hosted only the audit log and the Staff page open until F's reads exist.
+
+## 11. Built (2026-11-30) and what is left
+
+Built in four commits on `phone-client` (#2014): sections 1-7 and 10, with these differences from the
+text above.
+- The staff command reads the service's whole environment (`Config::from_env`), not a narrow
+  `StaffConfig`; on the server the environment file has every key, so this only matters for running it
+  elsewhere.
+- Both refusal limits are durable (counted from `operator_audit`), not one in memory.
+- The staff list holds at most 100 rows (the store's page limit).
+
+Left, tracked: hosted `OperatorDirectory::{append_audit, audit}` still answer unavailable (owner B); the
+console's audit actions (`wire::AuditAction`) and the store's (`OperatorAuditAction`) need one mapping
+before that is wired. Per-action proofs for refunds and goodwill credit. The 90-day authenticator
+retirement. A narrow `StaffConfig` for the command.
+

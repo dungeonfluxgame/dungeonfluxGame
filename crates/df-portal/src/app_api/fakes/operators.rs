@@ -154,7 +154,16 @@ impl FakeOperators {
         let secret = df_customer::seal::SealKeys::for_tests()
             .open(account, mfa.record.generation, &mfa.record.sealed)
             .map_err(|_| PortError::Unavailable)?;
-        Ok(Some(secret.code_at(self.clock.now_ms())))
+        // A step already used (set-up or seeding just now) would be refused: give the next step's
+        // code, which the one step of skew accepts now.
+        let now_ms = self.clock.now_ms();
+        let step_ms = df_customer::totp::TOTP_STEP_SECONDS * 1_000;
+        let at_ms = if mfa.record.last_used_step == Some(df_customer::totp::step_at(now_ms)) {
+            now_ms + step_ms
+        } else {
+            now_ms
+        };
+        Ok(Some(secret.code_at(at_ms)))
     }
 
     /// Makes `account` an operator with the given capabilities.

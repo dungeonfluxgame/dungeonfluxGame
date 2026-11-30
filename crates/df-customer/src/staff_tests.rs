@@ -459,3 +459,80 @@ async fn without_seal_keys_staff_steps_are_unavailable() {
     let caller = fixture.caller(account, 1).await;
     assert!(off.session_grant(caller).await.expect("read").is_none());
 }
+
+#[tokio::test]
+async fn parallel_wrong_codes_are_checked_one_at_a_time_so_the_wait_holds() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    fixture.enrol(account).await;
+    fixture
+        .service
+        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .await
+        .expect("granted");
+    let caller = fixture.caller(account, 1).await;
+    let guess = || fixture.service.prove_session(caller, "000000");
+    let (a, b, c, d, e, f, g, h, i, j) = tokio::join!(
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess(),
+        guess()
+    );
+    let answers = [a, b, c, d, e, f, g, h, i, j];
+    let refused = answers
+        .iter()
+        .filter(|answer| answer.as_ref().err() == Some(&OperatorError::CodeRefused))
+        .count();
+    let waiting = answers
+        .iter()
+        .filter(|answer| answer.as_ref().err() == Some(&OperatorError::Throttled))
+        .count();
+    assert_eq!((refused, waiting), (5, 5), "{answers:?}");
+}
+
+#[tokio::test]
+async fn a_locked_account_recovers_after_reset_and_a_new_enrolment() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    fixture.enrol(account).await;
+    fixture
+        .service
+        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .await
+        .expect("granted");
+    let caller = fixture.caller(account, 1).await;
+    let mut answer = None;
+    for _ in 0..40 {
+        answer = fixture.service.prove_session(caller, "000000").await.err();
+        match answer {
+            Some(OperatorError::Locked) => break,
+            Some(OperatorError::Throttled) => fixture.clock.advance_ms(16 * 60 * 1_000),
+            _ => {}
+        }
+    }
+    assert_eq!(answer, Some(OperatorError::Locked));
+    // The owner resets and sends a new link: the old refusals no longer count.
+    fixture
+        .service
+        .reset_enrolment(account, reason("locked out"))
+        .await
+        .expect("reset");
+    let secret = fixture.enrol(account).await;
+    fixture
+        .service
+        .grant_role(account, StaffRole::Support, 30, reason("restored"))
+        .await
+        .expect("granted again");
+    let caller = fixture.caller(account, 1).await;
+    fixture
+        .service
+        .prove_session(caller, &secret.code_at(fixture.clock_now()))
+        .await
+        .expect("proved after recovery");
+}

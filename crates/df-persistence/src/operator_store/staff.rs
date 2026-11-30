@@ -370,8 +370,7 @@ pub(super) async fn prove_session(
         )
         .await
         .map_err(storage_error)?;
-    append_operator_audit(transaction, proof.account, &proof.audit).await?;
-    Ok(OperatorSessionBasis {
+    let basis = OperatorSessionBasis {
         account: proof.account,
         session: proof.session,
         credential_generation,
@@ -380,7 +379,12 @@ pub(super) async fn prove_session(
         verified_at_ms: now_ms,
         grant: grant.id,
         grant_version: grant.version,
-    })
+    };
+    // The second step's audit row rests on the proof it records.
+    let mut audit = proof.audit.clone();
+    audit.basis = OperatorAuditBasis::Session(basis);
+    append_operator_audit(transaction, proof.account, &audit).await?;
+    Ok(basis)
 }
 
 pub(super) async fn session_grant(
@@ -425,7 +429,8 @@ pub(super) async fn session_grant(
     let proof = operation_id(&row, 0)?;
     transaction
         .execute(
-            "UPDATE accounts.operator_session_proof SET last_seen_at_ms = $2 WHERE proof_id = $1",
+            "UPDATE accounts.operator_session_proof SET last_seen_at_ms = $2 \
+            WHERE proof_id = $1 AND last_seen_at_ms < $2::bigint - 60000",
             &[&&proof.as_bytes()[..], &signed(now_ms)?],
         )
         .await

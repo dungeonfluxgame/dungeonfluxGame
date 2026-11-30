@@ -112,14 +112,37 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
     }
 
     /// Refuses with `Locked` or `Throttled` when the account's refused codes say so.
-    async fn check_refusals(&self, account: AccountId) -> Result<(), OperatorError> {
+    /// Holds the account's staff check lock until the guard drops.
+    async fn account_lock(&self, account: AccountId) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self
+                .staff_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::sync::Arc::clone(locks.entry(account).or_default())
+        };
+        lock.lock_owned().await
+    }
+
+    /// Where refusals start counting: the account's latest enrolment, so a reset and a new
+    /// enrolment start clean.
+    async fn refusal_floor(&self, account: AccountId) -> Result<u64, OperatorError> {
+        Ok(self
+            .store
+            .staff_mfa(account)
+            .await?
+            // Refusals strictly after the enrolment began count.
+            .map_or(0, |mfa| mfa.record.created_at_ms.saturating_add(1)))
+    }
+
+    async fn check_refusals(&self, account: AccountId, floor_ms: u64) -> Result<(), OperatorError> {
         let now_ms = self.clock.now_ms();
         let day = self
             .store
             .refusals_since(
                 account,
                 OperatorAuditAction::VerifyMfa,
-                now_ms.saturating_sub(DAY_MS),
+                now_ms.saturating_sub(DAY_MS).max(floor_ms),
             )
             .await?;
         if day >= STAFF_LOCK_REFUSALS {
@@ -130,7 +153,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             .refusals_since(
                 account,
                 OperatorAuditAction::VerifyMfa,
-                now_ms.saturating_sub(SHORT_WINDOW_MS),
+                now_ms.saturating_sub(SHORT_WINDOW_MS).max(floor_ms),
             )
             .await?;
         if recent >= SHORT_WINDOW_REFUSALS {
@@ -141,7 +164,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
 
     /// Records a refused code; at the daily limit the authenticator is reset (only `staff reset`
     /// and a new enrolment recover).
-    async fn refuse_code(&self, account: AccountId) -> OperatorError {
+    async fn refuse_code(&self, account: AccountId, floor_ms: u64) -> OperatorError {
         let recorded = async {
             let event = self.event(
                 OperatorAuditAction::VerifyMfa,
@@ -158,7 +181,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
                 .refusals_since(
                     account,
                     OperatorAuditAction::VerifyMfa,
-                    now_ms.saturating_sub(DAY_MS),
+                    now_ms.saturating_sub(DAY_MS).max(floor_ms),
                 )
                 .await?;
             if day >= STAFF_LOCK_REFUSALS {
@@ -295,12 +318,23 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         caller: StaffCaller,
         label: &str,
     ) -> Result<StaffEnrolmentSecret, OperatorError> {
-        self.check_refusals(caller.account).await?;
+        let _check = self.account_lock(caller.account).await;
+        let floor = self.refusal_floor(caller.account).await?;
+        self.check_refusals(caller.account, floor).await?;
         let (_, mfa) = self.pending(token, caller).await?;
         let secret = self
             .sealer()?
             .open(caller.account, mfa.record.generation, &mfa.record.sealed)
             .map_err(|_| OperatorError::Unavailable)?;
+        let shown = self.event(
+            OperatorAuditAction::PrepareEnrolment,
+            caller.account,
+            OperatorAuditBasis::Host,
+            OperatorAuditTarget::Account(caller.account),
+            fixed_reason("authenticator secret shown")?,
+            OperatorAuditOutcome::Applied,
+        )?;
+        self.store.record_audit(caller.account, shown).await?;
         self.line("staff.enrolment_revealed", caller.account, "applied");
         Ok(StaffEnrolmentSecret {
             base32: secret.base32(),
@@ -315,7 +349,9 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         caller: StaffCaller,
         code: &str,
     ) -> Result<(), OperatorError> {
-        self.check_refusals(caller.account).await?;
+        let _check = self.account_lock(caller.account).await;
+        let floor = self.refusal_floor(caller.account).await?;
+        self.check_refusals(caller.account, floor).await?;
         let (ticket, mfa) = self.pending(token, caller).await?;
         let secret = self
             .sealer()?
@@ -325,7 +361,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         let Some(step) = TotpCode::parse(code)
             .and_then(|code| accepted_step(&secret, code, now_ms, mfa.record.last_used_step))
         else {
-            return Err(self.refuse_code(caller.account).await);
+            return Err(self.refuse_code(caller.account, floor).await);
         };
         let audit = self.event(
             OperatorAuditAction::ConfirmEnrolment,
@@ -358,7 +394,9 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         caller: StaffCaller,
         code: &str,
     ) -> Result<OperatorSessionBasis, OperatorError> {
-        self.check_refusals(caller.account).await?;
+        let _check = self.account_lock(caller.account).await;
+        let floor = self.refusal_floor(caller.account).await?;
+        self.check_refusals(caller.account, floor).await?;
         let sealer = self.sealer()?;
         let mfa = self
             .store
@@ -377,7 +415,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         let Some(step) = TotpCode::parse(code)
             .and_then(|code| accepted_step(&secret, code, now_ms, mfa.record.last_used_step))
         else {
-            return Err(self.refuse_code(caller.account).await);
+            return Err(self.refuse_code(caller.account, floor).await);
         };
         let resealed = if sealer.is_current(&mfa.record.sealed) {
             None
@@ -413,7 +451,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             )
             .await;
         match basis {
-            Err(OperatorError::CodeRefused) => Err(self.refuse_code(caller.account).await),
+            Err(OperatorError::CodeRefused) => Err(self.refuse_code(caller.account, floor).await),
             other => {
                 self.line(
                     "staff.second_step",
