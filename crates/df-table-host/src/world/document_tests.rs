@@ -4,9 +4,9 @@ use df_content::persona::PersonaState;
 use serde_json::json;
 
 use super::document::{
-    DOCUMENT_SCHEMA, GallerySidecar, MAXIMUM_NAMES, SEGMENT_INVENTORY, SEGMENT_MEMORY,
-    SEGMENT_NAMES, SEGMENT_PERSONA, SEGMENT_PLACE, WorldDecodeError, WorldDelta, WorldDocument,
-    WorldPart, WorldRefusal, WorldState,
+    DOCUMENT_SCHEMA, GallerySidecar, MAXIMUM_GALLERIES, MAXIMUM_NAMES, SEGMENT_INVENTORY,
+    SEGMENT_MEMORY, SEGMENT_NAMES, SEGMENT_PERSONA, SEGMENT_PLACE, WorldDecodeError, WorldDelta,
+    WorldDocument, WorldPart, WorldRefusal, WorldState,
 };
 use super::inventory::{Inventory, InventoryItem, ItemUse, OwnerKind};
 use super::memory::MemoryBook;
@@ -246,7 +246,7 @@ fn a_segment_is_encoded_once_until_its_part_changes() {
 }
 
 #[test]
-fn the_names_and_the_gallery_sheets_have_bounds() {
+fn the_names_have_a_bound() {
     let mut document = WorldDocument::default();
     for number in 0..MAXIMUM_NAMES {
         document
@@ -263,6 +263,37 @@ fn the_names_and_the_gallery_sheets_have_bounds() {
     document
         .apply(&WorldDelta::name("Name 0"))
         .expect("a name already given is not another");
+}
+
+#[test]
+fn the_gallery_sheets_have_a_bound() {
+    let mut document = WorldDocument::default();
+    for number in 0..MAXIMUM_GALLERIES {
+        document
+            .apply(&WorldDelta::sidecar(
+                &format!("sheet-{number}"),
+                None,
+                sidecar(),
+            ))
+            .unwrap();
+    }
+
+    assert_eq!(
+        document.apply(&WorldDelta::sidecar("one-more", None, sidecar())),
+        Err(WorldRefusal::Full {
+            part: WorldPart::Galleries
+        })
+    );
+    assert_eq!(
+        document.galleries.len(),
+        MAXIMUM_GALLERIES,
+        "nothing was added"
+    );
+    // A sheet already kept is replaced, not another.
+    let kept = document.galleries["sheet-0"].clone();
+    document
+        .apply(&WorldDelta::sidecar("sheet-0", Some(kept), sidecar()))
+        .expect("a sheet already kept is not another");
 }
 
 #[test]

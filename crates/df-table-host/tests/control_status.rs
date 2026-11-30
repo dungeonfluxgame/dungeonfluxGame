@@ -121,8 +121,10 @@ async fn the_host_is_never_ready_until_the_runner_composes_it() {
         assert!(!report.run.is_ready_for(phase), "{phase:?}");
         assert!(!report.run.matches_terminal(phase), "{phase:?}");
     }
-    // What the host has not been given is empty, which equals no digest the portal holds.
-    assert!(report.assets_digest.is_empty() && report.catalog_digest.is_empty());
+    // The release's digest is bound; the catalog's is not (S5), so it is empty and equals no
+    // digest the portal holds.
+    assert_eq!(report.assets_digest, "a1".repeat(32));
+    assert!(report.catalog_digest.is_empty());
     assert_eq!((report.links_generation, report.members_revision), (0, 0));
 }
 

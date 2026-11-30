@@ -1163,7 +1163,7 @@ async fn plot(routes: &StoryRoutes, request: &StoryRequest) -> Result<Story, Sto
         "scenes": request.scenes,
         "others": others,
         "parts": PARTS,
-        "world": crate::world::context_for(&routes.app, &[]).facts,
+        "world": crate::world::context_for(&routes.app, &[])?.facts,
     });
     let started = Instant::now();
     let question = Question {

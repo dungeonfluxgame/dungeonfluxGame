@@ -23,9 +23,9 @@ use df_table_host::options::{PlacedOptions, ServeOptions, parse_serve_options};
 use df_table_host::serve::{ServeError, run_placed_until, run_serve_until};
 
 use self::placed_frame::{PortalFake, canaries, expected, frame, frame_with};
-use df_campaign::table_link::descriptor::ProviderCapability;
 use self::release_file::release_file_for;
 use self::support::{VERSION, release_package_of, repository_playground};
+use df_campaign::table_link::descriptor::ProviderCapability;
 
 const WAIT: Duration = Duration::from_secs(30);
 const LOCAL_ORIGIN: &str = "http://127.0.0.1:7100";
@@ -169,14 +169,15 @@ async fn a_placed_host_starts_from_its_frame_reports_not_ready_and_leaks_no_cana
     let package = release_package_of(directory.path(), 8);
     let (stop, interrupt) = tokio::sync::oneshot::channel();
     let options = options_for(directory.path(), package, free(), free());
-    let mut with_trace: serde_json::Value = serde_json::from_slice(&frame(LOCAL_ORIGIN)).expect("json");
+    let mut with_trace: serde_json::Value =
+        serde_json::from_slice(&frame(LOCAL_ORIGIN)).expect("json");
     with_trace["trace_parent"] = serde_json::json!(TRACE_PARENT);
     let (announced, serving) = start(
         options,
         serde_json::to_vec(&with_trace).expect("json"),
         interrupt,
     );
-    let player_port = announced_port(&announced, "phone page: http://").await;
+    let player_port = announced_port(&announced, "listener role=players port=").await;
     let control_port = announced_port(&announced, "listener role=control port=").await;
 
     // The portal's fake asks the control listener and reads what the portal would read.
@@ -190,7 +191,11 @@ async fn a_placed_host_starts_from_its_frame_reports_not_ready_and_leaks_no_cana
     assert_eq!(report.generation, placed_frame::GENERATION);
     assert!(!report.engine, "the host is not ready until runner S5");
     assert_eq!(report.revision, "release-test-1", "the release.json's name");
-    assert_eq!(report.assets_digest.len(), 64, "the digest of the verified client");
+    assert_eq!(
+        report.assets_digest.len(),
+        64,
+        "the digest of the verified client"
+    );
     // While the host runs it holds the descriptor's key and no other.
     let text_key = df_table_host::credentials::key(ProviderCapability::Text).expect("the key");
     assert_eq!(text_key.as_str(), placed_frame::PROVIDER_KEY_CANARY);
@@ -232,7 +237,10 @@ async fn a_placed_host_starts_from_its_frame_reports_not_ready_and_leaks_no_cana
         store_holds(&root, &format!("trace={TRACE_ID}")),
         "the start joins the portal's trace"
     );
-    assert!(lines.contains("listener role=control port="), "the announce lines");
+    assert!(
+        lines.contains("listener role=control port="),
+        "the announce lines"
+    );
     assert!(body.contains("\"invocation_id\""), "the status body");
     let files = files_under(&root);
     assert!(
@@ -322,7 +330,8 @@ async fn a_client_that_is_not_its_release_exits_72_and_listens_nowhere() {
     let edit_release = |change: fn(&mut serde_json::Value)| -> Spoil {
         Box::new(move |_package: &Path, release: &Path| {
             let mut value: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(release).expect("release.json")).expect("json");
+                serde_json::from_slice(&std::fs::read(release).expect("release.json"))
+                    .expect("json");
             change(&mut value);
             std::fs::write(release, serde_json::to_vec(&value).expect("json")).expect("written");
         })
@@ -348,7 +357,10 @@ async fn a_client_that_is_not_its_release_exits_72_and_listens_nowhere() {
             PackSource::Release,
             edit_release(|value| {
                 let extra = value["entries"][0].clone();
-                value["entries"].as_array_mut().expect("entries").push(extra);
+                value["entries"]
+                    .as_array_mut()
+                    .expect("entries")
+                    .push(extra);
             }),
         ),
         (
@@ -367,7 +379,8 @@ async fn a_client_that_is_not_its_release_exits_72_and_listens_nowhere() {
             "no package",
             PackSource::Package,
             Box::new(|package, _| {
-                std::fs::remove_file(package.join("release-test/manifest.json")).expect("removes it")
+                std::fs::remove_file(package.join("release-test/manifest.json"))
+                    .expect("removes it")
             }),
         ),
     ];
@@ -390,9 +403,14 @@ async fn a_client_that_is_not_its_release_exits_72_and_listens_nowhere() {
             "{what}"
         );
         assert_eq!(error.exit_code(), 72, "{what}");
-        let lines = announced.lock().expect("the lock").join("
-");
-        assert!(!lines.contains("listener role="), "{what}: listened: {lines}");
+        let lines = announced.lock().expect("the lock").join(
+            "
+",
+        );
+        assert!(
+            !lines.contains("listener role="),
+            "{what}: listened: {lines}"
+        );
         assert!(!lines.is_empty(), "{what}: it said why");
     }
 }

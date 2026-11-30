@@ -391,9 +391,13 @@ async fn post<B: Serialize, T: DeserializeOwned>(
     address: &str,
     body: B,
 ) -> MemoryReply<T> {
-    post_json(host.port, address, &crate::test_support::keyed(address, &body))
-        .await
-        .unwrap()
+    post_json(
+        host.port,
+        address,
+        &crate::test_support::keyed(address, &body),
+    )
+    .await
+    .unwrap()
 }
 
 async fn read<T: DeserializeOwned>(host: &Running, address: &str) -> MemoryReply<T> {
@@ -421,7 +425,10 @@ async fn put(host: &Running, draft: &MemoryDraft) -> Put {
 /// An operation id no other capture of this process has had.
 fn fresh_operation() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    format!("test-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    format!(
+        "test-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// Whether `picture` is the file of the sheet `name`: its name, the digest of its bytes, `.png`.
@@ -430,7 +437,9 @@ fn is_sheet_of(picture: &str, name: &str) -> bool {
         .strip_prefix(name)
         .and_then(|rest| rest.strip_prefix('-'))
         .and_then(|rest| rest.strip_suffix(".png"))
-        .is_some_and(|digest| digest.len() == 16 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .is_some_and(|digest| {
+            digest.len() == 16 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 async fn capture(host: &Running, owner: &str, kind: &str, picture: &str, title: &str) -> Put {
@@ -1088,8 +1097,7 @@ async fn compose_follows_the_shape_of_square_paintings() {
         done(post(&host, path::MEMORY_COMPOSE, json!({"owner": "danny"})).await);
     assert_eq!((composed.columns, composed.rows), (5, 4));
     let sheet =
-        std::fs::read(host.playground_path(&format!("assets/media/{}", composed.picture)))
-            .unwrap();
+        std::fs::read(host.playground_path(&format!("assets/media/{}", composed.picture))).unwrap();
     assert_eq!(png_size(&sheet), (5 * 448 + 6 * 12, 4 * 448 + 5 * 12));
 }
 
@@ -1119,15 +1127,18 @@ async fn compose_tiles_twenty_paintings_into_one_stored_picture() {
         )
         .await,
     );
-    assert!(is_sheet_of(&composed.picture, "gallery-danny-1"), "{}", composed.picture);
+    assert!(
+        is_sheet_of(&composed.picture, "gallery-danny-1"),
+        "{}",
+        composed.picture
+    );
     assert_eq!(composed.members.len(), 20);
     assert_eq!(composed.members[0], "artwork-1");
     assert_eq!(composed.members[19], "artwork-20");
     assert_eq!(composed.pictures[0], "painting-01.png");
     assert_eq!((composed.columns, composed.rows), (4, 5));
     let sheet =
-        std::fs::read(host.playground_path(&format!("assets/media/{}", composed.picture)))
-            .unwrap();
+        std::fs::read(host.playground_path(&format!("assets/media/{}", composed.picture))).unwrap();
     assert_eq!(png_size(&sheet), (4 * 448 + 5 * 12, 5 * 252 + 6 * 12));
     assert!(lines(&host).contains(&format!(
         "WORLD memory_composed owner=danny picture={} members=20 columns=4 rows=5",
@@ -1145,7 +1156,11 @@ async fn compose_tiles_twenty_paintings_into_one_stored_picture() {
         )
         .await,
     );
-    assert!(is_sheet_of(&second.picture, "gallery-danny-2"), "{}", second.picture);
+    assert!(
+        is_sheet_of(&second.picture, "gallery-danny-2"),
+        "{}",
+        second.picture
+    );
     assert_eq!(second.members, ["artwork-1", "artwork-3"], "in seq order");
     assert_eq!((second.columns, second.rows), (2, 1));
     let sheet =
@@ -1198,7 +1213,11 @@ async fn a_memory_whose_picture_is_gone_names_it_when_composed() {
     picture_in(&host, "a.png", [1, 1, 1]);
     let composed: Composed =
         done(post(&host, path::MEMORY_COMPOSE, json!({"owner": "danny"})).await);
-    assert!(is_sheet_of(&composed.picture, "gallery-danny-1"), "{}", composed.picture);
+    assert!(
+        is_sheet_of(&composed.picture, "gallery-danny-1"),
+        "{}",
+        composed.picture
+    );
 }
 
 #[tokio::test]
@@ -1567,7 +1586,8 @@ fn every_error_has_its_own_key_a_sentence_and_a_status() {
 async fn a_capture_needs_an_operation_id_and_a_retry_of_it_keeps_nothing_twice() {
     let host = host().await;
     picture_in(&host, "a.png", [1, 1, 1]);
-    let body = json!({"owner": "danny", "kind": "scene", "picture": "a.png", "title": "the bridge"});
+    let body =
+        json!({"owner": "danny", "kind": "scene", "picture": "a.png", "title": "the bridge"});
     let missing = refusal::<Put>(post(&host, path::MEMORY_CAPTURE, &body).await);
     assert_eq!(missing.key(), "operation_required");
 
@@ -1578,12 +1598,24 @@ async fn a_capture_needs_an_operation_id_and_a_retry_of_it_keeps_nothing_twice()
     assert_eq!(again, first, "the retry is answered with the first answer");
     let page = listing(&host, "danny", "").await;
     assert_eq!(page.memories.len(), 1, "one memory, not two");
+    assert_eq!(
+        lines(&host)
+            .iter()
+            .filter(|line| line.starts_with("WORLD memory_put"))
+            .count(),
+        1,
+        "the repeat is not a second creation in the history"
+    );
 
     let mut other = body;
     other["title"] = json!("the mill");
     other["operation"] = json!("op-bridge");
     let reused = refusal::<Put>(post(&host, path::MEMORY_CAPTURE, &other).await);
-    assert_eq!(reused.key(), "operation_reused", "another request under the same id");
+    assert_eq!(
+        reused.key(),
+        "operation_reused",
+        "another request under the same id"
+    );
 }
 
 #[tokio::test]

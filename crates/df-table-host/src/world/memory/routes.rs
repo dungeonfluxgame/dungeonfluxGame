@@ -20,7 +20,6 @@ use super::operations::{
     Paths, capture, delete, get as get_memory, history, inspect, list, list_owners,
     prepare_compose, publish_sheet, put, references,
 };
-use crate::world::document::OperationKey;
 use super::request::{
     CaptureRequest, ComposeRequest, Composed, DeleteRequest, GetQuery, HistoryQuery, InspectQuery,
     ListQuery, MemoryError, ReferencesRequest,
@@ -31,6 +30,7 @@ use crate::blocking::run_blocking;
 use crate::dev_http::{parse_body, read_query, reply};
 use crate::media_library::{media_directory, store_bytes};
 use crate::state::AppState;
+use crate::world::document::OperationKey;
 
 /// The addresses of the memory dev API.
 pub mod path {
@@ -151,13 +151,24 @@ async fn snap(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
         let key = OperationKey::new(id, "capture", &"http", &identity)
             .map_err(|_| MemoryError::OperationRequired)?;
         let paths = paths(&app);
-        run_blocking(move || capture(&paths, &key, request), MemoryError::Stopped).await
+        // A repeat of a capture the world kept answers its first answer (the picture may be gone
+        // since) and is recorded no more than once.
+        let seen = paths.memory.clone();
+        let asked = key.clone();
+        if let Some(put) =
+            run_blocking(move || recorded::<Put>(&seen, &asked), MemoryError::Stopped).await?
+        {
+            return Ok((put, true));
+        }
+        run_blocking(move || capture(&paths, &key, request), MemoryError::Stopped)
+            .await
+            .map(|put| (put, false))
     }
     .await;
-    if let Ok(put) = &result {
+    if let Ok((put, false)) = &result {
         record_put(&app, put);
     }
-    answer(&app, "capture", result)
+    answer(&app, "capture", result.map(|(put, _)| put))
 }
 
 async fn remove(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {

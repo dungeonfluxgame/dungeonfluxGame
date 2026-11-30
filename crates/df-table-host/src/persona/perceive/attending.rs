@@ -16,10 +16,14 @@ use crate::world::PlaceItem;
 
 /// `[{"speaker": <id>, "item": <id>}]` for each of `speakers` whose newest thought attended to one
 /// of `items`, at the active place.
-pub(crate) async fn attending(app: &AppState, speakers: &[Speaker], items: &[PlaceItem]) -> Value {
-    let facts = crate::world::context_for(app, &[]).facts;
+pub(crate) async fn attending(
+    app: &AppState,
+    speakers: &[Speaker],
+    items: &[PlaceItem],
+) -> Result<Value, crate::world::WorldError> {
+    let facts = crate::world::context_for(app, &[])?.facts;
     let Some(place) = facts["place"]["id"].as_str() else {
-        return Value::Array(Vec::new());
+        return Ok(Value::Array(Vec::new()));
     };
     let mut attending = Vec::new();
     for speaker in speakers {
@@ -36,5 +40,5 @@ pub(crate) async fn attending(app: &AppState, speakers: &[Speaker], items: &[Pla
             attending.push(json!({"speaker": speaker.id, "item": item}));
         }
     }
-    Value::Array(attending)
+    Ok(Value::Array(attending))
 }

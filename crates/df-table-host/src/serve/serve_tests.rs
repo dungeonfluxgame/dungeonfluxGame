@@ -133,7 +133,9 @@ async fn a_control_listener_that_stops_stops_the_host_with_its_typed_exit() {
     .await;
     assert_eq!(
         outcome,
-        Err(ServeError::Placed(crate::descriptor::PlacedError::ControlLost))
+        Err(ServeError::Placed(
+            crate::descriptor::PlacedError::ControlLost
+        ))
     );
     assert_eq!(outcome.expect_err("a stop").exit_code(), 68);
     assert!(control.is_none(), "the lost task was joined");

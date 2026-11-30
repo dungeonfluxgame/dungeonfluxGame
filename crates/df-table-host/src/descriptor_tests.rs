@@ -187,8 +187,14 @@ fn the_exit_of_each_start_failure_is_typed_or_one() {
     );
     assert_eq!(PlacedError::Bind(BindRole::Control, io).exit_code(), 68);
     assert_eq!(PlacedError::ControlLost.exit_code(), 68);
-    assert_eq!(PlacedError::PackInvalid(PackSource::Release).exit_code(), 72);
-    assert_eq!(PlacedError::PackInvalid(PackSource::Package).exit_code(), 72);
+    assert_eq!(
+        PlacedError::PackInvalid(PackSource::Release).exit_code(),
+        72
+    );
+    assert_eq!(
+        PlacedError::PackInvalid(PackSource::Package).exit_code(),
+        72
+    );
     let custody = PlacedError::Custody(crate::custody::CustodyRefusal {
         cause: CustodyCause::Swap,
     });

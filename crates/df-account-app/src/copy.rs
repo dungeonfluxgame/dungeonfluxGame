@@ -365,7 +365,7 @@ pub fn title_in(screen: &Screen, lang: Lang) -> String {
         Screen::Join(_) => "Join a table",
         Screen::Admin(_) => "Operator console",
         Screen::NotPermitted => "Not available",
-        Screen::NeedsSecondFactor => "Second step needed",
+        Screen::NeedsSecondFactor => "Operator access not available",
         Screen::NotFound => "Page not found",
     };
     format!("{name} | DungeonFlux")

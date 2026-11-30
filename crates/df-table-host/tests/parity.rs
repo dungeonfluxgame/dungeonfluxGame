@@ -39,6 +39,11 @@ const BASELINES: [(&str, &str, &str); 6] = [
 ];
 /// The file of a baseline's canonical rows.
 const ROWS_FILE: &str = "rows.json";
+/// The judge kinds whose parity facts a replay must show as the baseline did: the intent judge reads
+/// the line against the scene, so what it is shown decides the row.
+const EQUAL_FACT_KINDS: [&str; 1] = ["player_intent"];
+/// The file in a replay's work folder that lists the facts that differed for the other kinds.
+const MISMATCHES_FILE: &str = "mismatches.json";
 /// The file that says which bash the baseline was recorded from.
 const BASH_FILE: &str = "bash.json";
 /// The bash script every baseline is recorded from.
@@ -207,11 +212,18 @@ async fn replay(id: &str) {
         "{id}: tape misses {:?}",
         report.misses
     );
-    assert!(
-        report.mismatches.is_empty(),
-        "{id}: facts differ {:?}",
-        report.mismatches
+    // The parity subset of a call's facts is compared and reported; it fails a replay only for the
+    // judge whose reading decides the action (A17): what a model is shown to write a reply may
+    // differ with timing (what the frame watch had shown by then) without changing a row.
+    let (decisive, reported): (Vec<_>, Vec<_>) = report
+        .mismatches
+        .iter()
+        .partition(|mismatch| EQUAL_FACT_KINDS.contains(&mismatch.key.kind.as_str()));
+    write_json(
+        &work_directory(id, Mode::Replay).join(MISMATCHES_FILE),
+        &reported,
     );
+    assert!(decisive.is_empty(), "{id}: facts differ {decisive:?}");
     assert!(
         report.missed_rolls.is_empty(),
         "{id}: rolls never drawn {:?}",

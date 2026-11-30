@@ -90,7 +90,7 @@ fn a_customer_who_opens_the_console_is_told_it_is_not_theirs_and_nothing_loads()
 }
 
 #[test]
-fn an_operator_without_the_second_step_gets_no_data_and_is_told_to_sign_in_again() {
+fn an_operator_without_the_second_step_gets_no_data_and_is_told_it_is_not_available_yet() {
     let mut model = Model::default();
     model.update(Msg::Started {
         route: Route::Admin(AdminRoute::Summary),

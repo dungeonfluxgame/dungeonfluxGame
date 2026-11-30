@@ -1674,93 +1674,107 @@ fn a_round_4_build_s_loss_and_correction_are_adapted_and_move_reviews_by_the_dis
     });
 }
 
+/// A database that recorded round 4's 0080 and not 0085: a $12 refund absorbed $7, the table
+/// was withdrawn ($7 held back), and the round-4 build lost dp_1 for $15 (frozen $8, then the $7
+/// held back), settling the review with a system row that names no dispute.
+async fn round_4_world_after_a_loss() -> Option<(World, LotId)> {
+    let world = World::open_without(&["0085"]).await?;
+    let mut service = world.service().await;
+    service
+        .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
+        .await
+        .expect("purchase");
+    service
+        .allocate(
+            payer(1),
+            world.session,
+            operation(1),
+            15_000_000,
+            world.consent(),
+        )
+        .await
+        .expect("allocate");
+    let lot = world.lots_of(payer(1)).await[0];
+    let flow = |name, dispute_ref| {
+        Some((
+            name,
+            json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": dispute_ref}),
+        ))
+    };
+    run_event(&world, flow("dispute_open", "pay_1:re_1"), |snapshot| {
+        absorbed_refund(&before_0085(snapshot), "pay_1:re_1")
+    })
+    .await
+    .expect("refund");
+    service
+        .withdraw_allocation(payer(1), world.session, operation(2))
+        .await
+        .expect("withdraw");
+    // The round-4 build loses dp_1 for $15: frozen $8, then the $7 held back, settling the
+    // review with a system row that names no dispute.
+    run_event(&world, flow("dispute_open", "dp_1"), |snapshot| {
+        let snapshot = parse_dispute_snapshot(&before_0085(snapshot))
+            .expect("snapshot")
+            .expect("lot");
+        let plan = df_commerce::dispute::plan_dispute_open(
+            &snapshot,
+            &df_commerce::dispute::DisputeOpenRequest {
+                event_id: EventId::from_array([0x41; 16]),
+                freeze_entry_id: EntryId::from_array([0x42; 16]),
+                withheld_entry_id: EntryId::from_array([0x43; 16]),
+                processor: "fake".to_owned(),
+                dispute_ref: "dp_1".to_owned(),
+                disputed_micro_dollars: 15_000_000,
+                fee_micro_dollars: 0,
+                now_ms: support::attack::now_ms(),
+            },
+        )
+        .expect("plan")
+        .expect("open");
+        event_json(&plan)
+    })
+    .await
+    .expect("open");
+    run_event(&world, flow("dispute_close", "dp_1"), |snapshot| {
+        let snapshot = parse_dispute_snapshot(&before_0085(snapshot))
+            .expect("snapshot")
+            .expect("lot");
+        let plan = df_commerce::dispute::plan_dispute_close(
+            &snapshot,
+            &df_commerce::dispute::DisputeCloseRequest {
+                event_id: EventId::from_array([0x44; 16]),
+                entry_id: EntryId::from_array([0x45; 16]),
+                processor: "fake".to_owned(),
+                dispute_ref: "dp_1".to_owned(),
+                outcome: DisputeOutcome::Lost {
+                    disputed_micro_dollars: 15_000_000,
+                },
+                now_ms: support::attack::now_ms(),
+            },
+        )
+        .expect("plan")
+        .expect("open dispute");
+        let mut event = event_json(&plan);
+        as_round_4(&mut event);
+        event
+    })
+    .await
+    .expect("the round-4 loss");
+    Some((world, lot))
+}
+
 #[test]
 fn a_database_that_recorded_round_4_s_0080_names_its_settlements_dispute_on_upgrade() {
     support::run(async {
-        let Some(world) = World::open_without(&["0085"]).await else {
+        let Some((world, lot)) = round_4_world_after_a_loss().await else {
             return;
         };
-        let mut service = world.service().await;
-        service
-            .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
-            .await
-            .expect("purchase");
-        service
-            .allocate(
-                payer(1),
-                world.session,
-                operation(1),
-                15_000_000,
-                world.consent(),
-            )
-            .await
-            .expect("allocate");
-        let lot = world.lots_of(payer(1)).await[0];
         let flow = |name, dispute_ref| {
             Some((
                 name,
                 json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": dispute_ref}),
             ))
         };
-        run_event(&world, flow("dispute_open", "pay_1:re_1"), |snapshot| {
-            absorbed_refund(&before_0085(snapshot), "pay_1:re_1")
-        })
-        .await
-        .expect("refund");
-        service
-            .withdraw_allocation(payer(1), world.session, operation(2))
-            .await
-            .expect("withdraw");
-        // The round-4 build loses dp_1 for $15: frozen $8, then the $7 held back, settling the
-        // review with a system row that names no dispute.
-        run_event(&world, flow("dispute_open", "dp_1"), |snapshot| {
-            let snapshot = parse_dispute_snapshot(&before_0085(snapshot))
-                .expect("snapshot")
-                .expect("lot");
-            let plan = df_commerce::dispute::plan_dispute_open(
-                &snapshot,
-                &df_commerce::dispute::DisputeOpenRequest {
-                    event_id: EventId::from_array([0x41; 16]),
-                    freeze_entry_id: EntryId::from_array([0x42; 16]),
-                    withheld_entry_id: EntryId::from_array([0x43; 16]),
-                    processor: "fake".to_owned(),
-                    dispute_ref: "dp_1".to_owned(),
-                    disputed_micro_dollars: 15_000_000,
-                    fee_micro_dollars: 0,
-                    now_ms: support::attack::now_ms(),
-                },
-            )
-            .expect("plan")
-            .expect("open");
-            event_json(&plan)
-        })
-        .await
-        .expect("open");
-        run_event(&world, flow("dispute_close", "dp_1"), |snapshot| {
-            let snapshot = parse_dispute_snapshot(&before_0085(snapshot))
-                .expect("snapshot")
-                .expect("lot");
-            let plan = df_commerce::dispute::plan_dispute_close(
-                &snapshot,
-                &df_commerce::dispute::DisputeCloseRequest {
-                    event_id: EventId::from_array([0x44; 16]),
-                    entry_id: EntryId::from_array([0x45; 16]),
-                    processor: "fake".to_owned(),
-                    dispute_ref: "dp_1".to_owned(),
-                    outcome: DisputeOutcome::Lost {
-                        disputed_micro_dollars: 15_000_000,
-                    },
-                    now_ms: support::attack::now_ms(),
-                },
-            )
-            .expect("plan")
-            .expect("open dispute");
-            let mut event = event_json(&plan);
-            as_round_4(&mut event);
-            event
-        })
-        .await
-        .expect("the round-4 loss");
         world
             .scratch
             .apply(&["0085"])
@@ -1802,6 +1816,176 @@ fn a_database_that_recorded_round_4_s_0080_names_its_settlements_dispute_on_upgr
             world.reviews().await,
             vec![("pay_1:re_1".to_owned(), 7_000_000, 0, "open".to_owned())]
         );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_round_4_settlement_whose_event_is_not_in_the_journal_stops_the_upgrade_by_name() {
+    support::run(async {
+        let Some((world, _lot)) = round_4_world_after_a_loss().await else {
+            return;
+        };
+        world
+            .seed("DELETE FROM finance.pending_event WHERE event_kind = 'dispute_closed'")
+            .await;
+        let refused = world
+            .scratch
+            .apply(&["0085"])
+            .await
+            .expect_err("the upgrade stops");
+        let message = format!("{refused:?}");
+        assert!(
+            message.contains("name no dispute and their event is not in finance.pending_event"),
+            "{message}"
+        );
+        // Nothing of 0085 was applied: the row is still the round-4 one, and HB13 still holds.
+        assert_eq!(world.count("account_review_resolution").await, 1);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn the_upgrade_settles_only_the_held_back_credit_each_loss_still_holds_after_its_corrections() {
+    support::run(async {
+        let Some((world, mut service, lot)) = world_before_0080().await else {
+            return;
+        };
+        service
+            .withdraw_allocation(payer(1), world.session, operation(2))
+            .await
+            .expect("withdraw");
+        // D1 takes $2 of the $7 held back, D2 the other $5; then an older build corrects D2 and
+        // gives its $5 back to held-back, without moving the review.
+        older_build_loss(&world, lot, "dp_1", 10_000_000, 0x60).await;
+        older_build_loss(&world, lot, "dp_2", 5_000_000, 0x70).await;
+        run_event(
+            &world,
+            Some((
+                "dispute_close",
+                json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "dp_2"}),
+            )),
+            |snapshot| {
+                let snapshot = parse_dispute_snapshot(&before_0085(snapshot))
+                    .expect("snapshot")
+                    .expect("lot");
+                let plan = df_commerce::dispute_correction::plan_dispute_correction(
+                    &snapshot,
+                    &df_commerce::dispute_correction::DisputeCorrectionRequest {
+                        event_id: EventId::from_array([0x80; 16]),
+                        entry_id: EntryId::from_array([0x81; 16]),
+                        processor: "fake".to_owned(),
+                        dispute_ref: "dp_2".to_owned(),
+                        correction_key: "0:0:0".to_owned(),
+                        restore_credit_micro_dollars: 0,
+                        restore_held_back_micro_dollars: 5_000_000,
+                        restore_loss_micro_dollars: 0,
+                        unbooked_micro_dollars: 0,
+                        unbooked_entry_id: EntryId::from_array([0x82; 16]),
+                        now_ms: support::attack::now_ms(),
+                    },
+                )
+                .expect("plan")
+                .expect("correction");
+                let mut event = event_json(&plan);
+                strip_changes(&mut event, "account_review_insert");
+                strip_changes(&mut event, "account_review_update");
+                strip_changes(&mut event, "account_review_resolution_insert");
+                event
+            },
+        )
+        .await
+        .expect("the older build's correction of dp_2");
+        assert_eq!(world.natural(2160, None, Some(lot), None).await, 5_000_000);
+        world
+            .scratch
+            .apply(&["0080", "0085"])
+            .await
+            .expect("the upgrade applies");
+        // Only D1's $2 is still taken: it is settled under D1, never under the corrected D2.
+        assert_eq!(
+            world.reviews().await,
+            vec![(
+                "pay_1:re_1".to_owned(),
+                7_000_000,
+                2_000_000,
+                "open".to_owned()
+            )]
+        );
+        assert_eq!(
+            world.settlements("pay_1:re_1").await,
+            vec![("dp_1".to_owned(), 2_000_000)]
+        );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_refund_after_the_cutover_never_inherits_an_unrelated_booking_of_an_older_build() {
+    support::run(async {
+        let Some((world, mut service)) = funded_world().await else {
+            return;
+        };
+        let lot = world.lots_of(payer(1)).await[0];
+        // Before the cutover an older build booked re_z's $12 under the payment alone (its key
+        // `pay_1:0`, the cash journaled before it): `legacy:pay_1` holds the $7 it absorbed.
+        run_event(
+            &world,
+            Some((
+                "dispute_open",
+                json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "pay_1:0"}),
+            )),
+            |snapshot| {
+                let mut event = absorbed_refund(snapshot, "pay_1:0");
+                strip_changes(&mut event, "account_review_insert");
+                for change in event["changes"].as_array_mut().expect("changes") {
+                    change["row"]
+                        .as_object_mut()
+                        .expect("row")
+                        .remove("held_back_owed_micro_dollars");
+                }
+                event
+            },
+        )
+        .await
+        .expect("older build's posting");
+        // After it, re_a ($3) arrives; it sorts before re_z, and still gets its own review.
+        service
+            .settle_payment(
+                None,
+                &refund_facts(&[refund("re_a", 3_000_000), refund("re_z", 12_000_000)]),
+            )
+            .await
+            .expect("refund");
+        assert_eq!(
+            world.reviews().await,
+            vec![
+                ("legacy:pay_1".to_owned(), 7_000_000, 0, "open".to_owned()),
+                ("pay_1:re_a".to_owned(), 3_000_000, 0, "open".to_owned()),
+            ]
+        );
+        assert_eq!(world.entries_of("external_refund").await, 2);
+        // A refund the older booking could be either of stays on the legacy review: two $12 refunds
+        // and one $12 older booking leave $12 unattributed, booked once on `legacy:pay_1`.
+        service
+            .settle_payment(
+                None,
+                &refund_facts(&[
+                    refund("re_a", 3_000_000),
+                    refund("re_y", 12_000_000),
+                    refund("re_z", 12_000_000),
+                ]),
+            )
+            .await
+            .expect("an ambiguous refund");
+        assert_eq!(
+            world.reviews().await,
+            vec![
+                ("legacy:pay_1".to_owned(), 19_000_000, 0, "open".to_owned()),
+                ("pay_1:re_a".to_owned(), 3_000_000, 0, "open".to_owned()),
+            ]
+        );
+        assert_eq!(world.entries_of("external_refund").await, 3);
         world.finish().await;
     });
 }

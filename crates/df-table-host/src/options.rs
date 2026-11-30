@@ -453,7 +453,14 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
             other => return Err(OptionError::Unknown(other.to_owned())),
         }
     }
-    options.placement = placed_options(expected, bind, control, release, custody, options.players_port)?;
+    options.placement = placed_options(
+        expected,
+        bind,
+        control,
+        release,
+        custody,
+        options.players_port,
+    )?;
     Ok(options)
 }
 

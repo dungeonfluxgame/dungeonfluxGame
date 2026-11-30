@@ -1,7 +1,8 @@
 -- Refund hold-back, round 5 (#1974; planning/finance-ledger-research.md 14.4). On top of 0080 as it
 -- first shipped (round 4), on a database that recorded it and on a fresh one alike:
 --   * the system's resolution rows name their dispute (`dispute_ref`); the rows a round-4 build wrote
---     take it from their event in the journal (`finance.pending_event`). A correction reopens only
+--     take it from their event in the journal (`finance.pending_event`), and a row whose event is
+--     not there stops the migration with its operation id. A correction reopens only
 --     what the same dispute settled on the same review, never an operator's resolution or another
 --     dispute's settlement (HB11);
 --   * cash a correction cannot account for is booked in its own `dispute_recovery` entry, and the
@@ -9,7 +10,8 @@
 --   * every lot whose reviews do not balance (held-back credit a 0077-era build consumed in dispute
 --     losses without settling a review) is repaired by one journaled `held_back_reviews_repaired`
 --     event: several losses on one review fold into one update of it, with one system resolution
---     row per loss. Then the per-booking `legacy:<entry>` reviews 0077 raised are merged into the
+--     row per loss, each loss settling only the held-back credit it still holds after its
+--     corrections. Then the per-booking `legacy:<entry>` reviews 0077 raised are merged into the
 --     payment's one `legacy:<payment>` review;
 --   * rollback window: a round-4 build's dispute posting (review moves and system resolution rows
 --     without a dispute) is adapted, not refused: its review moves are dropped and the database
@@ -53,6 +55,24 @@ BEGIN
         ALTER TABLE finance.account_review_resolution ENABLE TRIGGER account_review_resolution_write_guard;
     END IF;
 END $$;
+-- A round-4 row whose event is not in the journal cannot be given its dispute: the migration
+-- stops and names it, so the row is never left unattributed and unchecked (no correction could
+-- find it under its dispute).
+DO $$
+DECLARE
+    v_missing bigint;
+    v_first text;
+BEGIN
+    SELECT count(*), min(encode(operation_id, 'hex')) INTO v_missing, v_first
+      FROM finance.account_review_resolution
+     WHERE actor_kind = 'system' AND reason IN ('dispute_lost', 'dispute_corrected') AND dispute_ref IS NULL;
+    IF v_missing > 0 THEN
+        RAISE EXCEPTION '0085: % system resolution row(s) of a dispute name no dispute and their event is not in finance.pending_event (first operation %)',
+            v_missing, v_first
+            USING ERRCODE = 'FN003',
+                  HINT = 'Restore the journal rows of those dispute events, or set each row''s dispute_ref from the processor''s dispute record, then run the migration again.';
+    END IF;
+END $$;
 ALTER TABLE finance.account_review_resolution
     DROP CONSTRAINT IF EXISTS account_review_resolution_reason_check,
     DROP CONSTRAINT IF EXISTS account_review_resolution_actor,
@@ -64,19 +84,7 @@ ALTER TABLE finance.account_review_resolution
             AND actor_id IS NOT NULL AND case_ref IS NOT NULL AND dispute_ref IS NULL)
         OR (actor_kind = 'system' AND reason <> 'operator_decision' AND actor_id IS NULL
             AND case_ref IS NULL AND approver_id IS NULL AND released_micro_dollars = 0
-            AND (dispute_ref IS NOT NULL) = (reason IN ('dispute_lost', 'dispute_corrected'))))
-        NOT VALID;
--- Every row is checked when the journal named each round-4 row's dispute. A row whose event is not
--- in the journal keeps no dispute: no correction reopens it, and the constraint holds for every new
--- row.
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM finance.account_review_resolution
-                    WHERE actor_kind = 'system' AND reason IN ('dispute_lost', 'dispute_corrected')
-                      AND dispute_ref IS NULL) THEN
-        ALTER TABLE finance.account_review_resolution VALIDATE CONSTRAINT account_review_resolution_actor;
-    END IF;
-END $$;
+            AND (dispute_ref IS NOT NULL) = (reason IN ('dispute_lost', 'dispute_corrected'))));
 CREATE INDEX IF NOT EXISTS account_review_resolution_dispute
     ON finance.account_review_resolution (processor, refund_ref, dispute_ref);
 
@@ -198,8 +206,9 @@ END $$;
 
 -- Makes a lot's external-refund reviews balance its held-back credit plus what it owes (HB13) with
 -- one journaled `held_back_reviews_repaired` event, under the authority `p_authority`. Too much open
--- is settled: for `p_dispute` when one is named, else for each of the lot's dispute losses that
--- consumed held-back credit (newest first, journal order), and what none accounts for as a ledger
+-- is settled: for `p_dispute` when one is named, else for each dispute of the lot by the held-back
+-- credit it still holds taken (its losses' debits of 2160 net of its corrections' credits back; newest
+-- loss first, journal order), less what it already settled, and what none accounts for as a ledger
 -- repair. Too little open reopens what `p_dispute` settled; what nothing settled is raised as the
 -- lot's `repair:<lot>` review, which an operator resolves. Every review the moves touch gets one
 -- update, whatever number of losses moved it. The lot and its review rows are this transaction's
@@ -248,10 +257,11 @@ BEGIN
                    FROM finance.journal_entry e
                    JOIN finance.journal_line jl ON jl.entry_id = e.entry_id
                    JOIN finance.account_key k ON k.key_id = jl.key_id AND k.code = 2160 AND k.lot_id = p_lot
-                  WHERE e.kind = 'dispute_lost' AND jl.amount_micro_dollars > 0
-                  GROUP BY 1 ORDER BY max(e.global_seq) DESC LOOP
+                  WHERE e.kind IN ('dispute_lost', 'dispute_correction')
+                  GROUP BY 1 HAVING sum(jl.amount_micro_dollars) > 0
+                  ORDER BY max(e.global_seq) FILTER (WHERE e.kind = 'dispute_lost') DESC LOOP
             EXIT WHEN v_left = 0;
-            -- Settle what this dispute took and has not yet settled, by this dispute's name.
+            -- Settle what this dispute still holds taken and has not yet settled, by its name.
             v_want := greatest(least(v_left, d.taken - coalesce(
                 (SELECT sum(finance.review_settled_by(rv.processor, rv.refund_ref, d.dispute_ref))
                    FROM finance.account_review rv WHERE rv.lot_id = p_lot), 0)), 0);

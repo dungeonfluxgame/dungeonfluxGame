@@ -60,7 +60,11 @@ impl HostCredentials {
 
 impl std::fmt::Debug for HostCredentials {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let held: Vec<&str> = self.keys.iter().map(|(capability, _)| capability.key()).collect();
+        let held: Vec<&str> = self
+            .keys
+            .iter()
+            .map(|(capability, _)| capability.key())
+            .collect();
         formatter
             .debug_struct("HostCredentials")
             .field("keyed", &held)

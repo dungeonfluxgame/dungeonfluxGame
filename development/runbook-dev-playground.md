@@ -1367,7 +1367,7 @@ it is the host's standard for any number of owners (`crates/df-table-host/src/wo
   | `source` | Field | Code accepts it when |
   | --- | --- | --- |
   | `exchange` | `paid_with: [{item, count}]` | the same line has a loss entry for each item, of at least that much, applied in the same batch (selling a thing is that thing going down: list it) |
-  | `found` | `where: <thing id>` | the id is a thing offered at the active place (`world/state.json` things, or a stall item) |
+  | `found` | `where: <thing id>` | the id is a thing offered at the active place (the world document's place things, or a stall item) |
   | `given` | `from: <owner id>` | the giver is a character present in the scene and is not the owner |
   | `made` | `made_from: [{item, count}]` | the same line uses each input up (`used_up`), of at least that much |
 
@@ -1575,7 +1575,7 @@ the canonical truth of the world, and a summary or an index of it does not repla
   | `GET /dev/world/memory/list` | `?owner=&kind=&place=&tag=&limit=&after=` | `memories` (oldest first, by `seq`), `next` (opaque cursor, when there are more) and `ledger` (the kit's list panel: a row per memory with `name` the title and `picture` the primary) |
   | `GET /dev/world/memory/get` | `?owner=&id=` | the memory |
   | `POST /dev/world/memory/put` | a memory without `seq` | `{memory, created}`: creates, or replaces the owner's memory of that id |
-  | `POST /dev/world/memory/capture` | `{owner, kind, picture, title, id?, description?, place?, links?, tags?, created_by?}` | `{memory, created}`: a memory of one existing picture; the id is `<kind>-<seq>` and the description is the title when not given; an id that is kept is `duplicate_id` |
+  | `POST /dev/world/memory/capture` | `{owner, kind, picture, title, operation, id?, description?, place?, links?, tags?, created_by?}` | `{memory, created}`: a memory of one existing picture; the id is `<kind>-<seq>` and the description is the title when not given; an id that is kept is `duplicate_id` |
   | `POST /dev/world/memory/delete` | `{owner, id}` | `{memory}` that left |
   | `POST /dev/world/memory/references` | `{owner, filter?, ids?, budget}` | `pictures` (primary pictures that fit `budget`), `memories` (their ids) and `left_out`; newest first for a filter, in the order given for `ids` |
   | `POST /dev/world/memory/compose` | `{owner, operation, filter?, ids?, name?, columns?, tile_width_px?, tile_height_px?, gap_px?, background?}` | the gallery sheet: `{picture, members, pictures, columns, rows}` |
@@ -2756,7 +2756,7 @@ story-neutral: the sights, the town and the pace are data.
   under 5: `move act` refuses `hold=` under 5 s). The runner passes them to `move act` as `walk=`,
   `town=`, `hold=` and, from `@tempo walk <kind> <strength>`, `impulse=<kind>:<strength>`.
 - **One town record.** `GET /dev/world/town` (`world town`) answers the town the party is in:
-  `{id: "town-<move id>", look, created_at: <move id>}`, kept in `world/state.json` beside the active
+  `{id: "town-<move id>", look, created_at: <move id>}`, kept in the world document's place state beside the active
   place. The design of a `seeds` move gives `town_look` (materials, roofs, doors, street layout,
   light; no names) when there is no town, and it is kept (`WORLD town_seeded id=.. created_at=..`);
   a `seeds` or `within` move after it is told the look (`route.town` in the facts), asks for none and
@@ -2766,7 +2766,7 @@ story-neutral: the sights, the town and the pace are data.
   plate is only looked at and changes no town.
 - **Places do not repeat (the design's `feature`).** Every design answers `feature`: a short
   lowercase id (letters, digits, `_`, `-`) for the one thing that sets the place apart (a ford, a
-  mill, a crossroads shrine: the instruction states the principle, never a list). `world/state.json`
+  mill, a crossroads shrine: the instruction states the principle, never a list). the world document's place state
   keeps `visited`, oldest first, `{name, feature}` of each place the party arrived at (`POST
   /dev/world/arrive` takes the design's `feature`, which `move act ... plate=NAME` sends once the
   plate is up; a text-only `move design` or `move brief` keeps nothing). The design call's facts

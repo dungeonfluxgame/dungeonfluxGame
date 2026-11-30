@@ -87,9 +87,15 @@ impl World {
         drop(accounts);
         let mut admin = Connection::open(&config, &TRANSPORT).await.unwrap();
         crate::database::migrate(&mut admin).await.unwrap();
-        let directory = TablePlacementDirectory::open(&config, &TRANSPORT, Some("df_table_placer"))
-            .await
-            .unwrap();
+        let directory = TablePlacementDirectory::open(
+            &DirectoryTarget::new(format!(
+                "host=127.0.0.1 port=55911 user=postgres dbname={database}"
+            )),
+            &TRANSPORT,
+            Some("df_table_placer"),
+        )
+        .await
+        .unwrap();
         let (epoch, _) = directory
             .takeover("placer-a", Duration::from_secs(300))
             .await
@@ -386,18 +392,6 @@ async fn the_placer_role_holds_only_the_table_functions_and_no_table() {
             "{function} must not be executable by df_table_placer"
         );
     }
-    let granted: i64 = world
-        .count(
-            "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-              WHERE n.nspname = 'df_runtime' AND p.proname LIKE 'table\\_%' \
-                AND has_function_privilege('df_table_placer', p.oid, 'EXECUTE')",
-            &[],
-        )
-        .await;
-    assert!(
-        granted >= 30,
-        "the placer-facing functions are granted ({granted})"
-    );
     // Nothing is executable by PUBLIC, every function belongs to the definer.
     assert_eq!(
         world
@@ -978,6 +972,7 @@ async fn a_claim_repeats_to_the_stored_fence_and_a_lapsed_lease_leaves_no_fence(
             )
             .await
             .unwrap()
+            .is_some()
     );
     // Rotating the guest invite leaves the TV link alone; a new link generation does not.
     assert_eq!(
@@ -1028,6 +1023,7 @@ async fn a_claim_repeats_to_the_stored_fence_and_a_lapsed_lease_leaves_no_fence(
             )
             .await
             .unwrap()
+            .is_some()
     );
     world.finish().await;
 }
@@ -1459,9 +1455,13 @@ async fn start_funding_refusals_aborts_and_late_replies_keep_the_command_order()
         (
             view.session_phase.as_str(),
             view.decision,
-            view.decision_reason.as_deref()
+            view.decision_reason
         ),
-        ("lobby", Some(DecisionState::Aborted), Some("not_funded"))
+        (
+            "lobby",
+            Some(DecisionState::Aborted),
+            Some(AbortReason::NotFunded)
+        )
     );
     assert!(
         world
@@ -1504,7 +1504,7 @@ async fn start_funding_refusals_aborts_and_late_replies_keep_the_command_order()
                 placed.placement,
                 session,
                 id(2, 0x66),
-                "host_cancelled"
+                AbortReason::HostAborted
             )
             .await
             .unwrap()
@@ -1534,7 +1534,7 @@ async fn start_funding_refusals_aborts_and_late_replies_keep_the_command_order()
                 placed.placement,
                 session,
                 id(3, 0x66),
-                "member_left"
+                AbortReason::MemberLeft
             )
             .await
             .unwrap()
@@ -1588,7 +1588,7 @@ async fn start_funding_refusals_aborts_and_late_replies_keep_the_command_order()
                 placed.placement,
                 session,
                 id(4, 0x66),
-                "member_left"
+                AbortReason::MemberLeft
             )
             .await
             .unwrap()
@@ -1627,12 +1627,17 @@ async fn ending_a_session_queues_its_close_behind_pending_funding_and_a_crash_lo
         world.start(&request).await,
         StartAnswer::Pending { .. }
     ));
+    world
+        .directory
+        .record_ended(world.epoch, placed.placement, EndedOutcome::End)
+        .await
+        .unwrap();
     // A crash between the phase write and the funding command rolls both back together.
     let raw = world.placer_connection().await;
     raw.client.batch_execute("BEGIN").await.unwrap();
     raw.client
         .query(
-            "SELECT * FROM df_runtime.table_session_end($1, $2, 'end', $3)",
+            "SELECT * FROM df_runtime.table_session_end($1, $2, 'end', $3, NULL)",
             &[
                 &world.epoch.get(),
                 &session.as_bytes().as_slice(),
@@ -1658,7 +1663,8 @@ async fn ending_a_session_queues_its_close_behind_pending_funding_and_a_crash_lo
                 world.epoch,
                 session,
                 SessionEnd::End,
-                Some(placed.placement)
+                Some(placed.placement),
+                None
             )
             .await
             .unwrap(),
@@ -1667,7 +1673,13 @@ async fn ending_a_session_queues_its_close_behind_pending_funding_and_a_crash_lo
     assert_eq!(
         world
             .directory
-            .end_session(world.epoch, session, SessionEnd::Abandoned, None)
+            .end_session(
+                world.epoch,
+                session,
+                SessionEnd::Abandoned,
+                None,
+                Some(Duration::from_secs(43_200))
+            )
             .await
             .unwrap(),
         EndAnswer::Replayed,
@@ -1684,9 +1696,13 @@ async fn ending_a_session_queues_its_close_behind_pending_funding_and_a_crash_lo
         (
             view.session_phase.as_str(),
             view.decision,
-            view.decision_reason.as_deref()
+            view.decision_reason
         ),
-        ("ended", Some(DecisionState::Aborted), Some("table_closing"))
+        (
+            "ended",
+            Some(DecisionState::Aborted),
+            Some(AbortReason::TableClosing)
+        )
     );
     let open = world.next(session).await;
     assert_eq!(open.op, FundingOp::OpenRunFunding);
@@ -1856,7 +1872,13 @@ async fn a_start_decision_replays_by_outbox_and_the_party_freeze_binds_only_the_
     assert!(
         !world
             .directory
-            .abort_start(world.epoch, placed.placement, session, grant, "late")
+            .abort_start(
+                world.epoch,
+                placed.placement,
+                session,
+                grant,
+                AbortReason::HostAborted
+            )
             .await
             .unwrap(),
         "an activated Start cannot be aborted"
@@ -1899,9 +1921,13 @@ async fn a_member_change_cannot_slip_between_the_grant_and_activation() {
         (
             view.session_phase.as_str(),
             view.decision,
-            view.decision_reason.as_deref()
+            view.decision_reason
         ),
-        ("lobby", Some(DecisionState::Aborted), Some("party_changed"))
+        (
+            "lobby",
+            Some(DecisionState::Aborted),
+            Some(AbortReason::PartyChanged)
+        )
     );
     assert_eq!(
         world.next(table.session).await.op,
@@ -2090,6 +2116,11 @@ async fn intents_take_priority_by_compare_and_set_and_a_committed_outcome_is_rec
             .await,
         StartAnswer::Refused(StartRefusal::Reason(StartReasonKey::TableClosing))
     );
+    world
+        .directory
+        .record_ended(world.epoch, second_placed.placement, EndedOutcome::Cancel)
+        .await
+        .unwrap();
     assert_eq!(
         world
             .directory
@@ -2097,16 +2128,28 @@ async fn intents_take_priority_by_compare_and_set_and_a_committed_outcome_is_rec
                 world.epoch,
                 second.session,
                 SessionEnd::Cancel,
-                Some(second_placed.placement)
+                Some(second_placed.placement),
+                None
             )
             .await
             .unwrap(),
         EndAnswer::Ended
     );
+    world
+        .directory
+        .record_ended(world.epoch, p, EndedOutcome::Cancel)
+        .await
+        .unwrap();
     assert_eq!(
         world
             .directory
-            .end_session(world.epoch, table.session, SessionEnd::Cancel, Some(p))
+            .end_session(
+                world.epoch,
+                table.session,
+                SessionEnd::Cancel,
+                Some(p),
+                None
+            )
             .await
             .unwrap(),
         EndAnswer::Refused(EndRefusal::StartInProgress)
@@ -2115,15 +2158,15 @@ async fn intents_take_priority_by_compare_and_set_and_a_committed_outcome_is_rec
     assert_eq!(
         world
             .directory
-            .record_ended(world.epoch, p, EndedOutcome::Idle)
+            .record_ended(world.epoch, p, EndedOutcome::Cancel)
             .await
             .unwrap(),
-        EndedRecord::Recorded
+        EndedRecord::Replayed
     );
     assert_eq!(
         world
             .directory
-            .record_ended(world.epoch, p, EndedOutcome::Idle)
+            .record_ended(world.epoch, p, EndedOutcome::Cancel)
             .await
             .unwrap(),
         EndedRecord::Replayed
@@ -2139,12 +2182,24 @@ async fn intents_take_priority_by_compare_and_set_and_a_committed_outcome_is_rec
     let view = world.view(table.session).await;
     assert_eq!(
         (view.state, view.ended_outcome),
-        (Some(TableState::Releasing), Some(EndedOutcome::Idle))
+        (Some(TableState::Releasing), Some(EndedOutcome::Cancel))
     );
     // A clean release leaves the owner clean (the next claim needs no reconstruction); an unclean
     // one makes the next claim reconstruct money.
-    assert!(world.directory.release_clean(world.epoch, p).await.unwrap());
-    assert!(!world.directory.release_clean(world.epoch, p).await.unwrap());
+    assert!(
+        world
+            .directory
+            .release_clean(world.epoch, p, &token_of(1))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !world
+            .directory
+            .release_clean(world.epoch, p, &token_of(1))
+            .await
+            .unwrap()
+    );
     assert!(matches!(
         world
             .directory
@@ -2340,7 +2395,13 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
     assert_eq!(
         world
             .directory
-            .end_session(world.epoch, session, SessionEnd::Abandoned, None)
+            .end_session(
+                world.epoch,
+                session,
+                SessionEnd::Abandoned,
+                None,
+                Some(Duration::from_secs(43_200))
+            )
             .await
             .unwrap(),
         EndAnswer::Refused(EndRefusal::EndCommitted)
@@ -2365,10 +2426,21 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
         .unwrap()
         .unwrap();
     world.claim(&again, 9).await;
+    world
+        .directory
+        .record_ended(world.epoch, again.placement, EndedOutcome::End)
+        .await
+        .unwrap();
     assert_eq!(
         world
             .directory
-            .end_session(world.epoch, session, SessionEnd::End, Some(again.placement))
+            .end_session(
+                world.epoch,
+                session,
+                SessionEnd::End,
+                Some(again.placement),
+                None
+            )
             .await
             .unwrap(),
         EndAnswer::Ended
@@ -2392,7 +2464,13 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
     assert_eq!(
         world
             .directory
-            .end_session(world.epoch, second.session, SessionEnd::Abandoned, None)
+            .end_session(
+                world.epoch,
+                second.session,
+                SessionEnd::Abandoned,
+                None,
+                Some(Duration::from_secs(43_200))
+            )
             .await
             .unwrap(),
         EndAnswer::Refused(EndRefusal::TableLive)
@@ -2417,7 +2495,13 @@ async fn the_idle_and_abandon_clocks_and_a_committed_end_race_on_the_database_cl
     assert_eq!(
         world
             .directory
-            .end_session(world.epoch, second.session, SessionEnd::Abandoned, None)
+            .end_session(
+                world.epoch,
+                second.session,
+                SessionEnd::Abandoned,
+                None,
+                Some(Duration::from_secs(43_200))
+            )
             .await
             .unwrap(),
         EndAnswer::Ended
@@ -2480,6 +2564,7 @@ async fn an_idle_placed_table_charges_nothing_over_an_idle_hour_on_the_real_fina
                 )
                 .await
                 .unwrap()
+                .is_some()
         );
     }
     assert_eq!(
@@ -2553,6 +2638,11 @@ async fn an_idle_placed_table_charges_nothing_over_an_idle_hour_on_the_real_fina
     );
     assert_eq!(world.segments("IS NULL").await, 1);
     // Ending the session closes whatever is open.
+    world
+        .directory
+        .record_ended(world.epoch, placed.placement, EndedOutcome::End)
+        .await
+        .unwrap();
     assert_eq!(
         world
             .directory
@@ -2560,7 +2650,8 @@ async fn an_idle_placed_table_charges_nothing_over_an_idle_hour_on_the_real_fina
                 world.epoch,
                 table.session,
                 SessionEnd::End,
-                Some(placed.placement)
+                Some(placed.placement),
+                None
             )
             .await
             .unwrap(),
@@ -2643,4 +2734,608 @@ impl World {
         )
         .await
     }
+}
+
+// ---- Round 2 (the Sol round-1 verdict, `artifacts/tmp/prod/D0/code1-verdict.md`) ----
+
+impl World {
+    /// Waits until `count` sessions of this database are blocked on a lock.
+    async fn wait_for_lock_waiters(&self, count: i64) {
+        for _ in 0..200 {
+            let waiting = self
+                .count(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    &[],
+                )
+                .await;
+            if waiting >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{count} sessions never waited on a lock");
+    }
+
+    async fn second_directory(&self) -> TablePlacementDirectory {
+        TablePlacementDirectory::open(
+            &DirectoryTarget::new(format!(
+                "host=127.0.0.1 port=55911 user=postgres dbname={}",
+                self.database
+            )),
+            &TRANSPORT,
+            Some("df_table_placer"),
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_stale_placer_cannot_commit_behind_a_takeover() {
+    let world = World::new(true).await;
+    let table = world.campaign(1, None).await;
+    assert!(matches!(world.enter(&table, 1).await, Entry::Queued { .. }));
+    world.fund(table.session).await;
+    let session = table.session.as_bytes().to_vec();
+    // A writer has passed the epoch check and holds its transaction open.
+    let writer = world.placer_connection().await;
+    writer.client.batch_execute("BEGIN").await.unwrap();
+    writer
+        .client
+        .query(
+            "SELECT df_runtime.table_presence($1, $2, true)",
+            &[&world.epoch.get(), &session],
+        )
+        .await
+        .unwrap();
+    // The takeover waits for it. A placement by the old epoch queues at the same time.
+    let new_placer = world.second_directory().await;
+    let takeover = tokio::spawn(async move {
+        new_placer
+            .takeover("placer-a", Duration::from_secs(300))
+            .await
+    });
+    world.wait_for_lock_waiters(1).await;
+    let old_placer = world.second_directory().await;
+    let (old_epoch, request) = (world.epoch, world.request(1));
+    let late = tokio::spawn(async move { old_placer.place(old_epoch, &request).await });
+    writer.client.batch_execute("COMMIT").await.unwrap();
+    let (epoch, _) = takeover.await.unwrap().unwrap().unwrap();
+    assert_eq!(epoch.get(), world.epoch.get() + 1);
+    // Whichever of the two the database ran first, no live row carries the old epoch: the
+    // placement either failed as stale or committed before the takeover and was re-stamped by it.
+    match late.await.unwrap() {
+        Err(DirectoryError::StalePlacer) | Ok(None | Some(_)) => {}
+        Err(other) => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        world
+            .count(
+                "SELECT count(*) FROM df_runtime.table_host_placements WHERE state <> 'released' AND placer_epoch <> $1",
+                &[&epoch.get()]
+            )
+            .await,
+        0
+    );
+    // And once the takeover has committed, the old epoch writes nothing at all.
+    assert_eq!(
+        world.directory.place(world.epoch, &world.request(2)).await,
+        Err(DirectoryError::StalePlacer)
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn the_legacy_placement_and_the_hosted_entry_serialize_on_the_owner_lock() {
+    let world = World::new(true).await;
+    let table = world.campaign(1, None).await;
+    let worker = id(0xc0, 1).to_vec();
+    world
+        .sql(
+            "SELECT df_runtime.worker_heartbeat($1, 'legacy-runner', 4)",
+            &[&worker],
+        )
+        .await;
+    world
+        .sql(
+            "SELECT df_runtime.request_placement($1, $2)",
+            &[&table.tenant, &table.campaign],
+        )
+        .await;
+    // The hosted entry holds the owner lock and has not committed its marker.
+    let entering = world.placer_connection().await;
+    entering.client.batch_execute("BEGIN").await.unwrap();
+    entering
+        .client
+        .query(
+            "SELECT * FROM df_runtime.table_queue_enter($1, $2, $3, $4, 16, 600, 86400)",
+            &[
+                &world.epoch.get(),
+                &table.session.as_bytes().as_slice(),
+                &operation(1, 1).as_bytes().as_slice(),
+                &table.host_member.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    let legacy = Connection::open(&world.config, &TRANSPORT).await.unwrap();
+    let (tenant, campaign, digest) = (
+        table.tenant.clone(),
+        table.campaign.clone(),
+        Sha256::digest([0xc0_u8; 32]).to_vec(),
+    );
+    let placing = tokio::spawn(async move {
+        legacy
+            .client
+            .query(
+                "SELECT * FROM df_runtime.place($1, $2, $3, $4, $5, 120)",
+                &[&tenant, &campaign, &id(0xc0, 2).to_vec(), &worker, &digest],
+            )
+            .await
+            .map(|rows| rows.len())
+    });
+    world.wait_for_lock_waiters(1).await;
+    entering.client.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(
+        placing.await.unwrap().unwrap(),
+        0,
+        "the legacy placement waited, then saw the hosted marker"
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn an_end_needs_this_sessions_placement_and_its_committed_outcome() {
+    let world = World::new(true).await;
+    let (first, first_placed, _) = world.lobby(1).await;
+    let (second, _, _) = world.lobby(2).await;
+    let end = |session: SessionId, placement: PlacementId| {
+        world
+            .directory
+            .end_session(world.epoch, session, SessionEnd::End, Some(placement), None)
+    };
+    assert_eq!(
+        end(first.session, first_placed.placement).await.unwrap(),
+        EndAnswer::Refused(EndRefusal::EndNotCommitted),
+        "no committed End from the host"
+    );
+    world
+        .directory
+        .record_ended(world.epoch, first_placed.placement, EndedOutcome::End)
+        .await
+        .unwrap();
+    assert_eq!(
+        end(second.session, first_placed.placement).await.unwrap(),
+        EndAnswer::Refused(EndRefusal::AuthorityChanged),
+        "another campaign's fence ends nothing"
+    );
+    assert_eq!(world.view(second.session).await.session_phase, "lobby");
+    assert_eq!(
+        end(first.session, first_placed.placement).await.unwrap(),
+        EndAnswer::Ended
+    );
+    assert_eq!(
+        world
+            .count(
+                "SELECT count(*) FROM df_runtime.table_funding_commands WHERE session_id = $1 AND op = 'close_session_funding'",
+                &[&second.session.as_bytes().as_slice()]
+            )
+            .await,
+        0
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn the_funding_cap_never_blocks_a_close_and_a_refused_entry_leaves_no_command() {
+    let world = World::new(true).await;
+    let table = world.campaign(1, None).await;
+    assert_eq!(world.enter(&table, 1).await, Entry::Queued { position: 1 });
+    world.fund(table.session).await;
+    // Fill the list to its limit for ordinary commands.
+    world
+        .sql(
+            "INSERT INTO df_runtime.table_funding_commands (session_id, seq, op, state, created_at, resolved_at) \
+             SELECT $1, n, 'open_lobby_reservation', 'applied', clock_timestamp(), clock_timestamp() FROM generate_series(100, 290) AS n",
+            &[&table.session.as_bytes().as_slice()],
+        )
+        .await;
+    world
+        .sql(
+            "UPDATE df_runtime.table_session_funding SET reservation_expires_at = clock_timestamp() - interval '1 second'",
+            &[],
+        )
+        .await;
+    assert_eq!(
+        world
+            .directory
+            .enter(
+                world.epoch,
+                table.session,
+                operation(1, 2),
+                table.host_member,
+                limits()
+            )
+            .await,
+        Err(DirectoryError::CommandListFull)
+    );
+    // The session can still be ended: its close is a cleanup command.
+    world
+        .directory
+        .cancel_queued(world.epoch, table.session)
+        .await
+        .unwrap();
+    world
+        .back_date(
+            "UPDATE df_runtime.table_session_presence SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
+            &table.session,
+        )
+        .await;
+    assert_eq!(
+        world
+            .directory
+            .end_session(
+                world.epoch,
+                table.session,
+                SessionEnd::Abandoned,
+                None,
+                Some(Duration::from_secs(43_200))
+            )
+            .await
+            .unwrap(),
+        EndAnswer::Ended
+    );
+    assert_eq!(
+        world.next(table.session).await.op,
+        FundingOp::CloseSessionFunding
+    );
+    // A refused capacity entry appends no reservation.
+    let (first, second) = (world.campaign(2, None).await, world.campaign(3, None).await);
+    let one = QueueLimits {
+        max_waiting: 1,
+        ..limits()
+    };
+    for (table, expected) in [(&first, 1), (&second, 0)] {
+        let entry = world
+            .directory
+            .enter(
+                world.epoch,
+                table.session,
+                operation(table.tag, 1),
+                table.host_member,
+                one,
+            )
+            .await
+            .unwrap();
+        assert_eq!(matches!(entry, Entry::Queued { .. }), expected == 1);
+        assert_eq!(
+            world
+                .count(
+                    "SELECT count(*) FROM df_runtime.table_funding_commands WHERE session_id = $1",
+                    &[&table.session.as_bytes().as_slice()]
+                )
+                .await,
+            expected
+        );
+    }
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn two_sweepers_append_one_close() {
+    let world = World::new(true).await;
+    let (table, _, _) = world.lobby(1).await;
+    world
+        .sql(
+            "UPDATE df_runtime.table_sessions SET phase = 'ended', ended_at = clock_timestamp() WHERE session_id = $1",
+            &[&table.session.as_bytes().as_slice()],
+        )
+        .await;
+    let other = world.second_directory().await;
+    let epoch = world.epoch;
+    let (first, second) = tokio::join!(world.directory.sweep(epoch, 10), other.sweep(epoch, 10));
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(
+        world
+            .count(
+                "SELECT count(*) FROM df_runtime.table_funding_commands WHERE op = 'close_session_funding'",
+                &[]
+            )
+            .await,
+        1
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn promotion_uses_the_host_the_campaign_has_now() {
+    let world = World::new(true).await;
+    let table = world.campaign(1, None).await;
+    let new_host = world.account(0x70, 0x10).await;
+    let new_member = world
+        .member(&table.campaign, &new_host, 0x70, "co_host")
+        .await;
+    assert_eq!(world.enter(&table, 1).await, Entry::Queued { position: 1 });
+    world.fund(table.session).await;
+    // A host transfer: the old host stays a co-host with the start delegation.
+    world
+        .sql(
+            "UPDATE campaigns.campaign_member SET role = 'co_host', delegations = 2 WHERE member_id = $1",
+            &[&table.host_member.as_bytes().as_slice()],
+        )
+        .await;
+    world
+        .sql(
+            "UPDATE campaigns.campaign_member SET role = 'host' WHERE member_id = $1",
+            &[&new_member.as_bytes().as_slice()],
+        )
+        .await;
+    let placed = world
+        .directory
+        .place(world.epoch, &world.request(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(placed.account.as_bytes().to_vec(), new_host);
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn the_adapter_hands_over_the_lease_the_token_contract_and_the_rows_to_rebuild_from() {
+    let world = World::new(true).await;
+    let (table, placed, _) = world.lobby(1).await;
+    let claimed = world.claim(&placed, 1).await;
+    assert!(claimed.replayed);
+    let before = claimed.lease_until_ms;
+    let renewed = world
+        .directory
+        .renew(
+            world.epoch,
+            placed.placement,
+            &token_of(1),
+            Duration::from_secs(300),
+        )
+        .await
+        .unwrap()
+        .expect("renewed");
+    assert!(renewed >= before, "the renewal's end is handed back");
+    // The token contract: a repeat and a clean release both answer only to the placement token.
+    assert!(
+        world
+            .directory
+            .claim(
+                world.epoch,
+                placed.placement,
+                &token_of(9),
+                Duration::from_secs(300),
+                id(1, 1)
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !world
+            .directory
+            .release_clean(world.epoch, placed.placement, &token_of(9))
+            .await
+            .unwrap()
+    );
+    // After a takeover the new placer rebuilds from the rows alone.
+    let (second, _) = world
+        .directory
+        .takeover("placer-a", Duration::from_secs(300))
+        .await
+        .unwrap()
+        .unwrap();
+    let live = world.directory.live(second).await.unwrap();
+    assert_eq!(live.len(), 1);
+    let record = &live[0];
+    assert_eq!(
+        (
+            record.placement,
+            record.session,
+            record.slot,
+            record.port,
+            record.control_port,
+            record.generation,
+            record.revision.as_str(),
+            record.state,
+            record.desired,
+            record.fence
+        ),
+        (
+            placed.placement,
+            table.session,
+            0,
+            20_000,
+            21_000,
+            1,
+            "r1",
+            TableState::Ready,
+            DesiredProcess::Run,
+            Some((claimed.recovery_epoch, claimed.claim_seq))
+        )
+    );
+    assert!(
+        world
+            .directory
+            .release_clean(second, placed.placement, &token_of(1))
+            .await
+            .unwrap()
+    );
+    assert!(world.directory.live(second).await.unwrap().is_empty());
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn an_abort_reason_is_closed_and_its_replay_decodes() {
+    let world = World::new(true).await;
+    let (table, placed, [a, b]) = world.lobby(1).await;
+    let request = world.start_request(&placed, 1, &[a, b], 1);
+    world.start(&request).await;
+    world.fund(table.session).await;
+    assert!(
+        world
+            .directory
+            .abort_start(
+                world.epoch,
+                placed.placement,
+                table.session,
+                id(1, 0x66),
+                AbortReason::HostAborted
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        world.start(&request).await,
+        StartAnswer::Refused(StartRefusal::Aborted(AbortReason::HostAborted)),
+        "the replay of an aborted request names the stored reason"
+    );
+    let error = world
+        .admin
+        .client
+        .execute(
+            "UPDATE df_runtime.table_start_decisions SET reason = 'anything'",
+            &[],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code().map(|code| code.code()), Some("23514"));
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn an_abandon_rechecks_presence_and_a_queued_wake_under_the_lock() {
+    let world = World::new(true).await;
+    let table = world.campaign(1, None).await;
+    assert!(matches!(world.enter(&table, 1).await, Entry::Queued { .. }));
+    world
+        .directory
+        .cancel_queued(world.epoch, table.session)
+        .await
+        .unwrap();
+    world
+        .back_date(
+            "UPDATE df_runtime.table_session_presence SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
+            &table.session,
+        )
+        .await;
+    let window = Some(Duration::from_secs(43_200));
+    let abandon = || {
+        world.directory.end_session(
+            world.epoch,
+            table.session,
+            SessionEnd::Abandoned,
+            None,
+            window,
+        )
+    };
+    // It was due; a phone shows up before the write.
+    assert_eq!(
+        world
+            .directory
+            .due(
+                world.epoch,
+                Duration::from_secs(300),
+                Duration::from_secs(900),
+                Duration::from_secs(43_200)
+            )
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    world
+        .directory
+        .presence(world.epoch, table.session, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        abandon().await.unwrap(),
+        EndAnswer::Refused(EndRefusal::PresenceFresh)
+    );
+    // Quiet again, but a wake was accepted meanwhile.
+    world
+        .back_date(
+            "UPDATE df_runtime.table_session_presence SET last_phone_seen_at = NULL WHERE session_id = $1",
+            &table.session,
+        )
+        .await;
+    assert!(matches!(world.enter(&table, 2).await, Entry::Queued { .. }));
+    assert_eq!(
+        abandon().await.unwrap(),
+        EndAnswer::Refused(EndRefusal::WakeQueued)
+    );
+    world
+        .directory
+        .cancel_queued(world.epoch, table.session)
+        .await
+        .unwrap();
+    assert_eq!(abandon().await.unwrap(), EndAnswer::Ended);
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn the_placer_role_may_execute_exactly_the_listed_functions() {
+    let world = World::new(true).await;
+    let mut granted: Vec<String> = world
+        .admin
+        .client
+        .query(
+            "SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+              WHERE n.nspname = 'df_runtime' AND has_function_privilege('df_table_placer', p.oid, 'EXECUTE') \
+              ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let mut expected: Vec<String> = [
+        "table_takeover",
+        "table_placer_renew",
+        "table_worker_register",
+        "table_queue_enter",
+        "table_queue_cancel",
+        "table_place",
+        "table_claim",
+        "table_renew",
+        "table_advance",
+        "table_observe",
+        "table_set_desired",
+        "table_begin_intent",
+        "table_clear_intent",
+        "table_record_ended",
+        "table_release_clean",
+        "table_confirm_released",
+        "table_expired",
+        "table_replace",
+        "table_funding_next",
+        "table_funding_result",
+        "table_start",
+        "table_session_activate",
+        "table_abort_start",
+        "table_check_party",
+        "table_session_end",
+        "table_cancel_lobby",
+        "table_new_links",
+        "table_presence",
+        "table_idle_due",
+        "table_sweep",
+        "table_view",
+        "table_operation",
+        "table_reconstruction_deadline",
+        "table_live",
+    ]
+    .iter()
+    .map(|name| (*name).to_owned())
+    .collect();
+    granted.sort();
+    expected.sort();
+    assert_eq!(granted, expected);
+    world.finish().await;
 }

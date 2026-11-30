@@ -81,16 +81,16 @@ struct Gathered {
     world: Value,
 }
 
-fn gather(app: &AppState, who: &str) -> Gathered {
-    Gathered {
+fn gather(app: &AppState, who: &str) -> Result<Gathered, crate::world::WorldError> {
+    Ok(Gathered {
         state: load_state(app, who),
         place_items: crate::world::place_items(app),
         held: crate::world::inventory_of(app, who)
             .into_iter()
             .filter(|item| item.count > 0)
             .collect(),
-        world: crate::world::context_for_viewer(app, &[], who).facts,
-    }
+        world: crate::world::context_for_viewer(app, &[], who)?.facts,
+    })
 }
 
 /// The regions the facts list, in the scan's order, and how many were left out: all of them when
@@ -127,7 +127,10 @@ pub(super) async fn briefing(
     let gathered = {
         let who = who.clone();
         run_blocking(
-            move || Ok(gather(&gathering, &who)),
+            move || {
+                gather(&gathering, &who)
+                    .map_err(|error| PerceiveCause::from(PersonaError::from(error)))
+            },
             PerceiveCause::from(PersonaError::Stopped),
         )
         .await?

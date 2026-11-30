@@ -193,6 +193,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let unfunded = Self::unfunded_refunds(&transaction, &processor, facts.payment_ref).await?;
         let pending_refunds = Self::pending_refunds(
             &transaction,
+            lot,
             &processor,
             facts,
             checked_total([refunded, unfunded, legacy_written].into_iter())?,
@@ -458,41 +459,96 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     /// (`external_refund::booking_key`); this lookup walks the same chain, so a growth already
     /// booked is this refund's and is never booked again or credited to another id.
     /// `already_journaled` is the cash the payment's lot already carries (taken from it, booked as
-    /// cost, or written off by an older build); the part of it that no refund id accounts for
-    /// stands for earlier bookings made under a summed reference, and covers the facts' oldest ids
-    /// first, so an older build's bookings are never booked again. A refund that part covers was
-    /// booked by an older build under the payment alone: its growth books under the payment's
-    /// `legacy:<payment>` chain and raises that review, never a new one for the same refund; a
-    /// refund nothing covers books under its own id and has its own review.
+    /// cost, or written off by an older build). What no refund's own chain books is attributed by
+    /// provenance ([`attribute_earlier_cash`]), never by id order: a refund this ledger paid by its
+    /// processor refund id, and each older-build booking under the payment alone by its amount.
+    /// A refund an older build booked grows under the payment's `legacy:<payment>` chain and
+    /// raises that review; a refund nothing earlier accounts for books under its own id and has
+    /// its own review. While any earlier cash cannot be attributed, what is still unbooked is
+    /// booked once under the `legacy:<payment>` chain (that review, never a refund's own), less
+    /// that cash, so nothing is booked twice and the operator sees it on the legacy review.
     async fn pending_refunds(
         transaction: &Transaction<'_>,
+        lot: LotId,
         processor: &str,
         facts: &PaymentFacts<'_>,
         already_journaled: u64,
     ) -> Result<Vec<PendingRefund>, FinanceError> {
         let mut refunds: Vec<&RefundFact> = facts.refunds.iter().collect();
         refunds.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut chain_keys = Vec::new();
         let mut booked_by_id = Vec::with_capacity(refunds.len());
         for refund in &refunds {
             booked_by_id.push(
-                Self::booked_under(transaction, processor, &Self::refund_ref(facts, refund))
-                    .await?,
+                Self::booked_under(
+                    transaction,
+                    processor,
+                    &Self::refund_ref(facts, refund),
+                    &mut chain_keys,
+                )
+                .await?,
             );
         }
         let legacy_ref = format!("legacy:{}", facts.payment_ref);
-        let mut legacy_booked = Self::booked_under(transaction, processor, &legacy_ref).await?;
-        let by_id = checked_total(booked_by_id.iter().copied())?;
-        let mut unexplained = already_journaled.saturating_sub(by_id);
+        let mut legacy_booked =
+            Self::booked_under(transaction, processor, &legacy_ref, &mut chain_keys).await?;
+        let older =
+            Self::older_bookings(transaction, processor, facts.payment_ref, &chain_keys).await?;
+        let paid = Self::paid_refunds(transaction, lot).await?;
+        // Cash no booking above names (an older build's write-offs): one more earlier amount.
+        let named = checked_total(
+            booked_by_id
+                .iter()
+                .copied()
+                .chain([legacy_booked])
+                .chain(older.iter().copied())
+                .chain(paid.iter().map(|(_, cash)| *cash)),
+        )?;
+        let mut earlier = older;
+        if already_journaled > named {
+            earlier.push(already_journaled - named);
+        }
+        let ids: Vec<&str> = refunds.iter().map(|refund| refund.id.as_str()).collect();
+        let mut needs: Vec<u64> = refunds
+            .iter()
+            .zip(&booked_by_id)
+            .map(|(refund, booked)| refund.micro_dollars.saturating_sub(*booked))
+            .collect();
+        let (older_booked, mut unattributed) =
+            attribute_earlier_cash(&ids, &mut needs, &paid, &earlier);
+        // The legacy chain books the growth of the refunds an older build booked.
+        let mut legacy_left = legacy_booked;
+        for (need, booked_by_older) in needs.iter_mut().zip(&older_booked) {
+            if *booked_by_older {
+                let take = (*need).min(legacy_left);
+                *need -= take;
+                legacy_left -= take;
+            }
+        }
+        unattributed = unattributed
+            .checked_add(legacy_left)
+            .ok_or_else(|| bad_sql("settlement amounts overflow"))?;
         let mut pending = Vec::new();
-        for (refund, booked) in refunds.iter().zip(booked_by_id) {
-            let mut need = refund.micro_dollars.saturating_sub(booked);
-            let covered = need.min(unexplained);
-            need -= covered;
-            unexplained -= covered;
+        if unattributed > 0 {
+            let still = checked_total(needs.iter().copied())?.saturating_sub(unattributed);
+            if still > 0 {
+                pending.push(PendingRefund {
+                    refund_ref: legacy_ref,
+                    booked_before: legacy_booked,
+                    amount: still,
+                });
+            }
+            return Ok(pending);
+        }
+        for ((refund, booked), (need, booked_by_older)) in refunds
+            .iter()
+            .zip(booked_by_id)
+            .zip(needs.into_iter().zip(older_booked))
+        {
             if need == 0 {
                 continue;
             }
-            if covered > 0 {
+            if booked_by_older {
                 pending.push(PendingRefund {
                     refund_ref: legacy_ref.clone(),
                     booked_before: legacy_booked,
@@ -512,11 +568,13 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         Ok(pending)
     }
 
-    /// The cash already booked under `refund_ref`'s chain (`external_refund::booking_key`).
+    /// The cash already booked under `refund_ref`'s chain (`external_refund::booking_key`); the
+    /// keys it found are added to `keys`.
     async fn booked_under(
         transaction: &Transaction<'_>,
         processor: &str,
         refund_ref: &str,
+        keys: &mut Vec<[u8; 32]>,
     ) -> Result<u64, FinanceError> {
         let mut booked = 0_u64;
         loop {
@@ -537,10 +595,70 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             if cash == 0 {
                 return Ok(booked);
             }
+            keys.push(key);
             booked = booked
                 .checked_add(cash)
                 .ok_or_else(|| bad_sql("settlement amounts overflow"))?;
         }
+    }
+
+    /// The cash of each external-refund booking of the payment that none of `known` names (an
+    /// older build's, under the payment alone), oldest first.
+    async fn older_bookings(
+        transaction: &Transaction<'_>,
+        processor: &str,
+        payment_ref: &str,
+        known: &[[u8; 32]],
+    ) -> Result<Vec<u64>, FinanceError> {
+        let rows = transaction
+            .query(
+                "SELECT e.business_key, coalesce(sum(abs(l.amount_micro_dollars)), 0)::bigint \
+                   FROM finance.journal_entry e \
+                   JOIN finance.journal_line l ON l.entry_id = e.entry_id \
+                   JOIN finance.account_key k ON k.key_id = l.key_id \
+                  WHERE e.kind = 'external_refund' AND e.external_ref = $1 AND k.code = 1100 \
+                  GROUP BY e.entry_id, e.business_key, e.global_seq ORDER BY e.global_seq",
+                &[&format!("{processor}|{payment_ref}")],
+            )
+            .await?;
+        let mut older = Vec::new();
+        for row in rows {
+            let key: Vec<u8> = row.try_get(0)?;
+            if known.iter().any(|known| known[..] == key[..]) {
+                continue;
+            }
+            older.push(
+                u64::try_from(row.try_get::<_, i64>(1)?)
+                    .map_err(|_| bad_sql("negative booked refund"))?,
+            );
+        }
+        Ok(older)
+    }
+
+    /// The refunds this ledger paid on the lot, by the processor refund id the processor gave
+    /// them.
+    async fn paid_refunds(
+        transaction: &Transaction<'_>,
+        lot: LotId,
+    ) -> Result<Vec<(String, u64)>, FinanceError> {
+        let rows = transaction
+            .query(
+                "SELECT processor_refund_ref, sum(principal_micro_dollars)::bigint \
+                   FROM finance.refund_lot \
+                  WHERE lot_id = $1 AND state = 'paid' AND processor_refund_ref IS NOT NULL \
+                  GROUP BY processor_refund_ref ORDER BY processor_refund_ref",
+                &[&&lot.as_bytes()[..]],
+            )
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get(0)?,
+                    u64::try_from(row.try_get::<_, i64>(1)?)
+                        .map_err(|_| bad_sql("negative refund"))?,
+                ))
+            })
+            .collect()
     }
 
     /// The cash of external refunds already journaled as the company's cost (the part available
@@ -782,5 +900,94 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             }
         }
         Ok((losses, corrections))
+    }
+}
+
+/// Attributes cash already in the journal that no refund's own chain books to the refunds whose
+/// still unbooked cash is `needs` (in `ids` order): a refund this ledger paid (`paid`, by
+/// processor refund id) to that id; then each earlier amount (`earlier`, oldest first) to the one
+/// refund it can only be: the one whose unbooked cash equals it, else the one whose unbooked cash
+/// exceeds it. An amount that matches no refund, or two, is unattributed. Returns which refunds an
+/// older build booked and the unattributed cash; `needs` falls by what is attributed.
+fn attribute_earlier_cash(
+    ids: &[&str],
+    needs: &mut [u64],
+    paid: &[(String, u64)],
+    earlier: &[u64],
+) -> (Vec<bool>, u64) {
+    let mut unattributed = 0_u64;
+    let mut amounts = Vec::with_capacity(earlier.len() + paid.len());
+    for (id, cash) in paid {
+        match ids.iter().position(|candidate| candidate == id) {
+            Some(index) => {
+                let take = (*cash).min(needs[index]);
+                needs[index] -= take;
+                unattributed = unattributed.saturating_add(cash - take);
+            }
+            None => amounts.push(*cash),
+        }
+    }
+    amounts.extend_from_slice(earlier);
+    let mut older_booked = vec![false; needs.len()];
+    for amount in amounts {
+        let exact: Vec<usize> = (0..needs.len())
+            .filter(|index| needs[*index] == amount)
+            .collect();
+        let larger: Vec<usize> = (0..needs.len())
+            .filter(|index| needs[*index] > amount)
+            .collect();
+        let only = match (exact.as_slice(), larger.as_slice()) {
+            ([index], _) | ([], [index]) => Some(*index),
+            _ => None,
+        };
+        match only {
+            Some(index) => {
+                needs[index] -= amount;
+                older_booked[index] = true;
+            }
+            None => unattributed = unattributed.saturating_add(amount),
+        }
+    }
+    (older_booked, unattributed)
+}
+
+#[cfg(test)]
+mod attribution_tests {
+    use super::attribute_earlier_cash;
+
+    #[test]
+    fn an_older_booking_goes_to_the_one_refund_it_can_be_not_the_first_id() {
+        // re_z $12 was booked before the cutover; re_a $3 is new and sorts first.
+        let mut needs = [3, 12];
+        let (older, unattributed) =
+            attribute_earlier_cash(&["re_a", "re_z"], &mut needs, &[], &[12]);
+        assert_eq!((needs, older, unattributed), ([3, 0], vec![false, true], 0));
+    }
+
+    #[test]
+    fn a_booking_two_refunds_could_be_stays_unattributed() {
+        let mut needs = [5, 5];
+        let (older, unattributed) =
+            attribute_earlier_cash(&["re_a", "re_b"], &mut needs, &[], &[5]);
+        assert_eq!(
+            (needs, older, unattributed),
+            ([5, 5], vec![false, false], 5)
+        );
+        // A summed booking no single refund explains stays unattributed too.
+        let mut needs = [3, 4];
+        let (_, unattributed) = attribute_earlier_cash(&["re_a", "re_b"], &mut needs, &[], &[7]);
+        assert_eq!((needs, unattributed), ([3, 4], 7));
+    }
+
+    #[test]
+    fn a_refund_this_ledger_paid_is_its_own_id_s_and_a_grown_one_is_matched_by_size() {
+        let mut needs = [6, 14];
+        let (older, unattributed) = attribute_earlier_cash(
+            &["re_c", "re_g"],
+            &mut needs,
+            &[("re_c".to_owned(), 6)],
+            &[12],
+        );
+        assert_eq!((needs, older, unattributed), ([0, 2], vec![false, true], 0));
     }
 }

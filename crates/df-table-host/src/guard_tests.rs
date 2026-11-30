@@ -415,24 +415,36 @@ fn a_table_audience_answers_only_requests_for_its_own_origin() {
         )
     };
     assert_eq!(post("https://abc123.tables.example"), Ok(()));
-    assert_eq!(
-        post("https://evil.test"),
-        Err(GuardError::ForeignOrigin)
-    );
+    assert_eq!(post("https://evil.test"), Err(GuardError::ForeignOrigin));
     // A plain-http table's default port is 80.
     let plain = Audience::table("http://t.test");
     assert_eq!(
-        check_for(&plain, &Method::GET, "/play", &headers(&[("host", "t.test:80")])),
+        check_for(
+            &plain,
+            &Method::GET,
+            "/play",
+            &headers(&[("host", "t.test:80")])
+        ),
         Ok(())
     );
     // A port in the origin is the only port.
     let ported = Audience::table("https://t.test:8443");
     assert_eq!(
-        check_for(&ported, &Method::GET, "/play", &headers(&[("host", "t.test:8443")])),
+        check_for(
+            &ported,
+            &Method::GET,
+            "/play",
+            &headers(&[("host", "t.test:8443")])
+        ),
         Ok(())
     );
     assert_eq!(
-        check_for(&ported, &Method::GET, "/play", &headers(&[("host", "t.test")])),
+        check_for(
+            &ported,
+            &Method::GET,
+            "/play",
+            &headers(&[("host", "t.test")])
+        ),
         Err(GuardError::ForeignHost)
     );
 }

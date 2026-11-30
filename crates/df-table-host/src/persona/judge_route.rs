@@ -40,6 +40,9 @@ pub enum JudgeRouteError<C> {
     AnswerRefused { replayed: bool, cause: C },
     /// The text-service operation key is not valid.
     InvalidOperationKey,
+    /// The world bible the content names cannot be read (`cause` is the world's key for why), so
+    /// a judgement that needs the world's facts does not run on incomplete ones.
+    ContentUnavailable { cause: String },
     /// The blocking task stopped without an answer.
     Stopped,
 }
@@ -56,6 +59,7 @@ impl<C> JudgeRouteError<C> {
             Self::TextService { .. } => "text_service",
             Self::AnswerRefused { .. } => "answer_refused",
             Self::InvalidOperationKey => "invalid_operation_key",
+            Self::ContentUnavailable { .. } => "content_unavailable",
             Self::Stopped => "stopped",
         }
     }
@@ -76,6 +80,9 @@ impl<C: fmt::Display> fmt::Display for JudgeRouteError<C> {
                 write!(formatter, "the model's answer was refused: {cause}")
             }
             Self::InvalidOperationKey => formatter.write_str("the operation key is not valid"),
+            Self::ContentUnavailable { cause } => {
+                write!(formatter, "the world content cannot be read ({cause})")
+            }
             Self::Stopped => formatter.write_str("the judgement stopped without an answer"),
         }
     }
@@ -90,9 +97,19 @@ impl<C: fmt::Debug + fmt::Display + Send + Sync + 'static> RouteError for JudgeR
             | Self::InvalidQuery(_)
             | Self::BadRequest { .. }
             | Self::InvalidModel { .. } => StatusCode::BAD_REQUEST,
-            Self::TextServiceMissing { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Self::TextServiceMissing { .. } | Self::ContentUnavailable { .. } => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::TextService { .. } | Self::AnswerRefused { .. } => StatusCode::BAD_GATEWAY,
             Self::InvalidOperationKey | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+}
+
+impl<C> From<crate::world::WorldError> for JudgeRouteError<C> {
+    fn from(error: crate::world::WorldError) -> Self {
+        Self::ContentUnavailable {
+            cause: error.key().to_owned(),
         }
     }
 }

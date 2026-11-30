@@ -303,7 +303,13 @@ pub async fn run_serve_until(
 /// and nothing is listened on before it, the custody check and its own checks have passed.
 /// Serves until interrupted like [`run_serve`].
 pub async fn run_placed(options: ServeOptions, announce: impl Fn(&str)) -> Result<(), ServeError> {
-    run_placed_until(options, crate::descriptor::stdin_pipe(), announce, stop_signal()).await
+    run_placed_until(
+        options,
+        crate::descriptor::stdin_pipe(),
+        announce,
+        stop_signal(),
+    )
+    .await
 }
 
 /// [`run_placed`] over any reader of the frame and any interrupt, for tests. A host built with the
@@ -1108,8 +1114,19 @@ async fn start_file_engine(
     if let crate::engine::commit::OpenOutcome::At(head) = &store.opened().outcome
         && let Ok(world) = crate::world::document::WorldDocument::from_segments(&head.segments)
     {
-        crate::world::content::check(state.playground().files(), &world)
-            .map_err(ServeError::Content)?;
+        // Read off the async workers and within a deadline of its own, as the store's open is.
+        let files = state.playground().files().clone();
+        let checking =
+            tokio::task::spawn_blocking(move || crate::world::content::check(&files, &world));
+        let timed_out = || {
+            ServeError::Content(crate::world::content::ContentError::ManifestInvalid {
+                kind: ErrorKind::TimedOut,
+            })
+        };
+        match tokio::time::timeout(deadline, checking).await {
+            Ok(Ok(checked)) => checked.map_err(ServeError::Content)?,
+            Ok(Err(_)) | Err(_) => return Err(timed_out()),
+        }
     }
     let started = crate::engine::routes::start_dev_engine(state, store, None, true)
         .map_err(|error| ServeError::Engine(EngineRefusal::from(&error)))?;

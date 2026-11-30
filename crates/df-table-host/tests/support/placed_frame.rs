@@ -167,7 +167,8 @@ impl PortalFake {
         target: &str,
         authorization: Option<&ControlAuthorization>,
     ) -> (u16, String) {
-        self.send_with_body(method, target, authorization, &[]).await
+        self.send_with_body(method, target, authorization, &[])
+            .await
     }
 
     /// `send` with a request body.
@@ -182,25 +183,19 @@ impl PortalFake {
             .await
             .expect("connects to the control listener");
         let header = authorization.map_or_else(String::new, |value| {
-            format!("Authorization: {}
-", value.as_header_value())
+            format!("Authorization: {}\r\n", value.as_header_value())
         });
         let length = if body.is_empty() {
             String::new()
         } else {
-            format!("Content-Length: {}
-", body.len())
+            format!("Content-Length: {}\r\n", body.len())
         };
         let host = self
             .host
             .clone()
             .unwrap_or_else(|| format!("127.0.0.1:{}", self.port));
         let head = format!(
-            "{method} {target} HTTP/1.1
-Host: {host}
-{header}{length}Connection: close
-
-"
+            "{method} {target} HTTP/1.1\r\nHost: {host}\r\n{header}{length}Connection: close\r\n\r\n"
         );
         stream
             .write_all(head.as_bytes())
@@ -219,9 +214,7 @@ Host: {host}
             .and_then(|code| code.parse().ok())
             .unwrap_or_else(|| panic!("no status line in {text:?}"));
         let body = text
-            .split_once("
-
-")
+            .split_once("\r\n\r\n")
             .map(|(_, body)| body.to_owned())
             .unwrap_or_default();
         (status, body)

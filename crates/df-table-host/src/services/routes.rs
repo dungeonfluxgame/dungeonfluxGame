@@ -21,9 +21,7 @@ use super::request::{
 };
 use crate::dev_http::reply;
 use crate::imagegen::{ImageBackend, ImageGenerator, SwitchedOff};
-use crate::locate::{
-    DEFAULT_MIN_CONFIDENCE_PERMILLE, SCAN_BACKEND_VARIABLE, SCAN_TIMEOUT,
-};
+use crate::locate::{DEFAULT_MIN_CONFIDENCE_PERMILLE, SCAN_BACKEND_VARIABLE, SCAN_TIMEOUT};
 use crate::speech::Speech;
 use crate::state::AppState;
 use crate::text::TextRuntime;

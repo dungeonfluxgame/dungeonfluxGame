@@ -26,7 +26,10 @@ fn the_assets_digest_does_not_depend_on_the_order_and_changes_with_every_part_of
         entry(EntryId::Boot, "boot2.js", &"a".repeat(64)),
         entry(EntryId::Boot, "boot.js", &"d".repeat(64)),
     ] {
-        assert_ne!(digest, assets_digest(&[changed, loader.clone(), module.clone()]));
+        assert_ne!(
+            digest,
+            assets_digest(&[changed, loader.clone(), module.clone()])
+        );
     }
     assert_ne!(digest, assets_digest(&[boot, loader]));
 }
@@ -40,9 +43,13 @@ fn a_release_file_is_read_strictly_and_its_faults_are_typed() {
     write("not json");
     assert_eq!(read(&file).err(), Some(ReleaseError::Malformed));
     // An entry with a field of its own is refused; other top-level fields (the portal's) are not.
-    write(r#"{"revision":"r","assets_digest":"d","entries":[{"id":"boot","path":"b","sha256":"s","x":1}]}"#);
+    write(
+        r#"{"revision":"r","assets_digest":"d","entries":[{"id":"boot","path":"b","sha256":"s","x":1}]}"#,
+    );
     assert_eq!(read(&file).err(), Some(ReleaseError::Malformed));
-    write(r#"{"revision":"r","assets_digest":"d","entries":[{"id":"other","path":"b","sha256":"s"}]}"#);
+    write(
+        r#"{"revision":"r","assets_digest":"d","entries":[{"id":"other","path":"b","sha256":"s"}]}"#,
+    );
     assert_eq!(read(&file).err(), Some(ReleaseError::Malformed));
     write(r#"{"revision":"r","assets_digest":"d","catalog_digest":"c","entries":[]}"#);
     assert_eq!(read(&file).expect("read").revision, "r");
@@ -51,5 +58,8 @@ fn a_release_file_is_read_strictly_and_its_faults_are_typed() {
     // A directory in its place cannot be read.
     std::fs::remove_file(&file).expect("removes it");
     std::fs::create_dir(&file).expect("a directory");
-    assert!(matches!(read(&file).err(), Some(ReleaseError::Unreadable(_))));
+    assert!(matches!(
+        read(&file).err(),
+        Some(ReleaseError::Unreadable(_))
+    ));
 }

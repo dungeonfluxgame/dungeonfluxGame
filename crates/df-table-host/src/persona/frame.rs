@@ -1349,7 +1349,7 @@ async fn judge(
     let inventories = speaker_inventories(&routes.app, &request.speakers);
     let mut facts = frame_facts(request, &items, &keepers, &config);
     facts["inventory"] = inventory_facts(&inventories);
-    facts["attending"] = super::perceive::attending(&routes.app, &request.speakers, &items).await;
+    facts["attending"] = super::perceive::attending(&routes.app, &request.speakers, &items).await?;
     let mut schema = frame_schema(&request.speakers, &items, &inventories, &config);
     // A chosen item is the only one the judge may name as looked at closely.
     if let Some(chosen) = &request.chosen_item {

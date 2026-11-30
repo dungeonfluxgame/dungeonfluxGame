@@ -85,7 +85,9 @@ pub(in crate::playground) async fn boot(
     headers: HeaderMap,
 ) -> Response {
     let name = found_name(&state, |served| served.roles.boot.clone());
-    let file = found(&state, |served| served.client.get(&served.roles.boot).cloned());
+    let file = found(&state, |served| {
+        served.client.get(&served.roles.boot).cloned()
+    });
     answer(&state, ServedFileKind::Asset, &name, file, &headers)
 }
 

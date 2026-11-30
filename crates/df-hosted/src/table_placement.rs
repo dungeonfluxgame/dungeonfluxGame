@@ -22,6 +22,18 @@ use tokio_postgres::{Config, Row, types::ToSql};
 
 use crate::database::{Connection, DatabaseError};
 
+/// Where the directory lives: a PostgreSQL connection string (`host=... port=... user=...
+/// dbname=...`). Our own type, so callers never name the database library's.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirectoryTarget(String);
+
+impl DirectoryTarget {
+    /// Wraps a connection string; it is parsed when the directory opens.
+    pub fn new(connection_string: impl Into<String>) -> Self {
+        Self(connection_string.into())
+    }
+}
+
 /// The placer's epoch: the proof, carried in every state change, that the caller still holds the
 /// placement loop. Only [`TablePlacementDirectory::takeover`] makes one.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -311,10 +323,55 @@ pub struct Claimed {
     pub recovery_epoch: i64,
     /// The claim sequence of the fence.
     pub claim_seq: i64,
+    /// The owner lease's end, milliseconds since the Unix epoch on the database clock. The host
+    /// fences itself `lease_safety_margin` before it.
+    pub lease_until_ms: i64,
     /// Whether this was a repeat that returned the stored fence.
     pub replayed: bool,
     /// Whether the owner must reconstruct money before paid work (`reconstructing`/`frozen`).
     pub money_needs_reconstruction: bool,
+}
+
+/// A live placement row as the loop rebuilds it after a takeover (2.0): everything needed to
+/// re-issue the next request without reading a process.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlacementRecord {
+    /// The placement row.
+    pub placement: PlacementId,
+    /// Its session.
+    pub session: SessionId,
+    /// The campaign's tenant.
+    pub tenant: TenantId,
+    /// The campaign.
+    pub campaign: CampaignId,
+    /// The host account.
+    pub account: AccountId,
+    /// The slot on the machine.
+    pub slot: u32,
+    /// The player port.
+    pub port: u16,
+    /// The control port.
+    pub control_port: u16,
+    /// The session's table generation.
+    pub generation: u64,
+    /// The pinned release name.
+    pub revision: String,
+    /// The key root the secrets derive from.
+    pub root_id: String,
+    /// The row's state.
+    pub state: TableState,
+    /// What the loop wants of the process.
+    pub desired: DesiredProcess,
+    /// The request sequence of `desired`.
+    pub desired_seq: i64,
+    /// The standing intent.
+    pub intent: Option<Intent>,
+    /// A restart waits for the host to be gone.
+    pub restart_pending: bool,
+    /// The claimed owner fence `(recovery_epoch, claim_seq)`, once claimed.
+    pub fence: Option<(i64, i64)>,
+    /// The unit's invocation id, once observed.
+    pub invocation: Option<String>,
 }
 
 /// A table whose owner lease has lapsed while its row is not released.
@@ -446,6 +503,17 @@ pub enum StartAnswer {
     Refused(StartRefusal),
 }
 
+keyed! {
+    /// Why a Start decision was aborted (a closed list in SQL).
+    AbortReason {
+        NotFunded => "not_funded",
+        PartyChanged => "party_changed",
+        TableClosing => "table_closing",
+        HostAborted => "host_aborted",
+        MemberLeft => "member_left",
+    }
+}
+
 /// Why a Start was refused: a wire reason, or one of the two the directory adds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartRefusal {
@@ -455,6 +523,9 @@ pub enum StartRefusal {
     NotLobby,
     /// Another Start decision is live.
     StartInProgress,
+    /// The decision was aborted for a reason the page has no key for (`host_aborted`,
+    /// `member_left`).
+    Aborted(AbortReason),
 }
 
 impl TryFrom<&str> for StartRefusal {
@@ -464,9 +535,10 @@ impl TryFrom<&str> for StartRefusal {
         match key {
             "not_lobby" => Ok(Self::NotLobby),
             "start_in_progress" => Ok(Self::StartInProgress),
-            other => StartReasonKey::from_key(other)
-                .map(Self::Reason)
-                .ok_or(DirectoryError::Unexpected),
+            other => StartReasonKey::from_key(other).map_or_else(
+                || AbortReason::try_from(other).map(Self::Aborted),
+                |reason| Ok(Self::Reason(reason)),
+            ),
         }
     }
 }
@@ -504,6 +576,9 @@ keyed! {
         NotLobby => "not_lobby",
         StartInProgress => "start_in_progress",
         EndCommitted => "end_committed",
+        EndNotCommitted => "end_not_committed",
+        WakeQueued => "wake_queued",
+        PresenceFresh => "presence_fresh",
         Unknown => "unknown",
     }
 }
@@ -558,7 +633,14 @@ pub struct TableView {
     /// The newest Start decision's state.
     pub decision: Option<DecisionState>,
     /// Why that decision was aborted.
-    pub decision_reason: Option<String>,
+    pub decision_reason: Option<AbortReason>,
+}
+
+fn millis(at: std::time::SystemTime) -> Result<i64> {
+    let since = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| DirectoryError::Unexpected)?;
+    i64::try_from(since.as_millis()).map_err(|_| DirectoryError::Unexpected)
 }
 
 fn secs(duration: Duration) -> Result<i32> {
@@ -615,13 +697,15 @@ fn entry(row: &Row) -> Result<Entry> {
 pub struct TablePlacementDirectory(Arc<Mutex<Connection>>);
 
 impl TablePlacementDirectory {
-    /// Connects. `role` is the role to act as (`SET ROLE`) when the login is a member of
-    /// `df_table_placer` but not itself that role; `None` uses the login as it is.
+    /// Connects to `target`. `role` is the role to act as (`SET ROLE`) when the login is a member
+    /// of `df_table_placer` but not itself that role; `None` uses the login as it is.
     pub async fn open(
-        config: &Config,
+        target: &DirectoryTarget,
         transport: &PostgresTransport,
         role: Option<&str>,
     ) -> std::result::Result<Self, DirectoryError> {
+        let config: Config = target.0.parse().map_err(|_| DirectoryError::Invalid)?;
+        let config = &config;
         let connection =
             Connection::open(config, transport)
                 .await
@@ -884,19 +968,21 @@ impl TablePlacementDirectory {
         Ok(Some(Claimed {
             recovery_epoch: get(&row, "out_recovery_epoch")?,
             claim_seq: get(&row, "out_claim_seq")?,
+            lease_until_ms: millis(get(&row, "out_lease_until")?)?,
             replayed: get(&row, "out_replayed")?,
             money_needs_reconstruction: money != "reconciled",
         }))
     }
 
-    /// Renews the owner lease (never opens or rolls a meter segment). `None` when refused.
+    /// Renews the owner lease (never opens or rolls a meter segment) and returns its new end in
+    /// milliseconds since the Unix epoch on the database clock; `None` when refused.
     pub async fn renew(
         &self,
         epoch: PlacerEpoch,
         placement: PlacementId,
         token: &str,
         lease: Duration,
-    ) -> Result<bool> {
+    ) -> Result<Option<i64>> {
         let lease = secs(lease)?;
         let row = self
             .one(
@@ -905,7 +991,9 @@ impl TablePlacementDirectory {
             )
             .await?
             .ok_or(DirectoryError::Unexpected)?;
-        Ok(get::<Option<std::time::SystemTime>>(&row, "lease_until")?.is_some())
+        get::<Option<std::time::SystemTime>>(&row, "lease_until")?
+            .map(millis)
+            .transpose()
     }
 
     /// Moves a row to `to` (`Routing`, `Ready`, `Draining`, `Releasing`); `None` when that is not
@@ -1043,12 +1131,17 @@ impl TablePlacementDirectory {
         }
     }
 
-    /// A drained path's release: the owner is released cleanly.
-    pub async fn release_clean(&self, epoch: PlacerEpoch, placement: PlacementId) -> Result<bool> {
+    /// A drained path's release: the owner is released cleanly. Needs the placement token.
+    pub async fn release_clean(
+        &self,
+        epoch: PlacerEpoch,
+        placement: PlacementId,
+        token: &str,
+    ) -> Result<bool> {
         let row = self
             .one(
-                "SELECT df_runtime.table_release_clean($1, $2) AS released",
-                &[&epoch.0, &placement.as_bytes().as_slice()],
+                "SELECT df_runtime.table_release_clean($1, $2, $3) AS released",
+                &[&epoch.0, &placement.as_bytes().as_slice(), &token],
             )
             .await?
             .ok_or(DirectoryError::Unexpected)?;
@@ -1088,6 +1181,59 @@ impl TablePlacementDirectory {
             .await?
             .ok_or(DirectoryError::Unexpected)?;
         get(&row, "frozen")
+    }
+
+    /// Every live placement in full, for a new placer to rebuild its loop from after a takeover.
+    pub async fn live(&self, epoch: PlacerEpoch) -> Result<Vec<PlacementRecord>> {
+        self.rows("SELECT * FROM df_runtime.table_live($1)", &[&epoch.0])
+            .await?
+            .iter()
+            .map(|row| {
+                let fence = (
+                    get::<Option<i64>>(row, "out_claimed_recovery_epoch")?,
+                    get::<Option<i64>>(row, "out_claimed_claim_seq")?,
+                );
+                let intent: String = get(row, "out_intent")?;
+                let port: i32 = get(row, "out_port")?;
+                let control: i32 = get(row, "out_control_port")?;
+                let slot: i32 = get(row, "out_slot")?;
+                let generation: i64 = get(row, "out_generation")?;
+                Ok(PlacementRecord {
+                    placement: id16(get(row, "out_placement_id")?, placement_of)?,
+                    session: id16(get(row, "out_session_id")?, session_of)?,
+                    tenant: TenantId::from_bytes(&get::<Vec<u8>>(row, "out_tenant_id")?)
+                        .map_err(|_| DirectoryError::Unexpected)?,
+                    campaign: CampaignId::from_bytes(&get::<Vec<u8>>(row, "out_campaign_id")?)
+                        .map_err(|_| DirectoryError::Unexpected)?,
+                    account: AccountId::from_bytes(&get::<Vec<u8>>(row, "out_account_id")?)
+                        .map_err(|_| DirectoryError::Unexpected)?,
+                    slot: u32::try_from(slot).map_err(|_| DirectoryError::Unexpected)?,
+                    port: u16::try_from(port).map_err(|_| DirectoryError::Unexpected)?,
+                    control_port: u16::try_from(control).map_err(|_| DirectoryError::Unexpected)?,
+                    generation: u64::try_from(generation)
+                        .map_err(|_| DirectoryError::Unexpected)?,
+                    revision: get(row, "out_revision")?,
+                    root_id: get(row, "out_root_id")?,
+                    state: TableState::try_from(get::<String>(row, "out_state")?.as_str())?,
+                    desired: DesiredProcess::try_from(
+                        get::<String>(row, "out_desired_process")?.as_str(),
+                    )?,
+                    desired_seq: get(row, "out_desired_seq")?,
+                    intent: match intent.as_str() {
+                        "none" => None,
+                        key => Some(Intent::try_from(key)?),
+                    },
+                    restart_pending: get(row, "out_restart_pending")?,
+                    fence: match fence {
+                        (Some(recovery_epoch), Some(claim_seq)) => {
+                            Some((recovery_epoch, claim_seq))
+                        }
+                        _ => None,
+                    },
+                    invocation: get(row, "out_invocation_id")?,
+                })
+            })
+            .collect()
     }
 
     /// Rows whose owner lease lapsed while they are not released.
@@ -1303,7 +1449,7 @@ impl TablePlacementDirectory {
         placement: PlacementId,
         session: SessionId,
         grant: [u8; 16],
-        reason: &str,
+        reason: AbortReason,
     ) -> Result<bool> {
         let grant = array16(grant);
         let row = self
@@ -1314,7 +1460,7 @@ impl TablePlacementDirectory {
                     &placement.as_bytes().as_slice(),
                     &session.as_bytes().as_slice(),
                     &grant,
-                    &reason,
+                    &reason.key(),
                 ],
             )
             .await?
@@ -1342,24 +1488,29 @@ impl TablePlacementDirectory {
         }
     }
 
-    /// Ends the session (`End` and `Cancel` under `placement`'s fence; `Abandoned` for a released
-    /// table, pass `None`).
+    /// Ends the session. `End` and `Cancel` need the live `placement` of this session, under its
+    /// fence, after `record_ended` stored the same outcome; `Abandoned` needs the placement
+    /// `None` and the abandon window, which the database re-checks against fresh presence and a
+    /// queued wake under the lock.
     pub async fn end_session(
         &self,
         epoch: PlacerEpoch,
         session: SessionId,
         cause: SessionEnd,
         placement: Option<PlacementId>,
+        abandon_after: Option<Duration>,
     ) -> Result<EndAnswer> {
         let placement = placement.map(|placement| placement.as_bytes().to_vec());
+        let window = abandon_after.map(secs).transpose()?;
         let row = self
             .one(
-                "SELECT * FROM df_runtime.table_session_end($1, $2, $3, $4)",
+                "SELECT * FROM df_runtime.table_session_end($1, $2, $3, $4, $5)",
                 &[
                     &epoch.0,
                     &session.as_bytes().as_slice(),
                     &cause.key(),
                     &placement,
+                    &window,
                 ],
             )
             .await?
@@ -1500,7 +1651,10 @@ impl TablePlacementDirectory {
                 .as_deref()
                 .map(DecisionState::try_from)
                 .transpose()?,
-            decision_reason: get(&row, "out_decision_reason")?,
+            decision_reason: get::<Option<String>>(&row, "out_decision_reason")?
+                .as_deref()
+                .map(AbortReason::try_from)
+                .transpose()?,
         }))
     }
 }

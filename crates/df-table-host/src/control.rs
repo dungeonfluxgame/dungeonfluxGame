@@ -31,8 +31,8 @@ use df_types::{CampaignId, SessionId};
 use tokio::net::TcpListener;
 
 use crate::descriptor::PlacedStart;
-use crate::release::ReleaseSeal;
 use crate::player::StopSignals;
+use crate::release::ReleaseSeal;
 
 /// The one route the control listener mounts.
 pub const STATUS_PATH: &str = "/control/status";

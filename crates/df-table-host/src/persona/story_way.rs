@@ -421,7 +421,7 @@ async fn plot_ways(routes: &StoryRoutes, request: &WaysRequest) -> Result<Story,
     let route = judge_route(&routes.text, request.model.as_deref())?;
     let mut facts = json!({
         "hook": stored.hook, "places": stored.scenes, "evidence": evidence_facts(&stored),
-        "world": crate::world::context_for(&routes.app, &[]).facts,
+        "world": crate::world::context_for(&routes.app, &[])?.facts,
     });
     let evidence_id = json!({"type": "string", "enum": evidence});
     let question = Question {

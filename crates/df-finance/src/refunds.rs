@@ -94,6 +94,30 @@ impl From<FinanceError> for ReviewError {
     }
 }
 
+impl std::fmt::Display for ReviewError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(refusal) => {
+                write!(
+                    formatter,
+                    "the ledger refused the review decision ({refusal:?})"
+                )
+            }
+            Self::Boundary { sqlstate, detail } => {
+                write!(
+                    formatter,
+                    "the database refused the posting ({sqlstate}): {detail}"
+                )
+            }
+            Self::Stale => formatter.write_str("the lot or the review moved meanwhile"),
+            Self::Unavailable => formatter.write_str("the finance database did not answer"),
+            Self::InvalidRecord => formatter.write_str("a stored row does not read as a review"),
+        }
+    }
+}
+
+impl std::error::Error for ReviewError {}
+
 impl ReviewError {
     /// The SQLSTATE of a database refusal, if that is what this is.
     pub fn sqlstate(&self) -> Option<&str> {

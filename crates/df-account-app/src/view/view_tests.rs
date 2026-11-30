@@ -47,6 +47,38 @@ fn opened(route: Route, is_signed_in: bool, is_operator: bool) -> Model {
     model
 }
 
+#[test]
+fn an_operator_without_a_session_second_factor_sees_that_operator_access_is_not_available_yet() {
+    let mut model = Model::default();
+    model.update(Msg::Started {
+        route: Route::Admin(AdminRoute::Summary),
+        offset_east_minutes: 0,
+    });
+    let mut reply = session(true, true);
+    if let Some(operator) = reply
+        .account
+        .as_mut()
+        .and_then(|account| account.operator.as_mut())
+    {
+        operator.has_second_factor = false;
+    }
+    let generation = model.generation;
+    model.update(Msg::Replied {
+        generation,
+        reply: crate::api::Reply::Session(Ok(reply)),
+    });
+    let text = view(&model).text_content();
+    assert!(
+        text.contains("Operator access is not available yet"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Operator access needs per-session two-factor, which is not available yet."),
+        "{text}"
+    );
+    assert!(!text.contains("Sign out, then sign in again"), "{text}");
+}
+
 fn customer_routes() -> Vec<Route> {
     vec![
         Route::Dashboard,

@@ -77,9 +77,10 @@ fn screen(model: &Model) -> Node {
             "Your account does not have operator access. Your own tables and credit are on your dashboard.",
             Some(("Go to your dashboard", Route::Dashboard)),
         ),
+        // No sign-in can pass the per-session second factor yet (#2014): say so plainly.
         Screen::NeedsSecondFactor => message_page(
-            "Confirm it is you with your second step",
-            "The operator console needs the second sign-in step for this session. Sign out, then sign in again and complete the second step.",
+            "Operator access is not available yet",
+            "Operator access needs per-session two-factor, which is not available yet. Your own tables and credit are on your dashboard.",
             Some(("Go to your dashboard", Route::Dashboard)),
         ),
         Screen::NotFound => message_page(

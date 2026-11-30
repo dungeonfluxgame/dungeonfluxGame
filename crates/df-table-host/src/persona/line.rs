@@ -1108,7 +1108,7 @@ pub(super) async fn say_line(
     let config = emotion_config(app);
     let by_state = state_triggers(own, &state);
     let present: Vec<String> = present_ids.iter().map(|id| handles.shown(id)).collect();
-    let world = crate::world::context_for_viewer(app, own.voice_packs(), character);
+    let world = crate::world::context_for_viewer(app, own.voice_packs(), character)?;
     let guides = (config.appraisal_guide.as_slice(), config.conduct.as_slice());
     let stable = stable_facts(own, guides, world, listeners, &handles);
     let behavior_ids = own

@@ -430,13 +430,13 @@ pub(super) async fn generate_character(
 
 /// The world's active place as the scene a new character is written into: its name and
 /// description, both public; empty when no place is active.
-fn place_context(app: &AppState) -> SceneContext {
-    let facts = crate::world::context_for(app, &[]).facts;
+fn place_context(app: &AppState) -> Result<SceneContext, PersonaError> {
+    let facts = crate::world::context_for(app, &[])?.facts;
     let field = |key: &str| facts["place"][key].as_str().unwrap_or_default().to_owned();
-    SceneContext {
+    Ok(SceneContext {
         title: field("name"),
         description: field("description"),
-    }
+    })
 }
 
 /// The others of `scene` as a new character, who knows no one yet, is told of them: handles.
@@ -493,7 +493,7 @@ async fn generate(
             // Where they are is the world's active place, never the fixture's words (an author note
             // that may name people); the others are strangers to a new character, so they are
             // handles, as every prompt shows them (`handles`).
-            scene: place_context(app),
+            scene: place_context(app)?,
             cast: scene.map_or_else(Vec::new, |scene| stranger_cast(&id, scene)),
             guidance: writing.guidance.cloned(),
             available_packs: crate::world::available_packs(app),

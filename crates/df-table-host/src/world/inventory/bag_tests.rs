@@ -741,7 +741,7 @@ fn eight_seats_buying_the_last_plate_armor_at_once_leave_exactly_one_buyer() {
 }
 
 #[test]
-fn a_purchase_whose_answer_was_lost_is_answered_from_its_receipt_and_charges_once() {
+fn a_purchase_repeated_under_its_key_is_answered_from_its_receipt_and_charges_once() {
     use super::Bought;
     use super::operations::{buy, get, set};
     use super::request::{Changed, SetRequest};

@@ -118,7 +118,7 @@ async fn a_missing_bible_is_an_empty_one() {
     let host = host().await;
     assert!(available_packs(&host.state).is_empty());
     let context = context_for(&host.state, &["market-trader".to_owned()]);
-    assert_eq!(context, super::WorldContext::empty());
+    assert_eq!(context, Ok(super::WorldContext::empty()));
     let counts: Validated = done(get_json(host.port, path::WORLD_VALIDATE).await.unwrap());
     assert_eq!((counts.items, counts.places, counts.voice_packs), (0, 0, 0));
     assert!(lines(&host).is_empty());
@@ -143,12 +143,15 @@ async fn the_bible_is_read_fresh_on_every_call() {
 }
 
 #[tokio::test]
-async fn a_malformed_bible_is_a_typed_error_and_the_context_stays_empty() {
+async fn a_malformed_bible_is_a_typed_error_and_stops_the_call_that_needs_its_context() {
     let host = host().await;
     host.write_asset("world/bible.json", "{ not json");
     let reply: WorldReply<Validated> = get_json(host.port, path::WORLD_VALIDATE).await.unwrap();
     assert_eq!(refusal(reply), "bible_invalid");
-    assert_eq!(context_for(&host.state, &[]), super::WorldContext::empty());
+    assert_eq!(
+        context_for(&host.state, &[]).err().map(|error| error.key()),
+        Some("bible_invalid")
+    );
     assert!(available_packs(&host.state).is_empty());
     let lines = lines(&host);
     assert!(lines.contains(&"WORLD refused verb=validate error=bible_invalid".to_owned()));
@@ -163,13 +166,17 @@ async fn a_malformed_bible_is_a_typed_error_and_the_context_stays_empty() {
 async fn the_context_holds_the_facts_of_the_active_place_and_the_named_packs() {
     let host = host().await;
     host.write_asset("world/bible.json", &bible(3));
-    assert_eq!(context_for(&host.state, &[]).facts, Value::Null);
+    assert_eq!(
+        context_for(&host.state, &[]).expect("a context").facts,
+        Value::Null
+    );
 
     done(set_place(&host, Some("market")).await);
     let context = context_for(
         &host.state,
         &["market-trader".to_owned(), "nope".to_owned()],
-    );
+    )
+    .expect("a context");
     assert_eq!(context.voice_packs.len(), 1);
     assert_eq!(context.voice_packs[0]["id"], "market-trader");
     assert_eq!(context.voice_packs[0]["samples"], json!(["Apples, dear?"]));
@@ -211,7 +218,10 @@ async fn the_context_holds_the_facts_of_the_active_place_and_the_named_packs() {
     );
 
     done(set_place(&host, None).await);
-    assert_eq!(context_for(&host.state, &[]).facts, Value::Null);
+    assert_eq!(
+        context_for(&host.state, &[]).expect("a context").facts,
+        Value::Null
+    );
 }
 
 #[tokio::test]
@@ -220,7 +230,8 @@ async fn an_edit_of_a_price_shows_in_the_next_context_without_a_restart() {
     host.write_asset("world/bible.json", &bible(3));
     done(set_place(&host, Some("market")).await);
     let price = |host: &Running| {
-        context_for(&host.state, &[]).facts["stalls"][0]["items"][0]["quotes"][0]["ask_total_cp"]
+        context_for(&host.state, &[]).expect("a context").facts["stalls"][0]["items"][0]["quotes"]
+            [0]["ask_total_cp"]
             .clone()
     };
     assert_eq!(price(&host), 3);
@@ -266,7 +277,10 @@ async fn a_place_the_bible_no_longer_holds_gives_no_facts() {
         "world/bible.json",
         &bible(3).replace("\"market\"", "\"quay\""),
     );
-    assert_eq!(context_for(&host.state, &[]).facts, Value::Null);
+    assert_eq!(
+        context_for(&host.state, &[]).expect("a context").facts,
+        Value::Null
+    );
 }
 
 #[tokio::test]
@@ -314,7 +328,9 @@ async fn market_host(bible: &str) -> Running {
 #[tokio::test]
 async fn the_keeper_sees_the_floor_and_a_customer_sees_only_the_posted_facts() {
     let host = market_host(&bible(3)).await;
-    let keeper = context_for_viewer(&host.state, &[], "fruit_vendor").facts;
+    let keeper = context_for_viewer(&host.state, &[], "fruit_vendor")
+        .expect("a context")
+        .facts;
     assert_eq!(keeper["viewer_role"], "keeper");
     assert!(keeper.get("note").is_none());
     assert_eq!(keeper["stalls"][0]["haggle_floor_permille"], 850);
@@ -323,7 +339,9 @@ async fn the_keeper_sees_the_floor_and_a_customer_sees_only_the_posted_facts() {
         13
     );
 
-    let customer = context_for_viewer(&host.state, &[], "mara").facts;
+    let customer = context_for_viewer(&host.state, &[], "mara")
+        .expect("a context")
+        .facts;
     assert_eq!(customer["audience"], "public");
     assert_eq!(customer["viewer_role"], "customer");
     assert_eq!(
@@ -357,19 +375,23 @@ async fn an_unposted_bulk_tier_is_hidden_from_a_customer_and_shown_to_the_keeper
     let mut unposted: Value = serde_json::from_str(&bible(3)).unwrap();
     unposted["places"][0]["stalls"][0]["bulk"][0]["posted"] = json!(false);
     let host = market_host(&unposted.to_string()).await;
-    let customer = context_for_viewer(&host.state, &[], "mara").facts;
+    let customer = context_for_viewer(&host.state, &[], "mara")
+        .expect("a context")
+        .facts;
     let quotes = customer["stalls"][0]["items"][0]["quotes"]
         .as_array()
         .unwrap()
         .clone();
     assert_eq!(quotes, [json!({"qty": 1, "ask_total_cp": 3})]);
-    let keeper = context_for_viewer(&host.state, &[], "fruit_vendor").facts;
+    let keeper = context_for_viewer(&host.state, &[], "fruit_vendor")
+        .expect("a context")
+        .facts;
     assert_eq!(
         lot(&keeper["stalls"][0]["items"][0], 5)["tier_total_cp"],
         14
     );
     assert_eq!(
-        context_for(&host.state, &[]).facts,
+        context_for(&host.state, &[]).expect("a context").facts,
         keeper,
         "tools see keeper level"
     );
@@ -496,7 +518,7 @@ async fn a_designed_place_is_the_active_one_and_offers_its_things_without_a_keep
             lying: None,
         }]
     );
-    let facts = context_for(&host.state, &[]).facts;
+    let facts = context_for(&host.state, &[]).expect("a context").facts;
     assert_eq!(facts["place"]["name"], "a village square");
     assert_eq!(facts["in_sight"][0]["look"], "mossy stones");
     assert!(facts.get("viewer_role").is_none() && facts.get("note").is_none());
@@ -894,5 +916,28 @@ async fn a_quest_whose_reward_cannot_be_paid_is_not_completed_and_pays_nobody() 
         done(view).quests[0].standing,
         QuestStanding::Accepted,
         "the quest was not completed"
+    );
+}
+
+#[tokio::test]
+async fn a_configured_bible_that_is_gone_stops_the_call_that_needs_it_and_never_leaves_it_empty() {
+    let host = host().await;
+    host.write_asset("content.json", r#"{"world_bible": "world/bible.json"}"#);
+
+    let refused = context_for(&host.state, &[]);
+
+    assert_eq!(
+        refused.as_ref().err().map(super::WorldError::key),
+        Some("bible_unreadable"),
+        "{refused:?}"
+    );
+    assert!(
+        check_quote(&host.state, "fruit_vendor", "apple", 1, 100).is_none(),
+        "no quote is bounded by a bible that cannot be read"
+    );
+    assert!(
+        lines(&host)
+            .iter()
+            .any(|line| line.contains("quote_unavailable"))
     );
 }

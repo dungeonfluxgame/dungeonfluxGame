@@ -52,10 +52,14 @@ fn the_debug_of_credentials_names_the_keyed_capabilities_and_no_key() {
 
 #[test]
 fn installed_credentials_answer_for_the_host_and_are_removed_when_it_stops() {
-    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let held = install(HostCredentials::from_grant(&grant()));
     assert_eq!(
-        key(ProviderCapability::Text).expect("the text key").as_str(),
+        key(ProviderCapability::Text)
+            .expect("the text key")
+            .as_str(),
         TEXT_KEY
     );
     // Installed credentials answer alone: a capability they lack has no key, whatever the
@@ -70,11 +74,16 @@ fn installed_credentials_answer_for_the_host_and_are_removed_when_it_stops() {
 
 #[test]
 fn a_host_that_stopped_does_not_remove_the_credentials_of_the_one_that_replaced_it() {
-    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let first = install(HostCredentials::from_grant(&grant()));
     let second = install(HostCredentials::from_grant(&grant()));
     drop(first);
-    assert!(key(ProviderCapability::Text).is_some(), "the second host's keys stand");
+    assert!(
+        key(ProviderCapability::Text).is_some(),
+        "the second host's keys stand"
+    );
     drop(second);
     #[cfg(not(feature = "dev-surfaces"))]
     assert!(key(ProviderCapability::Text).is_none());

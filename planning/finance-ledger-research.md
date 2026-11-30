@@ -1243,17 +1243,22 @@ own parts cannot account for is booked as a recovered loss in its own `dispute_r
 (clearing to the chargeback-loss expense, the lot's charged-back amount unchanged) and raises a
 `dispute_correction_unbooked` review, which an operator resolves without a release. An absorbed
 refund's review row is the refund its entry's booking key names (HB8). A payment an older build
-booked has one review, `legacy:<payment>`: the growth of a refund that build booked books under
-that row's own key chain and raises it, while a refund with its own processor id that nothing
-booked before has its own review. An absorbed refund posted in an older build's format (no owed
+booked has one review, `legacy:<payment>`. Cash already journaled that no refund's own key chain
+books is attributed by provenance, never by id order: a refund the ledger paid itself by its
+processor refund id, and each older-build booking by its amount to the one refund it can only be.
+The growth of a refund that build booked books under the legacy row's own key chain and raises
+it, a refund with its own processor id that nothing booked before has its own review, and while
+earlier cash cannot be attributed, what is unbooked is booked once on the legacy row. An absorbed refund posted in an older build's format (no owed
 amount, no review row) is accepted during a rollback window: the database raises the owed amount
 and that review row in the same transaction. A dispute posting of an older build is accepted too:
 one that moves held-back credit without moving reviews, or a round-4 one whose system resolution
 rows name no dispute (its review moves are dropped), has its reviews moved by the database, by the
 dispute's name, in the same transaction. Migration 0085 (0080 stays as round 4 shipped it) names
-the dispute of each round-4 settlement from the journal, repairs every lot that does not balance
+the dispute of each round-4 settlement from the journal (a settlement whose event is not in the
+journal stops the migration by its operation id), repairs every lot that does not balance
 with one journaled `held_back_reviews_repaired` event (several losses on one review make one
-update of it and one resolution row each), then merges per-booking legacy reviews into the
+update of it and one resolution row each; a loss settles only the held-back credit it still holds
+after its corrections), then merges per-booking legacy reviews into the
 payment's one row.
 
 ### 14.5 Account closure (plan 9.9, B's closure path)

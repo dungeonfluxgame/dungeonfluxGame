@@ -151,3 +151,27 @@ causes; the `lease_expired` and `restart_forced` release causes; error codes `DF
 - **Not covered:** the supervisor, edge and host steps of the loop (R0, R1, E1); concurrency tests of two placers racing the queue
   (the advisory lock and unique indexes are the mechanism, serialized in the tests); `table_new_links` and `table_reconstruction_deadline`
   have no dedicated test beyond the grant check; no operator read grant on the new tables (a diagnostic view is a follow-up).
+
+## Round 2 (Sol round 1, `artifacts/tmp/prod/D0/code1-verdict.md`; migration 0086)
+
+0084 was committed, so every fix is a **new migration, `0086_table_placement_round2.sql`** (`CREATE OR REPLACE`; four signatures changed
+by `DROP` and `CREATE`). It also re-runs the grants as an explicit allowlist (everything the role held is revoked first; the test
+compares the exact list) and **stops with `DF012` when `df_table_placer` is missing and the migrator cannot create it**, so a migration
+is never recorded with its grants skipped.
+
+| # | Fix | Where |
+| --- | --- | --- |
+| 1 | `table_check_epoch` locks the lease row `FOR SHARE` until the transaction ends; `table_takeover` (`FOR UPDATE`) waits for every writer that passed the check, so a stale placer cannot commit after a takeover. Test: a takeover blocked by an open writer, a placement by the old epoch beside it, no live row left on the old epoch. | 0086 `table_check_epoch` |
+| 2 | Legacy `place` takes the owner row lock before reading the hosted marker; hosted entry writes the marker under the same lock. Test: legacy `place` blocked behind an uncommitted hosted entry returns nothing. | 0086 `place` |
+| 3 | `table_session_end` (end, cancel) needs a live placement of **this** session, tenant and campaign, under its fence, whose `ended_outcome` equals the cause (`record_ended` first). New refusal `end_not_committed`. | 0086 `table_session_end` |
+| 4 | Cleanup commands (`revert_run_funding`, `close_session_funding`) are never refused by the cap; ordinary commands stop at 192 of 200. Test at the cap: enter fails `CommandListFull`, the session can still be ended and its close is queued. | 0086 `table_append_command` |
+| 5 | `table_enter` decides capacity before it appends `open_lobby_reservation`. | 0086 `table_enter` |
+| 6 | `table_sweep` re-checks for a close under the session lock. Test: two sweepers, one close. | 0086 `table_sweep` |
+| 7 | `table_place` re-resolves the campaign's current host for the account limit and the row. | 0086 `table_place` |
+| 8 | A repeated claim and a clean release (`table_release_clean(.., token)`) answer only to the placement token. | 0086 |
+| 9 | The client returns the claim and renewal expiry (`lease_until_ms`) and `live(epoch)` returns every live placement in full (`PlacementRecord`: ports, revision, root, fence, desired, intent) so a new placer rebuilds from rows (`table_live`). | 0086, `table_placement.rs` |
+| 10 | Abort reasons are a CHECK-closed set in SQL and `AbortReason` in Rust; the replay of an aborted request decodes (`StartRefusal::Aborted`). | 0086, `table_placement.rs` |
+| 11 | `table_session_end(abandoned, .., window)` re-reads presence and the queue under the lock (`presence_fresh`, `wake_queued`). | 0086 |
+| 12 | See above: role required, explicit allowlist. | 0086 |
+| 13 | `TablePlacementDirectory::open` takes `DirectoryTarget`, no library type; the index lists the event `hosted.table_placement_failed` and every public member. | `table_placement.rs`, `built-interfaces.md` |
+| 14 | Recorded as an explicit change in `hosted-placement.md` section 9: `PartySource::Present`, `StartOutcome` returned and `df-hosted admin table-cutover` move to A1; commerce's operations to commerce. Not implemented here (they edit `df-campaign` and `main.rs`, owned elsewhere). | `hosted-placement.md` section 9 |
