@@ -61,10 +61,12 @@ done
 # migrations create them only when absent and skip every role-level statement unless the migrator is
 # a superuser (#1974 round 5). The attributes, memberships and role defaults below are the ones those
 # migrations set on a superuser's run: 0018 (runtime definer and roles), 0020/0024 (finance definer,
-# service, replay), 0039/0042/0044 (imagery), 0077 (df_finance_operator, a member of df_finance; the
+# service, replay), 0039/0042/0044 (imagery), 0084 (df_table_placer: the hosted placement's role,
+# executes only the df_runtime table_* functions; the portal's login is made a member by
+# deploy/demo/provision-portal-db.sh), 0077 (df_finance_operator, a member of df_finance; the
 # operator's login that S2 provisions is granted it, TODO(FIN-11)). df_migrator is a member of each
 # definer, so the migrations can give their definer functions to it (ALTER ... OWNER TO).
-nologin_roles="runtime_definer story_maintenance importer finance_definer finance_service finance_replay finance_operator imagery_admission imagery_output imagery_publication imagery_usage"
+nologin_roles="runtime_definer story_maintenance importer finance_definer finance_service finance_replay finance_operator imagery_admission imagery_output imagery_publication imagery_usage table_placer"
 for r in $nologin_roles; do
   printf "SELECT 'CREATE ROLE df_%s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION INHERIT' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_%s') \\\\gexec\n" "$r" "$r"
 done

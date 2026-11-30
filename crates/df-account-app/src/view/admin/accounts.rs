@@ -518,10 +518,15 @@ fn refund_section(
     detail: &AdminAccountDetail,
     offset_east_minutes: i32,
 ) -> Node {
-    let section = section("Refund to the card").child(el("p").text(
-        "A refund goes back to the card that paid for the purchase, up to what is still unspent \
-         on it. The processor confirms it afterwards.",
-    ));
+    let section = section("Refund to the card")
+        .child(el("p").text(
+            "A refund goes back to the card that paid for the purchase, up to what is still \
+             unspent on it. The processor confirms it afterwards.",
+        ))
+        .child(el("p").text(format!(
+            "Credit held back after a processor refund cannot be released here: {}.",
+            crate::wire::REVIEW_RELEASE_UNAVAILABLE
+        )));
     let lots = &detail.refundable_lots;
     if lots.is_empty() {
         return section

@@ -88,6 +88,15 @@ impl Running {
         let path = self.playground.path().join("assets").join(relative_path);
         std::fs::create_dir_all(path.parent().expect("has a parent")).expect("makes a directory");
         std::fs::write(path, text).expect("writes an asset");
+        // A bible the test writes is the one the content manifest names, as the shipped assets
+        // have it; with none written the host has no bible, which is an empty one.
+        if relative_path == "world/bible.json" {
+            std::fs::write(
+                self.playground.path().join("assets").join("content.json"),
+                r#"{"world_bible": "world/bible.json"}"#,
+            )
+            .expect("writes the content manifest");
+        }
         if relative_path.starts_with("fixtures/") {
             self.state.playground().fixture_files_changed();
             crate::playground::reconcile_fixtures(&self.state).expect("lists the fixtures");
@@ -135,13 +144,6 @@ pub async fn start(files: &[(&str, &str)]) -> Running {
         playground.path().join("assets"),
         playground.path().join("pkg"),
     );
-    // The content manifest the host looks the world bible up in, as the shipped assets have it.
-    std::fs::create_dir_all(playground.path().join("assets")).expect("makes the assets");
-    std::fs::write(
-        playground.path().join("assets").join("content.json"),
-        r#"{"world_bible": "world/bible.json"}"#,
-    )
-    .expect("writes the content manifest");
     let state = Arc::new(AppState::new(
         Canvas::new(registry),
         sink,
@@ -262,7 +264,7 @@ pub fn layout_of_cast(picture: &str, names: &[&str]) -> df_scene_layout::SceneLa
 pub fn keyed<B: serde::Serialize>(address: &str, body: &B) -> serde_json::Value {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut body = serde_json::to_value(body).expect("a body");
-    let changes = ["/add", "/remove", "/consume", "/batch", "/transfer", "/pay", "/set"]
+    let changes = ["/add", "/remove", "/consume", "/batch", "/transfer", "/pay", "/set", "/compose"]
         .iter()
         .any(|suffix| address.ends_with(suffix));
     if changes && body.get("operation").is_none() {

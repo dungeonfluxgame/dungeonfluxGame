@@ -25,7 +25,9 @@ fn hardened(root: &Path) -> CustodyPaths {
 }
 
 fn refused(paths: &CustodyPaths) -> Option<CustodyCause> {
-    check(&CustodyFacts::read(paths)).err().map(|error| error.cause)
+    check(&CustodyFacts::read(paths))
+        .err()
+        .map(|error| error.cause)
 }
 
 #[test]

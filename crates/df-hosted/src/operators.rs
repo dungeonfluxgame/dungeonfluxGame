@@ -1,10 +1,14 @@
 //! The hosted operator directory: what an account may do in the operator console comes from its
 //! current grants in the account store (`accounts.operator_grant`, through
 //! `PostgresOperatorStore`). A grant is current only for an active, verified account whose MFA
-//! enrolment is active and of the grant's generation, unexpired and unrevoked; that enrolment is
-//! the second factor the console requires (the store has no per-sign-in MFA proof yet). Only
-//! global grants count: the console reads every account. Audit and session revocation stay with
-//! their owner (B) and refuse.
+//! enrolment is active and of the grant's generation, unexpired and unrevoked. Only global grants
+//! count: the console reads every account.
+//!
+//! An enrolment is not a sign-in's second factor. The console requires a second-factor proof for
+//! the session (`accounts.operator_session_proof`), and nothing verifies or records one yet, so
+//! every grant answers `has_second_factor: false` and the console refuses every operator route,
+//! the review list included, until per-session MFA exists. Audit and session
+//! revocation stay with their owner (B) and refuse.
 
 use df_account_app::wire::{ActionOutcome, AuditRow, OperatorCapability as ConsoleCapability};
 use df_customer::OperatorStore;
@@ -81,9 +85,10 @@ impl OperatorDirectory for HostedOperators {
                 }
             }
         }
+        // No session-proof verifier exists yet: never a second factor from enrolment alone.
         Ok((!capabilities.is_empty()).then_some(OperatorGrant {
             capabilities,
-            has_second_factor: true,
+            has_second_factor: false,
         }))
     }
 

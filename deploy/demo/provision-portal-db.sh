@@ -114,6 +114,16 @@ ALTER ROLE $portal_runtime_role SET statement_timeout = '30s';
 ALTER ROLE $portal_runtime_role SET idle_in_transaction_session_timeout = '10s';
 ALTER ROLE $portal_runtime_role SET work_mem = '512kB';
 ALTER ROLE $portal_runtime_role SET max_parallel_workers_per_gather = 0;
+-- The hosted placement's role (migration 0084): NOLOGIN, executes only the df_runtime table_*
+-- functions. The runtime login acts through it by membership; it holds no table.
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_table_placer') THEN
+    CREATE ROLE df_table_placer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+END
+\$\$;
+GRANT df_table_placer TO $portal_runtime_role;
 SELECT 'CREATE DATABASE $portal_db_name OWNER $portal_owner_role'
   WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '$portal_db_name')\\gexec
 ALTER DATABASE $portal_db_name OWNER TO $portal_owner_role;

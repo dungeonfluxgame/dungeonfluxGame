@@ -776,6 +776,11 @@ fn a_refund_operator_sees_the_lot_list_and_the_refund_form() {
     let text = page.text_content();
     assert!(text.contains("Card ending 4242"));
     assert!(text.contains("Up to $20.00 can be refunded"));
+    // Held-back credit has no release control yet, and the page says why (#1974).
+    assert!(text.contains(
+        "Credit held back after a processor refund cannot be released here: release requires \
+         an operator with database authority — not available yet."
+    ));
     assert!(has_button(&page, "Choose this purchase"));
     assert!(has_button(&page, "Refund to the card"));
     assert!(click_intents(&page).contains(&Intent::ChooseLot {

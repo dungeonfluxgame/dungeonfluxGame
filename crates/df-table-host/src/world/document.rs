@@ -579,18 +579,17 @@ impl WorldDocument {
                         .iter()
                         .min_by_key(|(_, applied)| applied.seq)
                         .map(|(id, _)| id.clone())
+                    && let Some(gone) = held.remove(&oldest)
                 {
-                    if let Some(gone) = held.remove(&oldest) {
-                        let forgotten = Arc::make_mut(&mut self.forgotten);
-                        forgotten.insert(forgotten_digest(&oldest), gone.seq);
-                        if forgotten.len() > MAXIMUM_FORGOTTEN
-                            && let Some(first) = forgotten
-                                .iter()
-                                .min_by_key(|(_, seq)| **seq)
-                                .map(|(digest, _)| digest.clone())
-                        {
-                            forgotten.remove(&first);
-                        }
+                    let forgotten = Arc::make_mut(&mut self.forgotten);
+                    forgotten.insert(forgotten_digest(&oldest), gone.seq);
+                    if forgotten.len() > MAXIMUM_FORGOTTEN
+                        && let Some(first) = forgotten
+                            .iter()
+                            .min_by_key(|(_, seq)| **seq)
+                            .map(|(digest, _)| digest.clone())
+                    {
+                        forgotten.remove(&first);
                     }
                 }
                 held.insert(

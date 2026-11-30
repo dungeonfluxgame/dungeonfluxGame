@@ -36,7 +36,7 @@ for role in $migration_roles; do
 done
 for role in df_runtime_definer df_story_maintenance df_importer df_finance_definer df_finance_service \
             df_finance_replay df_finance_operator df_imagery_admission df_imagery_output \
-            df_imagery_publication df_imagery_usage; do
+            df_imagery_publication df_imagery_usage df_table_placer; do
   check "$role has no login" "CREATE ROLE $role NOLOGIN "
   if printf '%s\n' "$sql" | grep -q "ALTER ROLE $role PASSWORD"; then
     echo "FAIL $role must not get a password"; failures=$((failures + 1))

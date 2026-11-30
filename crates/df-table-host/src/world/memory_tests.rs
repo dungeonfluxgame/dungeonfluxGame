@@ -391,7 +391,9 @@ async fn post<B: Serialize, T: DeserializeOwned>(
     address: &str,
     body: B,
 ) -> MemoryReply<T> {
-    post_json(host.port, address, &body).await.unwrap()
+    post_json(host.port, address, &crate::test_support::keyed(address, &body))
+        .await
+        .unwrap()
 }
 
 async fn read<T: DeserializeOwned>(host: &Running, address: &str) -> MemoryReply<T> {

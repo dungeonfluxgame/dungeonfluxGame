@@ -324,40 +324,96 @@ impl AccountExtrasPort for Extras {
         Ok(())
     }
 
-    /// Marks the reservation delivered, so its slot is spent for good and its operation id can be
-    /// served again without spending. Confirming twice changes nothing.
+    /// The delivery gate, in one transaction under the account's data-action lock. A reservation
+    /// that is missing, or unconfirmed past the build deadline (given back here), is `NotFound`:
+    /// its slot is not spent, so its copy must not be delivered. An unconfirmed one within the
+    /// deadline becomes delivered. A delivered one counts one repeat while fewer than
+    /// `MAXIMUM_DOWNLOAD_REPLAYS` were delivered, and is `Throttled` after, so concurrent repeats
+    /// cannot deliver more than the bound.
     async fn confirm_export_download(
         &self,
         account: AccountId,
         reservation: &ExportReservation,
     ) -> PortResult<()> {
-        let action = reservation
-            .id
-            .parse::<i64>()
-            .map_err(|_| PortError::Unavailable)?;
-        let confirmed = self
-            .0
-            .lock()
-            .await
+        let Ok(action) = reservation.id.parse::<i64>() else {
+            return Err(PortError::NotFound);
+        };
+        let mut connection = self.0.lock().await;
+        let transaction = connection
             .client
-            .execute(
-                "UPDATE hosted.data_action \
-                    SET confirmed_at_ms = coalesce(confirmed_at_ms, \
-                        (extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
+            .transaction()
+            .await
+            .map_err(|error| write_failed(&error))?;
+        lock_data_actions(&transaction, account)
+            .await
+            .map_err(|error| write_failed(&error))?;
+        let account_id = account.as_bytes().as_slice();
+        let deadline = i64::try_from(EXPORT_BUILD_DEADLINE_MS).unwrap_or(i64::MAX);
+        let row = transaction
+            .query_opt(
+                "SELECT confirmed_at_ms IS NOT NULL, \
+                        at_ms < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $3 \
+                   FROM hosted.data_action \
                   WHERE action_id = $2 AND account_id = $1 AND kind = 'download'",
-                &[&account.as_bytes().as_slice(), &action],
+                &[&account_id, &action, &deadline],
             )
             .await
             .map_err(|error| write_failed(&error))?;
-        // A reservation given back (or never made) cannot be confirmed: nothing was delivered.
-        if confirmed == 1 {
-            Ok(())
-        } else {
-            Err(PortError::Unavailable)
-        }
+        let answer = match row {
+            None => Err(PortError::NotFound),
+            Some(row) => {
+                let delivered: bool = row.try_get(0).map_err(|error| read_failed(&error))?;
+                let expired: bool = row.try_get(1).map_err(|error| read_failed(&error))?;
+                if !delivered && expired {
+                    transaction
+                        .execute(
+                            "DELETE FROM hosted.data_action WHERE action_id = $1",
+                            &[&action],
+                        )
+                        .await
+                        .map_err(|error| write_failed(&error))?;
+                    Err(PortError::NotFound)
+                } else if !delivered {
+                    transaction
+                        .execute(
+                            "UPDATE hosted.data_action \
+                                SET confirmed_at_ms = (extract(epoch FROM clock_timestamp()) \
+                                                       * 1000)::bigint \
+                              WHERE action_id = $1",
+                            &[&action],
+                        )
+                        .await
+                        .map_err(|error| write_failed(&error))?;
+                    Ok(())
+                } else {
+                    let counted = transaction
+                        .execute(
+                            "UPDATE hosted.data_action SET replays = replays + 1 \
+                              WHERE action_id = $1 AND replays < $2",
+                            &[
+                                &action,
+                                &i32::try_from(MAXIMUM_DOWNLOAD_REPLAYS).unwrap_or(0),
+                            ],
+                        )
+                        .await
+                        .map_err(|error| write_failed(&error))?;
+                    if counted == 1 {
+                        Ok(())
+                    } else {
+                        Err(PortError::Throttled)
+                    }
+                }
+            }
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(|error| write_failed(&error))?;
+        answer
     }
 
-    /// Whether a copy was delivered under this operation id.
+    /// Whether this operation id holds a download that was delivered, or one still being prepared
+    /// within the build deadline.
     async fn export_download_held(
         &self,
         account: AccountId,
@@ -370,10 +426,12 @@ impl AccountExtrasPort for Extras {
             .client
             .query_opt(
                 "SELECT 1 FROM hosted.data_action WHERE account_id = $1 AND operation_id = $2 \
-                    AND confirmed_at_ms IS NOT NULL",
+                    AND kind = 'download' AND (confirmed_at_ms IS NOT NULL \
+                         OR at_ms >= (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $3)",
                 &[
                     &account.as_bytes().as_slice(),
                     &operation.as_bytes().as_slice(),
+                    &i64::try_from(EXPORT_BUILD_DEADLINE_MS).unwrap_or(i64::MAX),
                 ],
             )
             .await
@@ -383,7 +441,7 @@ impl AccountExtrasPort for Extras {
 
     /// Reserves one data action for a download under its operation id, in one transaction under the
     /// account's data-action lock. A repeat of an operation that holds a reservation is served
-    /// again without spending (at most `MAXIMUM_DOWNLOAD_REPLAYS` times); a new one is recorded
+    /// again without spending (`confirm_export_download` counts the repeats); a new one is recorded
     /// when the quota has room.
     async fn admit_export_download(
         &self,
@@ -431,14 +489,6 @@ impl AccountExtrasPort for Extras {
             } else if u32::try_from(replays).unwrap_or(u32::MAX) >= MAXIMUM_DOWNLOAD_REPLAYS {
                 DownloadAdmission::QuotaExhausted
             } else {
-                transaction
-                    .execute(
-                        "UPDATE hosted.data_action SET replays = replays + 1 \
-                          WHERE action_id = $1",
-                        &[&action],
-                    )
-                    .await
-                    .map_err(|error| write_failed(&error))?;
                 DownloadAdmission::Replayed(ExportReservation {
                     id: action.to_string(),
                 })

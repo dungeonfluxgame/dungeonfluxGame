@@ -460,7 +460,10 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     /// `already_journaled` is the cash the payment's lot already carries (taken from it, booked as
     /// cost, or written off by an older build); the part of it that no refund id accounts for
     /// stands for earlier bookings made under a summed reference, and covers the facts' oldest ids
-    /// first, so an older build's bookings are never booked again.
+    /// first, so an older build's bookings are never booked again. A refund that part covers was
+    /// booked by an older build under the payment alone: its growth books under the payment's
+    /// `legacy:<payment>` chain and raises that review, never a new one for the same refund; a
+    /// refund nothing covers books under its own id and has its own review.
     async fn pending_refunds(
         transaction: &Transaction<'_>,
         processor: &str,
@@ -471,32 +474,13 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         refunds.sort_by(|left, right| left.id.cmp(&right.id));
         let mut booked_by_id = Vec::with_capacity(refunds.len());
         for refund in &refunds {
-            let refund_ref = Self::refund_ref(facts, refund);
-            let mut booked = 0_u64;
-            loop {
-                let key = booking_key(processor, &refund_ref, booked);
-                let row = transaction
-                    .query_one(
-                        "SELECT coalesce(sum(abs(l.amount_micro_dollars)), 0)::bigint \
-                           FROM finance.journal_entry e \
-                           JOIN finance.journal_line l ON l.entry_id = e.entry_id \
-                           JOIN finance.account_key k ON k.key_id = l.key_id \
-                          WHERE e.kind = 'external_refund' AND e.business_key = $1 \
-                            AND k.code = 1100",
-                        &[&&key[..]],
-                    )
-                    .await?;
-                let cash = u64::try_from(row.try_get::<_, i64>(0)?)
-                    .map_err(|_| bad_sql("negative booked refund"))?;
-                if cash == 0 {
-                    break;
-                }
-                booked = booked
-                    .checked_add(cash)
-                    .ok_or_else(|| bad_sql("settlement amounts overflow"))?;
-            }
-            booked_by_id.push(booked);
+            booked_by_id.push(
+                Self::booked_under(transaction, processor, &Self::refund_ref(facts, refund))
+                    .await?,
+            );
         }
+        let legacy_ref = format!("legacy:{}", facts.payment_ref);
+        let mut legacy_booked = Self::booked_under(transaction, processor, &legacy_ref).await?;
         let by_id = checked_total(booked_by_id.iter().copied())?;
         let mut unexplained = already_journaled.saturating_sub(by_id);
         let mut pending = Vec::new();
@@ -505,7 +489,19 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             let covered = need.min(unexplained);
             need -= covered;
             unexplained -= covered;
-            if need > 0 {
+            if need == 0 {
+                continue;
+            }
+            if covered > 0 {
+                pending.push(PendingRefund {
+                    refund_ref: legacy_ref.clone(),
+                    booked_before: legacy_booked,
+                    amount: need,
+                });
+                legacy_booked = legacy_booked
+                    .checked_add(need)
+                    .ok_or_else(|| bad_sql("settlement amounts overflow"))?;
+            } else {
                 pending.push(PendingRefund {
                     refund_ref: Self::refund_ref(facts, refund),
                     booked_before: booked,
@@ -514,6 +510,37 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             }
         }
         Ok(pending)
+    }
+
+    /// The cash already booked under `refund_ref`'s chain (`external_refund::booking_key`).
+    async fn booked_under(
+        transaction: &Transaction<'_>,
+        processor: &str,
+        refund_ref: &str,
+    ) -> Result<u64, FinanceError> {
+        let mut booked = 0_u64;
+        loop {
+            let key = booking_key(processor, refund_ref, booked);
+            let row = transaction
+                .query_one(
+                    "SELECT coalesce(sum(abs(l.amount_micro_dollars)), 0)::bigint \
+                       FROM finance.journal_entry e \
+                       JOIN finance.journal_line l ON l.entry_id = e.entry_id \
+                       JOIN finance.account_key k ON k.key_id = l.key_id \
+                      WHERE e.kind = 'external_refund' AND e.business_key = $1 \
+                        AND k.code = 1100",
+                    &[&&key[..]],
+                )
+                .await?;
+            let cash = u64::try_from(row.try_get::<_, i64>(0)?)
+                .map_err(|_| bad_sql("negative booked refund"))?;
+            if cash == 0 {
+                return Ok(booked);
+            }
+            booked = booked
+                .checked_add(cash)
+                .ok_or_else(|| bad_sql("settlement amounts overflow"))?;
+        }
     }
 
     /// The cash of external refunds already journaled as the company's cost (the part available

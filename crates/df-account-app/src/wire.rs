@@ -1033,7 +1033,15 @@ pub struct AccountReviewView {
     /// Whether some of the shortfall is still unresolved.
     pub open: bool,
     pub raised_at_ms: u64,
+    /// Why the console cannot release this review's held-back credit, while it cannot
+    /// ([`REVIEW_RELEASE_UNAVAILABLE`]); `None` once a release can be made from it.
+    pub release_unavailable: Option<String>,
 }
+
+/// What the review list and the operator's account page say while no operator holds the database
+/// authority a release needs (the operator's database login, TODO(FIN-11)).
+pub const REVIEW_RELEASE_UNAVAILABLE: &str =
+    "release requires an operator with database authority — not available yet";
 
 /// Why an account review row was raised.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

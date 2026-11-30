@@ -204,6 +204,9 @@ impl FakeFinance {
             resolved_micro_dollars: 0,
             open: true,
             raised_at_ms: now_ms,
+            release_unavailable: Some(
+                df_account_app::wire::REVIEW_RELEASE_UNAVAILABLE.to_owned(),
+            ),
         });
     }
 

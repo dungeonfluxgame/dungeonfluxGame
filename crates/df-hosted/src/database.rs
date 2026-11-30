@@ -425,6 +425,10 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
         84,
         include_str!("../../df-persistence/migrations/0084_table_placement.sql"),
     ),
+    (
+        85,
+        include_str!("../../df-persistence/migrations/0085_held_back_reviews.sql"),
+    ),
 ];
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ END $$;
 CREATE TABLE df_runtime.table_placer_lease (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     holder text NOT NULL CHECK (char_length(holder) BETWEEN 1 AND 64),
-    epoch bigint NOT NULL CHECK (epoch >= 1),
+    epoch bigint NOT NULL CHECK (epoch >= 0),
     lease_until timestamptz NOT NULL
 );
 
@@ -244,6 +244,17 @@ AS $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM df_runtime.table_placer_lease l WHERE l.epoch = p_epoch) THEN
         RAISE EXCEPTION 'stale placer epoch' USING ERRCODE = 'DF010';
+    END IF;
+END $$;
+
+-- A span in seconds: at least one second and at most a week (the limits of the table config).
+CREATE FUNCTION df_runtime.table_require_span(p_seconds integer, p_label text) RETURNS void
+LANGUAGE plpgsql IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF p_seconds IS NULL OR p_seconds NOT BETWEEN 1 AND 604800 THEN
+        RAISE EXCEPTION '% must be between 1 second and a week', p_label USING ERRCODE = '22023';
     END IF;
 END $$;
 
@@ -541,7 +552,8 @@ END $$;
 
 -- The deploy fact behind `df-hosted admin table-cutover` (1.4, finding 11): the legacy runner is
 -- not installed on `p_machine` (the operator's statement, kept as evidence) and no campaign has a
--- live legacy owner now (checked here, so the evidence cannot be recorded over one). Returns the
+-- legacy owner with an unexpired lease now (checked here, so the evidence cannot be recorded over
+-- one; a crashed owner's expired lease does not block it, `legacy_grace` covers that). Returns the
 -- number of live legacy owners; the row is written only when it is 0.
 CREATE FUNCTION df_runtime.table_cutover_record(p_machine text, p_evidence text) RETURNS integer
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
@@ -558,6 +570,8 @@ BEGIN
     SELECT count(*)::integer INTO v_live
       FROM df_runtime.campaign_owners o
      WHERE o.state <> 'released'
+       AND GREATEST(o.lease_until, COALESCE(o.placement_lease_until, '-infinity'))
+           > clock_timestamp()
        AND NOT EXISTS (SELECT 1 FROM df_runtime.table_host_placements h
                         WHERE h.campaign_id = o.campaign_id AND h.state <> 'released');
     IF v_live = 0 THEN
@@ -593,8 +607,8 @@ DECLARE
     v_refusal text;
     v_waiting integer;
 BEGIN
-    PERFORM df_runtime.require_seconds(p_legacy_grace_seconds, 'legacy grace');
-    PERFORM df_runtime.require_seconds(p_reservation_ttl_seconds, 'reservation ttl');
+    PERFORM df_runtime.table_require_span(p_legacy_grace_seconds, 'legacy grace');
+    PERFORM df_runtime.table_require_span(p_reservation_ttl_seconds, 'reservation ttl');
     IF p_max_waiting IS NULL OR p_max_waiting < 1 THEN
         RAISE EXCEPTION 'queue bound' USING ERRCODE = '22023';
     END IF;
@@ -791,8 +805,8 @@ DECLARE
 BEGIN
     PERFORM df_runtime.require_service();
     PERFORM df_runtime.table_check_epoch(p_epoch);
-    PERFORM df_runtime.require_seconds(p_wait_limit_seconds, 'placement wait limit');
-    PERFORM df_runtime.require_seconds(p_reservation_ttl_seconds, 'reservation ttl');
+    PERFORM df_runtime.table_require_span(p_wait_limit_seconds, 'placement wait limit');
+    PERFORM df_runtime.table_require_span(p_reservation_ttl_seconds, 'reservation ttl');
     IF p_max_slots IS NULL OR p_max_slots < 1 OR p_base_port IS NULL OR p_control_base_port IS NULL
        OR p_base_port + p_max_slots > 65535 OR p_control_base_port + p_max_slots > 65535
        OR p_token_digest IS NULL OR octet_length(p_token_digest) <> 32
@@ -1313,7 +1327,7 @@ DECLARE
 BEGIN
     PERFORM df_runtime.require_service();
     PERFORM df_runtime.table_check_epoch(p_epoch);
-    PERFORM df_runtime.require_seconds(p_window_seconds, 'restart window');
+    PERFORM df_runtime.table_require_span(p_window_seconds, 'restart window');
     IF EXISTS (SELECT 1 FROM df_runtime.table_host_placements h
                 WHERE h.session_id = p_session_id AND h.state <> 'released') THEN
         RETURN QUERY SELECT NULL::text, NULL::text, 0, NULL::bytea, 'not_released'::text;
@@ -2070,7 +2084,7 @@ BEGIN
                AND p.proname NOT IN ('table_check_epoch', 'table_worker_id', 'table_can_manage',
                    'table_host_account', 'table_queue_position', 'table_intent_rank',
                    'table_funding_pending', 'table_append_command', 'table_resolve_queue',
-                   'table_fence_ok', 'table_party_valid', 'table_enter', 'table_release_row',
+                   'table_fence_ok', 'table_party_valid', 'table_enter', 'table_release_row', 'table_require_span',
                    'table_abort_internal', 'table_cutover_record')
         LOOP
             EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO df_table_placer', v_function.name);

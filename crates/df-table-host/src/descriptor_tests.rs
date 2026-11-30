@@ -36,10 +36,16 @@ fn hardened_paths(root: &std::path::Path) -> CustodyPaths {
     let paths = CustodyPaths::under(root);
     fs::write(&paths.swaps, "Filename Type Size Used Priority\n").expect("swaps");
     fs::write(&paths.core_pattern, "|/bin/false\n").expect("core pattern");
-    fs::write(&paths.limits, "Max core size             0                    0                    bytes\n")
-        .expect("limits");
-    fs::write(&paths.coredump_conf, "[Coredump]\nStorage=none\nProcessSizeMax=0\n")
-        .expect("coredump.conf");
+    fs::write(
+        &paths.limits,
+        "Max core size             0                    0                    bytes\n",
+    )
+    .expect("limits");
+    fs::write(
+        &paths.coredump_conf,
+        "[Coredump]\nStorage=none\nProcessSizeMax=0\n",
+    )
+    .expect("coredump.conf");
     paths
 }
 
@@ -105,9 +111,21 @@ async fn every_refusal_of_the_frame_maps_to_its_typed_exit() {
         serde_json::from_slice(&frame(ORIGIN)).expect("json");
     other_placement["placement_id"] = json!("12".repeat(16));
     let cases: Vec<(Vec<u8>, DescriptorCause, StartExit)> = vec![
-        (big, DescriptorCause::TooLarge, StartExit::DescriptorRejected),
-        (at_the_bound, DescriptorCause::Malformed, StartExit::DescriptorRejected),
-        (Vec::new(), DescriptorCause::Malformed, StartExit::DescriptorRejected),
+        (
+            big,
+            DescriptorCause::TooLarge,
+            StartExit::DescriptorRejected,
+        ),
+        (
+            at_the_bound,
+            DescriptorCause::Malformed,
+            StartExit::DescriptorRejected,
+        ),
+        (
+            Vec::new(),
+            DescriptorCause::Malformed,
+            StartExit::DescriptorRejected,
+        ),
         (
             b"{\"version\":1".to_vec(),
             DescriptorCause::Malformed,
@@ -174,7 +192,10 @@ async fn a_pipe_the_placer_never_closes_is_refused_at_the_deadline_on_a_controll
 #[test]
 fn the_exit_of_each_start_failure_is_typed_or_one() {
     let io = ErrorKind::AddrInUse;
-    assert_eq!(PlacedError::OriginScheme.exit(), Some(StartExit::DescriptorRejected));
+    assert_eq!(
+        PlacedError::OriginScheme.exit(),
+        Some(StartExit::DescriptorRejected)
+    );
     assert_eq!(
         PlacedError::Bind(BindRole::Players, io).exit(),
         Some(StartExit::BindFailed)
@@ -201,9 +222,13 @@ async fn the_custody_check_comes_before_any_byte_of_the_frame_is_read() {
     let paths = hardened_paths(directory.path());
     fs::write(&paths.core_pattern, "core\n").expect("a pattern that keeps dumps");
     let read = Arc::new(AtomicBool::new(false));
-    let error = PlacedStart::begin(Tripwire(Arc::clone(&read)), &placed(CustodyMode::Enforced), paths)
-        .await
-        .expect_err("a machine that keeps dumps");
+    let error = PlacedStart::begin(
+        Tripwire(Arc::clone(&read)),
+        &placed(CustodyMode::Enforced),
+        paths,
+    )
+    .await
+    .expect_err("a machine that keeps dumps");
     assert_eq!(
         error,
         PlacedError::Custody(crate::custody::CustodyRefusal {
@@ -247,7 +272,12 @@ async fn each_start_gets_its_own_invocation_id_and_no_canary_shows_in_the_starte
         .await
         .expect("starts");
     assert_eq!(first.invocation_id.len(), 32);
-    assert!(first.invocation_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(
+        first
+            .invocation_id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    );
     assert_ne!(first.invocation_id, second.invocation_id);
     let shown = format!("{first:?}");
     assert!(canaries().iter().all(|canary| !shown.contains(canary)));

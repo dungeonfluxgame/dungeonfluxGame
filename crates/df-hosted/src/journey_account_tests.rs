@@ -1302,6 +1302,7 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
                 .unwrap()
         );
         // A repeat of the operation is served again without spending, at most twice.
+        // Admission does not count a repeat; confirming its delivery does.
         for _ in 0..MAXIMUM_DOWNLOAD_REPLAYS {
             assert_eq!(
                 extras
@@ -1310,6 +1311,10 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
                     .unwrap(),
                 DownloadAdmission::Replayed(reservation.clone())
             );
+            extras
+                .confirm_export_download(account, &reservation)
+                .await
+                .unwrap();
         }
         assert_eq!(
             extras
@@ -1317,6 +1322,17 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
                 .await
                 .unwrap(),
             DownloadAdmission::QuotaExhausted
+        );
+        assert_eq!(
+            extras.confirm_export_download(account, &reservation).await,
+            Err(df_portal::app_api::ports::PortError::Throttled)
+        );
+        let missing = df_portal::app_api::ports::ExportReservation {
+            id: "999999".to_owned(),
+        };
+        assert_eq!(
+            extras.confirm_export_download(account, &missing).await,
+            Err(df_portal::app_api::ports::PortError::NotFound)
         );
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
         // A delivered reservation is never given back.

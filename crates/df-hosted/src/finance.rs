@@ -1268,6 +1268,9 @@ impl FinancePort for Finance {
                         .map_err(|_| PortError::Unavailable)?,
                     processor: review.processor,
                     refund_ref: review.refund_ref,
+                    release_unavailable: Some(
+                        df_account_app::wire::REVIEW_RELEASE_UNAVAILABLE.to_owned(),
+                    ),
                 })
             })
             .collect()

@@ -29,7 +29,12 @@ const LOCAL_ORIGIN: &str = "http://127.0.0.1:7100";
 type Announced = Arc<Mutex<Vec<String>>>;
 type Serving = tokio::task::JoinHandle<Result<(), ServeError>>;
 
-fn options_for(directory: &Path, package: PathBuf, bind: SocketAddr, control: SocketAddr) -> ServeOptions {
+fn options_for(
+    directory: &Path,
+    package: PathBuf,
+    bind: SocketAddr,
+    control: SocketAddr,
+) -> ServeOptions {
     let mut options = parse_serve_options(&[]).expect("the defaults parse");
     options.kind_directory = directory.join("no-kinds");
     options.playground_directory = repository_playground();
@@ -170,7 +175,8 @@ async fn a_placed_host_starts_from_its_frame_reports_not_ready_and_leaks_no_cana
     // No `/control` route is on the player listener, and no player route on the control one.
     assert_eq!(players.send("GET", "/control/status", None).await.0, 404);
 
-    stop.send(()).expect("the host is waiting for the interrupt");
+    stop.send(())
+        .expect("the host is waiting for the interrupt");
     let ended = tokio::time::timeout(WAIT, serving)
         .await
         .expect("the host stops")

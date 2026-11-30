@@ -20,6 +20,7 @@ mod finance;
 mod mail;
 mod operators;
 mod ports;
+pub mod table_placement;
 mod table_placement_stub;
 
 mod account_closure;

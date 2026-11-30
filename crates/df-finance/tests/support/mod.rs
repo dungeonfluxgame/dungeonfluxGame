@@ -29,7 +29,7 @@ pub mod world;
 /// Never these ports: the game's and the other owned test servers.
 const FORBIDDEN_PORTS: [u16; 4] = [0, 55517, 55439, 63309];
 
-pub const MIGRATIONS: [(&str, &str); 14] = [
+pub const MIGRATIONS: [(&str, &str); 15] = [
     (
         "0020",
         include_str!("../../../df-persistence/migrations/0020_finance_journal.sql"),
@@ -85,6 +85,10 @@ pub const MIGRATIONS: [(&str, &str); 14] = [
         include_str!("../../../df-persistence/migrations/0081_session_pace.sql"),
     ),
     (
+        "0085",
+        include_str!("../../../df-persistence/migrations/0085_held_back_reviews.sql"),
+    ),
+    (
         "0050",
         include_str!("../../../df-persistence/migrations/0050_imagery_campaign_release_guard.sql"),
     ),
@@ -121,9 +125,15 @@ impl Scratch {
     /// "tuple concurrently updated" when role-level statements of parallel migrations meet; the
     /// database is then dropped and made again, a few times.
     pub async fn open() -> Option<Self> {
+        Self::open_without(&[]).await
+    }
+
+    /// Like [`Scratch::open`] without the migrations named in `skipped` (a later build's), so a
+    /// test can make the history an older build left before [`Scratch::apply`] upgrades it.
+    pub async fn open_without(skipped: &[&str]) -> Option<Self> {
         for attempt in 1..=6 {
             let scratch = Self::open_unmigrated().await?;
-            match scratch.migrate().await {
+            match scratch.migrate(skipped).await {
                 Ok(()) => return Some(scratch),
                 Err((_, error))
                     if attempt < 6
@@ -139,7 +149,7 @@ impl Scratch {
         None
     }
 
-    async fn migrate(&self) -> Result<(), (&'static str, tokio_postgres::Error)> {
+    async fn migrate(&self, skipped: &[&str]) -> Result<(), (&'static str, tokio_postgres::Error)> {
         let client = self.connect().await;
         let _migrating = MIGRATING.lock().await;
         // Roles and their settings are cluster-wide, and test processes run in parallel: one
@@ -149,17 +159,22 @@ impl Scratch {
             .await
             .expect("migration gate");
         let mut outcome = Ok(());
-        for (name, sql) in MIGRATIONS.iter().copied().chain([
-            ("accounts stub", ACCOUNTS_STUB),
-            (
-                "0102",
-                include_str!("../../../df-hosted/migrations/0102_trial_claim_grant.sql"),
-            ),
-            (
-                "0108",
-                include_str!("../../../df-hosted/migrations/0108_trial_claim_in_trigger.sql"),
-            ),
-        ]) {
+        for (name, sql) in MIGRATIONS
+            .iter()
+            .copied()
+            .filter(|(name, _)| !skipped.contains(name))
+            .chain([
+                ("accounts stub", ACCOUNTS_STUB),
+                (
+                    "0102",
+                    include_str!("../../../df-hosted/migrations/0102_trial_claim_grant.sql"),
+                ),
+                (
+                    "0108",
+                    include_str!("../../../df-hosted/migrations/0108_trial_claim_in_trigger.sql"),
+                ),
+            ])
+        {
             if let Err(error) = client.batch_execute(sql).await {
                 outcome = Err((name, error));
                 break;
@@ -169,6 +184,20 @@ impl Scratch {
             .await
             .expect("migration gate release");
         outcome
+    }
+
+    /// Applies the migrations named in `names`, in that order, the way an upgrade does.
+    pub async fn apply(&self, names: &[&str]) -> Result<(), tokio_postgres::Error> {
+        let client = self.connect().await;
+        let _migrating = MIGRATING.lock().await;
+        for name in names {
+            let (_, sql) = MIGRATIONS
+                .iter()
+                .find(|(migration, _)| migration == name)
+                .expect("a registered migration");
+            client.batch_execute(sql).await?;
+        }
+        Ok(())
     }
 
     pub async fn open_unmigrated() -> Option<Self> {

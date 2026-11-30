@@ -31,7 +31,9 @@ pub struct ExternalRefundRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
     pub processor: String,
-    /// The processor refund, the same for every booking of it (its review row's key).
+    /// The processor refund, the same for every booking of it (its review row's key and booking
+    /// chain): `<payment>:<refund id>`, or `legacy:<payment>` for the growth of a refund an older
+    /// build booked under the payment alone.
     pub refund_ref: String,
     /// The cash of this refund already in the journal; 0 for its first booking. A later booking
     /// books the refund's growth under its own key (see [`booking_key`]).
@@ -118,20 +120,12 @@ pub fn plan_external_refund(
                 .checked_add(unfunded)
                 .ok_or(DisputeRefusal::Arithmetic)?,
         );
-        // The refund's own row; else the payment's `legacy:<payment>` row, which stands for every
-        // refund of a payment an older build booked (its journal names the payment, never the
-        // refund), so a refund that grows across the rollout keeps one review; else a new row.
-        let legacy = format!("legacy:{payment_ref}");
+        // The booked refund's own row (`legacy:<payment>` when the settlement books the growth of
+        // a refund an older build booked), else a new one.
         let review = snapshot
             .reviews
             .iter()
-            .find(|row| row.processor == request.processor && row.refund_ref == request.refund_ref)
-            .or_else(|| {
-                snapshot
-                    .reviews
-                    .iter()
-                    .find(|row| row.processor == request.processor && row.refund_ref == legacy)
-            });
+            .find(|row| row.processor == request.processor && row.refund_ref == request.refund_ref);
         plan.changes.push(match review {
             // The same processor refund grew: its row carries the larger shortfall, open again.
             Some(review) => RowChange::update(

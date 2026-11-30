@@ -1,6 +1,7 @@
-//! The operator console against the real hosted router (#1974): an account is an operator only
-//! through a current grant in the account store (active MFA enrolment of the grant's generation),
-//! and a support operator lists every account's review rows.
+//! The operator console against the real hosted router (#1974): an account's capabilities come
+//! from its current grants in the account store, but an MFA enrolment is not a sign-in's second
+//! factor. No session proof exists yet, so a granted, enrolled operator on a password-only session
+//! is refused the review list like everyone else.
 
 use super::*;
 
@@ -58,29 +59,10 @@ async fn grant_operator(connection: &Connection, account: &[u8], capabilities: &
 }
 
 #[tokio::test]
-async fn a_support_operator_lists_every_accounts_reviews_through_the_hosted_console() {
+async fn a_granted_enrolled_operator_on_a_password_only_session_is_refused_the_review_list() {
     with_fixture(async |fixture| {
         let hosted = Hosted::open(fixture.config()).await.unwrap();
-        // A customer whose purchase took an external refund the available credit could not cover.
-        let mut customer = Browser::new(hosted.router());
-        customer.verified_as(fixture, "robin@example.test").await;
-        customer.top_up().await;
         let connection = database(fixture).await;
-        let customer_id = account_of(&connection, "robin@example.test").await;
-        connection
-            .client
-            .batch_execute(&format!(
-                "SET session_replication_role = replica; \
-                 INSERT INTO finance.account_review (processor, refund_ref, payer_account_id, lot_id, \
-                        reason, shortfall_micro_dollars, raised_at_ms) \
-                 SELECT coalesce(processor, 'fake'), 'pay_x:re_1', payer_account_id, lot_id, \
-                        'external_refund_over_available', 7000000, 1 \
-                   FROM finance.funding_lot WHERE payer_account_id = '\\x{}' AND class = 'purchased'; \
-                 SET session_replication_role = origin",
-                df_commerce::finance_ids::hex(&customer_id)
-            ))
-            .await
-            .unwrap();
         // Signed in, but no grant yet: forbidden.
         let mut operator = Browser::new(hosted.router());
         operator.verified_as(fixture, "ops@example.test").await;
@@ -88,44 +70,19 @@ async fn a_support_operator_lists_every_accounts_reviews_through_the_hosted_cons
             .request("GET", "/app/api/admin/account-reviews", Value::Null)
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        // A grant without SupportInspect is still forbidden here.
+        // A current SupportInspect grant and an active MFA enrolment, read from the store, still
+        // prove no second factor for this session: forbidden.
         let operator_id = account_of(&connection, "ops@example.test").await;
         grant_operator(&connection, &operator_id, &[6]).await;
-        let (status, _) = operator
-            .request("GET", "/app/api/admin/account-reviews", Value::Null)
-            .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        // With SupportInspect the operator reads the customer's review.
         grant_operator_capability(&connection, &operator_id, 1).await;
-        let (status, reviews) = operator
-            .request(
-                "GET",
-                &format!(
-                    "/app/api/admin/account-reviews?account={}",
-                    df_commerce::finance_ids::hex(&customer_id)
-                ),
-                Value::Null,
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{reviews}");
-        assert_eq!(reviews[0]["refund_ref"], json!("pay_x:re_1"));
-        assert_eq!(reviews[0]["shortfall_micro_dollars"], json!(7_000_000));
-        assert_eq!(reviews[0]["open"], json!(true));
-        // The customer is never an operator.
-        let (status, _) = customer
+        let (status, _) = operator
             .request("GET", "/app/api/admin/account-reviews", Value::Null)
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
-        // A revoked enrolment ends the grant at once.
-        connection
-            .client
-            .execute(
-                "UPDATE accounts.operator_mfa SET state = 'revoked' WHERE account_id = $1",
-                &[&operator_id],
-            )
-            .await
-            .unwrap();
-        let (status, _) = operator
+        // A customer is never an operator either.
+        let mut customer = Browser::new(hosted.router());
+        customer.verified_as(fixture, "robin@example.test").await;
+        let (status, _) = customer
             .request("GET", "/app/api/admin/account-reviews", Value::Null)
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);

@@ -557,6 +557,10 @@ async fn account_reviews_are_listed_and_searched_for_any_account_not_only_recent
     assert_eq!(found[0]["refund_ref"], json!("pay_9:re_9"));
     assert_eq!(found[0]["shortfall_micro_dollars"], json!(3_000_000));
     assert_eq!(found[0]["reason"], json!("external_refund_over_available"));
+    assert_eq!(
+        found[0]["release_unavailable"],
+        json!("release requires an operator with database authority — not available yet")
+    );
     let by_refund = console
         .operator
         .get("/app/api/admin/account-reviews?refund=pay_1:re_1")

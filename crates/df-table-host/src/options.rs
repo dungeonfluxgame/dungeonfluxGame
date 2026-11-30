@@ -376,7 +376,9 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
                 expected = Some(parse_expected(value)?);
             }
             "--bind" => {
-                let value = arguments.next().ok_or(OptionError::MissingValue("--bind"))?;
+                let value = arguments
+                    .next()
+                    .ok_or(OptionError::MissingValue("--bind"))?;
                 bind = Some(parse_address(value)?);
             }
             "--control" => {

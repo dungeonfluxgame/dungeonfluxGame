@@ -121,7 +121,13 @@ pub fn route() -> Route {
 impl World {
     /// A migrated database with a published version and an open session, or `None` (SKIPPED).
     pub async fn open() -> Option<Self> {
-        let scratch = Scratch::open().await?;
+        Self::open_without(&[]).await
+    }
+
+    /// Like [`World::open`] on a database without the migrations named in `skipped`, which a test
+    /// applies later with [`Scratch::apply`] as an upgrade.
+    pub async fn open_without(skipped: &[&str]) -> Option<Self> {
+        let scratch = Scratch::open_without(skipped).await?;
         let admin = scratch.connect().await;
         let mut world = Self {
             scratch,

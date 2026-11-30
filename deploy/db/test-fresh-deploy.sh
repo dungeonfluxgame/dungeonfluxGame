@@ -5,14 +5,14 @@
 # (`df-hosted` test `database::deploy_tests`). The cluster is this script's own: its data directory
 # is under WORK, it listens on 127.0.0.1:PORT only, and it is stopped on exit.
 #
-# usage: deploy/db/test-fresh-deploy.sh WORK [PORT]
+# usage: bash deploy/db/test-fresh-deploy.sh WORK [PORT]
 #   PG_BIN names the directory of initdb, pg_ctl and psql (PostgreSQL 17 or later) when they are not
 #   on PATH. Run from the repository root (the migrator reads content/customer-prices.json).
 #   pgvector is optional here: when the server lacks it, the bootstrap's one CREATE EXTENSION line is
 #   left out and the run says so (the hosted migration list does not use it).
 set -euo pipefail
 
-work=${1:?usage: test-fresh-deploy.sh WORK [PORT]}
+work=${1:?usage: bash deploy/db/test-fresh-deploy.sh WORK [PORT]}
 port=${2:-55974}
 bin=${PG_BIN:+$PG_BIN/}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
