@@ -482,6 +482,10 @@ pub struct SettingsUpdate {
     pub room_codes: RoomCodes,
     pub default_co_host_delegations: Delegations,
     pub settings: CampaignSettings,
+    /// The campaign revision these values were made from. When set, the store applies the update
+    /// only to that revision and refuses it as stale otherwise, so a change made meanwhile is
+    /// never overwritten; `None` writes over whatever is there.
+    pub expected_revision: Option<u64>,
 }
 
 impl SettingsUpdate {

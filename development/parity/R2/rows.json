@@ -1,0 +1,904 @@
+[
+  {
+    "n": 1,
+    "seat": 1,
+    "input": "I head into town.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "move",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": null,
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": "town",
+      "words": null
+    },
+    "handler": "move",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 21082,
+    "picture": null
+  },
+  {
+    "n": 2,
+    "seat": 1,
+    "input": "I will buy two apples.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "trade",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": "I will buy two apples.",
+      "target": "#2",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "trade",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "Mara: I will buy two apples.",
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 27106,
+    "picture": null
+  },
+  {
+    "n": 3,
+    "seat": 1,
+    "input": "I climb up on the well.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "act",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#3",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": "I climb up on the well."
+    },
+    "handler": "act",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [
+      {
+        "sides": 20,
+        "value": 10
+      }
+    ],
+    "speech": [
+      "narrator: fixture. Athletics, Strength. Difficulty ten. Roll it.",
+      "narrator: Ten on the die, plus two for Strength. Twelve against ten. A success. fixture.",
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 38435,
+    "picture": null
+  },
+  {
+    "n": 4,
+    "seat": 1,
+    "input": "Good morning. Who keeps this square?",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "talk",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": "Good morning. Who keeps this square?",
+      "target": "#2",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "talk",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "Mara: Good morning. Who keeps this square?",
+      "The A fruit seller: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 14084,
+    "picture": null
+  },
+  {
+    "n": 5,
+    "seat": 1,
+    "input": "I swing my greatsword at the fruit seller.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "act",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#2",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": "I swing my greatsword at the fruit seller."
+    },
+    "handler": "act",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [
+      {
+        "sides": 20,
+        "value": 17
+      }
+    ],
+    "speech": [
+      "narrator: fixture. Melee attack roll. Armor class ten. Roll it.",
+      "narrator: Seventeen on the die, plus two for Strength, plus two for proficiency. Twenty-one against armor class ten. A hit. fixture.",
+      "narrator: Six and five on the six-sided dice, plus two for Strength. Thirteen damage. fixture.",
+      "narrator: fixture",
+      "The A fruit seller: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 58838,
+    "picture": null
+  },
+  {
+    "n": 6,
+    "seat": 1,
+    "input": "I look at the notice board.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "look",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#4",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "look",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 28062,
+    "picture": null
+  },
+  {
+    "n": 7,
+    "seat": 1,
+    "input": "I would like a few more apples.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "trade",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": "I would like a few more apples.",
+      "target": "#2",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "trade",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "Mara: I would like a few more apples.",
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 28239,
+    "picture": null
+  },
+  {
+    "n": 8,
+    "seat": 1,
+    "input": "I try to pry a notice off the board.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "act",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#4",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": "I try to pry a notice off the board."
+    },
+    "handler": "act",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [
+      {
+        "sides": 20,
+        "value": 14
+      }
+    ],
+    "speech": [
+      "narrator: fixture. Sleight of Hand, Dexterity. Difficulty ten. Roll it.",
+      "narrator: Fourteen on the die, plus two for Dexterity. Sixteen against ten. A success. fixture.",
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 39572,
+    "picture": null
+  },
+  {
+    "n": 9,
+    "seat": 1,
+    "input": "I go on to the market.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "move",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": null,
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": "market",
+      "words": null
+    },
+    "handler": "move",
+    "place": "#5",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [
+      "A busy gate.",
+      "A lane of shuttered shops."
+    ],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 30341,
+    "picture": null
+  },
+  {
+    "n": 10,
+    "seat": 1,
+    "input": "Show me what rope you sell.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "trade",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": "Show me what rope you sell.",
+      "target": "#6",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "trade",
+    "place": "#5",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "Mara: Show me what rope you sell.",
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 26885,
+    "picture": null
+  },
+  {
+    "n": 11,
+    "seat": 1,
+    "input": "I draw my greatsword and cut at the rope seller.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "act",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#6",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": "I draw my greatsword and cut at the rope seller."
+    },
+    "handler": "act",
+    "place": "#5",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [
+      {
+        "sides": 20,
+        "value": 2
+      }
+    ],
+    "speech": [
+      "narrator: fixture. Melee attack roll. Armor class ten. Roll it.",
+      "narrator: Two on the die, plus two for Strength, plus two for proficiency. Six against armor class ten. A miss. fixture.",
+      "narrator: fixture",
+      "The A rope seller: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 41070,
+    "picture": null
+  },
+  {
+    "n": 12,
+    "seat": 1,
+    "input": "I climb the stacked crates.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "act",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#7",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": "I climb the stacked crates."
+    },
+    "handler": "act",
+    "place": "#5",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [
+      {
+        "sides": 20,
+        "value": 12
+      }
+    ],
+    "speech": [
+      "narrator: fixture. Acrobatics, Dexterity. Difficulty ten. Roll it.",
+      "narrator: Twelve on the die, plus two for Dexterity. Fourteen against ten. A success. fixture.",
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 42252,
+    "picture": null
+  },
+  {
+    "n": 13,
+    "seat": 1,
+    "input": "What can I see from up here?",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "ask",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": null,
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "ask",
+    "place": "#5",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 23723,
+    "picture": null
+  },
+  {
+    "n": 14,
+    "seat": 1,
+    "input": "I am done for today.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "done",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": null,
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "done",
+    "place": "#5",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [],
+    "visibility": [],
+    "notice": "The roam ends here.",
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 15352,
+    "picture": null
+  }
+]

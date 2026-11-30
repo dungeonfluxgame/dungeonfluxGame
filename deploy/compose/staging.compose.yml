@@ -298,8 +298,9 @@ services:
       - ../edge/Caddyfile.staging:/etc/caddy/Caddyfile:ro
       # The edge's own secrets directory: only the PUBLIC internal CA certificate, to verify the control plane (ruling b).
       - ${DF_STAGING_SECRETS_DIR}/edge:/run/secrets:ro
-      # The static docs site the edge serves by default (production: the release artifact under /opt/dungeonflux/docs).
-      - ../../docs:/srv/docs:ro
+      # The static site the edge serves by default: the RENDERED, allowlisted build, never raw docs/
+      # (build it first: deploy/scripts/build-site.sh docs artifacts/tmp/staging/site deploy/demo/site-release.env).
+      - ${DF_STAGING_SITE_DIR}:/srv/docs:ro
     tmpfs:
       - /data:uid=10010,gid=10010
       - /config:uid=10010,gid=10010

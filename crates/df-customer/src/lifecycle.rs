@@ -4,6 +4,7 @@
 use df_types::saturating_millis;
 use serde_json::{Value, json};
 
+use crate::export::{DataProofResult, DataQuota, ExportSections, SectionError, VerifiedDataProof};
 use crate::{
     access::Authenticated,
     closure::{CloseOutcome, ClosureCheck, ScheduledDeletion},
@@ -44,6 +45,18 @@ pub enum ProfileResult {
     Refused(DisplayNameRefusal),
     Throttled,
 }
+
+/// The keys a complete account export (schema `/2`) carries beyond the account's own record: the
+/// policy promises the person's character templates, permitted campaign excerpts, personal usage
+/// statements and owned uploads (launch plan 13.11); generated media has its own key, never
+/// `uploads`. `export_with_sections` builds exactly these, from typed sections.
+pub const EXPORT_SECTIONS: [&str; 5] = [
+    "character_templates",
+    "campaign_excerpts",
+    "usage_statements",
+    "uploads",
+    "generated_media",
+];
 
 pub enum ExportResult {
     /// The JSON document, ready to send as an attachment.
@@ -160,9 +173,120 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         {
             return Ok(ExportResult::NotReauthenticated);
         }
+        self.compose_export(caller, client, None).await
+    }
+
+    /// How many data actions (export requests and downloads) an account may take in a window: the
+    /// `DataPerAccount` policy. The port that records exports spends against it atomically.
+    pub fn data_quota(&self) -> DataQuota {
+        let policy = self.shared.tunables.policy(ThrottleScope::DataPerAccount);
+        DataQuota {
+            limit: policy.limit,
+            window_ms: saturating_millis(policy.window),
+        }
+    }
+
+    /// Proves the person is who they say for a data export, under the password-attempt limit. The
+    /// attempt is claimed before the password is checked (a bounded number of checks may be in
+    /// flight per address, held for the whole check, exactly as sign-in does), so a burst of
+    /// parallel guesses cannot all pass the limit before the first failure is counted; a wrong
+    /// password then counts as a failure. A fresh Google confirmation is no password attempt.
+    /// Nothing is spent from the data allowance here.
+    pub async fn verify_data_proof(
+        &self,
+        caller: &Authenticated,
+        proof: Reauthentication<'_>,
+    ) -> Result<DataProofResult, ServiceError> {
+        let normalized = caller
+            .account
+            .email
+            .as_ref()
+            .map(|email| email.normalized().to_owned());
+        let is_password = matches!(proof, Reauthentication::Password(_));
+        // Held until the check ends.
+        let mut _slot = None;
+        if is_password {
+            match normalized.as_deref() {
+                Some(email) => {
+                    if !self.allowed(ThrottleScope::LoginFailuresPerEmail, Subject::Email(email)) {
+                        return Ok(DataProofResult::Throttled);
+                    }
+                    _slot = self.shared.throttles.enter_sign_in(email);
+                    if _slot.is_none() {
+                        return Ok(DataProofResult::Throttled);
+                    }
+                }
+                None => {
+                    if !self.allowed(
+                        ThrottleScope::PasswordChangePerAccount,
+                        Subject::Account(caller.account.id),
+                    ) {
+                        return Ok(DataProofResult::Throttled);
+                    }
+                }
+            }
+        }
+        if self
+            .is_reauthenticated(caller, proof, RECENT_SIGN_IN_MS)
+            .await?
+        {
+            return Ok(DataProofResult::Verified(VerifiedDataProof {
+                caller: caller.clone(),
+                nonce: self.proof_nonce(caller),
+            }));
+        }
+        if is_password {
+            match normalized.as_deref() {
+                Some(email) => {
+                    self.count_failure(ThrottleScope::LoginFailuresPerEmail, Subject::Email(email));
+                }
+                None => self.count_failure(
+                    ThrottleScope::PasswordChangePerAccount,
+                    Subject::Account(caller.account.id),
+                ),
+            }
+        }
+        Ok(DataProofResult::NotReauthenticated)
+    }
+
+    /// A number unique to one proof: the instant, mixed with the account and a process counter.
+    fn proof_nonce(&self, caller: &Authenticated) -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+        self.now_ms() ^ count.rotate_left(32) ^ u64::from(caller.account.id.as_bytes()[0])
+    }
+
+    /// The complete copy of the account's data: the account's own record plus the typed sections
+    /// the caller composed from its ports. The proof is consumed and names the account (there is no
+    /// separate caller to disagree with it); the caller has already reserved the data action at the
+    /// port. This validates the sections, builds the copy under fixed keys (nothing a section holds
+    /// can overwrite the account's own record) and writes one `DataExported` event. A copy over
+    /// `MAXIMUM_EXPORT_BYTES` is refused, never cut. Any error means no copy was delivered, and the
+    /// caller releases the reserved data action.
+    pub async fn export_with_sections(
+        &self,
+        proof: VerifiedDataProof,
+        client: Client,
+        sections: ExportSections,
+    ) -> Result<ExportResult, ServiceError> {
+        sections
+            .validate()
+            .map_err(|_: SectionError| ServiceError::Unavailable)?;
+        self.compose_export(&proof.caller, client, Some(sections))
+            .await
+    }
+
+    /// Builds the copy; the caller has proved the person and admitted the action.
+    async fn compose_export(
+        &self,
+        caller: &Authenticated,
+        client: Client,
+        sections: Option<ExportSections>,
+    ) -> Result<ExportResult, ServiceError> {
         let overview = self.security_overview(caller).await?;
         let account = &caller.account;
-        let document = json!({
+        let mut document = json!({
             "schema": "dungeonflux.account-export/1",
             "account": {
                 "id": account_label(account.id),
@@ -179,6 +303,18 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             })).collect::<Vec<_>>(),
             "security_events": overview.events.iter().map(event_json).collect::<Vec<_>>(),
         });
+        if let (Some(sections), Some(object)) = (sections, document.as_object_mut()) {
+            object.insert(
+                "schema".to_owned(),
+                Value::from("dungeonflux.account-export/2"),
+            );
+            object.extend(
+                sections
+                    .into_json()
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value)),
+            );
+        }
         let text =
             serde_json::to_string_pretty(&document).map_err(|_| ServiceError::Unavailable)?;
         if text.len() > MAXIMUM_EXPORT_BYTES {

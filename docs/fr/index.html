@@ -16,7 +16,7 @@
 <meta property="og:title" content="DungeonFlux : un maître du donjon IA dans votre salon">
 <meta property="og:description" content="DungeonFlux mène une aventure fantastique de cinquième édition sur votre téléviseur, tandis que chacun joue depuis son téléphone. Écoutez l’histoire, lancez des dés équitables et sauvegardez votre campagne.">
 <meta property="og:url" content="https://dungeonfluxdnd.com/fr/">
-<meta property="og:image" content="https://dungeonfluxdnd.com/assets/og-home.jpg">
+<meta data-df-asset="og-home" property="og:image" content="https://dungeonfluxdnd.com/assets/og-home.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Des voyageurs parlent à une aubergiste dans une taverne battue par la pluie">
@@ -28,20 +28,20 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="DungeonFlux : un maître du donjon IA dans votre salon">
 <meta name="twitter:description" content="DungeonFlux mène une aventure fantastique de cinquième édition sur votre téléviseur, tandis que chacun joue depuis son téléphone. Écoutez l’histoire, lancez des dés équitables et sauvegardez votre campagne.">
-<meta name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-home.jpg">
+<meta data-df-asset="og-home" name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-home.jpg">
 <meta name="twitter:image:alt" content="Des voyageurs parlent à une aubergiste dans une taverne battue par la pluie">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "Organization", "name": "DungeonFlux", "url": "https://dungeonfluxdnd.com/", "logo": "https://dungeonfluxdnd.com/assets/icon-512.png", "email": "support@dungeonfluxdnd.com", "contactPoint": {"@type": "ContactPoint", "contactType": "assistance clientèle", "email": "support@dungeonfluxdnd.com"}}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebSite", "name": "DungeonFlux", "url": "https://dungeonfluxdnd.com/"}</script>
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <meta name="theme-color" content="#000000">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="home">
@@ -51,38 +51,45 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark" href="#top" aria-label="DungeonFlux, retour en haut de page"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
-    <nav class="bar-nav" aria-label="Navigation principale">
+    <nav class="bar-nav bar-nav-wide" aria-label="Navigation principale">
       <span class="bar-nav-links">
         <a href="/fr/how-it-works/">Fonctionnement</a>
         <a href="/fr/pricing/">Tarifs</a>
         <a href="/fr/rules/">Règles</a>
         <a href="/fr/help/">Aide</a>
       </span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in">Se connecter</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Se connecter<small>Bient&ocirc;t</small></span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Inscription<small>Bient&ocirc;t</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=fr">Se connecter</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Se connecter<small>Bient&ocirc;t</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=fr">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Inscription<small>Bient&ocirc;t</small></span>
       <details class="language-switcher"><summary aria-label="Langue : français">Français</summary><div class="language-options"><ul><li><a href="/" lang="en">English</a></li><li><a href="/es/" lang="es">Español</a></li><li><a href="/de/" lang="de">Deutsch</a></li><li><a href="/fr/" lang="fr" aria-current="page">Français</a></li></ul></div></details>
     </nav>
+    <details class="menu"><summary class="nav-burger"><i></i>Menu</summary>
+    <nav class="bar-nav bar-nav-menu" aria-label="Navigation principale">
+      <span class="bar-nav-links">
+        <a href="/fr/how-it-works/">Fonctionnement</a>
+        <a href="/fr/pricing/">Tarifs</a>
+        <a href="/fr/rules/">Règles</a>
+        <a href="/fr/help/">Aide</a>
+      </span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=fr">Se connecter</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Se connecter<small>Bient&ocirc;t</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=fr">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Inscription<small>Bient&ocirc;t</small></span>
+      <details class="language-switcher"><summary aria-label="Langue : français">Français</summary><div class="language-options"><ul><li><a href="/" lang="en">English</a></li><li><a href="/es/" lang="es">Español</a></li><li><a href="/de/" lang="de">Deutsch</a></li><li><a href="/fr/" lang="fr" aria-current="page">Français</a></li></ul></div></details>
+    </nav>
+    </details>
   </div>
 </header>
 
 <main id="main">
 
-<!-- Hero: a frame from the show. The header is the top letterbox bar, the Dungeon Master's line is the subtitle,
-     and the lede and the call to action sit in the bottom bar. -->
+<!-- Hero: the scene, the headline, the lede and the one call to action over it. -->
 <section class="hero" id="top" aria-labelledby="hero-line">
-  <div class="hero-frame">
-    <img class="hero-art" src="/assets/scene-tavern-barkeep-talk-rain.webp" alt="Deux voyageurs se penchent vers une aubergiste au visage marqué, de l’autre côté du comptoir d’une taverne battue par la pluie" fetchpriority="high" width="1672" height="941">
-    <p class="hero-place" aria-hidden="true">La Lanterne noyée</p>
-    <div class="subtitle">
-      <p class="subtitle-who">Votre maître du donjon</p>
-      <h1 class="subtitle-line" id="hero-line">« Ce soir, personne n’a besoin de faire le maître du donjon. Je mène la partie. Vous n’avez qu’à jouer. »</h1>
-    </div>
-  </div>
-  <div class="wrap hero-foot">
+  <img data-df-asset="scene-tavern-barkeep-talk-rain" class="hero-art" src="/assets/scene-tavern-barkeep-talk-rain.webp" alt="Deux voyageurs se penchent vers une aubergiste au visage marqué, de l’autre côté du comptoir d’une taverne battue par la pluie" fetchpriority="high" width="1672" height="941">
+  <p class="hero-place" aria-hidden="true">La Lanterne noyée</p>
+  <div class="wrap hero-inner">
+    <h1 class="hero-title" id="hero-line">Ce soir, personne n’a besoin de faire le maître du donjon.</h1>
     <p class="hero-lede">DungeonFlux est un maître du donjon propulsé par l’IA, dans votre salon. L’aventure se déroule sur votre téléviseur et chacun joue depuis son téléphone.</p>
-    <p class="hero-cta"><span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-hero" aria-disabled="true">Inscription bient&ocirc;t disponible<small>Bient&ocirc;t</small></span><a class="hero-secondary" href="#how">Découvrez une soirée de jeu</a></p>
-    <p class="account-follow" data-df="accounts-follow" data-df-state="closed"><a href="https://x.com/DungeonFluxGame">Suivez @DungeonFluxGame pour le lancement</a></p>
-    <p class="hero-fine fine"><span class="early">Accès anticipé</span><span data-df="pilot-copy" data-df-state="closed"> À l’ouverture du pilote en accès anticipé, les nouveaux comptes recevront 10 $ de crédit promotionnel, sous réserve des conditions définitives.</span><span data-df="pilot-copy" data-df-state="open" hidden>Les nouveaux comptes reçoivent 10 $ de crédit promotionnel, sous réserve des conditions définitives.</span> Aucune carte bancaire n’est nécessaire pour commencer.</p>
+    <p class="hero-cta"><span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=fr">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-hero" aria-disabled="true">Inscription bient&ocirc;t disponible</span><a class="hero-secondary" href="#how">Découvrez une soirée de jeu</a></p>
+    <div class="hero-follow"><p class="account-follow" data-df="accounts-follow" data-df-state="closed"><a href="https://x.com/DungeonFluxGame">Suivez @DungeonFluxGame pour le lancement</a></p></div>
+    <p class="hero-fine fine"><span data-df="pilot-copy" data-df-state="closed"> À l’ouverture du pilote en accès anticipé, les nouveaux comptes recevront 10 $ de crédit promotionnel, sous réserve des conditions définitives.</span><span data-df="pilot-copy" data-df-state="open" hidden> Les nouveaux comptes reçoivent 10 $ de crédit promotionnel, sous réserve des conditions définitives.</span> Aucune carte bancaire n’est nécessaire pour commencer.</p>
   </div>
 </section>
 
@@ -95,23 +102,23 @@
     </header>
     <ol class="episodes">
       <li class="episode">
-        <figure class="tv"><img src="/assets/ui-tv-title-screen-join-lobby.webp" alt="Écran-titre sur le téléviseur, avec un code de connexion devant une ville au bord de l’eau éclairée par la lune" width="1672" height="941" loading="lazy"></figure>
+        <figure class="tv"><img data-df-asset="scene-campfire-under-stars" src="/assets/scene-campfire-under-stars.webp" alt="Un groupe réuni autour d’un feu de camp sous les étoiles" width="1672" height="941" loading="lazy"></figure>
         <div class="episode-copy">
           <p class="episode-num" aria-hidden="true">1</p>
           <h3>Affichez l’aventure sur le téléviseur</h3>
-          <p>Ouvrez DungeonFlux sur le grand écran. Un code de salon s’affiche en attendant votre groupe.</p>
+          <p>Connectez-vous, appuyez sur Play now dans votre compte, puis ouvrez le lien du téléviseur sur le grand écran. Un code de salon et un code QR s’affichent en attendant votre groupe.</p>
         </div>
       </li>
       <li class="episode">
-        <figure class="tv"><img src="/assets/ui-tv-character-creation-phone-picker.webp" alt="Portrait d’un personnage sur le téléviseur, à côté d’un téléphone affichant les choix d’espèce et de classe" width="1672" height="941" loading="lazy"></figure>
+        <figure class="tv"><img data-df-asset="scene-flooded-hall-party-wading-torchlit" src="/assets/scene-flooded-hall-party-wading-torchlit.webp" alt="Un groupe patauge dans une salle inondée éclairée à la torche" width="1672" height="941" loading="lazy"></figure>
         <div class="episode-copy">
           <p class="episode-num" aria-hidden="true">2</p>
           <h3>Chacun rejoint la partie depuis son téléphone</h3>
-          <p>Les joueurs saisissent le code et créent un personnage en quelques minutes. Chacun a un visage, un nom et un passé.</p>
+          <p>Les joueurs scannent le code QR ou saisissent le code de salon, puis créent un personnage en quelques minutes. Chacun a un visage, un nom et un passé.</p>
         </div>
       </li>
       <li class="episode">
-        <figure class="tv"><img src="/assets/ui-tv-sunken-halls-exploration-hud.webp" alt="Téléviseur pendant l’exploration : quatre portraits de personnages, l’objectif actuel, une petite carte et la narration du maître du donjon dans un couloir de pierre inondé ; les actions Explorer, Parler et Fouiller apparaissent en bas" width="1672" height="941" loading="lazy"></figure>
+        <figure class="tv"><img data-df-asset="scene-mountain-ruins-snowy-ridge-trek" src="/assets/scene-mountain-ruins-snowy-ridge-trek.webp" alt="Des voyageurs avancent sur une crête enneigée vers des ruines de montagne" width="1672" height="941" loading="lazy"></figure>
         <div class="episode-copy">
           <p class="episode-num" aria-hidden="true">3</p>
           <h3>Parlez, lancez les dés et jouez</h3>
@@ -119,7 +126,6 @@
         </div>
       </li>
     </ol>
-    <p class="fine steps-note">Captures de notre maquette en accès anticipé. Le jeu en ligne peut différer.</p>
   </div>
 </section>
 
@@ -130,7 +136,7 @@
   </div>
   <div class="wrap">
     <div class="feature">
-      <figure class="feature-shot"><img src="/assets/scene-barkeep-vell.webp" alt="Mère Vell, l’aubergiste, se penche par-dessus le comptoir" width="1536" height="1024" loading="lazy"></figure>
+      <figure class="feature-shot"><img data-df-asset="scene-barkeep-vell" src="/assets/scene-barkeep-vell.webp" alt="Mère Vell, l’aubergiste, se penche par-dessus le comptoir" width="1536" height="1024" loading="lazy"></figure>
       <div class="feature-copy">
         <p class="feature-tag tag-story">L’histoire</p>
         <h3>Des personnages avec leur voix et leurs secrets</h3>
@@ -138,7 +144,7 @@
       </div>
     </div>
     <div class="feature is-right">
-      <figure class="feature-shot is-phones"><img src="/assets/ui-phone-tavern-persuasion-sheet-screens.webp" alt="Quatre écrans de téléphone : une aubergiste et des choix de dialogue, un test de persuasion réussi, une liste de pistes à examiner et la fiche d’un personnage avec ses actions de combat" width="1672" height="941" loading="lazy"><figcaption>Écrans de téléphone issus de notre maquette en accès anticipé. Le jeu en ligne peut différer.</figcaption></figure>
+      <figure class="feature-shot is-phones"><img data-df-asset="ui-phone-tavern-persuasion-sheet-screens" src="/assets/ui-phone-tavern-persuasion-sheet-screens.webp" alt="Quatre écrans de téléphone : une aubergiste et des choix de dialogue, un test de persuasion réussi, une liste de pistes à examiner et la fiche d’un personnage avec ses actions de combat" width="1672" height="941" loading="lazy"><figcaption>Écrans de téléphone issus de notre maquette en accès anticipé. Le jeu en ligne peut différer.</figcaption></figure>
       <div class="feature-copy">
         <p class="feature-tag tag-engine">Les règles</p>
         <h3>Les règles du SRD, encore en cours d’extension. Des dés équitables, sans triche.</h3>
@@ -147,7 +153,7 @@
     </div>
   </div>
   <div class="wide-band">
-    <img class="wide-band-art" src="/assets/scene-crypt-lich-king-confrontation.webp" alt="Des héros affrontent un roi-liche dans une crypte éclairée aux chandelles" width="1672" height="941" loading="lazy">
+    <img data-df-asset="scene-crypt-lich-king-confrontation" class="wide-band-art" src="/assets/scene-crypt-lich-king-confrontation.webp" alt="Des héros affrontent un roi-liche dans une crypte éclairée aux chandelles" width="1672" height="941" loading="lazy">
     <div class="wide-band-copy">
       <div class="wrap">
         <div class="feature-copy">
@@ -160,7 +166,7 @@
   </div>
   <div class="wrap">
     <div class="feature">
-      <figure class="feature-shot"><img src="/assets/scene-campfire-under-stars.webp" alt="Un groupe se repose autour d’un feu de camp sous les étoiles" width="1672" height="941" loading="lazy"></figure>
+      <figure class="feature-shot"><img data-df-asset="scene-campfire-under-stars" src="/assets/scene-campfire-under-stars.webp" alt="Un groupe se repose autour d’un feu de camp sous les étoiles" width="1672" height="941" loading="lazy"></figure>
       <div class="feature-copy">
         <p class="feature-tag tag-story">La campagne</p>
         <h3>Un monde qui se souvient</h3>
@@ -233,7 +239,7 @@
       </details>
       <details>
         <summary>Faut-il connaître les règles ?</summary>
-        <p>Non. En combat, votre téléphone ne propose que les actions actuellement possibles et le moteur de règles s’occupe du reste. Le jeu prend en charge une partie croissante du System Reference Document de cinquième édition ; la page <a href="/fr/rules/">des règles prises en charge</a> répertorie ce qui est déjà pris en charge.</p>
+        <p>Non. Votre téléphone ne propose que les actions actuellement possibles et le moteur de règles s’occupe du reste. Le jeu prend en charge une partie croissante du System Reference Document de cinquième édition ; la page <a href="/fr/rules/">des règles prises en charge</a> répertorie ce qui est déjà pris en charge.</p>
       </details>
       <details>
         <summary><span data-df="pilot-copy" data-df-state="closed">Combien de temps durent 10 $ de crédit ?</span><span data-df="pilot-copy" data-df-state="open" hidden>Les nouveaux comptes reçoivent 10 $ de crédit promotionnel, sous réserve des conditions définitives.</span></summary>
@@ -260,12 +266,11 @@
 </section>
 
 <section class="closing" aria-labelledby="closing-h">
-  <img class="closing-art" src="/assets/establishing-harbor-canal-rowboat-bridge.webp" alt="" width="1672" height="941" loading="lazy">
+  <img data-df-asset="establishing-harbor-canal-rowboat-bridge" class="closing-art" src="/assets/establishing-harbor-canal-rowboat-bridge.webp" alt="" width="1672" height="941" loading="lazy">
   <div class="closing-inner">
     <div class="wrap">
       <h2 id="closing-h"><span data-df="pilot-copy" data-df-state="closed">Prenez place. L’histoire commence à l’ouverture du pilote.</span><span data-df="pilot-copy" data-df-state="open" hidden>Prenez place. L’histoire commence maintenant.</span></h2>
-      <p><span data-df="pilot-copy" data-df-state="closed">À l’ouverture du pilote en accès anticipé, les nouveaux comptes recevront 10 $ de crédit promotionnel, sous réserve des conditions définitives.</span><span data-df="pilot-copy" data-df-state="open" hidden>Les nouveaux comptes reçoivent 10 $ de crédit promotionnel, sous réserve des conditions définitives.</span> Aucune carte bancaire n’est nécessaire pour commencer.</p>
-      <p class="cta-after"><span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-hero" aria-disabled="true">Inscription bient&ocirc;t disponible<small>Bient&ocirc;t</small></span></p>
+      <p class="cta-after"><span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=fr">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-hero" aria-disabled="true">Inscription bient&ocirc;t disponible</span></p>
     </div>
   </div>
 </section>

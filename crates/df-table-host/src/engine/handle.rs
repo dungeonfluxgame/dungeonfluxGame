@@ -36,9 +36,14 @@ use super::audit::EngineAudit;
 use super::audit_fields::record_engine;
 use super::committer::OpenedStore;
 use super::extras::Extras;
-use super::fence::{FenceReport, FenceUpdate, HeldWork};
+use super::fence::{FenceClaim, FenceReport, FenceUpdate, HeldWork};
 use super::limits::{COMMAND_MAILBOX_CAPACITY, CONTROL_CHANNEL_CAPACITY, LOST_ANSWER_WAIT};
-use super::owner::{Command, LaneKind, Lanes, Owner, Reply, ViewUse, Wiring};
+use super::owner::{Command, LaneKind, Lanes, Owner, Reply, ViewUse, Wiring, WorldChange};
+#[cfg(test)]
+use crate::world::book::WorldBook;
+use crate::world::book::WorldCommitError;
+use crate::world::document::WorldDelta;
+
 use super::report::observe::{ConfigReport, HistoryReport, ReplayReport, TraceReport};
 use super::report::reach::{BrokerQueuesReport, DumpReport, InspectReport};
 use super::report::{
@@ -147,15 +152,56 @@ struct Senders {
     wake: SyncSender<()>,
 }
 
+/// How a world book reaches its owner: the owner's lanes, which close when the handle stops or is
+/// dropped, whoever still holds the link.
+#[derive(Clone)]
+pub(crate) struct WorldLink {
+    senders: Arc<Mutex<Option<Senders>>>,
+}
+
+impl WorldLink {
+    /// Puts `delta` on the owner's mutation lane, with the fence claim its caller made (checked
+    /// again at the commit boundary); `reply` is answered once, after the commit.
+    pub(crate) fn send(
+        &self,
+        delta: WorldDelta,
+        claim: Option<FenceClaim>,
+        reply: SyncSender<Result<(), WorldCommitError>>,
+    ) -> Result<(), WorldCommitError> {
+        let senders = self
+            .senders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or(WorldCommitError::Unavailable)?;
+        match senders.mutation.try_send(Box::new(Command::World(
+            WorldChange { delta, claim },
+            reply,
+        ))) {
+            // A full wake lane already holds a token, which is all the owner needs.
+            Ok(()) => {
+                let _ = senders.wake.try_send(());
+                Ok(())
+            }
+            Err(TrySendError::Full(_)) => Err(WorldCommitError::Busy),
+            Err(TrySendError::Disconnected(_)) => Err(WorldCommitError::Unavailable),
+        }
+    }
+}
+
 /// A running owner thread.
 pub struct EngineHandle {
-    senders: Mutex<Option<Senders>>,
+    senders: Arc<Mutex<Option<Senders>>>,
     ended: watch::Receiver<Option<Ended>>,
     finished: watch::Receiver<bool>,
     stop: Arc<StopSignal>,
     /// The owner's event sink, for the lines a call writes outside the owner thread (a wire
     /// intent's answer) and for the event level, which is an atomic of the sink.
     observer: Arc<HostEventSink>,
+    /// The world book the owner took (`Extras::world`), for the tests that read the committed
+    /// world through the handle.
+    #[cfg(test)]
+    world: WorldBook,
 }
 
 impl EngineHandle {
@@ -196,6 +242,7 @@ impl EngineHandle {
         mailbox_capacity: usize,
     ) -> Result<Self, EngineStartError> {
         let observer = Arc::clone(&extras.sink);
+        let world = extras.world.clone();
         let panic_observer = Arc::clone(&observer);
         let (control, control_lane) = sync_channel(CONTROL_CHANNEL_CAPACITY);
         let (read, read_lane) = sync_channel(mailbox_capacity);
@@ -206,7 +253,7 @@ impl EngineHandle {
         let (finished_sender, finished) = watch::channel(false);
         let stop = Arc::new(StopSignal::new());
         let alive = Arc::new(());
-        let owner = Owner::new(
+        let mut owner = Owner::new(
             config,
             adapters,
             store,
@@ -224,6 +271,18 @@ impl EngineHandle {
                 alive: Arc::downgrade(&alive),
             },
         )?;
+        let senders = Arc::new(Mutex::new(Some(Senders {
+            _alive: alive,
+            control,
+            read,
+            mutation,
+            wake,
+        })));
+        // The owner starts from the world the book held when it was taken, and from then on the
+        // book is only the owner's published view of it.
+        owner.adopt_world(world.attach(WorldLink {
+            senders: Arc::clone(&senders),
+        }));
         std::thread::Builder::new()
             .name("df-table-owner".to_owned())
             .spawn(move || {
@@ -236,18 +295,21 @@ impl EngineHandle {
             })
             .map_err(|error| EngineStartError::Thread(error.kind()))?;
         Ok(Self {
-            senders: Mutex::new(Some(Senders {
-                _alive: alive,
-                control,
-                read,
-                mutation,
-                wake,
-            })),
+            senders,
             ended,
             finished,
             stop,
             observer,
+            #[cfg(test)]
+            world,
         })
+    }
+
+    /// The world book this owner checkpoints: its snapshot is the committed world, and a change
+    /// sent through it is committed by this owner.
+    #[cfg(test)]
+    pub(crate) fn world(&self) -> &WorldBook {
+        &self.world
     }
 
     /// Records one engine line through the owner's sink, from the caller's thread.
@@ -386,6 +448,14 @@ impl EngineHandle {
     /// caller); the reply says the owner took it.
     pub async fn offer_work(&self, work: Box<dyn HeldWork>) -> Result<(), EngineError> {
         self.call(|reply| Command::Work(work, reply)).await
+    }
+
+    /// The claim a change made for `seat` carries to the owner's commit boundary: the seat's
+    /// membership counter now and the holds that would withhold it. `Withheld` when the seat is
+    /// held, revoked or the table is paused already.
+    pub(crate) async fn seat_claim(&self, seat: u64) -> Result<FenceClaim, EngineError> {
+        self.call(|reply| Command::SeatClaim(SeatId::new(seat), reply))
+            .await
     }
 
     /// Whether `seat` may be shown an answer the caller built itself (a receipt of a decline

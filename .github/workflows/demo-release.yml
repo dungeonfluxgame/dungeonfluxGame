@@ -10,6 +10,10 @@ on:
       - content/**
       - docs/**
       - deploy/demo/**
+      - deploy/scripts/site-tree.sh
+      - deploy/scripts/build-site.sh
+      - deploy/scripts/render-site.sh
+      - deploy/scripts/tests/test-site-prices.sh
       - .github/workflows/demo-release.yml
 
 permissions:
@@ -74,6 +78,7 @@ jobs:
         run: |
           short_sha="${SHORT_SHA:0:12}"
           bash deploy/scripts/tests/test-demo-deploy-remote-syntax.sh
+          bash deploy/scripts/tests/test-site-prices.sh
           docker buildx build --check --file deploy/demo/Dockerfile.portal .
           docker buildx build \
             --file deploy/demo/Dockerfile.portal \

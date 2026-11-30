@@ -329,6 +329,29 @@ impl HostedTelemetry {
                 "account.unlinked",
                 &["true", "false"],
             ));
+        } else if event == "portal.table_projection_rejected" {
+            attributes.push(closed_value(
+                line,
+                "reason",
+                "table.rejection",
+                TABLE_REJECTIONS,
+            ));
+        } else if event == "portal.table_action" || event == "portal.table_action_late" {
+            // The operation's hash is 16 hex digits: a correlation, never the operation itself.
+            if let Some(hash) = line
+                .split_ascii_whitespace()
+                .find_map(|field| field.strip_prefix("op="))
+                .filter(|hash| {
+                    hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                attributes.push((
+                    "table.operation".to_owned(),
+                    AnyValue::String(hash.to_owned().into()),
+                ));
+            }
+            attributes.push(closed_value(line, "action", "table.action", TABLE_ACTIONS));
+            attributes.push(closed_value(line, "result", "table.result", TABLE_RESULTS));
         } else if event == "hosted.trial_worker_failed" {
             attributes.push(closed_value(line, "error", "trial.error", TRIAL_ERRORS));
         }
@@ -540,14 +563,33 @@ fn forward_span(mut input: df_observe::NativeSpanData) {
         })
         .or_else(active_telemetry);
     if let Some(telemetry) = telemetry {
-        input.name = "hosted.operation".into();
+        // The table action's span carries closed vocabularies only (its action and result words),
+        // so it keeps its name, its status and its event fields; every other span is redacted.
+        let is_table_action = input.name == "portal.table_action";
+        if !is_table_action {
+            input.name = "hosted.operation".into();
+        }
+        let kept: Vec<KeyValue> = if is_table_action {
+            input
+                .attributes
+                .iter()
+                .filter(|attribute| attribute.key.as_str() == "rpc.status")
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         input.attributes = vec![KeyValue::new("span.payload_redacted", true)];
+        input.attributes.extend(kept);
         input.span_context = without_trace_state(&input.span_context);
         for link in &mut input.links.links {
             link.attributes.clear();
             link.span_context = without_trace_state(&link.span_context);
         }
         for event in &mut input.events.events {
+            if is_table_action && event.name == "table_action" {
+                continue;
+            }
             event.name = "hosted.event".into();
             event.attributes = vec![KeyValue::new("event.payload_redacted", true)];
         }
@@ -576,6 +618,36 @@ fn without_trace_state(context: &SpanContext) -> SpanContext {
     )
 }
 /// The trial decisions `hosted.trial_decision` may report (`finance.rs` `trial_outcome_label`).
+/// The table actions and results the portal's `portal.table_action` line can carry (closed lists).
+const TABLE_ACTIONS: &[&str] = &["open_table", "restart_table"];
+const TABLE_REJECTIONS: &[&str] = &[
+    "link_scheme",
+    "link_host",
+    "link_path",
+    "link_query",
+    "room_code",
+    "qr",
+    "missing_links",
+];
+const TABLE_RESULTS: &[&str] = &[
+    "ok",
+    "not_found",
+    "forbidden",
+    "throttled",
+    "unavailable",
+    "busy",
+    "unknown",
+    "refused",
+    "not_manager",
+    "not_funded",
+    "not_openable",
+    "intent_open",
+    "operation_reused",
+    "stale_revision",
+    "expired",
+    "abandoned",
+];
+
 const TRIAL_OUTCOMES: &[&str] = &[
     "granted",
     "ledger_refused_account",
@@ -773,6 +845,20 @@ pub(crate) async fn observe(
     let correlation = CorrelationId(trace.to_string());
     request.extensions_mut().insert(correlation.clone());
     request.extensions_mut().insert(context.clone());
+    // Work the request dispatches to an owned task (a table action) runs inside this request's
+    // context, so what it records carries this trace.
+    let dispatched = context.clone();
+    request
+        .extensions_mut()
+        .insert(df_portal::app_api::DispatchScope::new(move |work| {
+            let context = dispatched.clone();
+            Box::pin(async move { context.scope(work).await })
+        }));
+    // What the router runs under is a child of this request's span: a handler that opens its own
+    // operation span (the table action's) reads the parent from this header and joins the trace.
+    if let Ok(value) = HeaderValue::from_str(&format!("00-{trace}-{}-01", context.span.span_id())) {
+        request.headers_mut().insert("traceparent", value);
+    }
     let start = SystemTime::now();
     let started = Instant::now();
     context

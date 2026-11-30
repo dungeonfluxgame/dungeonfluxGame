@@ -5,7 +5,7 @@
 use super::operations::{put, put_next};
 use super::request::MemoryError;
 use super::routes::{paths, record_put};
-use super::store::{memory_directory, read_book};
+use super::store::{memory_book, read_book};
 use super::{Memory, MemoryDraft, MemoryFilter, Put, select};
 use crate::blocking::run_blocking;
 use crate::state::AppState;
@@ -44,10 +44,10 @@ pub(crate) async fn recent(
     kind: &str,
     count: usize,
 ) -> Result<Vec<Memory>, MemoryError> {
-    let (directory, owner, kind) = (memory_directory(app), owner.to_owned(), kind.to_owned());
+    let (book, owner, kind) = (memory_book(app), owner.to_owned(), kind.to_owned());
     run_blocking(
         move || {
-            let book = match read_book(&directory, &owner) {
+            let book = match read_book(&book, &owner) {
                 Ok(book) => book,
                 Err(MemoryError::UnknownOwner { .. }) => return Ok(Vec::new()),
                 Err(error) => return Err(error),

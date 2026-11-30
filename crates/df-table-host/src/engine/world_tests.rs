@@ -1,0 +1,366 @@
+//! The world document in the owner's checkpoint (F2): a change is answered only once it is
+//! durable, a write the store did not take changes nothing for any reader, a trade is whole for
+//! every reader while it commits, changes that wait together are one commit, and two planners of
+//! the last item see exactly one of them succeed.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use super::commit::{
+    CommitOutcome, CommitStore, FsOp, IoKind, MemoryCommitStore, OpenOutcome, ScriptedCommit,
+    StoreCause,
+};
+use super::fixtures::{RigOptions, count_lines, rig, rig_with};
+use crate::world::book::{WorldBook, WorldCommitError};
+use crate::world::document::{WorldDelta, WorldDocument};
+use crate::world::inventory::{Inventory, InventoryItem, ItemUse, OwnerKind};
+
+fn item(id: &str, count: u64) -> InventoryItem {
+    InventoryItem {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        look: format!("the {id} as it looks"),
+        usage: ItemUse::Consumed,
+        count,
+        price_cp: None,
+        coin: None,
+    }
+}
+
+fn inventory(owner: &str, kind: OwnerKind, items: &[(&str, u64)]) -> Inventory {
+    let items = items.iter().map(|(id, count)| item(id, *count)).collect();
+    Inventory::new(owner, kind, items).expect("a valid inventory")
+}
+
+/// The hero with the coins and the shop with the rope: the world before the trade.
+fn before_the_trade() -> [Inventory; 2] {
+    [
+        inventory("hero", OwnerKind::Character, &[("coin", 10), ("rope", 0)]),
+        inventory("shop", OwnerKind::Shop, &[("coin", 0), ("rope", 1)]),
+    ]
+}
+
+/// The hero has the rope and the shop a coin of it: the world after the trade.
+fn after_the_trade() -> [Inventory; 2] {
+    [
+        inventory("hero", OwnerKind::Character, &[("coin", 9), ("rope", 1)]),
+        inventory("shop", OwnerKind::Shop, &[("coin", 1), ("rope", 0)]),
+    ]
+}
+
+/// A change of both sides, planned from what `book` holds now.
+fn change_to(book: &WorldBook, put: [Inventory; 2]) -> WorldDelta {
+    let snapshot = book.snapshot();
+    let expect = ["hero", "shop"]
+        .iter()
+        .map(|owner| {
+            (
+                (*owner).to_owned(),
+                snapshot.inventories.get(*owner).cloned(),
+            )
+        })
+        .collect();
+    WorldDelta::inventories(expect, put.to_vec())
+}
+
+fn io() -> StoreCause {
+    StoreCause::Io {
+        kind: IoKind::Other,
+        op: FsOp::Rename,
+    }
+}
+
+/// Commits `delta` from a thread that may block, as a route's blocking task does.
+async fn committed(book: &WorldBook, delta: WorldDelta) -> Result<(), WorldCommitError> {
+    let book = book.clone();
+    tokio::task::spawn_blocking(move || book.commit(delta))
+        .await
+        .expect("the task ran")
+}
+
+#[tokio::test]
+async fn a_change_is_answered_once_durable_and_a_refused_write_changes_nothing_for_any_reader() {
+    let rig = rig_with(RigOptions {
+        script: vec![ScriptedCommit::Outcome(CommitOutcome::NotCommitted {
+            cause: io(),
+        })],
+        ..RigOptions::default()
+    });
+    let book = rig.handle.world().clone();
+    let first = change_to(&book, before_the_trade());
+
+    let refused = committed(&book, first.clone()).await;
+
+    assert_eq!(refused, Err(WorldCommitError::NotCommitted));
+    assert_eq!(
+        *book.snapshot(),
+        WorldDocument::default(),
+        "a write the store did not take is no change"
+    );
+    assert!(rig.store.records().is_empty());
+    assert_eq!(count_lines(&rig.log, "COMMIT failed"), 1);
+
+    // The owner backs off from a failed write, as it does for an input.
+    assert_eq!(
+        committed(&book, first.clone()).await,
+        Err(WorldCommitError::Busy)
+    );
+    rig.clock.advance_ms(60_000);
+    committed(&book, first).await.expect("taken");
+
+    let world = book.snapshot();
+    assert_eq!(world.inventories["hero"].items[0].count, 10);
+    assert_eq!(world.inventories["shop"].items[1].count, 1);
+    let records = rig.store.records();
+    assert_eq!(records.len(), 1, "one checkpoint holds both sides");
+    assert_eq!(count_lines(&rig.log, "COMMIT applied"), 1);
+}
+
+#[tokio::test]
+async fn a_trade_is_whole_for_every_reader_while_it_commits() {
+    let rig = rig();
+    let book = rig.handle.world().clone();
+    committed(&book, change_to(&book, before_the_trade()))
+        .await
+        .expect("stocked");
+    let done = Arc::new(AtomicBool::new(false));
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let (book, done) = (book.clone(), Arc::clone(&done));
+            std::thread::spawn(move || {
+                let mut seen = 0_u32;
+                while !done.load(Ordering::Acquire) {
+                    let world = book.snapshot();
+                    let hero = &world.inventories["hero"];
+                    let shop = &world.inventories["shop"];
+                    let state = (
+                        hero.items[0].count,
+                        hero.items[1].count,
+                        shop.items[0].count,
+                        shop.items[1].count,
+                    );
+                    assert!(
+                        state == (10, 0, 0, 1) || state == (9, 1, 1, 0),
+                        "a reader saw half a trade: {state:?}"
+                    );
+                    seen += 1;
+                }
+                seen
+            })
+        })
+        .collect();
+
+    for round in 0..40 {
+        let put = if round % 2 == 0 {
+            after_the_trade()
+        } else {
+            before_the_trade()
+        };
+        committed(&book, change_to(&book, put))
+            .await
+            .expect("the trade commits");
+    }
+
+    done.store(true, Ordering::Release);
+    for reader in readers {
+        assert!(reader.join().expect("the reader held") > 0);
+    }
+}
+
+#[tokio::test]
+async fn two_planners_of_the_last_item_see_exactly_one_of_them_succeed() {
+    let rig = rig();
+    let book = rig.handle.world().clone();
+    committed(&book, change_to(&book, before_the_trade()))
+        .await
+        .expect("stocked");
+    // Both seats plan their purchase from the same snapshot: the shop has one rope.
+    let first = change_to(&book, after_the_trade());
+    let second = change_to(&book, after_the_trade());
+
+    let (one, two) = (
+        committed(&book, first).await,
+        committed(&book, second).await,
+    );
+
+    assert_eq!(one, Ok(()));
+    assert!(
+        matches!(two, Err(WorldCommitError::Conflict { .. })),
+        "the second planned from a snapshot the first replaced: {two:?}"
+    );
+    let world = book.snapshot();
+    assert_eq!(world.inventories["shop"].items[1].count, 0);
+    assert_eq!(world.inventories["hero"].items[1].count, 1);
+}
+
+#[tokio::test]
+async fn changes_that_wait_together_are_one_commit_and_each_is_answered_after_it() {
+    let rig = rig_with(RigOptions {
+        script: vec![ScriptedCommit::Blocks],
+        ..RigOptions::default()
+    });
+    let book = rig.handle.world().clone();
+    // The first change holds the write; the rest queue behind it.
+    let held = tokio::spawn({
+        let book = book.clone();
+        async move { committed(&book, WorldDelta::name("Mara")).await }
+    });
+    while rig.store.attempts() < 1 {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let waiting: Vec<_> = (0..17)
+        .map(|number| {
+            let book = book.clone();
+            tokio::spawn(async move {
+                committed(&book, WorldDelta::name(&format!("Name {number}"))).await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        book.snapshot().names.is_empty(),
+        "nothing is published before its write ends"
+    );
+
+    rig.store.release();
+
+    assert_eq!(held.await.expect("joined"), Ok(()));
+    for change in waiting {
+        assert_eq!(change.await.expect("joined"), Ok(()));
+    }
+    assert_eq!(book.snapshot().names.len(), 18);
+    assert_eq!(
+        rig.store.attempts(),
+        2,
+        "the first write, then one for the seventeen that waited"
+    );
+}
+
+#[tokio::test]
+async fn a_change_that_leaves_the_world_as_it_is_needs_no_commit() {
+    let rig = rig();
+    let book = rig.handle.world().clone();
+    committed(&book, WorldDelta::name("Mara"))
+        .await
+        .expect("given");
+    let attempts = rig.store.attempts();
+
+    committed(&book, WorldDelta::name("Mara"))
+        .await
+        .expect("given again");
+
+    assert_eq!(rig.store.attempts(), attempts);
+}
+
+#[tokio::test]
+async fn the_world_a_commit_wrote_is_what_the_next_open_of_the_store_reads() {
+    let disk = super::commit::MemoryDisk::default();
+    let store = super::fixtures::open(Box::new(MemoryCommitStore::new(disk.clone())));
+    let clock = Arc::new(df_table::testkit::ManualClock::default());
+    let log = Arc::new(crate::event_log::EventLog::default());
+    let handle = super::EngineHandle::start(
+        super::fixtures::config(&RigOptions::default()),
+        super::fixtures::adapters(clock, &log),
+        store,
+        Arc::clone(&log),
+    )
+    .expect("the owner starts");
+    let book = handle.world().clone();
+    committed(&book, change_to(&book, after_the_trade()))
+        .await
+        .expect("committed");
+    committed(&book, WorldDelta::name("Mara"))
+        .await
+        .expect("committed");
+    let expected = (*book.snapshot()).clone();
+    assert_eq!(
+        handle.stop(Duration::from_secs(10)).await,
+        super::handle::Stopped::Clean
+    );
+
+    let mut reopened = MemoryCommitStore::new(disk);
+    let OpenOutcome::At(head) = reopened.open().expect("the store reopens").outcome else {
+        panic!("the store holds a head");
+    };
+
+    assert_eq!(
+        WorldDocument::from_segments(&head.segments),
+        Ok(expected),
+        "the head's world segments are the world that was published"
+    );
+}
+
+#[tokio::test]
+async fn a_book_no_owner_has_taken_refuses_every_change_and_never_answers_ok() {
+    let book = WorldBook::new();
+
+    let refused = committed(&book, WorldDelta::name("Mara")).await;
+
+    assert_eq!(refused, Err(WorldCommitError::Unavailable));
+    assert_eq!(*book.snapshot(), WorldDocument::default());
+}
+
+#[tokio::test]
+async fn a_change_made_for_a_seat_that_is_held_revoked_or_paused_before_the_commit_is_withheld() {
+    use super::fence::{FenceUpdate, HoldKey};
+    use df_table::identity::SeatId;
+    let rig = rig();
+    let book = rig.handle.world().clone();
+    let seat = SeatId::new(1);
+
+    // A hold that lands after the claim was made refuses the change where it is committed.
+    let claim = rig.handle.seat_claim(1).await.expect("a claim");
+    let claimed = book.claimed(claim.clone());
+    rig.handle
+        .fence(FenceUpdate::Hold {
+            hold: HoldKey::SeatHeld { seat },
+        })
+        .await
+        .expect("held");
+    assert_eq!(
+        committed(&claimed, WorldDelta::name("Mara")).await,
+        Err(WorldCommitError::Withheld)
+    );
+    assert!(book.snapshot().names.is_empty(), "nothing was changed");
+    // The seat held already has no claim to make.
+    assert!(rig.handle.seat_claim(1).await.is_err());
+    rig.handle
+        .fence(FenceUpdate::Clear {
+            hold: HoldKey::SeatHeld { seat },
+        })
+        .await
+        .expect("cleared");
+    committed(&claimed, WorldDelta::name("Mara"))
+        .await
+        .expect("a hold that cleared before the commit does not refuse it");
+
+    // A revocation raises the seat's membership: the claim of the old membership no longer holds.
+    let claim = rig.handle.seat_claim(1).await.expect("a claim");
+    rig.handle
+        .fence(FenceUpdate::Revoke { seat })
+        .await
+        .expect("revoked");
+    assert_eq!(
+        committed(&book.claimed(claim), WorldDelta::name("Aldric")).await,
+        Err(WorldCommitError::Withheld)
+    );
+
+    // A pause that lands first refuses the change of a seat that is not held.
+    let other = rig.handle.seat_claim(2).await.expect("a claim");
+    rig.handle
+        .fence(FenceUpdate::Hold {
+            hold: HoldKey::Paused,
+        })
+        .await
+        .expect("paused");
+    assert_eq!(
+        committed(&book.claimed(other), WorldDelta::name("Rowan")).await,
+        Err(WorldCommitError::Withheld)
+    );
+    assert_eq!(
+        book.snapshot().names.len(),
+        1,
+        "only the first name was kept"
+    );
+}

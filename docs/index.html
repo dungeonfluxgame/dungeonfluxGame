@@ -16,7 +16,7 @@
 <meta property="og:title" content="DungeonFlux: an AI Dungeon Master for your living room">
 <meta property="og:description" content="DungeonFlux runs a fifth-edition fantasy adventure on your TV while everyone plays from a phone. Hear the story, roll fair dice and save your campaign.">
 <meta property="og:url" content="https://dungeonfluxdnd.com/">
-<meta property="og:image" content="https://dungeonfluxdnd.com/assets/og-home.jpg">
+<meta data-df-asset="og-home" property="og:image" content="https://dungeonfluxdnd.com/assets/og-home.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Travelers speak with a barkeep in a rain-soaked tavern">
@@ -27,20 +27,20 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="DungeonFlux: an AI Dungeon Master for your living room">
 <meta name="twitter:description" content="DungeonFlux runs a fifth-edition fantasy adventure on your TV while everyone plays from a phone. Hear the story, roll fair dice and save your campaign.">
-<meta name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-home.jpg">
+<meta data-df-asset="og-home" name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-home.jpg">
 <meta name="twitter:image:alt" content="Travelers speak with a barkeep in a rain-soaked tavern">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "Organization", "name": "DungeonFlux", "url": "https://dungeonfluxdnd.com/", "logo": "https://dungeonfluxdnd.com/assets/icon-512.png", "email": "support@dungeonfluxdnd.com", "contactPoint": {"@type": "ContactPoint", "contactType": "customer support", "email": "support@dungeonfluxdnd.com"}}</script>
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebSite", "name": "DungeonFlux", "url": "https://dungeonfluxdnd.com/"}</script>
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <meta name="theme-color" content="#000000">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body class="home">
@@ -50,7 +50,7 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark" href="#top" aria-label="DungeonFlux, back to top"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
-    <nav class="bar-nav" aria-label="Main">
+    <nav class="bar-nav bar-nav-wide" aria-label="Main">
       <span class="bar-nav-links">
         <a href="how-it-works/">How it works</a>
         <a href="pricing/">Pricing</a>
@@ -61,27 +61,34 @@
       <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Create a free account</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Sign up<small>Coming soon</small></span>
       <details class="language-switcher"><summary aria-label="Language: English">English</summary><div class="language-options"><ul><li><a href="/" lang="en" aria-current="page">English</a></li><li><a href="/es/" lang="es">Español</a></li><li><a href="/de/" lang="de">Deutsch</a></li><li><a href="/fr/" lang="fr">Français</a></li></ul></div></details>
     </nav>
+    <details class="menu"><summary class="nav-burger"><i></i>Menu</summary>
+    <nav class="bar-nav bar-nav-menu" aria-label="Main">
+      <span class="bar-nav-links">
+        <a href="how-it-works/">How it works</a>
+        <a href="pricing/">Pricing</a>
+        <a href="rules/">Rules</a>
+        <a href="help/">Help</a>
+      </span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in">Sign in</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Sign in<small>Coming soon</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Create a free account</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Sign up<small>Coming soon</small></span>
+      <details class="language-switcher"><summary aria-label="Language: English">English</summary><div class="language-options"><ul><li><a href="/" lang="en" aria-current="page">English</a></li><li><a href="/es/" lang="es">Español</a></li><li><a href="/de/" lang="de">Deutsch</a></li><li><a href="/fr/" lang="fr">Français</a></li></ul></div></details>
+    </nav>
+    </details>
   </div>
 </header>
 
 <main id="main">
 
-<!-- Hero: a frame from the show. The header is the top letterbox bar, the Dungeon Master's line is the subtitle,
-     and the lede and the call to action sit in the bottom bar. -->
+<!-- Hero: the scene, the headline, the lede and the one call to action over it. -->
 <section class="hero" id="top" aria-labelledby="hero-line">
-  <div class="hero-frame">
-    <img class="hero-art" src="assets/scene-tavern-barkeep-talk-rain.webp" alt="Two travellers lean across a rain-soaked tavern bar toward a weathered barkeep" fetchpriority="high" width="1672" height="941">
-    <p class="hero-place" aria-hidden="true">The Drowned Lantern</p>
-    <div class="subtitle">
-      <p class="subtitle-who">Your Dungeon Master</p>
-      <h1 class="subtitle-line" id="hero-line">“Tonight, nobody has to be the Dungeon Master. I’ll run the game. You just play.”</h1>
-    </div>
-  </div>
-  <div class="wrap hero-foot">
+  <img data-df-asset="scene-tavern-barkeep-talk-rain" class="hero-art" src="assets/scene-tavern-barkeep-talk-rain.webp" alt="Two travellers lean across a rain-soaked tavern bar toward a weathered barkeep" fetchpriority="high" width="1672" height="941">
+  <p class="hero-place" aria-hidden="true">The Drowned Lantern</p>
+  <div class="wrap hero-inner">
+    <h1 class="hero-title" id="hero-line">Tonight, nobody has to be the Dungeon Master.</h1>
     <p class="hero-lede">DungeonFlux is an AI Dungeon Master for your living room. The adventure plays on your TV, everyone plays from their own phone.</p>
-    <p class="hero-cta"><span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Create a free account</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-hero" aria-disabled="true">Sign-up coming soon<small>Coming soon</small></span><a class="hero-secondary" href="#how">See how a night plays</a></p>
-    <p class="account-follow" data-df="accounts-follow" data-df-state="closed"><a href="https://x.com/DungeonFluxGame">Follow @DungeonFluxGame for the launch</a></p>
-    <p class="hero-fine fine"><span class="early">Early access</span><span data-df="pilot-copy" data-df-state="closed"> When the early-access pilot opens, new accounts will get $10 of promotional credit, subject to the final terms.</span><span data-df="pilot-copy" data-df-state="open" hidden>New accounts get $10 of promotional credit, subject to the final terms.</span> No card is needed to start.</p>
+    <p class="hero-cta"><span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Create a free account</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-hero" aria-disabled="true">Sign-up coming soon</span><a class="hero-secondary" href="#how">See how a night plays</a></p>
+    <div class="hero-follow"><p class="account-follow" data-df="accounts-follow" data-df-state="closed"><a href="https://x.com/DungeonFluxGame">Follow @DungeonFluxGame for the launch</a></p></div>
+    <p class="hero-fine fine"><span data-df="pilot-copy" data-df-state="closed"> When the early-access pilot opens, new accounts will get $10 of promotional credit, subject to the final terms.</span><span data-df="pilot-copy" data-df-state="open" hidden> New accounts get $10 of promotional credit, subject to the final terms.</span> No card is needed to start.</p>
   </div>
 </section>
 
@@ -94,23 +101,23 @@
     </header>
     <ol class="episodes">
       <li class="episode">
-        <figure class="tv"><img src="assets/ui-tv-title-screen-join-lobby.webp" alt="The TV title screen showing a join code over a moonlit river town" width="1672" height="941" loading="lazy"></figure>
+        <figure class="tv"><img data-df-asset="scene-campfire-under-stars" src="assets/scene-campfire-under-stars.webp" alt="A party gathered around a campfire under the stars" width="1672" height="941" loading="lazy"></figure>
         <div class="episode-copy">
           <p class="episode-num" aria-hidden="true">1</p>
           <h3>Put the adventure on the TV</h3>
-          <p>Open DungeonFlux on the big screen. It shows a room code and waits for your party.</p>
+          <p>Sign in and press Play now in your account, then open the TV link on the big screen. It shows a room code and a QR code, and waits for your party.</p>
         </div>
       </li>
       <li class="episode">
-        <figure class="tv"><img src="assets/ui-tv-character-creation-phone-picker.webp" alt="A hero's portrait on the TV beside a phone showing species and class choices" width="1672" height="941" loading="lazy"></figure>
+        <figure class="tv"><img data-df-asset="scene-flooded-hall-party-wading-torchlit" src="assets/scene-flooded-hall-party-wading-torchlit.webp" alt="A party wading through a torchlit flooded hall" width="1672" height="941" loading="lazy"></figure>
         <div class="episode-copy">
           <p class="episode-num" aria-hidden="true">2</p>
           <h3>Everyone joins on their phone</h3>
-          <p>Players enter the code and build a hero in a couple of minutes. Each one gets a face, a name and a past.</p>
+          <p>Players scan the QR code or type the room code, then build a hero in a couple of minutes. Each one gets a face, a name and a past.</p>
         </div>
       </li>
       <li class="episode">
-        <figure class="tv"><img src="assets/ui-tv-sunken-halls-exploration-hud.webp" alt="The TV during exploration: four hero portraits, the current objective, a small map and the Dungeon Master's narration over a flooded stone hall, with Explore, Talk and Search actions along the bottom" width="1672" height="941" loading="lazy"></figure>
+        <figure class="tv"><img data-df-asset="scene-mountain-ruins-snowy-ridge-trek" src="assets/scene-mountain-ruins-snowy-ridge-trek.webp" alt="Travellers trekking along a snowy ridge toward mountain ruins" width="1672" height="941" loading="lazy"></figure>
         <div class="episode-copy">
           <p class="episode-num" aria-hidden="true">3</p>
           <h3>Talk, roll and play</h3>
@@ -118,7 +125,6 @@
         </div>
       </li>
     </ol>
-    <p class="fine steps-note">Screens from our early-access design. The live game may differ.</p>
   </div>
 </section>
 
@@ -129,7 +135,7 @@
   </div>
   <div class="wrap">
     <div class="feature">
-      <figure class="feature-shot"><img src="assets/scene-barkeep-vell.webp" alt="Mother Vell, the barkeep, leans across the tavern bar" width="1536" height="1024" loading="lazy"></figure>
+      <figure class="feature-shot"><img data-df-asset="scene-barkeep-vell" src="assets/scene-barkeep-vell.webp" alt="Mother Vell, the barkeep, leans across the tavern bar" width="1536" height="1024" loading="lazy"></figure>
       <div class="feature-copy">
         <p class="feature-tag tag-story">The story</p>
         <h3>Characters with voices and secrets</h3>
@@ -137,7 +143,7 @@
       </div>
     </div>
     <div class="feature is-right">
-      <figure class="feature-shot is-phones"><img src="assets/ui-phone-tavern-persuasion-sheet-screens.webp" alt="Four phone screens: a barkeep with dialogue choices, a persuasion roll that succeeds, a list of things to investigate, and a hero's character sheet with combat actions" width="1672" height="941" loading="lazy"><figcaption>Player phone screens from our early-access design. The live game may differ.</figcaption></figure>
+      <figure class="feature-shot is-phones"><img data-df-asset="ui-phone-tavern-persuasion-sheet-screens" src="assets/ui-phone-tavern-persuasion-sheet-screens.webp" alt="Four phone screens: a barkeep with dialogue choices, a persuasion roll that succeeds, a list of things to investigate, and a hero's character sheet with combat actions" width="1672" height="941" loading="lazy"><figcaption>Player phone screens from our early-access design. The live game may differ.</figcaption></figure>
       <div class="feature-copy">
         <p class="feature-tag tag-engine">The rules</p>
         <h3>Real SRD rules, still growing. Fair dice. Nobody fudges.</h3>
@@ -146,7 +152,7 @@
     </div>
   </div>
   <div class="wide-band">
-    <img class="wide-band-art" src="assets/scene-crypt-lich-king-confrontation.webp" alt="Heroes confronting a lich king in a candlelit crypt" width="1672" height="941" loading="lazy">
+    <img data-df-asset="scene-crypt-lich-king-confrontation" class="wide-band-art" src="assets/scene-crypt-lich-king-confrontation.webp" alt="Heroes confronting a lich king in a candlelit crypt" width="1672" height="941" loading="lazy">
     <div class="wide-band-copy">
       <div class="wrap">
         <div class="feature-copy">
@@ -159,7 +165,7 @@
   </div>
   <div class="wrap">
     <div class="feature">
-      <figure class="feature-shot"><img src="assets/scene-campfire-under-stars.webp" alt="A party resting around a campfire under the stars" width="1672" height="941" loading="lazy"></figure>
+      <figure class="feature-shot"><img data-df-asset="scene-campfire-under-stars" src="assets/scene-campfire-under-stars.webp" alt="A party resting around a campfire under the stars" width="1672" height="941" loading="lazy"></figure>
       <div class="feature-copy">
         <p class="feature-tag tag-story">The campaign</p>
         <h3>A world that remembers</h3>
@@ -232,7 +238,7 @@
       </details>
       <details>
         <summary>Do we need to know the rules?</summary>
-        <p>No. In a fight, your phone offers only the moves that are possible right now, and the rules engine handles the rest. The game runs a growing part of the fifth-edition System Reference Document; the <a href="rules/">supported rules</a> page lists what is built so far.</p>
+        <p>No. Your phone offers only the moves that are possible right now, and the rules engine handles the rest. The game runs a growing part of the fifth-edition System Reference Document; the <a href="rules/">supported rules</a> page lists what is built so far.</p>
       </details>
       <details>
         <summary>How far does $10 go?</summary>
@@ -259,12 +265,11 @@
 </section>
 
 <section class="closing" aria-labelledby="closing-h">
-  <img class="closing-art" src="assets/establishing-harbor-canal-rowboat-bridge.webp" alt="" width="1672" height="941" loading="lazy">
+  <img data-df-asset="establishing-harbor-canal-rowboat-bridge" class="closing-art" src="assets/establishing-harbor-canal-rowboat-bridge.webp" alt="" width="1672" height="941" loading="lazy">
   <div class="closing-inner">
     <div class="wrap">
       <h2 id="closing-h"><span data-df="pilot-copy" data-df-state="closed">Pull up a chair. The story starts when the pilot opens.</span><span data-df="pilot-copy" data-df-state="open" hidden>Pull up a chair. The story starts now.</span></h2>
-      <p><span data-df="pilot-copy" data-df-state="closed">When the early-access pilot opens, new accounts will get $10 of promotional credit, subject to the final terms.</span><span data-df="pilot-copy" data-df-state="open" hidden>New accounts get $10 of promotional credit, subject to the final terms.</span> No card is needed to start.</p>
-      <p class="cta-after"><span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Create a free account</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-hero" aria-disabled="true">Sign-up coming soon<small>Coming soon</small></span></p>
+      <p class="cta-after"><span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Create a free account</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-hero" aria-disabled="true">Sign-up coming soon</span></p>
     </div>
   </div>
 </section>

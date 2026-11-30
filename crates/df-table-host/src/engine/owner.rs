@@ -40,6 +40,7 @@ mod save;
 mod submit;
 mod wait;
 mod wire_view;
+mod world;
 
 use std::collections::VecDeque;
 use std::num::NonZeroU128;
@@ -57,14 +58,19 @@ use tokio::sync::{oneshot, watch};
 
 use crate::broker::report::LedgerReport;
 use crate::observe::HostEventSink;
+use crate::world::book::{WorldBook, WorldCommitError};
+use crate::world::document::{WorldDelta, WorldDocument};
 
 use super::adapters::Adapters;
 use super::audit::{EngineAudit, FaultDetail};
 use super::audit_fields::record_engine;
-use super::commit::{CommitId, OpenOutcome, Parent, SweepOutcome, SweepReport};
+use super::commit::{
+    CheckpointError, CommitId, CorruptCause, OpenOutcome, Parent, RestoreError, SweepOutcome,
+    SweepReport,
+};
 use super::committer::{Committer, OpenedStore, StorageClock, StoreEvent, SweepEnd, Ticket};
 use super::extras::Extras;
-use super::fence::{FenceReport, FenceState, FenceUpdate, HeldWork};
+use super::fence::{FenceClaim, FenceReport, FenceState, FenceUpdate, HeldWork};
 use super::handle::{Ended, StopSignal};
 use super::limits::{IDLE_TICK, READS_PER_TURN};
 use super::replay::Replayer;
@@ -99,6 +105,15 @@ pub(super) enum ViewUse {
 /// The one-shot answer to a command.
 pub(super) type Reply<T> = oneshot::Sender<Result<T, EngineError>>;
 
+/// A change of the world and the fence claim its caller made, when it made one (a seat's purchase).
+pub(super) struct WorldChange {
+    pub(super) delta: WorldDelta,
+    pub(super) claim: Option<FenceClaim>,
+}
+
+/// The answer to a change of the world, which a blocking caller waits for (`WorldBook::commit`).
+pub(super) type WorldReply = std::sync::mpsc::SyncSender<Result<(), WorldCommitError>>;
+
 /// What the routes and the command line ask the owner to do.
 pub(super) enum Command {
     Submit(InputRequest, Reply<SubmitReply>),
@@ -131,6 +146,11 @@ pub(super) enum Command {
     Fence(FenceUpdate, Reply<FenceReport>),
     /// Work for the owner to run and own until it finishes it; the reply says it was taken.
     Work(Box<dyn HeldWork>, Reply<()>),
+    /// A change of the world document (F2): applied, committed with the changes waiting beside it,
+    /// and answered once it is durable.
+    World(WorldChange, WorldReply),
+    /// The fence claim of a change made for a seat (a read of the fence state).
+    SeatClaim(SeatId, Reply<FenceClaim>),
     /// A read that holds the owner where it is served until the test lets it go.
     #[cfg(test)]
     Probe(Arc<ProbeGate>, Reply<()>),
@@ -190,6 +210,7 @@ impl Command {
                 | Self::Trace(..)
                 | Self::Receipt(..)
                 | Self::Delivery(..)
+                | Self::SeatClaim(..)
         ) || self.is_probe()
     }
 
@@ -229,12 +250,22 @@ impl Command {
             Self::Trace(_, reply) => answer(reply, Err(error)),
             Self::Receipt(_, _, reply) => answer(reply, Err(error)),
             Self::Delivery(_, reply) => answer(reply, Err(error)),
+            Self::SeatClaim(_, reply) => answer(reply, Err(error)),
             Self::Replay(_, reply) => answer(reply, Err(error)),
             Self::Config(_, reply) => answer(reply, Err(error)),
             Self::Fence(_, reply) => answer(reply, Err(error)),
             Self::Work(work, reply) => {
                 work.finish(super::fence::WorkEnd::Fault);
                 answer(reply, Err(error));
+            }
+            Self::World(_, reply) => {
+                // Not applied: a refusal for a full store is retryable, anything else is the end
+                // of the owner.
+                let refused = match error {
+                    EngineError::StoreUnavailable => WorldCommitError::Busy,
+                    _ => WorldCommitError::Unavailable,
+                };
+                let _ = reply.send(Err(refused));
             }
             #[cfg(test)]
             Self::Probe(_, reply) => answer(reply, Err(error)),
@@ -291,6 +322,11 @@ pub(super) struct Owner {
     pub(super) queue: OwnerQueue,
     /// The published table: what reads see. Replaced only in `publish`.
     pub(super) committed: PipelineTable,
+    /// The committed world document, published to `book` with it (F2).
+    pub(super) world: Arc<WorldDocument>,
+    /// The host's view of the committed world: readers take its snapshot and writers send their
+    /// changes here.
+    pub(super) book: WorldBook,
     /// The newest commit that succeeded; its number is the table's revision.
     pub(super) commit_id: CommitId,
     /// The newest commit attempt, successful or not. An attempt's id is never used twice.
@@ -333,6 +369,7 @@ impl Owner {
         let Extras {
             sink: observer,
             replayer,
+            world: book,
             ..
         } = extras;
         let sink: Arc<dyn EventSink> = observer.clone();
@@ -374,11 +411,27 @@ impl Owner {
         } {
             record_engine(&observer, &line);
         }
-        // What the store held and what its open did are recorded even when the engine will
-        // refuse to start over it.
-        if matches!(store.opened().outcome, OpenOutcome::At(_)) {
-            return Err(EngineStartError::SavedTableUnsupported);
+        // What the store held and what its open did are recorded first. A saved head restores the
+        // campaign's world (F2) and the commit counter; the table itself starts fresh until the
+        // rest of #1957 rebuilds it from the engine segment.
+        let restored = match &store.opened().outcome {
+            OpenOutcome::Empty => None,
+            OpenOutcome::At(head) => {
+                let world = WorldDocument::from_segments(&head.segments).map_err(|_| {
+                    EngineStartError::Store(RestoreError::Corrupt {
+                        cause: CorruptCause::Checkpoint(CheckpointError::WorldUndecodable),
+                    })
+                })?;
+                Some((head.commit, Arc::new(world)))
+            }
+        };
+        if let Some((_, world)) = &restored {
+            book.publish(Arc::clone(world));
         }
+        let (restored_commit, restored_world) = match restored {
+            Some((commit, world)) => (commit, Some(world)),
+            None => (CommitId::new(0), None),
+        };
         let (committer, _, storage_clock) = store.into_parts();
         let Wiring {
             lanes,
@@ -392,6 +445,8 @@ impl Owner {
             registry: machines.registry,
             catalog: machines.catalog,
             committed,
+            world: restored_world.unwrap_or_else(|| book.snapshot()),
+            book,
             config,
             adapters,
             sink,
@@ -405,8 +460,8 @@ impl Owner {
             alive,
             storage_clock,
             queue,
-            commit_id: CommitId::new(0),
-            last_attempt: CommitId::new(0),
+            commit_id: restored_commit,
+            last_attempt: restored_commit,
             parent,
             durability,
             fence: FenceState::default(),
@@ -422,6 +477,11 @@ impl Owner {
             recent_submissions: VecDeque::new(),
             stats: CommitStats::default(),
         })
+    }
+
+    /// Starts from `document`, the world the host's book held when this owner took it.
+    pub(super) fn adopt_world(&mut self, document: Arc<WorldDocument>) {
+        self.world = document;
     }
 
     /// The thread's loop: serve a turn, or wait for a wake or the idle tick. It ends when every
@@ -563,6 +623,8 @@ impl Owner {
                 self.offer_work(work);
                 answer(reply, Ok(()));
             }
+            Command::World(change, reply) => self.serve_world((change, reply)),
+            Command::SeatClaim(seat, reply) => answer(reply, self.seat_claim(seat)),
         }
     }
 

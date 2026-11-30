@@ -220,7 +220,7 @@ impl<P: Ports> CampaignService<P> {
 
     /// F's start readiness. An answer that cannot be read counts as not ready (fail closed, so
     /// Start stays blocked on `FundingNotReady`), and the failure is recorded.
-    async fn funding_readiness(
+    pub(super) async fn funding_readiness(
         &self,
         campaign: CampaignId,
         session: SessionId,

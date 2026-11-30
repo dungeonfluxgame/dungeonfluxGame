@@ -11,3 +11,4 @@ mod guard_tests;
 mod oauth_tests;
 mod routes;
 mod static_tests;
+mod table_tests;

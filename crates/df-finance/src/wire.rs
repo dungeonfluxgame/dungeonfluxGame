@@ -18,6 +18,7 @@ use df_commerce::funding_flows::{
     AllocateSnapshot, ExistingAllocation, OtherAllocation, PayerLot, TrialSnapshot, WithdrawLot,
     WithdrawalSnapshot,
 };
+use df_commerce::hold_back::{AccountReviewRow, ReviewStatus};
 use df_commerce::ledger::{Actor, CurrencyTag, JournalEntry};
 use df_commerce::plan::{FinancePlan, Row, RowChange, Value as RowValue};
 use df_commerce::price_schedule::{PriceVersion, TariffLine};
@@ -411,6 +412,7 @@ fn parse_lot_row(value: &Value) -> Wire<LotRow> {
         refunded_micro_dollars: uint_field(value, "refunded_micro_dollars").unwrap_or(0),
         charged_back_micro_dollars: uint_field(value, "charged_back_micro_dollars").unwrap_or(0),
         extinguished_micro_dollars: uint_field(value, "extinguished_micro_dollars")?,
+        held_back_owed_micro_dollars: uint_field(value, "held_back_owed_micro_dollars")?,
         created_at_ms: int_field(value, "created_at_ms")?,
         revision: int_field(value, "revision")?,
     })
@@ -669,6 +671,33 @@ pub fn parse_dispute_snapshot(value: &Value) -> Wire<Option<DisputeSnapshot>> {
             })
         })
         .collect::<Wire<Vec<_>>>()?;
+    let reviews = field(value, "reviews")?
+        .as_array()
+        .ok_or_else(|| WireError("reviews".into()))?
+        .iter()
+        .map(|row| {
+            let status = text_field(row, "status")?;
+            let shortfall = uint_field(row, "shortfall_micro_dollars")?;
+            let resolved = uint_field(row, "resolved_micro_dollars")?;
+            if resolved > shortfall {
+                return Err(WireError(format!(
+                    "review resolved {resolved} beyond its shortfall {shortfall}"
+                )));
+            }
+            Ok(AccountReviewRow {
+                processor: text_field(row, "processor")?.to_owned(),
+                refund_ref: text_field(row, "refund_ref")?.to_owned(),
+                payer: id_field(row, "payer_account_id", PayerId::from_slice)?,
+                lot: id_field(row, "lot_id", LotId::from_slice)?,
+                shortfall_micro_dollars: shortfall,
+                resolved_micro_dollars: resolved,
+                status: ReviewStatus::from_label(status)
+                    .ok_or_else(|| WireError(format!("review status {status}")))?,
+                raised_at_ms: int_field(row, "raised_at_ms")?,
+                revision: int_field(row, "revision")?,
+            })
+        })
+        .collect::<Wire<Vec<_>>>()?;
     let (dispute_exists, dispute_open, dispute_revision, disputed) = match value.get("dispute") {
         None | Some(Value::Null) => (false, false, 1, 0),
         Some(row) => (
@@ -693,6 +722,8 @@ pub fn parse_dispute_snapshot(value: &Value) -> Wire<Option<DisputeSnapshot>> {
         lot,
         available_micro_dollars: uint_field(value, "available")?,
         frozen_micro_dollars: uint_field(value, "frozen")?,
+        held_back_micro_dollars: uint_field(value, "held_back")?,
+        reviews,
         allocations,
         refund_lots,
         dispute_exists,

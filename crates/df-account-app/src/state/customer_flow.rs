@@ -10,12 +10,11 @@ use crate::{
     money::parse_dollars,
     route::Route,
     wire::{
-        AccountStats, AllocateRequest, ApiError, AssetKind, AssetRow, AssetsView,
-        ChangeEmailRequest, ChangePasswordRequest, CheckoutStatus, CheckoutView,
-        CloseAccountRequest, CreateCheckoutRequest, CreditOffers, EmailPreferencesRequest,
-        ErrorCode, ExportRequest, ExportView, FundingView, OverviewView, PacePreset,
-        PlaySessionRow, ProfileRequest, Refusal, RevokeSessionRequest, SetPaceRequest,
-        SettingsView, StatementFilter, StatementLine,
+        AccountStats, AllocateRequest, ApiError, AssetKind, AssetRow, ChangeEmailRequest,
+        ChangePasswordRequest, CheckoutStatus, CheckoutView, CloseAccountRequest,
+        CreateCheckoutRequest, CreditOffers, EmailPreferencesRequest, ErrorCode, ExportRequest,
+        ExportView, FundingView, OverviewView, PacePreset, PlaySessionRow, ProfileRequest, Refusal,
+        RevokeSessionRequest, SetPaceRequest, SettingsView, StatementFilter, StatementLine,
     },
     wire_campaign::{CampaignRole, DashboardView, LobbyView, PendingInvitation},
 };
@@ -27,6 +26,9 @@ pub const CHECKOUT_POLL_DELAYS_MS: [u32; 8] =
     [1_000, 2_000, 3_000, 5_000, 8_000, 10_000, 10_000, 10_000];
 /// Waits between overview reads while the free play credit is still being added.
 pub const TRIAL_POLL_DELAYS_MS: [u32; 6] = [2_000, 3_000, 5_000, 8_000, 10_000, 10_000];
+/// Waits between status reads while a requested copy of the account's data is prepared. Bounded:
+/// after these the page offers "Check again" instead of asking on.
+pub const EXPORT_POLL_DELAYS_MS: [u32; 6] = [2_000, 3_000, 5_000, 8_000, 10_000, 10_000];
 /// After those the wait doubles from [`TRIAL_POLL_BACKOFF_FIRST_MS`] up to
 /// [`TRIAL_POLL_LONGEST_MS`] and stays there: the server retries a failed grant with a growing
 /// pause (up to fifteen minutes), so a later read may show it added or refused. Reads go on
@@ -81,9 +83,6 @@ pub struct DashboardScreen {
     pub is_resent: bool,
     pub join_operation: Remote<String>,
     pub join: Submit,
-    pub stats: Remote<AccountStats>,
-    pub latest_assets: Remote<AssetsView>,
-    pub topups: Remote<Vec<StatementLine>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -99,7 +98,6 @@ pub struct AssetsScreen {
     pub next_cursor: Option<String>,
     pub total: u64,
     pub kind: Option<AssetKind>,
-    pub campaign: String,
     pub more: Submit,
 }
 
@@ -173,11 +171,67 @@ pub struct StatementsScreen {
     pub next_cursor: Option<String>,
     pub more: Submit,
     pub filter: StatementFilter,
+    /// The dates as typed (`YYYY-MM-DD`, what a date input holds); applied only by Apply.
     pub from_text: String,
     pub to_text: String,
+    /// The instants the shown lines and totals were asked for (the exact UTC instants of the chosen
+    /// local days); pagination asks for exactly these, never for what is typed now.
+    pub applied_ranges: Vec<crate::wire::InstantRange>,
+    /// The first and last local day (days since 1970-01-01) chosen, for the period label.
+    pub applied_from_day: Option<i64>,
+    pub applied_to_day: Option<i64>,
+    pub range_error: Option<RangeError>,
     pub totals: Option<crate::wire::StatementTotals>,
     pub monthly: Vec<crate::wire::MonthlySummary>,
     pub per_campaign: Vec<crate::wire::CampaignSpend>,
+}
+
+/// The prepared copy of the account's data, from the server toward the person's disk. A page cannot
+/// see whether a browser saved a file, so `Triggered` means only that the browser was asked to and
+/// did not refuse; the copy says "should start" and a refusal is reported.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportDownload {
+    Idle,
+    /// The copy arrived and the browser has been asked to save it.
+    Waiting,
+    Triggered,
+    Refused,
+}
+
+/// Whether a requested copy of the account's data is still being prepared.
+fn is_export_pending(screen: &SettingsScreen) -> bool {
+    screen
+        .export_view
+        .as_ref()
+        .is_some_and(|view| view.status == crate::wire::ExportStatus::Requested)
+}
+
+/// The next status read for a copy still being prepared: one more wait, until the bounded list of
+/// waits is used up (then the page offers "Check again").
+fn export_poll_effect(screen: &mut SettingsScreen, generation: u64) -> Vec<Effect> {
+    if !is_export_pending(screen) {
+        return Vec::new();
+    }
+    let Some(delay_ms) = EXPORT_POLL_DELAYS_MS.get(screen.export_polls).copied() else {
+        screen.export_check_pending = false;
+        return Vec::new();
+    };
+    screen.export_polls += 1;
+    screen.export_check_pending = true;
+    vec![Effect::After {
+        generation,
+        delay_ms,
+    }]
+}
+
+impl StatementsScreen {
+    /// Whether the lines shown were asked for under a filter (so an empty answer is "no matches",
+    /// not a new account).
+    pub fn is_filtered(&self) -> bool {
+        self.filter != StatementFilter::All
+            || self.applied_from_day.is_some()
+            || self.applied_to_day.is_some()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -212,60 +266,240 @@ pub struct SettingsScreen {
     pub export_operation: Remote<String>,
     pub export: Submit,
     pub export_view: Option<ExportView>,
+    /// Where the prepared copy is on its way to the person's disk.
+    pub export_download: ExportDownload,
+    /// Status reads made since the copy was last asked for (bounded by `EXPORT_POLL_DELAYS_MS`).
+    pub export_polls: usize,
+    /// A wait or a status read for the prepared copy is still to come: the page is checking by
+    /// itself. False once the bounded checks have all finished.
+    pub export_check_pending: bool,
+    /// The last status read failed: the page says so and offers "Check again" instead of asking on
+    /// by itself.
+    pub export_check_failed: bool,
+    pub stats: Remote<AccountStats>,
 }
 
-/// Parses a `YYYY-MM-DD` date the person typed into epoch ms (start or end of that day, UTC).
-pub fn parse_date_ms(text: &str, end_of_day: bool) -> Option<u64> {
-    let text = text.trim();
-    if text.is_empty() {
+/// Why a typed range cannot be asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RangeError {
+    FromNotADate,
+    ToNotADate,
+    Reversed,
+}
+
+const DAY_MS: u64 = 86_400_000;
+
+
+/// Days since 1970-01-01 of a `YYYY-MM-DD` calendar date; `None` unless it is a real date in
+/// 1970..=9999.
+pub fn civil_days(text: &str) -> Option<i64> {
+    let mut parts = text.trim().splitn(3, '-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || day < 1 {
         return None;
     }
-    let (year, rest) = text.split_once('-')?;
-    let (month, day) = rest.split_once('-')?;
-    let year: i64 = year.parse().ok()?;
-    let month: i64 = month.parse().ok()?;
-    let day: i64 = day.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        2 if is_leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day > month_days {
         return None;
     }
-    // Days from civil (Howard Hinnant's algorithm), inverse of the fake's month helper.
+    // Days from civil (Howard Hinnant's algorithm).
     let shifted_year = if month <= 2 { year - 1 } else { year };
     let era = shifted_year.div_euclid(400);
     let year_of_era = shifted_year.rem_euclid(400);
     let month_prime = if month > 2 { month - 3 } else { month + 9 };
     let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    let start_ms = u64::try_from(days).ok()? * 86_400_000;
-    Some(if end_of_day {
-        start_ms + 86_400_000 - 1
-    } else {
-        start_ms
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+/// No zone is more than this far from UTC, so a local day lies within it of its UTC day.
+const FIFTEEN_HOURS_MS: i64 = 15 * 3_600_000;
+/// How far past a day a single open end is scanned for clock changes.
+const OPEN_END_WINDOW_MS: i64 = 4 * DAY_MS as i64;
+
+/// What a typed range asks for: the exact UTC instants of the chosen local days, and the days
+/// themselves for the period label.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct StatementBounds {
+    /// The union of instant stretches whose local date lies on the chosen days. One stretch
+    /// normally; two when a clock change repeats a midnight (the repeated hour belongs to the
+    /// earlier day), none when no dates are chosen.
+    pub ranges: Vec<crate::wire::InstantRange>,
+    /// The first chosen local day (days since 1970-01-01). `None`: no lower bound.
+    pub from_day: Option<i64>,
+    /// The last chosen local day. `None`: no upper bound.
+    pub to_day: Option<i64>,
+}
+
+/// The exact instants whose local date lies in `from_day..=to_day` (an open side is unbounded),
+/// for a zone given as its offset at an instant. The offset is constant between clock changes, so
+/// the instants of a day in each constant stretch are one interval computed from that offset; the
+/// stretches are found by sampling hourly and bisecting to the minute where the offset changes.
+/// A skipped midnight starts the day after the skip, and a repeated midnight gives two ranges
+/// (the repeated hour belongs to the earlier day, which ended first).
+pub fn statement_ranges_in(
+    from_day: Option<i64>,
+    to_day: Option<i64>,
+    offset_east_at: &impl Fn(u64) -> i32,
+) -> Vec<crate::wire::InstantRange> {
+    let day = DAY_MS as i64;
+    let (window_start, window_end) = match (from_day, to_day) {
+        (Some(from), Some(to)) => (from * day - FIFTEEN_HOURS_MS, (to + 1) * day + FIFTEEN_HOURS_MS),
+        (Some(from), None) => (from * day - FIFTEEN_HOURS_MS, from * day + OPEN_END_WINDOW_MS),
+        (None, Some(to)) => (
+            (to + 1) * day - OPEN_END_WINDOW_MS,
+            (to + 1) * day + FIFTEEN_HOURS_MS,
+        ),
+        (None, None) => return Vec::new(),
+    };
+    let window_start = window_start.max(0);
+    let offset_at = |instant: i64| i64::from(offset_east_at(u64::try_from(instant).unwrap_or(0)));
+    // Where the offset changes: the first minute at the new offset.
+    let mut cuts = vec![window_start];
+    let mut t = window_start;
+    while t < window_end {
+        let next = (t + 3_600_000).min(window_end);
+        if offset_at(t) != offset_at(next) {
+            let (mut before, mut after) = (t, next);
+            while after - before > 60_000 {
+                let middle = before + (after - before) / 2 / 60_000 * 60_000;
+                if offset_at(middle) == offset_at(t) {
+                    before = middle;
+                } else {
+                    after = middle;
+                }
+            }
+            cuts.push(after);
+        }
+        t = next;
+    }
+    cuts.push(window_end + 1);
+    let mut ranges: Vec<(i64, i64)> = Vec::new();
+    for pair in cuts.windows(2) {
+        let (start, end) = (pair[0], pair[1] - 1);
+        let offset_ms = offset_at(start) * 60_000;
+        // The days' own instants at this stretch's offset: local midnight minus the offset.
+        let first = from_day.map_or(start, |from| from * day - offset_ms);
+        let last = to_day.map_or(end, |to| (to + 1) * day - offset_ms - 1);
+        let (from, to) = (first.max(start), last.min(end));
+        if from > to {
+            continue;
+        }
+        match ranges.last_mut() {
+            Some(previous) if previous.1 + 1 >= from => previous.1 = previous.1.max(to),
+            _ => ranges.push((from, to)),
+        }
+    }
+    let mut ranges: Vec<crate::wire::InstantRange> = ranges
+        .into_iter()
+        .map(|(from, to)| crate::wire::InstantRange {
+            from_ms: u64::try_from(from).unwrap_or(0),
+            to_ms: u64::try_from(to).unwrap_or(u64::MAX),
+        })
+        .collect();
+    // An open side has no end: the first range then starts at the dawn of time, the last runs on.
+    if to_day.is_none()
+        && let Some(last) = ranges.last_mut()
+    {
+        last.to_ms = u64::MAX;
+    }
+    if from_day.is_none()
+        && let Some(first) = ranges.first_mut()
+    {
+        first.from_ms = 0;
+    }
+    ranges
+}
+
+/// The bounds of a typed range: an empty box is no bound, a filled box must be a real date, and
+/// the range must not run backwards.
+pub fn statement_range(
+    from_text: &str,
+    to_text: &str,
+    offset_east_minutes: i32,
+) -> Result<StatementBounds, RangeError> {
+    statement_range_in(from_text, to_text, |at_ms| {
+        crate::money::offset_east_at(at_ms, offset_east_minutes)
     })
 }
 
+/// `statement_range` for a zone given as its offset at an instant.
+pub fn statement_range_in(
+    from_text: &str,
+    to_text: &str,
+    offset_east_at: impl Fn(u64) -> i32,
+) -> Result<StatementBounds, RangeError> {
+    let day = |text: &str, error: RangeError| {
+        if text.trim().is_empty() {
+            Ok(None)
+        } else {
+            civil_days(text).map(Some).ok_or(error)
+        }
+    };
+    let from_day = day(from_text, RangeError::FromNotADate)?;
+    let to_day = day(to_text, RangeError::ToNotADate)?;
+    if let (Some(from), Some(to)) = (from_day, to_day)
+        && from > to
+    {
+        return Err(RangeError::Reversed);
+    }
+    Ok(StatementBounds {
+        ranges: statement_ranges_in(from_day, to_day, &offset_east_at),
+        from_day,
+        to_day,
+    })
+}
+
+/// One text cell of the CSV. A cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return
+/// would be run as a formula by a spreadsheet (campaign names are free text), so it gets a leading
+/// apostrophe and stays plain text (OWASP CSV injection guidance); then a cell holding a comma, a
+/// quote, a line feed or a carriage return is quoted (RFC 4180). The amount column is built from
+/// digits and is never passed through here.
 fn csv_field(text: &str) -> String {
-    if text.contains([',', '"', '\n']) {
-        format!("\"{}\"", text.replace('"', "\"\""))
+    let neutralised = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{text}")
     } else {
         text.to_owned()
+    };
+    if neutralised.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", neutralised.replace('"', "\"\""))
+    } else {
+        neutralised
     }
 }
 
-/// The filtered statement lines as CSV, generated in the browser from what the server sent.
-pub fn statements_csv(lines: &[StatementLine]) -> String {
-    let mut csv = String::from("when,what,campaign,direction,amount_micro_dollars,status\n");
+/// The statement lines the screen has loaded, as CSV in the units a customer reads: a local date,
+/// a signed plain dollar amount (`-1234.56`: a charge is negative, no currency sign and no
+/// thousands separator, so the column is always one number) and plain words. Text fields are
+/// quoted when they need it (RFC 4180).
+pub fn statements_csv(lines: &[StatementLine], offset_east_minutes: i32) -> String {
+    let mut csv = String::from("date,what,campaign,amount,status\n");
     for line in lines {
+        let amount = match line.direction {
+            // A credit rounds down and a charge up to the cent, as everywhere else (plan 6.4).
+            crate::wire::Direction::Credit => crate::money::plain_dollars(
+                line.amount_micro_dollars / crate::money::MICRO_DOLLARS_PER_CENT,
+                false,
+            ),
+            crate::wire::Direction::Charge => crate::money::plain_dollars(
+                line.amount_micro_dollars
+                    .div_ceil(crate::money::MICRO_DOLLARS_PER_CENT),
+                true,
+            ),
+        };
         csv.push_str(&format!(
-            "{},{},{},{},{},{}\n",
-            line.at_ms,
+            "{},{},{},{amount},{}\n",
+            csv_field(&crate::money::date_time(line.at_ms, offset_east_minutes)),
             csv_field(crate::copy::category_name(line.category)),
             csv_field(line.campaign_name.as_deref().unwrap_or("")),
-            match line.direction {
-                crate::wire::Direction::Credit => "credit",
-                crate::wire::Direction::Charge => "charge",
-            },
-            line.amount_micro_dollars,
             csv_field(crate::copy::line_status(line.status)),
         ));
     }
@@ -299,6 +533,120 @@ impl Model {
 }
 
 impl Model {
+    /// The browser's answer to a request to save a file: the account page says "started" only now.
+    pub(super) fn file_save_attempted(&mut self, is_started: bool) {
+        if let Screen::Settings(screen) = &mut self.screen
+            && screen.export_download == ExportDownload::Waiting
+        {
+            screen.export_download = if is_started {
+                ExportDownload::Triggered
+            } else {
+                ExportDownload::Refused
+            };
+        }
+    }
+}
+
+impl Model {
+    /// The first page of the assets of one kind. The generation moves on and pagination starts
+    /// over, so a late answer for the kind just left can neither replace nor extend this list.
+    fn load_assets(&mut self, kind: Option<AssetKind>) -> Vec<Effect> {
+        let Screen::Assets(screen) = &mut self.screen else {
+            return Vec::new();
+        };
+        screen.kind = kind;
+        screen.assets = Remote::Loading;
+        screen.next_cursor = None;
+        screen.total = 0;
+        screen.more = Submit::Idle;
+        self.generation += 1;
+        vec![
+            Effect::CancelPending,
+            self.api(ApiCall::Assets { kind, cursor: None }),
+        ]
+    }
+
+    /// "Try again" on a list that failed to load: the same request, under the filter in force, not
+    /// the page's default.
+    pub(super) fn retry_filtered_list(&mut self) -> Option<Vec<Effect>> {
+        if let Screen::Settings(screen) = &mut self.screen
+            && is_export_pending(screen)
+        {
+            // "Check again": read the status now and, if it is still being prepared, poll on.
+            screen.export_polls = 0;
+            screen.export_check_pending = true;
+            screen.export_check_failed = false;
+            return Some(vec![self.api(ApiCall::Settings)]);
+        }
+        match &self.screen {
+            Screen::Assets(screen) if matches!(screen.assets, Remote::Failed(_)) => {
+                let kind = screen.kind;
+                Some(self.load_assets(kind))
+            }
+            Screen::Statements(screen) if matches!(screen.lines, Remote::Failed(_)) => {
+                let filter = screen.filter;
+                let bounds = StatementBounds {
+                    ranges: screen.applied_ranges.clone(),
+                    from_day: screen.applied_from_day,
+                    to_day: screen.applied_to_day,
+                };
+                Some(self.ask_statements(filter, bounds))
+            }
+            _ => None,
+        }
+    }
+
+    /// Starts the first page of the statement under exactly these bounds; any older answer is
+    /// dropped.
+    fn ask_statements(&mut self, filter: StatementFilter, bounds: StatementBounds) -> Vec<Effect> {
+        let Screen::Statements(screen) = &mut self.screen else {
+            return Vec::new();
+        };
+        screen.filter = filter;
+        screen.applied_ranges.clone_from(&bounds.ranges);
+        screen.applied_from_day = bounds.from_day;
+        screen.applied_to_day = bounds.to_day;
+        screen.lines = Remote::Loading;
+        screen.next_cursor = None;
+        screen.more = Submit::Idle;
+        self.generation += 1;
+        vec![
+            Effect::CancelPending,
+            self.api(ApiCall::Statements {
+                cursor: None,
+                filter,
+                ranges: bounds.ranges,
+            }),
+        ]
+    }
+}
+
+impl Model {
+    /// Asks for the statement under a filter and the typed dates, or says what is wrong with the
+    /// dates and asks for nothing. The generation moves on, so an older answer that arrives late
+    /// can neither replace nor extend the lines of this one.
+    fn apply_statement_filter(&mut self, filter: StatementFilter, is_clear: bool) -> Vec<Effect> {
+        let offset = self.offset_east_minutes;
+        let Screen::Statements(screen) = &mut self.screen else {
+            return Vec::new();
+        };
+        if is_clear {
+            screen.from_text.clear();
+            screen.to_text.clear();
+        }
+        let bounds = match statement_range(&screen.from_text, &screen.to_text, offset) {
+            Ok(bounds) => bounds,
+            Err(error) => {
+                screen.range_error = Some(error);
+                return Vec::new();
+            }
+        };
+        screen.range_error = None;
+        self.ask_statements(filter, bounds)
+    }
+}
+
+impl Model {
     pub(super) fn enter_customer(&mut self, route: Route) -> Vec<Effect> {
         match route {
             Route::Dashboard => {
@@ -312,27 +660,12 @@ impl Model {
                     is_resent: false,
                     join_operation: Remote::Loading,
                     join: Submit::Idle,
-                    stats: Remote::Loading,
-                    latest_assets: Remote::Loading,
-                    topups: Remote::Loading,
                 });
                 vec![
                     self.api(ApiCall::Overview),
                     self.issue_operation(OperationSlot::Primary),
                     self.api(ApiCall::Dashboard),
                     self.api(ApiCall::JoinPending),
-                    self.api(ApiCall::AccountStats),
-                    self.api(ApiCall::Assets {
-                        kind: None,
-                        campaign: None,
-                        cursor: None,
-                    }),
-                    self.api(ApiCall::Statements {
-                        cursor: None,
-                        filter: StatementFilter::TopUps,
-                        from_ms: None,
-                        to_ms: None,
-                    }),
                 ]
             }
             Route::AddCredit => {
@@ -387,6 +720,10 @@ impl Model {
                     filter: StatementFilter::All,
                     from_text: String::new(),
                     to_text: String::new(),
+                    applied_ranges: Vec::new(),
+                    applied_from_day: None,
+                    applied_to_day: None,
+                    range_error: None,
                     totals: None,
                     monthly: Vec::new(),
                     per_campaign: Vec::new(),
@@ -394,8 +731,7 @@ impl Model {
                 vec![self.api(ApiCall::Statements {
                     cursor: None,
                     filter: StatementFilter::All,
-                    from_ms: None,
-                    to_ms: None,
+                    ranges: Vec::new(),
                 })]
             }
             Route::PlaySessions => {
@@ -415,16 +751,14 @@ impl Model {
                     next_cursor: None,
                     total: 0,
                     kind: None,
-                    campaign: String::new(),
                     more: Submit::Idle,
                 });
                 vec![self.api(ApiCall::Assets {
                     kind: None,
-                    campaign: None,
                     cursor: None,
                 })]
             }
-            Route::Settings | Route::Security => {
+            Route::Settings => {
                 self.screen = Screen::Settings(SettingsScreen {
                     settings: Remote::Loading,
                     display_name: String::new(),
@@ -456,9 +790,15 @@ impl Model {
                     export_operation: Remote::Loading,
                     export: Submit::Idle,
                     export_view: None,
+                    export_download: ExportDownload::Idle,
+                    export_polls: 0,
+                    export_check_pending: false,
+                    export_check_failed: false,
+                    stats: Remote::Loading,
                 });
                 vec![
                     self.api(ApiCall::Settings),
+                    self.api(ApiCall::AccountStats),
                     self.issue_operation(OperationSlot::Primary),
                     self.issue_operation(OperationSlot::Secondary),
                 ]
@@ -548,37 +888,28 @@ impl Model {
                     return Vec::new();
                 }
                 screen.more = Submit::Sending;
-                let (filter, from_text, to_text) = (
-                    screen.filter,
-                    screen.from_text.clone(),
-                    screen.to_text.clone(),
-                );
+                // The page after the lines on screen is asked for under the filter those lines
+                // were asked for, not under what is typed in the boxes now.
+                let (filter, ranges) = (screen.filter, screen.applied_ranges.clone());
                 vec![self.api(ApiCall::Statements {
                     cursor: Some(cursor),
                     filter,
-                    from_ms: parse_date_ms(&from_text, false),
-                    to_ms: parse_date_ms(&to_text, true),
+                    ranges,
                 })]
             }
-            (Intent::SetStatementFilter(filter), Screen::Statements(screen)) => {
-                screen.filter = filter;
-                screen.lines = Remote::Loading;
-                screen.next_cursor = None;
-                let (from_text, to_text) = (screen.from_text.clone(), screen.to_text.clone());
-                vec![self.api(ApiCall::Statements {
-                    cursor: None,
-                    filter,
-                    from_ms: parse_date_ms(&from_text, false),
-                    to_ms: parse_date_ms(&to_text, true),
-                })]
+            (Intent::SetStatementFilter(filter), Screen::Statements(_)) => {
+                self.apply_statement_filter(filter, false)
+            }
+            (Intent::ClearStatementFilters, Screen::Statements(_)) => {
+                self.apply_statement_filter(StatementFilter::All, true)
             }
             (Intent::DownloadStatementsCsv, Screen::Statements(screen)) => {
                 let Some(lines) = screen.lines.ready() else {
                     return Vec::new();
                 };
-                vec![Effect::DownloadCsv {
+                vec![Effect::DownloadFile {
                     filename: "dungeonflux-statements.csv".to_owned(),
-                    content: statements_csv(lines),
+                    content: statements_csv(lines, self.offset_east_minutes),
                 }]
             }
             (Intent::LoadOlderPlaySessions, Screen::PlaySessions(screen)) => {
@@ -593,17 +924,7 @@ impl Model {
                     cursor: Some(cursor),
                 })]
             }
-            (Intent::SetAssetKind(kind), Screen::Assets(screen)) => {
-                screen.kind = kind;
-                screen.assets = Remote::Loading;
-                screen.next_cursor = None;
-                let campaign = (!screen.campaign.is_empty()).then(|| screen.campaign.clone());
-                vec![self.api(ApiCall::Assets {
-                    kind,
-                    campaign,
-                    cursor: None,
-                })]
-            }
+            (Intent::SetAssetKind(kind), Screen::Assets(_)) => self.load_assets(kind),
             (Intent::LoadOlderAssets, Screen::Assets(screen)) => {
                 let Some(cursor) = screen.next_cursor.clone() else {
                     return Vec::new();
@@ -612,13 +933,9 @@ impl Model {
                     return Vec::new();
                 }
                 screen.more = Submit::Sending;
-                let (kind, campaign) = (
-                    screen.kind,
-                    (!screen.campaign.is_empty()).then(|| screen.campaign.clone()),
-                );
+                let kind = screen.kind;
                 vec![self.api(ApiCall::Assets {
                     kind,
-                    campaign,
                     cursor: Some(cursor),
                 })]
             }
@@ -735,9 +1052,6 @@ impl Model {
                     "spend" => StatementFilter::Spend,
                     _ => StatementFilter::All,
                 };
-            }
-            (Screen::Assets(screen), Field::AssetCampaignFilter) => {
-                value.clone_into(&mut screen.campaign);
             }
             (Screen::Assets(screen), Field::AssetKindFilter) => {
                 screen.kind = match value {
@@ -951,6 +1265,27 @@ impl Model {
                 }
                 screen.export = Submit::Sending;
                 ApiCall::RequestExport(ExportRequest {
+                    password: screen.export_password.clone(),
+                    operation,
+                })
+            }
+            (Screen::Settings(screen), Form::ExportDownload) => {
+                let Some(operation) = screen.export_operation.ready().cloned() else {
+                    return Vec::new();
+                };
+                if !screen
+                    .export_view
+                    .as_ref()
+                    .is_some_and(|view| view.status == crate::wire::ExportStatus::Ready)
+                {
+                    return Vec::new();
+                }
+                if screen.export.is_sending() {
+                    return Vec::new();
+                }
+                screen.export = Submit::Sending;
+                screen.export_download = ExportDownload::Idle;
+                ApiCall::DownloadExport(ExportRequest {
                     password: screen.export_password.clone(),
                     operation,
                 })
@@ -1248,6 +1583,8 @@ impl Model {
                 },
                 Screen::Statements(screen),
             ) => {
+                // The rows, totals and months are exactly those of the instants asked for (the
+                // chosen local days), so nothing is filtered or re-added here.
                 match result {
                     Ok(page) => {
                         if !is_continuation {
@@ -1272,39 +1609,8 @@ impl Model {
                 }
                 Vec::new()
             }
-            (Reply::AccountStats(result), Screen::Dashboard(screen)) => {
+            (Reply::AccountStats(result), Screen::Settings(screen)) => {
                 screen.stats = Remote::from_result(result);
-                Vec::new()
-            }
-            (Reply::AccountStats(result), Screen::Settings(_)) => {
-                let _ = result;
-                Vec::new()
-            }
-            (
-                Reply::Assets {
-                    is_continuation,
-                    result,
-                },
-                Screen::Dashboard(screen),
-            ) => {
-                if !is_continuation {
-                    screen.latest_assets = Remote::from_result(result);
-                }
-                Vec::new()
-            }
-            (
-                Reply::Statements {
-                    is_continuation: false,
-                    result: Ok(page),
-                },
-                Screen::Dashboard(screen),
-            ) if page
-                .lines
-                .iter()
-                .all(|line| line.direction == crate::wire::Direction::Credit)
-                && screen.topups.ready().is_none() =>
-            {
-                screen.topups = Remote::Ready(page.lines.into_iter().take(5).collect());
                 Vec::new()
             }
             (
@@ -1355,20 +1661,38 @@ impl Model {
                 Vec::new()
             }
             (Reply::Settings(result), Screen::Settings(screen)) => {
+                let is_first_read = screen.settings.ready().is_none();
+                // The read this check was waiting for has arrived (or failed).
+                screen.export_check_pending = false;
                 if let Ok(view) = &result {
-                    screen.display_name = view.display_name.clone().unwrap_or_default();
-                    screen.product_news = view.email_preferences.product_news;
-                    screen.session_reminders = view.email_preferences.session_reminders;
+                    if is_first_read {
+                        screen.display_name = view.display_name.clone().unwrap_or_default();
+                        screen.product_news = view.email_preferences.product_news;
+                        screen.session_reminders = view.email_preferences.session_reminders;
+                    }
                     if view.export_status != crate::wire::ExportStatus::NotRequested {
                         screen.export_view = Some(ExportView {
                             status: view.export_status,
-                            requested_at_ms: None,
+                            requested_at_ms: screen
+                                .export_view
+                                .as_ref()
+                                .and_then(|known| known.requested_at_ms),
                         });
                     }
                 }
-                screen.settings = Remote::from_result(result);
-                Vec::new()
+                // A read that fails after the page is up leaves the page as it is, says the status
+                // could not be checked and stops asking by itself (no poll is spent unseen).
+                let failed_refresh = result.is_err() && !is_first_read;
+                if !failed_refresh {
+                    screen.settings = Remote::from_result(result);
+                }
+                screen.export_check_failed = failed_refresh && is_export_pending(screen);
+                if failed_refresh {
+                    return Vec::new();
+                }
+                export_poll_effect(screen, generation)
             }
+
             (Reply::EmailChangeSent(result), Screen::Settings(screen)) => match result {
                 Ok(_) => {
                     screen.email_change = Submit::Idle;
@@ -1412,7 +1736,23 @@ impl Model {
                     screen.export = Submit::Idle;
                     screen.export_view = Some(view);
                     screen.export_password.clear();
-                    Vec::new()
+                    screen.export_polls = 0;
+                    export_poll_effect(screen, generation)
+                }
+                Err(error) => {
+                    screen.export = Submit::Refused(error);
+                    vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                }
+            },
+            (Reply::ExportDownloaded(result), Screen::Settings(screen)) => match result {
+                Ok(document) => {
+                    screen.export = Submit::Idle;
+                    screen.export_download = ExportDownload::Waiting;
+                    screen.export_password.clear();
+                    vec![Effect::DownloadFile {
+                        filename: document.filename,
+                        content: document.document,
+                    }]
                 }
                 Err(error) => {
                     screen.export = Submit::Refused(error);
@@ -1471,6 +1811,9 @@ impl Model {
 
     pub(super) fn timer_fired(&mut self) -> Vec<Effect> {
         match &self.screen {
+            Screen::Settings(screen) if is_export_pending(screen) => {
+                vec![self.api(ApiCall::Settings)]
+            }
             Screen::CreditReturn(CreditReturn {
                 checkout_id: Some(checkout_id),
                 ..

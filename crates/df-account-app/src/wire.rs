@@ -158,6 +158,9 @@ pub struct DevSignIn {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AccountView {
+    /// The account's stable id (hex): it never changes when the email does, so the page keys
+    /// what it keeps on this device for an account (a table action not yet confirmed) by it.
+    pub id: String,
     pub email: String,
     pub display_name: Option<String>,
     pub is_verified: bool,
@@ -467,6 +470,18 @@ pub struct StatementTotals {
     pub refunded_micro_dollars: u64,
 }
 
+/// A stretch of instants, both ends included, in milliseconds since the epoch. The statements
+/// filter asks for the union of a list of these: the exact UTC instants of the local days the
+/// person chose, which can be more than one stretch when a clock change repeats a midnight. Open
+/// ends are 0 and `u64::MAX`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InstantRange {
+    /// The first instant included.
+    pub from_ms: u64,
+    /// The last instant included.
+    pub to_ms: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MonthlySummary {
     /// `YYYY-MM` in UTC.
@@ -689,6 +704,15 @@ pub struct ExportRequest {
     pub operation: String,
 }
 
+/// The prepared copy of the account's data, answered to `POST /app/api/settings/export/download`
+/// after the password (or a fresh Google confirmation) is checked again. The browser saves
+/// `document` as `filename`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExportDocumentView {
+    pub filename: String,
+    pub document: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExportView {
     pub status: ExportStatus,
@@ -765,6 +789,10 @@ pub struct AssetRow {
     /// Thumbnail through the existing media URL scheme (`/app/assets/...` is the bundle;
     /// media bytes use this server-provided path).
     pub thumbnail_url: Option<String>,
+    /// Where the whole asset opens (a picture to view, a track or clip to play), through the same
+    /// server-provided media scheme; `None` when there is nothing to open yet.
+    #[serde(default)]
+    pub media_url: Option<String>,
     pub hold_state: AssetHoldState,
 }
 

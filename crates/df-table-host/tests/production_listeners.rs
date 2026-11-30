@@ -90,6 +90,7 @@ async fn the_host_owns_exactly_one_listener_and_it_is_the_player_listener() {
         package_directory: _,
         telemetry_root: _,
         players_port: _,
+        world_bible: _,
         records_moves: _,
         echoes_lines: _,
     } = options.clone();

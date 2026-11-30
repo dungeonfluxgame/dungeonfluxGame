@@ -39,6 +39,11 @@ fn content_type(path: &Path) -> Option<&'static str> {
         "css" => Some("text/css; charset=utf-8"),
         "md" => Some("text/plain; charset=utf-8"),
         "webp" => Some("image/webp"),
+        "png" => Some("image/png"),
+        "jpg" => Some("image/jpeg"),
+        "svg" => Some("image/svg+xml"),
+        "ico" => Some("image/x-icon"),
+        "webmanifest" => Some("application/manifest+json"),
         "webm" => Some("video/webm"),
         _ => None,
     }

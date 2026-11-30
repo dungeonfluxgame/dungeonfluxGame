@@ -3,7 +3,7 @@ use df_account_app::wire::{CheckoutStatus, Quantity, StatementCategory};
 use df_types::CheckoutId;
 use serde_json::{Value, json};
 
-use super::fixtures::{Browser, Harness, PASSWORD};
+use super::fixtures::{Browser, Harness, PASSWORD, Reply};
 use crate::app_api::ports::Actor;
 
 const FORBIDDEN_WORDS: [&str; 4] = ["table_fee", "multiplier", "markup", "provider"];
@@ -548,10 +548,6 @@ async fn no_customer_reply_names_a_table_fee_a_multiplier_a_markup_or_a_provider
             json!({"kind": "contributor", "operation": operations[2]}),
         ),
         (
-            format!("sessions/{session}/lobby/start"),
-            json!({"operation": operations[3]}),
-        ),
-        (
             "settings/profile".to_owned(),
             json!({"display_name": "Robin", "operation": operations[4]}),
         ),
@@ -562,6 +558,15 @@ async fn no_customer_reply_names_a_table_fee_a_multiplier_a_markup_or_a_provider
         assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
         bodies.push(reply.body);
     }
+    // The old Start route is disabled: it answers a refusal that names nothing private.
+    let disabled = robin
+        .post(
+            &format!("/app/api/sessions/{session}/lobby/start"),
+            &json!({"operation": operations[3]}),
+        )
+        .await;
+    assert_eq!(disabled.status, StatusCode::CONFLICT, "{}", disabled.body);
+    bodies.push(disabled.body);
     assert!(bodies.iter().all(|body| body.len() > 2));
     for body in bodies {
         let text = body.to_ascii_lowercase();
@@ -614,7 +619,7 @@ async fn statements_filter_totals_and_monthly_summary_cover_the_filtered_range()
     );
     assert!(!spend["monthly"].as_array().unwrap().is_empty());
     let ranged = browser
-        .get("/app/api/statements?from_ms=1700000000000&to_ms=1700050000000")
+        .get("/app/api/statements?ranges=1700000000000-1700050000000")
         .await
         .json();
     assert_eq!(
@@ -622,6 +627,25 @@ async fn statements_filter_totals_and_monthly_summary_cover_the_filtered_range()
         json!(20_000_000)
     );
     assert_eq!(ranged["totals"]["spent_micro_dollars"], json!(0));
+    // The union of two stretches (a repeated midnight): totals cover exactly both, and nothing
+    // between them.
+    let union = browser
+        .get("/app/api/statements?ranges=1700000000000-1700000000001,1700100000000-1700100000001")
+        .await
+        .json();
+    assert_eq!(union["totals"]["topped_up_micro_dollars"], json!(20_000_000));
+    assert_eq!(union["totals"]["spent_micro_dollars"], json!(3_000_000));
+    let gap = browser
+        .get("/app/api/statements?ranges=1700000000002-1700099999999")
+        .await
+        .json();
+    assert_eq!(gap["lines"].as_array().unwrap().len(), 0);
+    for bad in ["5-4", "x-1", "1", "1-2,3-4,5-6,7-8,9-10,11-12,13-14,15-16,17-18"] {
+        let refused = browser
+            .get(&format!("/app/api/statements?ranges={bad}"))
+            .await;
+        assert_eq!(refused.code(), "invalid", "{bad}");
+    }
     let bad = browser.get("/app/api/statements?filter=nope").await;
     assert_eq!(bad.code(), "invalid");
     for word in FORBIDDEN_WORDS {
@@ -658,6 +682,7 @@ async fn play_sessions_assets_and_stats_come_from_the_ports_and_are_paged() {
             created_at_ms: 1_700_000_000_000,
             size_bytes: 1234,
             thumbnail_url: Some("/app/media/thumb/asset-1".to_owned()),
+            media_url: None,
             hold_state: df_account_app::wire::AssetHoldState::Ready,
         },
     );
@@ -748,7 +773,24 @@ async fn settings_shows_account_details_and_the_management_forms_work() {
     assert_eq!(saved.json(), json!({"accepted": true}));
     let after = browser.get("/app/api/settings").await.json();
     assert_eq!(after["email_preferences"]["product_news"], json!(true));
+    // The whole export journey, as the browser takes it: nothing to download before asking; asking
+    // records the job and generates nothing; the next settings read says it is ready; the copy is
+    // fetched with the password checked again, and fetching does not spend the allowance twice.
     let operation = browser.operation().await;
+    let early = browser
+        .post(
+            "/app/api/settings/export/download",
+            &json!({"password": "a brand new passphrase", "operation": operation}),
+        )
+        .await;
+    assert!(early.json().get("document").is_none(), "{}", early.json());
+    assert_eq!(
+        browser.get("/app/api/settings").await.json()["export_status"],
+        json!("not_requested")
+    );
+
+    let operation = browser.operation().await;
+    let request_operation = operation.clone();
     let export = browser
         .post(
             "/app/api/settings/export",
@@ -756,6 +798,63 @@ async fn settings_shows_account_details_and_the_management_forms_work() {
         )
         .await;
     assert_eq!(export.json()["status"], json!("requested"));
+    assert_eq!(
+        browser.get("/app/api/settings").await.json()["export_status"],
+        json!("ready")
+    );
+
+    // Asking again with the same operation (a repeat after a lost answer) says where the job stands
+    // and spends nothing.
+    let replay = browser
+        .post(
+            "/app/api/settings/export",
+            &json!({"password": "a brand new passphrase", "operation": request_operation}),
+        )
+        .await;
+    assert_eq!(replay.json()["status"], json!("ready"));
+
+    // Downloads are bounded: the quota is three data actions a day. The request spent one; a refused
+    // password spends none (it counts against the password-attempt limit instead); so two good
+    // downloads fit and the third is refused.
+    let operation = browser.operation().await;
+    let wrong = browser
+        .post(
+            "/app/api/settings/export/download",
+            &json!({"password": "not the password", "operation": operation}),
+        )
+        .await;
+    assert!(wrong.json().get("document").is_none(), "{}", wrong.json());
+    let operation = browser.operation().await;
+    let download = browser
+        .post(
+            "/app/api/settings/export/download",
+            &json!({"password": "a brand new passphrase", "operation": operation}),
+        )
+        .await;
+    let body = download.json();
+    assert_eq!(body["filename"], json!("dungeonflux-account-data.json"));
+    assert!(
+        body["document"]
+            .as_str()
+            .is_some_and(|text| text.contains("robin@example.test")),
+        "{body}"
+    );
+    let operation = browser.operation().await;
+    let second = browser
+        .post(
+            "/app/api/settings/export/download",
+            &json!({"password": "a brand new passphrase", "operation": operation}),
+        )
+        .await;
+    assert!(second.json().get("document").is_some(), "{}", second.json());
+    let operation = browser.operation().await;
+    let third = browser
+        .post(
+            "/app/api/settings/export/download",
+            &json!({"password": "a brand new passphrase", "operation": operation}),
+        )
+        .await;
+    assert!(third.json().get("document").is_none(), "{}", third.json());
 }
 
 #[tokio::test]
@@ -810,4 +909,477 @@ async fn a_test_mode_purchase_and_the_trial_grant_both_show_in_the_dashboard_bal
         balance["purchased_available_micro_dollars"],
         json!(20_000_000)
     );
+}
+
+const EXPORT_URL: &str = "/app/api/settings/export";
+const DOWNLOAD_URL: &str = "/app/api/settings/export/download";
+
+async fn ask(browser: &mut Browser<'_>, password: &str) -> Reply {
+    let operation = browser.operation().await;
+    browser
+        .post(
+            EXPORT_URL,
+            &json!({"password": password, "operation": operation}),
+        )
+        .await
+}
+
+async fn download(browser: &mut Browser<'_>, password: &str) -> Reply {
+    let operation = browser.operation().await;
+    browser
+        .post(
+            DOWNLOAD_URL,
+            &json!({"password": password, "operation": operation}),
+        )
+        .await
+}
+
+async fn ready_export_for<'h>(
+    harness: &'h Harness,
+    email: &str,
+) -> (Browser<'h>, df_types::AccountId) {
+    let mut browser = harness.browser();
+    browser.sign_up_verified(email).await;
+    let account = browser.account_id().await;
+    ask(&mut browser, PASSWORD).await;
+    assert_eq!(
+        browser.get("/app/api/settings").await.json()["export_status"],
+        json!("ready")
+    );
+    (browser, account)
+}
+
+#[tokio::test]
+async fn two_tabs_asking_at_once_create_one_job_and_spend_one_daily_action() {
+    let harness = Harness::new().await;
+    let mut first = harness.browser();
+    first.sign_up_verified("robin@example.test").await;
+    let mut second = harness.browser();
+    second.sign_in("robin@example.test", PASSWORD).await;
+    let (first_operation, second_operation) = (first.operation().await, second.operation().await);
+    let first_body = json!({"password": PASSWORD, "operation": first_operation});
+    let second_body = json!({"password": PASSWORD, "operation": second_operation});
+    let (one, two) = tokio::join!(
+        first.post(EXPORT_URL, &first_body),
+        second.post(EXPORT_URL, &second_body),
+    );
+    for answer in [one.json(), two.json()] {
+        assert!(
+            ["requested", "ready"].contains(&answer["status"].as_str().unwrap_or("")),
+            "{answer}"
+        );
+    }
+    let account = first.account_id().await;
+    let quota = df_customer::DataQuota {
+        limit: 3,
+        window_ms: 86_400_000,
+    };
+    assert_eq!(harness.ports.extras.spent_in_window(account, quota), 1);
+    assert_eq!(
+        first.get("/app/api/settings").await.json()["export_status"],
+        json!("ready")
+    );
+    // The quota is three: the request spent one, so exactly two downloads fit.
+    let mut delivered = 0;
+    for _ in 0..3 {
+        if download(&mut first, PASSWORD)
+            .await
+            .json()
+            .get("document")
+            .is_some()
+        {
+            delivered += 1;
+        }
+    }
+    assert_eq!(delivered, 2);
+}
+
+#[tokio::test]
+async fn a_request_with_no_quota_left_shows_no_job_and_spends_nothing() {
+    use crate::app_api::ports::AccountExtrasPort;
+    let harness = Harness::new().await;
+    let mut browser = harness.browser();
+    browser.sign_up_verified("robin@example.test").await;
+    let account = browser.account_id().await;
+    let quota = df_customer::DataQuota {
+        limit: 3,
+        window_ms: 86_400_000,
+    };
+    for _ in 0..3 {
+        assert!(
+            harness
+                .ports
+                .extras
+                .admit_export_download(account, quota)
+                .await
+                .unwrap()
+        );
+    }
+    let refused = ask(&mut browser, PASSWORD).await;
+    assert_eq!(refused.code(), "throttled", "{}", refused.json());
+    // No job was ever visible, and nothing more was spent.
+    assert_eq!(
+        browser.get("/app/api/settings").await.json()["export_status"],
+        json!("not_requested")
+    );
+    assert_eq!(harness.ports.extras.spent_in_window(account, quota), 3);
+}
+
+#[tokio::test]
+async fn a_failed_job_write_records_nothing_spends_nothing_and_can_be_retried() {
+    let harness = Harness::new().await;
+    let mut browser = harness.browser();
+    browser.sign_up_verified("robin@example.test").await;
+    let account = browser.account_id().await;
+    let quota = df_customer::DataQuota {
+        limit: 3,
+        window_ms: 86_400_000,
+    };
+    harness.ports.extras.fail_export_writes(true);
+    let failed = ask(&mut browser, PASSWORD).await;
+    assert!(failed.json().get("status").is_none(), "{}", failed.json());
+    assert_eq!(
+        browser.get("/app/api/settings").await.json()["export_status"],
+        json!("not_requested")
+    );
+    assert_eq!(harness.ports.extras.spent_in_window(account, quota), 0);
+    harness.ports.extras.fail_export_writes(false);
+    assert_eq!(
+        ask(&mut browser, PASSWORD).await.json()["status"],
+        json!("requested")
+    );
+    assert_eq!(harness.ports.extras.spent_in_window(account, quota), 1);
+}
+
+#[tokio::test]
+async fn the_quota_and_the_password_limit_are_applied_before_the_password_is_checked() {
+    use crate::app_api::ports::AccountExtrasPort;
+    let harness = Harness::new().await;
+    // Password-attempt limit: five wrong passwords, then even the right one is refused as throttled.
+    let mut browser = harness.browser();
+    browser.sign_up_verified("robin@example.test").await;
+    for _ in 0..5 {
+        let wrong = ask(&mut browser, "not the password").await;
+        assert_ne!(wrong.code(), "throttled", "{}", wrong.json());
+    }
+    let blocked = ask(&mut browser, PASSWORD).await;
+    assert_eq!(blocked.code(), "throttled", "{}", blocked.json());
+
+    // Quota: with none left a download is refused as throttled even with a wrong password, and
+    // no record is read to find out.
+    let (mut ready, account) = ready_export_for(&harness, "sam@example.test").await;
+    let quota = df_customer::DataQuota {
+        limit: 3,
+        window_ms: 86_400_000,
+    };
+    for _ in 0..2 {
+        harness
+            .ports
+            .extras
+            .admit_export_download(account, quota)
+            .await
+            .unwrap();
+    }
+    let none_left = download(&mut ready, "not the password").await;
+    assert_eq!(none_left.code(), "throttled", "{}", none_left.json());
+}
+
+#[tokio::test]
+async fn the_downloaded_copy_is_complete_exact_and_keeps_uploads_apart_from_generated_media() {
+    use df_customer::{ExportCharacter, ExportUpload};
+    let harness = Harness::new().await;
+    let mut browser = harness.browser();
+    browser.sign_up_verified("robin@example.test").await;
+    let account = browser.account_id().await;
+    harness.ports.extras.seed_characters(
+        account,
+        vec![ExportCharacter {
+            template_id: "t1".to_owned(),
+            name: "Vell the Quiet".to_owned(),
+            summary: "A ranger of the marsh road.".to_owned(),
+            details: "Level 3 ranger; background: guide; proficiency: survival.".to_owned(),
+        }],
+    );
+    harness.ports.extras.seed_uploads(
+        account,
+        vec![ExportUpload {
+            upload_id: "upload-1".to_owned(),
+            kind: "Portrait".to_owned(),
+            uploaded_at_ms: 1_700_000_000_000,
+            size_bytes: 4321,
+        }],
+    );
+    harness.ports.assets.seed_asset(
+        account,
+        df_account_app::wire::AssetRow {
+            asset_id: "generated-1".to_owned(),
+            kind: df_account_app::wire::AssetKind::Scene,
+            campaign_id: None,
+            campaign_name: None,
+            created_at_ms: 1_700_000_000_000,
+            size_bytes: 1234,
+            thumbnail_url: None,
+            media_url: None,
+            hold_state: df_account_app::wire::AssetHoldState::Ready,
+        },
+    );
+    harness
+        .ports
+        .finance
+        .credit_purchase(account, 2_000, "export-purchase");
+    ask(&mut browser, PASSWORD).await;
+    browser.get("/app/api/settings").await;
+    let reply = download(&mut browser, PASSWORD).await;
+    let text = reply.json()["document"].as_str().unwrap().to_owned();
+    let copy: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(copy["schema"], json!("dungeonflux.account-export/2"));
+    assert_eq!(copy["account"]["email"], json!("robin@example.test"));
+    for section in df_customer::EXPORT_SECTIONS {
+        assert!(copy[section].is_array(), "the copy lacks {section}: {text}");
+    }
+    assert_eq!(
+        copy["character_templates"][0]["name"],
+        json!("Vell the Quiet")
+    );
+    assert_eq!(
+        copy["character_templates"][0]["details"],
+        json!("Level 3 ranger; background: guide; proficiency: survival.")
+    );
+    // Uploads hold only what the person uploaded; generated media has its own key.
+    let uploads: Vec<_> = copy["uploads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|upload| upload["upload_id"].clone())
+        .collect();
+    assert_eq!(uploads, vec![json!("upload-1")]);
+    assert_eq!(copy["generated_media"][0]["asset_id"], json!("generated-1"));
+    // The usage statement keeps the exact micro-dollars beside what the screen shows.
+    let purchase = copy["usage_statements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| {
+            line["direction"] == json!("credit")
+                && line["amount_micro_dollars"] == json!(20_000_000)
+        })
+        .unwrap_or_else(|| panic!("no exact purchase line in {text}"));
+    assert_eq!(purchase["amount_usd_shown"], json!("20.00"));
+}
+
+#[tokio::test]
+async fn another_players_notes_the_game_masters_secrets_and_hidden_state_stay_out_of_a_players_copy()
+ {
+    use crate::app_api::fakes::{EntryAudience, SeededCampaign, SeededEntry};
+    let harness = Harness::new().await;
+    let mut robin = harness.browser();
+    robin.sign_up_verified("robin@example.test").await;
+    let robin_account = robin.account_id().await;
+    let mut sam = harness.browser();
+    sam.sign_up_verified("sam@example.test").await;
+    let sam_account = sam.account_id().await;
+    let entry = |id: &str, text: &str, audience| SeededEntry {
+        entry_id: id.to_owned(),
+        at_ms: 1_700_000_000_000,
+        text: text.to_owned(),
+        audience,
+    };
+    // One campaign: Sam hosts, Robin plays. Its record mixes every audience.
+    harness.ports.extras.seed_campaign(SeededCampaign {
+        campaign_id: "c1".to_owned(),
+        name: "The Lantern Road".to_owned(),
+        members: vec![
+            (sam_account, "Host".to_owned()),
+            (robin_account, "Player".to_owned()),
+        ],
+        entries: vec![
+            entry(
+                "public",
+                "The party crossed the ford at dusk.",
+                EntryAudience::Everyone,
+            ),
+            entry(
+                "robin-note",
+                "Robin's own note: ask the ferryman about the bell.",
+                EntryAudience::Private(robin_account),
+            ),
+            entry(
+                "sam-note",
+                "Sam's private note: Robin's character is secretly cursed.",
+                EntryAudience::Private(sam_account),
+            ),
+            entry(
+                "gm-secret",
+                "GM secret: the duke is the traitor and holds the key.",
+                EntryAudience::GameMasterOnly,
+            ),
+            entry(
+                "hidden",
+                "Hidden state: the third trap is armed behind the altar.",
+                EntryAudience::Hidden,
+            ),
+        ],
+    });
+    ask(&mut robin, PASSWORD).await;
+    robin.get("/app/api/settings").await;
+    let text = download(&mut robin, PASSWORD).await.json()["document"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let copy: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // What the player's own audience may read is there, by content...
+    let entries: Vec<(String, String)> = copy["campaign_excerpts"][0]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["entry_id"].as_str().unwrap().to_owned(),
+                entry["text"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        vec![
+            (
+                "public".to_owned(),
+                "The party crossed the ford at dusk.".to_owned()
+            ),
+            (
+                "robin-note".to_owned(),
+                "Robin's own note: ask the ferryman about the bell.".to_owned()
+            ),
+        ]
+    );
+    // ...and none of the text of anything else is anywhere in the copy, whatever key it is under.
+    for forbidden in [
+        "Robin's character is secretly cursed",
+        "the duke is the traitor",
+        "third trap is armed",
+    ] {
+        assert!(!text.contains(forbidden), "{forbidden} leaked into {text}");
+    }
+}
+
+#[tokio::test]
+async fn concurrent_downloads_are_bounded_by_the_quota_before_any_record_is_read() {
+    let harness = Harness::new().await;
+    let (mut first, account) = ready_export_for(&harness, "robin@example.test").await;
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        let mut browser = harness.browser();
+        browser.sign_in("robin@example.test", PASSWORD).await;
+        others.push(browser);
+    }
+    let mut bodies = Vec::new();
+    bodies.push(json!({"password": PASSWORD, "operation": first.operation().await}));
+    for browser in &mut others {
+        bodies.push(json!({"password": PASSWORD, "operation": browser.operation().await}));
+    }
+    let mut rest = others.iter_mut();
+    let (a, b, c) = (
+        rest.next().unwrap(),
+        rest.next().unwrap(),
+        rest.next().unwrap(),
+    );
+    let (one, two, three, four) = tokio::join!(
+        first.post(DOWNLOAD_URL, &bodies[0]),
+        a.post(DOWNLOAD_URL, &bodies[1]),
+        b.post(DOWNLOAD_URL, &bodies[2]),
+        c.post(DOWNLOAD_URL, &bodies[3]),
+    );
+    let delivered = [one, two, three, four]
+        .iter()
+        .filter(|reply| reply.json().get("document").is_some())
+        .count();
+    // Three data actions a day: the request spent one, so exactly two downloads are admitted. Only
+    // those two read any record; the other two were refused before reading anything.
+    assert_eq!(delivered, 2);
+    assert_eq!(harness.ports.extras.section_reads(), 2);
+    let quota = df_customer::DataQuota {
+        limit: 3,
+        window_ms: 86_400_000,
+    };
+    assert_eq!(harness.ports.extras.spent_in_window(account, quota), 3);
+}
+
+#[tokio::test]
+async fn a_copy_that_cannot_be_prepared_after_admission_gives_the_slot_back() {
+    use df_customer::ExportCharacter;
+    let harness = Harness::new().await;
+    let (mut browser, account) = ready_export_for(&harness, "robin@example.test").await;
+    let quota = df_customer::DataQuota {
+        limit: 3,
+        window_ms: 86_400_000,
+    };
+    let template = |id: &str| ExportCharacter {
+        template_id: id.to_owned(),
+        name: "Vell".to_owned(),
+        summary: String::new(),
+        details: String::new(),
+    };
+    // Two templates with one id fail section validation after the slot was reserved.
+    harness
+        .ports
+        .extras
+        .seed_characters(account, vec![template("t"), template("t")]);
+    assert_eq!(harness.ports.extras.spent_in_window(account, quota), 1);
+    let failed = download(&mut browser, PASSWORD).await;
+    assert!(failed.json().get("document").is_none(), "{}", failed.json());
+    assert_eq!(
+        harness.ports.extras.spent_in_window(account, quota),
+        1,
+        "the slot came back"
+    );
+    // Repeating the failure never uses the allowance up, and a good copy still comes after.
+    for _ in 0..4 {
+        download(&mut browser, PASSWORD).await;
+    }
+    assert_eq!(harness.ports.extras.spent_in_window(account, quota), 1);
+    harness
+        .ports
+        .extras
+        .seed_characters(account, vec![template("a"), template("b")]);
+    assert!(
+        download(&mut browser, PASSWORD)
+            .await
+            .json()
+            .get("document")
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn the_usage_statement_keeps_the_exact_amount_the_reference_and_the_quantity() {
+    let harness = Harness::new().await;
+    let mut browser = harness.browser();
+    browser.sign_up_verified("robin@example.test").await;
+    let account = browser.account_id().await;
+    browser.get("/app/api/overview").await;
+    // 12,345 micro-dollars is not a whole cent: a copy rebuilt from the rounded cents would differ.
+    harness.ports.finance.seed_charge(
+        account,
+        StatementCategory::TableTime,
+        "The Lantern Road",
+        Quantity::Seconds { seconds: 90 },
+        12_345,
+    );
+    ask(&mut browser, PASSWORD).await;
+    browser.get("/app/api/settings").await;
+    let text = download(&mut browser, PASSWORD).await.json()["document"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let copy: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let line = copy["usage_statements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["direction"] == json!("charge"))
+        .unwrap_or_else(|| panic!("no charge in {text}"));
+    assert_eq!(line["amount_micro_dollars"], json!(12_345));
+    assert_eq!(line["amount_usd_shown"], json!("-0.02"));
+    assert!(line["reference"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(line["quantity"], json!({"unit": "seconds", "amount": 90}));
 }

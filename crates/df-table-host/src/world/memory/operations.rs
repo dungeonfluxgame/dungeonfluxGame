@@ -14,7 +14,7 @@ use super::request::{
     CaptureRequest, ComposeRequest, Deleted, GetQuery, History, HistoryEntry, HistoryQuery,
     InspectQuery, Inspected, ListQuery, MemoryPage, OwnerList, ReferencesRequest,
 };
-use super::store::{GallerySidecar, read_book, read_index, transact, write_sidecar};
+use super::store::{keep_gallery, read_book, read_index, transact};
 use super::{
     Memory, MemoryFilter, References, SCHEMA, check_memory_id, check_picture_name, named, page,
     references_for, select,
@@ -24,10 +24,12 @@ use super::{
 };
 use crate::event_log::EventLog;
 use crate::io_cause::IoCause;
+use crate::world::book::WorldBook;
+use crate::world::document::GallerySidecar;
 
 /// Where the memories and the pictures they name live.
 pub(super) struct Paths {
-    pub memory: PathBuf,
+    pub memory: WorldBook,
     pub media: PathBuf,
 }
 
@@ -56,17 +58,17 @@ pub(super) fn ledger_of(memories: &[Memory]) -> Ledger {
 }
 
 /// Every owner, from the index.
-pub(super) fn list_owners(directory: &Path) -> Result<OwnerList, MemoryError> {
+pub(super) fn list_owners(book: &WorldBook) -> Result<OwnerList, MemoryError> {
     Ok(OwnerList {
-        owners: read_index(directory)?,
+        owners: read_index(book)?,
     })
 }
 
 /// The memory `query.id` of `query.owner`.
-pub(super) fn get(directory: &Path, query: &GetQuery) -> Result<Memory, MemoryError> {
+pub(super) fn get(book: &WorldBook, query: &GetQuery) -> Result<Memory, MemoryError> {
     check_owner(&query.owner)?;
     check_memory_id(&query.id)?;
-    let book = read_book(directory, &query.owner)?;
+    let book = read_book(book, &query.owner)?;
     book.memory(&query.id)
         .cloned()
         .ok_or_else(|| MemoryError::UnknownMemory {
@@ -76,7 +78,7 @@ pub(super) fn get(directory: &Path, query: &GetQuery) -> Result<Memory, MemoryEr
 }
 
 /// A page of the memories of `query.owner` that the query's filter means.
-pub(super) fn list(directory: &Path, query: &ListQuery) -> Result<MemoryPage, MemoryError> {
+pub(super) fn list(book: &WorldBook, query: &ListQuery) -> Result<MemoryPage, MemoryError> {
     check_owner(&query.owner)?;
     let filter = query.filter();
     filter.check()?;
@@ -86,7 +88,7 @@ pub(super) fn list(directory: &Path, query: &ListQuery) -> Result<MemoryPage, Me
             detail: format!("limit must be from 1 to {MAXIMUM_PAGE}"),
         }));
     }
-    let book = read_book(directory, &query.owner)?;
+    let book = read_book(book, &query.owner)?;
     let (found, next) = page(&book, &filter, limit, query.after.as_deref())?;
     let memories: Vec<Memory> = found.into_iter().cloned().collect();
     Ok(MemoryPage {
@@ -188,10 +190,10 @@ pub(super) fn capture(paths: &Paths, request: CaptureRequest) -> Result<Put, Mem
 
 /// The memory `id` leaves `owner`. Its `seq` is not given again, and its pictures stay in the media
 /// library.
-pub(super) fn delete(directory: &Path, owner: &str, id: &str) -> Result<Deleted, MemoryError> {
+pub(super) fn delete(book: &WorldBook, owner: &str, id: &str) -> Result<Deleted, MemoryError> {
     check_owner(owner)?;
     check_memory_id(id)?;
-    transact(directory, owner, |stored| {
+    transact(book, owner, |stored| {
         let mut book = stored.ok_or_else(|| MemoryError::UnknownOwner {
             owner: owner.to_owned(),
         })?;
@@ -228,11 +230,11 @@ fn selected<'a>(
 /// The pictures to attach for a selection, newest first when it is a filter and in the order given
 /// when it is ids, within `request.budget`.
 pub(super) fn references(
-    directory: &Path,
+    book: &WorldBook,
     request: &ReferencesRequest,
 ) -> Result<References, MemoryError> {
     check_owner(&request.owner)?;
-    let book = read_book(directory, &request.owner)?;
+    let book = read_book(book, &request.owner)?;
     let mut chosen = selected(&book, &request.filter, &request.ids)?;
     if request.ids.is_empty() {
         chosen.reverse();
@@ -249,6 +251,11 @@ pub(super) struct Prepared {
     pub columns: u32,
     pub rows: u32,
     pub sheet: Vec<u8>,
+    /// The number the sheet's automatic name took (`gallery-<owner>-<n>`), to be taken from the
+    /// owner's counter when the sheet is kept; none for a name asked for.
+    pub auto_number: Option<u64>,
+    /// The sidecar that held the name when the sheet was planned: the one a keep replaces.
+    pub sidecar_before: Option<GallerySidecar>,
 }
 
 /// The layout a compose asks for: tiles in the shape of the pictures unless both sides of a tile
@@ -310,20 +317,16 @@ pub(super) fn prepare_compose(
         bytes.push(read);
     }
     let gallery = compose_gallery(&bytes, &spec).map_err(|cause| MemoryError::Gallery { cause })?;
-    let name = match &request.name {
-        Some(name) => name.clone(),
+    // The number is taken from the owner's counter only when the sheet is kept, in the same
+    // change as its sidecar (`keep_members`), after the picture is stored.
+    let (name, auto_number) = match &request.name {
+        Some(name) => (name.clone(), None),
         None => {
-            let number = transact(&paths.memory, &request.owner, |stored| {
-                let mut book = stored.ok_or_else(|| MemoryError::UnknownOwner {
-                    owner: request.owner.clone(),
-                })?;
-                book.galleries = book.galleries.saturating_add(1);
-                let number = book.galleries;
-                Ok((book, number))
-            })?;
-            format!("gallery-{}-{number}", request.owner)
+            let number = book.galleries.saturating_add(1);
+            (format!("gallery-{}-{number}", request.owner), Some(number))
         }
     };
+    let sidecar_before = paths.memory.snapshot().galleries.get(&name).cloned();
     Ok(Prepared {
         owner: request.owner.clone(),
         name,
@@ -335,15 +338,19 @@ pub(super) fn prepare_compose(
         columns: gallery.layout.columns,
         rows: gallery.layout.rows,
         sheet: gallery.png,
+        auto_number,
+        sidecar_before,
     })
 }
 
 /// Writes the sidecar that lists the members of the sheet `prepared` made.
-pub(super) fn keep_members(directory: &Path, prepared: &Prepared) -> Result<(), MemoryError> {
-    write_sidecar(
-        directory,
-        &prepared.name,
-        &GallerySidecar {
+pub(super) fn keep_members(book: &WorldBook, prepared: &Prepared) -> Result<(), MemoryError> {
+    keep_gallery(
+        book,
+        (&prepared.owner, &prepared.name),
+        prepared.auto_number,
+        prepared.sidecar_before.clone(),
+        GallerySidecar {
             schema: SCHEMA,
             owner: prepared.owner.clone(),
             picture: format!("{}.png", prepared.name),

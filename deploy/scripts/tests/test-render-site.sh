@@ -4,8 +4,11 @@ set -Eeuo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
 cd -- "$root"
 unset DF_PILOT_OPEN
+# The fixture sites below carry no pictures, so they render against this empty assets file.
 temporary_dir=$(mktemp -d artifacts/tmp/agents/BIZCONFIG-render.XXXXXX)
 trap 'rm -rf "$temporary_dir"' EXIT
+printf '%s
+' '{"origin":"https://example.test","assets":{},"fonts":{"stylesheet":"","preconnect":[]}}' > "$temporary_dir/assets.json"
 site_dir="$temporary_dir/site"
 mkdir -p "$site_dir" "$site_dir/de" "$site_dir/es" "$site_dir/fr"
 for language in en de es fr; do
@@ -25,7 +28,7 @@ DF_STATEMENT_DESCRIPTOR=DUNGEONFLUX
 DF_SELLER_PUBLISHED=true
 ENV
 
-bash "$root/deploy/scripts/render-site.sh" "$site_dir" "$temporary_dir/business.env"
+DF_SITE_ASSETS="$temporary_dir/assets.json" bash "$root/deploy/scripts/render-site.sh" "$site_dir" "$temporary_dir/business.env"
 grep -Fq 'DungeonFlux is operated by EXAMPLE &amp; &lt;GROUP&gt;, limited liability company.' "$site_dir/index.html"
 grep -Fq 'DungeonFlux wird betrieben von EXAMPLE &amp; &lt;GROUP&gt;, limited liability company.' "$site_dir/de/index.html"
 grep -Fq 'DungeonFlux es operado por EXAMPLE &amp; &lt;GROUP&gt;, limited liability company.' "$site_dir/es/index.html"
@@ -44,7 +47,7 @@ for language in en de es fr; do
   [[ "$language" == en ]] || directory="$site_dir/$language"
   printf '%s\n' '<p class="seller-line" data-df="seller-line" hidden></p>' '<p><span data-df="pilot-copy" data-df-state="closed">Closed copy</span><span data-df="pilot-copy" data-df-state="open" hidden>Open copy</span></p>' > "$directory/index.html"
 done
-DF_PILOT_OPEN=true bash "$root/deploy/scripts/render-site.sh" "$site_dir" "$temporary_dir/business.env"
+DF_PILOT_OPEN=true DF_SITE_ASSETS="$temporary_dir/assets.json" bash "$root/deploy/scripts/render-site.sh" "$site_dir" "$temporary_dir/business.env"
 for language in en de es fr; do
   directory=$site_dir
   [[ "$language" == en ]] || directory="$site_dir/$language"
@@ -54,7 +57,7 @@ for language in en de es fr; do
 done
 
 sed -i 's/DF_SELLER_PUBLISHED=true/DF_SELLER_PUBLISHED=false/' "$temporary_dir/business.env"
-bash "$root/deploy/scripts/render-site.sh" "$site_dir" "$temporary_dir/business.env"
+DF_SITE_ASSETS="$temporary_dir/assets.json" bash "$root/deploy/scripts/render-site.sh" "$site_dir" "$temporary_dir/business.env"
 grep -Fq '<p class="seller-line" data-df="seller-line" hidden></p>' "$site_dir/index.html"
 # Legal-page entity hooks, run against the real docs tree with a sample operator.
 legal_env="$temporary_dir/legal.env"

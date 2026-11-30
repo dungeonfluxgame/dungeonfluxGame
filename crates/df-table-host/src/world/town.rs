@@ -43,24 +43,20 @@ pub fn town_of(app: &AppState) -> Option<Town> {
 
 /// Keeps `town` as the one the party is in.
 pub async fn seed_town(app: &AppState, town: Town) -> Result<(), WorldError> {
-    let directory = world_directory(app);
+    let home = world_directory(app);
     let line = format!(
         "WORLD town_seeded id={} created_at={}",
         town.id, town.created_at
     );
-    run_blocking(
-        move || write_town(&directory, Some(town)),
-        WorldError::Stopped,
-    )
-    .await?;
+    run_blocking(move || write_town(&home, Some(town)), WorldError::Stopped).await?;
     app.record_line(line);
     Ok(())
 }
 
 /// Ends the town the party is in; answers it when there was one.
 pub async fn end_town(app: &AppState) -> Result<Option<Town>, WorldError> {
-    let directory = world_directory(app);
-    let left = run_blocking(move || write_town(&directory, None), WorldError::Stopped).await?;
+    let home = world_directory(app);
+    let left = run_blocking(move || write_town(&home, None), WorldError::Stopped).await?;
     if let Some(town) = &left {
         app.record_line(format!("WORLD town_left id={}", town.id));
     }

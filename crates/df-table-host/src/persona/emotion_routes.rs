@@ -33,7 +33,7 @@ use super::emotions::{EmotionError, emotions_path, load_emotions, read_emotions}
 use super::generate::{load_persona, operation_key, persona_route, text_request};
 use super::request::{Edited, PersonaError};
 use super::routes::apply_edits;
-use super::state::{change_state, current_state, reset_state, state_directory, state_triggers};
+use super::state::{change_state, current_state, reset_state, state_book, state_triggers};
 use super::state_view::{
     SetEmotionRequest, SetKnownRequest, SetRapportRequest, StateTarget, StateView,
     TemperamentRequest,
@@ -88,7 +88,7 @@ fn answer<T: serde::Serialize>(
 async fn view_of(app: &AppState, id: &str) -> Result<StateView, EmotionError> {
     let id = persona_id(id)?;
     let personas = persona_directory(app);
-    let states = state_directory(app);
+    let states = state_book(app);
     let emotions = emotions_path(app);
     run_blocking(
         move || {
@@ -127,7 +127,7 @@ async fn reset(State(routes): State<Arc<EmotionRoutes>>, bytes: Bytes) -> Respon
     };
     let result = async {
         view_of(app, &request.id).await?;
-        let states = state_directory(app);
+        let states = state_book(app);
         let id = request.id.clone();
         run_blocking(move || reset_state(&states, &id), EmotionError::Stopped).await?;
         view_of(app, &request.id).await
@@ -222,7 +222,7 @@ async fn change_stored(
 ) -> Result<StateView, EmotionError> {
     let persona = persona_id(id)?;
     let personas = persona_directory(app);
-    let states = state_directory(app);
+    let states = state_book(app);
     let emotions = emotions_path(app);
     run_blocking(
         move || {

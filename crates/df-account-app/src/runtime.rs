@@ -32,20 +32,20 @@ use web_sys::{
 };
 
 use crate::{
+    ack::AckTracker,
     api::{ApiCall, Guard, HttpRequest, Method, Reply},
     diagnostics::{self, Event as Log},
     dom::Dom,
     entry::{self, Host, Location},
     node::Node,
     patch,
+    poll_timer::PollTimer,
     route::Route,
-    state::{Effect, FocusTarget, Model, Msg, OperationSlot, PendingCheckout},
+    state::{Effect, FocusTarget, Model, Msg, OperationSlot, PendingCheckout, PendingTableAction},
     view,
+    wire_campaign::{PlacementAction, TableSeenRequest},
 };
 
-/// How long a request may wait for an answer before it counts as lost (plan 11: a mutation then
-/// reads as an unknown outcome, a read as unavailable).
-const REQUEST_DEADLINE_MS: i32 = 15_000;
 /// Requests allowed in flight at once; a seventeenth is refused as lost instead of queued.
 const MAXIMUM_IN_FLIGHT: usize = 16;
 
@@ -148,6 +148,8 @@ enum Purpose {
     Reply,
     /// The answer is an issued operation id for this form slot.
     Operation(OperationSlot),
+    /// The answer to the report that a step was drawn: it only settles that report.
+    Seen,
 }
 
 /// A request that has been sent and not yet answered, cancelled or timed out.
@@ -177,6 +179,10 @@ struct State {
     queue: VecDeque<Msg>,
     in_flight: HashMap<u64, InFlight>,
     timers: HashMap<u64, Timeout>,
+    /// The session page's one live poll timer, among `timers`.
+    poll_timer: PollTimer,
+    /// Which drawn table step the server has been told of, and the retries of a lost report.
+    ack: AckTracker,
     /// Timers that finished or were cancelled, dropped at the next browser callback.
     retired: Vec<Timeout>,
     next_id: u64,
@@ -221,6 +227,8 @@ impl App {
                 queue: VecDeque::new(),
                 in_flight: HashMap::new(),
                 timers: HashMap::new(),
+                poll_timer: PollTimer::default(),
+                ack: AckTracker::default(),
                 retired: Vec::new(),
                 next_id: 0,
                 location_key,
@@ -425,7 +433,8 @@ impl App {
                     self.perform(effect, &mut focus);
                 }
             }
-            self.render();
+            let is_drawn = self.render();
+            self.acknowledge_rendered(Some(is_drawn));
             if let Some(target) = focus
                 && self.dom.focus(target).is_err()
             {
@@ -438,11 +447,90 @@ impl App {
         self.is_dispatching.set(false);
     }
 
+    /// Tells the server which step of the table is now drawn, after the patch is applied (`Some`:
+    /// whether the DOM took it) or when a retry timer fires (`None`): the only thing that lets a
+    /// preview count a person as having seen it. A step is counted as told only once the server
+    /// accepted the report; a lost one is sent again after a bounded, growing wait (`ack`).
+    fn acknowledge_rendered(&self, is_drawn: Option<bool>) {
+        let (shown, generation) = {
+            let state = self.state.borrow();
+            (state.model.shown_table(), state.model.generation)
+        };
+        let now = now_ms();
+        let due = {
+            let mut state = self.state.borrow_mut();
+            match is_drawn {
+                Some(is_drawn) => state.ack.rendered(shown, is_drawn, now),
+                None => state.ack.retry(shown, now),
+            }
+        };
+        let Some((session_id, revision, step)) = due else {
+            return;
+        };
+        self.start_request(
+            generation,
+            ApiCall::TableSeen {
+                session_id,
+                request: TableSeenRequest { revision, step },
+            },
+            Purpose::Seen,
+        );
+    }
+
+    /// The report of a drawn step was answered or lost: settles it, and waits to try again when
+    /// it was lost and there are tries left.
+    fn seen_answered(&self, call: &ApiCall, is_accepted: bool) {
+        let ApiCall::TableSeen {
+            session_id,
+            request,
+        } = call
+        else {
+            return;
+        };
+        let wait = self.state.borrow_mut().ack.answered(
+            session_id,
+            request.revision,
+            is_accepted,
+            now_ms(),
+        );
+        if let Some(wait) = wait {
+            self.start_ack_timer(wait);
+        }
+    }
+
+    fn start_ack_timer(&self, delay_ms: u64) {
+        let id = self.state.borrow_mut().next_id();
+        let this = self.this.clone();
+        let delay = i32::try_from(delay_ms).unwrap_or(i32::MAX);
+        let started = Timeout::start(&self.window, delay, move || {
+            if let Some(app) = this.upgrade() {
+                app.drop_retired();
+                app.ack_timer_fired(id);
+            }
+        });
+        match started {
+            Ok(timeout) => {
+                self.state.borrow_mut().timers.insert(id, timeout);
+            }
+            Err(_) => refused("timer"),
+        }
+    }
+
+    fn ack_timer_fired(&self, id: u64) {
+        let timer = self.state.borrow_mut().timers.remove(&id);
+        let Some(timer) = timer else {
+            return;
+        };
+        self.retire(timer);
+        self.acknowledge_rendered(None);
+    }
+
     fn enqueue(&self, messages: Vec<Msg>) {
         self.state.borrow_mut().queue.extend(messages);
     }
 
-    fn render(&self) {
+    /// Patches the page; whether the DOM now shows the tree.
+    fn render(&self) -> bool {
         let new_tree = view::view(&self.state.borrow().model);
         let ops = {
             let mut state = self.state.borrow_mut();
@@ -451,7 +539,7 @@ impl App {
             ops
         };
         match ops.map(|ops| self.dom.apply(&ops).is_ok()) {
-            Some(true) => return,
+            Some(true) => return true,
             // An operation the DOM could not take (something outside the app changed it).
             Some(false) => refused("render"),
             // The first render has nothing to patch.
@@ -462,7 +550,9 @@ impl App {
             && self.dom.rebuild(&tree).is_err()
         {
             refused("render");
+            return false;
         }
+        true
     }
 
     // ---- effects -----------------------------------------------------------------------------
@@ -500,16 +590,87 @@ impl App {
                     Err(StorageRefused) => self.dispatch(Msg::ReferenceNotKept),
                 }
             }
+            Effect::RememberTableAction {
+                session_id,
+                pending,
+            } => {
+                let is_kept = remember_table_action(&self.window, &session_id, &pending).is_ok();
+                if !is_kept {
+                    refused("table action storage");
+                }
+                self.dispatch(Msg::TableActionKept {
+                    session_id,
+                    is_kept,
+                });
+            }
+            Effect::PollAfter {
+                generation,
+                delay_ms,
+            } => {
+                if let Some(id) = self.start_timer(generation, delay_ms) {
+                    let replaced = self.state.borrow_mut().poll_timer.replace(id);
+                    if let Some(old) = replaced {
+                        self.cancel_timer(old);
+                    }
+                }
+            }
+            Effect::CancelPoll => {
+                let live = self.state.borrow_mut().poll_timer.clear();
+                if let Some(old) = live {
+                    self.cancel_timer(old);
+                }
+            }
+            Effect::ForgetTableAction {
+                session_id,
+                account,
+            } => {
+                if forget_table_action(&self.window, &session_id, &account).is_err() {
+                    refused("table action storage");
+                }
+            }
+            Effect::ForgetOtherAccountActions {
+                session_id,
+                keep_account,
+            } => {
+                if forget_other_accounts(&self.window, &session_id, &keep_account).is_err() {
+                    refused("table action storage");
+                }
+            }
+            Effect::RecallTableAction {
+                session_id,
+                account,
+            } => {
+                let (own, has_other_account) =
+                    recall_table_action(&self.window, &session_id, &account).unwrap_or_else(|_| {
+                        refused("table action storage");
+                        (None, false)
+                    });
+                self.dispatch(Msg::TableActionRecalled {
+                    session_id,
+                    own,
+                    has_other_account,
+                });
+            }
             Effect::After {
                 generation,
                 delay_ms,
-            } => self.start_timer(generation, delay_ms),
+            } => {
+                self.start_timer(generation, delay_ms);
+            }
             Effect::Focus(target) => *focus = Some(target),
             Effect::Title(title) => self.dom.set_title(&title),
+            Effect::SetLanguage(language) => {
+                if let Some(root) = self.window.document().and_then(|d| d.document_element())
+                    && root.set_attribute("lang", language.code()).is_err()
+                {
+                    refused("language");
+                }
+            }
             Effect::CopyText(text) => copy_text(&self.window, &text),
             Effect::CopySecret(secret) => copy_text(&self.window, &secret.0),
-            Effect::DownloadCsv { filename, content } => {
-                download_text(&self.window, &filename, &content)
+            Effect::DownloadFile { filename, content } => {
+                let is_started = download_text(&self.window, &filename, &content);
+                self.enqueue(vec![Msg::FileSaveAttempted { is_started }]);
             }
         }
     }
@@ -527,10 +688,10 @@ impl App {
         };
         if is_full {
             refused("request");
-            self.enqueue(reply_messages(generation, purpose, call.lost()));
+            self.lost_before_sending(generation, purpose, &call);
             return;
         }
-        match self.send(id, &http, &csrf) {
+        match self.send(id, &call, &http, &csrf) {
             Ok((controller, deadline, request)) => {
                 self.state.borrow_mut().in_flight.insert(
                     id,
@@ -558,22 +719,33 @@ impl App {
             }
             Err(_) => {
                 console_error(Log::RequestFailed { method, status: 0 });
-                self.enqueue(reply_messages(generation, purpose, call.lost()));
+                self.lost_before_sending(generation, purpose, &call);
             }
         }
+    }
+
+    /// A request that could not be sent is answered as lost.
+    fn lost_before_sending(&self, generation: u64, purpose: Purpose, call: &ApiCall) {
+        if matches!(purpose, Purpose::Seen) {
+            self.seen_answered(call, false);
+            return;
+        }
+        self.enqueue(reply_messages(generation, purpose, call.lost()));
     }
 
     /// Builds the request, its abort controller and its deadline timer.
     fn send(
         &self,
         id: u64,
+        call: &ApiCall,
         http: &HttpRequest,
         csrf: &str,
     ) -> Result<(AbortController, Timeout, Request), JsValue> {
         let controller = AbortController::new()?;
         let request = build_request(http, csrf, &controller.signal())?;
         let this = self.this.clone();
-        let deadline = Timeout::start(&self.window, REQUEST_DEADLINE_MS, move || {
+        let timeout = i32::try_from(call.timeout_ms()).unwrap_or(i32::MAX);
+        let deadline = Timeout::start(&self.window, timeout, move || {
             if let Some(app) = this.upgrade() {
                 app.drop_retired();
                 app.complete(id, Outcome::TimedOut);
@@ -614,12 +786,18 @@ impl App {
                 call.lost()
             }
         };
+        if matches!(purpose, Purpose::Seen) {
+            self.seen_answered(&call, matches!(reply, Reply::TableSeen(Ok(_))));
+            return;
+        }
         self.dispatch_all(reply_messages(generation, purpose, reply));
     }
 
     fn cancel_pending(&self) {
         let (flights, timers) = {
             let mut state = self.state.borrow_mut();
+            state.poll_timer.clear();
+            state.ack.reset();
             (
                 std::mem::take(&mut state.in_flight),
                 std::mem::take(&mut state.timers),
@@ -634,7 +812,15 @@ impl App {
         }
     }
 
-    fn start_timer(&self, generation: u64, delay_ms: u32) {
+    /// Cancels one timer by its handle; one that already fired is gone and nothing happens.
+    fn cancel_timer(&self, id: u64) {
+        let timer = self.state.borrow_mut().timers.remove(&id);
+        if let Some(timer) = timer {
+            self.retire(timer);
+        }
+    }
+
+    fn start_timer(&self, generation: u64, delay_ms: u32) -> Option<u64> {
         let id = self.state.borrow_mut().next_id();
         let this = self.this.clone();
         let delay = i32::try_from(delay_ms).unwrap_or(i32::MAX);
@@ -647,12 +833,17 @@ impl App {
         match started {
             Ok(timeout) => {
                 self.state.borrow_mut().timers.insert(id, timeout);
+                Some(id)
             }
-            Err(_) => refused("timer"),
+            Err(_) => {
+                refused("timer");
+                None
+            }
         }
     }
 
     fn timer_fired(&self, id: u64, generation: u64) {
+        self.state.borrow_mut().poll_timer.fired(id);
         let timer = self.state.borrow_mut().timers.remove(&id);
         // A cancelled timer is gone from the map; a fire that raced the cancel is dropped.
         let Some(timer) = timer else {
@@ -696,6 +887,120 @@ impl App {
 /// The value is `operation|amount_cents|checkout_id|method|account`, the checkout empty until the
 /// server issued it.
 const PENDING_CHECKOUT_KEY: &str = "dungeonflux.credit.pending";
+
+/// Where a table's action whose answer may be lost is kept until its replay is answered; per tab,
+/// so a reload finds it, per table, so another table's action never replaces it, and per account,
+/// so another account that signs in on this device neither finds it, sends it nor erases it. The
+/// key is this prefix, the session id, a dot and the account's stable id (hex); the value is
+/// `operation|action|revision`.
+const PENDING_TABLE_ACTION_KEY: &str = "dungeonflux.table.pending.";
+
+fn table_action_prefix(session_id: &str) -> String {
+    format!("{PENDING_TABLE_ACTION_KEY}{session_id}.")
+}
+
+fn table_action_key(session_id: &str, account: &str) -> String {
+    format!("{}{}", table_action_prefix(session_id), account)
+}
+
+fn remember_table_action(
+    window: &Window,
+    session_id: &str,
+    pending: &PendingTableAction,
+) -> Result<(), StorageRefused> {
+    let storage = checkout_storage(window)?;
+    let key = table_action_key(session_id, &pending.account);
+    storage
+        .set_item(
+            &key,
+            &format!(
+                "{}|{}|{}",
+                pending.operation,
+                pending.action.key(),
+                pending.revision
+            ),
+        )
+        .map_err(|_| StorageRefused)?;
+    // Written is not kept until it reads back: a storage that drops writes must not look kept.
+    match storage.get_item(&key) {
+        Ok(Some(text)) if text.starts_with(&pending.operation) => Ok(()),
+        _ => Err(StorageRefused),
+    }
+}
+
+/// Drops this account's kept action for this table; nobody else's is touched.
+fn forget_table_action(
+    window: &Window,
+    session_id: &str,
+    account: &str,
+) -> Result<(), StorageRefused> {
+    checkout_storage(window)?
+        .remove_item(&table_action_key(session_id, account))
+        .map_err(|_| StorageRefused)
+}
+
+/// The keys of every account's kept actions for this table.
+fn table_action_keys(
+    storage: &web_sys::Storage,
+    session_id: &str,
+) -> Result<Vec<String>, StorageRefused> {
+    let prefix = table_action_prefix(session_id);
+    let count = storage.length().map_err(|_| StorageRefused)?;
+    let mut keys = Vec::new();
+    for index in 0..count {
+        if let Some(key) = storage.key(index).map_err(|_| StorageRefused)?
+            && key.starts_with(&prefix)
+        {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
+/// Drops the actions other accounts kept for this table, on this device only.
+fn forget_other_accounts(
+    window: &Window,
+    session_id: &str,
+    keep_account: &str,
+) -> Result<(), StorageRefused> {
+    let storage = checkout_storage(window)?;
+    let keep = table_action_key(session_id, keep_account);
+    for key in table_action_keys(&storage, session_id)? {
+        if key != keep {
+            storage.remove_item(&key).map_err(|_| StorageRefused)?;
+        }
+    }
+    Ok(())
+}
+
+/// This account's kept action for this table, when readable, and whether another account kept one.
+fn recall_table_action(
+    window: &Window,
+    session_id: &str,
+    account: &str,
+) -> Result<(Option<PendingTableAction>, bool), StorageRefused> {
+    let storage = checkout_storage(window)?;
+    let own_key = table_action_key(session_id, account);
+    let has_other = table_action_keys(&storage, session_id)?
+        .iter()
+        .any(|key| *key != own_key);
+    let Some(text) = storage.get_item(&own_key).map_err(|_| StorageRefused)? else {
+        return Ok((None, has_other));
+    };
+    let fields: Vec<&str> = text.split('|').collect();
+    let [operation, action, revision] = fields.as_slice() else {
+        return Err(StorageRefused);
+    };
+    Ok((
+        Some(PendingTableAction {
+            account: account.to_owned(),
+            operation: (*operation).to_owned(),
+            action: PlacementAction::from_key(action).ok_or(StorageRefused)?,
+            revision: revision.parse().map_err(|_| StorageRefused)?,
+        }),
+        has_other,
+    ))
+}
 
 /// The tab's session storage is missing, refused the call, or held text that is not an attempt.
 struct StorageRefused;
@@ -825,6 +1130,8 @@ fn reply_messages(generation: u64, purpose: Purpose, reply: Reply) -> Vec<Msg> {
             refused("operation");
             vec![clock]
         }
+        // The report of a drawn step is settled by the runtime, never by the model.
+        (Purpose::Seen, _) => Vec::new(),
         (Purpose::Reply, reply) => vec![clock, Msg::Replied { generation, reply }],
     }
 }
@@ -898,28 +1205,37 @@ fn copy_text(window: &Window, text: &str) {
     }
 }
 
-/// Downloads a generated text file through a temporary object URL and anchor.
-fn download_text(window: &Window, filename: &str, content: &str) {
+/// Hands a text file to the browser through a temporary object URL and anchor. The browser reports
+/// nothing back about the download itself: `true` means the link was prepared and clicked, not that a
+/// file was saved.
+fn download_text(window: &Window, filename: &str, content: &str) -> bool {
     let parts = js_sys::Array::new();
     parts.push(&JsValue::from_str(content));
     let Ok(blob) = web_sys::Blob::new_with_str_sequence(&parts) else {
         refused("download");
-        return;
+        return false;
     };
     let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
         refused("download");
-        return;
+        return false;
     };
-    if let Some(anchor) = window
+    let anchor = window
         .document()
         .and_then(|document| document.create_element("a").ok())
-        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
-    {
-        let _ = anchor.set_attribute("href", &url);
-        let _ = anchor.set_attribute("download", filename);
-        anchor.click();
+        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
+    let is_started = anchor.is_some_and(|anchor| {
+        let is_prepared = anchor.set_attribute("href", &url).is_ok()
+            && anchor.set_attribute("download", filename).is_ok();
+        if is_prepared {
+            anchor.click();
+        }
+        is_prepared
+    });
+    if !is_started {
+        refused("download");
     }
     let _ = web_sys::Url::revoke_object_url(&url);
+    is_started
 }
 
 fn read_location(window: &Window) -> Location {
@@ -942,6 +1258,9 @@ fn read_location(window: &Window) -> Location {
 fn location_key(location: &Location) -> String {
     format!("{}?{}", location.path, location.query)
 }
+
+/// The `sessionStorage` key that keeps the language chosen by `?lang=` for the browser session.
+const LANGUAGE_KEY: &str = "df-language";
 
 struct BrowserHost {
     window: Window,
@@ -975,7 +1294,28 @@ impl Host for BrowserHost {
         }));
     }
 
-    fn start_router(&mut self, started: Msg) {
+    fn stored_language(&self) -> Option<crate::copy::Lang> {
+        self.window
+            .session_storage()
+            .ok()
+            .flatten()
+            .and_then(|storage| storage.get_item(LANGUAGE_KEY).ok().flatten())
+            .and_then(|code| crate::copy::Lang::from_code(&code))
+    }
+
+    fn remember_language(&mut self, language: crate::copy::Lang) {
+        let kept = self
+            .window
+            .session_storage()
+            .ok()
+            .flatten()
+            .is_some_and(|storage| storage.set_item(LANGUAGE_KEY, language.code()).is_ok());
+        if !kept {
+            refused("language");
+        }
+    }
+
+    fn start_router(&mut self, started: Msg, language: crate::copy::Lang) {
         if let Msg::Started { route, .. } = &started {
             console::info_1(&JsValue::from_str(&diagnostics::line(Log::Booted {
                 route: route.name(),
@@ -993,6 +1333,7 @@ impl Host for BrowserHost {
         match App::start(self.window.clone(), document, mount) {
             Ok(app) => {
                 APP.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&app)));
+                app.dispatch(Msg::LanguageChosen(language));
                 app.dispatch(started);
             }
             Err(_) => refused("listener"),
@@ -1000,8 +1341,17 @@ impl Host for BrowserHost {
     }
 }
 
+/// The browser's UTC offset (minutes east) for one instant, so daylight saving is right for every
+/// date shown or asked for, not just for today.
+fn browser_offset_east_at(at_ms: u64) -> i32 {
+    // `getTimezoneOffset` is minutes west of UTC and a whole number.
+    (-Date::new(&JsValue::from_f64(at_ms as f64)).get_timezone_offset()).round() as i32
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
+    crate::money::set_offset_provider(browser_offset_east_at);
+
     let Some(window) = web_sys::window() else {
         refused("window");
         return;

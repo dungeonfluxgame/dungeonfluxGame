@@ -35,6 +35,9 @@ mod sim_fs;
 #[cfg(test)]
 pub(crate) mod conformance_tests;
 
+#[cfg(test)]
+mod world_tests;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
@@ -226,8 +229,9 @@ impl Checkpoint {
         &self.segments
     }
 
-    /// Whether a store may write this: at most 64 segments of valid names and 256 MiB, and an
-    /// `engine` segment that decodes and carries the checkpoint's commit. A `Committed`
+    /// Whether a store may write this: at most 64 segments of valid names and 256 MiB, an
+    /// `engine` segment that decodes and carries the checkpoint's commit, and world segments (F2)
+    /// that decode as the world document. A `Committed`
     /// checkpoint therefore always opens.
     pub fn validate(&self) -> Result<(), CheckpointError> {
         if self.segments.len() > MAXIMUM_SEGMENTS {
@@ -247,7 +251,10 @@ impl Checkpoint {
             .segments
             .get(ENGINE_SEGMENT)
             .ok_or(CheckpointError::MissingEngine)?;
-        format::check_engine(engine, self.commit)
+        format::check_engine(engine, self.commit)?;
+        crate::world::document::WorldDocument::from_segments(&self.segments)
+            .map_err(|_| CheckpointError::WorldUndecodable)?;
+        Ok(())
     }
 }
 
@@ -260,6 +267,10 @@ pub enum CheckpointError {
     InvalidSegmentName,
     MissingEngine,
     EngineUndecodable,
+    /// The world document cannot be written as segments.
+    WorldUnencodable,
+    /// A `world_*` segment is not the shape this build reads.
+    WorldUndecodable,
     /// The engine payload names another commit than the checkpoint.
     CommitMismatch,
     /// The commit id is not above the head's: ids only grow.
@@ -277,6 +288,8 @@ impl CheckpointError {
             Self::InvalidSegmentName => "invalid_segment_name",
             Self::MissingEngine => "missing_engine",
             Self::EngineUndecodable => "engine_undecodable",
+            Self::WorldUnencodable => "world_unencodable",
+            Self::WorldUndecodable => "world_undecodable",
             Self::CommitMismatch => "commit_mismatch",
             Self::CommitNotAfterParent => "commit_not_after_parent",
             Self::CounterExhausted => "counter_exhausted",

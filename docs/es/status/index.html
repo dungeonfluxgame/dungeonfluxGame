@@ -16,7 +16,7 @@
 <meta property="og:title" content="Estado del servicio DungeonFlux y avisos de incidentes">
 <meta property="og:description" content="Descubre qué informará la página de estado de DungeonFlux: disponibilidad del servicio, interrupciones de la partida, mantenimiento y problemas de pagos o crédito.">
 <meta property="og:url" content="https://dungeonfluxdnd.com/es/status/">
-<meta property="og:image" content="https://dungeonfluxdnd.com/assets/og-default.jpg">
+<meta data-df-asset="og-default" property="og:image" content="https://dungeonfluxdnd.com/assets/og-default.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Un grupo de aventureros fantásticos se reúne junto a una fogata bajo el cielo estrellado">
@@ -27,19 +27,19 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Estado del servicio DungeonFlux y avisos de incidentes">
 <meta name="twitter:description" content="Descubre qué informará la página de estado de DungeonFlux: disponibilidad del servicio, interrupciones de la partida, mantenimiento y problemas de pagos o crédito.">
-<meta name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-default.jpg">
+<meta data-df-asset="og-default" name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-default.jpg">
 <meta name="twitter:image:alt" content="Un grupo de aventureros fantásticos se reúne junto a una fogata bajo el cielo estrellado">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Inicio", "item": "https://dungeonfluxdnd.com/es/"}, {"@type": "ListItem", "position": 2, "name": "Estado del servicio DungeonFlux y avisos de incidentes", "item": "https://dungeonfluxdnd.com/es/status/"}]}</script>
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <meta name="theme-color" content="#000000">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="inner">
@@ -49,25 +49,38 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark mark-small" href="../" aria-label="DungeonFlux, inicio"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
-    <nav class="bar-nav" aria-label="Navegación principal">
+    <nav class="bar-nav bar-nav-wide" aria-label="Navegación principal">
       <span class="bar-nav-links">
         <a href="../how-it-works/">C&oacute;mo funciona</a>
         <a href="../pricing/">Precios</a>
         <a href="../rules/">Reglas</a>
         <a href="../help/">Ayuda</a>
       </span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in">Iniciar sesi&oacute;n</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Entrar<small>Pr&oacute;ximamente</small></span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Crear una cuenta gratis</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registro<small>Pr&oacute;ximamente</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=es">Iniciar sesi&oacute;n</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Entrar<small>Pr&oacute;ximamente</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=es">Crear una cuenta gratis</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registro<small>Pr&oacute;ximamente</small></span>
       <details class="language-switcher"><summary aria-label="Idioma: Español">Español</summary><div class="language-options"><ul><li><a href="/status/" lang="en">English</a></li><li><a href="/es/status/" lang="es" aria-current="page">Español</a></li><li><a href="/de/status/" lang="de">Deutsch</a></li><li><a href="/fr/status/" lang="fr">Français</a></li></ul></div></details>
     </nav>
+    <details class="menu"><summary class="nav-burger"><i></i>Men&uacute;</summary>
+    <nav class="bar-nav bar-nav-menu" aria-label="Navegación principal">
+      <span class="bar-nav-links">
+        <a href="../how-it-works/">C&oacute;mo funciona</a>
+        <a href="../pricing/">Precios</a>
+        <a href="../rules/">Reglas</a>
+        <a href="../help/">Ayuda</a>
+      </span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=es">Iniciar sesi&oacute;n</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Entrar<small>Pr&oacute;ximamente</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=es">Crear una cuenta gratis</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registro<small>Pr&oacute;ximamente</small></span>
+      <details class="language-switcher"><summary aria-label="Idioma: Español">Español</summary><div class="language-options"><ul><li><a href="/status/" lang="en">English</a></li><li><a href="/es/status/" lang="es" aria-current="page">Español</a></li><li><a href="/de/status/" lang="de">Deutsch</a></li><li><a href="/fr/status/" lang="fr">Français</a></li></ul></div></details>
+    </nav>
+    </details>
   </div>
 </header>
 
 <section class="page-head" aria-labelledby="page-h">
-  <img class="page-head-art" src="/assets/battlemap-harbor-docks-moonlit.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
+  <img data-df-asset="battlemap-harbor-docks-moonlit" class="page-head-art" src="/assets/battlemap-harbor-docks-moonlit.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
   <div class="wrap">
     <h1 id="page-h">Estado del servicio</h1>
-    <p class="page-lede">Aquí aparecerá el estado del servicio cuando comience el programa piloto alojado.</p>
+    <p class="page-lede">Si el juego se detiene, empieza aquí. Todavía no hay un estado en directo conectado.</p>
   </div>
 </section>
 
@@ -75,21 +88,37 @@
 <div class="page-body">
   <div class="wrap">
     <div class="status-box">
-      <h2>El estado en tiempo real a&uacute;n no est&aacute; conectado</h2>
-      <p>Todavía no hay un servicio alojado que supervisar, así que esta página no tiene novedades. Eso no significa que todo funcione ni que haya algún problema.</p>
-      <!-- TODO(owner): replace this placeholder with the live status source when monitoring and the public status endpoint exist. -->
+      <h2>Estado del servicio y soporte</h2>
+      <p>Todavía no hay un estado en directo, así que esta página no puede decirte si el servicio funciona. No significa que todo funcione ni que algo falle. Si algo parece ir mal, los pasos siguientes son la vía más rápida y el soporte puede revisar tu mesa.</p>
     </div>
+    <section class="section-block" aria-labelledby="stop-h">
+      <h2 id="stop-h">Si la partida se detiene</h2>
+      <div class="prose">
+        <ol>
+          <li>Vuelve a cargar la página en tu teléfono. Tu asiento y tu progreso están guardados, y al iniciar sesión de nuevo vuelves a la partida.</li>
+          <li>Si el televisor se queda en negro, abre otra vez el enlace del televisor desde tu mesa.</li>
+          <li>Si la narración, las voces o las imágenes se detienen, la partida sigue con el arte ya mostrado o se pausa. Espera un minuto y vuelve a cargar.</li>
+          <li>Si sigue atascada, escribe al soporte con el código de sala y la hora a la que ocurrió.</li>
+        </ol>
+        <p><a href="../help/">Ver la p&aacute;gina de ayuda completa</a></p>
+      </div>
+    </section>
+    <section class="section-block" aria-labelledby="contact-h">
+      <h2 id="contact-h">Contactar con soporte</h2>
+      <div class="prose">
+        <p>Escribe a <a href="mailto:support@dungeonfluxdnd.com">support@dungeonfluxdnd.com</a> sobre tu mesa, tu cuenta, la facturación o la privacidad. Respondemos en dos días hábiles.</p>
+      </div>
+    </section>
     <section class="section-block" aria-labelledby="show-h">
-      <h2 id="show-h">Qu&eacute; mostrará esta p&aacute;gina</h2>
+      <h2 id="show-h">Qué mostrará esta página</h2>
       <div class="prose">
         <ul>
-          <li>Si las mesas pueden iniciar y reanudar partidas.</li>
+          <li>Si las mesas pueden empezar y reanudarse.</li>
           <li>Problemas con un servicio de IA que pausen la narración, las voces o las imágenes.</li>
-          <li>Problemas con los pagos o el crédito.</li>
+          <li>Problemas con pagos o crédito.</li>
           <li>Mantenimiento programado.</li>
         </ul>
-        <p>Cada incidente incluirá la hora de inicio, los servicios afectados y si se cobró a alguien durante ese período. No ofrecemos una garantía de disponibilidad para el programa piloto.</p>
-        <p>Mientras tanto, la <a href="../help/">p&aacute;gina de ayuda</a> explica qué hacer si se interrumpe la partida.</p>
+        <p>De cada incidencia indicará la hora de inicio, qué afecta y si se cobró algo durante ella. No publicamos una garantía de disponibilidad para el piloto.</p>
       </div>
     </section>
   </div>

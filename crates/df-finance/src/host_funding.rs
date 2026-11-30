@@ -442,18 +442,32 @@ async fn close_with(
         &[&session.as_bytes().as_slice()],
     )
     .await?;
-    let allocation = stable_id(session, b"allocation");
-    let payers = tx.query_opt(
-        "SELECT payer_account_id FROM finance.allocation WHERE session_id=$1 AND allocation_id=$2",
-        &[&session.as_bytes().as_slice(), &allocation.as_slice()]).await?;
-    if let Some(row) = payers {
-        let payer = PayerId::from_array(
-            row.try_get::<_, Vec<u8>>(0)?
-                .try_into()
-                .map_err(|_| invalid())?,
-        );
+    // Every allocation of the table is released in this close, not only the host's own: a
+    // contributor who put credit in is never left with it allocated to an ended table. The host's
+    // allocation keeps its original operation and entry ids, so a close replayed from before this
+    // change finds what it posted; the others get ids of their own, in payer order.
+    let host_allocation = stable_id(session, b"allocation");
+    let allocations = tx
+        .query(
+            "SELECT payer_account_id, allocation_id FROM finance.allocation \
+              WHERE session_id=$1 ORDER BY payer_account_id",
+            &[&session.as_bytes().as_slice()],
+        )
+        .await?;
+    for row in allocations {
+        let payer_bytes: Vec<u8> = row.try_get(0)?;
+        let allocation_id: Vec<u8> = row.try_get(1)?;
+        let payer = PayerId::from_array(payer_bytes.clone().try_into().map_err(|_| invalid())?);
+        let namespace = |name: &[u8]| {
+            if allocation_id.as_slice() == host_allocation.as_slice() {
+                name.to_vec()
+            } else {
+                [name, payer_bytes.as_slice()].concat()
+            }
+        };
         lock(&tx, session, payer).await?;
-        let operation = OperationKey::from_array(stable_id(session, b"close-operation"));
+        let operation =
+            OperationKey::from_array(stable_id(session, &namespace(b"close-operation")));
         let raw = snapshot(
             &tx,
             "withdrawal",
@@ -468,8 +482,8 @@ async fn close_with(
             && let Some(plan) = plan_withdrawal(
                 &state,
                 &WithdrawRequest {
-                    event_id: EventId::from_array(stable_id(session, b"close")),
-                    entry_id: EntryId::from_array(stable_id(session, b"close-entry")),
+                    event_id: EventId::from_array(stable_id(session, &namespace(b"close"))),
+                    entry_id: EntryId::from_array(stable_id(session, &namespace(b"close-entry"))),
                     operation,
                     now_ms,
                 },

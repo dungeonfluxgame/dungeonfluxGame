@@ -15,10 +15,11 @@ use super::{
     admin, auth, campaign, customer,
     guard::{MAXIMUM_BODY_BYTES, api_headers},
     oauth,
-    ports::Ports,
+    ports::{Ports, TablePlacement},
     session,
     state::AppApiState,
     static_files::router_for_bundle,
+    table,
 };
 
 fn account_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiState<S, M, P>> {
@@ -100,6 +101,10 @@ fn account_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiS
         .route(
             "/app/api/settings/export",
             post(customer::request_export::<S, M, P>),
+        )
+        .route(
+            "/app/api/settings/export/download",
+            post(customer::download_export::<S, M, P>),
         )
         .route(
             "/app/api/settings/sessions/revoke",
@@ -224,7 +229,16 @@ fn session_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiS
     Router::new()
         .route(
             "/app/api/sessions/{session_id}/game",
-            get(campaign::game::<S, M, P>),
+            get(table::game::<S, M, P>).layer(middleware::from_fn(table::read_deadline)),
+        )
+        .route(
+            "/app/api/sessions/{session_id}/open-table",
+            post(table::open_table::<S, M, P>).layer(middleware::from_fn(table::action_deadline)),
+        )
+        .route(
+            "/app/api/sessions/{session_id}/restart",
+            post(table::restart_table::<S, M, P>)
+                .layer(middleware::from_fn(table::action_deadline)),
         )
         .route(
             "/app/api/sessions/{session_id}/lobby",
@@ -232,7 +246,7 @@ fn session_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiS
         )
         .route(
             "/app/api/sessions/{session_id}/lobby/start",
-            post(campaign::start_session::<S, M, P>),
+            post(table::lobby_start_disabled::<S, M, P>),
         )
         .route(
             "/app/api/sessions/{session_id}/lobby/funding/consent",
@@ -274,7 +288,7 @@ fn join_and_display_routes<S: AccountStore, M: EmailSender, P: Ports>()
 pub fn api_router<S: AccountStore, M: EmailSender, P: Ports>(
     state: AppApiState<S, M, P>,
 ) -> Router {
-    account_routes::<S, M, P>()
+    let routes = account_routes::<S, M, P>()
         .route(
             "/app/api/{*missing}",
             any(|| async {
@@ -284,7 +298,18 @@ pub fn api_router<S: AccountStore, M: EmailSender, P: Ports>(
         .merge(admin_routes::<S, M, P>())
         .merge(campaign_routes::<S, M, P>())
         .merge(session_routes::<S, M, P>())
-        .merge(join_and_display_routes::<S, M, P>())
+        .merge(join_and_display_routes::<S, M, P>());
+    // The acknowledgement exists only for a placement that waits for it (a preview's); on any
+    // other the path is an unknown one.
+    let routes = if state.ports.placement().observes_display() {
+        routes.route(
+            "/app/api/sessions/{session_id}/seen",
+            post(table::table_seen::<S, M, P>),
+        )
+    } else {
+        routes
+    };
+    routes
         .layer(DefaultBodyLimit::max(MAXIMUM_BODY_BYTES))
         .layer(middleware::from_fn(api_headers))
         .with_state(state)

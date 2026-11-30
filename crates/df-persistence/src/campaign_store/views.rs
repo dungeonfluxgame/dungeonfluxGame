@@ -80,6 +80,31 @@ pub(super) async fn dashboard_campaigns(
         .collect()
 }
 
+pub(super) async fn campaign_name(
+    pool: &Pool,
+    account: AccountId,
+    campaign: CampaignId,
+) -> StoreResult<Option<String>> {
+    let rows = pool
+        .read(
+            concat!(
+                "SELECT name FROM campaigns.campaign ",
+                "WHERE campaign_id = $1 AND status IN ('active', 'archived') ",
+                "AND EXISTS (SELECT 1 FROM campaigns.campaign_member a ",
+                "WHERE a.campaign_id = campaigns.campaign.campaign_id AND a.account_id = $2 ",
+                "AND a.status = 'active')"
+            ),
+            &[
+                &campaign.as_bytes().as_slice(),
+                &account.as_bytes().as_slice(),
+            ],
+        )
+        .await?;
+    rows.first()
+        .map(|row| row.try_get::<_, String>(0).map_err(invalid))
+        .transpose()
+}
+
 pub(super) async fn campaign_overview(
     pool: &Pool,
     account: AccountId,

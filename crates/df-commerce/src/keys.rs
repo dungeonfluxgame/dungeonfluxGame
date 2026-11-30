@@ -48,6 +48,13 @@ impl Keys {
         self.key(AccountCode::PurchasedFrozen).lot(lot)
     }
 
+    /// `purchased_held_back` of a payer's lot: freed credit that is not spendable.
+    pub fn held_back(&self, payer: PayerId, lot: LotId) -> AccountKey {
+        self.key(AccountCode::PurchasedHeldBack)
+            .payer(payer)
+            .lot(lot)
+    }
+
     pub fn clearing(&self, processor: &str) -> AccountKey {
         self.key(AccountCode::ProcessorClearing)
             .processor(processor)

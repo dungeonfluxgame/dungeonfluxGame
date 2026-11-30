@@ -15,6 +15,9 @@ struct Recorder {
     location: Location,
     calls: Vec<Call>,
     started: Option<Msg>,
+    language: Lang,
+    stored: Option<Lang>,
+    remembered: Option<Lang>,
 }
 
 impl Recorder {
@@ -27,6 +30,9 @@ impl Recorder {
             },
             calls: Vec::new(),
             started: None,
+            language: Lang::En,
+            stored: None,
+            remembered: None,
         }
     }
 }
@@ -48,9 +54,18 @@ impl Host for Recorder {
         self.calls.push(Call::InstallPanicHook);
     }
 
-    fn start_router(&mut self, started: Msg) {
+    fn start_router(&mut self, started: Msg, language: Lang) {
         self.calls.push(Call::StartRouter);
         self.started = Some(started);
+        self.language = language;
+    }
+
+    fn stored_language(&self) -> Option<Lang> {
+        self.stored
+    }
+
+    fn remember_language(&mut self, language: Lang) {
+        self.remembered = Some(language);
     }
 }
 
@@ -172,4 +187,36 @@ fn the_model_never_formats_a_token_into_a_log_line_when_a_page_starts_with_one()
         })
         .contains("0a1b2c3d")
     );
+}
+
+#[test]
+fn lang_on_the_address_chooses_the_language_and_is_kept_for_the_session() {
+    let mut host = Recorder::at("/app/sign-in", "lang=es", "");
+    boot(&mut host);
+    assert_eq!(host.language, Lang::Es);
+    assert_eq!(host.remembered, Some(Lang::Es));
+
+    // Later in the session the address has no `lang`: the kept one is used and nothing is rewritten.
+    let mut later = Recorder::at("/app/sign-in", "", "");
+    later.stored = Some(Lang::De);
+    boot(&mut later);
+    assert_eq!(later.language, Lang::De);
+    assert_eq!(later.remembered, None);
+
+    // A language the app does not have is ignored (English, nothing kept).
+    let mut unknown = Recorder::at("/app/sign-up", "lang=xx", "");
+    boot(&mut unknown);
+    assert_eq!(unknown.language, Lang::En);
+    assert_eq!(unknown.remembered, None);
+}
+
+#[test]
+fn language_codes_accept_regions_and_any_case() {
+    assert_eq!(Lang::from_code("FR"), Some(Lang::Fr));
+    assert_eq!(Lang::from_code("es-MX"), Some(Lang::Es));
+    assert_eq!(Lang::from_code("de_AT"), Some(Lang::De));
+    assert_eq!(Lang::from_code("en"), Some(Lang::En));
+    assert_eq!(Lang::from_code("pt"), None);
+    assert_eq!(Lang::from_query("welcome=1&lang=fr&x=2"), Some(Lang::Fr));
+    assert_eq!(Lang::from_query("language=fr"), None);
 }

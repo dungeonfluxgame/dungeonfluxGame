@@ -1,6 +1,64 @@
 //! Every sentence the app shows about an outcome: what happened and what to do next (plan 11; the
 //! UX clarity bar). One table per closed set, so a new error code or refusal cannot ship silent.
 
+mod auth_locale;
+pub use auth_locale::{AuthText, auth, sent_to};
+
+/// The language of the sign-in screens: the public site's, chosen by `?lang=` on the address and
+/// kept for the browser session. English is the source and the default.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Lang {
+    /// English: the source language and the default.
+    #[default]
+    En,
+    /// Spanish.
+    Es,
+    /// German.
+    De,
+    /// French.
+    Fr,
+}
+
+impl Lang {
+    /// Position in a `[English, Spanish, German, French]` table.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::En => 0,
+            Self::Es => 1,
+            Self::De => 2,
+            Self::Fr => 3,
+        }
+    }
+
+    /// The code written on the address and in `<html lang>`.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Es => "es",
+            Self::De => "de",
+            Self::Fr => "fr",
+        }
+    }
+
+    /// `es`, `de`, `fr` or `en` (any case, and a region such as `es-MX` counts as its language).
+    pub fn from_code(code: &str) -> Option<Self> {
+        let language = code.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+        [Self::En, Self::Es, Self::De, Self::Fr]
+            .into_iter()
+            .find(|lang| lang.code() == language)
+    }
+
+    /// The language a query string (`a=1&lang=es`, without the `?`) asks for, if it asks for one
+    /// the app has.
+    pub fn from_query(query: &str) -> Option<Self> {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(name, _)| *name == "lang")
+            .and_then(|(_, value)| Self::from_code(value))
+    }
+}
+
 use crate::{
     state::{AdminScreen, Field, Model, Screen},
     wire::{
@@ -8,8 +66,35 @@ use crate::{
         LineStatus, OperatorCapability, PacePreset, ProviderHealth, Quantity, ReconciliationKind,
         Refusal, ReviewFlag, StatementCategory,
     },
-    wire_campaign::{CampaignRole, Reason, StartBlocker},
+    wire_campaign::{
+        CampaignRole, PlacementFailureKey, Reason, StartBlocker, StartReasonKey, StartStage,
+    },
 };
+
+/// Whether a screen is one of the translated ones (sign-in, sign-up, verification, reset and
+/// signed-out). Everything after sign-in is English.
+pub const fn is_localized(screen: &Screen) -> bool {
+    matches!(
+        screen,
+        Screen::SignUp(_)
+            | Screen::SignIn(_)
+            | Screen::VerifyPending(_)
+            | Screen::VerifyConfirm(_)
+            | Screen::Forgot(_)
+            | Screen::Reset(_)
+            | Screen::SignedOut
+    )
+}
+
+/// The language the page is in right now: the chosen one on a translated screen, English on every
+/// other (the signed-in site is not translated, and `<html lang>` must say so).
+pub fn page_language(screen: &Screen, chosen: Lang) -> Lang {
+    if is_localized(screen) {
+        chosen
+    } else {
+        Lang::En
+    }
+}
 
 /// What happened, and what the person can do about it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -236,6 +321,24 @@ pub fn refused_form_error(model: &Model) -> Option<ApiError> {
 
 /// The browser tab title for a screen.
 pub fn title(screen: &Screen) -> String {
+    title_in(screen, Lang::En)
+}
+
+/// The browser tab title in the language of the page (the translated screens only).
+pub fn title_in(screen: &Screen, lang: Lang) -> String {
+    let translated = match screen {
+        Screen::SignUp(_) => Some(AuthText::SignUpTitle),
+        Screen::SignIn(_) => Some(AuthText::SignIn),
+        Screen::VerifyPending(_) => Some(AuthText::CheckEmail),
+        Screen::VerifyConfirm(_) => Some(AuthText::VerifyTitle),
+        Screen::Forgot(_) => Some(AuthText::ResetTitle),
+        Screen::Reset(_) => Some(AuthText::ChoosePasswordTitle),
+        Screen::SignedOut => Some(AuthText::SignedOutTitle),
+        _ => None,
+    };
+    if let Some(text) = translated {
+        return format!("{} | DungeonFlux", auth(lang, text));
+    }
     let name = match screen {
         Screen::Integration(_) => "Integrations",
         Screen::Booting => "Loading",
@@ -251,11 +354,11 @@ pub fn title(screen: &Screen) -> String {
         Screen::Dashboard(_) => "Your tables",
         Screen::AddCredit(_) => "Add credit",
         Screen::CreditReturn(_) => "Payment status",
-        Screen::Funding(_) => "Table pace",
-        Screen::Statements(_) => "Statements",
-        Screen::PlaySessions(_) => "Play sessions",
+        Screen::Funding(_) => SPENDING_LIMITS_TITLE,
+        Screen::Statements(_) => "Credit",
+        Screen::PlaySessions(_) => PLAY_HISTORY_TITLE,
         Screen::Assets(_) => "Assets",
-        Screen::Settings(_) => "Account settings",
+        Screen::Settings(_) => ACCOUNT_TITLE,
         Screen::Campaign(_) => "Campaign",
         Screen::Lobby(_) => "Lobby",
         Screen::Play(_) => "Start your game",
@@ -352,10 +455,15 @@ pub const fn reason_problem(reason: Reason) -> Problem {
             "This table already has as many screens paired as it allows.",
             "Unpair one screen in the lobby, then show a new code on this one.",
         ),
-        Reason::StaleRevision => (
-            "Someone else changed this table just now.",
-            "Reload the page to see the latest, then try again.",
+        Reason::StaleRevision | Reason::NotOpenable | Reason::OperationReused => {
+            ("That has already changed.", "Showing the latest.")
+        }
+        Reason::NotManager => ("Only the host can do that.", "Ask the host."),
+        Reason::NotFunded => (
+            "There is not enough credit to open a table.",
+            "Add credit, then try again.",
         ),
+        Reason::IntentOpen => ("A change is in progress.", "This page updates by itself."),
         Reason::AccountClosing => (
             "This account is being closed.",
             "Sign in again to reopen it before joining or hosting tables.",
@@ -366,6 +474,50 @@ pub const fn reason_problem(reason: Reason) -> Problem {
         ),
     };
     Problem { what, fix }
+}
+
+/// What a customer is told when the table did not start.
+pub const fn table_failure(cause: PlacementFailureKey) -> &'static str {
+    match cause {
+        PlacementFailureKey::Capacity => "Every table is busy right now.",
+        PlacementFailureKey::NotFunded => "There is not enough credit to open a table.",
+        PlacementFailureKey::ProviderKeyMissing => {
+            "The game service is not ready. Please try again in a little while."
+        }
+        PlacementFailureKey::ReleaseProblem => "This adventure cannot start right now.",
+        PlacementFailureKey::StoreFault | PlacementFailureKey::StoreUnavailable => {
+            "The saved game could not be opened safely."
+        }
+        PlacementFailureKey::Unavailable => "Something went wrong starting the table.",
+    }
+}
+
+/// The step a starting table is in, in the customer's words.
+pub const fn start_stage(stage: StartStage) -> &'static str {
+    match stage {
+        StartStage::Placing => "Finding a place",
+        StartStage::Booting => "Starting the game",
+        StartStage::OpeningLobby => "Opening the lobby",
+        StartStage::PublishingRoute => "Connecting the screen",
+    }
+}
+
+/// Why the story could not start yet.
+pub const fn start_reason(reason: StartReasonKey) -> &'static str {
+    match reason {
+        StartReasonKey::NoAdventure => "No adventure is chosen.",
+        StartReasonKey::PackInvalid => "The adventure could not be read.",
+        StartReasonKey::HeroNotReady => "A hero is not ready.",
+        StartReasonKey::OpeningNotReady => "The opening scene is not ready.",
+        StartReasonKey::ProviderUnavailable => "The story service is busy.",
+        StartReasonKey::StoreUnavailable => "The saved game is not available.",
+        StartReasonKey::PreparedStale => "Something changed; the host can try again.",
+        StartReasonKey::AuthorityChanged => "The host changed; the new host can start.",
+        StartReasonKey::NotFunded => "There is not enough credit.",
+        StartReasonKey::FundingBusy => "Credit is being updated; try again in a moment.",
+        StartReasonKey::TableClosing => "The table is closing.",
+        StartReasonKey::PartyChanged => "The party changed; the host can try again.",
+    }
 }
 
 pub const fn start_blocker(blocker: StartBlocker) -> &'static str {
@@ -554,3 +706,72 @@ pub const fn asset_hold_name(state: crate::wire::AssetHoldState) -> &'static str
         crate::wire::AssetHoldState::Retained => "Kept for retention",
     }
 }
+
+/// The account page heading and tab title (the one page for profile, sign-in and security).
+pub const ACCOUNT_TITLE: &str = "Account";
+
+pub const DEVELOPER_TOKENS_INTRO: &str =
+    "Tokens let your own tools and integrations act for your account.";
+
+pub const CONTINUE_CAMPAIGN: &str = "Continue your campaign";
+pub const START_PLAYING: &str = "Start playing";
+pub const START_PLAYING_LEDE: &str =
+    "Pick an adventure below, press Play now, or join a friend's table with a room code.";
+pub const ADVENTURE_DISCLOSURE: &str =
+    "Each adventure opens a table. No credit is used until you approve the table's price.";
+pub const PLAY_NOW_EXPLAINED: &str = "Play now opens a table. Its price, spending limit and pace are shown first, and credit is used only after you approve them.";
+pub const NO_CAMPAIGNS_YET: &str =
+    "Your campaigns will appear here once you start or join a table.";
+
+pub const CREDIT_LEDE: &str = "Every charge and credit on your account, newest first.";
+pub const NO_STATEMENT_MATCHES: &str = "Nothing matches these filters.";
+pub const CSV_LOADED_ROWS_ONLY: &str =
+    "The file holds only the rows loaded above; press Show older first to include earlier ones.";
+
+pub const fn range_error(error: crate::state::RangeError) -> &'static str {
+    match error {
+        crate::state::RangeError::FromNotADate => "Choose a real date for From.",
+        crate::state::RangeError::ToNotADate => "Choose a real date for To.",
+        crate::state::RangeError::Reversed => "The From date must not be after the To date.",
+    }
+}
+
+pub const GOOGLE_FIRST: &str =
+    "Confirm with Google first (the Sign-in methods panel has the button), then come back here.";
+
+/// The play history page heading, tab title and navigation label: one name everywhere.
+pub const PLAY_HISTORY_TITLE: &str = "Play history";
+pub const NO_ASSETS_YET: &str =
+    "Nothing has been made yet. Pictures, music and video from your tables will appear here.";
+/// The spending-limits page: its heading and its tab in the Credit section.
+pub const SPENDING_LIMITS_TITLE: &str = "Spending limits";
+
+pub const fn asset_kind_plural(kind: crate::wire::AssetKind) -> &'static str {
+    match kind {
+        crate::wire::AssetKind::Portrait => "portraits",
+        crate::wire::AssetKind::Scene => "scene pictures",
+        crate::wire::AssetKind::Music => "music tracks",
+        crate::wire::AssetKind::Video => "videos",
+    }
+}
+
+/// The button that approves an open table's loaded quote and carries on to where play continues.
+pub fn approve_price(hourly: &str) -> String {
+    format!("Approve {hourly}/hour and continue")
+}
+
+pub const EXPORT_NOT_REQUESTED: &str = "No download requested yet.";
+pub const EXPORT_PREPARING: &str =
+    "We're preparing your download. This page checks by itself; you can stay here or come back.";
+/// Said once the automatic checks have all finished (or failed): it no longer claims to check.
+pub const EXPORT_PREPARING_STOPPED: &str =
+    "We're preparing your download. This page has stopped checking; press Check again.";
+/// Said when a status check could not reach the server: the page does not claim to be checking.
+pub const EXPORT_CHECK_FAILED: &str =
+    "We couldn't check the status of your download. Press Check again.";
+pub const EXPORT_READY: &str = "Your download is ready.";
+/// Said when the browser was asked to save the file. A page cannot see whether it did.
+pub const EXPORT_DOWNLOAD_TRIGGERED: &str =
+    "Your download should start now. If it didn't, try again.";
+pub const EXPORT_DOWNLOAD_REFUSED: &str =
+    "Your browser would not start the download. Check its download settings and try again.";

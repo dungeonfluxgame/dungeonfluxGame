@@ -11,6 +11,7 @@ mod admin;
 mod auth;
 mod campaign;
 mod customer;
+mod table;
 
 pub(super) fn anonymous() -> SessionView {
     SessionView {
@@ -27,6 +28,7 @@ pub(super) fn signed_in(is_verified: bool) -> SessionView {
         csrf: "csrf-member".to_owned(),
         account: Some(AccountView {
             email: "ana@example.test".to_owned(),
+            id: "00ab".to_owned(),
             display_name: Some("Ana".to_owned()),
             is_verified,
             operator: None,

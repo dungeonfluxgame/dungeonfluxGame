@@ -4,8 +4,8 @@ use df_account_app::{
     api::ProviderSwitch,
     wire::{
         AccountStats, ActionOutcome, BalanceView, ClosureBlocker, DisputeRow, FundingView,
-        LedgerEntry, OverviewView, PacePreset, ProviderRow, ReconciliationView, RefundableLot,
-        StatementFilter, StatementsView, TrialView,
+        InstantRange, LedgerEntry, LedgerKind, LineStatus, OverviewView, PacePreset, ProviderRow,
+        ReconciliationView, RefundableLot, StatementFilter, StatementsView, TrialView,
     },
 };
 use df_commerce::funding::TrialDecision;
@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 #[path = "finance_service.rs"]
 mod backend;
+#[path = "finance_customer.rs"]
+mod customer;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
 enum CustomerPace {
@@ -245,6 +247,9 @@ struct Inner {
     /// When the last attempt to open a replacement failed.
     reconnect_failed_at: std::sync::Mutex<Option<std::time::Instant>>,
     accounts: PostgresAccountStore,
+    /// The campaign owner, for the campaign names and table paces the credit pages show. Set once
+    /// at composition ([`Finance::connect_campaigns`]).
+    campaigns: std::sync::OnceLock<std::sync::Weak<crate::campaigns::Campaigns>>,
     /// Where the next worker pass continues (the last account of a full batch).
     trial_cursor: std::sync::Mutex<Option<AccountId>>,
 }
@@ -265,9 +270,16 @@ impl Finance {
                 reconnecting: tokio::sync::Mutex::new(()),
                 reconnect_failed_at: std::sync::Mutex::new(None),
                 accounts,
+                campaigns: std::sync::OnceLock::new(),
                 trial_cursor: std::sync::Mutex::default(),
             }),
         })
+    }
+
+    /// Gives the adapter the campaign owner it reads campaign names and table paces from, and
+    /// changes paces through. Called once at composition; a second call changes nothing.
+    pub(crate) fn connect_campaigns(&self, campaigns: &Arc<crate::campaigns::Campaigns>) {
+        let _ = self.inner.campaigns.set(Arc::downgrade(campaigns));
     }
 
     /// Lets the adapter open a new finance connection when the current one has closed (see
@@ -1033,54 +1045,73 @@ impl FinancePort for Finance {
 
     async fn funding(
         &self,
-        _account: AccountId,
-        _targets: &[FundingTarget],
+        account: AccountId,
+        targets: &[FundingTarget],
     ) -> PortResult<FundingView> {
-        crate::ports::unavailable("F")
+        self.funding_view(account, targets).await
     }
 
     async fn set_pace(
         &self,
-        _account: AccountId,
-        _campaign: CampaignId,
-        _preset: PacePreset,
-        _custom_ceiling_cents_per_hour: Option<u32>,
-        _operation: OperationId,
+        account: AccountId,
+        campaign: CampaignId,
+        preset: PacePreset,
+        custom_ceiling_cents_per_hour: Option<u32>,
+        operation: OperationId,
     ) -> PortResult<()> {
-        crate::ports::unavailable("F")
+        self.change_pace(
+            account,
+            campaign,
+            preset,
+            custom_ceiling_cents_per_hour,
+            operation,
+        )
+        .await
+    }
+
+    async fn allocation_replay(
+        &self,
+        account: AccountId,
+        session: SessionId,
+        operation: OperationId,
+        amount_cents: u32,
+    ) -> PortResult<AllocationReplay> {
+        self.replay_of_allocation(account, session, operation, amount_cents)
+            .await
     }
 
     async fn allocate(
         &self,
-        _account: AccountId,
-        _session: SessionId,
-        _amount_cents: u32,
-        _operation: OperationId,
+        account: AccountId,
+        session: SessionId,
+        amount_cents: u32,
+        operation: OperationId,
     ) -> PortResult<()> {
-        crate::ports::unavailable("F")
+        self.allocate_to_table(account, session, amount_cents, operation)
+            .await
     }
 
     async fn statements(
         &self,
-        _account: AccountId,
-        _cursor: Option<&str>,
+        account: AccountId,
+        cursor: Option<&str>,
     ) -> PortResult<StatementsView> {
-        crate::ports::unavailable("F")
+        self.statement_view(account, StatementFilter::All, &[], cursor)
+            .await
     }
 
     async fn statements_filtered(
         &self,
-        _account: AccountId,
-        _filter: StatementFilter,
-        _from_ms: Option<u64>,
-        _to_ms: Option<u64>,
-        _cursor: Option<&str>,
+        account: AccountId,
+        filter: StatementFilter,
+        ranges: &[InstantRange],
+        cursor: Option<&str>,
     ) -> PortResult<StatementsView> {
-        crate::ports::unavailable("F")
+        self.statement_view(account, filter, ranges, cursor).await
     }
 
-    async fn account_stats(&self, _account: AccountId, _now_ms: u64) -> PortResult<AccountStats> {
-        crate::ports::unavailable("F")
+    async fn account_stats(&self, account: AccountId, _now_ms: u64) -> PortResult<AccountStats> {
+        self.money_stats(account).await
     }
 
     async fn operator_account_totals(
@@ -1090,8 +1121,8 @@ impl FinancePort for Finance {
         crate::ports::unavailable("F")
     }
 
-    async fn closure_blockers(&self, _account: AccountId) -> PortResult<Vec<ClosureBlocker>> {
-        crate::ports::unavailable("F")
+    async fn closure_blockers(&self, account: AccountId) -> PortResult<Vec<ClosureBlocker>> {
+        self.money_closure_blockers(account).await
     }
 
     async fn operator_summary(&self) -> PortResult<FinanceSummary> {
@@ -1102,11 +1133,42 @@ impl FinancePort for Finance {
         crate::ports::unavailable("F")
     }
 
+    /// The operator's view of one account's open reviews (#1974): each external refund the
+    /// available credit could not cover shows as a pending refund line carrying its open
+    /// shortfall. The journal lines and the refundable lots are not read yet, so that list is
+    /// empty.
     async fn operator_ledger(
         &self,
-        _account: AccountId,
+        account: AccountId,
     ) -> PortResult<(Vec<LedgerEntry>, Vec<RefundableLot>)> {
-        crate::ports::unavailable("F")
+        let service = self.inner.service.lock().await;
+        let reviews = service
+            .open_account_reviews(PayerId::from_array(*account.as_bytes()))
+            .await
+            .map_err(|_| PortError::Unavailable)?;
+        let entries = reviews
+            .into_iter()
+            .map(|review| {
+                // A malformed row is refused, never shown with a wrapped or defaulted amount.
+                let open = review.open_micro_dollars().ok_or(PortError::Unavailable)?;
+                let at_ms =
+                    u64::try_from(review.raised_at_ms).map_err(|_| PortError::Unavailable)?;
+                Ok(LedgerEntry {
+                    entry_id: format!("review:{}:{}", review.processor, review.refund_ref),
+                    at_ms,
+                    kind: LedgerKind::Refund,
+                    campaign_name: None,
+                    retail_micro_dollars: open,
+                    table_fee_micro_dollars: 0,
+                    multiplier_permille: 1000,
+                    provider: Some(review.processor),
+                    provider_cost_micro_dollars: 0,
+                    price_version: String::new(),
+                    status: LineStatus::Pending,
+                })
+            })
+            .collect::<PortResult<Vec<_>>>()?;
+        Ok((entries, Vec::new()))
     }
 
     async fn refund(

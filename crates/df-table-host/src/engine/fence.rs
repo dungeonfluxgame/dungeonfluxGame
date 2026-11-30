@@ -118,6 +118,16 @@ impl FenceClaim {
         })
     }
 
+    /// The counters the work was built on, with the values it read.
+    pub fn expectations(&self) -> &[(FenceKey, u64)] {
+        &self.expect
+    }
+
+    /// The holds that would keep the work from being committed.
+    pub fn holds(&self) -> &[HoldKey] {
+        &self.holds
+    }
+
     /// The claim of work that depends on no fence: engine batches.
     pub fn none() -> Self {
         Self {

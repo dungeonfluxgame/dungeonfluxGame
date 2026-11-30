@@ -1325,7 +1325,7 @@ async fn parallel_wrong_codes_from_one_address_are_refused_at_once_and_a_right_o
 
 #[test]
 fn the_qr_code_of_a_join_link_is_a_square_of_modules() {
-    let qr = crate::seat::room::qr_modules("http://192.168.1.5:7880/play?code=ABC234")
+    let qr = df_qr::qr_modules("http://192.168.1.5:7880/play?code=ABC234")
         .expect("a link fits a QR code");
     assert!(qr.is_valid(), "{qr:?}");
     assert!(qr.width >= 21, "{}", qr.width);

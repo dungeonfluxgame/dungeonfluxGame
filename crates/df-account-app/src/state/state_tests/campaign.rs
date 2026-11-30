@@ -487,21 +487,24 @@ fn play_now_starts_with_one_request_and_reuses_its_operation_on_retry() {
 }
 
 #[test]
-fn play_now_goes_to_the_pre_game_launcher_once_started_and_to_the_session_otherwise() {
-    for (started, launcher) in [(true, true), (false, false)] {
+fn play_now_goes_to_the_table_page_unless_the_credit_needs_consent() {
+    for (blocked, to_play) in [(false, true), (true, false)] {
         let mut model = booted(Route::Dashboard, signed_in(true));
         issue(&mut model, OperationSlot::Primary, "play-once");
         click(&mut model, Intent::PlayNow);
+        let mut lobby = lobby_view(5, false);
+        if blocked {
+            lobby.start_blockers = vec![crate::wire_campaign::StartBlocker::FundingNotReady];
+        }
         let effects = deliver(
             &mut model,
             Reply::PlayNow(Ok(crate::wire_campaign::PlayNowView {
                 campaign_id: "0c".to_owned(),
-                game_unavailable: true,
-                lobby: lobby_view(5, started),
+                lobby,
             })),
         );
         assert_eq!(model.play_operation, Remote::Loading);
-        if launcher {
+        if to_play {
             assert!(matches!(model.screen, Screen::Play(_)));
             assert!(calls(&effects).contains(&&ApiCall::GameLaunch {
                 session_id: "5e".to_owned()
@@ -512,169 +515,76 @@ fn play_now_goes_to_the_pre_game_launcher_once_started_and_to_the_session_otherw
     }
 }
 
+fn blocked_lobby() -> LobbyView {
+    let mut lobby = lobby_view(5, false);
+    lobby.start_blockers = vec![crate::wire_campaign::StartBlocker::FundingNotReady];
+    lobby
+}
+
 #[test]
-fn a_start_goes_to_the_launcher_and_a_refused_or_blocked_start_stays_on_the_session() {
+fn consent_without_funding_blocker_goes_to_play() {
     let mut model = lobby_model();
-    click(&mut model, Intent::StartSession);
-    deliver(&mut model, Reply::Lobby(Ok(lobby_view(5, true))));
+    let mut blocked = blocked_lobby();
+    blocked.funding_note = FundingNote::HostCredit(host_quote());
+    deliver(&mut model, Reply::Lobby(Ok(blocked)));
+    issue(&mut model, OperationSlot::Primary, "op-consent");
+    model.update(Msg::Toggle(Field::FundingChoice, true));
+    // The host confirms credit use; the answer shows no funding blocker.
+    let sent = click(&mut model, Intent::Submit(Form::Action));
+    assert!(matches!(
+        first_call(&sent),
+        Some(ApiCall::ConsentHostFunding { .. })
+    ));
+    assert!(
+        matches!(model.screen, Screen::Lobby(_)),
+        "not before the answer"
+    );
+    let mut consented = lobby_view(5, false);
+    let mut quote = host_quote();
+    quote.consented_at_ms = Some(1);
+    quote.is_fundable = true;
+    consented.funding_note = FundingNote::HostCredit(quote);
+    let effects = deliver(&mut model, Reply::Lobby(Ok(consented)));
     assert!(matches!(model.screen, Screen::Play(_)));
-    for result in [
-        Ok(lobby_view(5, false)),
-        Err(ApiError::of(ErrorCode::Forbidden)),
-    ] {
-        let mut model = lobby_model();
-        click(&mut model, Intent::StartSession);
-        deliver(&mut model, Reply::Lobby(result));
-        assert!(matches!(model.screen, Screen::Lobby(_)));
-    }
-}
-
-fn launch_view(launcher_url: Option<&str>) -> crate::wire_campaign::GameLaunchView {
-    crate::wire_campaign::GameLaunchView {
-        session_id: "5e".to_owned(),
-        campaign_name: "The Drowned Lantern".to_owned(),
-        has_started: true,
-        can_manage: true,
-        launcher_url: launcher_url.map(str::to_owned),
-        poll_seconds: 3,
-    }
+    assert!(calls(&effects).contains(&&ApiCall::GameLaunch {
+        session_id: "5e".to_owned()
+    }));
 }
 
 #[test]
-fn the_launcher_does_not_keep_asking_about_a_session_that_has_not_started() {
+fn a_player_on_the_funding_lobby_goes_to_play_when_a_poll_shows_no_blocker() {
     let mut model = booted(
-        Route::Play {
+        Route::Lobby {
             session_id: "5e".to_owned(),
         },
         signed_in(true),
     );
-    let mut view = launch_view(None);
-    view.has_started = false;
-    let effects = deliver(&mut model, Reply::GameLaunch(Ok(view)));
-    assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::After { .. }))
-    );
+    let mut waiting = blocked_lobby();
+    waiting.can_manage = false;
+    deliver(&mut model, Reply::Lobby(Ok(waiting.clone())));
+    let again = model.update(Msg::TimerFired {
+        generation: model.generation,
+    });
+    assert!(first_call(&again).is_some());
+    deliver(&mut model, Reply::Lobby(Ok(waiting.clone())));
+    assert!(matches!(model.screen, Screen::Lobby(_)), "still blocked");
+    waiting.start_blockers.clear();
+    deliver(&mut model, Reply::Lobby(Ok(waiting)));
+    assert!(matches!(model.screen, Screen::Play(_)));
 }
 
 #[test]
-fn the_launcher_says_a_slow_start_is_slow_and_keeps_asking() {
-    let mut model = booted(
-        Route::Play {
-            session_id: "5e".to_owned(),
-        },
-        signed_in(true),
-    );
-    for _ in 0..crate::state::SLOW_START_POLLS {
-        let effects = deliver(&mut model, Reply::GameLaunch(Ok(launch_view(None))));
-        assert!(
-            effects
-                .iter()
-                .any(|effect| matches!(effect, Effect::After { .. }))
-        );
-    }
-    let Screen::Play(screen) = &model.screen else {
-        panic!("still on the launcher page");
-    };
-    assert_eq!(screen.waiting_polls, crate::state::SLOW_START_POLLS);
-    assert!(!screen.polling_timed_out);
-}
-
-#[test]
-fn the_launcher_asks_again_until_the_game_is_reachable_then_holds_still() {
-    let mut model = booted(
-        Route::Play {
-            session_id: "5e".to_owned(),
-        },
-        signed_in(true),
-    );
-    let waiting = deliver(&mut model, Reply::GameLaunch(Ok(launch_view(None))));
-    assert!(waiting.iter().any(|effect| matches!(
-        effect,
-        Effect::After {
-            delay_ms: 3_000,
-            ..
-        }
-    )));
-    let ready = deliver(
-        &mut model,
-        Reply::GameLaunch(Ok(launch_view(Some("http://127.0.0.1:8770/")))),
-    );
-    assert!(
-        !ready
-            .iter()
-            .any(|effect| matches!(effect, Effect::After { .. }))
-    );
-}
-
-#[test]
-fn the_launcher_doubles_poll_delay_to_thirty_seconds_and_stops_after_ten_minutes() {
-    let mut model = booted(
-        Route::Play {
-            session_id: "5e".to_owned(),
-        },
-        signed_in(true),
-    );
-    let expected_delays = [3_000, 6_000, 12_000, 24_000, 30_000];
-    for expected_delay_ms in expected_delays {
-        let effects = deliver(&mut model, Reply::GameLaunch(Ok(launch_view(None))));
-        assert!(effects.iter().any(|effect| matches!(
-            effect,
-            Effect::After { delay_ms, .. } if *delay_ms == expected_delay_ms
-        )));
-        let tick = model.update(Msg::TimerFired {
-            generation: model.generation,
-        });
-        assert!(tick.iter().any(|effect| matches!(
-            effect,
-            Effect::Api {
-                call: ApiCall::GameLaunch { .. },
-                ..
-            }
-        )));
-    }
-    loop {
-        let effects = deliver(&mut model, Reply::GameLaunch(Ok(launch_view(None))));
-        let delay_ms = effects.iter().find_map(|effect| match effect {
-            Effect::After { delay_ms, .. } => Some(*delay_ms),
-            _ => None,
-        });
-        let Some(delay_ms) = delay_ms else {
-            break;
-        };
-        assert!(delay_ms <= 30_000);
-        let tick = model.update(Msg::TimerFired {
-            generation: model.generation,
-        });
-        if matches!(&model.screen, Screen::Play(screen) if screen.waiting_elapsed_ms == crate::state::MAXIMUM_GAME_START_WAIT_MS)
-        {
-            assert!(tick.is_empty());
-            break;
-        }
-        assert!(tick.iter().any(|effect| matches!(
-            effect,
-            Effect::Api {
-                call: ApiCall::GameLaunch { .. },
-                ..
-            }
-        )));
-    }
-    let Screen::Play(screen) = &model.screen else {
-        panic!("still on the launcher page");
-    };
-    assert_eq!(
-        screen.waiting_elapsed_ms,
-        crate::state::MAXIMUM_GAME_START_WAIT_MS
-    );
-    assert!(screen.polling_timed_out);
+fn a_lobby_without_a_blocker_stays_on_the_lobby() {
+    let mut model = lobby_model();
+    deliver(&mut model, Reply::Lobby(Ok(lobby_view(5, false))));
+    assert!(matches!(model.screen, Screen::Lobby(_)));
 }
 
 #[test]
 fn a_lobby_action_does_not_start_a_second_polling_chain() {
     let mut model = lobby_model();
 
-    click(&mut model, Intent::StartSession);
+    click(&mut model, Intent::CancelLobby);
     let effects = deliver(&mut model, Reply::Lobby(Ok(lobby_view(5, false))));
 
     assert!(

@@ -146,6 +146,20 @@ fn post(address: &str, path: &str, body: &str) -> Option<(u16, String)> {
     Some((status, body.to_owned()))
 }
 
+fn get(address: &str, path: &str) -> Option<(u16, String)> {
+    let mut stream = TcpStream::connect(address).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .ok()?;
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    let status = answer.split(' ').nth(1)?.parse().ok()?;
+    let body = answer.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    Some((status, body.to_owned()))
+}
+
 fn join(address: &str, seat: u64) -> Option<(u16, String)> {
     let body = format!(r#"{{"input":{{"kind":"tap","seat":{seat},"action":"join"}}}}"#);
     post(address, "/dev/engine/input", &body)
@@ -249,8 +263,10 @@ fn a_garbage_head_ends_the_host_with_69_before_it_listens() {
     assert!(!host.listened(), "{:?}", host.seen);
 }
 
+/// F2 (#1957, the world's part): a host killed after it answered a change of the world, started
+/// again over the same store, serves the same world, and its first commit goes on from the head.
 #[test]
-fn a_restart_over_a_saved_table_is_refused_with_66_before_it_listens() {
+fn a_restart_over_a_saved_head_serves_the_world_that_was_answered_before_the_kill() {
     let directory = tempfile::TempDir::new().expect("a directory");
     let (store, scratch) = paths(directory.path());
     {
@@ -258,13 +274,41 @@ fn a_restart_over_a_saved_table_is_refused_with_66_before_it_listens() {
         let address = first.address();
         let (status, _) = join(&address, 1).expect("an answer");
         assert_eq!(status, 200);
+        let (status, body) =
+            post(&address, "/dev/world/names", r#"{"name":"Mara"}"#).expect("an answer");
+        assert_eq!((status, body.contains("Mara")), (200, true), "{body}");
+        let seed = r#"{"owner":"hero","kind":"character","items":[{"id":"rope","name":"rope",
+            "look":"a rope","count":3}]}"#;
+        let (status, body) = post(&address, "/dev/world/inventory/set", seed).expect("an answer");
+        assert_eq!(status, 200, "{body}");
         let _ = first.child.kill();
         let _ = first.child.wait();
     }
     let mut host = Host::start(&store, &scratch);
+    let address = host.address();
 
-    assert_eq!(host.exit_code(), Some(66), "{:?}", host.seen);
-    assert!(!host.listened(), "{:?}", host.seen);
+    let (status, names) = get(&address, "/dev/world/names").expect("an answer");
+    assert_eq!(status, 200);
+    assert!(names.contains("Mara"), "the name given is back: {names:?}");
+    let (status, owner) =
+        get(&address, "/dev/world/inventory/owner?owner=hero").expect("an answer");
+    assert_eq!(status, 200);
+    assert!(owner.contains("rope"), "the bag is back: {owner}");
+    let (status, _) = post(&address, "/dev/world/names", r#"{"name":"Aldric"}"#).expect("answer");
+    assert_eq!(
+        status, 200,
+        "the restarted host commits over the saved head"
+    );
+    let _ = host.child.kill();
+    let _ = host.child.wait();
+    let mut reopened = FileCommitStore::new(RealFs, store);
+    let OpenOutcome::At(head) = reopened.open().expect("the store reopens").outcome else {
+        panic!("a head");
+    };
+    assert!(
+        head.commit.get() >= 3,
+        "the head is the restarted run's commit"
+    );
 }
 
 #[test]

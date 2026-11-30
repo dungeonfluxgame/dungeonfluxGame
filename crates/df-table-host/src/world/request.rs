@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::inventory::ShopStock;
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
 use crate::io_cause::IoCause;
+use crate::world::book::WorldCommitError;
 
 /// The answer of a world route: its value, or why it was refused.
 pub type WorldReply<T> = DevReply<T, WorldError>;
@@ -135,16 +136,10 @@ pub enum WorldError {
     BibleInvalid {
         cause: BibleError,
     },
-    /// `world/state.json` could not be read.
-    StateUnreadable {
-        cause: IoCause,
-    },
-    /// `world/state.json` is not the state file.
-    StateInvalid {
-        cause: BodyError,
-    },
-    StateUnwritable {
-        cause: IoCause,
+    /// The change of the world was not saved with the table (nothing was changed); `cause` says
+    /// whether to try again.
+    NotSaved {
+        cause: WorldCommitError,
     },
     /// The place is not an id, or not in the bible.
     UnknownPlace {
@@ -159,6 +154,14 @@ pub enum WorldError {
     /// The active place has no such thing.
     UnknownThing {
         id: String,
+    },
+    /// A name given to a person has no letters in it.
+    EmptyName,
+    /// A quest's reward could not be paid to `hero` (`reason` is the inventory's key), so the
+    /// quest was not completed and nobody was paid.
+    PayoutRefused {
+        hero: String,
+        reason: String,
     },
     /// A walk's stage note names a place or a stage that is not an id.
     InvalidWalkStage {
@@ -194,10 +197,10 @@ impl WorldError {
             Self::InvalidQuery(_) => "invalid_query",
             Self::BibleUnreadable { .. } => "bible_unreadable",
             Self::BibleInvalid { .. } => "bible_invalid",
-            Self::StateUnreadable { .. } => "state_unreadable",
-            Self::StateInvalid { .. } => "state_invalid",
-            Self::StateUnwritable { .. } => "state_unwritable",
+            Self::NotSaved { .. } => "not_saved",
             Self::UnknownPlace { .. } => "unknown_place",
+            Self::EmptyName => "empty_name",
+            Self::PayoutRefused { .. } => "payout_refused",
             Self::PlaceInvalid { .. } => "place_invalid",
             Self::NotDesigned => "not_designed",
             Self::UnknownThing { .. } => "unknown_thing",
@@ -228,13 +231,14 @@ impl fmt::Display for WorldError {
                 write!(formatter, "world/bible.json could not be read: {cause}")
             }
             Self::BibleInvalid { cause } => write!(formatter, "world/bible.json: {cause}"),
-            Self::StateUnreadable { cause } => {
-                write!(formatter, "world/state.json could not be read: {cause}")
+            Self::NotSaved { cause } => {
+                write!(formatter, "the world change was not saved: {cause}")
             }
-            Self::StateInvalid { cause } => write!(formatter, "world/state.json: {cause}"),
-            Self::StateUnwritable { cause } => {
-                write!(formatter, "world/state.json could not be written: {cause}")
-            }
+            Self::EmptyName => formatter.write_str("a name given to a person must not be empty"),
+            Self::PayoutRefused { hero, reason } => write!(
+                formatter,
+                "the reward could not be paid to {hero} ({reason}): the quest is not completed"
+            ),
             Self::UnknownPlace { id } => {
                 write!(formatter, "the bible has no place {id:?} (see: world show)")
             }
@@ -269,6 +273,8 @@ impl RouteError for WorldError {
             Self::InvalidBody(_)
             | Self::InvalidQuery(_)
             | Self::InvalidWalkStage { .. }
+            | Self::EmptyName
+            | Self::PayoutRefused { .. }
             | Self::PlaceInvalid { .. }
             | Self::InvalidQuest { .. }
             | Self::InvalidRegion { .. } => StatusCode::BAD_REQUEST,
@@ -278,12 +284,10 @@ impl RouteError for WorldError {
             Self::NoActivePlace | Self::NotDesigned | Self::Quote { .. } | Self::NoQuestTaken => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
-            Self::BibleUnreadable { .. }
-            | Self::BibleInvalid { .. }
-            | Self::StateUnreadable { .. }
-            | Self::StateInvalid { .. }
-            | Self::StateUnwritable { .. }
-            | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::BibleUnreadable { .. } | Self::BibleInvalid { .. } | Self::Stopped => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+            Self::NotSaved { cause } => cause.status(),
         }
     }
 }

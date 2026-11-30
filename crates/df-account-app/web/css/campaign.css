@@ -111,3 +111,18 @@
   text-align: left;
   font-size: clamp(22px, 2.6vw, 36px);
 }
+
+/* The phone join QR code on the table page: a picture whose white background and four-module quiet
+   zone are in the image itself; pixelated so a scaled-up module stays a sharp square. */
+/* The join link carries a long signed address: it wraps inside the card on a phone. */
+.join-link {
+  overflow-wrap: anywhere;
+}
+
+.qr {
+  display: block;
+  width: min(100%, 20rem);
+  height: auto;
+  image-rendering: pixelated;
+  background: #fff;
+}

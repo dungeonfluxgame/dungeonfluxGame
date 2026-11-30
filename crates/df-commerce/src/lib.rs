@@ -24,6 +24,7 @@ pub mod external_refund;
 pub mod finance_ids;
 pub mod funding;
 pub mod funding_flows;
+pub mod hold_back;
 pub mod keys;
 pub mod ledger;
 pub mod lifecycle;

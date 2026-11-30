@@ -18,31 +18,40 @@ mod router;
 mod session;
 mod state;
 mod static_files;
+mod table;
 
 pub mod adventures;
 pub mod guard;
 pub mod ports;
+pub mod table_origin;
 
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod fakes;
 
 pub use router::{api_router, router};
-pub use state::AppApiState;
+pub use state::{AppApiState, DispatchScope, DispatchedWork, TableTasks};
 pub use static_files::router_for_bundle;
+pub use table_origin::{LinkRefusal, TableOrigin, TableOriginError};
 
 /// Composes the account API with its bundle for a server that supplies real service adapters.
+/// `table_origin` is where tables live (`TableOrigin::none()` until one is configured: then no
+/// table is ever shown ready). Also returns the table work the API runs, which the server ends
+/// at shutdown (`TableTasks::shutdown`).
 pub fn compose<S, M, P>(
     service: df_customer::CustomerService<S, M>,
     origin: crate::PortalOrigin,
     ports: std::sync::Arc<P>,
+    table_origin: TableOrigin,
     bundle_directory: impl Into<std::path::PathBuf>,
-) -> axum::Router
+) -> (axum::Router, std::sync::Arc<TableTasks>)
 where
     S: df_customer::AccountStore,
     M: df_customer::EmailSender,
     P: ports::Ports,
 {
-    router(AppApiState::new(service, origin, ports), bundle_directory)
+    let state = AppApiState::new(service, origin, ports).with_table_origin(table_origin);
+    let tasks = state.table_tasks();
+    (router(state, bundle_directory), tasks)
 }
 
 #[cfg(test)]

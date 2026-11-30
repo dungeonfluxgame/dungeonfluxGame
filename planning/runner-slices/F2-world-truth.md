@@ -1,0 +1,93 @@
+# F2. World truth in the checkpoint (slice design note)
+
+Revision 1, 2026-11-30. Governs `planning/in-host-runner.md` A1 ("one store, one commit point"), A16's F2 row and the
+F2 slice of Part C, under `planning/coding-style.md`. One worker: `crates/df-table-host`. Builds on F1 (`CommitStore`,
+the committer, the owner's batch). #1957 (restore of a saved table) is open and not this slice.
+
+## 1. What moved into the checkpoint
+
+`WorldDocument` (`world/document.rs`) is the host truth of one campaign: the place and what the party did to it
+(`WorldState`: designed place, town, visited, kept, quests, region, notes), the inventories and memory books by owner,
+the gallery sidecars, the live state of each persona, and the names given. It is five content-addressed segments
+(`world_inventory`, `world_memory`, `world_names`, `world_persona`, `world_place`; JSON, `schema 1`, unknown fields
+refused) written with every checkpoint beside `engine`. A store written before F2 has none: that reads as an empty
+world. `Checkpoint::validate` refuses a `world_*` segment that does not decode, so a `Committed` checkpoint still always
+opens. The segments live in the campaign's store directory, so two campaigns on one data root share no name, persona
+state or memory (#1938).
+
+The typed modules keep their rules (`inventory::{apply_changes, transfer, purchase}`, `memory`, `store`, `persona::state`).
+Their stores no longer read or write files: a reader takes `WorldBook::snapshot()`, a change is planned over a snapshot
+and committed. The designer's `world/bible.json` stays a file (read fresh, never written by the host).
+
+## 2. Decisions the design left open
+
+1. **Plans run on the caller, the owner applies data.** A change is a `WorldDelta` (one write plus what the plan read);
+   the owner never runs game logic or a caller's closure (no `'static` closures over route arguments, no rules on the
+   owner thread). `apply` checks every expectation before it changes anything; a stale plan is `Conflict`, never half
+   applied. Each store kind keeps its existing write lock around plan-and-commit, so two changes of this host never plan
+   from one snapshot; the expectation is the defence for any other path, and the proof that two seats buying the last
+   item cannot both succeed.
+2. **One command, one group commit.** `Command::World` rides the mutation lane. The owner collects the world changes
+   waiting behind the first (policy count and slice), applies them in order to a copy, writes ONE checkpoint, publishes
+   to the book only after `Committed`, then answers each. Conflicts are answered at once and do not fail the others. A
+   change that leaves the document as it is needs no commit. `NotCommitted` answers every change of the batch and the
+   published world is as it was; the owner's backoff applies (`Busy`). Inputs and world changes are separate batches.
+3. **The book is the only seam.** `WorldBook` is held by `AppState` (`world_book()`); `start_dev_engine` hands it to the
+   owner (`Extras::with_world`) and the handle attaches it, adopting the document it held. An unattached book applies
+   deltas in memory (tests, a host with no engine): no file is written either way.
+4. **Errors are typed and replace the file errors.** `NotSaved { cause: WorldCommitError }` (and `StateNotSaved`)
+   replace `StoreUnreadable/Invalid/Unwritable` and `State*`: `Conflict` is 409, `Busy`, `NotCommitted` and `Unavailable`
+   are 503 (retry), `Rejected` is 500.
+5. **Names.** `DF_NAMES_GIVEN` was a file the command line appended to, across runs and campaigns. It is now
+   `GET|POST /dev/world/names` over the document; the generator's check reads the same set. `development/market-thread.sh`
+   still exports the variable; nothing reads it (S18's to drop).
+6. **Test seeding is parity.** `Running::write_asset("world/state.json" | "world/inventory/<o>.json" |
+   "persona-state/<id>.json" | "world/memory/owners/<o>.json", json)` commits the document the old file held: the same
+   JSON, because the typed documents are the same serde types. Tests that read those files read the snapshot and assert
+   the files are not written.
+
+## 3. Acceptance, as built
+
+| Line | Evidence |
+| --- | --- |
+| A trade under crash injection is whole or absent for every reader | `engine/commit/world_tests.rs`: crash at every operation of two commits, process crash and every power loss: the head's world is the empty, the stocked or the traded world, never a mixture, within the acknowledged range. `engine/world_tests.rs`: four reader threads see only the two whole states across 40 committed trades; a write the store refuses leaves the snapshot empty. |
+| Two seats buying the last item: one succeeds | `engine/world_tests.rs`: two planners from one snapshot, one `Ok`, one `Conflict`. `world/inventory` buys run under the inventory lock: the others plan from the new snapshot, where it is no longer stocked, and are refused `not_for_sale` (eight threads, one buyer). |
+| Two campaigns on one data root share nothing (#1938) | `engine/commit/world_tests.rs`: two stores under one root hold their own names, persona state and memory. Host tests assert no `world/state.json`, `world/inventory`, `world/memory` or `persona-state` is written to the shared playground. |
+| A1 cost gate | `owner_latency/world_gate_tests.rs` (Linux; run here with `--ignored`): 18 joins and 18 world changes at once on the real file store over a populated world. Windows run (NTFS fsync, 2026-11-30): inputs p95 30 ms, world changes p95 40 ms against the 400 ms budget. |
+| Parity: same documents | `world/document_tests.rs` and the host shape tests: the inventory, book, sidecar and index are the JSON the files held. |
+
+## 4. Round 2 (verdict `code1`): what changed
+
+- **Durability is the owner's or nothing.** `WorldBook::new()` refuses every change `Unavailable`; only an
+  attached owner (or the test-only `in_memory` book) takes one. The production host starts no engine yet, so its
+  world changes are refused with a typed error until a production owner is composed (S-slices). Dev: `--engine-store`
+  (the default of `development/playground.sh serve`).
+- **Restore.** `Owner::new` over a saved head decodes the head's world segments into the book and continues from the
+  head's commit id; `SavedTableUnsupported` is gone. The table itself still starts fresh (#1957's rest): its operation
+  results and dedup memory are not rebuilt, so a repeat of an operation committed before a restart runs again.
+- **Claims.** Seat changes (Buy, Bag use and drop) carry `EngineHandle::seat_claim` to the commit; the owner checks it when
+  the batch is collected and again at the handoff (`Withheld`, nothing changed).
+- **One snapshot** for the phone pages' bag, wares and shops (`bag_view_in`, `shop_view_in`, `inventory_in`).
+- **Offers** stay open until the settlement is committed (`WORLD deal_kept` on a save that did not happen).
+- **Quest completion and every payout are one delta** (`complete_and_pay`); a hero who cannot be paid refuses the
+  whole (`payout_refused`). A gallery's counter and sidecar are one delta after the picture is stored, with stale-plan
+  checks (`keep_gallery`).
+- **Decoder:** all five segments or none; owner ids, `Inventory::check`, `MemoryBook::check`, owner-equals-key,
+  persona id, indexes are checked at decode.
+- **Name collision is the judge's:** `collides_with` is an id the judge was offered, checked in code; no text comparison.
+- **World bible** is `PlaygroundFiles::world_bible` (`--world-bible`), the one configured place.
+- **Growth:** names and sheets are bounded; the document is copy-on-write with cached encoded segments; a world past
+  `MAXIMUM_WORLD_BYTES` refuses before any work.
+- **Index shape:** the inventory and memory segments carry the old `index`.
+
+## 5. Known gaps and owners
+
+- **Table restore (#1957).** Only the world and the commit counter are restored.
+- **Per-owner copy-on-write.** A memory or inventory change clones its whole part (all books, all inventories), not one
+  owner's; fine at the gate's size, the optimization pass owns it.
+- **Production owner.** None is composed in the production host; `run-gameplay.sh` launches the hosted demo server
+  (`df-transport-fixture --gameplay-demo`), which has no `--engine-store`, so it cannot exercise the file-backed owner.
+- **Linux gate.** The cost gate ran on Windows here; a Linux run is the coordinator's.
+- **Live check (not done: subagents start no servers).** On the dev host (`development/playground.sh serve`): buy from
+  two phones at once (one buys, one is refused), hold a seat then buy (refused, the TV unchanged), restart the host
+  and see the bag, the quest board and the names unchanged, and open the Shop page while another phone buys.

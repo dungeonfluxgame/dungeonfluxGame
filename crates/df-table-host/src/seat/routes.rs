@@ -46,6 +46,8 @@ use crate::dev_http::{read_body, reply};
 use crate::engine::request::AudienceSpec;
 use crate::observe::WallClock;
 use crate::state::AppState;
+use crate::world::InventoryError;
+use crate::world::book::WorldCommitError;
 
 #[cfg(feature = "dev-surfaces")]
 mod dev;
@@ -1193,7 +1195,26 @@ async fn buy(
         }
         .into());
     }
-    let bought = crate::world::inventory::buy(state, buyer, shop, item, qty).await?;
+    // The seat's claim is made now, before the awaits of the purchase, and checked again where
+    // the purchase is committed: a hold, a revocation or a pause that lands in between refuses
+    // it there, with nothing moved.
+    let seat = caller.seat();
+    let claim = match state.engine() {
+        Ok(engine) => Some(engine.seat_claim(seat).await.map_err(SeatError::from)?),
+        Err(_) => None,
+    };
+    let bought = match crate::world::inventory::buy(state, claim, buyer, shop, item, qty).await {
+        Ok(bought) => bought,
+        Err(InventoryError::NotSaved {
+            cause: WorldCommitError::Withheld,
+        }) => {
+            if let Ok(engine) = state.engine() {
+                table::withheld_gate(engine, seat, false).await?;
+            }
+            return Err(SeatError::NotApplied.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     Ok(BuyDone {
         item: bought.item,
         qty: bought.qty,

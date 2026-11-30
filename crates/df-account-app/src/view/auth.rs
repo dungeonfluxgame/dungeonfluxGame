@@ -1,10 +1,11 @@
 //! The free-play landing page and the sign-up, verification, sign-in and reset screens.
 
 use super::{
-    ButtonKind, InputKind, TextField, button, checkbox, error_summary, failed, form, heading, link,
-    page, submit_button, text_field,
+    ButtonKind, InputKind, TextField, button, checkbox, error_summary, failed, form, form_page,
+    heading, link, submit_button, text_field,
 };
 use crate::{
+    copy::{self, AuthText, Lang},
     node::{Node, el},
     route::Route,
     state::{
@@ -13,9 +14,6 @@ use crate::{
     },
     wire::VerifyOutcome,
 };
-
-const PASSWORD_HINT: &str =
-    "At least 12 characters. A short sentence you will remember works well.";
 
 pub(super) fn landing() -> Node {
     el("div")
@@ -107,52 +105,51 @@ fn step(title: &str, body: &str) -> Node {
 }
 
 pub(super) fn sign_up(form_state: &SignUpForm, model: &Model) -> Node {
+    let lang = model.language;
+    let t = |text: AuthText| copy::auth(lang, text);
     let error = form_state.submit.error();
     let body = match &form_state.operation {
         Remote::Failed(error) => failed(*error),
-        Remote::Loading | Remote::Ready(_) => form(Form::SignUp, "Create your account")
+        Remote::Loading | Remote::Ready(_) => form(Form::SignUp, t(AuthText::SignUpTitle))
             .child(error_summary(error))
             .child(text_field(
                 TextField {
                     field: Field::Email,
-                    label: "Email address",
+                    label: t(AuthText::EmailLabel),
                     value: &form_state.email,
                     kind: InputKind::Email,
                     autocomplete: "email",
-                    hint: Some("We send a link here to verify it."),
+                    hint: Some(t(AuthText::EmailHintSignUp)),
                 },
                 error,
             ))
             .child(text_field(
                 TextField {
                     field: Field::Password,
-                    label: "Password",
+                    label: t(AuthText::PasswordLabel),
                     value: &form_state.password,
                     kind: InputKind::Password,
                     autocomplete: "new-password",
-                    hint: Some(PASSWORD_HINT),
+                    hint: Some(copy::auth(lang, AuthText::PasswordHint)),
                 },
                 error,
             ))
             .child(checkbox(
                 Field::IsAdult,
-                "I am 18 or older",
+                t(AuthText::AdultCheck),
                 form_state.is_adult,
                 error,
             ))
-            .child(terms_checkbox(form_state.accepts_terms, error))
+            .child(terms_checkbox(form_state.accepts_terms, error, lang))
             .child(submit_button(
-                "Create account",
-                "Creating your account",
+                t(AuthText::CreateAccount),
+                t(AuthText::CreatingAccount),
                 form_state.submit.is_sending() || form_state.operation.ready().is_none(),
             ))
             .into(),
     };
-    let mut section = page(
-        "Create your account",
-        Some("Verify your email afterwards and we add $10 of free play."),
-    )
-    .child(body);
+    let mut section =
+        form_page(t(AuthText::SignUpTitle), Some(t(AuthText::SignUpLede))).child(body);
     if super::google::enabled(model) {
         section = section.child(
             super::google::form(model, "sign_up")
@@ -181,16 +178,27 @@ pub(super) fn sign_up(form_state: &SignUpForm, model: &Model) -> Node {
         .child(
             el("p")
                 .class("aside")
-                .text("Already have an account? ")
-                .child(link("Sign in", Route::SignIn, "")),
+                .text(t(AuthText::HaveAccount))
+                .child(link(t(AuthText::SignIn), Route::SignIn, "")),
         )
         .into()
 }
 
-fn terms_checkbox(is_checked: bool, error: Option<crate::wire::ApiError>) -> Node {
+/// The terms and privacy pages in the language of the screen (the public site has es, de and fr
+/// copies under their language prefix).
+fn legal_path(lang: Lang, page: &str) -> String {
+    if lang == Lang::En {
+        format!("/legal/{page}/")
+    } else {
+        format!("/{}/legal/{page}/", lang.code())
+    }
+}
+
+fn terms_checkbox(is_checked: bool, error: Option<crate::wire::ApiError>, lang: Lang) -> Node {
+    let t = |text: AuthText| copy::auth(lang, text);
     let base = checkbox(
         Field::AcceptsTerms,
-        "I accept the terms of service and the privacy notice",
+        t(AuthText::TermsCheck),
         is_checked,
         error,
     );
@@ -200,32 +208,34 @@ fn terms_checkbox(is_checked: bool, error: Option<crate::wire::ApiError>) -> Nod
         .child(
             el("p")
                 .class("hint")
-                .text("Read the ")
+                .text(t(AuthText::ReadThe))
                 .child(
                     el("a")
-                        .attr("href", "/legal/terms/")
-                        .text("terms of service"),
+                        .attr("href", legal_path(lang, "terms"))
+                        .text(t(AuthText::TermsLink)),
                 )
-                .text(" and the ")
+                .text(t(AuthText::AndThe))
                 .child(
                     el("a")
-                        .attr("href", "/legal/privacy/")
-                        .text("privacy notice"),
+                        .attr("href", legal_path(lang, "privacy"))
+                        .text(t(AuthText::PrivacyLink)),
                 )
-                .text(" (drafts until counsel approves them)."),
+                .text(t(AuthText::TermsDrafts)),
         )
         .into()
 }
 
 pub(super) fn sign_in(form_state: &SignInForm, model: &Model) -> Node {
+    let lang = model.language;
+    let t = |text: AuthText| copy::auth(lang, text);
     let error = form_state.submit.error();
-    let mut section = page("Sign in", None).child(
-        form(Form::SignIn, "Sign in")
+    let mut section = form_page(t(AuthText::SignIn), None).child(
+        form(Form::SignIn, t(AuthText::SignIn))
             .child(error_summary(error))
             .child(text_field(
                 TextField {
                     field: Field::Email,
-                    label: "Email address",
+                    label: t(AuthText::EmailLabel),
                     value: &form_state.email,
                     kind: InputKind::Email,
                     autocomplete: "email",
@@ -236,7 +246,7 @@ pub(super) fn sign_in(form_state: &SignInForm, model: &Model) -> Node {
             .child(text_field(
                 TextField {
                     field: Field::Password,
-                    label: "Password",
+                    label: t(AuthText::PasswordLabel),
                     value: &form_state.password,
                     kind: InputKind::Password,
                     autocomplete: "current-password",
@@ -245,12 +255,12 @@ pub(super) fn sign_in(form_state: &SignInForm, model: &Model) -> Node {
                 error,
             ))
             .child(submit_button(
-                "Sign in",
-                "Signing in",
+                t(AuthText::SignIn),
+                t(AuthText::SigningIn),
                 form_state.submit.is_sending(),
             ))
             .child(el("p").class("aside").child(link(
-                "Forgot your password?",
+                t(AuthText::ForgotLink),
                 Route::ForgotPassword,
                 "",
             ))),
@@ -280,51 +290,50 @@ pub(super) fn sign_in(form_state: &SignInForm, model: &Model) -> Node {
         );
     }
     section
-        .child(el("p").class("aside").text("New here? ").child(link(
-            "Create a free account",
-            Route::SignUp,
-            "",
-        )))
+        .child(
+            el("p")
+                .class("aside")
+                .text(t(AuthText::NewHere))
+                .child(link(t(AuthText::CreateFreeAccount), Route::SignUp, "")),
+        )
         .into()
 }
 
 pub(super) fn verify_pending(screen: &VerifyPending, model: &Model) -> Node {
+    let lang = model.language;
+    let t = |text: AuthText| copy::auth(lang, text);
     let account = model.account();
     if account.is_some_and(|account| account.is_verified) {
-        return page(
-            "Your email is verified",
-            Some("Your free play credit is on your dashboard."),
+        return form_page(
+            t(AuthText::VerifiedTitle),
+            Some(t(AuthText::VerifiedCredit)),
         )
         .child(el("p").class("actions").child(link(
-            "Go to your dashboard",
+            t(AuthText::GoDashboard),
             Route::Dashboard,
             "btn btn-gilt",
         )))
         .into();
     }
     let sent = match &screen.sent_to {
-        Some(address) => format!(
-            "We sent a link to {address}. Open it to verify your address and get your $10 of free play. The link works for 24 hours."
-        ),
-        None => "Open the link in the email we sent you to verify your address and get your $10 of free play. The link works for 24 hours.".to_owned(),
+        Some(address) => copy::sent_to(lang, address),
+        None => t(AuthText::SentUnknown).to_owned(),
     };
     let mut section =
-        page("Check your email", Some(&sent)).child(error_summary(screen.resend.error()));
+        form_page(t(AuthText::CheckEmail), Some(&sent)).child(error_summary(screen.resend.error()));
     section = if account.is_some() {
         if screen.is_resent {
-            section.child(super::status_line(
-                "A new link is on its way. Older links no longer work.",
-            ))
+            section.child(super::status_line(t(AuthText::NewLinkOnWay)))
         } else {
             section.child(
                 el("p")
                     .class("aside")
-                    .text("Nothing arrived? Check your spam folder, or ")
+                    .text(t(AuthText::NothingArrived))
                     .child(button(
                         if screen.resend.is_sending() {
-                            "Sending a new link"
+                            t(AuthText::SendingNewLink)
                         } else {
-                            "send a new link"
+                            t(AuthText::SendNewLink)
                         },
                         Some(Intent::ResendVerification),
                         ButtonKind::Quiet,
@@ -336,151 +345,149 @@ pub(super) fn verify_pending(screen: &VerifyPending, model: &Model) -> Node {
         section.child(
             el("p")
                 .class("aside")
-                .text("Nothing arrived? Check your spam folder, or ")
-                .child(link("sign in", Route::SignIn, ""))
-                .text(" and ask for a new link."),
+                .text(t(AuthText::NothingArrived))
+                .child(link(t(AuthText::SignInWord), Route::SignIn, ""))
+                .text(t(AuthText::AskNewLinkTail)),
         )
     };
     section.into()
 }
 
 pub(super) fn verify_confirm(screen: &VerifyConfirm, model: &Model) -> Node {
+    let lang = model.language;
+    let t = |text: AuthText| copy::auth(lang, text);
     let next = if model.account().is_some() {
-        link("Go to your dashboard", Route::Dashboard, "btn btn-gilt")
+        link(t(AuthText::GoDashboard), Route::Dashboard, "btn btn-gilt")
     } else {
-        link("Sign in", Route::SignIn, "btn btn-gilt")
+        link(t(AuthText::SignIn), Route::SignIn, "btn btn-gilt")
     };
     match screen.outcome {
-        Some(VerifyOutcome::Verified) => page(
-            "Your email is verified",
-            Some("Your $10 of free play is ready."),
+        Some(VerifyOutcome::Verified) => {
+            form_page(t(AuthText::VerifiedTitle), Some(t(AuthText::VerifyReady)))
+                .child(el("p").class("actions").child(next))
+                .into()
+        }
+        Some(VerifyOutcome::AlreadyVerified) => form_page(
+            t(AuthText::AlreadyVerifiedTitle),
+            Some(t(AuthText::NothingMore)),
         )
         .child(el("p").class("actions").child(next))
         .into(),
-        Some(VerifyOutcome::AlreadyVerified) => page(
-            "This address is already verified",
-            Some("There is nothing more to do."),
+        Some(VerifyOutcome::InvalidLink) => form_page(
+            t(AuthText::LinkExpiredTitle),
+            Some(t(AuthText::LinkExpiredLede)),
         )
         .child(el("p").class("actions").child(next))
         .into(),
-        Some(VerifyOutcome::InvalidLink) => page(
-            "This link has expired or was already used",
-            Some("Verification links work once, for 24 hours. Sign in to ask for a new one."),
-        )
-        .child(el("p").class("actions").child(next))
-        .into(),
-        None => page(
-            "Verify your email",
-            Some("Set a password so only the person who owns this email controls the account."),
-        )
-        .child(
-            form(Form::VerifyEmail, "Verify your email")
-                .child(error_summary(screen.submit.error()))
-                .child(text_field(
-                    TextField {
-                        field: crate::state::Field::Password,
-                        label: "New password",
-                        value: &screen.password,
-                        kind: InputKind::Password,
-                        autocomplete: "new-password",
-                        hint: Some(PASSWORD_HINT),
-                    },
-                    screen.submit.error(),
-                ))
-                .child(text_field(
-                    TextField {
-                        field: crate::state::Field::Confirmation,
-                        label: "New password again",
-                        value: &screen.confirmation,
-                        kind: InputKind::Password,
-                        autocomplete: "new-password",
-                        hint: None,
-                    },
-                    screen.submit.error(),
-                ))
-                .child(submit_button(
-                    "Verify my email",
-                    "Verifying",
-                    screen.submit.is_sending(),
-                )),
-        )
-        .into(),
+        None => form_page(t(AuthText::VerifyTitle), Some(t(AuthText::VerifyLede)))
+            .child(
+                form(Form::VerifyEmail, t(AuthText::VerifyTitle))
+                    .child(error_summary(screen.submit.error()))
+                    .child(text_field(
+                        TextField {
+                            field: crate::state::Field::Password,
+                            label: t(AuthText::NewPassword),
+                            value: &screen.password,
+                            kind: InputKind::Password,
+                            autocomplete: "new-password",
+                            hint: Some(copy::auth(lang, AuthText::PasswordHint)),
+                        },
+                        screen.submit.error(),
+                    ))
+                    .child(text_field(
+                        TextField {
+                            field: crate::state::Field::Confirmation,
+                            label: t(AuthText::NewPasswordAgain),
+                            value: &screen.confirmation,
+                            kind: InputKind::Password,
+                            autocomplete: "new-password",
+                            hint: None,
+                        },
+                        screen.submit.error(),
+                    ))
+                    .child(submit_button(
+                        t(AuthText::VerifyMyEmail),
+                        t(AuthText::Verifying),
+                        screen.submit.is_sending(),
+                    )),
+            )
+            .into(),
     }
 }
 
-pub(super) fn forgot(form_state: &ForgotForm) -> Node {
+pub(super) fn forgot(form_state: &ForgotForm, lang: Lang) -> Node {
+    let t = |text: AuthText| copy::auth(lang, text);
     if form_state.is_sent {
-        return page(
-            "Check your email",
-            Some("If an account uses that address, we have sent it a link to choose a new password. The link works once, for 15 minutes."),
-        )
-        .child(el("p").class("actions").child(link("Back to sign in", Route::SignIn, "btn btn-outline")))
-        .into();
+        return form_page(t(AuthText::CheckEmail), Some(t(AuthText::ForgotSentLede)))
+            .child(el("p").class("actions").child(link(
+                t(AuthText::BackToSignIn),
+                Route::SignIn,
+                "btn btn-outline",
+            )))
+            .into();
     }
     let error = form_state.submit.error();
-    page(
-        "Reset your password",
-        Some("Enter the address you signed up with and we will email you a link."),
-    )
-    .child(
-        form(Form::Forgot, "Reset your password")
-            .child(error_summary(error))
-            .child(text_field(
-                TextField {
-                    field: Field::Email,
-                    label: "Email address",
-                    value: &form_state.email,
-                    kind: InputKind::Email,
-                    autocomplete: "email",
-                    hint: None,
-                },
-                error,
-            ))
-            .child(submit_button(
-                "Email me a reset link",
-                "Sending",
-                form_state.submit.is_sending(),
-            )),
-    )
-    .into()
+    form_page(t(AuthText::ResetTitle), Some(t(AuthText::ResetLede)))
+        .child(
+            form(Form::Forgot, t(AuthText::ResetTitle))
+                .child(error_summary(error))
+                .child(text_field(
+                    TextField {
+                        field: Field::Email,
+                        label: t(AuthText::EmailLabel),
+                        value: &form_state.email,
+                        kind: InputKind::Email,
+                        autocomplete: "email",
+                        hint: None,
+                    },
+                    error,
+                ))
+                .child(submit_button(
+                    t(AuthText::EmailMeLink),
+                    t(AuthText::Sending),
+                    form_state.submit.is_sending(),
+                )),
+        )
+        .into()
 }
 
-pub(super) fn reset(form_state: &ResetForm) -> Node {
+pub(super) fn reset(form_state: &ResetForm, lang: Lang) -> Node {
+    let t = |text: AuthText| copy::auth(lang, text);
     if form_state.token.is_none() {
-        return page(
-            "This reset link has expired or was already used",
-            Some("Reset links work once, for 15 minutes. Ask for a new one."),
+        return form_page(
+            t(AuthText::ResetExpiredTitle),
+            Some(t(AuthText::ResetExpiredLede)),
         )
         .child(el("p").class("actions").child(link(
-            "Ask for a new link",
+            t(AuthText::AskNewLink),
             Route::ForgotPassword,
             "btn btn-gilt",
         )))
         .into();
     }
     let error = form_state.submit.error();
-    page(
-        "Choose a new password",
-        Some("Every device signed in to your account will be signed out."),
+    form_page(
+        t(AuthText::ChoosePasswordTitle),
+        Some(t(AuthText::ChoosePasswordLede)),
     )
     .child(
-        form(Form::Reset, "Choose a new password")
+        form(Form::Reset, t(AuthText::ChoosePasswordTitle))
             .child(error_summary(error))
             .child(text_field(
                 TextField {
                     field: Field::Password,
-                    label: "New password",
+                    label: t(AuthText::NewPassword),
                     value: &form_state.password,
                     kind: InputKind::Password,
                     autocomplete: "new-password",
-                    hint: Some(PASSWORD_HINT),
+                    hint: Some(copy::auth(lang, AuthText::PasswordHint)),
                 },
                 error,
             ))
             .child(text_field(
                 TextField {
                     field: Field::Confirmation,
-                    label: "New password again",
+                    label: t(AuthText::NewPasswordAgain),
                     value: &form_state.confirmation,
                     kind: InputKind::Password,
                     autocomplete: "new-password",
@@ -489,28 +496,33 @@ pub(super) fn reset(form_state: &ResetForm) -> Node {
                 error,
             ))
             .child(submit_button(
-                "Save new password",
-                "Saving",
+                t(AuthText::SaveNewPassword),
+                t(AuthText::Saving),
                 form_state.submit.is_sending(),
             )),
     )
     .into()
 }
 
-pub(super) fn signed_out() -> Node {
-    page(
-        "You are signed out",
-        Some("This device no longer has access to your account."),
+pub(super) fn signed_out(lang: Lang) -> Node {
+    let t = |text: AuthText| copy::auth(lang, text);
+    form_page(
+        t(AuthText::SignedOutTitle),
+        Some(t(AuthText::SignedOutLede)),
     )
     .child(
         el("p")
             .class("actions")
-            .child(link("Sign in again", Route::SignIn, "btn btn-gilt"))
+            .child(link(
+                t(AuthText::SignInAgain),
+                Route::SignIn,
+                "btn btn-gilt",
+            ))
             .child(
                 el("a")
                     .class("btn btn-outline")
                     .attr("href", "/")
-                    .text("Back to DungeonFlux"),
+                    .text(t(AuthText::BackToSite)),
             ),
     )
     .into()

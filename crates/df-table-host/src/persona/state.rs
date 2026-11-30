@@ -1,15 +1,15 @@
 //! The live emotional state of each persona (`planning/persona-emotion.md`): what it feels, what it
-//! attends to and how it stands toward the others. The host keeps it, per persona, as
-//! `<id>.json` in the playground's `persona-state` folder, whole or not at all, and reads it again
-//! on every call; a persona with no state starts at its temperament's rest.
+//! attends to and how it stands toward the others. The host keeps it, per persona, in the world
+//! document of the campaign (`world::document`), which the commit protocol checkpoints with the
+//! table, so two campaigns never share a state; it is read from the last committed snapshot on
+//! every call and changed whole or not at all. A persona with no state starts at its
+//! temperament's rest.
 //!
 //! Seam of the line pipeline: `load_state` puts the state in a line's facts and `apply_appraisal`
 //! takes the model's appraisal of what was said into it. Neither blocks a line: a state or an
 //! emotion file that does not read is recorded as `PERSONA state_unavailable id=.. error=<key>`
 //! and the line goes on with the built-in list and a state at rest. The rules are
-//! `df_content::persona::emotion_logic`; this file only keeps the files.
-
-use std::path::{Path, PathBuf};
+//! `df_content::persona::emotion_logic`; this file only keeps the states.
 
 use df_content::persona::{
     Appraisal, EmotionConfig, EmotionalTrigger, Persona, PersonaId, PersonaState, Temperament,
@@ -17,78 +17,53 @@ use df_content::persona::{
 };
 
 use super::emotions::{EmotionError, load_emotions};
-use super::storage::{ascii_only, persona_directory, read_persona};
+use super::storage::{persona_directory, read_persona};
 use crate::blocking::WriteLock;
-use crate::dev_http::BodyError;
-use crate::io_cause::IoCause;
 use crate::state::AppState;
+use crate::world::book::WorldBook;
+use crate::world::document::WorldDelta;
 
 pub(crate) use df_content::persona::state_triggers;
 
-/// The folder of live states under the playground's assets.
-pub const STATE_DIRECTORY: &str = "persona-state";
-
-/// Held around every read-then-write of a state file, so two appraisals never lose one another.
+/// Held around every read-then-write of a state, so two appraisals never lose one another.
 static STATE_WRITES: WriteLock = WriteLock::new();
 
-/// The `persona-state` folder of the host's playground.
-pub(super) fn state_directory(app: &AppState) -> PathBuf {
-    app.playground().files().assets().join(STATE_DIRECTORY)
+/// The world the live states are kept in.
+pub(super) fn state_book(app: &AppState) -> WorldBook {
+    app.world_book().clone()
 }
 
-fn state_file_name(id: &str) -> String {
-    format!("{id}.json")
+/// The stored state of `id`, or none when it has no state.
+pub(super) fn read_state(book: &WorldBook, id: &str) -> Result<Option<PersonaState>, EmotionError> {
+    Ok(book.snapshot().personas.get(id).cloned())
 }
 
-/// The stored state of `id`, or none when it has no state file.
-pub(super) fn read_state(directory: &Path, id: &str) -> Result<Option<PersonaState>, EmotionError> {
-    let text = match std::fs::read_to_string(directory.join(state_file_name(id))) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(EmotionError::StateUnreadable {
-                id: id.to_owned(),
-                cause: IoCause::from_kind(error.kind()),
-            });
-        }
-    };
-    let state: PersonaState =
-        serde_json::from_str(&text).map_err(|error| EmotionError::StateInvalid {
-            id: id.to_owned(),
-            cause: BodyError::from_json(&error),
-        })?;
-    if state.id != id {
-        return Err(EmotionError::StateIdMismatch {
-            id: id.to_owned(),
-            found: state.id,
-        });
+/// Keeps `state` as the state of its persona, whole or not at all.
+pub(super) fn write_state(book: &WorldBook, state: &PersonaState) -> Result<(), EmotionError> {
+    let before = book.snapshot().personas.get(&state.id).cloned();
+    keep_state(book, &state.id, before, Some(state.clone()))
+}
+
+/// Removes the state of `id`; the state is then the persona's rest again.
+pub(super) fn remove_state(book: &WorldBook, id: &str) -> Result<(), EmotionError> {
+    let before = book.snapshot().personas.get(id).cloned();
+    keep_state(book, id, before, None)
+}
+
+fn keep_state(
+    book: &WorldBook,
+    id: &str,
+    before: Option<PersonaState>,
+    after: Option<PersonaState>,
+) -> Result<(), EmotionError> {
+    if before == after {
+        return Ok(());
     }
-    Ok(Some(state))
-}
-
-/// Writes `state` as its file (the folder is made if missing), whole or not at all.
-pub(super) fn write_state(directory: &Path, state: &PersonaState) -> Result<(), EmotionError> {
-    let unwritable = |cause| EmotionError::StateUnwritable {
-        id: state.id.clone(),
-        cause,
-    };
-    let text = serde_json::to_string_pretty(state)
-        .map(|json| ascii_only(&json))
-        .map_err(|_| unwritable(IoCause::InvalidData))?;
-    crate::atomic_file::write_atomically(directory, &state_file_name(&state.id), text.as_bytes())
-        .map_err(|error| unwritable(IoCause::from_kind(error.kind())))
-}
-
-/// Removes the state file of `id`; the state is then the persona's rest again.
-pub(super) fn remove_state(directory: &Path, id: &str) -> Result<(), EmotionError> {
-    match std::fs::remove_file(directory.join(state_file_name(id))) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(EmotionError::StateUnwritable {
+    book.commit(WorldDelta::persona(id, before, after))
+        .map_err(|cause| EmotionError::StateNotSaved {
             id: id.to_owned(),
-            cause: IoCause::from_kind(error.kind()),
-        }),
-    }
+            cause,
+        })
 }
 
 /// The temperament of the stored persona `id`; a persona with none, or none stored, rests flat.
@@ -104,12 +79,12 @@ pub(super) fn temperament_of(app: &AppState, id: &str) -> Result<Temperament, Em
 
 /// The state of `id` now: the stored one, or a fresh one at the temperament's rest.
 pub(super) fn current_state(
-    directory: &Path,
+    book: &WorldBook,
     id: &str,
     config: &EmotionConfig,
     temperament: &Temperament,
 ) -> Result<PersonaState, EmotionError> {
-    Ok(read_state(directory, id)?.unwrap_or_else(|| fresh_state(id, config, temperament)))
+    Ok(read_state(book, id)?.unwrap_or_else(|| fresh_state(id, config, temperament)))
 }
 
 /// Records that the emotional layer fell back for `id`.
@@ -124,7 +99,7 @@ fn record_unavailable(app: &AppState, id: &str, error: &EmotionError) {
 pub(crate) fn load_state(app: &AppState, id: &str) -> PersonaState {
     let loaded = load_emotions(app).and_then(|config| {
         let temperament = temperament_of(app, id)?;
-        current_state(&state_directory(app), id, &config, &temperament)
+        current_state(&state_book(app), id, &config, &temperament)
     });
     loaded.unwrap_or_else(|error| {
         record_unavailable(app, id, &error);
@@ -145,16 +120,15 @@ pub(crate) fn apply_appraisal(
         record_unavailable(app, id, &error);
         EmotionConfig::default()
     });
-    let directory = state_directory(app);
+    let book = state_book(app);
     let _writing = STATE_WRITES.lock();
-    let before =
-        current_state(&directory, id, &config, persona.temperament()).unwrap_or_else(|error| {
-            record_unavailable(app, id, &error);
-            fresh_state(id, &config, persona.temperament())
-        });
+    let before = current_state(&book, id, &config, persona.temperament()).unwrap_or_else(|error| {
+        record_unavailable(app, id, &error);
+        fresh_state(id, &config, persona.temperament())
+    });
     let (after, dropped) =
         df_content::persona::apply_appraisal(&config, persona.temperament(), &before, appraisal);
-    if let Err(error) = write_state(&directory, &after) {
+    if let Err(error) = write_state(&book, &after) {
         record_unavailable(app, id, &error);
     }
     app.record_line(format!(
@@ -192,7 +166,7 @@ pub(crate) fn learn_names(app: &AppState, persona: &Persona, ids: &[String]) {
     });
     let learned = ids.to_vec();
     let changed = change_state(
-        &state_directory(app),
+        &state_book(app),
         id,
         &config,
         persona.temperament(),
@@ -240,23 +214,23 @@ pub(crate) fn crossing_triggers<'a>(
 /// Replaces the state of `id` with the one `change` makes of it, under the write lock, and answers
 /// it. The one place the dev routes change a state by hand.
 pub(super) fn change_state(
-    directory: &Path,
+    book: &WorldBook,
     id: &str,
     config: &EmotionConfig,
     temperament: &Temperament,
     change: impl FnOnce(&mut PersonaState) -> Result<(), EmotionError>,
 ) -> Result<PersonaState, EmotionError> {
     let _writing = STATE_WRITES.lock();
-    let mut state = current_state(directory, id, config, temperament)?;
+    let mut state = current_state(book, id, config, temperament)?;
     change(&mut state)?;
-    write_state(directory, &state)?;
+    write_state(book, &state)?;
     Ok(state)
 }
 
 /// Removes the state file of `id` under the write lock.
-pub(super) fn reset_state(directory: &Path, id: &str) -> Result<(), EmotionError> {
+pub(super) fn reset_state(book: &WorldBook, id: &str) -> Result<(), EmotionError> {
     let _writing = STATE_WRITES.lock();
-    remove_state(directory, id)
+    remove_state(book, id)
 }
 
 /// The emotion changes of `appraisal` as the audit line writes them: `joy:+4,trust:+2`, or `-`.

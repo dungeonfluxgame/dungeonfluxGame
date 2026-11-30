@@ -15,7 +15,7 @@ mod statements;
 pub(super) use credit::{add_credit, credit_return};
 pub(super) use dashboard::dashboard;
 pub(super) use funding::funding;
-pub(super) use history::{assets, assets_strip, play_sessions};
+pub(super) use history::{assets, play_sessions};
 pub(super) use settings::settings;
 pub(super) use statements::statements;
 

@@ -643,34 +643,30 @@ async fn the_stored_shape_is_a_book_for_each_owner_an_index_and_a_sidecar_for_ea
     capture(&host, "mira", "scene", "a.png", "other").await;
     let composed: Composed =
         done(post(&host, path::MEMORY_COMPOSE, json!({"owner": "danny"})).await);
-    let root = host.playground_path("assets/world/memory");
-    let files: Vec<String> = snapshot(&root)
-        .into_keys()
-        .map(|name| name.replace('\\', "/"))
-        .collect();
+    let world = host.state.world_book().snapshot();
     assert_eq!(
-        files,
-        [
-            "galleries/gallery-danny-1.json".to_owned(),
-            "index.json".to_owned(),
-            "owners/danny.json".to_owned(),
-            "owners/mira.json".to_owned(),
-        ]
+        world.memory.keys().collect::<Vec<_>>(),
+        ["danny", "mira"],
+        "a book for each owner"
     );
-    let book: Value =
-        serde_json::from_str(&std::fs::read_to_string(root.join("owners/danny.json")).unwrap())
-            .unwrap();
+    assert_eq!(
+        world.galleries.keys().collect::<Vec<_>>(),
+        ["gallery-danny-1"],
+        "a sidecar for each gallery"
+    );
+    let book = serde_json::to_value(&world.memory["danny"]).unwrap();
     assert_eq!(book["schema"], SCHEMA);
     assert_eq!(book["owner"], "danny");
     assert_eq!(book["next_seq"], 2);
     assert_eq!(book["galleries"], 1);
     assert_eq!(book["memories"][0]["id"], "scene-1");
-    let sidecar: Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("galleries/gallery-danny-1.json")).unwrap(),
-    )
-    .unwrap();
+    let sidecar = serde_json::to_value(&world.galleries["gallery-danny-1"]).unwrap();
     assert_eq!(sidecar["members"], json!(["scene-1"]));
     assert_eq!(sidecar["picture"], composed.picture);
+    assert!(
+        !host.playground_path("assets/world/memory").exists(),
+        "a memory is kept in the campaign's world, never as a file"
+    );
     // The pictures of a book are names, never bytes; the library is untouched by the memories.
     assert!(
         host.playground_path("assets/media/gallery-danny-1.png")
@@ -688,8 +684,7 @@ async fn every_route_refuses_with_a_typed_error_and_changes_nothing() {
     )
     .unwrap();
     capture(&host, "danny", "scene", "a.png", "first").await;
-    let root = host.playground_path("assets/world/memory");
-    let before = snapshot(&root);
+    let before = host.state.world_book().snapshot();
     let media_before = snapshot(&host.playground_path("assets/media"));
 
     let good = json!({
@@ -904,7 +899,11 @@ async fn every_route_refuses_with_a_typed_error_and_changes_nothing() {
         assert_eq!(error.key(), key, "{address}");
     }
 
-    assert_eq!(snapshot(&root), before, "nothing in the memories changed");
+    assert_eq!(
+        host.state.world_book().snapshot(),
+        before,
+        "nothing in the memories changed"
+    );
     assert_eq!(
         snapshot(&host.playground_path("assets/media")),
         media_before,
@@ -1139,8 +1138,11 @@ async fn compose_tiles_twenty_paintings_into_one_stored_picture() {
     );
     assert_eq!(named.picture, "the-day.png");
     assert!(
-        host.playground_path("assets/world/memory/galleries/the-day.json")
-            .is_file()
+        host.state
+            .world_book()
+            .snapshot()
+            .galleries
+            .contains_key("the-day")
     );
     let everything: Composed = done(
         post(
@@ -1197,12 +1199,9 @@ async fn concurrent_puts_to_one_owner_each_get_their_own_seq() {
     assert_eq!(seqs, (1..=24).collect::<Vec<u64>>());
 }
 
-/// Writes the files of `count` memories for each of `owners` as the store would, without the
-/// writes' cost.
+/// Puts `count` memories for each of `owners` in the world, as the store would, without the
+/// commits' cost: one document for each owner, in the shape a book has.
 fn seed_books(host: &Running, owners: usize, count: u64) {
-    let root = host.playground_path("assets/world/memory");
-    std::fs::create_dir_all(root.join("owners")).unwrap();
-    let mut index = Vec::new();
     for number in 0..owners {
         let owner = format!("npc-{number:02}");
         let memories: Vec<Value> = (1..=count)
@@ -1219,24 +1218,11 @@ fn seed_books(host: &Running, owners: usize, count: u64) {
             "schema": 1, "owner": owner, "next_seq": count + 1, "galleries": 0,
             "memories": memories
         });
-        std::fs::write(
-            root.join(format!("owners/{owner}.json")),
-            serde_json::to_string_pretty(&book).unwrap(),
-        )
-        .unwrap();
-        index.push(json!({
-            "owner": owner, "memories": count, "next_seq": count + 1,
-            "kinds": [
-                {"kind": "artwork", "count": count.div_ceil(2)},
-                {"kind": "scene", "count": count / 2}
-            ]
-        }));
+        host.write_asset(
+            &format!("world/memory/owners/{owner}.json"),
+            &serde_json::to_string_pretty(&book).unwrap(),
+        );
     }
-    std::fs::write(
-        root.join("index.json"),
-        serde_json::to_string_pretty(&json!({"schema": 1, "owners": index})).unwrap(),
-    )
-    .unwrap();
 }
 
 #[tokio::test]
@@ -1281,8 +1267,7 @@ async fn many_owners_with_many_records_behave_as_one_does() {
     assert!(default_page.next.is_some());
 
     // A change to one owner writes that owner's book and the index, and no other owner's.
-    let root = host.playground_path("assets/world/memory");
-    let untouched = std::fs::read_to_string(root.join("owners/npc-07.json")).unwrap();
+    let untouched = host.state.world_book().snapshot().memory["npc-07"].clone();
     let fresh = put(&host, &draft("npc-03", "fresh", "scene", &["a.png"])).await;
     assert_eq!(fresh.memory.seq, RECORDS + 1);
     let deleted: Deleted = done(
@@ -1295,7 +1280,7 @@ async fn many_owners_with_many_records_behave_as_one_does() {
     );
     assert_eq!(deleted.memory.seq, 5);
     assert_eq!(
-        std::fs::read_to_string(root.join("owners/npc-07.json")).unwrap(),
+        host.state.world_book().snapshot().memory["npc-07"],
         untouched
     );
     let owners = done(read::<OwnerList>(&host, path::MEMORY).await).owners;
@@ -1515,14 +1500,8 @@ fn every_error_has_its_own_key_a_sentence_and_a_status() {
         },
         MemoryError::PictureUndecodable { picture: text() },
         MemoryError::PictureNotStored { detail: text() },
-        MemoryError::StoreUnreadable {
-            cause: IoCause::Other,
-        },
-        MemoryError::StoreInvalid {
-            cause: BodyError::from_json(&serde_json::from_str::<Value>("{").unwrap_err()),
-        },
-        MemoryError::StoreUnwritable {
-            cause: IoCause::Other,
+        MemoryError::NotSaved {
+            cause: crate::world::book::WorldCommitError::Busy,
         },
         MemoryError::Stopped,
     ];

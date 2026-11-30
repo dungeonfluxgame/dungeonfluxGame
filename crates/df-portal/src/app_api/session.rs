@@ -30,6 +30,7 @@ pub(super) async fn signed_in_view<S: AccountStore, M: EmailSender, P: Ports>(
         google_enabled: state.service.google_enabled(),
         csrf: caller.csrf.form_token(CSRF_FORM),
         account: Some(AccountView {
+            id: super::ids::account_text(caller.account.id),
             email: caller
                 .account
                 .email

@@ -64,6 +64,7 @@ pub(crate) use self::cli::play::{PlayCommand, parse_scene_start};
 pub use self::cli::{EngineCommand, help_text, parse as parse_verb, run, verb_usages};
 pub use self::extras::Extras;
 pub use self::handle::EngineHandle;
+pub(crate) use self::handle::WorldLink;
 pub use self::replay::{PendingReplay, ReplayError, Replayer};
 #[cfg(feature = "dev-surfaces")]
 pub use self::routes::router;
@@ -96,5 +97,7 @@ mod report_tests;
 mod request_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
+#[cfg(all(test, feature = "dev-surfaces"))]
+mod world_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod write_tests;

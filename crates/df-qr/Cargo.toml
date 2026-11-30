@@ -1,0 +1,12 @@
+[package]
+name = "df-qr"
+description = "The one QR encoder: text in, modules out (`df_campaign_wire::QrModules`)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+df-campaign-wire = { path = "../df-campaign-wire" }
+qrcode = { version = "=0.14.1", default-features = false }

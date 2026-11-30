@@ -465,6 +465,7 @@ async fn holding_an_asset_and_revoking_a_session_are_audited() {
             created_at_ms: 1,
             size_bytes: 10,
             thumbnail_url: None,
+            media_url: None,
             hold_state: df_account_app::wire::AssetHoldState::Ready,
         },
     );

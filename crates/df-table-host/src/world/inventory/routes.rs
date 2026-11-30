@@ -24,7 +24,7 @@ use super::request::{
 };
 use super::request::{Changed, InventoryError, SetRequest};
 use super::screen::{self, ShowRequest, follow};
-use super::store::inventory_directory;
+use super::store::inventory_book;
 use super::{InventoryChange, InventoryItem, OwnerKind};
 use crate::blocking::run_blocking;
 use crate::dev_http::{parse_body, read_query, reply};
@@ -105,8 +105,8 @@ fn answer<T: Serialize>(app: &AppState, verb: &str, result: Result<T, InventoryE
 }
 
 async fn owners(State(app): State<Arc<AppState>>) -> Response {
-    let directory = inventory_directory(&app);
-    let result = run_blocking(move || list(&directory), InventoryError::Stopped).await;
+    let book = inventory_book(&app);
+    let result = run_blocking(move || list(&book), InventoryError::Stopped).await;
     answer(&app, "list", result)
 }
 
@@ -116,9 +116,9 @@ async fn owner(
 ) -> Response {
     let result = async {
         let query = read_query(query).map_err(InventoryError::InvalidQuery)?;
-        let directory = inventory_directory(&app);
+        let book = inventory_book(&app);
         run_blocking(
-            move || get_owner(&directory, &query.owner),
+            move || get_owner(&book, &query.owner),
             InventoryError::Stopped,
         )
         .await
@@ -130,8 +130,8 @@ async fn owner(
 async fn seed(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: SetRequest = parse_body(&bytes)?;
-        let directory = inventory_directory(&app);
-        run_blocking(move || set(&directory, request), InventoryError::Stopped).await
+        let book = inventory_book(&app);
+        run_blocking(move || set(&book, request), InventoryError::Stopped).await
     }
     .await;
     if let Ok(changed) = &result {
@@ -167,7 +167,7 @@ pub(crate) async fn reset_owner(
     kind: OwnerKind,
     may_reset: impl FnOnce(&[InventoryItem]) -> bool + Send + 'static,
 ) -> Result<bool, InventoryError> {
-    let directory = inventory_directory(app);
+    let book = inventory_book(app);
     let request = SetRequest {
         owner: owner.to_owned(),
         kind,
@@ -175,7 +175,7 @@ pub(crate) async fn reset_owner(
     };
     let reset = run_blocking(
         move || {
-            let held: Vec<InventoryItem> = match get_owner(&directory, &request.owner) {
+            let held: Vec<InventoryItem> = match get_owner(&book, &request.owner) {
                 Ok(view) => view.inventory.held().cloned().collect(),
                 Err(InventoryError::UnknownOwner { .. }) => Vec::new(),
                 Err(error) => return Err(error),
@@ -183,7 +183,7 @@ pub(crate) async fn reset_owner(
             if !may_reset(&held) {
                 return Ok(None);
             }
-            set(&directory, request).map(|changed| Some((held.len(), changed)))
+            set(&book, request).map(|changed| Some((held.len(), changed)))
         },
         InventoryError::Stopped,
     )
@@ -206,10 +206,10 @@ pub(crate) async fn held_items(
     app: &AppState,
     owner: &str,
 ) -> Result<Vec<InventoryItem>, InventoryError> {
-    let directory = inventory_directory(app);
+    let book = inventory_book(app);
     let owner = owner.to_owned();
     run_blocking(
-        move || match get_owner(&directory, &owner) {
+        move || match get_owner(&book, &owner) {
             Ok(view) => Ok(view.inventory.held().cloned().collect()),
             Err(InventoryError::UnknownOwner { .. }) => Ok(Vec::new()),
             Err(error) => Err(error),
@@ -226,9 +226,9 @@ async fn changing(
     owner: String,
     changes: Vec<InventoryChange>,
 ) -> Response {
-    let directory = inventory_directory(app);
+    let book = inventory_book(app);
     let result = run_blocking(
-        move || change(&directory, &owner, &changes, None, None),
+        move || change(&book, &owner, &changes, None, None),
         InventoryError::Stopped,
     )
     .await;
@@ -244,10 +244,9 @@ async fn changing(
 async fn priced(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: PriceRequest = parse_body(&bytes)?;
-        let directory = inventory_directory(&app);
+        let book = inventory_book(&app);
         let asked = request.clone();
-        let priced =
-            run_blocking(move || price(&directory, &asked), InventoryError::Stopped).await?;
+        let priced = run_blocking(move || price(&book, &asked), InventoryError::Stopped).await?;
         app.record_line(format!(
             "WORLD inventory_priced owner={} item={} price_cp={}{}",
             request.owner,
@@ -317,9 +316,9 @@ async fn batch(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 async fn transfer(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: TransferRequest = parse_body(&bytes)?;
-        let directory = inventory_directory(&app);
+        let book = inventory_book(&app);
         run_blocking(
-            move || move_between(&directory, &request),
+            move || move_between(&book, &request),
             InventoryError::Stopped,
         )
         .await

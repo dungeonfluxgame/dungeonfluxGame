@@ -161,7 +161,7 @@ fn lobby_join(pairs: &[String]) -> Result<Command, CommandError> {
             "code" => join.game_code = text(value),
             "link" => {
                 // The TV draws the link's QR code as the host makes it; an empty link has none.
-                join.qr = crate::seat::room::qr_modules(value)
+                join.qr = df_qr::qr_modules(value)
                     .ok()
                     .filter(|_| !value.trim().is_empty());
                 join.join_link = text(value);

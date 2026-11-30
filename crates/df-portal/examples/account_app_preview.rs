@@ -7,10 +7,13 @@
 //! The bundle directory defaults to `artifacts/build/account-app-web`; port 0 (the default) picks
 //! a free port. The site directory defaults to `docs`. The server prints its address and process id
 //! when it is ready, and stops cleanly on ctrl-c or when its standard input closes (set
-//! `DF_PREVIEW_IGNORE_STDIN=1` to run detached with no standard input). Set
-//! `DF_PREVIEW_RUNTIME_ORIGIN` to the runtime origin printed by `dungeonflux.exe start`, and
-//! supply the same `DF_RUNTIME_LAUNCH_SECRET` environment. Start places each session separately;
-//! the account hands off to that session's actual game launcher.
+//! `DF_PREVIEW_IGNORE_STDIN=1` to run detached with no standard input).
+//!
+//! Tables are scripted: each session's table follows a scenario the placement control moves
+//! (`development/preview-placement.sh`). Set `DF_PREVIEW_PLACEMENT=1` to turn the control on and
+//! `DF_PREVIEW_TABLE_DOMAIN` (default `localtables.localhost`) to name the host tables are served
+//! under: `http://<session>.<domain>:<port>`, answered by this same listener with a plain preview
+//! page for `/tv` and `/play`.
 //!
 //! Test accounts, all with the test password printed in the banner: a customer (verified, trial
 //! plus purchased credit, a hosted campaign with an open lobby, statement lines), an operator
@@ -21,6 +24,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "account_app_preview/dev_routes.rs"]
 mod dev_routes;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "account_app_preview/placement.rs"]
+mod placement;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "account_app_preview/seed.rs"]
 mod seed;
@@ -85,7 +91,7 @@ async fn main() -> std::io::Result<()> {
     };
     use df_portal::{
         PortalOrigin,
-        app_api::{AppApiState, fakes::FakePorts, router},
+        app_api::{AppApiState, TableOrigin, fakes::FakePorts, router},
     };
 
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -144,24 +150,14 @@ async fn main() -> std::io::Result<()> {
     .map_err(other)?;
     let google = df_google::fake::FakeGoogle::new(&origin_text);
     let service = service.with_google(google.clone(), google_accounts);
-    let ports = Arc::new(FakePorts::new(&origin_text, Arc::new(SystemClock)));
-    if let Ok(origin) = std::env::var("DF_PREVIEW_RUNTIME_ORIGIN") {
-        let address = origin
-            .strip_prefix("http://")
-            .unwrap_or(&origin)
-            .trim_end_matches('/')
-            .parse::<SocketAddr>()
-            .map_err(other)?;
-        let secret = std::env::var("DF_RUNTIME_LAUNCH_SECRET")
-            .map_err(|_| other("DF_RUNTIME_LAUNCH_SECRET is required for the preview runtime"))?;
-        let secret = df_campaign::session_link::runtime_protocol::LaunchSecret::new(&secret)
-            .map_err(|_| other("invalid DF_RUNTIME_LAUNCH_SECRET"))?;
-        ports.campaigns.use_runtime(
-            df_campaign::session_link::HttpRuntime::new(address, secret, Duration::from_secs(2))
-                .map_err(other)?,
-        );
-        println!("local session runtime configured at {address}; secret source: environment");
-    }
+    let table_domain = std::env::var("DF_PREVIEW_TABLE_DOMAIN")
+        .unwrap_or_else(|_| "localtables.localhost".to_owned());
+    let local_port = listener.local_addr()?.port();
+    let ports = Arc::new(FakePorts::new(
+        &origin_text,
+        Arc::new(SystemClock),
+        TableOrigin::preview(&table_domain, local_port),
+    ));
     let seeded = seed::seed(&service, &outbox, &ports, TEST_PASSWORD).await?;
     if dev_accounts_enabled {
         seed::seed_dev_accounts(&service, &outbox, &ports, TEST_PASSWORD).await?;
@@ -171,8 +167,25 @@ async fn main() -> std::io::Result<()> {
         service,
         PortalOrigin::parse(&origin_text).map_err(other)?,
         Arc::clone(&ports),
-    );
+    )
+    .with_table_origin(TableOrigin::preview(&table_domain, local_port));
+    let control = placement::Control {
+        ports: Arc::clone(&ports),
+        is_enabled: std::env::var_os("DF_PREVIEW_PLACEMENT").is_some(),
+        table_domain,
+        port: local_port,
+    };
+    let auto = {
+        let ports = Arc::clone(&ports);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                ports.placement.tick();
+            }
+        })
+    };
     let mut app = router(state, &bundle)
+        .merge(placement::router(control.clone()))
         .merge(google_controls(google, origin_text.clone()))
         .merge(dev_routes::router(dev_routes::DevState {
             outbox: Arc::clone(&outbox),
@@ -197,6 +210,12 @@ async fn main() -> std::io::Result<()> {
             ],
         );
     }
+
+    // Outermost, so a table host's `/tv` and `/play` never reach the portal's own checks.
+    let app = app.layer(axum::middleware::from_fn_with_state(
+        control,
+        placement::table_pages,
+    ));
 
     println!("test password for every account: {TEST_PASSWORD}");
     println!(
@@ -223,7 +242,7 @@ async fn main() -> std::io::Result<()> {
     println!("listening on {origin_text}");
 
     let closed = stdin_closed();
-    axum::serve(
+    let served = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
@@ -233,7 +252,9 @@ async fn main() -> std::io::Result<()> {
             _ = closed => {}
         }
     })
-    .await?;
+    .await;
+    auto.abort();
+    served?;
     tasks.shutdown().await;
     let _removed = std::fs::remove_dir_all(outbox_directory);
     Ok(())
@@ -348,7 +369,3 @@ async fn set_google_fixture(
     }
     axum::response::Redirect::to("/dev/google").into_response()
 }
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "account_app_preview/runtime_tests.rs"]
-mod runtime_tests;

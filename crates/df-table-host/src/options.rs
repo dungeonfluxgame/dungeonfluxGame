@@ -142,6 +142,9 @@ pub struct ServeOptions {
     /// The directory the dev engine keeps its commits in, when it is not to keep them in memory.
     #[cfg(feature = "dev-surfaces")]
     pub engine_store: Option<PathBuf>,
+    /// The world bible file (`--world-bible`), when it is not the playground's own
+    /// `world/bible.json`: the one place the bible is configured.
+    pub world_bible: Option<PathBuf>,
     pub records_moves: bool,
     pub echoes_lines: bool,
 }
@@ -167,6 +170,7 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
         scenario_shell: None,
         #[cfg(feature = "dev-surfaces")]
         engine_store: None,
+        world_bible: None,
         records_moves: false,
         echoes_lines: true,
     };
@@ -234,6 +238,12 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
                     .next()
                     .ok_or(OptionError::MissingValue("--engine-store"))?;
                 options.engine_store = Some(PathBuf::from(value));
+            }
+            "--world-bible" => {
+                let value = arguments
+                    .next()
+                    .ok_or(OptionError::MissingValue("--world-bible"))?;
+                options.world_bible = Some(PathBuf::from(value));
             }
             "--moves" => options.records_moves = true,
             "--quiet" => options.echoes_lines = false,

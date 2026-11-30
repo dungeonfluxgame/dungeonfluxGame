@@ -16,7 +16,7 @@
 <meta property="og:title" content="Reglas compatibles de DungeonFlux y contenido de quinta edición">
 <meta property="og:description" content="Descubre qué reglas de quinta edición admite DungeonFlux, cómo las aplica su servidor y qué queda fuera del conjunto de reglas del programa piloto.">
 <meta property="og:url" content="https://dungeonfluxdnd.com/es/rules/">
-<meta property="og:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
+<meta data-df-asset="og-rules" property="og:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Un grupo se enfrenta a un rey lich en una cripta iluminada por velas">
@@ -27,19 +27,19 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Reglas compatibles de DungeonFlux y contenido de quinta edición">
 <meta name="twitter:description" content="Descubre qué reglas de quinta edición admite DungeonFlux, cómo las aplica su servidor y qué queda fuera del conjunto de reglas del programa piloto.">
-<meta name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
+<meta data-df-asset="og-rules" name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
 <meta name="twitter:image:alt" content="Un grupo se enfrenta a un rey lich en una cripta iluminada por velas">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Inicio", "item": "https://dungeonfluxdnd.com/es/"}, {"@type": "ListItem", "position": 2, "name": "Reglas compatibles de DungeonFlux y contenido de quinta edición", "item": "https://dungeonfluxdnd.com/es/rules/"}]}</script>
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <meta name="theme-color" content="#000000">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="inner">
@@ -49,22 +49,35 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark mark-small" href="../" aria-label="DungeonFlux, inicio"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
-    <nav class="bar-nav" aria-label="Navegación principal">
+    <nav class="bar-nav bar-nav-wide" aria-label="Navegación principal">
       <span class="bar-nav-links">
         <a href="../how-it-works/">C&oacute;mo funciona</a>
         <a href="../pricing/">Precios</a>
         <a href="../rules/" aria-current="page">Reglas</a>
         <a href="../help/">Ayuda</a>
       </span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in">Iniciar sesi&oacute;n</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Entrar<small>Pr&oacute;ximamente</small></span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Crear una cuenta gratis</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registro<small>Pr&oacute;ximamente</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=es">Iniciar sesi&oacute;n</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Entrar<small>Pr&oacute;ximamente</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=es">Crear una cuenta gratis</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registro<small>Pr&oacute;ximamente</small></span>
       <details class="language-switcher"><summary aria-label="Idioma: Español">Español</summary><div class="language-options"><ul><li><a href="/rules/" lang="en">English</a></li><li><a href="/es/rules/" lang="es" aria-current="page">Español</a></li><li><a href="/de/rules/" lang="de">Deutsch</a></li><li><a href="/fr/rules/" lang="fr">Français</a></li></ul></div></details>
     </nav>
+    <details class="menu"><summary class="nav-burger"><i></i>Men&uacute;</summary>
+    <nav class="bar-nav bar-nav-menu" aria-label="Navegación principal">
+      <span class="bar-nav-links">
+        <a href="../how-it-works/">C&oacute;mo funciona</a>
+        <a href="../pricing/">Precios</a>
+        <a href="../rules/" aria-current="page">Reglas</a>
+        <a href="../help/">Ayuda</a>
+      </span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=es">Iniciar sesi&oacute;n</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Entrar<small>Pr&oacute;ximamente</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=es">Crear una cuenta gratis</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registro<small>Pr&oacute;ximamente</small></span>
+      <details class="language-switcher"><summary aria-label="Idioma: Español">Español</summary><div class="language-options"><ul><li><a href="/rules/" lang="en">English</a></li><li><a href="/es/rules/" lang="es" aria-current="page">Español</a></li><li><a href="/de/rules/" lang="de">Deutsch</a></li><li><a href="/fr/rules/" lang="fr">Français</a></li></ul></div></details>
+    </nav>
+    </details>
   </div>
 </header>
 
 <section class="page-head is-story" aria-labelledby="page-h">
-  <img class="page-head-art" src="/assets/combat-harbor-docks-wide-lanterns.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
+  <img data-df-asset="combat-harbor-docks-wide-lanterns" class="page-head-art" src="/assets/combat-harbor-docks-wide-lanterns.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
   <div class="wrap">
     <h1 id="page-h">Reglas y contenido compatible</h1>
     <p class="page-lede">DungeonFlux aplica las reglas de fantasía de quinta edición del System Reference Document 5.2.1. Esta página explica su origen, cómo se aplican y qu&eacute; no promete el programa piloto.</p>
@@ -91,7 +104,7 @@
           <li>Un motor de reglas en el servidor lanza los dados y aplica las reglas que se indican a continuación. El teléfono y el televisor muestran el resultado.</li>
           <li>El narrador describe lo que decidieron los dados. Su narraci&oacute;n no puede cambiar el resultado.</li>
           <li>Cuando intentas algo que no es una acción fija, el narrador elige la habilidad correspondiente y el servidor realiza la tirada.</li>
-          <li>Durante un combate, el teléfono te muestra las acciones disponibles en ese momento.</li>
+          <li>Si estalla un combate, por ahora la historia se detiene en ese momento. El combate jugable llegará en la próxima versión.</li>
           <li>No se mezclan reglas de distintas ediciones ni se presentan reglas caseras como reglas oficiales.</li>
         </ul>
       </div>
@@ -100,7 +113,7 @@
     <section class="section-block" aria-labelledby="sup-h">
       <h2 id="sup-h">Qu&eacute; admite el piloto</h2>
       <div class="note is-draft">
-        <p><strong>Acceso anticipado, lista provisional.</strong> Esta lista se basa en una revisión del código realizada el 24 de octubre de 2026. Cada elemento debe confirmarse en la versión probada antes del lanzamiento y la lista cambiar&aacute; a medida que evolucione el juego. Si algo no aparece aquí, no des por hecho que funciona.</p>
+        <p><strong>Qué admite el juego alojado.</strong> Este es el alcance actual del juego alojado y crece a medida que evoluciona el juego. Si algo no aparece aquí, no des por hecho que funciona.</p>
       </div>
       <div class="rules-groups">
 
@@ -108,12 +121,8 @@
           <h3><span class="pill pill-proposed">Implementado hasta ahora</span></h3>
           <ul>
             <li><strong>Tu h&eacute;roe.</strong> Un guerrero de nivel 1 con el trasfondo de soldado y una de estas especies del SRD: enano, dracónido, elfo, gnomo, mediano, humano, orco o tiflin. El goliat está en pruebas (consulta más abajo). Las puntuaciones de característica se eligen de una de dos matrices fijas y todo el mundo empieza con el mismo equipo.</li>
-            <li><strong>Combates en una cuadr&iacute;cula.</strong> Puedes moverte por terreno difícil, arrastrarte y levantarte si estás derribado. En cada turno tienes una acción, una acción adicional y una reacción. La iniciativa es 1d20 más Destreza.</li>
-            <li><strong>Movimientos.</strong> Ataque (alcance cuerpo a cuerpo, distancia a distancia, cobertura, ventaja y desventaja, golpes cr&iacute;ticos), moverse, correr, retirarse, esquivar, levantarse, ayudar, Segundo Aliento, Acci&oacute;n S&uacute;bita y ataques de oportunidad.</li>
-            <li><strong>Morir.</strong> Tiradas contra la muerte, estabilizaci&oacute;n y recuperaci&oacute;n con 1 punto de golpe.</li>
             <li><strong>Pruebas de caracter&iacute;stica.</strong> Una tirada de 1d20 más tu modificador y competencia contra una dificultad. Las 18 habilidades están vinculadas a la característica correspondiente.</li>
             <li><strong>Pruebas de influencia con otras personas.</strong> Cuando se pide algo a una persona indecisa, el servidor hace una prueba contra CD 15 (o contra su Inteligencia si es mayor). La prueba es m&aacute;s f&aacute;cil si le caes bien y m&aacute;s dif&iacute;cil si es hostil. Primero, el narrador decide si la persona est&aacute; dispuesta; si lo est&aacute;, no hace falta tirar.</li>
-            <li><strong>Descanso corto tras un combate.</strong> Dura una hora. Puedes gastar dados de golpe para curarte, y recuperas Segundo Aliento y Acción Súbita.</li>
           </ul>
         </div>
 
@@ -122,18 +131,29 @@
           <ul>
             <li><strong>Rasgos de especie.</strong> Funciona: visión en la oscuridad y Resistencia enana del enano, Suerte del mediano, Ingenio humano del humano y Aguante implacable del orco. El Aguante implacable no se recarga porque no hay descanso largo. No funciona: el arma de aliento del dracónido, los conjuros y trucos del elfo, gnomo y tiflin, y muchos rasgos menores.</li>
             <li><strong>Trasfondos.</strong> Solo el trasfondo de soldado, con la dote Atacante salvaje.</li>
+            <li><strong>Detalles de influencia.</strong> Un intento fallido queda bloqueado durante el resto de esa visita a la escena, no durante 24 horas como indica el SRD. Una mentira sencilla requiere una prueba de Engaño contra la Perspicacia pasiva. Nunca se hacen tiradas de romance.</li>
+            <li><strong>Habilidades.</strong> Solo se usan Percepción pasiva y Perspicacia pasiva. No hay pruebas de grupo.</li>
+            <li><strong>Equipo.</strong> Armas, escudos, kit de sanador, recoger y soltar armas, y objetos de escena que puedes examinar, tomar, robar, comprar o entregar. La Clase de Armadura es fija: 17.</li>
+            <li><strong>Exploración.</strong> Los viajes entre lugares se narran. Las búsquedas usan Percepción y una prueba de Sigilo contra CD 15.</li>
+            <li><strong>Dados.</strong> El servidor lanza cada dado. El televisor muestra los resultados de las tiradas a todo el mundo, salvo en las pruebas secretas: esos resultados se quedan en el teléfono de cada jugador.</li>
+          </ul>
+        </div>
+
+        <div class="rules-group">
+          <h3><span class="pill pill-early">Combate: aún no se puede jugar</span></h3>
+          <p class="fine">El motor de reglas las incluye, pero en la versión alojada un combate se detiene en el momento en que estalla. El combate en cuadrícula jugable llegará en la próxima versión.</p>
+          <ul>
+            <li><strong>Combates en una cuadr&iacute;cula.</strong> Puedes moverte por terreno difícil, arrastrarte y levantarte si estás derribado. En cada turno tienes una acción, una acción adicional y una reacción. La iniciativa es 1d20 más Destreza.</li>
+            <li><strong>Movimientos.</strong> Ataque (alcance cuerpo a cuerpo, distancia a distancia, cobertura, ventaja y desventaja, golpes cr&iacute;ticos), moverse, correr, retirarse, esquivar, levantarse, ayudar, Segundo Aliento, Acci&oacute;n S&uacute;bita y ataques de oportunidad.</li>
+            <li><strong>Morir.</strong> Tiradas contra la muerte, estabilizaci&oacute;n y recuperaci&oacute;n con 1 punto de golpe.</li>
+            <li><strong>Descanso corto tras un combate.</strong> Dura una hora. Puedes gastar dados de golpe para curarte, y recuperas Segundo Aliento y Acción Súbita.</li>
             <li><strong>Esquivar.</strong> Los ataques contra una criatura que esquiva tienen desventaja. No se aplica el bonificador a las tiradas de salvación de Destreza.</li>
             <li><strong>Ayuda.</strong> Puedes ayudar a un aliado a atacar y estabilizar a un aliado moribundo. La estabilización no añade competencia en Medicina.</li>
             <li><strong>Maestrías de armas.</strong> Rozar, Debilitar, Ralentizar, Exponer y Rasgar. Aún no se han implementado Hendir, Empujar ni Derribar.</li>
             <li><strong>Estados.</strong> Derribado, inconsciente, esquivando, ralentizado y debilitado, además de los estados de agonía. Faltan las demás condiciones.</li>
             <li><strong>Defensas contra el daño.</strong> La resistencia y la vulnerabilidad solo se aplican a los ataques de criaturas concretas; no son reglas generales.</li>
-            <li><strong>Detalles de influencia.</strong> Un intento fallido queda bloqueado durante el resto de esa visita a la escena, no durante 24 horas como indica el SRD. Una mentira sencilla requiere una prueba de Engaño contra la Perspicacia pasiva. Nunca se hacen tiradas de romance.</li>
-            <li><strong>Habilidades.</strong> Solo se usan Percepción pasiva y Perspicacia pasiva. No hay pruebas de grupo.</li>
-            <li><strong>Equipo.</strong> Armas, escudos, kit de sanador, recoger y soltar armas, y objetos de escena que puedes examinar, tomar, robar, comprar o entregar. La Clase de Armadura es fija: 17.</li>
-            <li><strong>Exploración.</strong> Los viajes entre lugares se narran. Las búsquedas usan Percepción y una prueba de Sigilo contra CD 15.</li>
             <li><strong>Experiencia.</strong> Los PX de un combate se calculan y se muestran, pero no se guardan ni se gastan.</li>
             <li><strong>Monstruos.</strong> 17 criaturas del SRD. Las capacidades aún no implementadas aparecen en la nota del combate.</li>
-            <li><strong>Dados.</strong> El servidor determina cada dado en las situaciones que hemos comprobado. El televisor muestra filas de tiradas, pero a&uacute;n no hemos confirmado que aparezcan todas.</li>
             <li><strong>Diferencias respecto al SRD.</strong> Algunas reglas de la cuadrícula son diferentes; por ejemplo, cómo se mide la cobertura y cómo se resuelven los empates de iniciativa. La nota del combate enumera las diferencias conocidas, pero la lista a&uacute;n no est&aacute; completa.</li>
           </ul>
         </div>
@@ -161,7 +181,6 @@
             <li><strong>Goliat.</strong> Aparece en la lista de especies, pero sus linajes Aguante de Piedra y Trueno de la Tormenta no constan como compatibles. Estamos comprobando si pueden impedir que avance un combate. Hasta resolverlo, no cuentes con poder usar un h&eacute;roe goliat.</li>
           </ul>
         </div>
-
       </div>
     </section>
 

@@ -15,6 +15,8 @@
 //! backoff, a permanent one is final for that state, and an answer that leaves the outcome unknown
 //! faults the owner (`wait`), which the caller sees as `Faulted` and unwinds from.
 
+use std::sync::Arc;
+
 use df_table::identity::{Correlation, RecoveryEpoch, SessionRevision, TurnSeq};
 use df_table::pipeline::PipelineTable;
 
@@ -23,6 +25,7 @@ use crate::engine::commit::{CheckpointError, CommitId, CommitOutcome, Parent, St
 use crate::engine::committer::{Answer, CommitJob};
 use crate::engine::fence::{FenceClaim, FenceVerdict};
 use crate::engine::report::{CheckpointDocument, FaultClass};
+use crate::world::document::WorldDocument;
 
 use super::Owner;
 use super::wait::Awaited;
@@ -67,16 +70,33 @@ pub(super) enum WriteEnd {
 }
 
 impl Owner {
-    /// Writes `working` as the next attempt, after the input served as turn `last_turn`.
-    /// `discarded_events` is how many staged events a failure throws away.
+    /// Writes `working` as the next attempt, after the input served as turn `last_turn`, with the
+    /// world document the owner holds. `discarded_events` is how many staged events a failure
+    /// throws away.
     pub(super) fn commit_world(
         &mut self,
-        mut working: PipelineTable,
+        working: PipelineTable,
         claim: &FenceClaim,
         inputs: usize,
         discarded_events: usize,
         last_turn: TurnSeq,
     ) -> WriteEnd {
+        let world = Arc::clone(&self.world);
+        self.commit_staged(working, world, claim, (inputs, discarded_events), last_turn)
+    }
+
+    /// `commit_world` with a world document that is not the published one yet: the owner
+    /// publishes it when this answers `Committed`. `counts` is the inputs the batch held and the
+    /// staged events a failure throws away.
+    pub(super) fn commit_staged(
+        &mut self,
+        mut working: PipelineTable,
+        world: Arc<WorldDocument>,
+        claim: &FenceClaim,
+        counts: (usize, usize),
+        last_turn: TurnSeq,
+    ) -> WriteEnd {
+        let (inputs, discarded_events) = counts;
         // Every control queued before this handoff is applied before it is checked.
         self.drain_fences_fully();
         let verdict = self.fence.check(claim);
@@ -114,6 +134,7 @@ impl Owner {
             commit: attempt,
             inputs,
             document: Box::new(document),
+            world,
             expected: self.parent,
             remaining: std::time::Duration::from_millis(self.config.commit_fault_ms),
         };

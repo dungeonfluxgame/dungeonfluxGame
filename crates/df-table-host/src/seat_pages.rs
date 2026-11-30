@@ -44,6 +44,7 @@ use crate::seat::key::SeatCaller;
 use crate::seat::request::SeatError;
 use crate::state::AppState;
 use crate::world::InventoryItem;
+use crate::world::document::WorldDocument;
 use crate::world::inventory::{
     BagView, InventoryError, ShopView, coins_in, counting_coin, exact_coins, purse_of,
 };
@@ -382,8 +383,8 @@ fn worth_of(item: &InventoryItem, coin: Option<Denomination>) -> Option<String> 
 }
 
 /// What the character carries, from the inventory API, and what their coins come to.
-fn items_of(state: &AppState, hero: &str) -> (Vec<BagItem>, Option<String>) {
-    let inventory = crate::world::inventory_of(state, hero);
+fn items_of(state: &AppState, world: &WorldDocument, hero: &str) -> (Vec<BagItem>, Option<String>) {
+    let inventory = crate::world::inventory::inventory_in(world, hero);
     let coin = counting_coin(&inventory);
     let purse = purse_words(hero, &inventory);
     let items = inventory
@@ -490,8 +491,8 @@ pub(crate) fn load_of(bag: &BagView) -> BagLoad {
 
 /// The hero's bag (`world::inventory::bag_view`), or none before they have an inventory. Another
 /// refusal is one `SEAT pages_bag_refused` line and no load.
-async fn bag_of(state: &AppState, seat: u64, hero: &str) -> Option<BagView> {
-    match crate::world::inventory::bag_view(state, hero).await {
+async fn bag_of(state: &AppState, world: &WorldDocument, seat: u64, hero: &str) -> Option<BagView> {
+    match crate::world::inventory::bag_view_in(state, world, hero).await {
         Ok(bag) => Some(bag),
         Err(InventoryError::UnknownOwner { .. }) => None,
         Err(error) => {
@@ -531,10 +532,15 @@ pub(crate) fn shop_shown(view: ShopView, keeper: String) -> ShopShown {
 
 /// The shops among the people `here` (`world::inventory::shop_view`: a keeper whose inventory is
 /// a shop), each named as the hero knows its keeper.
-async fn shops_of(state: &Arc<AppState>, hero: &str, here: Vec<String>) -> Vec<ShopShown> {
+async fn shops_of(
+    state: &Arc<AppState>,
+    world: &WorldDocument,
+    hero: &str,
+    here: Vec<String>,
+) -> Vec<ShopShown> {
     let mut views = Vec::new();
     for id in here {
-        if let Ok(view) = crate::world::inventory::shop_view(state, &id).await {
+        if let Ok(view) = crate::world::inventory::shop_view_in(world, &id) {
             views.push(view);
         }
     }
@@ -553,11 +559,11 @@ async fn shops_of(state: &Arc<AppState>, hero: &str, here: Vec<String>) -> Vec<S
 }
 
 /// The wares the keepers `keepers` sell, each with its price in the keeper's coin.
-fn wares_of(state: &AppState, keepers: &[String]) -> Vec<Ware> {
+fn wares_of(world: &WorldDocument, keepers: &[String]) -> Vec<Ware> {
     keepers
         .iter()
         .flat_map(|keeper| {
-            let stock = crate::world::inventory_of(state, keeper);
+            let stock = crate::world::inventory::inventory_in(world, keeper);
             let coin = counting_coin(&stock).unwrap_or(Denomination::Cp);
             stock
                 .into_iter()
@@ -581,14 +587,18 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
     let result = async {
         let (seat, hero) = seat_character(&state, &headers).await?;
         let ask = state.seats().talk().ask_of(seat).cloned();
-        let (reader, owner) = (Arc::clone(&state), hero.clone());
+        // Everything the page says about what the hero and the shops hold is read from this one
+        // snapshot: a purchase that commits while the page is built cannot show the old bag
+        // beside the depleted shop.
+        let world = state.world_book().snapshot();
+        let (reader, owner, held) = (Arc::clone(&state), hero.clone(), Arc::clone(&world));
         let (place, (items, purse), offered, wares) = run_blocking(
             move || {
                 let offered = crate::world::place_items(&reader);
-                let wares = wares_of(&reader, &keeper_ids(&offered));
+                let wares = wares_of(&held, &keeper_ids(&offered));
                 Ok::<_, ()>((
                     crate::world::active_place_name(&reader),
-                    items_of(&reader, &owner),
+                    items_of(&reader, &held, &owner),
                     offered,
                     wares,
                 ))
@@ -598,7 +608,7 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
         .await
         .unwrap_or_default();
         let mut items = items;
-        let bag = bag_of(&state, seat, &hero).await;
+        let bag = bag_of(&state, &world, seat, &hero).await;
         if let Some(bag) = &bag {
             weigh_items(&mut items, bag);
         }
@@ -608,7 +618,7 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
                 here.push(id);
             }
         }
-        let shops = shops_of(&state, &hero, here).await;
+        let shops = shops_of(&state, &world, &hero, here).await;
         let keepers = people_of(&state, &hero, keeper_ids(&offered)).await;
         let people = people_of(&state, &hero, scene_ids(&state).await).await;
         // After a crossing the map shows only the places of the region the party is in.
@@ -852,18 +862,45 @@ pub(crate) async fn bag_act(
                 let using = matches!(act, BagAct::Use { .. });
                 // A dropped thing goes onto the ground of the place, where it can be picked back
                 // up; a used one is used up, unless it is kept (a tool).
+                // The seat's claim is made before the work and checked again where the change is
+                // committed; the commit waits on the owner, so it runs off the async workers.
+                let claim = match state.engine() {
+                    Ok(engine) => Some(
+                        engine
+                            .seat_claim(seat)
+                            .await
+                            .map_err(SeatError::from)?,
+                    ),
+                    Err(_) => None,
+                };
+                let (writer, owner, item_id) = (Arc::clone(state), hero.clone(), item.id.clone());
                 let applied = match (using, item.usage == crate::world::ItemUse::Kept) {
                     (true, true) => None,
-                    (true, false) => Some(crate::world::change_own(
-                        state,
-                        &hero,
-                        crate::world::InventoryChange::Consume {
-                            item: item.id.clone(),
-                            count: 1,
-                            why: "used".to_owned(),
-                        },
-                    )),
-                    (false, _) => Some(crate::world::drop_own(state, &hero, &item.id, 1)),
+                    (true, false) => Some(
+                        run_blocking(
+                            move || {
+                                crate::world::change_own(
+                                    &writer,
+                                    &owner,
+                                    crate::world::InventoryChange::Consume {
+                                        item: item_id,
+                                        count: 1,
+                                        why: "used".to_owned(),
+                                    },
+                                    claim,
+                                )
+                            },
+                            crate::world::InventoryError::Stopped,
+                        )
+                        .await,
+                    ),
+                    (false, _) => Some(
+                        run_blocking(
+                            move || crate::world::drop_own(&writer, &owner, &item_id, 1, claim),
+                            crate::world::InventoryError::Stopped,
+                        )
+                        .await,
+                    ),
                 };
                 let count = match applied {
                     Some(applied) => applied
@@ -935,3 +972,6 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(PLAY_SEAT_PAGES, get(pages))
         .with_state(state)
 }
+
+#[cfg(all(test, feature = "dev-surfaces"))]
+mod snapshot_tests;

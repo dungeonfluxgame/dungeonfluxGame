@@ -34,6 +34,7 @@ adult game with no filter on what players type.
 | Launch path | Players launch from the website and play hosted in the browser (#1823) |
 | AI costs | Paid from our metered credit (#1829, #1839) |
 | Payment processors | Launch with both Stripe and PayPal; the customer chooses one at checkout (#1829) |
+| Refunds larger than unused credit | Keep the table funded: take only unused credit, the company absorbs the rest; credit the table later frees is kept back and the account is flagged for review (#1974) |
 | Hostile acts | Hand off to a combat stub: rolls and damage stay, people have hit points, a fight stops at "a fight breaks out"; town consequences are in (#1889-#1892) |
 | Party moves | The party can split up; groups take turns (#1868) |
 | Adventures | Free-roam explore, story quests, the town-to-tomb journey and the painter's day must all work (#1894, #1897-#1899) |

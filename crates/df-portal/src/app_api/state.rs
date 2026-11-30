@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use df_customer::{AccountStore, Authenticated, CustomerService, EmailSender, ServiceError};
 
+use super::table_origin::TableOrigin;
 use super::{guard::GuardState, ports::Ports};
 use crate::PortalOrigin;
 
@@ -11,6 +12,127 @@ pub struct AppApiState<S, M, P> {
     pub(super) service: CustomerService<S, M>,
     pub(super) origin: Arc<PortalOrigin>,
     pub(super) ports: Arc<P>,
+    pub(super) table_origin: Arc<TableOrigin>,
+    pub(super) table_tasks: Arc<TableTasks>,
+}
+
+/// The most table actions in flight at once; another is refused as busy.
+const MAXIMUM_TABLE_ACTIONS: usize = 256;
+/// The most projections (the QR code and the serialization of a reply) running at once.
+const MAXIMUM_PROJECTIONS: usize = 1_024;
+
+/// Work a request dispatches, owned by a tracked task.
+pub type DispatchedWork = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// Carries one request's diagnostic context (its trace) into the work the request dispatches to
+/// an owned task, which outlives the request's own future. The composition that traces requests
+/// puts one in each request's extensions; the table action runs inside it, so what the action
+/// records carries the request's trace.
+#[derive(Clone)]
+pub struct DispatchScope(std::sync::Arc<dyn Fn(DispatchedWork) -> DispatchedWork + Send + Sync>);
+
+impl DispatchScope {
+    /// A scope that runs dispatched work through `wrap`.
+    pub fn new(wrap: impl Fn(DispatchedWork) -> DispatchedWork + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(wrap))
+    }
+
+    pub(super) fn wrap(&self, work: DispatchedWork) -> DispatchedWork {
+        (self.0)(work)
+    }
+}
+
+/// The work the portal runs on behalf of a table request: actions, and the blocking projection of
+/// a reply. Each is owned here, not by the request that asked for it, so a disconnect cannot
+/// leave one running unrecorded; they end on their own limit, and `shutdown` ends and joins what
+/// is left.
+#[derive(Default)]
+pub struct TableTasks {
+    running: std::sync::Mutex<Running>,
+}
+
+#[derive(Default)]
+struct Running {
+    set: tokio::task::JoinSet<()>,
+    is_closed: bool,
+}
+
+impl TableTasks {
+    /// Admits one task under `limit` running ones, or refuses it: `Busy` over the limit,
+    /// `Unavailable` once shut down.
+    fn admit(
+        &self,
+        limit: usize,
+        start: impl FnOnce(&mut tokio::task::JoinSet<()>),
+    ) -> Result<(), super::guard::ApiFailure> {
+        let mut running = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if running.is_closed {
+            return Err(super::guard::ApiFailure::of(
+                df_account_app::wire::ErrorCode::Unavailable,
+            ));
+        }
+        while running.set.try_join_next().is_some() {}
+        if running.set.len() >= limit {
+            return Err(super::guard::ApiFailure::of(
+                df_account_app::wire::ErrorCode::Busy,
+            ));
+        }
+        start(&mut running.set);
+        Ok(())
+    }
+
+    /// Runs `work` as an owned task, or refuses (`Busy`) when too many are running.
+    pub(super) fn spawn(
+        &self,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Result<(), super::guard::ApiFailure> {
+        self.admit(MAXIMUM_TABLE_ACTIONS, |set| {
+            set.spawn(work);
+        })
+    }
+
+    /// Runs blocking `work` as an owned task, or refuses it as `spawn` does.
+    pub(super) fn spawn_blocking(
+        &self,
+        work: impl FnOnce() + Send + 'static,
+    ) -> Result<(), super::guard::ApiFailure> {
+        self.admit(MAXIMUM_PROJECTIONS, |set| {
+            set.spawn_blocking(work);
+        })
+    }
+
+    /// Ends the work at shutdown: no new task is admitted, running ones get `grace` to finish,
+    /// and what is left is cancelled (an action records that it was abandoned) and joined.
+    pub async fn shutdown(&self, grace: std::time::Duration) {
+        let mut set = {
+            let mut running = self
+                .running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            running.is_closed = true;
+            std::mem::take(&mut running.set)
+        };
+        let ended =
+            tokio::time::timeout(grace, async { while set.join_next().await.is_some() {} }).await;
+        if ended.is_err() {
+            set.abort_all();
+            while set.join_next().await.is_some() {}
+        }
+    }
+
+    /// How many are running (tasks that have ended are reaped first).
+    #[cfg(test)]
+    pub(super) fn running(&self) -> usize {
+        let mut running = self
+            .running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while running.set.try_join_next().is_some() {}
+        running.set.len()
+    }
 }
 
 impl<S, M, P> Clone for AppApiState<S, M, P> {
@@ -19,6 +141,8 @@ impl<S, M, P> Clone for AppApiState<S, M, P> {
             service: self.service.clone(),
             origin: Arc::clone(&self.origin),
             ports: Arc::clone(&self.ports),
+            table_origin: Arc::clone(&self.table_origin),
+            table_tasks: Arc::clone(&self.table_tasks),
         }
     }
 }
@@ -29,7 +153,22 @@ impl<S, M, P> AppApiState<S, M, P> {
             service,
             origin: Arc::new(origin),
             ports,
+            table_origin: Arc::new(TableOrigin::none()),
+            table_tasks: Arc::new(TableTasks::default()),
         }
+    }
+
+    /// The table work this state runs, for the composition to end at shutdown
+    /// (`TableTasks::shutdown`).
+    pub fn table_tasks(&self) -> Arc<TableTasks> {
+        Arc::clone(&self.table_tasks)
+    }
+
+    /// Where this deployment's tables live; until it is set no table link validates, so no table
+    /// is ever shown ready.
+    pub fn with_table_origin(mut self, table_origin: TableOrigin) -> Self {
+        self.table_origin = Arc::new(table_origin);
+        self
     }
 }
 

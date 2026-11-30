@@ -40,6 +40,9 @@ pub enum OpenError {
     Mail,
     Customer,
     Origin,
+    /// `DF_TABLE_DOMAIN` is not a host that may serve tables (no registrable domain, not ASCII,
+    /// or the same registrable domain as the portal).
+    TableOrigin,
     Random,
     Bundle,
     Port,
@@ -73,11 +76,17 @@ impl GuardState for Development {
     }
 }
 
+/// How long a table action still running at shutdown is given to finish before it is cancelled
+/// (and recorded as abandoned).
+const TABLE_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// An opened composition. Dropping it cancels account workers and drops PG pools/drivers.
 pub struct Hosted {
     app: Router,
     listen: SocketAddr,
     tasks: ServiceTasks,
+    /// The table actions the portal runs; ended, with a bounded grace, before the rest.
+    table_tasks: Arc<df_portal::app_api::TableTasks>,
     support_worker: Option<(crate::support_ingest::WorkerHandle, crate::database::Driver)>,
     _trial_worker: crate::finance::TrialWorker,
     _sweep_worker: crate::checkout::SweepWorker,
@@ -276,7 +285,7 @@ impl Hosted {
                 transport: config.transport.clone(),
             },
         );
-        let campaigns = crate::campaigns::Campaigns::new(
+        let campaigns = Arc::new(crate::campaigns::Campaigns::new(
             campaign_store,
             crate::campaign_accounts::Accounts::new(
                 accounts.clone(),
@@ -300,7 +309,7 @@ impl Hosted {
             ),
             catalog,
             storage,
-        );
+        ));
         let sessions = tunables.sessions;
         let (service, tasks) = start_accounts(
             config.hosts,
@@ -319,21 +328,39 @@ impl Hosted {
         .await
         .map_err(|_| OpenError::DraftImages)?;
         let sweep_worker = checkout.spawn_sweep(std::time::Duration::from_secs(30));
+        let table_origin = match &config.table_domain {
+            Some(domain) => df_portal::app_api::TableOrigin::configured(domain, &config.origin)
+                .map_err(|_| OpenError::TableOrigin)?,
+            None => df_portal::app_api::TableOrigin::none(),
+        };
+        finance.connect_campaigns(&campaigns);
+        campaigns.connect_finance(finance.clone());
         let ports = Arc::new(HostedPorts {
             finance,
+            placement: crate::table_placement_stub::HostedPlacement::new(Arc::clone(&campaigns)),
             campaigns,
             checkout,
+            assets: crate::account_records::Assets::new(
+                Connection::open(&config.database, &config.transport)
+                    .await
+                    .map_err(|_| OpenError::Database)?,
+            ),
+            extras: crate::account_records::Extras::new(
+                Connection::open(&config.database, &config.transport)
+                    .await
+                    .map_err(|_| OpenError::Database)?,
+            ),
             unavailable: crate::ports::Refusing,
         });
         let payments = crate::checkout::router(ports.checkout.clone());
-        let mut app = df_portal::app_api::compose(
+        let (portal, table_tasks) = df_portal::app_api::compose(
             service.clone(),
             PortalOrigin::parse(&config.origin).map_err(|_| OpenError::Origin)?,
             Arc::clone(&ports),
+            table_origin,
             config.bundle,
-        )
-        .merge(payments)
-        .merge(drafts);
+        );
+        let mut app = portal.merge(payments).merge(drafts);
         if config.profile == Profile::Development {
             app = app.merge(
                 Router::new()
@@ -399,6 +426,7 @@ impl Hosted {
             app,
             listen: config.listen,
             tasks,
+            table_tasks,
             support_worker,
             _trial_worker: trial_worker,
             _sweep_worker: sweep_worker,
@@ -411,6 +439,7 @@ impl Hosted {
     }
 
     pub async fn shutdown(self) {
+        self.table_tasks.shutdown(TABLE_SHUTDOWN_GRACE).await;
         if let Some((worker, _driver)) = self.support_worker {
             worker.shutdown().await;
         }
@@ -440,6 +469,7 @@ impl Hosted {
             }
         })
         .await;
+        self.table_tasks.shutdown(TABLE_SHUTDOWN_GRACE).await;
         self.tasks.shutdown().await;
         result
     }

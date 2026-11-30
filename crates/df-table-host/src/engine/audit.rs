@@ -337,6 +337,13 @@ pub enum EngineAudit {
     ReplayRefused {
         cause: &'static str,
     },
+    /// The world changes of one batch (F2): how many were taken into the commit and how many were
+    /// refused because the document had moved since their plan read it. The commit itself is the
+    /// `COMMIT` line that follows.
+    WorldChanged {
+        taken: usize,
+        conflicts: usize,
+    },
 }
 
 impl EngineAudit {
@@ -617,6 +624,9 @@ impl EngineAudit {
             }
             Self::Replayed { turns } => write!(out, "replay turns={turns}"),
             Self::ReplayRefused { cause } => write!(out, "replay_refused cause={cause}"),
+            Self::WorldChanged { taken, conflicts } => {
+                write!(out, "world_changed taken={taken} conflicts={conflicts}")
+            }
         }
     }
 }

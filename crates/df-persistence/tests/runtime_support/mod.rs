@@ -55,7 +55,7 @@ macro_rules! migration {
 /// The whole hosted migration set in order (0004 needs pgvector and 0002 is local-only), so the
 /// catalog walk sees every owner's grants. `every_hosted_migration_file_is_in_the_harness`
 /// fails when a file is added to the directory and not listed here.
-pub const MIGRATIONS: [Migration; 70] = [
+pub const MIGRATIONS: [Migration; 73] = [
     migration!("0001", "0001_game_decisions.sql"),
     migration!("0003", "0003_story_memory.sql"),
     migration!("0005", "0005_accounts.sql", in "accounts"),
@@ -126,6 +126,9 @@ pub const MIGRATIONS: [Migration; 70] = [
     migration!("0073", "0073_trial_retry_state.sql", in "accounts"),
     migration!("0075", "0075_identity_claim_generation_floor.sql", in "accounts"),
     migration!("0076", "0076_closure_completion_started.sql", in "accounts"),
+    migration!("0077", "0077_held_back_credit.sql"),
+    migration!("0078", "0078_allocation_membership.sql"),
+    migration!("0079", "0079_portal_runtime_account_reads.sql"),
 ];
 
 /// Migration files that are deliberately not applied to the hosted database.

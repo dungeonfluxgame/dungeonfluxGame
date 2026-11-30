@@ -131,7 +131,9 @@ verify_upload_file "$incoming_unit" "$unit_sha256"
 
 [[ -r /etc/dungeonflux/portal.env ]] || { echo 'Missing /etc/dungeonflux/portal.env; run provision-portal-db.sh first.' >&2; exit 1; }
 [[ -r /etc/dungeonflux/demo.env ]] || { echo 'Missing owner-managed /etc/dungeonflux/demo.env.' >&2; exit 1; }
-# Accounts stay closed on the demo droplet: refuse any env file that opens
+# Accounts stay closed on the demo droplet: it is the pre-launch pilot, so the portal serves the
+# coming-soon page for /app and the public site must render its closed state. deploy.sh refuses a
+# business.env whose DF_ACCOUNTS_OPEN differs from this file's. Refuse any env file that opens
 # them, and require the explicit closed value in portal.env.
 if grep -Eq '^DF_ACCOUNTS_OPEN=true' /etc/dungeonflux/portal.env /etc/dungeonflux/demo.env; then
   echo 'DF_ACCOUNTS_OPEN=true is refused on the demo droplet.' >&2

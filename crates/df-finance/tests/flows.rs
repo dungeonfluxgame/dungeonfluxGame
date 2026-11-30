@@ -259,6 +259,105 @@ fn a_refund_the_processor_paid_takes_only_available_credit_and_leaves_a_funded_t
 }
 
 #[test]
+fn credit_a_table_frees_after_a_refund_larger_than_available_credit_is_kept_back_and_flagged() {
+    use df_finance::settlement::{PaymentFacts, RefundFact};
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+        service
+            .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
+            .await
+            .expect("purchase");
+        service
+            .allocate(
+                payer(1),
+                world.session,
+                operation(1),
+                15_000_000,
+                world.consent(),
+            )
+            .await
+            .expect("allocate");
+        // A $12 refund: the $5 available is taken, and the company absorbs the other $7.
+        let refunds = [RefundFact {
+            id: "re_1".to_owned(),
+            micro_dollars: 12_000_000,
+        }];
+        let facts = PaymentFacts {
+            processors: &["fake"],
+            payment_ref: "pay_1",
+            disputes: &[],
+            refunds: &refunds,
+        };
+        for _ in 0..2 {
+            service.settle_payment(None, &facts).await.expect("refund");
+            // The table in play keeps its whole funded pot, and the account is flagged once.
+            assert_eq!(world.natural(2120, None, None, None).await, 15_000_000);
+            assert_eq!(world.natural(2110, Some(payer(1)), None, None).await, 0);
+            assert_eq!(world.count("account_review").await, 1);
+            assert_eq!(world.line_sum(4190).await, 7_000_000);
+        }
+        let review: (i64, String) = {
+            let row = world
+                .admin
+                .query_one(
+                    "SELECT shortfall_micro_dollars, reason FROM finance.account_review",
+                    &[],
+                )
+                .await
+                .expect("review");
+            (row.get(0), row.get(1))
+        };
+        assert_eq!(
+            review,
+            (7_000_000, "external_refund_over_available".to_owned())
+        );
+        // The table frees its credit: $7 of it is kept back, the other $8 is spendable. The same
+        // withdrawal again changes nothing.
+        for _ in 0..2 {
+            service
+                .withdraw_allocation(payer(1), world.session, operation(2))
+                .await
+                .expect("withdraw");
+            assert_eq!(world.natural(2120, None, None, None).await, 0);
+            assert_eq!(
+                world.natural(2160, Some(payer(1)), None, None).await,
+                7_000_000
+            );
+            assert_eq!(
+                world.natural(2110, Some(payer(1)), None, None).await,
+                8_000_000
+            );
+        }
+        let overview = service.account_overview(payer(1)).await.expect("overview");
+        assert_eq!(overview.purchased_available_micro_dollars, 8_000_000);
+        let owed: i64 = world
+            .admin
+            .query_one(
+                "SELECT held_back_owed_micro_dollars FROM finance.funding_lot",
+                &[],
+            )
+            .await
+            .expect("owed")
+            .get(0);
+        assert_eq!(owed, 0, "the whole absorbed amount is held back");
+        let kinds: i64 = world
+            .admin
+            .query_one(
+                "SELECT count(*) FROM finance.journal_entry WHERE kind = 'held_back'",
+                &[],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(kinds, 1);
+        world.finish().await;
+    });
+}
+
+#[test]
 fn a_refund_paid_during_an_open_dispute_is_never_spendable_and_is_booked_when_it_ends() {
     use df_finance::settlement::{DisputeFact, DisputeStage, PaymentFacts, RefundFact};
     support::run(async {

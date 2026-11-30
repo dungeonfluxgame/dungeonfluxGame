@@ -2,8 +2,9 @@
 //! number of owners and records. A memory is a scene visited, a picture painted, a note with a
 //! sketch: the host does not tell them apart. Its `kind` is an id-grammar string chosen by the
 //! story or the runner (`scene`, `artwork`, `note`, ..), data and never a type of this code. The
-//! host keeps one file per owner and an index of owners (`store`), reads them again on every call
-//! and writes them whole or not at all, as the inventory does.
+//! host keeps one book per owner in the campaign's world document (`store`, `world::document`),
+//! which is checkpointed with the table, reads the last committed snapshot on every call and
+//! commits a change whole or not at all, as the inventory does.
 //!
 //! The contract is typed and keyed by an owner id, the inventory's owner space
 //! (`df_content::world_bible::is_valid_id`, the id grammar of the world bible). A memory is
@@ -421,6 +422,21 @@ impl MemoryBook {
             galleries: 0,
             memories: Vec::new(),
         })
+    }
+
+    /// The owner's row of the index of owners: how many memories it keeps, of which kinds, and the
+    /// `seq` the next will get.
+    pub(crate) fn summary(&self) -> request::OwnerSummary {
+        request::OwnerSummary {
+            owner: self.owner.clone(),
+            memories: self.memories.len(),
+            next_seq: self.next_seq,
+            kinds: self
+                .kind_counts()
+                .into_iter()
+                .map(|(kind, count)| request::KindCount { kind, count })
+                .collect(),
+        }
     }
 
     /// Checks a stored book: the schema, the owner on every memory, ids in the grammar and not

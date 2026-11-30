@@ -43,6 +43,7 @@ fn operator_model(capabilities: &[OperatorCapability], screen: AdminScreen) -> M
         csrf: "csrf".to_owned(),
         account: Some(AccountView {
             email: "operator@example.com".to_owned(),
+            id: "00ab".to_owned(),
             display_name: None,
             is_verified: true,
             operator: Some(OperatorView {
@@ -526,6 +527,7 @@ fn a_signed_in_person_without_operator_access_gets_the_not_permitted_page() {
         csrf: "csrf".to_owned(),
         account: Some(AccountView {
             email: "a@example.com".to_owned(),
+            id: "00ab".to_owned(),
             display_name: None,
             is_verified: true,
             operator: None,

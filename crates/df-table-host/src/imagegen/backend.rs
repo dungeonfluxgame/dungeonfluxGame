@@ -646,6 +646,12 @@ fn backend_error(error: OneShotError) -> BackendError {
 pub fn backend_from_environment() -> Box<dyn ImageBackend> {
     let mode = crate::environment::text(MODE_VARIABLE);
     let backend = crate::environment::text(BACKEND_VARIABLE);
+    #[cfg(feature = "dev-surfaces")]
+    if backend.as_deref() == Some(crate::fixture_host::BACKEND_NAME)
+        && crate::fixture_host::installed().is_some()
+    {
+        return Box::new(crate::fixture_host::image::FixtureImages);
+    }
     if mode.as_deref() == Some(LIVE_MODE) && backend.as_deref() == Some(FORGE_BACKEND) {
         return Box::new(ForgeImageBackend::new(client_from_environment()));
     }

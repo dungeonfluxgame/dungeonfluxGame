@@ -1178,16 +1178,27 @@ async fn a_view_read_between_two_submits_does_not_split_their_commit() {
     assert_eq!(rig.store.attempts(), [(1, 1), (2, 2)]);
 }
 
-/// #1957: a restart over a store that holds a saved table is refused, not started over it, so the
-/// ids a checkpoint remembers can never be minted again by a new run.
+/// F2 (#1957, the world's part): a restart over a store that holds a saved head restores the
+/// campaign's world from its segments and goes on from the head's commit id, so a commit of the new
+/// run is the head's child. (The table itself starts fresh until the rest of #1957 rebuilds it.)
 #[tokio::test]
-async fn a_restart_over_a_saved_table_is_refused_until_the_table_can_be_rebuilt() {
+async fn a_restart_over_a_saved_head_restores_the_world_and_goes_on_from_its_commit() {
     let store = ScriptControl::scripted(Vec::new());
     let first = story_rig_on(std::sync::Arc::clone(&store)).expect("a fresh store starts");
     first.handle.submit(tap(1, "join")).await.expect("joined");
+    let book = first.handle.world().clone();
+    let book_for_change = book.clone();
+    tokio::task::spawn_blocking(move || {
+        book_for_change.commit(crate::world::document::WorldDelta::name("Mara"))
+    })
+    .await
+    .expect("ran")
+    .expect("the name is committed");
+    let before = (*book.snapshot()).clone();
+    let head = store.records().last().expect("a commit landed").commit;
     drop(first);
 
-    let mut refused = None;
+    let mut restarted = None;
     for _ in 0..500 {
         // The store's lock is released when the committer thread ends.
         match story_rig_on(std::sync::Arc::clone(&store)) {
@@ -1195,19 +1206,31 @@ async fn a_restart_over_a_saved_table_is_refused_until_the_table_can_be_rebuilt(
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             other => {
-                refused = Some(other.err());
+                restarted = Some(other.expect("a saved head starts the engine"));
                 break;
             }
         }
     }
+    let restarted = restarted.expect("the lock was released");
 
-    assert!(
-        matches!(
-            refused,
-            Some(Some(super::setup::EngineStartError::SavedTableUnsupported))
-        ),
-        "a head is not discarded and not rebuilt: {refused:?}"
+    assert_eq!(
+        *restarted.handle.world().snapshot(),
+        before,
+        "the same world is back"
     );
+    let book = restarted.handle.world().clone();
+    tokio::task::spawn_blocking(move || {
+        book.commit(crate::world::document::WorldDelta::name("Aldric"))
+    })
+    .await
+    .expect("ran")
+    .expect("the restarted owner commits over the saved head");
+    let next = store.records().last().expect("a commit landed").commit;
+    assert!(
+        next > head,
+        "the new run's commit {next:?} follows the head {head:?}"
+    );
+    assert_eq!(restarted.handle.world().snapshot().names.len(), 2);
 }
 
 /// F1 (verdict D5): a receipt that is withheld at the moment it is built stays kept, and the same

@@ -1080,3 +1080,100 @@ fn fundingwire_cancel_lobby_rolls_back_the_session_end_when_the_release_fails() 
         fixture.finish().await;
     });
 }
+
+#[test]
+fn fundingwire_cancel_releases_a_contributors_allocation_as_well_as_the_hosts() {
+    use df_finance::customer_reads::{AllocateError, AllocateOutcome};
+    support::run(async {
+        let mut fixture = Fixture::new(2 * HOUR).await;
+        let (admin, admin_driver) = connect(&fixture.database).await;
+        fixture.consent().await;
+        fixture
+            .funding
+            .open(CAMPAIGN, SESSION, now())
+            .await
+            .unwrap();
+        // A player who is not the host puts their own credit into the table.
+        let contributor = PayerId::from_array([0x34; 16]);
+        admin
+            .execute(
+                "INSERT INTO accounts.account VALUES ($1,'active')",
+                &[&contributor.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
+        admin
+            .execute(
+                "INSERT INTO campaigns.campaign_member VALUES ($1,$2,'player','active')",
+                &[
+                    &CAMPAIGN.as_bytes().as_slice(),
+                    &contributor.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .unwrap();
+        let mut service = fixture.service(401, now() + 1).await;
+        service
+            .apply_purchase(PurchaseCommand {
+                payer: contributor,
+                processor: "fake",
+                payment_ref: "contributor-credit",
+                currency: df_commerce::ledger::CurrencyTag::USD,
+                amount_micro_dollars: HOUR,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            service
+                .allocate_at_session_policy(
+                    contributor,
+                    SESSION,
+                    OperationKey::from_array([0x45; 16]),
+                    HOUR
+                )
+                .await,
+            Ok::<_, AllocateError>(AllocateOutcome::Applied)
+        );
+        let available = |payer: PayerId| {
+            let admin = &admin;
+            async move {
+                admin
+                    .query_one(
+                        "SELECT coalesce(sum(b.natural_micro_dollars),0)::bigint \
+                         FROM finance.account_balance b JOIN finance.account_key k USING(key_id) \
+                         WHERE k.payer_account_id=$1 AND k.code IN (2110,2210)",
+                        &[&payer.as_bytes().as_slice()],
+                    )
+                    .await
+                    .unwrap()
+                    .get::<_, i64>(0)
+            }
+        };
+        assert_eq!(available(contributor).await, 0);
+        // The host cancels the lobby: both people get their credit back in the same close.
+        service.cancel_host_lobby(SESSION, HOST).await.unwrap();
+        assert_eq!(
+            available(contributor).await,
+            i64::try_from(HOUR).unwrap(),
+            "the contributor's credit is not left allocated to an ended table"
+        );
+        assert_eq!(available(HOST).await, i64::try_from(2 * HOUR).unwrap());
+        let allocated: i64 = admin
+            .query_one(
+                "SELECT coalesce(sum(b.natural_micro_dollars),0)::bigint \
+                 FROM finance.account_balance b JOIN finance.account_key k USING(key_id) \
+                 WHERE k.code IN (2120,2220)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(allocated, 0);
+        // A repeat of the cancellation changes nothing.
+        service.cancel_host_lobby(SESSION, HOST).await.unwrap();
+        assert_eq!(available(contributor).await, i64::try_from(HOUR).unwrap());
+        admin_driver.abort();
+        let _ = admin_driver.await;
+        fixture.finish().await;
+    });
+}

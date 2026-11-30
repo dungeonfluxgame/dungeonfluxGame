@@ -34,6 +34,7 @@ pub use display::{Challenge, DisplayLookup, RedeemedTicket};
 pub use lobby::{LobbySeatView, LobbyView, StartBlocker, StartOutcome};
 pub use views::{
     Dashboard, DashboardEntry, LiveSession, Overview, RosterEntry, SessionReading, Tab,
+    TableScopeRows,
 };
 
 /// The collaborators of the service, bundled so signatures stay short.

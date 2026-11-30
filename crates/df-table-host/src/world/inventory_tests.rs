@@ -847,38 +847,6 @@ async fn a_transfer_across_the_routes_is_atomic() {
     );
 }
 
-#[cfg(windows)]
-#[tokio::test]
-async fn a_transfer_that_cannot_write_its_second_side_puts_the_first_back() {
-    let host = host().await;
-    seed(&host, "danny", "character", &[("ochre", 3)]).await;
-    seed(&host, "stash", "party", &[("rope", 1)]).await;
-    let stash = host.playground_path("assets/world/inventory/stash.json");
-    let mut permissions = std::fs::metadata(&stash).unwrap().permissions();
-    permissions.set_readonly(true);
-    std::fs::set_permissions(&stash, permissions).unwrap();
-
-    let refused = refusal::<Changed>(
-        post(
-            &host,
-            path::INVENTORY_TRANSFER,
-            json!({"from": "danny", "to": "stash", "item": "ochre", "count": 2}),
-        )
-        .await,
-    );
-    assert_eq!(refused.key(), "store_unwritable");
-    assert_eq!(
-        held(&host, "danny").await,
-        [("ochre".to_owned(), 3)],
-        "the giver is back"
-    );
-    assert_eq!(held(&host, "stash").await, [("rope".to_owned(), 1)]);
-    let writable = std::fs::metadata(stash.with_file_name("index.json"))
-        .unwrap()
-        .permissions();
-    std::fs::set_permissions(&stash, writable).unwrap();
-}
-
 #[tokio::test]
 async fn the_history_is_the_hosts_change_lines_for_one_owner_or_all() {
     let host = host().await;
@@ -1139,14 +1107,12 @@ async fn a_judged_line_cannot_use_up_a_kept_item_but_may_wear_it_out_and_bring_i
 }
 
 #[tokio::test]
-async fn the_stored_shape_is_a_file_for_each_owner_and_an_index() {
+async fn the_stored_shape_is_a_document_for_each_owner_and_an_index_and_never_a_file() {
     let host = host().await;
     seed(&host, "danny", "character", &[("ochre", 3)]).await;
     seed(&host, "baker", "shop", &[("loaf", 4)]).await;
-    let directory = host.playground_path("assets/world/inventory");
-    let stored: Value =
-        serde_json::from_str(&std::fs::read_to_string(directory.join("danny.json")).unwrap())
-            .unwrap();
+    let world = host.state.world_book().snapshot();
+    let stored = serde_json::to_value(&world.inventories["danny"]).unwrap();
     assert_eq!(
         stored,
         json!({
@@ -1155,60 +1121,17 @@ async fn the_stored_shape_is_a_file_for_each_owner_and_an_index() {
                 "use": "consumed", "count": 3}]
         })
     );
-    let index: Value =
-        serde_json::from_str(&std::fs::read_to_string(directory.join("index.json")).unwrap())
-            .unwrap();
+    let list = done(read::<OwnerList>(&host, path::INVENTORY).await);
     assert_eq!(
-        index,
-        json!({"schema": 1, "owners": [
+        serde_json::to_value(&list).unwrap(),
+        json!({"owners": [
             {"owner": "baker", "kind": "shop", "items": 1, "units": 4},
             {"owner": "danny", "kind": "character", "items": 1, "units": 3}
         ]})
     );
-    // A file edited by hand is read again on the next call.
-    std::fs::write(
-        directory.join("danny.json"),
-        stored.to_string().replace("\"count\":3", "\"count\":9"),
-    )
-    .unwrap();
-    assert_eq!(held(&host, "danny").await, [("ochre".to_owned(), 9)]);
-    // A file that is not an inventory is a typed error, never a panic.
-    std::fs::write(directory.join("danny.json"), "{\"owner\": 7}").unwrap();
-    assert_eq!(
-        refusal(owner_view(&host, "danny").await).key(),
-        "store_invalid"
-    );
-    std::fs::write(
-        directory.join("danny.json"),
-        stored.to_string().replace("\"schema\":1", "\"schema\":2"),
-    )
-    .unwrap();
-    assert_eq!(
-        refusal(owner_view(&host, "danny").await).key(),
-        "invalid_schema"
-    );
-    std::fs::write(
-        directory.join("danny.json"),
-        stored
-            .to_string()
-            .replace("\"owner\":\"danny\"", "\"owner\":\"baker\""),
-    )
-    .unwrap();
-    assert_eq!(
-        refusal(owner_view(&host, "danny").await).key(),
-        "invalid_owner"
-    );
-    // So is an index that is not one, or a path that cannot be read as a file.
-    std::fs::write(directory.join("index.json"), "nonsense").unwrap();
-    assert_eq!(
-        refusal(read::<OwnerList>(&host, path::INVENTORY).await).key(),
-        "store_invalid"
-    );
-    std::fs::remove_file(directory.join("index.json")).unwrap();
-    std::fs::create_dir(directory.join("index.json")).unwrap();
-    assert_eq!(
-        refusal(read::<OwnerList>(&host, path::INVENTORY).await).key(),
-        "store_unreadable"
+    assert!(
+        !host.playground_path("assets/world/inventory").exists(),
+        "an inventory is kept in the campaign's world, never as a file"
     );
 }
 
@@ -1237,19 +1160,14 @@ async fn many_owners_behave_as_one_does() {
             .windows(2)
             .all(|pair| pair[0].owner < pair[1].owner)
     );
-    let directory = host.playground_path("assets/world/inventory");
-    let files = std::fs::read_dir(&directory)
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .is_ok_and(|entry| entry.file_name() != "index.json")
-        })
-        .count();
-    assert_eq!(files, OWNERS, "one file for each owner");
+    assert_eq!(
+        host.state.world_book().snapshot().inventories.len(),
+        OWNERS,
+        "one document for each owner"
+    );
 
-    // A change to one owner writes that owner's file and the index, and no other owner's.
-    let untouched = std::fs::read_to_string(directory.join("npc-07.json")).unwrap();
+    // A change to one owner changes that owner's document and the index, and no other owner's.
+    let untouched = host.state.world_book().snapshot().inventories["npc-07"].clone();
     let _: Changed = done(
         post(
             &host,
@@ -1267,7 +1185,7 @@ async fn many_owners_behave_as_one_does() {
         .await,
     );
     assert_eq!(
-        std::fs::read_to_string(directory.join("npc-07.json")).unwrap(),
+        host.state.world_book().snapshot().inventories["npc-07"],
         untouched
     );
     assert_eq!(held(&host, "npc-03").await[0], ("coin".to_owned(), 0));
@@ -1406,7 +1324,6 @@ fn the_verbs_read_their_words() {
 #[test]
 fn every_error_has_its_own_key_a_sentence_and_a_status() {
     use crate::dev_http::BodyError;
-    use crate::io_cause::IoCause;
     let errors = [
         InventoryError::InvalidQuery(crate::dev_http::QueryError {
             detail: "x".to_owned(),
@@ -1461,14 +1378,8 @@ fn every_error_has_its_own_key_a_sentence_and_a_status() {
         InventoryError::SameOwner {
             owner: "x".to_owned(),
         },
-        InventoryError::StoreUnreadable {
-            cause: IoCause::Other,
-        },
-        InventoryError::StoreInvalid {
-            cause: BodyError::from_json(&serde_json::from_str::<u8>("x").unwrap_err()),
-        },
-        InventoryError::StoreUnwritable {
-            cause: IoCause::StorageFull,
+        InventoryError::NotSaved {
+            cause: crate::world::book::WorldCommitError::NotCommitted,
         },
         InventoryError::Stopped,
     ];
@@ -3608,4 +3519,104 @@ async fn an_item_is_priced_once_from_the_runner_and_a_price_it_has_stays() {
     assert_eq!(added.price_cp, Some(4));
     assert!(super::inventory::cli::INVENTORY_USAGE.contains("[price=<cp>]"));
     assert!(super::inventory::cli::INVENTORY_USAGE.contains("world inventory price "));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accept_the_table_could_not_save_leaves_the_offer_open_and_it_settles_when_retried() {
+    use super::inventory::{DealRecord, DealState, settle_deal};
+    use crate::engine::request::{ChaosRequest, CommitFault};
+    let host = host().await;
+    seed(
+        &host,
+        "hero-6",
+        "character",
+        &[("painting_01", 1), ("coins", 20)],
+    )
+    .await;
+    seed(
+        &host,
+        "fruit_vendor",
+        "character",
+        &[("apples", 30), ("coins", 40)],
+    )
+    .await;
+    let present = vec!["fruit_vendor".to_owned(), "hero-6".to_owned()];
+    let count = |id: &str, count: u64| ItemCount {
+        item: id.to_owned(),
+        count,
+    };
+    let offer = DealRecord {
+        with: "fruit_vendor".to_owned(),
+        state: DealState::Offer,
+        gives: vec![count("painting_01", 1)],
+        gets: vec![count("coins", 5)],
+    };
+    let accept = DealRecord {
+        with: "hero-6".to_owned(),
+        state: DealState::Accept,
+        gives: Vec::new(),
+        gets: Vec::new(),
+    };
+    let state = std::sync::Arc::clone(&host.state);
+    let settle = |owner: &'static str, deal: DealRecord| {
+        let (state, present) = (std::sync::Arc::clone(&state), present.clone());
+        tokio::task::spawn_blocking(move || settle_deal(&state, owner, &deal, &present))
+    };
+    assert!(settle("hero-6", offer).await.unwrap().is_empty());
+    assert!(
+        host.state
+            .deals()
+            .between("hero-6", "fruit_vendor")
+            .is_some()
+    );
+    host.state
+        .engine()
+        .expect("the host's owner")
+        .chaos(ChaosRequest::Commit {
+            fault: CommitFault::Unavailable,
+            count: 1,
+        })
+        .await
+        .expect("scripted");
+
+    // The save is refused: nothing moved and the offer is still open to be accepted again.
+    let refused = settle("fruit_vendor", accept.clone()).await.unwrap();
+
+    assert!(refused.is_empty());
+    assert!(
+        host.state
+            .deals()
+            .between("hero-6", "fruit_vendor")
+            .is_some(),
+        "the offer is not consumed by a save that did not happen"
+    );
+    assert_eq!(
+        held(&host, "hero-6").await,
+        [("painting_01".to_owned(), 1), ("coins".to_owned(), 20)]
+    );
+    assert!(
+        lines(&host)
+            .iter()
+            .any(|line| line.starts_with("WORLD deal_kept owner=fruit_vendor")),
+        "{:?}",
+        lines(&host)
+    );
+    // The owner backs off from the failed write for a while; the same acceptance then settles.
+    let mut moved = Vec::new();
+    for _ in 0..80 {
+        moved = settle("fruit_vendor", accept.clone()).await.unwrap();
+        if !moved.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(!moved.is_empty(), "the accept settles when it is repeated");
+    assert!(
+        host.state
+            .deals()
+            .between("hero-6", "fruit_vendor")
+            .is_none()
+    );
+    let hero = held(&host, "hero-6").await;
+    assert!(hero.contains(&("painting_01".to_owned(), 0)), "{hero:?}");
 }

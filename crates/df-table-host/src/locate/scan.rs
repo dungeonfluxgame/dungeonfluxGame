@@ -207,6 +207,9 @@ pub(super) enum ScanSupplier {
     },
     /// The owner's Forge studio, or why the host has no client for it.
     Forge(Result<df_providers::ForgeClient, ForgeSetupError>),
+    /// The fixture host's scan: one person in every picture (`DF_SCAN_BACKEND=fixture`).
+    #[cfg(feature = "dev-surfaces")]
+    Fixture,
     /// A `DF_SCAN_BACKEND` value the host does not know.
     Unknown,
 }
@@ -220,6 +223,12 @@ impl ScanSupplier {
                 credential: crate::environment::first_text(&FAL_KEY_VARIABLES),
             },
             Some(FORGE_BACKEND) => Self::Forge(client_from_environment()),
+            #[cfg(feature = "dev-surfaces")]
+            Some(crate::fixture_host::BACKEND_NAME)
+                if crate::fixture_host::installed().is_some() =>
+            {
+                Self::Fixture
+            }
             Some(_) => Self::Unknown,
         }
     }
@@ -334,6 +343,16 @@ async fn scan_masks(
             let client =
                 client.map_err(|error| LocateError::ForgeNotConfigured { cause: error.cause })?;
             oneshot_segment::segment_with_forge(&client, segment_request, SCAN_TIMEOUT).await
+        }
+        #[cfg(feature = "dev-surfaces")]
+        ScanSupplier::Fixture => {
+            let people = crate::fixture_host::installed().map_or(1, |host| host.scan_regions());
+            let masks = crate::fixture_host::scan::masks_of(
+                &segment_request.source,
+                prompt.segmentation(),
+                people,
+            )?;
+            Ok(masks)
         }
         ScanSupplier::Unknown => return Err(LocateError::UnknownScanBackend),
     }

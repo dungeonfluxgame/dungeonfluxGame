@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::{Memory, MemoryField, MemoryFilter, MemoryLink};
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
 use crate::io_cause::IoCause;
+use crate::world::book::WorldCommitError;
 
 /// The answer of a memory route: its value, or why it was refused.
 pub type MemoryReply<T> = DevReply<T, MemoryError>;
@@ -341,17 +342,10 @@ pub enum MemoryError {
     PictureNotStored {
         detail: String,
     },
-    /// A memory file could not be read.
-    StoreUnreadable {
-        cause: IoCause,
-    },
-    /// A memory file is not the stored shape.
-    StoreInvalid {
-        cause: BodyError,
-    },
-    /// A memory file could not be written (nothing was changed).
-    StoreUnwritable {
-        cause: IoCause,
+    /// The change was not saved with the table (nothing was changed); `cause` says whether to try
+    /// again.
+    NotSaved {
+        cause: WorldCommitError,
     },
     Stopped,
 }
@@ -391,9 +385,7 @@ impl MemoryError {
             Self::PictureUndecodable { .. } => "picture_undecodable",
             Self::PictureUnreadable { .. } => "picture_unreadable",
             Self::PictureNotStored { .. } => "picture_not_stored",
-            Self::StoreUnreadable { .. } => "store_unreadable",
-            Self::StoreInvalid { .. } => "store_invalid",
-            Self::StoreUnwritable { .. } => "store_unwritable",
+            Self::NotSaved { .. } => "not_saved",
             Self::Stopped => "stopped",
         }
     }
@@ -497,12 +489,8 @@ impl fmt::Display for MemoryError {
             Self::PictureNotStored { detail } => {
                 write!(formatter, "the gallery sheet could not be stored: {detail}")
             }
-            Self::StoreUnreadable { cause } => {
-                write!(formatter, "a memory file could not be read: {cause}")
-            }
-            Self::StoreInvalid { cause } => write!(formatter, "a memory file: {cause}"),
-            Self::StoreUnwritable { cause } => {
-                write!(formatter, "a memory file could not be written: {cause}")
+            Self::NotSaved { cause } => {
+                write!(formatter, "the memory change was not saved: {cause}")
             }
             Self::Stopped => formatter.write_str("the host stopped before the work finished"),
         }
@@ -546,10 +534,8 @@ impl RouteError for MemoryError {
             Self::InvalidSequence { .. }
             | Self::PictureUnreadable { .. }
             | Self::PictureNotStored { .. }
-            | Self::StoreUnreadable { .. }
-            | Self::StoreInvalid { .. }
-            | Self::StoreUnwritable { .. }
             | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::NotSaved { cause } => cause.status(),
         }
     }
 }

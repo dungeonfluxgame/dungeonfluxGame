@@ -11,6 +11,8 @@ df-assets = { path = "../df-assets" }
 df-customer = { path = "../df-customer" }
 df-campaign = { path = "../df-campaign" }
 df-account-app = { path = "../df-account-app" }
+df-campaign-wire = { path = "../df-campaign-wire" }
+df-qr = { path = "../df-qr" }
 df-observe = { path = "../df-observe" }
 df-types = { path = "../df-types" }
 axum = { version = "0.8", default-features = false, features = ["form", "json", "query", "http1", "tokio", "matched-path"] }
@@ -21,6 +23,8 @@ sha2 = "=0.11.0"
 subtle = "=2.6.1"
 opentelemetry = { version = "=0.31.0", default-features = false, features = ["trace"] }
 tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
+# The embedded Public Suffix List, behind `app_api::table_origin` alone (no psl type leaves it).
+psl = "=2.1.268"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 df-assets = { path = "../df-assets", features = ["test-fakes"] }
@@ -28,7 +32,7 @@ df-google = { path = "../df-google", features = ["test-fakes"] }
 df-customer = { path = "../df-customer", features = ["test-fakes"] }
 df-campaign = { path = "../df-campaign", features = ["test-fakes"] }
 http-body-util.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "net", "signal"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time", "macros", "net", "signal", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [features]

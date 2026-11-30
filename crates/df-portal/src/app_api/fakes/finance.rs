@@ -69,8 +69,12 @@ pub(super) struct Pace {
     custom_ceiling_cents_per_hour: Option<u32>,
 }
 
+/// The most cancelled sessions the fake remembers.
+const MAXIMUM_CANCELLED_SESSIONS: usize = 1_024;
+
 pub(super) struct State {
     cancelled_host_sessions: HashSet<SessionId>,
+    cancelled_order: std::collections::VecDeque<SessionId>,
     pub host_sessions:
         HashMap<SessionId, (AccountId, df_account_app::wire_campaign::HostCreditView)>,
     pub wallets: HashMap<AccountId, Wallet>,
@@ -119,6 +123,36 @@ impl FakeFinance {
         Arc::clone(&self.ledger)
     }
 
+    /// How many cancelled sessions wait for the campaign fake to take them (a test's check that
+    /// the queue is bounded).
+    pub fn ended_queue_len(&self) -> usize {
+        lock(&self.ledger).ended.len()
+    }
+
+    /// Reads the session's host funding and runs `then` with it while the finance state stays
+    /// locked, so a writer (a consent, a cancellation) cannot slip in between a decision made on
+    /// that funding and the change it allows.
+    pub(super) fn with_host_funding<T>(
+        &self,
+        session: SessionId,
+        then: impl FnOnce(df_account_app::wire_campaign::FundingState) -> T,
+    ) -> T {
+        use df_account_app::wire_campaign::FundingState;
+        self.sync_opened();
+        let state = lock(&self.state);
+        let funding = if state.cancelled_host_sessions.contains(&session) {
+            FundingState::Insufficient
+        } else {
+            match state.host_sessions.get(&session) {
+                None => FundingState::Ready,
+                Some((_, quote)) if quote.consented_at_ms.is_none() => FundingState::ConsentNeeded,
+                Some((_, quote)) if quote.is_fundable => FundingState::Ready,
+                Some(_) => FundingState::Insufficient,
+            }
+        };
+        then(funding)
+    }
+
     /// Registers the preview quote of every session the campaign fake has opened since.
     fn sync_opened(&self) {
         let opened = std::mem::take(&mut lock(&self.ledger).opened);
@@ -149,6 +183,7 @@ impl FakeFinance {
             clock,
             state: Arc::new(Mutex::new(State {
                 cancelled_host_sessions: HashSet::new(),
+                cancelled_order: std::collections::VecDeque::new(),
                 host_sessions: HashMap::new(),
                 wallets: HashMap::new(),
                 paces: HashMap::new(),
@@ -478,15 +513,14 @@ impl FakeFinance {
         account: AccountId,
         cursor: Option<&str>,
     ) -> PortResult<StatementsView> {
-        self.statements_filtered_now(account, StatementFilter::All, None, None, cursor)
+        self.statements_filtered_now(account, StatementFilter::All, &[], cursor)
     }
 
     fn statements_filtered_now(
         &self,
         account: AccountId,
         filter: StatementFilter,
-        from_ms: Option<u64>,
-        to_ms: Option<u64>,
+        ranges: &[df_account_app::wire::InstantRange],
         cursor: Option<&str>,
     ) -> PortResult<StatementsView> {
         let start = match cursor {
@@ -498,8 +532,10 @@ impl FakeFinance {
         let filtered: Vec<StatementLine> = all
             .iter()
             .filter(|line| {
-                let in_range = from_ms.is_none_or(|from| line.at_ms >= from)
-                    && to_ms.is_none_or(|to| line.at_ms <= to);
+                let in_range = ranges.is_empty()
+                    || ranges
+                        .iter()
+                        .any(|range| range.from_ms <= line.at_ms && line.at_ms <= range.to_ms);
                 let in_filter = match filter {
                     StatementFilter::All => true,
                     StatementFilter::TopUps => line.direction == Direction::Credit,
@@ -738,8 +774,24 @@ impl FinancePort for FakeFinance {
         if *host != account {
             return Err(PortError::NotFound);
         }
-        state.cancelled_host_sessions.insert(session);
-        lock(&self.ledger).ended.insert(session);
+        // A session is cancelled once: a repeat queues nothing and evicts nothing. A full queue
+        // refuses the cancellation (`Busy`, nothing recorded) rather than discard one that has
+        // not been applied: a cancelled table is never brought back to life.
+        if !state.cancelled_host_sessions.contains(&session) {
+            let mut ledger = lock(&self.ledger);
+            if ledger.ended.len() >= MAXIMUM_CANCELLED_SESSIONS {
+                return Err(PortError::Busy);
+            }
+            ledger.ended.push(session);
+            drop(ledger);
+            state.cancelled_host_sessions.insert(session);
+            state.cancelled_order.push_back(session);
+            while state.cancelled_order.len() > MAXIMUM_CANCELLED_SESSIONS {
+                if let Some(oldest) = state.cancelled_order.pop_front() {
+                    state.cancelled_host_sessions.remove(&oldest);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -851,11 +903,10 @@ impl FinancePort for FakeFinance {
         &self,
         account: AccountId,
         filter: StatementFilter,
-        from_ms: Option<u64>,
-        to_ms: Option<u64>,
+        ranges: &[df_account_app::wire::InstantRange],
         cursor: Option<&str>,
     ) -> PortResult<StatementsView> {
-        self.statements_filtered_now(account, filter, from_ms, to_ms, cursor)
+        self.statements_filtered_now(account, filter, ranges, cursor)
     }
 
     async fn account_stats(&self, account: AccountId, now_ms: u64) -> PortResult<AccountStats> {

@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use df_campaign_wire::{QrModules, table::*};
+
 use crate::wire::{PacePreset, PresetOffer};
 
 /// Why a campaign request was refused. It rides beside the envelope's `code` (S1 plan 7) and every
@@ -31,6 +33,16 @@ pub enum Reason {
     StaleRevision,
     AccountClosing,
     EmailUnverified,
+    /// Only the host (or a co-host allowed to start sessions) can change the table.
+    NotManager,
+    /// The host's credit does not cover opening the table.
+    NotFunded,
+    /// The table is not in a state this action applies to.
+    NotOpenable,
+    /// Another change to this table is in progress.
+    IntentOpen,
+    /// The same operation id was used for a different request.
+    OperationReused,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -417,32 +429,84 @@ pub enum StartBlocker {
     CampaignArchived,
 }
 
-/// The account's hand-off for a session: whether it has started and, once its game is reachable,
-/// the game launcher's address. The launcher (the desktop launcher's screen) offers the table
-/// screen, the players' join and the room code; the account never does (planning/client-architecture.md
-/// "Game start flow").
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// The session page's view of one table: what the table is doing, what the story's start is
+/// doing, the one action this person may be offered and, once the table is ready, the links.
+///
+/// The server builds it (`df_portal::app_api` `launch_view`) and decides every field; the page
+/// draws it. `display_url` (a television credential) is present only for a person who can manage
+/// the table, and no link or QR is present unless the table is `Ready` or `Unresponsive`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GameLaunchView {
     pub session_id: String,
     pub campaign_name: String,
     pub has_started: bool,
     pub can_manage: bool,
-    pub launcher_url: Option<String>,
     pub poll_seconds: u32,
+    /// The table's compare-and-set revision: an action carries the one it was offered under.
+    pub revision: u64,
+    pub table: PlacementView,
+    pub start: StartView,
+    /// The one action this person may take now (`df_campaign_wire::table::offer`).
+    pub offered_action: Option<PlacementAction>,
+    pub change_in_progress: bool,
+    /// Opening needs funding the host has not set up: show "Set up funding" (a link to the lobby).
+    pub funding_needed: bool,
+    /// The table is a preview's scripted one: its start is a simulation, said so on the page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_simulated: bool,
+    /// The table's placement counts a person as having seen a step only when the page reports it
+    /// (`POST sessions/:id/seen`, a preview's cohort barrier); the page reports only then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reports_seen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_qr: Option<QrModules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_code: Option<String>,
 }
 
+impl std::fmt::Debug for GameLaunchView {
+    /// Never prints a link, a code or a QR: they carry credentials.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |present: bool| if present { "<redacted>" } else { "None" };
+        formatter
+            .debug_struct("GameLaunchView")
+            .field("table", &self.table)
+            .field("start", &self.start)
+            .field("offered_action", &self.offered_action)
+            .field("display_url", &redacted(self.display_url.is_some()))
+            .field("join_url", &redacted(self.join_url.is_some()))
+            .field("join_qr", &redacted(self.join_qr.is_some()))
+            .field("room_code", &redacted(self.room_code.is_some()))
+            .finish_non_exhaustive()
+    }
+}
+
+/// The body of `POST .../open-table` and `.../restart`: the operation id the browser holds and
+/// the revision the page showed when the action was offered.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct GameLinks {
-    pub display_url: String,
-    pub player_url: String,
-    pub room_code: Option<String>,
+#[serde(deny_unknown_fields)]
+pub struct TableActionRequest {
+    pub operation: String,
+    pub revision: u64,
+}
+
+/// The body of `POST sessions/:id/seen`: the page has drawn this step of the table (its state and
+/// revision). The one thing that lets a preview count a person as having seen a step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableSeenRequest {
+    pub revision: u64,
+    pub step: PlacementKind,
 }
 
 /// Defaults are chosen by the campaign owner; funding may still need the host's consent.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlayNowView {
     pub campaign_id: String,
-    pub game_unavailable: bool,
     pub lobby: LobbyView,
 }
 

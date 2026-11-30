@@ -299,7 +299,7 @@ pub fn usage_text() -> String {
          a number checked by code, the event is a statement a model judges; set= moves \
          emotions, behavior= switches stance)\
          \n      {PERSONA_STATE_USAGE}   (the live feelings, mood, attention and attitudes, kept \
-         in persona-state/<id>.json; the emotion list is persona/emotions.json, read fresh)\
+         in the campaign's world document; the emotion list is persona/emotions.json, read fresh)\
          \n      {PERSONA_EDIT_USAGE}   applies a file {{\"edits\": [...]}} of any edits. Quote \
          a value with spaces. A trigger or a reveal condition is a plain statement a \
          model judges, never a keyword.\

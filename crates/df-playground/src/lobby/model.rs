@@ -13,6 +13,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::overlay::Glyph;
 
+// The QR modules and the room code live in `df_campaign_wire`, shared with the portal.
+pub use df_campaign_wire::{
+    QR_MOST_MODULES, QrModules, ROOM_CODE_ALPHABET, ROOM_CODE_CHARACTERS, room_code,
+};
+
 /// The three steps of making a character, in the order the seat card's dots show them.
 pub const CHARACTER_STEPS: [&str; 3] = ["Class", "Race", "Finalize"];
 /// The word on a locked-in seat's seal when the scene does not give one.
@@ -46,13 +51,6 @@ pub const LOBBY_EYEBROW: &str = "Session lobby";
 pub const LOADING_LABEL: &str = "Initializing adventure";
 /// The word on a ready chip of the loading screen.
 pub const READY_WORD: &str = "Ready";
-/// How many characters a room code has.
-pub const ROOM_CODE_CHARACTERS: usize = 6;
-/// The characters a room code is made of: capitals and digits that cannot be read as another (no
-/// `0`/`O`, `1`/`I`/`L`).
-pub const ROOM_CODE_ALPHABET: &str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-/// The widest QR code (version 40), in modules.
-pub const QR_MOST_MODULES: u16 = 177;
 /// How far a speech bubble's tail keeps from the corners of its box, in percent of the width.
 pub const TAIL_INSET_PERCENT: u8 = 12;
 
@@ -165,53 +163,6 @@ pub struct JoinCode {
     pub game_code: Option<String>,
     /// The QR code of the join link, as the host made it; the television draws it as given.
     pub qr: Option<QrModules>,
-}
-
-/// A QR code's modules, made by the host from the join link: `width` by `width`, row by row,
-/// `1` for a dark module and `0` for a light one, without the light border around it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct QrModules {
-    pub width: u16,
-    pub dark: String,
-}
-
-impl QrModules {
-    /// Whether the modules are a square of `width` from 1 to `QR_MOST_MODULES`, each `0` or `1`.
-    pub fn is_valid(&self) -> bool {
-        let width = usize::from(self.width);
-        (1..=QR_MOST_MODULES).contains(&self.width)
-            && self.dark.len() == width * width
-            && self
-                .dark
-                .bytes()
-                .all(|module| module == b'0' || module == b'1')
-    }
-
-    /// The dark modules, as (column, row) from the top left.
-    pub fn dark_cells(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let width = usize::from(self.width).max(1);
-        self.dark
-            .bytes()
-            .enumerate()
-            .filter(|(_, module)| *module == b'1')
-            .map(move |(index, _)| (index % width, index / width))
-    }
-}
-
-/// The room code `typed` names, written as the table writes it (capitals, without the spaces or
-/// dashes a player may type between), or `None` when it is not one.
-pub fn room_code(typed: &str) -> Option<String> {
-    let code: String = typed
-        .chars()
-        .filter(|character| !character.is_whitespace() && *character != '-')
-        .map(|character| character.to_ascii_uppercase())
-        .collect();
-    (code.chars().count() == ROOM_CODE_CHARACTERS
-        && code
-            .chars()
-            .all(|character| ROOM_CODE_ALPHABET.contains(character)))
-    .then_some(code)
 }
 
 /// How many players are at the table and what they are doing: "4 of 6 Ready".

@@ -17,11 +17,6 @@ use df_account_app::{
     },
 };
 use df_customer::{AccountStore, Authenticated, EmailSender};
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
-};
 
 use super::{
     guard::{
@@ -37,10 +32,8 @@ use crate::security::cookie;
 /// The invitation a person was holding stays for an hour (S1 8.2).
 const JOIN_COOKIE_MAX_AGE_S: u64 = 60 * 60;
 const ACCEPTED: Accepted = Accepted { accepted: true };
-const MAXIMUM_UNAVAILABLE_AUDIT_SESSIONS: usize = 1_024;
-const UNAVAILABLE_AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 
-fn actor(caller: &Authenticated) -> Actor {
+pub(super) fn actor(caller: &Authenticated) -> Actor {
     let display_name = caller
         .account
         .display_name
@@ -241,6 +234,15 @@ async fn lobby_reply<S: AccountStore, M: EmailSender, P: Ports>(
     session: df_types::SessionId,
     mut view: LobbyView,
 ) -> ApiResult<LobbyView> {
+    // A session that ended has no credit to show: no finance read stands between the person and
+    // the way back to the table page.
+    if !view.has_started
+        && view
+            .start_blockers
+            .contains(&df_account_app::wire_campaign::StartBlocker::SessionNotInLobby)
+    {
+        return reply(view);
+    }
     if !view.has_started
         && state.ports.finance().host_credit_readiness(session).await? == Some(false)
     {
@@ -325,32 +327,6 @@ pub(super) async fn consent_host_credit<S: AccountStore, M: EmailSender, P: Port
         .ports
         .campaigns()
         .lobby(&actor(&caller), session)
-        .await?;
-    lobby_reply(&state, &caller, session, view).await
-}
-
-pub(super) async fn start_session<S: AccountStore, M: EmailSender, P: Ports>(
-    State(state): State<AppApiState<S, M, P>>,
-    SessionPost(caller): SessionPost,
-    Path(session_id): Path<String>,
-    ApiBody(body): ApiBody<OperationRequest>,
-) -> ApiResult<LobbyView> {
-    let session = ids::session(&session_id)?;
-    ids::operation(&body.operation)?;
-    let before = state
-        .ports
-        .campaigns()
-        .lobby(&actor(&caller), session)
-        .await?;
-    if !before.can_manage
-        || state.ports.finance().host_credit_readiness(session).await? == Some(false)
-    {
-        return Err(ApiFailure::of(ErrorCode::Forbidden));
-    }
-    let view = state
-        .ports
-        .campaigns()
-        .start_session(&actor(&caller), session)
         .await?;
     lobby_reply(&state, &caller, session, view).await
 }
@@ -857,38 +833,23 @@ pub(super) async fn play_now<S: AccountStore, M: EmailSender, P: Ports>(
                 .push(df_account_app::wire_campaign::StartBlocker::FundingNotReady);
         }
     }
-    // The game starts only from a press that carried the price and limit the host saw (Play now's
-    // own control): a named adventure's card opens or resumes the table and never starts it.
-    if body.quote.is_some() && !view.has_started && view.start_blockers.is_empty() {
-        view = state
-            .ports
-            .campaigns()
-            .start_session(&who, session)
-            .await
-            .map_err(|error| launch_after_creation_failed(campaign, error))?;
-    }
     df_observe::record_audit_line(
         "portal.play_now",
         format!(
             "SESSION play_now session={} status={}",
             ids::hex(session.as_bytes()),
-            if view.has_started {
-                "started"
-            } else {
+            if view
+                .start_blockers
+                .contains(&df_account_app::wire_campaign::StartBlocker::FundingNotReady)
+            {
                 "funding_required"
+            } else {
+                "opened"
             }
         ),
     );
-    let game_unavailable = state
-        .ports
-        .campaigns()
-        .game_links(&who, session)
-        .await
-        .map_err(|error| launch_after_creation_failed(campaign, error))?
-        .is_none();
     reply(df_account_app::wire_campaign::PlayNowView {
         campaign_id: ids::hex(campaign.as_bytes()),
-        game_unavailable,
         lobby: view,
     })
 }
@@ -927,155 +888,6 @@ pub(super) async fn save_campaign_settings<S: AccountStore, M: EmailSender, P: P
         ),
     );
     reply(view)
-}
-
-/// The pre-game launcher's view: whether the session has started and, once its runtime is
-/// reachable, the table screen, the player screen and the room code. Never a developer detail.
-pub(super) async fn game<S: AccountStore, M: EmailSender, P: Ports>(
-    State(state): State<AppApiState<S, M, P>>,
-    SignedIn(caller): SignedIn,
-    Path(session_id): Path<String>,
-) -> ApiResult<df_account_app::wire_campaign::GameLaunchView> {
-    let session = ids::session(&session_id)?;
-    let lobby = state
-        .ports
-        .campaigns()
-        .lobby(&actor(&caller), session)
-        .await?;
-    let configured_launcher_url = std::env::var("DF_GAME_LAUNCHER_URL").ok();
-    // The account hands off to the game launcher, never to the screens themselves.
-    let (reason, launcher_url) = if !lobby.has_started {
-        ("session_not_started", None)
-    } else if !lobby.can_manage {
-        ("member_cannot_manage", None)
-    } else {
-        match tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            let campaigns = state.ports.campaigns();
-            let who = actor(&caller);
-            let links = campaigns.game_links(&who, session).await?;
-            let launcher = campaigns.launcher_url(&who, session).await?;
-            Ok::<_, super::ports::PortError>((links, launcher))
-        })
-        .await
-        {
-            Ok(Ok((Some(found), placed_launcher_url)))
-                if is_game_url(&found.display_url) && is_game_url(&found.player_url) =>
-            {
-                match game_launcher_url(
-                    lobby.can_manage,
-                    lobby.has_started,
-                    true,
-                    placed_launcher_url.as_deref(),
-                    configured_launcher_url.as_deref(),
-                ) {
-                    Some(url) => ("ready", Some(url)),
-                    None => ("launcher_missing", None),
-                }
-            }
-            Ok(Ok((Some(_), _))) => ("invalid_session_link", None),
-            Ok(Ok((None, _))) => ("placement_missing", None),
-            Ok(Err(_)) => ("runtime_unavailable", None),
-            Err(_) => ("runtime_deadline", None),
-        }
-    };
-    if lobby.can_manage && launcher_url.is_none() {
-        record_game_unavailable(&session_id, reason, Instant::now());
-    }
-    reply(df_account_app::wire_campaign::GameLaunchView {
-        session_id,
-        campaign_name: lobby.campaign_name,
-        has_started: lobby.has_started,
-        can_manage: lobby.can_manage,
-        launcher_url,
-        poll_seconds: lobby.poll_seconds,
-    })
-}
-
-/// This deployment's game launcher (the desktop launcher's screen, served to the browser), from
-/// DF_GAME_LAUNCHER_URL. Hosted sessions get a per-session launcher address with their placement.
-pub(super) fn game_launcher_url(
-    can_manage: bool,
-    has_started: bool,
-    links_ready: bool,
-    placed_url: Option<&str>,
-    configured_url: Option<&str>,
-) -> Option<String> {
-    if can_manage && has_started && links_ready {
-        match placed_url {
-            Some(url) => is_game_url(url).then(|| url.to_owned()),
-            None => configured_url
-                .filter(|url| is_game_url(url))
-                .map(str::to_owned),
-        }
-    } else {
-        None
-    }
-}
-
-fn record_game_unavailable(session_id: &str, reason: &str, now: Instant) {
-    static LAST_UNAVAILABLE: OnceLock<Mutex<GameUnavailableAudits>> = OnceLock::new();
-    let mut audits = LAST_UNAVAILABLE
-        .get_or_init(|| Mutex::new(GameUnavailableAudits(HashMap::new())))
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !audits.should_record(session_id, reason, now) {
-        return;
-    }
-    drop(audits);
-    df_observe::record_audit_line(
-        "portal.game_unavailable",
-        format!("SESSION game_unavailable session={session_id} reason={reason}"),
-    );
-}
-
-pub(super) struct GameUnavailableAudits(HashMap<String, (String, Instant)>);
-
-impl GameUnavailableAudits {
-    #[cfg(test)]
-    pub(super) fn new() -> Self {
-        Self(HashMap::new())
-    }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub(super) fn should_record(&mut self, session_id: &str, reason: &str, now: Instant) -> bool {
-        let should_record = self
-            .0
-            .get(session_id)
-            .is_none_or(|(previous_reason, recorded_at)| {
-                previous_reason != reason
-                    || now.saturating_duration_since(*recorded_at) >= UNAVAILABLE_AUDIT_INTERVAL
-            });
-        if !should_record {
-            return false;
-        }
-        if !self.0.contains_key(session_id)
-            && self.0.len() >= MAXIMUM_UNAVAILABLE_AUDIT_SESSIONS
-            && let Some(oldest_session) = self
-                .0
-                .iter()
-                .min_by_key(|(_, (_, recorded_at))| *recorded_at)
-                .map(|(session, _)| session.clone())
-        {
-            self.0.remove(&oldest_session);
-        }
-        self.0
-            .insert(session_id.to_owned(), (reason.to_owned(), now));
-        true
-    }
-}
-
-/// Only an absolute http(s) address without credentials may be handed to the browser.
-fn is_game_url(text: &str) -> bool {
-    text.parse::<axum::http::Uri>().ok().is_some_and(|uri| {
-        matches!(uri.scheme_str(), Some("http" | "https"))
-            && uri
-                .authority()
-                .is_some_and(|authority| !authority.as_str().contains('@'))
-    })
 }
 
 fn launch_after_creation_failed(

@@ -52,11 +52,12 @@ fn fundinghook_host_sees_the_customer_price_credit_and_unchecked_consent() {
             .iter()
             .any(|(name, _)| *name == "checked")
     );
-    let start = elements
-        .iter()
-        .find(|e| e.on_click == Some(Intent::StartSession))
-        .unwrap();
-    assert!(start.attributes.iter().any(|(name, _)| *name == "disabled"));
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.attribute("href") == Some("/app/sessions/session/play")),
+        "the way on to the table is never held back"
+    );
     assert!(!text.contains("supplier"));
     assert!(!text.contains("markup"));
 }

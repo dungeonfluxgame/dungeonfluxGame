@@ -35,14 +35,13 @@ pub enum Route {
     Share {
         session_id: String,
     },
-    Security,
     Campaign {
         campaign_id: String,
     },
     Lobby {
         session_id: String,
     },
-    /// The pre-game launcher: opens the started session's table screen and player screen.
+    /// The session page: what the table is doing, the television link and the phone join.
     Play {
         session_id: String,
     },
@@ -105,12 +104,12 @@ impl Route {
             ["statements"] => Self::Statements,
             ["sessions"] => Self::PlaySessions,
             ["assets"] => Self::Assets,
-            ["settings"] => Self::Settings,
+            // Security is part of the one account page; old links land there.
+            ["settings"] | ["security"] => Self::Settings,
             ["settings", "developer-tokens"] => Self::DeveloperTokens,
             ["sessions", id, "share"] if is_identifier(id) => Self::Share {
                 session_id: (*id).to_owned(),
             },
-            ["security"] => Self::Security,
             ["campaigns", "new"] => Self::Dashboard,
             ["campaigns", id] if is_identifier(id) => Self::Campaign {
                 campaign_id: (*id).to_owned(),
@@ -160,7 +159,6 @@ impl Route {
             Self::Settings => "settings",
             Self::DeveloperTokens => "settings/developer-tokens",
             Self::Share { session_id } => return format!("{APP_BASE}/sessions/{session_id}/share"),
-            Self::Security => "security",
             Self::Campaign { campaign_id } => return format!("{APP_BASE}/campaigns/{campaign_id}"),
             Self::Lobby { session_id } => return format!("{APP_BASE}/sessions/{session_id}/lobby"),
             Self::Play { session_id } => return format!("{APP_BASE}/sessions/{session_id}/play"),
@@ -192,7 +190,6 @@ impl Route {
             Self::PlaySessions => "play_sessions",
             Self::Assets => "assets",
             Self::Settings => "settings",
-            Self::Security => "security",
             Self::DeveloperTokens => "developer_tokens",
             Self::Share { .. } => "share",
             Self::Campaign { .. } => "campaign",
@@ -234,7 +231,6 @@ impl Route {
             | Self::Settings
             | Self::DeveloperTokens
             | Self::Share { .. }
-            | Self::Security
             | Self::Campaign { .. }
             | Self::Lobby { .. }
             | Self::Play { .. } => Audience::Customer,
@@ -297,7 +293,6 @@ mod tests {
             Route::PlaySessions,
             Route::Assets,
             Route::Settings,
-            Route::Security,
             Route::Campaign {
                 campaign_id: "0c".to_owned(),
             },
@@ -359,5 +354,12 @@ mod tests {
         assert_eq!(Route::parse("/app/nowhere", "", ""), Route::NotFound);
         assert_eq!(Route::parse("/app", "", ""), Route::Landing);
         assert_eq!(Route::parse("/app/dashboard/", "", ""), Route::Dashboard);
+    }
+
+    #[test]
+    fn the_old_security_address_opens_the_account_page() {
+        let route = Route::parse("/app/security", "", "");
+        assert_eq!(route, Route::Settings);
+        assert_eq!(route.path(), "/app/settings");
     }
 }

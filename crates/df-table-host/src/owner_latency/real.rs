@@ -32,6 +32,7 @@ use df_table::ports::Clock;
 
 use crate::adapters::{RulesBackend, story_ports};
 use crate::engine::EngineHandle as Handle;
+use crate::engine::Extras;
 use crate::engine::adapters::{
     Adapters, BrokerSide, DevClock, DevControls, DevKnowledge, DevNarrator,
 };
@@ -42,11 +43,13 @@ use crate::engine::commit::{
 };
 use crate::engine::committer::OpenedStore;
 use crate::engine::jev::JevInterpreter;
+use crate::engine::limits::COMMAND_MAILBOX_CAPACITY;
 use crate::engine::report::EngineError;
 use crate::engine::request::{AudienceSpec, InputBody, InputRequest};
 use crate::engine::setup::{EngineConfig, EngineStartError, machines_for};
 use crate::event_log::EventLog;
 use crate::text::TextRuntime;
+use crate::world::book::WorldBook;
 
 use super::commit::{CommitMode, MODELLED_POSTGRES_MS};
 use super::limits::COMMIT_DEADLINE_MS;
@@ -195,6 +198,16 @@ fn start(mode: CommitMode, directory: &std::path::Path) -> Result<Handle, RealEr
 
 /// The first playable path over `store`, with `seats` seats at the table.
 pub(super) fn start_over(store: OpenedStore, seats: u64) -> Result<Handle, RealError> {
+    start_over_world(store, seats, WorldBook::new())
+}
+
+/// `start_over` with the world the owner takes: the document `world` holds is in every checkpoint
+/// from the first.
+pub(super) fn start_over_world(
+    store: OpenedStore,
+    seats: u64,
+    world: WorldBook,
+) -> Result<Handle, RealError> {
     let config = EngineConfig {
         seats,
         settings: settings()?,
@@ -229,7 +242,14 @@ pub(super) fn start_over(store: OpenedStore, seats: u64) -> Result<Handle, RealE
         controls: DevControls::default(),
         clock,
     };
-    Ok(Handle::start(config, adapters, store, log)?)
+    let extras = Extras::memory_only(Arc::clone(&log)).with_world(world);
+    Ok(Handle::start_with_extras(
+        config,
+        adapters,
+        store,
+        extras,
+        COMMAND_MAILBOX_CAPACITY,
+    )?)
 }
 
 pub(super) fn tap(seat: u64, action: &str) -> InputRequest {

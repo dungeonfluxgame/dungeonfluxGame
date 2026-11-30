@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::operations::get;
 use super::request::InventoryError;
-use super::store::inventory_directory;
+use super::store::inventory_book;
 use super::{ChangeKind, InventoryApplied, InventoryItem, ItemUse};
 use crate::blocking::run_blocking;
 use crate::playground::{SceneApplyError, apply_scene_changes};
@@ -317,9 +317,9 @@ impl InventoryError {
 
 /// Shows the inventory of `owner` on the shared screen, with no moves.
 pub(super) async fn show(app: &AppState, owner: &str) -> Result<Screen, InventoryError> {
-    let directory = inventory_directory(app);
+    let book = inventory_book(app);
     let name = owner.to_owned();
-    let view = run_blocking(move || get(&directory, &name), InventoryError::Stopped).await?;
+    let view = run_blocking(move || get(&book, &name), InventoryError::Stopped).await?;
     let title = title_of(app, owner).await;
     let basis = Basis {
         owner,

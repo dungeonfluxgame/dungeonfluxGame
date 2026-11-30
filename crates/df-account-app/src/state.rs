@@ -11,6 +11,7 @@ mod auth_flow;
 mod campaign_flow;
 mod customer_flow;
 mod integration_flow;
+mod table_flow;
 pub use integration_flow::{
     IntegrationField, IntegrationIntent, IntegrationScreen, SharingScreen, TokensScreen,
 };
@@ -21,13 +22,17 @@ pub use admin_flow::{
 };
 pub use auth_flow::{ForgotForm, ResetForm, SignInForm, SignUpForm, VerifyConfirm, VerifyPending};
 pub use campaign_flow::{
-    CampaignScreen, CampaignSettingsScreen, JoinScreen, LobbyScreen, MAXIMUM_GAME_START_WAIT_MS,
-    PlayScreen, RequestDecision, SLOW_START_POLLS,
+    CampaignScreen, CampaignSettingsScreen, JoinScreen, LobbyScreen, RequestDecision,
 };
 pub use customer_flow::{
     AllocateEdit, AmountChoice, AssetsScreen, CHECKOUT_POLL_DELAYS_MS, CreditForm, CreditReturn,
-    DashboardScreen, FundingScreen, MAXIMUM_STATEMENT_LINES, PaceEdit, PlaySessionsScreen,
-    SettingsScreen, StatementsScreen,
+    DashboardScreen, EXPORT_POLL_DELAYS_MS, ExportDownload, FundingScreen, MAXIMUM_STATEMENT_LINES,
+    PaceEdit, PlaySessionsScreen, RangeError, SettingsScreen, StatementsScreen,
+};
+pub use table_flow::{
+    ACTION_CLIENT_TIMEOUT_MS, ACTION_DEADLINE_MS, GIVE_UP_MS, PendingTableAction, PlayScreen,
+    READ_CLIENT_TIMEOUT_MS, READ_DEADLINE_MS, ReplayBlock, SLOW_START_POLLS, STALE_LINK_MS,
+    STOP_VISIBLE_BOUND_MS, STOP_VISIBLE_WITH_ACTION_BOUND_MS, TableSync,
 };
 
 use crate::{
@@ -129,6 +134,7 @@ pub enum Intent {
     },
     DownloadStatementsCsv,
     SetStatementFilter(crate::wire::StatementFilter),
+    ClearStatementFilters,
     SetAssetKind(Option<crate::wire::AssetKind>),
     SelectAdminTab(crate::wire::AdminTab),
     SetAdminStanding(String),
@@ -167,7 +173,14 @@ pub enum Intent {
     ReplaceTableWith(String),
     CancelLobby,
     CopyText(String),
-    StartSession,
+    /// Open (or wake) the table from the session page.
+    OpenTable,
+    /// Restart the table from the session page.
+    RestartTable,
+    /// Replay the table action whose answer was lost.
+    CheckAgain,
+    /// Drop, on this device only, a table action another account started here.
+    DismissOtherAccountAction,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,6 +198,7 @@ pub enum Form {
     ChangePassword,
     Preferences,
     Export,
+    ExportDownload,
     Close,
     Search,
     Refund,
@@ -234,10 +248,9 @@ pub enum Field {
     StatementFrom,
     StatementTo,
     AssetKindFilter,
-    AssetCampaignFilter,
 }
 
-const FIELDS: [Field; 37] = [
+const FIELDS: [Field; 36] = [
     Field::Email,
     Field::Password,
     Field::Confirmation,
@@ -274,7 +287,6 @@ const FIELDS: [Field; 37] = [
     Field::StatementFrom,
     Field::StatementTo,
     Field::AssetKindFilter,
-    Field::AssetCampaignFilter,
 ];
 
 impl Field {
@@ -316,7 +328,6 @@ impl Field {
             Self::StatementFrom => "statement-from",
             Self::StatementTo => "statement-to",
             Self::AssetKindFilter => "asset-kind",
-            Self::AssetCampaignFilter => "asset-campaign",
             Self::Integration(field) => field.name(),
         }
     }
@@ -369,8 +380,28 @@ pub enum Msg {
     },
     /// The checkout attempt the browser kept (operation id and amount in cents), if any.
     Recalled(Option<PendingCheckout>),
+    /// The table action the tab kept across a reload, if it was for this session.
+    /// Whether the tab kept the table action asked of it (`Effect::RememberTableAction`).
+    TableActionKept {
+        session_id: String,
+        is_kept: bool,
+    },
+    TableActionRecalled {
+        session_id: String,
+        /// The kept action of the signed-in account, if there is one for this table.
+        own: Option<PendingTableAction>,
+        /// Another account on this device kept an action for this table too.
+        has_other_account: bool,
+    },
+    /// The language of the sign-in screens, chosen by `?lang=` or kept from earlier in the session.
+    LanguageChosen(crate::copy::Lang),
     /// The browser would not start the navigation to the payment page: the form is retryable.
     LeaveRefused,
+    /// The download link of `Effect::DownloadFile` was (or could not be) prepared and clicked. The
+    /// browser says nothing about whether it then saved the file, so this is all the page learns.
+    FileSaveAttempted {
+        is_started: bool,
+    },
     /// The browser would not keep, read back or drop the checkout attempt (storage refused or the
     /// kept text was unreadable): a reload cannot be trusted to resume it.
     ReferenceNotKept,
@@ -436,6 +467,34 @@ pub enum Effect {
     Recall {
         checkout: Option<String>,
     },
+    /// Keep this table action in the tab until its answer is known (it may have been lost).
+    RememberTableAction {
+        session_id: String,
+        pending: PendingTableAction,
+    },
+    /// The session page's one poll timer: start it, cancelling the one armed before.
+    PollAfter {
+        generation: u64,
+        delay_ms: u32,
+    },
+    /// Cancel the session page's poll timer: nothing more is due.
+    CancelPoll,
+    /// Drop the kept table action: its outcome is known.
+    ForgetTableAction {
+        session_id: String,
+        account: String,
+    },
+    /// Drop the table actions other accounts kept on this device (never sent to the server).
+    ForgetOtherAccountActions {
+        session_id: String,
+        keep_account: String,
+    },
+    /// Read the kept table actions back (`Msg::TableActionRecalled`): this account's own, and
+    /// whether another account kept one.
+    RecallTableAction {
+        session_id: String,
+        account: String,
+    },
     After {
         generation: u64,
         delay_ms: u32,
@@ -445,8 +504,12 @@ pub enum Effect {
     /// Put this text on the clipboard (the once-shown invitation link).
     CopyText(String),
     CopySecret(crate::wire_integration::SecretReveal),
-    /// Download a text file generated in the browser (the statements CSV).
-    DownloadCsv {
+    /// Set `<html lang>` to this language.
+    SetLanguage(crate::copy::Lang),
+    /// Hand a text file to the browser through a clicked download link (the statements CSV, the
+    /// account data export). The page learns only whether the link was prepared and clicked
+    /// (`Msg::FileSaveAttempted`), never whether a file was saved.
+    DownloadFile {
         filename: String,
         content: String,
     },
@@ -502,6 +565,8 @@ pub struct Model {
     pub screen: Screen,
     pub generation: u64,
     pub offset_east_minutes: i32,
+    /// The language of the sign-in screens (`?lang=`, kept for the session).
+    pub language: crate::copy::Lang,
     /// The browser's clock as of the last message that carried it; views never read a clock.
     pub now_ms: u64,
     pub notice: Option<Notice>,
@@ -524,6 +589,7 @@ impl Default for Model {
             screen: Screen::Booting,
             generation: 0,
             offset_east_minutes: 0,
+            language: crate::copy::Lang::default(),
             now_ms: 0,
             notice: None,
             after_sign_in: None,
@@ -592,7 +658,27 @@ impl Model {
                 Vec::new()
             }
             Msg::Recalled(pending) => self.credit_recalled(pending),
+            Msg::TableActionKept {
+                session_id,
+                is_kept,
+            } => self.table_action_kept(&session_id, is_kept),
+            Msg::TableActionRecalled {
+                session_id,
+                own,
+                has_other_account,
+            } => self.table_action_recalled(&session_id, own, has_other_account),
+            Msg::LanguageChosen(language) => {
+                self.language = language;
+                vec![
+                    Effect::SetLanguage(crate::copy::page_language(&self.screen, language)),
+                    Effect::Title(crate::copy::title_in(&self.screen, language)),
+                ]
+            }
             Msg::LeaveRefused => self.credit_leave_refused(),
+            Msg::FileSaveAttempted { is_started } => {
+                self.file_save_attempted(is_started);
+                Vec::new()
+            }
             Msg::Replied { .. } | Msg::OperationIssued { .. } | Msg::TimerFired { .. } => {
                 Vec::new()
             }
@@ -626,6 +712,9 @@ impl Model {
                 self.play_now_intent(Some(adventure_id), true)
             }
             Intent::Retry => {
+                if let Some(effects) = self.retry_filtered_list() {
+                    return effects;
+                }
                 if matches!(self.screen, Screen::BootFailed(_)) {
                     self.screen = Screen::Booting;
                     self.session = Remote::Loading;
@@ -662,6 +751,7 @@ impl Model {
             | Form::ChangePassword
             | Form::Preferences
             | Form::Export
+            | Form::ExportDownload
             | Form::Close => self.submit_customer(form),
             Form::Search
             | Form::Refund
@@ -733,6 +823,7 @@ impl Model {
             }
             (Screen::Campaign(screen), _) => screen.operation = operation,
             (Screen::Lobby(screen), _) => screen.operation = operation,
+            (Screen::Play(screen), _) => screen.operation = operation,
             (Screen::Join(screen), _) => screen.operation = operation,
             (Screen::Funding(screen), OperationSlot::Primary) => {
                 if let Some(edit) = screen.edit.as_mut() {
@@ -866,7 +957,14 @@ impl Model {
         }
         self.route = route;
         effects.extend(self.enter());
-        effects.push(Effect::Title(crate::copy::title(&self.screen)));
+        effects.push(Effect::Title(crate::copy::title_in(
+            &self.screen,
+            self.language,
+        )));
+        effects.push(Effect::SetLanguage(crate::copy::page_language(
+            &self.screen,
+            self.language,
+        )));
         effects.push(Effect::Focus(FocusTarget::Heading));
         effects
     }
@@ -935,7 +1033,6 @@ impl Model {
             | Route::PlaySessions
             | Route::Assets
             | Route::Settings
-            | Route::Security
             | Route::Campaign { .. }
             | Route::Lobby { .. }
             | Route::Play { .. }
@@ -980,6 +1077,7 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
         Reply::PasswordChanged(result) => of(result),
         Reply::PreferencesSaved(result) => of(result),
         Reply::ExportRequested(result) => of(result),
+        Reply::ExportDownloaded(result) => of(result),
         Reply::Settings(result) => of(result),
         Reply::Revoked(result) => of(result),
         Reply::Closed(result) => of(result),
@@ -1001,7 +1099,8 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
         Reply::Left(result) | Reply::JoinHeld(result) => of(result),
         Reply::LobbyOpened(result) => of(result),
         Reply::Lobby(result) => of(result),
-        Reply::GameLaunch(result) => of(result),
+        Reply::GameLaunch(result) | Reply::Table(result) => of(result),
+        Reply::TableSeen(result) => of(result),
         Reply::LobbyCancelled(result) => of(result),
         Reply::JoinPreview(result) => of(result),
         Reply::Joined(result) => of(result),

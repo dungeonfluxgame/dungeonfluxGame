@@ -1,9 +1,9 @@
-//! The customer account settings screen.
+//! The customer account screen: profile, sign-in methods, security, choices, data and closing.
 
 use super::submit_control;
 use crate::view::{
     ButtonKind, InputKind, TextField, button, checkbox, error_summary, fact, facts, failed, form,
-    page, remote, status_line, submit_button, text_field,
+    note_line, page_wide, remote, status_line, submit_button, text_field,
 };
 use crate::{
     copy, money,
@@ -13,7 +13,7 @@ use crate::{
 };
 
 pub(in crate::view) fn settings(screen: &SettingsScreen, model: &Model) -> Node {
-    page("Account settings", None)
+    page_wide(copy::ACCOUNT_TITLE, None)
         .child(remote(
             &screen.settings,
             "Loading your settings",
@@ -22,127 +22,108 @@ pub(in crate::view) fn settings(screen: &SettingsScreen, model: &Model) -> Node 
         .into()
 }
 
+/// One page for the account. Sign-in and security come first, so on a phone they are not buried
+/// under preferences; on a wide screen they are the left column and the profile and choices the
+/// right. Numbers and closing the account follow, full width.
 fn settings_content(screen: &SettingsScreen, settings: &SettingsView, model: &Model) -> Node {
+    let has_password = settings
+        .sign_in_methods
+        .contains(&crate::wire::SignInMethod::Password);
+    let mut security = el("div")
+        .class("settings-column")
+        .child(sign_in_methods(settings, model));
+    if has_password {
+        security = security.child(password_section(screen));
+    }
+    security = security.child(devices_section(screen, settings, model.offset_east_minutes));
+    if has_password {
+        security = security.child(email_section(screen));
+    }
     el("div")
         .class("settings")
-        .child(account_details_section(settings, model.offset_east_minutes))
-        .child(sign_in_methods(settings, model))
-        .child(profile_section(screen, settings))
-        .child(crate::view::link(
-            "Developer tokens",
-            crate::route::Route::DeveloperTokens,
-            "button",
-        ))
         .child(
-            if settings
-                .sign_in_methods
-                .contains(&crate::wire::SignInMethod::Password)
-            {
-                email_section(screen)
-            } else {
-                el("div")
-            },
+            el("div")
+                .class("cols cols-2 settings-columns")
+                .child(security)
+                .child(
+                    el("div")
+                        .class("settings-column")
+                        .child(profile_section(screen, settings, model.offset_east_minutes))
+                        .child(preferences_section(screen))
+                        .child(export_section(screen, settings))
+                        .child(tokens_section()),
+                ),
         )
-        .child(
-            if settings
-                .sign_in_methods
-                .contains(&crate::wire::SignInMethod::Password)
-            {
-                password_section(screen)
-            } else {
-                el("div")
-            },
-        )
-        .child(preferences_section(screen))
-        .child(export_section(screen, settings))
-        .child(devices_section(screen, settings, model.offset_east_minutes))
+        .child(stats_section(screen))
         .child(close_section(screen, settings))
         .into()
 }
 
-fn account_details_section(settings: &SettingsView, offset: i32) -> Element {
-    let consent = |label: &str, value: String| fact(label, value);
-    let facts_list = vec![
-        fact("Email address", settings.email.clone()),
-        fact(
-            "Display name",
-            settings
-                .display_name
-                .as_deref()
-                .unwrap_or("Not set")
-                .to_owned(),
-        ),
-        fact(
-            "Account created",
-            if settings.created_at_ms == 0 {
-                "Not recorded".to_owned()
-            } else {
-                money::date_time(settings.created_at_ms, offset)
-            },
-        ),
-        fact(
-            "Email verified",
-            if settings.is_verified {
-                "Yes"
-            } else {
-                "Not yet"
-            }
-            .to_owned(),
-        ),
-        consent(
-            "Terms accepted",
-            match (
-                settings.terms_version.as_deref(),
-                settings.terms_accepted_at_ms,
-            ) {
-                (Some(version), Some(at)) => {
-                    format!("{version}, {}", money::date_time(at, offset))
-                }
-                (Some(version), None) => version.to_owned(),
-                _ => "Not recorded".to_owned(),
-            },
-        ),
-        consent(
-            "18 or older confirmed",
-            settings.adult_attested_at_ms.map_or_else(
-                || "Not recorded".to_owned(),
-                |at| money::date_time(at, offset),
-            ),
-        ),
-        fact(
-            "Account state",
-            match settings.closure_state {
-                crate::wire::ClosureState::Open => "Open",
-                crate::wire::ClosureState::Closing => "Closing",
-            }
-            .to_owned(),
-        ),
-        fact(
-            "Sign-in methods",
-            if settings.sign_in_methods.is_empty() {
-                "Password".to_owned()
-            } else {
-                settings
-                    .sign_in_methods
-                    .iter()
-                    .map(|method| match method {
-                        crate::wire::SignInMethod::Password => "Password",
-                        crate::wire::SignInMethod::Google => "Google",
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            },
-        ),
-    ];
+fn tokens_section() -> Element {
     el("section")
-        .class("section settings-section")
-        .attr("aria-labelledby", "account-details-title")
-        .child(
-            el("h2")
-                .attr("id", "account-details-title")
-                .text("Your account"),
-        )
-        .child(facts(facts_list))
+        .class("panel settings-section")
+        .attr("aria-labelledby", "tokens-title")
+        .child(el("h2").attr("id", "tokens-title").text("Developer tokens"))
+        .child(el("p").text(copy::DEVELOPER_TOKENS_INTRO))
+        .child(crate::view::link(
+            "Manage developer tokens",
+            crate::route::Route::DeveloperTokens,
+            "btn btn-outline",
+        ))
+}
+
+/// The sign-in methods in plain words; the account is never described by a method it lacks.
+fn sign_in_method_names(settings: &SettingsView) -> String {
+    if settings.sign_in_methods.is_empty() {
+        return "Password".to_owned();
+    }
+    settings
+        .sign_in_methods
+        .iter()
+        .map(|method| match method {
+            crate::wire::SignInMethod::Password => "Password",
+            crate::wire::SignInMethod::Google => "Google",
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Who the account is. Consent records and a normal account state are not listed unless there is
+/// something to say, so a calm account shows no "Not recorded" rows.
+fn account_facts(settings: &SettingsView, offset: i32) -> Node {
+    let mut rows = vec![fact("Email address", settings.email.clone())];
+    if settings.created_at_ms != 0 {
+        rows.push(fact(
+            "Account created",
+            money::date_time(settings.created_at_ms, offset),
+        ));
+    }
+    rows.push(fact(
+        "Email verified",
+        if settings.is_verified {
+            "Yes"
+        } else {
+            "Not yet"
+        },
+    ));
+    match (
+        settings.terms_version.as_deref(),
+        settings.terms_accepted_at_ms,
+    ) {
+        (Some(version), Some(at)) => rows.push(fact(
+            "Terms accepted",
+            format!("{version}, {}", money::date_time(at, offset)),
+        )),
+        (Some(version), None) => rows.push(fact("Terms accepted", version)),
+        _ => {}
+    }
+    if let Some(at) = settings.adult_attested_at_ms {
+        rows.push(fact("18 or older confirmed", money::date_time(at, offset)));
+    }
+    if settings.closure_state == crate::wire::ClosureState::Closing {
+        rows.push(fact("Account state", "Closing"));
+    }
+    facts(rows)
 }
 
 fn sign_in_methods(settings: &SettingsView, model: &Model) -> Element {
@@ -151,13 +132,17 @@ fn sign_in_methods(settings: &SettingsView, model: &Model) -> Element {
     let linked = settings.sign_in_methods.contains(&SignInMethod::Google);
     let password = settings.sign_in_methods.contains(&SignInMethod::Password);
     let mut section = el("section")
-        .class("section settings-section")
+        .class("panel settings-section")
         .attr("aria-labelledby", "sign-in-methods-title")
         .child(
             el("h2")
                 .attr("id", "sign-in-methods-title")
                 .text("Sign-in methods"),
-        );
+        )
+        .child(facts(vec![fact(
+            "You sign in with",
+            sign_in_method_names(settings),
+        )]));
     if linked {
         section = section.child(el("p").text("Google is linked to your account."));
         if google::enabled(model) {
@@ -167,19 +152,24 @@ fn sign_in_methods(settings: &SettingsView, model: &Model) -> Element {
         }
         if password {
             section = section.child(
-                el("form")
-                    .class("form google-form")
-                    .attr("method", "post")
-                    .attr("action", "/app/api/oauth/google/unlink")
-                    .attr("data-df-oauth", "google")
-                    .attr("aria-label", "Unlink Google")
-                    .child(google::hidden("csrf", model.csrf()))
-                    .child(google::password("google-unlink-password"))
+                el("details")
+                    .class("reveal")
+                    .child(el("summary").class("btn btn-outline").text("Unlink Google"))
                     .child(
-                        el("button")
-                            .class("btn btn-outline")
-                            .attr("type", "submit")
-                            .text("Unlink Google"),
+                        el("form")
+                            .class("form google-form")
+                            .attr("method", "post")
+                            .attr("action", "/app/api/oauth/google/unlink")
+                            .attr("data-df-oauth", "google")
+                            .attr("aria-label", "Unlink Google")
+                            .child(google::hidden("csrf", model.csrf()))
+                            .child(google::password("google-unlink-password"))
+                            .child(
+                                el("button")
+                                    .class("btn btn-danger")
+                                    .attr("type", "submit")
+                                    .text("Unlink Google"),
+                            ),
                     ),
             );
         } else {
@@ -189,12 +179,18 @@ fn sign_in_methods(settings: &SettingsView, model: &Model) -> Element {
         }
     } else if google::enabled(model) && password {
         section = section.child(
-            google::form(model, "link")
-                .child(el("p").text(
-                    "Enter your current password, then confirm your Google account to link it.",
-                ))
-                .child(google::password("google-link-password"))
-                .child(google::button(false)),
+            el("details").class("reveal").child(
+                el("summary")
+                    .class("btn btn-outline")
+                    .text("Link Google"),
+            ).child(
+                google::form(model, "link")
+                    .child(el("p").text(
+                        "Enter your current password, then confirm your Google account to link it.",
+                    ))
+                    .child(google::password("google-link-password"))
+                    .child(google::button(false)),
+            ),
         );
     }
     section
@@ -208,7 +204,7 @@ fn form_section(
     form_node: Node,
 ) -> Element {
     let mut section = el("section")
-        .class("section settings-section")
+        .class("panel settings-section")
         .attr("aria-labelledby", id.to_owned())
         .child(el("h2").attr("id", id.to_owned()).text(title))
         .child(el("p").text(intro));
@@ -344,44 +340,99 @@ fn preferences_section(screen: &SettingsScreen) -> Element {
     )
 }
 
+/// The account-data download in its three states: nothing asked for (ask), being prepared (say so;
+/// the page checks by itself, with "Check again" once it has stopped), ready (re-prove, then save).
+/// None of them is dressed as a completed action: they are notes, not successes.
 fn export_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
-    form_section(
-        "export-title",
-        "Download my data",
-        "We prepare a copy of your account data for you to download.",
-        screen.export_view.as_ref().map(|view| match view.status {
-            crate::wire::ExportStatus::NotRequested => "No download requested yet.",
-            crate::wire::ExportStatus::Requested => "Your download is being prepared.",
-            crate::wire::ExportStatus::Ready => "Your download is ready.",
-        }),
-        form(Form::Export, "Download my data")
-            .child(error_summary(screen.export.error()))
-            .child(if settings.sign_in_methods.contains(&crate::wire::SignInMethod::Password) { text_field(
-                TextField {
-                    field: Field::ExportPassword,
-                    label: "Your password",
-                    value: &screen.export_password,
-                    kind: InputKind::Password,
-                    autocomplete: "current-password",
-                    hint: None,
-                },
-                screen.export.error(),
-            ) } else { el("p").text("Confirm with Google in Sign-in methods above before requesting your data.").into() })
-            .child(submit_button(
-                "Request download",
-                "Requesting download",
-                screen.export.is_sending(),
-            ))
-            .into(),
-    )
+    use crate::state::ExportDownload;
+    use crate::wire::ExportStatus;
+    let status = screen
+        .export_view
+        .as_ref()
+        .map_or(ExportStatus::NotRequested, |view| view.status);
+    let mut section = el("section")
+        .class("panel settings-section")
+        .attr("aria-labelledby", "export-title")
+        .child(el("h2").attr("id", "export-title").text("Download my data"))
+        .child(el("p").text("We prepare a copy of your account data for you to download."));
+    if status == ExportStatus::Requested {
+        if screen.export_check_failed {
+            section = section.child(note_line(copy::EXPORT_CHECK_FAILED));
+        } else if screen.export_check_pending {
+            section = section.child(note_line(copy::EXPORT_PREPARING));
+        } else {
+            section = section.child(note_line(copy::EXPORT_PREPARING_STOPPED));
+        }
+        if !screen.export_check_pending {
+            section = section.child(el("div").class("actions").child(button(
+                "Check again",
+                Some(Intent::Retry),
+                ButtonKind::Secondary,
+                false,
+            )));
+        }
+        return section;
+    }
+    let password_check: Node = if settings
+        .sign_in_methods
+        .contains(&crate::wire::SignInMethod::Password)
+    {
+        text_field(
+            TextField {
+                field: Field::ExportPassword,
+                label: "Your password",
+                value: &screen.export_password,
+                kind: InputKind::Password,
+                autocomplete: "current-password",
+                hint: None,
+            },
+            screen.export.error(),
+        )
+    } else {
+        el("p").text(copy::GOOGLE_FIRST).into()
+    };
+    let (kind, note, action, sending) = if status == ExportStatus::Ready {
+        (
+            Form::ExportDownload,
+            copy::EXPORT_READY,
+            "Download my data",
+            "Preparing your file",
+        )
+    } else {
+        (
+            Form::Export,
+            copy::EXPORT_NOT_REQUESTED,
+            "Request download",
+            "Requesting download",
+        )
+    };
+    let mut download = form(kind, "Download my data")
+        .child(error_summary(screen.export.error()))
+        .child(password_check)
+        .child(submit_button(action, sending, screen.export.is_sending()));
+    match screen.export_download {
+        ExportDownload::Triggered => {
+            download = download.child(note_line(copy::EXPORT_DOWNLOAD_TRIGGERED));
+        }
+        ExportDownload::Refused => {
+            download = download.child(
+                el("p")
+                    .class("field-error")
+                    .attr("role", "alert")
+                    .text(copy::EXPORT_DOWNLOAD_REFUSED),
+            );
+        }
+        ExportDownload::Idle | ExportDownload::Waiting => {}
+    }
+    section.child(note_line(note)).child(download)
 }
 
-fn profile_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
+fn profile_section(screen: &SettingsScreen, settings: &SettingsView, offset: i32) -> Element {
     let mut profile = el("section")
-        .class("section settings-section")
+        .class("panel settings-section")
         .attr("aria-labelledby", "profile-title")
         .child(el("h2").attr("id", "profile-title").text("Profile"))
-        .child(facts(vec![fact("Email address", settings.email.clone())]));
+        .child(account_facts(settings, offset));
     if screen.is_profile_saved {
         profile = profile.child(status_line("Display name saved."));
     }
@@ -447,7 +498,7 @@ fn devices_section(
             .into()
     });
     let mut devices = el("section")
-        .class("section settings-section")
+        .class("panel settings-section")
         .attr("aria-labelledby", "devices-title")
         .child(
             el("h2")
@@ -561,7 +612,7 @@ fn close_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
                 screen.close_understood,
                 error,
             ))
-            .child(if settings.sign_in_methods.contains(&crate::wire::SignInMethod::Password) { close_password_field(screen, error) } else { el("p").text("Confirm with Google in Sign-in methods above, then close within five minutes.").into() })
+            .child(if settings.sign_in_methods.contains(&crate::wire::SignInMethod::Password) { close_password_field(screen, error) } else { el("p").text("Confirm with Google first (the Sign-in methods panel has the button), then close within five minutes.").into() })
             .child(match &screen.close_operation {
                 Remote::Failed(error) => failed(*error),
                 Remote::Loading => button("Close my account", None, ButtonKind::Destructive, true),
@@ -634,4 +685,61 @@ fn close_password_field(screen: &SettingsScreen, error: Option<ApiError>) -> Nod
                 .text(copy::refusal_message(Refusal::WrongPassword)),
         )
         .into()
+}
+
+/// The play numbers a customer reads at a glance, with the rest behind a details disclosure.
+fn stats_section(screen: &SettingsScreen) -> Element {
+    el("section")
+        .class("panel settings-section")
+        .attr("aria-labelledby", "stats-title")
+        .child(
+            el("h2")
+                .attr("id", "stats-title")
+                .text("Your play in numbers"),
+        )
+        .child(remote(&screen.stats, "Loading your numbers", |stats| {
+            let hours = |seconds: u64| format!("{:.1}", seconds as f64 / 3600.0);
+            let item = |label: &str, value: String| {
+                el("div")
+                    .class("ledger-item")
+                    .child(el("dt").text(label))
+                    .child(el("dd").text(value))
+            };
+            let more = el("dl")
+                .class("ledger")
+                .child(item(
+                    "Hours played this month",
+                    hours(stats.played_seconds_this_month),
+                ))
+                .child(item("Active campaigns", stats.campaigns_active.to_string()))
+                .child(item(
+                    "Archived campaigns",
+                    stats.campaigns_archived.to_string(),
+                ))
+                .child(item("Characters", stats.characters.to_string()))
+                .child(item("Players hosted", stats.players_hosted.to_string()))
+                .child(item("Assets generated", stats.assets_generated.to_string()))
+                .child(item(
+                    "Average spend per table-hour",
+                    money::charge(stats.average_spend_per_table_hour_micro_dollars),
+                ));
+            el("div")
+                .child(
+                    el("dl")
+                        .class("ledger")
+                        .child(item("Hours played", hours(stats.played_seconds_total)))
+                        .child(item("Play sessions", stats.play_sessions.to_string()))
+                        .child(item(
+                            "Spent in total",
+                            money::charge(stats.spent_lifetime_micro_dollars),
+                        )),
+                )
+                .child(
+                    el("details")
+                        .class("more-numbers")
+                        .child(el("summary").text("More numbers"))
+                        .child(more),
+                )
+                .into()
+        }))
 }

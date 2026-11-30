@@ -416,6 +416,14 @@ pub trait CampaignStore: Send + Sync + 'static {
         limit: u32,
     ) -> impl Future<Output = StoreResult<Vec<DashboardRow>>> + Send;
 
+    /// A campaign's name for one of its active members; `None` for anyone else and for a campaign
+    /// that is not active or archived. One statement: the table page needs nothing more.
+    fn campaign_name(
+        &self,
+        account: AccountId,
+        campaign: CampaignId,
+    ) -> impl Future<Output = StoreResult<Option<String>>> + Send;
+
     /// The overview of a campaign for one of its active members; `None` for anyone else and for
     /// a campaign that is a draft or being deleted.
     fn campaign_overview(

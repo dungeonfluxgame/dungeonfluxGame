@@ -378,6 +378,11 @@ impl EngineAudit {
             Self::ReplayRefused { cause } => Parts::new("engine.replay_refused", "replay_refused")
                 .severity(RecordSeverity::Warn)
                 .field("cause", text(cause)),
+            Self::WorldChanged { taken, conflicts } => {
+                Parts::new("engine.world_changed", "world_changed")
+                    .field("taken", whole(*taken))
+                    .field("conflicts", whole(*conflicts))
+            }
         }
     }
 

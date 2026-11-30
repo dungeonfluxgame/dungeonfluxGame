@@ -266,7 +266,10 @@ fn draw<P: Pacer>(
         CheckKind::Damage => routes.kit.roll_styled(roll, damage_part(style)),
         _ => routes.kit.roll(roll),
     };
-    let result = rolled.map_err(failed)?.result;
+    let report = rolled.map_err(failed)?;
+    #[cfg(feature = "dev-surfaces")]
+    crate::fixture_host::note_roll(&report.draws);
+    let result = report.result;
     let damage = damage_of_hit(routes, call, &request.judge.sheet, &result)?;
     let drawn_ms = pacer.elapsed_ms();
     let mut view =

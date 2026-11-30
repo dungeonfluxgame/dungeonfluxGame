@@ -22,6 +22,16 @@ pub enum DisputeRefusal {
     NotOpen,
     LotNotPurchased,
     Arithmetic,
+    /// An operator resolved a review row the lot does not have.
+    ReviewUnknown,
+    /// A review resolution covers more than is open, releases more than is held back, or lowers
+    /// the owed hold-back by more than the lot owes.
+    ResolutionOutOfRange,
+    /// A corrected dispute calls for giving back more than its booked losses took from credit,
+    /// held-back credit and the loss expense: the rest would be left unbooked, so nothing is.
+    CorrectionUnbooked,
+    /// The operation of a review resolution already committed a different decision.
+    ResolutionConflict,
     Entry(EntryRefusal),
     Plan(PlanRefusal),
 }
@@ -64,6 +74,10 @@ pub struct DisputeSnapshot {
     pub lot: LotRow,
     pub available_micro_dollars: u64,
     pub frozen_micro_dollars: u64,
+    /// The lot's `purchased_held_back` balance: credit kept back after an external refund.
+    pub held_back_micro_dollars: u64,
+    /// The lot's review rows, oldest key first.
+    pub reviews: Vec<crate::hold_back::AccountReviewRow>,
     pub allocations: Vec<DisputeAllocation>,
     pub refund_lots: Vec<DisputeRefundLot>,
     pub dispute_exists: bool,
@@ -381,6 +395,10 @@ pub fn plan_dispute_close(
                     ));
                 }
             }
+            // Held-back credit has no cash behind it, so a loss consumes it after the frozen funds
+            // and the pending refunds, before anything is booked as the company's loss.
+            let xh = remainder.min(snapshot.held_back_micro_dollars);
+            remainder -= xh;
             let x3 = remainder;
             let released = frozen - x1;
             let mut lines = Vec::new();
@@ -389,6 +407,12 @@ pub fn plan_dispute_close(
             }
             if x2 > 0 {
                 lines.push(Line::debit(keys.refund_payable(snapshot.lot.lot), x2)?);
+            }
+            if xh > 0 {
+                lines.push(Line::debit(
+                    keys.held_back(snapshot.payer, snapshot.lot.lot),
+                    xh,
+                )?);
             }
             if x3 > 0 {
                 lines.push(Line::debit(keys.chargeback_loss(processor), x3)?);
@@ -423,7 +447,7 @@ pub fn plan_dispute_close(
                 snapshot
                     .lot
                     .extinguished_micro_dollars
-                    .checked_add(x1 + x2)
+                    .checked_add(x1 + x2 + xh)
                     .ok_or(DisputeRefusal::Arithmetic)?,
             )
         }

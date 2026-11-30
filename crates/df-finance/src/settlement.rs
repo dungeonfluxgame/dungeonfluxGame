@@ -18,9 +18,11 @@
 //! holds the whole cash returned. A lost dispute is written off through the dispute flow's loss
 //! path.
 
-use df_commerce::dispute::{DisputeCloseRequest, DisputeOpenRequest, DisputeOutcome};
+use df_commerce::dispute::{
+    DisputeCloseRequest, DisputeOpenRequest, DisputeOutcome, DisputeRefusal,
+};
 use df_commerce::dispute_correction::DisputeCorrectionRequest;
-use df_commerce::external_refund::ExternalRefundRequest;
+use df_commerce::external_refund::{ExternalRefundRequest, booking_key};
 use df_commerce::finance_ids::{EntryId, EventId, LotId};
 use df_commerce::funding_flows::{
     FundingRefusal, PurchaseRequest, PurchaseSnapshot, plan_purchase,
@@ -179,7 +181,6 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             .filter(|dispute| dispute.status == "open")
             .map(|dispute| dispute.reference.clone())
             .collect();
-        let target_refund = checked_total(facts.refunds.iter().map(|refund| refund.micro_dollars))?;
         let legacy_written = checked_total(
             ledger
                 .iter()
@@ -192,10 +193,13 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 .map(|entry| entry.micro_dollars),
         )?;
         let unfunded = Self::unfunded_refunds(&transaction, &processor, facts.payment_ref).await?;
-        let pending_refund = target_refund
-            .saturating_sub(refunded)
-            .saturating_sub(unfunded)
-            .saturating_sub(legacy_written);
+        let pending_refunds = Self::pending_refunds(
+            &transaction,
+            &processor,
+            facts,
+            checked_total([refunded, unfunded, legacy_written].into_iter())?,
+        )
+        .await?;
         let has_loss_work = (losses.iter().any(|(_, micro)| *micro > 0)
             && charged_back + refunded < original)
             || !corrections.is_empty();
@@ -217,6 +221,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 dispute_ref: correction.reference,
                 correction_key: correction.key,
                 restore_credit_micro_dollars: correction.credit,
+                restore_held_back_micro_dollars: correction.held_back,
                 restore_loss_micro_dollars: correction.loss,
                 now_ms,
             };
@@ -256,24 +261,22 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             }
         }
         // A refund waits while a hold has the whole lot frozen (nothing can be spent meanwhile);
-        // it is booked whole as soon as the hold ends: what available credit covers against the
-        // lot, the rest as the company's cost. Its key is the refund cash journaled so far (taken
-        // from the lot plus booked as cost), so each later refund has a key of its own even when
-        // an earlier one found no available credit and left the lot unchanged.
-        if pending_refund > 0 && holds.is_empty() {
-            let (_, _, refunded_now) = Self::lot_numbers(&transaction, lot).await?;
-            let journaled = refunded_now
-                .checked_add(unfunded)
-                .ok_or_else(|| bad_sql("settlement amounts overflow"))?;
-            let request = ExternalRefundRequest {
-                event_id: EventId::from_array(next()?),
-                entry_id: EntryId::from_array(next()?),
-                processor: processor.clone(),
-                refund_ref: format!("{}:{journaled}", facts.payment_ref),
-                amount_micro_dollars: pending_refund,
-                now_ms,
-            };
-            Self::external_refund_in(&transaction, lot, &request).await?;
+        // it is booked as soon as the hold ends: what available credit covers against the lot, the
+        // rest as the company's cost. Each processor refund is booked under its own id, so each
+        // has its own review row when the available credit could not cover it.
+        if holds.is_empty() {
+            for pending in pending_refunds {
+                let request = ExternalRefundRequest {
+                    event_id: EventId::from_array(next()?),
+                    entry_id: EntryId::from_array(next()?),
+                    processor: processor.clone(),
+                    refund_ref: pending.refund_ref,
+                    booked_before_micro_dollars: pending.booked_before,
+                    amount_micro_dollars: pending.amount,
+                    now_ms,
+                };
+                Self::external_refund_in(&transaction, lot, &request).await?;
+            }
         }
         let (original, charged_back, refunded) = Self::lot_numbers(&transaction, lot).await?;
         let remaining = original.saturating_sub(charged_back.saturating_add(refunded));
@@ -397,15 +400,105 @@ fn checked_total(mut amounts: impl Iterator<Item = u64>) -> Result<u64, FinanceE
         .ok_or_else(|| bad_sql("settlement amounts overflow"))
 }
 
-/// One correction to book against a loss: what to give back to credit and to the loss expense.
+/// One correction to book against a loss: what to give back to credit, to held-back credit and to
+/// the loss expense.
 struct Correction {
     reference: String,
     credit: u64,
+    held_back: u64,
     loss: u64,
     key: String,
 }
 
+/// What one booked loss took, from its own entry, and what corrections already gave back of it.
+struct LossParts {
+    reference: String,
+    credit: u64,
+    held_back: u64,
+    consumed: u64,
+    given_credit: u64,
+    given_held_back: u64,
+    given_consumed: u64,
+}
+
+/// One booking of a processor refund still to make: the refund, the cash of it already booked,
+/// and the cash to book now.
+struct PendingRefund {
+    refund_ref: String,
+    booked_before: u64,
+    amount: u64,
+}
+
 impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
+    /// A processor refund's reference in the ledger: its id under its payment, so one id seen on
+    /// two payments (a test, a processor that reuses ids) never shares a booking.
+    fn refund_ref(facts: &PaymentFacts<'_>, refund: &RefundFact) -> String {
+        format!("{}:{}", facts.payment_ref, refund.id)
+    }
+
+    /// The refund bookings still to make, in refund id order. A processor refund books under its
+    /// own id first and each later growth under `<id>:+<cash booked before>`
+    /// (`external_refund::booking_key`); this lookup walks the same chain, so a growth already
+    /// booked is this refund's and is never booked again or credited to another id.
+    /// `already_journaled` is the cash the payment's lot already carries (taken from it, booked as
+    /// cost, or written off by an older build); the part of it that no refund id accounts for
+    /// stands for earlier bookings made under a summed reference, and covers the facts' oldest ids
+    /// first, so an older build's bookings are never booked again.
+    async fn pending_refunds(
+        transaction: &Transaction<'_>,
+        processor: &str,
+        facts: &PaymentFacts<'_>,
+        already_journaled: u64,
+    ) -> Result<Vec<PendingRefund>, FinanceError> {
+        let mut refunds: Vec<&RefundFact> = facts.refunds.iter().collect();
+        refunds.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut booked_by_id = Vec::with_capacity(refunds.len());
+        for refund in &refunds {
+            let refund_ref = Self::refund_ref(facts, refund);
+            let mut booked = 0_u64;
+            loop {
+                let key = booking_key(processor, &refund_ref, booked);
+                let row = transaction
+                    .query_one(
+                        "SELECT coalesce(sum(abs(l.amount_micro_dollars)), 0)::bigint \
+                           FROM finance.journal_entry e \
+                           JOIN finance.journal_line l ON l.entry_id = e.entry_id \
+                           JOIN finance.account_key k ON k.key_id = l.key_id \
+                          WHERE e.kind = 'external_refund' AND e.business_key = $1 \
+                            AND k.code = 1100",
+                        &[&&key[..]],
+                    )
+                    .await?;
+                let cash = u64::try_from(row.try_get::<_, i64>(0)?)
+                    .map_err(|_| bad_sql("negative booked refund"))?;
+                if cash == 0 {
+                    break;
+                }
+                booked = booked
+                    .checked_add(cash)
+                    .ok_or_else(|| bad_sql("settlement amounts overflow"))?;
+            }
+            booked_by_id.push(booked);
+        }
+        let by_id = checked_total(booked_by_id.iter().copied())?;
+        let mut unexplained = already_journaled.saturating_sub(by_id);
+        let mut pending = Vec::new();
+        for (refund, booked) in refunds.iter().zip(booked_by_id) {
+            let mut need = refund.micro_dollars.saturating_sub(booked);
+            let covered = need.min(unexplained);
+            need -= covered;
+            unexplained -= covered;
+            if need > 0 {
+                pending.push(PendingRefund {
+                    refund_ref: Self::refund_ref(facts, refund),
+                    booked_before: booked,
+                    amount: need,
+                });
+            }
+        }
+        Ok(pending)
+    }
+
     /// The cash of external refunds already journaled as the company's cost (the part available
     /// credit could not cover), so it is never booked again.
     async fn unfunded_refunds(
@@ -427,14 +520,15 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     }
 
     /// What one booked loss took from credit and what it found consumed, from its own entry:
-    /// `(credit, consumed)`. Credit is the frozen funds the loss extinguished (the frozen debit
-    /// less what it released back); consumed is what it booked to the chargeback-loss expense.
+    /// `(credit, held back, consumed)`. Credit is the frozen funds the loss extinguished (the
+    /// frozen debit less what it released back); held back is the held-back credit it
+    /// extinguished; consumed is what it booked to the chargeback-loss expense.
     async fn loss_parts(
         transaction: &Transaction<'_>,
         lot: LotId,
         processor: &str,
         reference: &str,
-    ) -> Result<(u64, u64), FinanceError> {
+    ) -> Result<(u64, u64, u64), FinanceError> {
         let lot_bytes = &lot.as_bytes()[..];
         let rows = transaction
             .query(
@@ -448,7 +542,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 &[&format!("{processor}|{reference}"), &lot_bytes],
             )
             .await?;
-        let (mut frozen, mut released, mut consumed) = (0_u64, 0_u64, 0_u64);
+        let (mut frozen, mut released, mut held_back, mut consumed) = (0_u64, 0_u64, 0_u64, 0_u64);
         for row in rows {
             let code: i32 = row.try_get(0)?;
             let amount = u64::try_from(row.try_get::<_, i64>(1)?)
@@ -456,20 +550,21 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             match code {
                 2140 => frozen = amount,
                 2110 => released = amount,
+                2160 => held_back = amount,
                 5500 => consumed = amount,
                 _ => {}
             }
         }
-        Ok((frozen.saturating_sub(released), consumed))
+        Ok((frozen.saturating_sub(released), held_back, consumed))
     }
 
-    /// What corrections already gave back against one loss: `(credit, consumed)`.
+    /// What corrections already gave back against one loss: `(credit, held back, consumed)`.
     async fn restored_parts(
         transaction: &Transaction<'_>,
         lot: LotId,
         processor: &str,
         reference: &str,
-    ) -> Result<(u64, u64), FinanceError> {
+    ) -> Result<(u64, u64, u64), FinanceError> {
         let lot_bytes = &lot.as_bytes()[..];
         let rows = transaction
             .query(
@@ -483,18 +578,19 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 &[&format!("{processor}|{reference}"), &lot_bytes],
             )
             .await?;
-        let (mut credit, mut consumed) = (0_u64, 0_u64);
+        let (mut credit, mut held_back, mut consumed) = (0_u64, 0_u64, 0_u64);
         for row in rows {
             let code: i32 = row.try_get(0)?;
             let amount = u64::try_from(row.try_get::<_, i64>(1)?)
                 .map_err(|_| bad_sql("negative correction line"))?;
             match code {
                 2110 => credit = amount,
+                2160 => held_back = amount,
                 5500 => consumed = amount,
                 _ => {}
             }
         }
-        Ok((credit, consumed))
+        Ok((credit, held_back, consumed))
     }
 
     /// What the lost and released disputes of `facts` still call for: the losses to book, as
@@ -503,7 +599,9 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     /// difference and a replay books nothing; the first loss of a dispute is
     /// `loss:<payment>:<id>`, a larger revised loss adds `loss:<payment>:<id>:+<already booked>`.
     /// A correction is made per loss, from what that loss itself took (its own entry), newest
-    /// first, so it never gives back what another dispute's loss took from the same lot.
+    /// first, so it never gives back what another dispute's loss took from the same lot: credit
+    /// first, then held-back credit, then the loss expense. A correction that those parts cannot
+    /// cover is refused (`DisputeRefusal::CorrectionUnbooked`), never reported as booked.
     async fn loss_work(
         transaction: &Transaction<'_>,
         lot: LotId,
@@ -544,18 +642,28 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             let mut parts = Vec::new();
             let mut restored_total = 0_u64;
             for entry in &booked_refs {
-                let (credit, consumed) =
+                let (credit, held_back, consumed) =
                     Self::loss_parts(transaction, lot, processor, &entry.reference).await?;
-                let (given_credit, given_consumed) =
+                let (given_credit, given_held_back, given_consumed) =
                     Self::restored_parts(transaction, lot, processor, &entry.reference).await?;
-                restored_total = restored_total.saturating_add(given_credit + given_consumed);
-                parts.push((
-                    entry.reference.clone(),
+                restored_total = checked_total(
+                    [
+                        restored_total,
+                        given_credit,
+                        given_held_back,
+                        given_consumed,
+                    ]
+                    .into_iter(),
+                )?;
+                parts.push(LossParts {
+                    reference: entry.reference.clone(),
                     credit,
+                    held_back,
                     consumed,
                     given_credit,
+                    given_held_back,
                     given_consumed,
-                ));
+                });
             }
             let net = booked.saturating_sub(restored_total);
             let desired = if dispute.stage == DisputeStage::Lost {
@@ -573,24 +681,38 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
             } else if desired < net {
                 let mut need = net - desired;
                 // Newest loss first.
-                for (reference, credit, consumed, given_credit, given_consumed) in
-                    parts.into_iter().rev()
-                {
+                for part in parts.into_iter().rev() {
                     if need == 0 {
                         break;
                     }
-                    let back_credit = need.min(credit.saturating_sub(given_credit));
-                    let back_loss =
-                        (need - back_credit).min(consumed.saturating_sub(given_consumed));
-                    if back_credit + back_loss > 0 {
+                    let back_credit = need.min(part.credit.saturating_sub(part.given_credit));
+                    need -= back_credit;
+                    let back_held_back =
+                        need.min(part.held_back.saturating_sub(part.given_held_back));
+                    need -= back_held_back;
+                    let back_loss = need.min(part.consumed.saturating_sub(part.given_consumed));
+                    need -= back_loss;
+                    if back_credit + back_held_back + back_loss > 0 {
+                        // A loss without held-back credit keeps the key an older build gave it.
+                        let key = if part.held_back == 0 {
+                            format!("{}:{}", part.given_credit, part.given_consumed)
+                        } else {
+                            format!(
+                                "{}:{}:{}",
+                                part.given_credit, part.given_consumed, part.given_held_back
+                            )
+                        };
                         corrections.push(Correction {
-                            reference,
+                            reference: part.reference,
                             credit: back_credit,
+                            held_back: back_held_back,
                             loss: back_loss,
-                            key: format!("{given_credit}:{given_consumed}"),
+                            key,
                         });
-                        need -= back_credit + back_loss;
                     }
+                }
+                if need > 0 {
+                    return Err(FinanceError::Dispute(DisputeRefusal::CorrectionUnbooked));
                 }
             }
         }

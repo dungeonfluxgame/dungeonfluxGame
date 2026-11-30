@@ -47,7 +47,29 @@ if [[ "$mode" == deploy ]]; then
   public_dir="$temporary_dir/public"
   mkdir -p "$public_dir"
   git -C "$repository_dir" archive HEAD docs | tar -x -C "$public_dir"
-  site_dir="$public_dir/docs"
+  # Publish only the public site: the shared allowlist keeps development material out.
+  site_dir="$public_dir/site"
+  bash "$script_dir/../scripts/site-tree.sh" "$public_dir/docs" "$site_dir"
+  # The renderer's configuration: the hosted price catalog and the site assets file, read from the same
+  # commit as the pages (DF_CUSTOMER_PRICES overrides the catalog). They are uploaded with the renderer, never published.
+  render_config_dir="$temporary_dir/render-config"
+  mkdir -p "$render_config_dir"
+  git -C "$repository_dir" show HEAD:content/customer-prices.json > "$render_config_dir/customer-prices.json"
+  git -C "$repository_dir" show HEAD:content/site-assets.json > "$render_config_dir/site-assets.json"
+  if [[ -n "${DF_CUSTOMER_PRICES:-}" ]]; then
+    cp -- "$DF_CUSTOMER_PRICES" "$render_config_dir/customer-prices.json"
+  fi
+  # Refuse before uploading anything when the pages and the catalog disagree (an unknown pace, an inexact amount).
+  precheck_dir="$temporary_dir/precheck"
+  cp -a "$site_dir" "$precheck_dir"
+  precheck_env="$temporary_dir/precheck-business.env"
+  printf '%s\n' DF_LEGAL_ENTITY_NAME=check DF_LEGAL_ENTITY_KIND=check DF_TRADING_NAME=check \
+    DF_SUPPORT_EMAIL=support@example.test DF_BILLING_EMAIL=billing@example.test DF_PRIVACY_EMAIL=privacy@example.test \
+    DF_SECURITY_EMAIL=security@example.test 'DF_STATEMENT_DESCRIPTOR=CHECK ONLY' DF_SELLER_PUBLISHED=false > "$precheck_env"
+  DF_CUSTOMER_PRICES="$render_config_dir/customer-prices.json" DF_SITE_ASSETS="$render_config_dir/site-assets.json" \
+    bash "$script_dir/../scripts/render-site.sh" "$precheck_dir" "$precheck_env" >/dev/null \
+    || fail 'the pages disagree with the price catalog or the site assets file'
+  tar -C "$render_config_dir" -czf "$temporary_dir/render-config.tar.gz" .
   mkdir -p "$site_dir/app/sign-in" "$site_dir/app/sign-up"
   app_dir="$temporary_dir/app"
   mkdir -p "$app_dir/sign-in" "$app_dir/sign-up"
@@ -99,14 +121,16 @@ if [[ "$mode" == deploy ]]; then
   scp -i "$ssh_key" "$script_dir/../scripts/render-site.sh" "$host:$remote_upload_dir/render-site.sh"
   scp -i "$ssh_key" "$temporary_dir/site.tar.gz" "$host:$remote_upload_dir/site.tar.gz"
   scp -i "$ssh_key" "$temporary_dir/app.tar.gz" "$host:$remote_upload_dir/app.tar.gz"
+  scp -i "$ssh_key" "$temporary_dir/render-config.tar.gz" "$host:$remote_upload_dir/render-config.tar.gz"
   compose_sha256="$(sha256sum -- "$script_dir/compose.yml" | cut -d ' ' -f 1)"
   renderer_sha256="$(sha256sum -- "$script_dir/../scripts/render-site.sh" | cut -d ' ' -f 1)"
   site_sha256="$(sha256sum -- "$temporary_dir/site.tar.gz" | cut -d ' ' -f 1)"
   app_sha256="$(sha256sum -- "$temporary_dir/app.tar.gz" | cut -d ' ' -f 1)"
+  render_config_sha256="$(sha256sum -- "$temporary_dir/render-config.tar.gz" | cut -d ' ' -f 1)"
 fi
 
 printf 'Deploying to %s.\n' "$host"
-ssh -i "$ssh_key" "$host" bash -s -- "$mode" "$digest" "$run_token" "$remote_upload_dir" "${compose_sha256:-}" "${renderer_sha256:-}" "${site_sha256:-}" "${app_sha256:-}" <<'REMOTE'
+ssh -i "$ssh_key" "$host" bash -s -- "$mode" "$digest" "$run_token" "$remote_upload_dir" "${compose_sha256:-}" "${renderer_sha256:-}" "${site_sha256:-}" "${app_sha256:-}" "${render_config_sha256:-}" <<'REMOTE'
 set -Eeuo pipefail
 mode=$1
 requested_digest=$2
@@ -116,6 +140,7 @@ compose_sha256=$5
 renderer_sha256=$6
 site_sha256=$7
 app_sha256=$8
+render_config_sha256=$9
 image='ghcr.io/dungeonfluxgame/dungeonflux-demo'
 directory='/opt/dungeonflux/demo'
 current_file="$directory/current"
@@ -126,6 +151,7 @@ incoming_compose="$incoming_dir/compose.yml"
 incoming_site="$incoming_dir/site.tar.gz"
 incoming_app="$incoming_dir/app.tar.gz"
 incoming_renderer="$incoming_dir/render-site.sh"
+incoming_render_config="$incoming_dir/render-config.tar.gz"
 
 verify_upload_directory() {
   local owner_mode
@@ -166,7 +192,35 @@ if [[ "$mode" == deploy ]]; then
   verify_upload_file "$incoming_renderer" "$renderer_sha256"
   verify_upload_file "$incoming_site" "$site_sha256"
   verify_upload_file "$incoming_app" "$app_sha256"
+  verify_upload_file "$incoming_render_config" "$render_config_sha256"
 fi
+business_env=/etc/dungeonflux/business.env
+portal_unit=/etc/systemd/system/df-portal-hosted.service
+
+# Renders the uploaded site against the live configuration. It runs after the portal-deploy lock is held,
+# so the portal's bundle and catalog cannot change between the comparison and the render. The site must
+# agree with the running portal, using the renderer's own parser: the portal's effective environment (its
+# unit, demo.env, portal.env and the forced account setting), live checkout as the portal's settings
+# validation sees it, and the price catalog the portal resolves.
+render_public_site() {
+  mkdir "$staging/render-config"
+  tar -xzf "$incoming_render_config" -C "$staging/render-config"
+  local portal_state
+  portal_state=$(env -u DF_ACCOUNTS_OPEN -u DF_PILOT_OPEN -u DF_PURCHASES_OPEN bash "$incoming_renderer" --check-portal \
+    "$business_env" "$portal_unit" "$staging/render-config/customer-prices.json") || {
+    echo 'Refusing to render the site: it disagrees with the running portal.' >&2
+    exit 1
+  }
+  env -u DF_ACCOUNTS_OPEN -u DF_PILOT_OPEN DF_PURCHASES_OPEN="${portal_state#DF_PURCHASES_OPEN=}" \
+    DF_CUSTOMER_PRICES="$staging/render-config/customer-prices.json" DF_SITE_ASSETS="$staging/render-config/site-assets.json" \
+    bash "$incoming_renderer" "$staging/site.next" "$business_env"
+  if grep -RIEq 'dev@example\.test|test-fakes|Development:' "$staging/site.next" "$staging/app.next"; then
+    echo 'Refusing to deploy public files containing development-only content.' >&2
+    exit 1
+  fi
+  chmod -R a+rX "$staging/site.next" "$staging/app.next"
+}
+
 install -d -m 0755 "$directory" /opt/dungeonflux
 mkdir -m 0700 "$staging"
 if [[ "$mode" == rollback ]]; then
@@ -185,12 +239,6 @@ else
   tar -xzf "$incoming_site" -C "$staging/site.next"
   tar -xzf "$incoming_app" -C "$staging/app.next"
   [[ -s "$staging/site.next/index.html" && -s "$staging/app.next/index.html" ]]
-  bash "$incoming_renderer" "$staging/site.next" /etc/dungeonflux/business.env
-  if grep -RIEq 'dev@example\.test|test-fakes|Development:' "$staging/site.next" "$staging/app.next"; then
-    echo 'Refusing to deploy public files containing development-only content.' >&2
-    exit 1
-  fi
-  chmod -R a+rX "$staging/site.next" "$staging/app.next"
 fi
 [[ "$target_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Recorded target digest is malformed.' >&2; exit 1; }
 old_current=
@@ -206,6 +254,7 @@ done
 # bundle over a concurrent portal deployment.
 exec 8>"$directory/portal-deploy.lock"
 flock -w 120 8 || { echo 'A portal deployment is still active.' >&2; exit 1; }
+[[ "$mode" != deploy ]] || render_public_site
 [[ ! -f "$compose_file" ]] || cp "$compose_file" "$staging/compose.old.yml"
 [[ ! -d /opt/dungeonflux/site ]] || cp -a /opt/dungeonflux/site "$staging/site.old"
 rollback_on_error() {

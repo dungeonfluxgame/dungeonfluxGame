@@ -20,7 +20,7 @@ assert_contains "stat -c '%u:%a' -- \"\$incoming_dir\""
 assert_contains "stat -c '%u %a' -- \"\$path\""
 assert_contains '(( (8#$mode & 0022) == 0 ))'
 assert_contains '[[ "$actual_sha256" == "$expected_sha256" ]]'
-for file in compose renderer site app; do
+for file in compose renderer site app render_config; do
   assert_contains "verify_upload_file \"\$incoming_$file\""
 done
 assert_contains 'trap cleanup_upload_dir EXIT'

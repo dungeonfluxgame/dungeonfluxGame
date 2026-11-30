@@ -33,6 +33,7 @@ use super::commit::{
 use super::limits::{COMMITTER_JOIN_MS, SWEEP_EVERY_COMMITS};
 use super::report::CheckpointDocument;
 use super::setup::EngineStartError;
+use crate::world::document::WorldDocument;
 
 /// A monotonic clock for storage deadlines, apart from the game's clock (which a dev table may
 /// freeze or move by hand).
@@ -112,6 +113,8 @@ pub struct CommitJob {
     pub commit: CommitId,
     pub inputs: usize,
     pub document: Box<CheckpointDocument>,
+    /// The world document the checkpoint carries beside the engine's own segment (F2).
+    pub(crate) world: Arc<WorldDocument>,
     pub expected: Parent,
     pub remaining: Duration,
 }
@@ -508,16 +511,28 @@ fn run_commit(
     job: CommitJob,
     poison: &AtomicBool,
 ) -> (Answer, bool, bool) {
-    let (outcome, bytes) = match encode_engine(job.commit, &job.document) {
-        Err(_) => (
+    let encoded = encode_engine(job.commit, &job.document).map_err(|_| ());
+    let world = job.world.segments().map_err(|_| ());
+    let (outcome, bytes) = match (encoded, world) {
+        (Err(()), _) => (
             CommitOutcome::Rejected {
                 cause: CheckpointError::EngineUndecodable,
             },
             0,
         ),
-        Ok(bytes) => {
+        (Ok(_), Err(())) => (
+            CommitOutcome::Rejected {
+                cause: CheckpointError::WorldUnencodable,
+            },
+            0,
+        ),
+        (Ok(bytes), Ok(world)) => {
             let length = bytes.len();
-            let checkpoint = Checkpoint::new(job.commit, job.inputs, Segments::engine(bytes));
+            let mut segments = Segments::engine(bytes);
+            for (name, bytes) in world {
+                segments.insert(name, bytes.to_vec());
+            }
+            let checkpoint = Checkpoint::new(job.commit, job.inputs, segments);
             (
                 store.commit(&checkpoint, job.expected, poison, job.remaining),
                 length,

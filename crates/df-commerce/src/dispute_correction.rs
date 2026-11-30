@@ -2,9 +2,11 @@
 //! 14.2): the processor reverses or reduces a loss it had decided. The cash that comes back is
 //! booked by a compensating `dispute_correction` entry against the loss's own dispute, never an
 //! edit of the first. What that one loss took from credit (`restore_credit_micro_dollars`) returns
-//! to the payer's available credit; what it found already consumed
+//! to the payer's available credit; what it took from held-back credit
+//! (`restore_held_back_micro_dollars`, #1974) returns to held-back, never to the spendable wallet,
+//! because its cash already went back to the payer; what it found already consumed
 //! (`restore_loss_micro_dollars`) returns to the chargeback-loss expense it was booked to, because
-//! consumed service cannot be given back as credit. Both come from the loss itself, never from the
+//! consumed service cannot be given back as credit. All come from the loss itself, never from the
 //! lot's totals, so another dispute's loss on the same lot is never touched.
 
 use crate::digest::business_key;
@@ -30,6 +32,8 @@ pub struct DisputeCorrectionRequest {
     pub correction_key: String,
     /// What that loss took from credit and the correction returns to the payer.
     pub restore_credit_micro_dollars: u64,
+    /// What that loss took from held-back credit and the correction returns to held-back.
+    pub restore_held_back_micro_dollars: u64,
     /// What that loss found consumed and the correction returns to the chargeback-loss expense.
     pub restore_loss_micro_dollars: u64,
     pub now_ms: i64,
@@ -49,8 +53,19 @@ pub fn plan_dispute_correction(
     let credit = request
         .restore_credit_micro_dollars
         .min(snapshot.lot.extinguished_micro_dollars);
+    // Held-back credit the lot no longer counts as extinguished cannot come back: refused, never
+    // booked short.
+    let held_back = request.restore_held_back_micro_dollars;
+    if held_back > snapshot.lot.extinguished_micro_dollars - credit {
+        return Err(DisputeRefusal::CorrectionUnbooked);
+    }
     let loss = request.restore_loss_micro_dollars;
-    let total = credit.checked_add(loss).ok_or(DisputeRefusal::Arithmetic)?;
+    let restored = credit
+        .checked_add(held_back)
+        .ok_or(DisputeRefusal::Arithmetic)?;
+    let total = restored
+        .checked_add(loss)
+        .ok_or(DisputeRefusal::Arithmetic)?;
     if total == 0 || total > snapshot.lot.charged_back_micro_dollars {
         return if total == 0 {
             Ok(None)
@@ -83,7 +98,7 @@ pub fn plan_dispute_correction(
             .uint("charged_back_micro_dollars", charged_back)
             .uint(
                 "extinguished_micro_dollars",
-                snapshot.lot.extinguished_micro_dollars - credit,
+                snapshot.lot.extinguished_micro_dollars - restored,
             ),
         snapshot.lot.revision,
     ));
@@ -92,6 +107,12 @@ pub fn plan_dispute_correction(
         lines.push(Line::credit(
             keys.available(LotClass::Purchased, snapshot.payer, snapshot.lot.lot),
             credit,
+        )?);
+    }
+    if held_back > 0 {
+        lines.push(Line::credit(
+            keys.held_back(snapshot.payer, snapshot.lot.lot),
+            held_back,
         )?);
     }
     if loss > 0 {

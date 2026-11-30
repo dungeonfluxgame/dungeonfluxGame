@@ -24,6 +24,9 @@ use crate::app_api::ports::{
     ReplacementBinding, RequestDecision,
 };
 
+/// The most cancelled sessions the fake remembers (so a page open on one still reads "ended").
+const MAXIMUM_ENDED_SESSIONS: usize = 256;
+
 #[derive(Clone)]
 pub(super) struct Member {
     pub account: AccountId,
@@ -38,6 +41,16 @@ impl Member {
 
     pub(super) const fn can_manage(&self) -> bool {
         matches!(self.role, CampaignRole::Host | CampaignRole::CoHost)
+    }
+
+    /// Whether this member may open and start tables: the host, or a co-host the campaign allows
+    /// to start sessions (the delegated `StartOrPauseSession` rule).
+    pub(super) fn can_start(&self, campaign: &Campaign) -> bool {
+        match self.role {
+            CampaignRole::Host => true,
+            CampaignRole::CoHost => campaign.settings.co_hosts_can_start,
+            CampaignRole::Player | CampaignRole::Contributor => false,
+        }
     }
 }
 
@@ -77,6 +90,8 @@ pub(super) struct Campaign {
 pub(super) struct Lobby {
     pub campaign: CampaignId,
     pub has_started: bool,
+    /// The host asked to start and the session's run funding is being settled.
+    pub is_preparing: bool,
 }
 
 #[derive(Clone)]
@@ -92,10 +107,11 @@ pub(super) struct State {
     pub lobbies: HashMap<SessionId, Lobby>,
     pub receipts: Receipts<Receipt>,
     pub last_ratings: HashMap<AccountId, ContentRating>,
-    pub game_links: HashMap<SessionId, df_account_app::wire_campaign::GameLinks>,
-    /// A local preview's one running game, used for every started session without its own links.
-    pub local_game: Option<df_account_app::wire_campaign::GameLinks>,
-    pub launcher_urls: HashMap<SessionId, String>,
+    /// Sessions that ended (cancelled or over), with their campaign, so the table page still
+    /// answers a member with the stop instead of "not found".
+    pub ended: HashMap<SessionId, CampaignId>,
+    /// The order `ended` was filled in, so the oldest is dropped at the bound.
+    pub ended_order: std::collections::VecDeque<SessionId>,
     pub fail_next_open: bool,
     /// Play history per account, newest first (seeded; S1's real adapter reads its store).
     pub play_sessions: Vec<(AccountId, PlaySessionRow)>,
@@ -107,8 +123,6 @@ pub struct FakeCampaigns {
     pub(super) origin: String,
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
-    #[cfg(feature = "test-fakes")]
-    pub(super) runtime: Mutex<Option<Arc<super::campaigns_runtime::LocalRuntime>>>,
 }
 
 impl FakeCampaigns {
@@ -119,8 +133,6 @@ impl FakeCampaigns {
             origin: origin.to_owned(),
             clock,
             state: Mutex::new(State::default()),
-            #[cfg(feature = "test-fakes")]
-            runtime: Mutex::new(None),
         }
     }
 
@@ -134,9 +146,24 @@ impl FakeCampaigns {
         work: impl FnOnce(&mut State, &Self, u64) -> PortResult<T>,
     ) -> PortResult<T> {
         let mut state = lock(&self.state);
-        let ended: Vec<SessionId> = lock(&lock(&self.ledger)).ended.iter().copied().collect();
+        self.drain_ended(&mut state);
+        work(&mut state, self, self.clock.now_ms())
+    }
+
+    /// Takes the sessions finance ended since the last look and removes their lobbies. The
+    /// placement fake calls it again once it holds the finance lock, so a cancellation that landed
+    /// in between is seen with the funding it left behind.
+    pub(super) fn drain_ended(&self, state: &mut State) {
+        let ended = std::mem::take(&mut lock(&lock(&self.ledger)).ended);
         for session in ended {
-            if state.lobbies.remove(&session).is_some() {
+            if let Some(lobby) = state.lobbies.remove(&session) {
+                state.ended.insert(session, lobby.campaign);
+                state.ended_order.push_back(session);
+                while state.ended_order.len() > MAXIMUM_ENDED_SESSIONS {
+                    if let Some(oldest) = state.ended_order.pop_front() {
+                        state.ended.remove(&oldest);
+                    }
+                }
                 for campaign in state.campaigns.values_mut() {
                     if campaign.live_session == Some(session) {
                         campaign.live_session = None;
@@ -144,37 +171,25 @@ impl FakeCampaigns {
                 }
             }
         }
-        work(&mut state, self, self.clock.now_ms())
     }
 
     pub fn fail_next_open(&self) {
         lock(&self.state).fail_next_open = true;
     }
 
-    /// Points every started session without its own links at one running local game (the
-    /// preview's DF_PREVIEW_GAME_DISPLAY and DF_PREVIEW_GAME_PLAYER), until hosted sessions get
-    /// their own placed runtime.
-    pub fn use_local_game(&self, links: df_account_app::wire_campaign::GameLinks) {
-        lock(&self.state).local_game = Some(links);
-    }
-
-    /// Registers a fixture runtime's already placed session links.
-    pub fn seed_game_links(
-        &self,
-        session: SessionId,
-        links: df_account_app::wire_campaign::GameLinks,
-    ) {
-        let mut state = lock(&self.state);
-        if state.lobbies.contains_key(&session) {
-            state.game_links.insert(session, links);
+    /// Puts an open session in or out of the phase where the host has asked to start (its run
+    /// funding is being settled), so a test or the preview reaches the Preparing policy cases.
+    pub fn set_session_preparing(&self, session: SessionId, is_preparing: bool) {
+        if let Some(lobby) = lock(&self.state).lobbies.get_mut(&session) {
+            lobby.is_preparing = is_preparing;
         }
     }
 
-    /// Registers a fixture runtime's launcher address for one placed session.
-    pub fn seed_launcher_url(&self, session: SessionId, url: String) {
-        let mut state = lock(&self.state);
-        if state.lobbies.contains_key(&session) {
-            state.launcher_urls.insert(session, url);
+    /// Whether co-hosts may open and start tables of the campaign (the delegation to start or
+    /// pause sessions).
+    pub fn set_co_hosts_can_start(&self, campaign: CampaignId, is_allowed: bool) {
+        if let Some(campaign) = lock(&self.state).campaigns.get_mut(&campaign) {
+            campaign.settings.co_hosts_can_start = is_allowed;
         }
     }
 
@@ -230,30 +245,6 @@ impl FakeCampaigns {
 }
 
 impl CampaignDirectory for FakeCampaigns {
-    async fn launcher_url(&self, who: &Actor, session: SessionId) -> PortResult<Option<String>> {
-        self.run(|state, _, _| {
-            state.lobby_for(who, session)?;
-            Ok(state.launcher_urls.get(&session).cloned())
-        })
-    }
-
-    async fn game_links(
-        &self,
-        who: &Actor,
-        session: SessionId,
-    ) -> PortResult<Option<df_account_app::wire_campaign::GameLinks>> {
-        #[cfg(feature = "test-fakes")]
-        self.allocate_runtime(who, session).await?;
-        self.run(|state, _, _| {
-            state.lobby_for(who, session)?;
-            Ok(state
-                .game_links
-                .get(&session)
-                .or(state.local_game.as_ref())
-                .cloned())
-        })
-    }
-
     async fn play_now_campaign(
         &self,
         who: &Actor,
@@ -570,13 +561,6 @@ impl CampaignDirectory for FakeCampaigns {
 
     async fn lobby(&self, who: &Actor, session: SessionId) -> PortResult<LobbyView> {
         self.run(|state, _, _| state.lobby_view(who, session))
-    }
-
-    async fn start_session(&self, who: &Actor, session: SessionId) -> PortResult<LobbyView> {
-        let lobby = self.run(|state, _, _| state.start_session(who, session))?;
-        #[cfg(feature = "test-fakes")]
-        self.allocate_runtime(who, session).await?;
-        Ok(lobby)
     }
 
     async fn join_preview(&self, token: &str) -> PortResult<InvitePreview> {

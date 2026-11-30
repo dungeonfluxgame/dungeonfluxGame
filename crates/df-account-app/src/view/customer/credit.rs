@@ -2,8 +2,8 @@
 
 use super::submit_control;
 use crate::view::{
-    ButtonKind, InputKind, TextField, button, error_summary, failed, form, link, page, remote,
-    text_field,
+    ButtonKind, InputKind, TextField, button, credit_tabs, error_summary, failed, form, link, page,
+    remote, text_field,
 };
 use crate::{
     copy, money,
@@ -20,6 +20,7 @@ pub(in crate::view) fn add_credit(screen: &CreditForm) -> Node {
             "Credit pays for table time, narration and pictures when you play. You pay on a secure payment page, then come back here.",
         ),
     )
+    .child(credit_tabs(&Route::AddCredit))
     .child(remote(&screen.offers, "Loading amounts", |offers| {
         credit_form(screen, offers)
     }))

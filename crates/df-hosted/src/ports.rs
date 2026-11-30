@@ -1,11 +1,8 @@
 //! Native account API adapters; missing owner contracts refuse without changing state.
 
-use df_account_app::wire::{
-    ActionOutcome, AssetKind, AssetsView, AuditRow, EmailPreferences, ExportStatus, ReviewDecision,
-    ReviewItem,
-};
+use df_account_app::wire::{ActionOutcome, AuditRow, ReviewDecision, ReviewItem};
 use df_portal::app_api::ports::*;
-use df_types::{AccountId, OperationId};
+use df_types::AccountId;
 
 pub(crate) struct Refusing;
 
@@ -49,61 +46,13 @@ impl ReviewQueue for Refusing {
     }
 }
 
-// TODO(O2): the catalog owner must export the account asset projection.
-impl AssetsPort for Refusing {
-    async fn list(
-        &self,
-        _account: AccountId,
-        _kind: Option<AssetKind>,
-        _campaign_id: Option<&str>,
-        _cursor: Option<&str>,
-    ) -> PortResult<AssetsView> {
-        unavailable("O2")
-    }
-
-    async fn set_hold(
-        &self,
-        _act: OperatorAct,
-        _account: AccountId,
-        _asset_id: &str,
-        _held: bool,
-    ) -> PortResult<ActionOutcome> {
-        unavailable("O2")
-    }
-}
-
-// TODO(B): preferences/export adapters need the owning durable account service.
-impl AccountExtrasPort for Refusing {
-    async fn preferences(&self, _account: AccountId) -> PortResult<EmailPreferences> {
-        unavailable("B")
-    }
-
-    async fn save_preferences(
-        &self,
-        _account: AccountId,
-        _preferences: EmailPreferences,
-        _operation: OperationId,
-    ) -> PortResult<()> {
-        unavailable("B")
-    }
-
-    async fn export_status(&self, _account: AccountId) -> PortResult<(ExportStatus, Option<u64>)> {
-        unavailable("B")
-    }
-
-    async fn request_export(
-        &self,
-        _account: AccountId,
-        _operation: OperationId,
-    ) -> PortResult<(ExportStatus, Option<u64>)> {
-        unavailable("B")
-    }
-}
-
 pub(crate) struct HostedPorts {
     pub(crate) finance: crate::finance::Finance,
-    pub(crate) campaigns: crate::campaigns::Campaigns,
+    pub(crate) campaigns: std::sync::Arc<crate::campaigns::Campaigns>,
+    pub(crate) placement: crate::table_placement_stub::HostedPlacement,
     pub(crate) checkout: crate::checkout::Checkout,
+    pub(crate) assets: crate::account_records::Assets,
+    pub(crate) extras: crate::account_records::Extras,
     pub(crate) unavailable: Refusing,
 }
 impl Ports for HostedPorts {
@@ -112,8 +61,9 @@ impl Ports for HostedPorts {
     type Campaigns = crate::campaigns::Campaigns;
     type Operators = Refusing;
     type Review = Refusing;
-    type Assets = Refusing;
-    type Extras = Refusing;
+    type Assets = crate::account_records::Assets;
+    type Extras = crate::account_records::Extras;
+    type Placement = crate::table_placement_stub::HostedPlacement;
     fn finance(&self) -> &Self::Finance {
         &self.finance
     }
@@ -130,10 +80,13 @@ impl Ports for HostedPorts {
         &self.unavailable
     }
     fn assets(&self) -> &Self::Assets {
-        &self.unavailable
+        &self.assets
     }
     fn extras(&self) -> &Self::Extras {
-        &self.unavailable
+        &self.extras
+    }
+    fn placement(&self) -> &Self::Placement {
+        &self.placement
     }
 }
 

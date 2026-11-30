@@ -55,6 +55,9 @@ pub enum AccountCode {
     PurchasedReserved,
     PurchasedAccountReserved,
     PurchasedFrozen,
+    /// Credit kept back after an external refund larger than the available credit: owed to the
+    /// payer on paper, never spendable (#1974).
+    PurchasedHeldBack,
     SupplierPayable,
     SupplierAccrued,
     TaxPayable,
@@ -80,7 +83,7 @@ pub enum AccountCode {
 }
 
 impl AccountCode {
-    pub const ALL: [AccountCode; 31] = [
+    pub const ALL: [AccountCode; 32] = [
         Self::BankOperating,
         Self::ProcessorClearing,
         Self::SupplierPrepaid,
@@ -90,6 +93,7 @@ impl AccountCode {
         Self::PurchasedReserved,
         Self::PurchasedAccountReserved,
         Self::PurchasedFrozen,
+        Self::PurchasedHeldBack,
         Self::SupplierPayable,
         Self::SupplierAccrued,
         Self::TaxPayable,
@@ -125,6 +129,7 @@ impl AccountCode {
             Self::PurchasedReserved => 2130,
             Self::PurchasedAccountReserved => 2150,
             Self::PurchasedFrozen => 2140,
+            Self::PurchasedHeldBack => 2160,
             Self::SupplierPayable => 2300,
             Self::SupplierAccrued => 2310,
             Self::TaxPayable => 2400,
@@ -192,6 +197,7 @@ impl AccountCode {
                 | Self::PurchasedReserved
                 | Self::PurchasedAccountReserved
                 | Self::PurchasedFrozen
+                | Self::PurchasedHeldBack
                 | Self::RefundPayable
                 | Self::PromotionalAvailable
                 | Self::PromotionalAllocated
@@ -222,6 +228,7 @@ impl AccountCode {
             | Self::SupplierExposureOffset => &[Provider],
             Self::PurchasedAvailable
             | Self::PurchasedAccountReserved
+            | Self::PurchasedHeldBack
             | Self::PromotionalAvailable => &[Payer, Lot],
             Self::PurchasedAllocated
             | Self::PurchasedReserved
@@ -450,6 +457,13 @@ pub enum EntryKind {
     ManualRefundPayout,
     RefundReturnedToCredit,
     ExternalRefund,
+    /// Freed credit booked to the held-back account after an external refund (#1974).
+    HeldBack,
+    /// An operator's release of held-back credit to the wallet, against a review row.
+    HeldBackRelease,
+    /// The upgrade's move of credit a table returned before migration 0077 to the held-back
+    /// account; written only by `finance.backfill_held_back`, never planned in Rust.
+    HeldBackBackfill,
     DisputeFreeze,
     DisputeWithheld,
     DisputeWon,
@@ -493,6 +507,9 @@ impl EntryKind {
             Self::ManualRefundPayout => "manual_refund_payout",
             Self::RefundReturnedToCredit => "refund_returned_to_credit",
             Self::ExternalRefund => "external_refund",
+            Self::HeldBack => "held_back",
+            Self::HeldBackRelease => "held_back_release",
+            Self::HeldBackBackfill => "held_back_backfill",
             Self::DisputeFreeze => "dispute_freeze",
             Self::DisputeWithheld => "dispute_withheld",
             Self::DisputeWon => "dispute_won",
@@ -586,6 +603,10 @@ pub enum EntryReason {
     ProcessorPayout,
     RefundRequested,
     RefundPaid,
+    /// Credit kept back after an external refund (entry `held_back`).
+    HeldBack,
+    /// An operator released held-back credit (entry `held_back_release`).
+    HeldBackReleased,
     DisputeOpened,
     DisputeResolved,
     ChargebackRecovered,
@@ -623,6 +644,8 @@ impl EntryReason {
             Self::ProcessorPayout => "processor_payout",
             Self::RefundRequested => "refund_requested",
             Self::RefundPaid => "refund_paid",
+            Self::HeldBack => "held_back",
+            Self::HeldBackReleased => "held_back_released",
             Self::DisputeOpened => "dispute_opened",
             Self::DisputeResolved => "dispute_resolved",
             Self::ChargebackRecovered => "chargeback_recovered",
@@ -644,7 +667,7 @@ impl EntryReason {
     }
 
     /// Every code, in the order of the migration's seed.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::TrialGranted,
         Self::GoodwillGranted,
         Self::PurchaseConfirmed,
@@ -659,6 +682,8 @@ impl EntryReason {
         Self::ProcessorPayout,
         Self::RefundRequested,
         Self::RefundPaid,
+        Self::HeldBack,
+        Self::HeldBackReleased,
         Self::DisputeOpened,
         Self::DisputeResolved,
         Self::ChargebackRecovered,

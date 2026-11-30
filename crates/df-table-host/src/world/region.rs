@@ -126,9 +126,9 @@ pub fn region_of(app: &AppState) -> Option<Region> {
 }
 
 async fn get_region(State(app): State<Arc<AppState>>) -> Response {
-    let directory = world_directory(&app);
+    let home = world_directory(&app);
     let result = run_blocking(
-        move || read_region(&directory).map(|region| RegionView { region, left: None }),
+        move || read_region(&home).map(|region| RegionView { region, left: None }),
         WorldError::Stopped,
     )
     .await;
@@ -144,13 +144,9 @@ async fn post_region(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
     let result = async {
         let region: Region = parse_body(&bytes)?;
         check_region(&region)?;
-        let directory = world_directory(&app);
+        let home = world_directory(&app);
         let entered = region.clone();
-        let left = run_blocking(
-            move || enter_region(&directory, entered),
-            WorldError::Stopped,
-        )
-        .await?;
+        let left = run_blocking(move || enter_region(&home, entered), WorldError::Stopped).await?;
         app.record_line(format!(
             "REGION changed from={} to={}",
             left.as_ref().map_or("none", |left| left.id.as_str()),

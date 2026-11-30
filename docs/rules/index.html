@@ -16,7 +16,7 @@
 <meta property="og:title" content="DungeonFlux supported rules and fifth-edition content">
 <meta property="og:description" content="Learn which fifth-edition rules DungeonFlux supports, how its server applies them, and what is outside the current rules set for the pilot.">
 <meta property="og:url" content="https://dungeonfluxdnd.com/rules/">
-<meta property="og:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
+<meta data-df-asset="og-rules" property="og:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A party faces a lich in a candlelit crypt">
@@ -27,19 +27,19 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="DungeonFlux supported rules and fifth-edition content">
 <meta name="twitter:description" content="Learn which fifth-edition rules DungeonFlux supports, how its server applies them, and what is outside the current rules set for the pilot.">
-<meta name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
+<meta data-df-asset="og-rules" name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
 <meta name="twitter:image:alt" content="A party faces a lich in a candlelit crypt">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://dungeonfluxdnd.com/"}, {"@type": "ListItem", "position": 2, "name": "DungeonFlux supported rules and fifth-edition content", "item": "https://dungeonfluxdnd.com/rules/"}]}</script>
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <meta name="theme-color" content="#000000">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="../styles.css">
 </head>
 <body class="inner">
@@ -49,7 +49,7 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark mark-small" href="../" aria-label="DungeonFlux, home"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
-    <nav class="bar-nav" aria-label="Main">
+    <nav class="bar-nav bar-nav-wide" aria-label="Main">
       <span class="bar-nav-links">
         <a href="../how-it-works/">How it works</a>
         <a href="../pricing/">Pricing</a>
@@ -60,11 +60,24 @@
       <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Create a free account</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Sign up<small>Coming soon</small></span>
       <details class="language-switcher"><summary aria-label="Language: English">English</summary><div class="language-options"><ul><li><a href="/rules/" lang="en" aria-current="page">English</a></li><li><a href="/es/rules/" lang="es">Español</a></li><li><a href="/de/rules/" lang="de">Deutsch</a></li><li><a href="/fr/rules/" lang="fr">Français</a></li></ul></div></details>
     </nav>
+    <details class="menu"><summary class="nav-burger"><i></i>Menu</summary>
+    <nav class="bar-nav bar-nav-menu" aria-label="Main">
+      <span class="bar-nav-links">
+        <a href="../how-it-works/">How it works</a>
+        <a href="../pricing/">Pricing</a>
+        <a href="../rules/" aria-current="page">Rules</a>
+        <a href="../help/">Help</a>
+      </span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in">Sign in</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Sign in<small>Coming soon</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Create a free account</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Sign up<small>Coming soon</small></span>
+      <details class="language-switcher"><summary aria-label="Language: English">English</summary><div class="language-options"><ul><li><a href="/rules/" lang="en" aria-current="page">English</a></li><li><a href="/es/rules/" lang="es">Español</a></li><li><a href="/de/rules/" lang="de">Deutsch</a></li><li><a href="/fr/rules/" lang="fr">Français</a></li></ul></div></details>
+    </nav>
+    </details>
   </div>
 </header>
 
 <section class="page-head is-story" aria-labelledby="page-h">
-  <img class="page-head-art" src="../assets/combat-harbor-docks-wide-lanterns.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
+  <img data-df-asset="combat-harbor-docks-wide-lanterns" class="page-head-art" src="../assets/combat-harbor-docks-wide-lanterns.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
   <div class="wrap">
     <h1 id="page-h">Rules and supported content</h1>
     <p class="page-lede">DungeonFlux runs fifth-edition fantasy rules from the System Reference Document 5.2.1. This page says where the rules come from, how they are run, and what the pilot does not claim.</p>
@@ -91,7 +104,7 @@
           <li>A rules engine on the server draws the dice and applies the rules listed below. Your phone and the TV show the result.</li>
           <li>The storyteller describes what the dice decided. Its narration cannot change a result.</li>
           <li>When you try something that is not a fixed move, the storyteller picks which skill applies and the server rolls it.</li>
-          <li>In a fight, your phone offers the moves that are possible right now.</li>
+          <li>If a fight breaks out, the story stops at that moment for now. Playable combat is the next release.</li>
           <li>Rules are not mixed across editions, and house rules are not presented as standard rules.</li>
         </ul>
       </div>
@@ -100,7 +113,7 @@
     <section class="section-block" aria-labelledby="sup-h">
       <h2 id="sup-h">What the pilot supports</h2>
       <div class="note is-draft">
-        <p><strong>Early access, draft list.</strong> This list comes from a read of the code on 24 October 2026. Each item still has to be confirmed in the tested build before launch, and the list will change as the game does. If this page does not name something, do not assume it works.</p>
+        <p><strong>What the hosted game supports.</strong> This is the scope of the hosted game today, and it grows as the game does. If this page does not name something, do not assume it works.</p>
       </div>
       <div class="rules-groups">
 
@@ -108,12 +121,8 @@
           <h3><span class="pill pill-proposed">Built so far</span></h3>
           <ul>
             <li><strong>Your hero.</strong> A level 1 Fighter with the Soldier background and one of the SRD species: Dwarf, Dragonborn, Elf, Gnome, Halfling, Human, Orc or Tiefling. Goliath is in testing (see below). Ability scores come from one of two fixed arrays, and everyone starts with the same fixed equipment.</li>
-            <li><strong>Fights on a grid.</strong> You move, with difficult terrain, crawling and standing up from prone. Each turn gives one action, one bonus action and one reaction. Initiative is a d20 plus Dexterity.</li>
-            <li><strong>The moves.</strong> Attack (melee reach, ranged distance, cover, advantage and disadvantage, critical hits), Move, Dash, Disengage, Dodge, Stand, Help, Second Wind, Action Surge and opportunity attacks.</li>
-            <li><strong>Dying.</strong> Death saves, stabilising, and recovering at 1 hit point.</li>
             <li><strong>Ability checks.</strong> One d20 plus your modifier and proficiency against a difficulty number. All 18 skills are tied to the right ability.</li>
             <li><strong>Influence checks with people.</strong> When a hesitant person is asked to do something, the server rolls a check against DC 15 (or the person&rsquo;s Intelligence if higher). It is easier when they like you and harder when they are hostile. The storyteller first decides whether the person is willing, and willing people need no roll.</li>
-            <li><strong>A short rest after a fight.</strong> One hour. You can spend Hit Point Dice to heal, and Second Wind and Action Surge recharge.</li>
           </ul>
         </div>
 
@@ -122,18 +131,29 @@
           <ul>
             <li><strong>Species traits.</strong> Working: Dwarf darkvision and Dwarven Toughness, Halfling Luck, Human Tough and Orc Relentless Endurance. Orc Relentless Endurance does not recharge, because there is no long rest. Not working: the Dragonborn breath weapon, Elf, Gnome and Tiefling spells and cantrips, and many smaller traits.</li>
             <li><strong>Backgrounds.</strong> Soldier only, with its Savage Attacker feat.</li>
+            <li><strong>Influence details.</strong> A failed attempt is held for the rest of that scene visit, not for 24 hours as the SRD says. A plain lie is a Deception check against a passive Insight. Romance is never rolled.</li>
+            <li><strong>Skills.</strong> Passive Perception and passive Insight only. No group checks.</li>
+            <li><strong>Equipment.</strong> Weapons, shields, Healer&rsquo;s Kit, picking up and dropping weapons, and scene items you can examine, take, steal, buy or give. Armour class is fixed at 17.</li>
+            <li><strong>Exploring.</strong> Travel between places is narrative. Searches use Perception and a Stealth check at DC 15.</li>
+            <li><strong>Dice.</strong> The server draws every die. The TV shows roll results to everyone, except secret checks: those results stay on the player&rsquo;s own phone.</li>
+          </ul>
+        </div>
+
+        <div class="rules-group">
+          <h3><span class="pill pill-early">Combat: not playable yet</span></h3>
+          <p class="fine">The rules engine has these, but in the hosted build a fight stops at the moment it breaks out. Playable grid combat is the next release.</p>
+          <ul>
+            <li><strong>Fights on a grid.</strong> You move, with difficult terrain, crawling and standing up from prone. Each turn gives one action, one bonus action and one reaction. Initiative is a d20 plus Dexterity.</li>
+            <li><strong>The moves.</strong> Attack (melee reach, ranged distance, cover, advantage and disadvantage, critical hits), Move, Dash, Disengage, Dodge, Stand, Help, Second Wind, Action Surge and opportunity attacks.</li>
+            <li><strong>Dying.</strong> Death saves, stabilising, and recovering at 1 hit point.</li>
+            <li><strong>A short rest after a fight.</strong> One hour. You can spend Hit Point Dice to heal, and Second Wind and Action Surge recharge.</li>
             <li><strong>Dodge.</strong> Attacks against a dodging creature have disadvantage. The bonus to Dexterity saves is not used.</li>
             <li><strong>Help.</strong> Helping an ally attack and stabilising a dying ally both work. Stabilising does not add Medicine proficiency.</li>
             <li><strong>Weapon masteries.</strong> Graze, Sap, Slow, Vex and Nick. Cleave, Push and Topple are not built.</li>
             <li><strong>Conditions.</strong> Prone, unconscious, dodging, slowed and sapped, plus the dying states. Other conditions are missing.</li>
             <li><strong>Damage defences.</strong> Resistance and vulnerability work only for specific creatures&rsquo; attacks, not as a general rule.</li>
-            <li><strong>Influence details.</strong> A failed attempt is held for the rest of that scene visit, not for 24 hours as the SRD says. A plain lie is a Deception check against a passive Insight. Romance is never rolled.</li>
-            <li><strong>Skills.</strong> Passive Perception and passive Insight only. No group checks.</li>
-            <li><strong>Equipment.</strong> Weapons, shields, Healer&rsquo;s Kit, picking up and dropping weapons, and scene items you can examine, take, steal, buy or give. Armour class is fixed at 17.</li>
-            <li><strong>Exploring.</strong> Travel between places is narrative. Searches use Perception and a Stealth check at DC 15.</li>
             <li><strong>Experience.</strong> The XP for a fight is worked out and shown, but it is not saved or spent.</li>
             <li><strong>Monsters.</strong> 17 SRD creatures. Features we have not built are listed in the fight note.</li>
-            <li><strong>Dice.</strong> The server draws every die in the paths we checked. The TV shows roll rows, and we have not yet confirmed that every roll appears there.</li>
             <li><strong>Departures from the SRD.</strong> A few grid rules differ, for example how cover is measured and how initiative ties are ordered. The fight note names the ones it knows about, and that list is not yet complete.</li>
           </ul>
         </div>
@@ -161,7 +181,6 @@
             <li><strong>Goliath.</strong> It is on the species list, but its Stone&rsquo;s Endurance and Storm&rsquo;s Thunder ancestries are not listed as supported. We are checking whether they can stop a fight from moving on. Until that is settled, do not count on a Goliath hero.</li>
           </ul>
         </div>
-
       </div>
     </section>
 

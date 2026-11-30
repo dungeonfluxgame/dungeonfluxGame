@@ -6,11 +6,19 @@
 //! payer's wallet, and the processor clearing account is credited the whole. Allocated and
 //! reserved credit is never touched, so a table being played keeps its funded pot; the unfunded
 //! part is the company's, recorded once and never again.
+//!
+//! Owner decision 2026-11-30 (#1974): a game in progress is never cut off, so the credit the table
+//! later frees is kept back, not returned to the spendable wallet. The unfunded part is recorded
+//! on the lot as still to be held back (`held_back_owed_micro_dollars`, consumed by the database's
+//! `finance.hold_back_sweep` at the end of every posting), and the processor refund's own review
+//! row is raised (or raised again, when the same refund grows) in the same event. The database
+//! refuses an absorbed refund without both (equations HB7 and HB8, migration 0077).
 
 use crate::digest::business_key;
 use crate::dispute::{DisputeRefusal, DisputeSnapshot};
 use crate::finance_ids::{EntryId, EventId};
 use crate::funding::LotClass;
+use crate::hold_back::ReviewStatus;
 use crate::keys::Keys;
 use crate::ledger::{
     Actor, Correlation, EntryKind, EntryReason, ExternalRefKind, JournalEntry, Line, StreamKind,
@@ -23,10 +31,38 @@ pub struct ExternalRefundRequest {
     pub event_id: EventId,
     pub entry_id: EntryId,
     pub processor: String,
+    /// The processor refund, the same for every booking of it (its review row's key).
     pub refund_ref: String,
+    /// The cash of this refund already in the journal; 0 for its first booking. A later booking
+    /// books the refund's growth under its own key (see [`booking_key`]).
+    pub booked_before_micro_dollars: u64,
     /// The cash the processor returned that is not yet in the journal.
     pub amount_micro_dollars: u64,
     pub now_ms: i64,
+}
+
+/// The business key of one booking of a processor refund: the refund itself for its first
+/// booking, `<refund_ref>:+<cash booked before>` for each later growth. The settlement's lookup
+/// walks the same chain, so a booked growth is always recognized as this refund's.
+pub fn booking_key(
+    processor: &str,
+    refund_ref: &str,
+    booked_before_micro_dollars: u64,
+) -> [u8; 32] {
+    if booked_before_micro_dollars == 0 {
+        business_key(
+            "external_refund",
+            &[processor.as_bytes(), refund_ref.as_bytes()],
+        )
+    } else {
+        business_key(
+            "external_refund",
+            &[
+                processor.as_bytes(),
+                format!("{refund_ref}:+{booked_before_micro_dollars}").as_bytes(),
+            ],
+        )
+    }
 }
 
 /// The plan that books the whole refund: what available credit covers against the lot, the rest as
@@ -57,28 +93,72 @@ pub fn plan_external_refund(
     plan.changes
         .push(RowChange::key(&keys.clearing(&request.processor)));
     let mut lines = Vec::new();
+    let mut lot_update = Row::new().bytes("lot_id", snapshot.lot.lot.as_bytes());
     if funded > 0 {
         lines.push(Line::debit(
             keys.available(LotClass::Purchased, snapshot.payer, snapshot.lot.lot),
             funded,
         )?);
-        plan.changes.push(RowChange::update(
-            ChangeKind::FundingLotRefundUpdate,
-            Row::new()
-                .bytes("lot_id", snapshot.lot.lot.as_bytes())
-                .uint(
-                    "refunded_micro_dollars",
-                    snapshot
-                        .lot
-                        .refunded_micro_dollars
-                        .checked_add(funded)
-                        .ok_or(DisputeRefusal::Arithmetic)?,
-                ),
-            snapshot.lot.revision,
-        ));
+        lot_update = lot_update.uint(
+            "refunded_micro_dollars",
+            snapshot
+                .lot
+                .refunded_micro_dollars
+                .checked_add(funded)
+                .ok_or(DisputeRefusal::Arithmetic)?,
+        );
     }
     if unfunded > 0 {
         lines.push(Line::debit(keys.refunds_of_consumed_service(), unfunded)?);
+        lot_update = lot_update.uint(
+            "held_back_owed_micro_dollars",
+            snapshot
+                .lot
+                .held_back_owed_micro_dollars
+                .checked_add(unfunded)
+                .ok_or(DisputeRefusal::Arithmetic)?,
+        );
+        let review = snapshot
+            .reviews
+            .iter()
+            .find(|row| row.processor == request.processor && row.refund_ref == request.refund_ref);
+        plan.changes.push(match review {
+            // The same processor refund grew: its own row carries the larger shortfall, open again.
+            Some(review) => RowChange::update(
+                ChangeKind::AccountReviewUpdate,
+                Row::new()
+                    .text("processor", &review.processor)
+                    .text("refund_ref", &review.refund_ref)
+                    .uint(
+                        "shortfall_micro_dollars",
+                        review
+                            .shortfall_micro_dollars
+                            .checked_add(unfunded)
+                            .ok_or(DisputeRefusal::Arithmetic)?,
+                    )
+                    .text("status", ReviewStatus::Open.label())
+                    .opt_int("resolved_at_ms", None),
+                review.revision,
+            ),
+            None => RowChange::insert(
+                ChangeKind::AccountReviewInsert,
+                Row::new()
+                    .text("processor", &request.processor)
+                    .text("refund_ref", &request.refund_ref)
+                    .bytes("payer_account_id", snapshot.payer.as_bytes())
+                    .bytes("lot_id", snapshot.lot.lot.as_bytes())
+                    .text("reason", "external_refund_over_available")
+                    .uint("shortfall_micro_dollars", unfunded)
+                    .int("raised_at_ms", request.now_ms),
+            ),
+        });
+    }
+    if funded > 0 || unfunded > 0 {
+        plan.changes.push(RowChange::update(
+            ChangeKind::FundingLotRefundUpdate,
+            lot_update,
+            snapshot.lot.revision,
+        ));
     }
     lines.push(Line::credit(
         keys.clearing(&request.processor),
@@ -87,9 +167,10 @@ pub fn plan_external_refund(
     plan.entries.push(JournalEntry {
         entry_id: request.entry_id,
         kind: EntryKind::ExternalRefund,
-        business_key: business_key(
-            "external_refund",
-            &[request.processor.as_bytes(), request.refund_ref.as_bytes()],
+        business_key: booking_key(
+            &request.processor,
+            &request.refund_ref,
+            request.booked_before_micro_dollars,
         ),
         external_ref: Some((
             ExternalRefKind::ProcessorRefund,

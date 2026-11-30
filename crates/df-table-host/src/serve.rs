@@ -92,6 +92,9 @@ pub enum ServeError {
     /// A scenario is named but no bash to run its runner was found.
     #[cfg(feature = "dev-surfaces")]
     ScenarioShell(ShellMissing),
+    /// The environment asks for a fixture host (`DF_FIXTURE_HOST`) that cannot be set up.
+    #[cfg(feature = "dev-surfaces")]
+    Fixture(crate::fixture_host::FixtureError),
     /// The production host has no developer listener, so with no `--players N` it would listen
     /// nowhere.
     #[cfg(not(feature = "dev-surfaces"))]
@@ -183,6 +186,8 @@ impl fmt::Display for ServeError {
             Self::Serving(kind) => write!(formatter, "serving stopped: {kind}"),
             #[cfg(feature = "dev-surfaces")]
             Self::ScenarioShell(missing) => missing.fmt(formatter),
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(error) => error.fmt(formatter),
             #[cfg(not(feature = "dev-surfaces"))]
             Self::Package(error) => error.fmt(formatter),
             Self::TeardownIncomplete => write!(
@@ -264,6 +269,9 @@ pub async fn run_serve_until(
     announce: impl Fn(&str),
     interrupt: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> Result<(), ServeError> {
+    // The fixture host the environment asks for is set up before any provider is composed.
+    #[cfg(feature = "dev-surfaces")]
+    crate::fixture_host::install().map_err(ServeError::Fixture)?;
     // A scenario that could not run is refused before anything starts.
     #[cfg(feature = "dev-surfaces")]
     let scenario_shell = match &options.scenario {
@@ -359,6 +367,10 @@ pub async fn run_serve_until(
         options.playground_directory.clone(),
         options.package_directory.clone(),
     );
+    let playground_files = match options.world_bible.clone() {
+        Some(file) => playground_files.with_world_bible(file),
+        None => playground_files,
+    };
     #[cfg(not(feature = "dev-surfaces"))]
     let playground_files = playground_files.with_package(verified_package);
     let state = Arc::new(AppState::new(

@@ -122,22 +122,27 @@ pub(super) fn step(number: u8, draft: wire::CampaignDraft) -> PortResult<domain:
 
 pub(super) fn lobby(view: df_campaign::service::LobbyView) -> PortResult<wire::LobbyView> {
     use df_campaign::service::StartBlocker;
+    // A session that ended is over: nothing in its lobby can be done, whatever else blocked it.
+    let is_over = view.phase == df_campaign::store::SessionPhase::Ended;
     Ok(wire::LobbyView {
         session_id: df_commerce::finance_ids::hex(view.session.as_bytes()),
         campaign_id: df_commerce::finance_ids::hex(view.campaign.id.as_bytes()),
         campaign_name: view.campaign.name,
-        can_manage: view.can_start,
-        start_blockers: view
-            .blockers
-            .into_iter()
-            .map(|blocker| match blocker {
-                StartBlocker::CampaignArchived => Ok(wire::StartBlocker::CampaignArchived),
-                StartBlocker::SessionNotInLobby => Ok(wire::StartBlocker::SessionNotInLobby),
-                StartBlocker::NoSeatedMembers => Ok(wire::StartBlocker::NoSeatedMembers),
-                StartBlocker::FundingNotReady => Ok(wire::StartBlocker::FundingNotReady),
-                _ => Err(PortError::Unavailable),
-            })
-            .collect::<PortResult<Vec<_>>>()?,
+        can_manage: view.can_start && !is_over,
+        start_blockers: if is_over {
+            vec![wire::StartBlocker::SessionNotInLobby]
+        } else {
+            view.blockers
+                .into_iter()
+                .map(|blocker| match blocker {
+                    StartBlocker::CampaignArchived => Ok(wire::StartBlocker::CampaignArchived),
+                    StartBlocker::SessionNotInLobby => Ok(wire::StartBlocker::SessionNotInLobby),
+                    StartBlocker::NoSeatedMembers => Ok(wire::StartBlocker::NoSeatedMembers),
+                    StartBlocker::FundingNotReady => Ok(wire::StartBlocker::FundingNotReady),
+                    _ => Err(PortError::Unavailable),
+                })
+                .collect::<PortResult<Vec<_>>>()?
+        },
         members: view
             .seats
             .into_iter()
@@ -211,6 +216,7 @@ pub(super) fn settings_update(
             funding_model,
             sponsor: domain::sponsor_of(funding_model, account),
         },
+        expected_revision: None,
     })
 }
 

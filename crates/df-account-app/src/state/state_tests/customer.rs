@@ -1,5 +1,32 @@
 use super::*;
-use crate::state::customer_flow::{parse_date_ms, statements_csv};
+use crate::state::{
+    RangeError,
+    customer_flow::{civil_days, statement_ranges_in, statements_csv},
+};
+use crate::wire::InstantRange;
+
+/// The exact instants of the local days `from..=to`, for a zone given as its offset at an instant.
+fn day_ranges(from: &str, to: &str, offset_east_at: impl Fn(u64) -> i32) -> Vec<InstantRange> {
+    statement_ranges_in(civil_days(from), civil_days(to), &offset_east_at)
+}
+
+/// The first (or last) instant of one local day.
+fn parse_date_ms_in(
+    text: &str,
+    end_of_day: bool,
+    offset_east_at: impl Fn(u64) -> i32,
+) -> Option<u64> {
+    let ranges = day_ranges(text, text, offset_east_at);
+    if end_of_day {
+        ranges.last().map(|range| range.to_ms)
+    } else {
+        ranges.first().map(|range| range.from_ms)
+    }
+}
+
+fn parse_date_ms(text: &str, end_of_day: bool, offset_east_minutes: i32) -> Option<u64> {
+    parse_date_ms_in(text, end_of_day, |_| offset_east_minutes)
+}
 use crate::{
     money::MICRO_DOLLARS_PER_CENT,
     wire::{
@@ -567,8 +594,7 @@ fn older_statement_pages_append_and_the_screen_holds_at_most_the_bound() {
         Some(&ApiCall::Statements {
             cursor: Some("c1".to_owned()),
             filter: crate::wire::StatementFilter::All,
-            from_ms: None,
-            to_ms: None,
+            ranges: Vec::new(),
         })
     );
     assert!(calls(&click(&mut model, Intent::LoadOlderStatements)).is_empty());
@@ -749,7 +775,7 @@ fn signing_out_the_other_devices_is_one_request_at_a_time() {
 }
 
 #[test]
-fn the_dashboard_loads_stats_assets_and_latest_topups() {
+fn the_dashboard_loads_only_what_it_shows() {
     let mut model = Model::default();
     model.update(Msg::Started {
         route: Route::Dashboard,
@@ -757,13 +783,12 @@ fn the_dashboard_loads_stats_assets_and_latest_topups() {
     });
     let effects = deliver(&mut model, Reply::Session(Ok(signed_in(true))));
     let sent = calls(&effects);
-    assert!(sent.iter().any(|call| **call == ApiCall::AccountStats));
-    assert!(sent.iter().any(|call| **call
-        == ApiCall::Assets {
-            kind: None,
-            campaign: None,
-            cursor: None,
-        }));
+    assert!(sent.iter().any(|call| **call == ApiCall::Overview));
+    assert!(sent.iter().all(|call| **call != ApiCall::AccountStats));
+    assert!(
+        sent.iter()
+            .all(|call| !matches!(call, ApiCall::Assets { .. }))
+    );
 }
 
 #[test]
@@ -805,7 +830,6 @@ fn play_sessions_and_assets_pages_load_and_page_older() {
         first_call(&effects),
         Some(&ApiCall::Assets {
             kind: Some(crate::wire::AssetKind::Music),
-            campaign: None,
             cursor: None,
         })
     );
@@ -842,12 +866,81 @@ fn the_change_email_and_password_forms_validate_before_sending() {
 
 #[test]
 fn statements_csv_and_date_parsing_are_plain_and_bounded() {
-    assert_eq!(parse_date_ms("2026-01-31", false), Some(1_769_817_600_000));
-    assert_eq!(parse_date_ms("not a date", false), None);
-    assert_eq!(parse_date_ms("", false), None);
-    let csv = statements_csv(&[line(1)]);
-    assert!(csv.starts_with("when,what,campaign,direction,amount_micro_dollars,status\n"));
-    assert!(csv.contains(",charge,"));
+    assert_eq!(
+        parse_date_ms("2026-01-31", false, 0),
+        Some(1_769_817_600_000)
+    );
+    // The day starts and ends in the viewer's time zone (UTC+2 here).
+    assert_eq!(
+        parse_date_ms("2026-01-31", false, 120),
+        Some(1_769_817_600_000 - 7_200_000)
+    );
+    assert_eq!(
+        parse_date_ms("2026-01-31", true, 0),
+        Some(1_769_817_600_000 + 86_399_999)
+    );
+    // Not on the calendar: refused, never rolled over or left unbounded.
+    for bad in [
+        "not a date",
+        "2026-02-31",
+        "2026-13-01",
+        "2025-02-29",
+        "99999-01-01",
+        "1969-12-31",
+        "",
+    ] {
+        assert_eq!(parse_date_ms(bad, false, 0), None, "{bad}");
+    }
+    assert!(parse_date_ms("2028-02-29", false, 0).is_some());
+    let csv = statements_csv(&[line(1)], 0);
+    assert!(csv.starts_with(
+        "date,what,campaign,amount,status
+"
+    ));
+    assert!(!csv.contains("micro"));
+    assert!(csv.contains(",-"));
+}
+
+/// A small RFC 4180 reader: rows of fields, quoted fields may hold commas, quotes and newlines.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let (mut rows, mut row, mut field) = (Vec::new(), Vec::new(), String::new());
+    let (mut in_quotes, mut chars) = (false, text.chars().peekable());
+    while let Some(character) = chars.next() {
+        match (in_quotes, character) {
+            (true, '"') if chars.peek() == Some(&'"') => {
+                field.push('"');
+                chars.next();
+            }
+            (true, '"') => in_quotes = false,
+            (false, '"') => in_quotes = true,
+            (false, ',') => row.push(std::mem::take(&mut field)),
+            // A record ends at CRLF, LF or a bare CR when it is not inside quotes.
+            (false, '\r') if chars.peek() == Some(&'\n') => {}
+            (false, '\n' | '\r') => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            }
+            (_, other) => field.push(other),
+        }
+    }
+    rows
+}
+
+#[test]
+fn every_exported_row_has_the_header_s_columns_even_for_large_and_awkward_values() {
+    let mut big_credit = line(1);
+    big_credit.direction = Direction::Credit;
+    big_credit.amount_micro_dollars = 1_234_560_000;
+    let mut big_charge = line(2);
+    big_charge.amount_micro_dollars = 12_345_670_001;
+    big_charge.campaign_name = Some("The \"Keep\", north".to_owned());
+    let rows = parse_csv(&statements_csv(&[big_credit, big_charge], 0));
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.len() == 5), "{rows:?}");
+    assert_eq!(rows[1][3], "1234.56", "a credit of $1,234.56");
+    assert_eq!(rows[2][3], "-12345.68", "a charge rounds up to the cent");
+    assert_eq!(rows[2][2], "The \"Keep\", north");
+    assert!(rows[1..].iter().all(|row| row[3].parse::<f64>().is_ok()));
 }
 
 #[test]
@@ -1393,4 +1486,565 @@ fn a_resumed_attempt_saved_before_methods_were_kept_can_still_be_continued() {
             method: None,
         }))
     );
+}
+
+fn statements_page(first: u64, next_cursor: Option<&str>) -> Reply {
+    Reply::Statements {
+        is_continuation: false,
+        result: Ok(StatementsView {
+            lines: vec![line(first)],
+            next_cursor: next_cursor.map(str::to_owned),
+            totals: Default::default(),
+            monthly: Vec::new(),
+            per_campaign: Vec::new(),
+        }),
+    }
+}
+
+#[test]
+fn a_date_that_is_not_on_the_calendar_is_refused_inline_and_asks_for_nothing() {
+    let mut model = booted(Route::Statements, signed_in(true));
+    deliver(&mut model, statements_page(1, None));
+    type_into(&mut model, Field::StatementFrom, "2026-02-31");
+    let effects = click(
+        &mut model,
+        Intent::SetStatementFilter(crate::wire::StatementFilter::All),
+    );
+    assert!(calls(&effects).is_empty(), "no unbounded query is sent");
+    let Screen::Statements(screen) = &model.screen else {
+        panic!("statements");
+    };
+    assert_eq!(screen.range_error, Some(RangeError::FromNotADate));
+    assert!(screen.lines.ready().is_some(), "the lines on screen stay");
+
+    type_into(&mut model, Field::StatementFrom, "2026-03-05");
+    type_into(&mut model, Field::StatementTo, "2026-03-01");
+    let effects = click(
+        &mut model,
+        Intent::SetStatementFilter(crate::wire::StatementFilter::All),
+    );
+    assert!(calls(&effects).is_empty());
+    let Screen::Statements(screen) = &model.screen else {
+        panic!("statements");
+    };
+    assert_eq!(screen.range_error, Some(RangeError::Reversed));
+}
+
+#[test]
+fn an_older_answer_cannot_replace_or_extend_a_newer_filter() {
+    let mut model = booted(Route::Statements, signed_in(true));
+    deliver(&mut model, statements_page(1, Some("c1")));
+    // A page after the lines on screen is asked for, then the filter changes before it answers.
+    click(&mut model, Intent::LoadOlderStatements);
+    let stale_generation = model.generation;
+    type_into(&mut model, Field::StatementFrom, "2026-03-01");
+    let effects = click(
+        &mut model,
+        Intent::SetStatementFilter(crate::wire::StatementFilter::Spend),
+    );
+    assert!(has_effect(&effects, &Effect::CancelPending));
+    assert!(matches!(
+        first_call(&effects),
+        Some(ApiCall::Statements {
+            cursor: None,
+            filter: crate::wire::StatementFilter::Spend,
+            ranges,
+        }) if ranges.len() == 1
+    ));
+    // The late answer to the old request is dropped, whatever it holds.
+    model.update(Msg::Replied {
+        generation: stale_generation,
+        reply: Reply::Statements {
+            is_continuation: true,
+            result: Ok(StatementsView {
+                lines: vec![line(99)],
+                next_cursor: None,
+                totals: Default::default(),
+                monthly: Vec::new(),
+                per_campaign: Vec::new(),
+            }),
+        },
+    });
+    let Screen::Statements(screen) = &model.screen else {
+        panic!("statements");
+    };
+    assert!(matches!(screen.lines, Remote::Loading));
+    deliver(&mut model, statements_page(2, Some("c9")));
+    // The next page is asked for under the applied filter, not under what is typed now.
+    type_into(&mut model, Field::StatementFrom, "2020-01-01");
+    let effects = click(&mut model, Intent::LoadOlderStatements);
+    let Some(ApiCall::Statements { filter, ranges, .. }) = first_call(&effects) else {
+        panic!("a statements call");
+    };
+    assert_eq!(*filter, crate::wire::StatementFilter::Spend);
+    assert_eq!(
+        ranges.first().map(|range| range.from_ms),
+        parse_date_ms("2026-03-01", false, 0)
+    );
+}
+
+#[test]
+fn clearing_the_filters_asks_for_everything_again() {
+    let mut model = booted(Route::Statements, signed_in(true));
+    deliver(&mut model, statements_page(1, None));
+    type_into(&mut model, Field::StatementTo, "2026-03-01");
+    click(
+        &mut model,
+        Intent::SetStatementFilter(crate::wire::StatementFilter::TopUps),
+    );
+    let effects = click(&mut model, Intent::ClearStatementFilters);
+    assert_eq!(
+        first_call(&effects),
+        Some(&ApiCall::Statements {
+            cursor: None,
+            filter: crate::wire::StatementFilter::All,
+            ranges: Vec::new(),
+        })
+    );
+    let Screen::Statements(screen) = &model.screen else {
+        panic!("statements");
+    };
+    assert!(!screen.is_filtered());
+    assert!(screen.to_text.is_empty());
+}
+
+fn settings_reply(status: crate::wire::ExportStatus) -> Reply {
+    Reply::Settings(Ok(SettingsView {
+        email: "ana@example.test".to_owned(),
+        display_name: Some("Ana".to_owned()),
+        sessions: Vec::new(),
+        closure_blockers: Vec::new(),
+        created_at_ms: 0,
+        is_verified: true,
+        terms_version: None,
+        terms_accepted_at_ms: None,
+        adult_attested_at_ms: None,
+        closure_state: crate::wire::ClosureState::Open,
+        sign_in_methods: Vec::new(),
+        email_preferences: Default::default(),
+        export_status: status,
+    }))
+}
+
+fn fire_timer(model: &mut Model) -> Vec<Effect> {
+    let generation = model.generation;
+    model.update(Msg::TimerFired { generation })
+}
+
+fn wait_of(effects: &[Effect]) -> Option<u32> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::After { delay_ms, .. } => Some(*delay_ms),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_export_goes_from_asked_to_ready_to_a_download_the_browser_was_asked_for_without_a_reload() {
+    use crate::wire::ExportStatus;
+    let mut model = settings_model();
+    // Nothing is ready, so a download is refused at the gate: nothing is sent.
+    type_into(
+        &mut model,
+        Field::ExportPassword,
+        "a long enough passphrase",
+    );
+    assert!(calls(&submit(&mut model, Form::ExportDownload)).is_empty());
+
+    // Asking sends the request; the answer is "being prepared" and the page starts to check.
+    let effects = submit(&mut model, Form::Export);
+    assert!(matches!(
+        first_call(&effects),
+        Some(ApiCall::RequestExport(_))
+    ));
+    type_into(&mut model, Field::DisplayName, "Ana typed this meanwhile");
+    let effects = deliver(
+        &mut model,
+        Reply::ExportRequested(Ok(crate::wire::ExportView {
+            status: ExportStatus::Requested,
+            requested_at_ms: Some(5),
+        })),
+    );
+    assert_eq!(wait_of(&effects), Some(2_000));
+
+    // Each check reads the settings again; still being prepared means another, longer wait, and
+    // what the person typed in the meantime is kept.
+    let effects = fire_timer(&mut model);
+    assert_eq!(first_call(&effects), Some(&ApiCall::Settings));
+    let effects = deliver(&mut model, settings_reply(ExportStatus::Requested));
+    assert_eq!(wait_of(&effects), Some(3_000));
+    fire_timer(&mut model);
+    let effects = deliver(&mut model, settings_reply(ExportStatus::Ready));
+    assert!(wait_of(&effects).is_none(), "ready: no more checks");
+    let Screen::Settings(screen) = &model.screen else {
+        panic!("settings");
+    };
+    assert_eq!(screen.display_name, "Ana typed this meanwhile");
+    assert_eq!(
+        screen.export_view.as_ref().map(|view| view.status),
+        Some(ExportStatus::Ready)
+    );
+
+    // Ready opens the gate: the password is checked again and the file is handed to the browser.
+    type_into(
+        &mut model,
+        Field::ExportPassword,
+        "a long enough passphrase",
+    );
+    let effects = submit(&mut model, Form::ExportDownload);
+    assert!(matches!(
+        first_call(&effects),
+        Some(ApiCall::DownloadExport(_))
+    ));
+    let file = crate::wire::ExportDocumentView {
+        filename: "dungeonflux-account-data.json".to_owned(),
+        document: "{}".to_owned(),
+    };
+    let effects = deliver(&mut model, Reply::ExportDownloaded(Ok(file.clone())));
+    assert!(has_effect(
+        &effects,
+        &Effect::DownloadFile {
+            filename: file.filename.clone(),
+            content: file.document.clone(),
+        }
+    ));
+    let Screen::Settings(screen) = &model.screen else {
+        panic!("settings");
+    };
+    assert_eq!(
+        screen.export_download,
+        crate::state::ExportDownload::Waiting
+    );
+    assert!(
+        screen.export_password.is_empty(),
+        "the password is not kept"
+    );
+    // The browser was asked and did not refuse: the page says it should start, not that it did.
+    model.update(Msg::FileSaveAttempted { is_started: true });
+    let Screen::Settings(screen) = &model.screen else {
+        panic!("settings");
+    };
+    assert_eq!(
+        screen.export_download,
+        crate::state::ExportDownload::Triggered
+    );
+    // A browser that refuses is reported, and a new attempt clears the old result.
+    type_into(
+        &mut model,
+        Field::ExportPassword,
+        "a long enough passphrase",
+    );
+    submit(&mut model, Form::ExportDownload);
+    deliver(&mut model, Reply::ExportDownloaded(Ok(file)));
+    model.update(Msg::FileSaveAttempted { is_started: false });
+    let Screen::Settings(screen) = &model.screen else {
+        panic!("settings");
+    };
+    assert_eq!(
+        screen.export_download,
+        crate::state::ExportDownload::Refused
+    );
+}
+
+#[test]
+fn checking_for_a_prepared_export_stops_after_a_bounded_number_of_waits_and_check_again_resumes() {
+    use crate::wire::ExportStatus;
+    let mut model = settings_model();
+    deliver(
+        &mut model,
+        Reply::ExportRequested(Ok(crate::wire::ExportView {
+            status: ExportStatus::Requested,
+            requested_at_ms: None,
+        })),
+    );
+    let mut waits = 1;
+    loop {
+        fire_timer(&mut model);
+        let effects = deliver(&mut model, settings_reply(ExportStatus::Requested));
+        if wait_of(&effects).is_none() {
+            break;
+        }
+        waits += 1;
+        assert!(
+            waits <= crate::state::EXPORT_POLL_DELAYS_MS.len(),
+            "bounded"
+        );
+    }
+    assert_eq!(waits, crate::state::EXPORT_POLL_DELAYS_MS.len());
+    // "Check again" reads now and starts the waits over.
+    let effects = click(&mut model, Intent::Retry);
+    assert_eq!(first_call(&effects), Some(&ApiCall::Settings));
+    let effects = deliver(&mut model, settings_reply(ExportStatus::Requested));
+    assert_eq!(wait_of(&effects), Some(2_000));
+}
+
+#[test]
+fn a_calendar_boundary_uses_the_offset_in_force_at_that_instant() {
+    // New York: UTC-5 in winter, UTC-4 from 2026-03-08 07:00 to 2026-11-01 06:00 (UTC).
+    let new_york = |at_ms: u64| {
+        if (1_772_953_200_000..1_793_599_200_000).contains(&at_ms) {
+            -240
+        } else {
+            -300
+        }
+    };
+    // 2026-07-01 00:00 local is 04:00 UTC; 2026-01-31 00:00 local is 05:00 UTC.
+    assert_eq!(
+        parse_date_ms_in("2026-07-01", false, new_york),
+        Some(1_782_864_000_000 + 4 * 3_600_000)
+    );
+    assert_eq!(
+        parse_date_ms_in("2026-01-31", false, new_york),
+        Some(1_769_817_600_000 + 5 * 3_600_000)
+    );
+    // The last millisecond of a day is just before the next local midnight.
+    assert_eq!(
+        parse_date_ms_in("2026-07-01", true, new_york),
+        Some(1_782_864_000_000 + 4 * 3_600_000 + 86_400_000 - 1)
+    );
+    // A 23-hour day (spring forward, 2026-03-08): it ends at 04:00 UTC the next day.
+    let start = parse_date_ms_in("2026-03-08", false, new_york).unwrap();
+    let end = parse_date_ms_in("2026-03-08", true, new_york).unwrap();
+    assert_eq!(end - start + 1, 23 * 3_600_000);
+}
+
+#[test]
+fn a_late_answer_for_the_asset_kind_just_left_is_dropped_and_pagination_starts_over() {
+    use crate::wire::{AssetKind, AssetsView};
+    let mut model = booted(Route::Assets, signed_in(true));
+    let page = |next: Option<&str>| AssetsView {
+        assets: Vec::new(),
+        next_cursor: next.map(str::to_owned),
+        total: 0,
+    };
+    deliver(
+        &mut model,
+        Reply::Assets {
+            is_continuation: false,
+            result: Ok(page(Some("old-cursor"))),
+        },
+    );
+    let stale_generation = model.generation;
+    let effects = click(&mut model, Intent::SetAssetKind(Some(AssetKind::Music)));
+    assert!(has_effect(&effects, &Effect::CancelPending));
+    assert_eq!(
+        first_call(&effects),
+        Some(&ApiCall::Assets {
+            kind: Some(AssetKind::Music),
+            cursor: None,
+        })
+    );
+    // The answer to the old kind, even a continuation, changes nothing.
+    model.update(Msg::Replied {
+        generation: stale_generation,
+        reply: Reply::Assets {
+            is_continuation: true,
+            result: Ok(page(Some("stale"))),
+        },
+    });
+    let Screen::Assets(screen) = &model.screen else {
+        panic!("assets");
+    };
+    assert!(matches!(screen.assets, Remote::Loading));
+    assert_eq!(screen.next_cursor, None, "the old cursor is gone");
+}
+
+#[test]
+fn try_again_after_a_failed_filtered_request_keeps_the_filter_and_dates() {
+    let mut model = booted(Route::Statements, signed_in(true));
+    type_into(&mut model, Field::StatementFrom, "2026-03-01");
+    click(
+        &mut model,
+        Intent::SetStatementFilter(crate::wire::StatementFilter::Spend),
+    );
+    deliver(
+        &mut model,
+        Reply::Statements {
+            is_continuation: false,
+            result: Err(ApiError::of(ErrorCode::Unavailable)),
+        },
+    );
+    let effects = click(&mut model, Intent::Retry);
+    assert!(matches!(
+        first_call(&effects),
+        Some(ApiCall::Statements {
+            filter: crate::wire::StatementFilter::Spend,
+            ranges,
+            cursor: None,
+        }) if ranges.len() == 1
+    ));
+    let Screen::Statements(screen) = &model.screen else {
+        panic!("statements");
+    };
+    assert_eq!(screen.from_text, "2026-03-01");
+}
+
+#[test]
+fn a_local_day_whose_midnight_was_skipped_starts_at_the_first_instant_that_exists() {
+    // America/Santiago, 2026-09-06: at 04:00 UTC the clocks jump from 23:59 on the 5th to 01:00 on
+    // the 6th (UTC-4 becomes UTC-3), so there is no 00:00 that day.
+    let jump = 1_788_652_800_000 + 4 * 3_600_000;
+    let santiago = |at_ms: u64| if at_ms < jump { -240 } else { -180 };
+    assert_eq!(parse_date_ms_in("2026-09-06", false, santiago), Some(jump));
+    // The day before ends one millisecond earlier, and the next day starts a normal 03:00 UTC on
+    // the 7th (UTC-3).
+    assert_eq!(
+        parse_date_ms_in("2026-09-05", true, santiago),
+        Some(jump - 1)
+    );
+    assert_eq!(
+        parse_date_ms_in("2026-09-07", false, santiago),
+        Some(1_788_652_800_000 + 86_400_000 + 3 * 3_600_000)
+    );
+    // A midnight that happens twice (at 04:30 UTC the clock falls back from 00:30 to 23:30) starts
+    // the day at the first one, 04:00 UTC.
+    let fall = 1_788_652_800_000 + 4 * 3_600_000 + 1_800_000;
+    let havana = |at_ms: u64| if at_ms < fall { -240 } else { -300 };
+    assert_eq!(
+        parse_date_ms_in("2026-09-06", false, havana),
+        Some(1_788_652_800_000 + 4 * 3_600_000)
+    );
+}
+
+#[test]
+fn a_campaign_name_with_a_bare_carriage_return_stays_one_field_in_one_row() {
+    let mut line = line(1);
+    // Only `\r`: no line feed in the cell that would force the quoting on its own.
+    line.campaign_name = Some("North\rKeep".to_owned());
+    let csv = statements_csv(&[line], 0);
+    assert!(
+        csv.contains("\"North\rKeep\""),
+        "a bare CR is quoted: {csv:?}"
+    );
+    let rows = parse_csv(&csv);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|row| row.len() == 5), "{rows:?}");
+    assert_eq!(rows[1][2], "North\rKeep");
+}
+
+#[test]
+fn a_cell_a_spreadsheet_would_run_as_a_formula_is_made_plain_text() {
+    for (name, expected) in [
+        ("=HYPERLINK(\"http://x\")", "'=HYPERLINK(\"http://x\")"),
+        ("+1+1", "'+1+1"),
+        ("-2+3", "'-2+3"),
+        ("@SUM(A1)", "'@SUM(A1)"),
+        ("\tcmd", "'\tcmd"),
+        ("\rcmd", "'\rcmd"),
+        ("The Keep", "The Keep"),
+    ] {
+        let mut line = line(1);
+        line.campaign_name = Some(name.to_owned());
+        let rows = parse_csv(&statements_csv(&[line], 0));
+        assert_eq!(rows[1][2], expected, "{name:?}");
+    }
+    // The amount stays a plain number, never apostrophe-prefixed.
+    let mut charge = line(2);
+    charge.amount_micro_dollars = 1_000_000;
+    let rows = parse_csv(&statements_csv(&[charge], 0));
+    assert_eq!(rows[1][3], "-1.00");
+}
+
+#[test]
+fn a_day_after_the_clock_falls_back_across_midnight_is_exactly_the_instants_whose_local_date_it_is() {
+    // America/St_Johns, 2009-11-01: local midnight at 02:30 UTC (UTC-2:30); at 02:31 UTC the clock
+    // falls back to 23:01 on October 31 (UTC-3:30); November 1 begins again at 03:30 UTC.
+    let base = 1_257_033_600_000_u64; // 2009-11-01T00:00:00Z
+    let minute = 60_000_u64;
+    let at = |hours: u64, minutes: u64| base + hours * 60 * minute + minutes * minute;
+    let change = at(2, 31);
+    let st_johns = move |at_ms: u64| if at_ms < change { -150 } else { -210 };
+    let in_any = |ranges: &[InstantRange], instant: u64| {
+        ranges
+            .iter()
+            .any(|range| range.from_ms <= instant && instant <= range.to_ms)
+    };
+    let november_1 = day_ranges("2009-11-01", "2009-11-01", st_johns);
+    let october_31 = day_ranges("2009-10-31", "2009-10-31", st_johns);
+
+    // November 1 is two stretches: the minute after the first midnight, then from the second one.
+    assert_eq!(
+        november_1,
+        vec![
+            InstantRange {
+                from_ms: at(2, 30),
+                to_ms: at(2, 31) - 1
+            },
+            InstantRange {
+                from_ms: at(3, 30),
+                to_ms: at(24 + 3, 30) - 1
+            },
+        ]
+    );
+    // October 31 ends at the first midnight and takes the repeated hour back.
+    assert_eq!(
+        october_31,
+        vec![
+            InstantRange {
+                from_ms: at(2, 30) - 86_400_000,
+                to_ms: at(2, 30) - 1
+            },
+            InstantRange {
+                from_ms: at(2, 31),
+                to_ms: at(3, 30) - 1
+            },
+        ]
+    );
+    // Both sides of every boundary, by the instant's own local date.
+    for (instant, day_is_november_1) in [
+        (at(2, 29), false),
+        (at(2, 30), true),
+        (at(2, 31) - 1, true),
+        (at(2, 31), false),
+        (at(3, 29), false),
+        (at(3, 30), true),
+    ] {
+        assert_eq!(in_any(&november_1, instant), day_is_november_1, "{instant}");
+        assert_eq!(in_any(&october_31, instant), !day_is_november_1, "{instant}");
+    }
+    // A range of both days is one stretch with no gap.
+    assert_eq!(day_ranges("2009-10-31", "2009-11-01", st_johns).len(), 1);
+    // An open end runs on, and an open start runs back.
+    assert_eq!(
+        day_ranges("2009-11-01", "", st_johns).last().map(|range| range.to_ms),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        statement_ranges_in(None, civil_days("2009-11-01"), &st_johns)
+            .first()
+            .map(|range| range.from_ms),
+        Some(0)
+    );
+}
+
+
+#[test]
+fn a_failed_status_refresh_is_said_and_stops_the_automatic_checks() {
+    use crate::wire::ExportStatus;
+    let mut model = settings_model();
+    deliver(
+        &mut model,
+        Reply::ExportRequested(Ok(crate::wire::ExportView {
+            status: ExportStatus::Requested,
+            requested_at_ms: None,
+        })),
+    );
+    fire_timer(&mut model);
+    // The refresh fails: no further wait is scheduled, and the page says it could not check.
+    let effects = deliver(
+        &mut model,
+        Reply::Settings(Err(ApiError::of(ErrorCode::Unavailable))),
+    );
+    assert!(wait_of(&effects).is_none(), "no poll is burned unseen");
+    let Screen::Settings(screen) = &model.screen else {
+        panic!("settings");
+    };
+    assert!(screen.export_check_failed);
+    assert!(screen.settings.ready().is_some(), "the page stays up");
+    // "Check again" clears it and asks now.
+    let effects = click(&mut model, Intent::Retry);
+    assert_eq!(first_call(&effects), Some(&ApiCall::Settings));
+    let Screen::Settings(screen) = &model.screen else {
+        panic!("settings");
+    };
+    assert!(!screen.export_check_failed);
 }

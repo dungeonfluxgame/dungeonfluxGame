@@ -165,6 +165,16 @@ fn seed_statement_lines(ports: &FakePorts, cam: AccountId) {
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// The thumbnail and media paths the preview serves for a seeded asset id, from `media.json`: the
+/// preview's own config, so no path is written in code and a new asset is a new entry.
+fn preview_media(asset_id: &str) -> (Option<String>, Option<String>) {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("media.json"))
+        .expect("the preview media manifest is valid JSON");
+    let entry = &manifest["assets"][asset_id];
+    let path = |name: &str| entry[name].as_str().map(str::to_owned);
+    (path("thumbnail"), path("media"))
+}
+
 fn hex_id(bytes: &[u8; 16]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -253,26 +263,60 @@ pub fn seed_history(ports: &FakePorts, account: AccountId, lantern: &str, moonfa
         );
     }
     let kinds = [
-        (AssetKind::Portrait, "portrait", 240_000_u64),
-        (AssetKind::Scene, "scene", 1_800_000),
-        (AssetKind::Music, "music", 3_200_000),
-        (AssetKind::Video, "video", 18_000_000),
+        (AssetKind::Portrait, "asset-portrait-1", 240_000_u64),
+        (AssetKind::Scene, "asset-scene-1", 1_800_000),
+        (AssetKind::Music, "asset-music-1", 3_200_000),
+        (AssetKind::Video, "asset-video-1", 18_000_000),
     ];
-    for (index, (kind, label, size)) in kinds.into_iter().enumerate() {
+    for (index, (kind, asset_id, size)) in kinds.into_iter().enumerate() {
+        let (thumbnail_url, media_url) = preview_media(asset_id);
         ports.assets.seed_asset(
             account,
             AssetRow {
-                asset_id: format!("asset-{label}-1"),
+                asset_id: asset_id.to_owned(),
                 kind,
                 campaign_id: Some(lantern.to_owned()),
                 campaign_name: Some("The Lantern Road".to_owned()),
                 created_at_ms: now_ms - (index as u64 + 1) * DAY_MS,
                 size_bytes: size,
-                thumbnail_url: Some(format!("/app/media/thumb/asset-{label}-1")),
+                thumbnail_url,
+                media_url,
                 hold_state: AssetHoldState::Ready,
             },
         );
     }
+    ports.extras.seed_characters(
+        account,
+        vec![df_customer::ExportCharacter {
+            template_id: "template-vell".to_owned(),
+            name: "Vell the Quiet".to_owned(),
+            summary: "A ranger of the marsh road.".to_owned(),
+            details: "Level 3 ranger; background: guide.".to_owned(),
+        }],
+    );
+    ports.extras.seed_uploads(
+        account,
+        vec![df_customer::ExportUpload {
+            upload_id: "upload-portrait".to_owned(),
+            kind: "Portrait".to_owned(),
+            uploaded_at_ms: now_ms - 3 * DAY_MS,
+            size_bytes: 240_000,
+        }],
+    );
+    ports
+        .extras
+        .seed_campaign(df_portal::app_api::fakes::SeededCampaign {
+            campaign_id: lantern.to_owned(),
+            name: "The Lantern Road".to_owned(),
+            members: vec![(account, "Host".to_owned())],
+            entries: vec![df_portal::app_api::fakes::SeededEntry {
+                entry_id: "session-3".to_owned(),
+                at_ms: now_ms - 2 * DAY_MS,
+                text: "Session 3: the crossing at dusk.".to_owned(),
+                audience: df_portal::app_api::fakes::EntryAudience::Everyone,
+            }],
+        });
+    let (held_thumbnail, held_media) = preview_media("asset-scene-held");
     ports.assets.seed_asset(
         account,
         AssetRow {
@@ -282,7 +326,8 @@ pub fn seed_history(ports: &FakePorts, account: AccountId, lantern: &str, moonfa
             campaign_name: Some("Moonfall Keep".to_owned()),
             created_at_ms: now_ms - 2 * DAY_MS,
             size_bytes: 1_500_000,
-            thumbnail_url: Some("/app/media/thumb/asset-scene-held".to_owned()),
+            thumbnail_url: held_thumbnail,
+            media_url: held_media,
             hold_state: AssetHoldState::Held,
         },
     );
@@ -304,6 +349,15 @@ async fn seed_world(ports: &FakePorts, ids: [AccountId; 3]) -> io::Result<Seeded
     ports
         .campaigns
         .seed_member(lantern, &actor(robin, "Robin"), CampaignRole::Player);
+    // Ops is a co-host the host did not allow to start sessions: the table page offers Ops no
+    // button. The labels name the three people for the placement control's observer barrier.
+    ports
+        .campaigns
+        .seed_member(lantern, &actor(ops, "Ops"), CampaignRole::CoHost);
+    ports.campaigns.set_co_hosts_can_start(lantern, false);
+    ports.placement.label_account(cam, "host");
+    ports.placement.label_account(robin, "player");
+    ports.placement.label_account(ops, "cohost");
     ports
         .campaigns
         .seed_lobby(lantern)

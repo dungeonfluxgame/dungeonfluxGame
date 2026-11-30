@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::event_log::EventLog;
 use crate::observe::{EVENT_SPOOL_VARIABLE, FileSpool, HostEventSink, SPOOL_FILE_NAME, WallClock};
+use crate::world::book::WorldBook;
 
 use super::replay::{PendingReplay, Replayer};
 use super::setup::EngineStartError;
@@ -22,6 +23,9 @@ pub struct Extras {
     pub replayer: Arc<dyn Replayer>,
     /// Whether the sink writes a file spool beside its history, for the start line.
     pub spooled: bool,
+    /// The world book the owner takes: the host's, so the routes' readers and writers reach the
+    /// owner that checkpoints it, or a fresh one.
+    pub(crate) world: WorldBook,
 }
 
 impl Extras {
@@ -30,7 +34,14 @@ impl Extras {
             sink,
             replayer,
             spooled: false,
+            world: WorldBook::new(),
         }
+    }
+
+    /// These extras with the owner taking `world`, the book the host's routes read and change.
+    pub(crate) fn with_world(mut self, world: WorldBook) -> Self {
+        self.world = world;
+        self
     }
 
     /// The history in memory and nothing on disk: every event is a line in `log` and a record in

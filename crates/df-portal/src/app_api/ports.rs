@@ -19,10 +19,13 @@ use df_account_app::{
         ReviewDecision, ReviewItem, StatementFilter, StatementsView,
     },
     wire_campaign::{
-        CampaignDraft, CampaignOverview, DashboardView, InvitationCreated, InvitationKind,
-        InvitePreview, JoinRequested, LobbyView, Reason,
+        CampaignDraft, CampaignOverview, DashboardView, FundingState, InvitationCreated,
+        InvitationKind, InvitePreview, JoinRequested, LobbyView, PlacementKind, PlacementView,
+        PolicyDenial, Reason, StartView,
     },
 };
+use df_account_app::wire::InstantRange;
+use df_customer::{DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportUpload};
 use df_types::{AccountId, CampaignId, CheckoutId, OperationId, SessionId};
 
 /// Why a port call did not produce its value. Maps one to one onto the API envelope.
@@ -54,6 +57,31 @@ impl PortError {
             Self::UnknownOutcome => ApiError::of(ErrorCode::UnknownOutcome),
             Self::Refused(refusal) => ApiError::refused(refusal),
             Self::Because(code, reason) => ApiError::because(code, reason),
+        }
+    }
+}
+
+impl PortError {
+    /// Only the host (or a co-host allowed to start sessions) can change the table.
+    pub const NOT_MANAGER: Self = Self::Because(ErrorCode::Forbidden, Reason::NotManager);
+    /// The host's credit does not cover opening the table.
+    pub const NOT_FUNDED: Self = Self::Because(ErrorCode::Forbidden, Reason::NotFunded);
+    /// The table's state is not one this action applies to.
+    pub const NOT_OPENABLE: Self = Self::Because(ErrorCode::StaleForm, Reason::NotOpenable);
+    /// Another change to the table is in progress.
+    pub const INTENT_OPEN: Self = Self::Because(ErrorCode::StaleForm, Reason::IntentOpen);
+    /// The revision the action was offered under is no longer the table's.
+    pub const STALE_REVISION: Self = Self::Because(ErrorCode::StaleForm, Reason::StaleRevision);
+    /// The operation id was used for another actor, action or basis revision.
+    pub const OPERATION_REUSED: Self = Self::Because(ErrorCode::StaleForm, Reason::OperationReused);
+
+    /// The refusal for the reason `df_campaign_wire::table::offer` gave no action.
+    pub const fn from_denial(denial: PolicyDenial) -> Self {
+        match denial {
+            PolicyDenial::NotManager => Self::NOT_MANAGER,
+            PolicyDenial::IntentOpen => Self::INTENT_OPEN,
+            PolicyDenial::Funding => Self::NOT_FUNDED,
+            PolicyDenial::NotOpenable => Self::NOT_OPENABLE,
         }
     }
 }
@@ -116,6 +144,17 @@ pub struct OperatorAct {
     pub operator: AccountId,
     pub reason: String,
     pub operation: OperationId,
+}
+
+/// What an earlier `allocate` with the same operation did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AllocationReplay {
+    /// No request with this operation was applied.
+    NotApplied,
+    /// The same request (table and amount) was applied: answer as it was answered.
+    Same,
+    /// The operation was applied for another table or amount.
+    Different,
 }
 
 /// Finance (F): balances, the trial, funding, statements and the operator ledger.
@@ -190,14 +229,29 @@ pub trait FinancePort: Send + Sync + 'static {
         cursor: Option<&str>,
     ) -> impl Future<Output = PortResult<StatementsView>> + Send;
 
-    /// Statements with a direction filter and an inclusive date range; totals, the per-month
-    /// summary and per-campaign spend cover the whole filtered range, not just the page.
+    /// Whether `allocate` already applied a request with this operation, read before the table is
+    /// checked so a retry after a lost answer is answered as the first was (`Same`), a changed
+    /// request under the operation is refused (`Different`), and anything else is `NotApplied`.
+    /// The default knows of none.
+    fn allocation_replay(
+        &self,
+        _account: AccountId,
+        _session: SessionId,
+        _operation: OperationId,
+        _amount_cents: u32,
+    ) -> impl Future<Output = PortResult<AllocationReplay>> + Send {
+        async { Ok(AllocationReplay::NotApplied) }
+    }
+
+    /// Statements with a direction filter and the union of instant ranges (empty: every line); the
+    /// totals, the per-month summary and per-campaign spend cover exactly the lines in those ranges,
+    /// not just the page. The ranges are the exact UTC instants of the local days the person chose
+    /// (see `InstantRange`), so an adapter bounds by them and never widens them.
     fn statements_filtered(
         &self,
         account: AccountId,
         filter: StatementFilter,
-        from_ms: Option<u64>,
-        to_ms: Option<u64>,
+        ranges: &[InstantRange],
         cursor: Option<&str>,
     ) -> impl Future<Output = PortResult<StatementsView>> + Send;
 
@@ -307,6 +361,166 @@ pub trait CheckoutPort: Send + Sync + 'static {
     ) -> impl Future<Output = PortResult<CheckoutView>> + Send;
 }
 
+/// How far a session has got, as the table page needs to know it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TablePhase {
+    /// Open for members to gather; the table needs the host's lobby reservation.
+    Lobby,
+    /// The host has asked to start; run funding is being settled.
+    Preparing,
+    /// The story is running.
+    Playing,
+    Ended,
+}
+
+impl TablePhase {
+    /// Whether opening the table needs the host's funding (`planning/hosted-placement.md` 2.5).
+    pub const fn needs_funding(self) -> bool {
+        matches!(self, Self::Lobby | Self::Preparing)
+    }
+
+    /// Whether the session is past its lobby and not over.
+    pub const fn has_started(self) -> bool {
+        matches!(self, Self::Preparing | Self::Playing)
+    }
+}
+
+/// What a session's page needs besides the table: the campaign's name, how far the session has got
+/// and what this person may do now. The placement port reads it once, in the same step as the
+/// table, so one reply never mixes two moments' authority.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TableScope {
+    pub campaign_name: String,
+    pub phase: TablePhase,
+    /// Current authority: the host, or a co-host delegated to start and pause sessions.
+    pub can_manage: bool,
+    pub poll_seconds: u32,
+}
+
+/// The links a table has once it is up. Each carries a credential; `Debug` prints none of them.
+#[derive(Clone, Eq, PartialEq)]
+pub struct TableLinks {
+    /// The television link, a `display_boot` credential: `Some` only when the port found the
+    /// caller able to manage the table when it made the link.
+    pub display_url: Option<String>,
+    /// The phones' join link, the same for everyone at the table while the room stands.
+    pub join_url: String,
+    pub room_code: String,
+}
+
+impl std::fmt::Debug for TableLinks {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TableLinks")
+            .field("display_url", &"<redacted>")
+            .field("join_url", &"<redacted>")
+            .field("room_code", &"<redacted>")
+            .finish()
+    }
+}
+
+/// One read of a table from its placement owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TableSnapshot {
+    /// The table's compare-and-set revision, globally unique and monotonic; an action is applied
+    /// only against the revision it was offered under.
+    pub revision: u64,
+    pub table: PlacementView,
+    pub start: StartView,
+    pub funding: FundingState,
+    /// The session's name, phase and the caller's current authority, read with the table.
+    pub scope: TableScope,
+    pub change_in_progress: bool,
+    /// The placement is a preview's scripted start rather than a real one.
+    pub is_simulated: bool,
+    /// Whether this deployment can place a table at all.
+    pub placement_available: bool,
+    /// The placement waits for the page to say it drew a step (`TablePlacement::acknowledge`):
+    /// true exactly when `TablePlacement::observes_display` is.
+    pub reports_seen: bool,
+    /// `Some` only in `Ready` and `Unresponsive`.
+    pub links: Option<TableLinks>,
+}
+
+/// Placing a session's table (R1, A1) and reporting what it is doing. The contract every
+/// implementation meets, the fake included:
+///
+/// - `table` is read-only, authorised by membership and a fresh read every time (never a cached
+///   snapshot); links are made for each read, except the join link, which is the same while the
+///   room stands.
+/// - An action reads the caller's authority and the host's funding **inside the step that decides
+///   it** and authorises first, a replay included (a non-member is `NotFound`, a person who
+///   cannot manage the table now `Because(Forbidden, NotManager)`, whatever they did before).
+///   Then it answers a retry of an operation it already applied (same operation, actor, action
+///   and basis revision) with the table as it is now, then checks the revision
+///   (`StaleRevision`), then `df_campaign_wire::table::offer` and applies the change, bumps the
+///   revision and stores the receipt `(session, operation) -> (actor, action, basis revision)`
+///   in that one step under a per-session lock. The same operation with another actor, action or
+///   basis is `OperationReused`. After a receipt is evicted its basis revision is stale, so
+///   nothing changes.
+/// - A revision names one state of one session: it never repeats, and it moves whenever what the
+///   table shows changes, including when the session ends through the campaign. A durable
+///   implementation enforces that with its own durable session and operation state, across
+///   restarts and instances.
+/// - The snapshot carries the scope (name, phase, authority) read in the same step as the table:
+///   one reply is never built from two moments' authority.
+pub trait TablePlacement: Send + Sync + 'static {
+    /// The table as it is now, with the caller's authority and the host's funding read in the same
+    /// step. Read-only: it changes nothing and counts nobody as having seen a step. A non-member
+    /// is `NotFound`. A snapshot with links (`Ready`, `Unresponsive`) carries a television link
+    /// only when the caller can manage the table now.
+    fn table(
+        &self,
+        who: &Actor,
+        session: SessionId,
+    ) -> impl Future<Output = PortResult<TableSnapshot>> + Send;
+
+    /// Opens the table (`PlacementAction::OpenTable`) as `operation`, decided against `revision`
+    /// the caller saw. Answers the table after the change, or, for a retry of an operation it
+    /// already applied, the table as it is now. Refusals: `NotFound` (non-member), `NotManager`,
+    /// `StaleRevision`, `OperationReused`, and whatever `offer` denies (`NotFunded`,
+    /// `NotOpenable`, `IntentOpen`). The contract on the trait applies in full.
+    fn open_table(
+        &self,
+        who: &Actor,
+        session: SessionId,
+        operation: OperationId,
+        revision: u64,
+    ) -> impl Future<Output = PortResult<TableSnapshot>> + Send;
+
+    /// Restarts the table (`PlacementAction::RestartTable`) after a failure or a stop that can be
+    /// restarted, under the same rules and refusals as `open_table`.
+    fn restart_table(
+        &self,
+        who: &Actor,
+        session: SessionId,
+        operation: OperationId,
+        revision: u64,
+    ) -> impl Future<Output = PortResult<TableSnapshot>> + Send;
+
+    /// Whether this placement counts a person as having seen a step only when the page says so
+    /// (`acknowledge`): a preview's cohort barrier. Only then is the acknowledgement route
+    /// mounted; a placement that does not (the hosted one) has no such route, and the page is
+    /// told not to send one (`TableSnapshot::reports_seen`).
+    fn observes_display(&self) -> bool {
+        false
+    }
+
+    /// The page says it has drawn the step of the table with this `revision` (`step` is its
+    /// state). Only this, never a read, lets a preview count a person as having seen a step, and
+    /// only the step and revision last delivered to that person. A stranger or a missing session
+    /// is `NotFound`. Only called when `observes_display`; the default refuses.
+    fn acknowledge(
+        &self,
+        _who: &Actor,
+        _session: SessionId,
+        _revision: u64,
+        _step: PlacementKind,
+    ) -> impl Future<Output = PortResult<()>> + Send {
+        async { Err(PortError::NotFound) }
+    }
+}
+
 /// A host's answer to a room-code request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RequestDecision {
@@ -393,32 +607,6 @@ pub trait CampaignDirectory: Send + Sync + 'static {
         draft: CampaignDraft,
     ) -> impl Future<Output = PortResult<df_account_app::wire_campaign::CampaignSettingsView>> + Send;
 
-    /// The session's table screen, player screen and room code, only after its actual runtime
-    /// placement is available.
-    fn game_links(
-        &self,
-        who: &Actor,
-        session: SessionId,
-    ) -> impl Future<Output = PortResult<Option<df_account_app::wire_campaign::GameLinks>>> + Send
-    {
-        async move {
-            self.lobby(who, session).await?;
-            Ok(None)
-        }
-    }
-
-    /// A placed session's launcher address, available only through the session's own placement.
-    fn launcher_url(
-        &self,
-        who: &Actor,
-        session: SessionId,
-    ) -> impl Future<Output = PortResult<Option<String>>> + Send {
-        async move {
-            self.lobby(who, session).await?;
-            Ok(None)
-        }
-    }
-
     fn dashboard(&self, who: &Actor) -> impl Future<Output = PortResult<DashboardView>> + Send;
 
     /// Play history of one account, newest first, paged by an opaque cursor (S1 owns the data).
@@ -498,12 +686,6 @@ pub trait CampaignDirectory: Send + Sync + 'static {
     ) -> impl Future<Output = PortResult<SessionId>> + Send;
 
     fn lobby(
-        &self,
-        who: &Actor,
-        session: SessionId,
-    ) -> impl Future<Output = PortResult<LobbyView>> + Send;
-
-    fn start_session(
         &self,
         who: &Actor,
         session: SessionId,
@@ -593,7 +775,31 @@ pub trait AssetsPort: Send + Sync + 'static {
     ) -> impl Future<Output = PortResult<ActionOutcome>> + Send;
 }
 
+/// A request for a copy of an account's data, as the store recorded it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExportJob {
+    pub status: ExportStatus,
+    /// When the job was recorded, in milliseconds since the epoch.
+    pub requested_at_ms: Option<u64>,
+}
+
+/// The answer to asking, atomically, for a copy of an account's data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportAdmission {
+    /// The job did not exist and the quota had room: both were recorded together.
+    Created(ExportJob),
+    /// The account already has a job (a second tab, a repeat after a lost answer): nothing was
+    /// spent and nothing was recorded.
+    Existing(ExportJob),
+    /// The quota is used up: nothing was recorded and nothing was spent.
+    QuotaExhausted,
+}
+
 /// Email preferences and data-export status (B's account service owns the real store).
+///
+/// Every export method without an adapter refuses with `PortError::Unavailable` ("this adapter does
+/// not support it: nothing happened"): a default never pretends to have recorded, withdrawn or read
+/// anything, and a copy that cannot be completed is refused, never delivered as if whole.
 pub trait AccountExtrasPort: Send + Sync + 'static {
     fn preferences(
         &self,
@@ -607,16 +813,83 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         operation: OperationId,
     ) -> impl Future<Output = PortResult<()>> + Send;
 
+    /// Where the account's copy stands; a requested job becomes ready when the copy is prepared.
     fn export_status(
         &self,
         account: AccountId,
     ) -> impl Future<Output = PortResult<(ExportStatus, Option<u64>)>> + Send;
 
-    fn request_export(
+    /// How many data actions (requests and downloads) the account has left in the quota's window.
+    /// A read for refusing early, before a password is checked or a record is read; it spends
+    /// nothing and is not the authority (`admit_export_request` and `admit_export_download` are).
+    fn export_allowance(
         &self,
-        account: AccountId,
-        operation: OperationId,
-    ) -> impl Future<Output = PortResult<(ExportStatus, Option<u64>)>> + Send;
+        _account: AccountId,
+        _quota: DataQuota,
+    ) -> impl Future<Output = PortResult<u32>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
+
+    /// Asks for a copy in ONE atomic step (one transaction or one lock): if the account already has
+    /// a job the answer is that job and nothing changes; otherwise, if the quota has room, the
+    /// allowance is reserved and the job is inserted together; otherwise nothing at all. No job is
+    /// ever visible before the quota decision, and there is nothing to cancel afterwards. A failed
+    /// or interrupted call leaves neither a job nor a spend.
+    fn admit_export_request(
+        &self,
+        _account: AccountId,
+        _operation: OperationId,
+        _quota: DataQuota,
+    ) -> impl Future<Output = PortResult<ExportAdmission>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
+
+    /// Reserves one data action for a download, atomically: true when the quota had room and one
+    /// was spent, false (nothing spent) when it is used up.
+    fn admit_export_download(
+        &self,
+        _account: AccountId,
+        _quota: DataQuota,
+    ) -> impl Future<Output = PortResult<bool>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
+
+    /// Gives back the data action the account's latest `admit_export_download` reserved, atomically,
+    /// because the copy could not be prepared after the slot was taken: the customer never loses a
+    /// slot without receiving a file. A call that finds nothing to give back changes nothing.
+    fn release_export_download(
+        &self,
+        _account: AccountId,
+    ) -> impl Future<Output = PortResult<()>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
+
+    /// The character templates the account owns, as their stored data (not labels made from ids).
+    /// An adapter that cannot supply real template data must refuse.
+    fn character_templates(
+        &self,
+        _account: AccountId,
+    ) -> impl Future<Output = PortResult<Vec<ExportCharacter>>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
+
+    /// For each campaign the account belongs to, the entries of its record that the account's own
+    /// audience may read: never other people's private notes, hidden game-master state or anything
+    /// operator-only. An adapter that cannot filter by audience must refuse.
+    fn campaign_excerpts(
+        &self,
+        _account: AccountId,
+    ) -> impl Future<Output = PortResult<Vec<ExportCampaignExcerpt>>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
+
+    /// The files the account uploaded. Generated media is not an upload (see `AssetsPort`).
+    fn owned_uploads(
+        &self,
+        _account: AccountId,
+    ) -> impl Future<Output = PortResult<Vec<ExportUpload>>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
 }
 
 /// The uploaded-portrait review queue (O2).
@@ -641,6 +914,7 @@ pub trait Ports: Send + Sync + 'static {
     type Review: ReviewQueue;
     type Assets: AssetsPort;
     type Extras: AccountExtrasPort;
+    type Placement: TablePlacement;
 
     fn finance(&self) -> &Self::Finance;
     fn checkout(&self) -> &Self::Checkout;
@@ -649,4 +923,5 @@ pub trait Ports: Send + Sync + 'static {
     fn review(&self) -> &Self::Review;
     fn assets(&self) -> &Self::Assets;
     fn extras(&self) -> &Self::Extras;
+    fn placement(&self) -> &Self::Placement;
 }

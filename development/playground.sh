@@ -37,7 +37,8 @@ Commands:
           studio page (built without the `studio` feature; the build fails if its markers are
           found in the .wasm).
   serve   Start the canvas host, which also serves the playground at /playground
-          (extra arguments go to `df-table serve`, for example --port 7979)
+          (extra arguments go to `df-table serve`, for example --port 7979; the world is kept in
+          artifacts/tmp/engine-store unless --engine-store DIR says otherwise)
 
 The page, theme and fixtures are plain files in assets/playground. Edit them while the
 page is open and it redraws by itself; only a change to the Rust needs `build` again, and
@@ -171,7 +172,14 @@ case "$command" in
     fi
     ;;
   serve)
-    exec cargo run -p df-table-host --bin df-table --locked -- serve "$@"
+    # The world (the place, the bags, the memories, the persona states, the names given) is kept in
+    # the file-backed owner's checkpoints, so a restart over the same directory finds it again.
+    # Give --engine-store DIR to keep it elsewhere.
+    store_arguments=(--engine-store "$ROOT/artifacts/tmp/engine-store")
+    for argument in "$@"; do
+      if [[ "$argument" == "--engine-store" ]]; then store_arguments=(); fi
+    done
+    exec cargo run -p df-table-host --bin df-table --locked -- serve "${store_arguments[@]}" "$@"
     ;;
   *)
     echo "unknown command: $command" >&2

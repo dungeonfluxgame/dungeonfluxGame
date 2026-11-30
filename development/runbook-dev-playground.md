@@ -262,7 +262,7 @@ them. Use the last run's number for `RUN`. A glob with no match prints an error;
 
 ```bash
 RUN=10; S=artifacts/tmp/persona-live/playground; A=artifacts/tmp/roam-live/run$RUN-archive
-mkdir -p $A/media && mv $S/world/memory $A/world-memory
+mkdir -p $A/media   # the memories are in the engine store (artifacts/tmp/engine-store), not in a folder
 mv $S/media/item-danny-painting_* $S/media/gallery-danny-* $S/media/*-show* $A/media/
 ```
 
@@ -1272,12 +1272,14 @@ it is the host's standard for any number of owners (`crates/df-table-host/src/wo
   (a tool or possession; using it does not use it up). Code enforces it: a `consume` of a kept item
   is refused (`kept_item`), and a kept item's count falls only through a `remove` (it wore out,
   broke, was lost or was given away).
-- **Storage** is `world/inventory/<owner id>.json` for each owner (`{"schema": 1, "owner", "kind",
-  "items"}`) and `world/inventory/index.json` (every owner with its kind, item count and unit
-  count). Files are read again on every call and written whole or not at all; one owner's change
-  rewrites only its file and the index, so the cost does not grow with the number of owners. A change
-  of two owners (a transfer) writes both, and puts the first back when the second cannot be written.
-  There is no reader for the older `world/carried.json`: seed the owners again and delete it.
+- **Storage** is the campaign's world document, checkpointed with the table (F2): the
+  `world_inventory` segment of the store under `--engine-store` holds `{"schema": 1, "owners":
+  {<owner id>: {"schema": 1, "owner", "kind", "items"}}, "index": [{owner, kind, items, units}]}`.
+  No `world/inventory/` file is written. Every call reads the last committed snapshot; a change
+  (a transfer of two owners included) is committed whole or not at all before it is answered, and
+  a restart over the same store finds it again. A host with no owner refuses a change
+  (`not_saved`, `unavailable`). The older `world/carried.json` has no reader: seed the owners
+  again.
 - **Routes** (dev routes, one reply envelope, `outcome` `done` or `rejected` with a typed `error`):
 
   | Route | Body or query | Answers |
@@ -1559,12 +1561,11 @@ the canonical truth of the world, and a summary or an index of it does not repla
   `{what: item|memory|place, id}`; a `memory` link must name a memory the same owner keeps. `tags` are
   ids. `created_by` is optional free text for the judge or runner that made it. Deleting a memory
   never deletes a picture.
-- **Storage** is `world/memory/owners/<owner id>.json` for each owner (`{"schema": 1, "owner",
-  "next_seq", "galleries", "memories"}`), `world/memory/index.json` (every owner with its memory
-  count, the count of each kind and the next `seq`) and `world/memory/galleries/<name>.json` (the
-  members of each gallery sheet). Files are read again on every call and written whole or not at
-  all; a change rewrites only its owner's file and the index, so the cost of a call does not grow
-  with the number of owners.
+- **Storage** is the `world_memory` segment of the campaign's checkpoints (F2): `{"schema": 1,
+  "books": {<owner id>: {"schema": 1, "owner", "next_seq", "galleries", "memories"}}, "index":
+  [{owner, memories, next_seq, kinds}], "galleries": {<name>: <members of the sheet>}}`. No
+  `world/memory/` file is written. A gallery sheet's counter and sidecar are committed in one change
+  after its picture is stored.
 - **Routes** (dev routes, the inventory's envelope: `outcome` `done` or `rejected` with a typed
   `error`):
 

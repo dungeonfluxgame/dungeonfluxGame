@@ -203,7 +203,7 @@ impl Owner {
     }
 
     /// Whether the batch may take another submit: under the policy's count and inside its slice.
-    fn may_collect_more(&self, started_ms: u64, collected: usize) -> bool {
+    pub(super) fn may_collect_more(&self, started_ms: u64, collected: usize) -> bool {
         let policy = self.config.policy;
         let within_slice = policy
             .time_slice_ms()

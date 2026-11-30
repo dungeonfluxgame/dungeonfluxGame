@@ -530,7 +530,24 @@ pub(crate) async fn apply_scene_changes(
         })
         // The pages follow the frames only: a change wakes them at once, even one made in the
         // middle of a long request (a check sets the roll card, reads the result and clears it).
-        .inspect(|_| state.announce_change())
+        .inspect(|_| {
+            state.announce_change();
+            #[cfg(feature = "dev-surfaces")]
+            for change in &changes {
+                if let SceneChange::Image {
+                    slot: ImageSlot::TvBackdrop,
+                    media,
+                    ..
+                } = change
+                {
+                    crate::fixture_host::note(
+                        crate::fixture_host::barrier::Barrier::PositionShown {
+                            place: media.clone(),
+                        },
+                    );
+                }
+            }
+        })
         .map_err(|refusal| {
             state.record_line(reject_line(
                 RejectionCause::InvalidValue,

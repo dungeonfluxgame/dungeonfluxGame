@@ -377,6 +377,7 @@ mod tests {
                 csrf: "synthetic-csrf".into(),
                 account: Some(AccountView {
                     email: "synthetic@example.test".into(),
+                    id: "00ab".into(),
                     display_name: None,
                     is_verified: true,
                     operator: None,

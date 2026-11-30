@@ -117,6 +117,13 @@ pub enum EventKind {
     DisputeOpened,
     DisputeClosed,
     ExternalRefundApplied,
+    /// The sweep booked credit a release returned to a lot that owes a hold-back (an entry of
+    /// kind `held_back`), lowering what the lot owes.
+    HeldBackApplied,
+    /// An operator released held-back credit against a review row.
+    HeldBackReleased,
+    /// An operator resolved a review row without releasing credit.
+    AccountReviewResolved,
     DisputeCorrected,
     InvalidOutputSettled,
     DraftConsentRecorded,
@@ -153,6 +160,9 @@ impl EventKind {
             Self::DisputeOpened => "dispute_opened",
             Self::DisputeClosed => "dispute_closed",
             Self::ExternalRefundApplied => "external_refund_applied",
+            Self::HeldBackApplied => "held_back_applied",
+            Self::HeldBackReleased => "held_back_released",
+            Self::AccountReviewResolved => "account_review_resolved",
             Self::DisputeCorrected => "dispute_corrected",
             Self::InvalidOutputSettled => "invalid_output_settled",
             Self::DraftConsentRecorded => "draft_consent_recorded",
@@ -215,6 +225,14 @@ pub enum ChangeKind {
     ProcessorPaymentStateUpdate,
     FundingLotRefundUpdate,
     FundingLotDisputeUpdate,
+    /// Raises a review row for an external refund the available credit could not cover.
+    AccountReviewInsert,
+    /// Moves a review row toward resolved, or raises its shortfall when the same processor refund
+    /// grows (and reopens it).
+    AccountReviewUpdate,
+    /// Records one operator decision on a review row, by the caller's operation id (posted only
+    /// through `finance.resolve_account_review`).
+    AccountReviewResolutionInsert,
     ProviderAttemptOutcomeUpdate,
     DraftConsentInsert,
     DraftConsentUpdate,
@@ -229,7 +247,7 @@ pub enum ChangeKind {
 
 impl ChangeKind {
     /// Every kind, for the test that compares them with `finance.change_kind`.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 60] = [
         Self::KeyCreate,
         Self::PayerInsert,
         Self::FundingLotInsert,
@@ -277,6 +295,9 @@ impl ChangeKind {
         Self::ProcessorPaymentStateUpdate,
         Self::FundingLotRefundUpdate,
         Self::FundingLotDisputeUpdate,
+        Self::AccountReviewInsert,
+        Self::AccountReviewUpdate,
+        Self::AccountReviewResolutionInsert,
         Self::ProviderAttemptOutcomeUpdate,
         Self::DraftConsentInsert,
         Self::DraftConsentUpdate,
@@ -338,6 +359,9 @@ impl ChangeKind {
             Self::ProcessorPaymentStateUpdate => "processor_payment_state_update",
             Self::FundingLotRefundUpdate => "funding_lot_refund_update",
             Self::FundingLotDisputeUpdate => "funding_lot_dispute_update",
+            Self::AccountReviewInsert => "account_review_insert",
+            Self::AccountReviewUpdate => "account_review_update",
+            Self::AccountReviewResolutionInsert => "account_review_resolution_insert",
             Self::ProviderAttemptOutcomeUpdate => "provider_attempt_outcome_update",
             Self::DraftConsentInsert => "draft_consent_insert",
             Self::DraftConsentUpdate => "draft_consent_update",

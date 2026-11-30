@@ -22,6 +22,7 @@ use crate::{
 /// The whole page for the current model.
 pub fn view(model: &Model) -> Node {
     let is_operator_screen = matches!(model.screen, Screen::Admin(_));
+    let lang = copy::page_language(&model.screen, model.language);
     el("div")
         .class(if is_operator_screen {
             "shell shell-operator"
@@ -32,7 +33,7 @@ pub fn view(model: &Model) -> Node {
             el("a")
                 .class("skip")
                 .attr("href", "#main")
-                .text("Skip to content"),
+                .text(copy::auth(lang, copy::AuthText::SkipToContent)),
         )
         .child(top_bar(model))
         .child(
@@ -55,9 +56,9 @@ fn screen(model: &Model) -> Node {
         Screen::SignIn(form) => auth::sign_in(form, model),
         Screen::VerifyPending(screen) => auth::verify_pending(screen, model),
         Screen::VerifyConfirm(screen) => auth::verify_confirm(screen, model),
-        Screen::Forgot(form) => auth::forgot(form),
-        Screen::Reset(form) => auth::reset(form),
-        Screen::SignedOut => auth::signed_out(),
+        Screen::Forgot(form) => auth::forgot(form, model.language),
+        Screen::Reset(form) => auth::reset(form, model.language),
+        Screen::SignedOut => auth::signed_out(model.language),
         Screen::Dashboard(screen) => customer::dashboard(screen, model),
         Screen::AddCredit(form) => customer::add_credit(form),
         Screen::CreditReturn(screen) => customer::credit_return(screen),
@@ -91,48 +92,79 @@ fn screen(model: &Model) -> Node {
 
 fn top_bar(model: &Model) -> Node {
     let account = model.account();
+    let lang = copy::page_language(&model.screen, model.language);
+    let t = |text: copy::AuthText| copy::auth(lang, text);
     let desktop_nav = account_nav(model, "bar-nav bar-nav-desktop");
     let mobile_nav: Node = if account.is_some() {
         el("details")
             .class("bar-menu")
-            .child(el("summary").text("Menu"))
-            .child(account_nav(model, "bar-nav"))
+            .attr("data-df-key", model.route.name())
+            .child(
+                el("summary")
+                    .child(el("span").class("menu-open").text("Menu"))
+                    .child(el("span").class("menu-close").text("Close")),
+            )
+            .child(
+                el("div")
+                    .class("bar-menu-panel")
+                    .child(account_nav(model, "bar-nav"))
+                    .child(el("div").class("bar-menu-foot").child(button(
+                        "Sign out",
+                        Some(Intent::SignOut),
+                        ButtonKind::Quiet,
+                        false,
+                    ))),
+            )
             .into()
     } else {
         el("span").class("bar-menu").into()
     };
     let actions = match account {
-        Some(account) => el("div")
-            .class("bar-actions")
-            .child(
-                el("span").class("bar-who").text(
-                    account
-                        .display_name
-                        .clone()
-                        .unwrap_or_else(|| account.email.clone()),
-                ),
+        Some(account) => {
+            let who = account
+                .display_name
+                .clone()
+                .unwrap_or_else(|| account.email.clone());
+            el("div").class("bar-actions bar-actions-account").child(
+                el("details")
+                    .class("account-menu")
+                    .child(el("summary").class("account-menu-trigger").text(who))
+                    .child(
+                        el("div")
+                            .class("account-menu-panel")
+                            .child(
+                                el("p")
+                                    .class("account-menu-email")
+                                    .text(account.email.clone()),
+                            )
+                            .child(button(
+                                "Sign out",
+                                Some(Intent::SignOut),
+                                ButtonKind::Secondary,
+                                false,
+                            )),
+                    ),
             )
-            .child(button(
-                "Sign out",
-                Some(Intent::SignOut),
-                ButtonKind::Quiet,
-                false,
-            )),
+        }
         None => el("div")
             .class("bar-actions")
-            .child(link("Sign in", Route::SignIn, "bar-link"))
+            .child(link(t(copy::AuthText::SignIn), Route::SignIn, "bar-link"))
             .child(link(
-                "Create a free account",
+                t(copy::AuthText::CreateFreeAccount),
                 Route::SignUp,
                 "btn btn-gilt btn-small",
             )),
     };
-    el("header")
-        .class("bar")
+    let mut header = el("header").class("bar");
+    if lang != copy::Lang::En && account.is_some() {
+        // The account menu and links are not translated: they say so to a screen reader.
+        header = header.attr("lang", "en");
+    }
+    header
         .child(
             el("div")
                 .class("bar-inner")
-                .child(brand())
+                .child(brand(lang))
                 .child(desktop_nav)
                 .child(mobile_nav)
                 .child(actions),
@@ -144,13 +176,11 @@ fn account_nav(model: &Model, class: &str) -> Node {
     let mut nav = el("nav").class(class).attr("aria-label", "Account");
     if let Some(account) = model.account() {
         let items = [
-            ("Overview", Route::Dashboard),
-            ("Play sessions", Route::PlaySessions),
+            ("Your tables", Route::Dashboard),
+            (copy::PLAY_HISTORY_TITLE, Route::PlaySessions),
+            ("Credit", Route::Statements),
             ("Assets", Route::Assets),
-            ("Funds", Route::Funding),
-            ("Statements", Route::Statements),
-            ("Your account", Route::Settings),
-            ("Security", Route::Security),
+            ("Account", Route::Settings),
         ];
         for (label, route) in items {
             nav = nav.child(nav_link(label, route, &model.route));
@@ -166,11 +196,11 @@ fn account_nav(model: &Model, class: &str) -> Node {
     nav.into()
 }
 
-fn brand() -> Node {
+fn brand(lang: copy::Lang) -> Node {
     el("a")
         .class("mark")
         .attr("href", "/")
-        .attr("aria-label", "DungeonFlux home")
+        .attr("aria-label", copy::auth(lang, copy::AuthText::HomeLabel))
         .child(el("span").class("mark-dungeon").text("Dungeon"))
         .child(el("span").class("mark-flux").text("Flux"))
         .into()
@@ -196,8 +226,10 @@ fn nav_link(label: &str, route: Route, current: &Route) -> Node {
 fn same_section(link: &Route, current: &Route) -> bool {
     match (link, current) {
         (Route::Admin(_), Route::Admin(_)) => true,
-        (Route::Funding, Route::AddCredit | Route::CreditReturn { .. }) => true,
-        (Route::AddCredit, Route::CreditReturn { .. }) => true,
+        // Credit is one place: activity, adding credit, the payment return and table pace.
+        (Route::Statements, Route::Funding | Route::AddCredit | Route::CreditReturn { .. }) => true,
+        (Route::PlaySessions, Route::Share { .. }) => true,
+        (Route::Settings, Route::DeveloperTokens) => true,
         (Route::Dashboard, Route::Campaign { .. } | Route::Lobby { .. } | Route::Join { .. }) => {
             true
         }
@@ -241,6 +273,35 @@ fn notice(model: &Model) -> Node {
         .into()
 }
 
+/// The pages of the Credit section, so activity, adding credit and table pace read as one place.
+pub(crate) fn credit_tabs(current: &Route) -> Node {
+    let items = [
+        ("Activity", Route::Statements),
+        ("Add credit", Route::AddCredit),
+        (copy::SPENDING_LIMITS_TITLE, Route::Funding),
+    ];
+    el("nav")
+        .class("subnav")
+        .attr("aria-label", "Credit")
+        .children(items.into_iter().map(|(label, route)| {
+            let is_current = &route == current;
+            let mut anchor = el("a")
+                .class(if is_current {
+                    "subnav-link is-current"
+                } else {
+                    "subnav-link"
+                })
+                .attr("href", route.path())
+                .on_click(Intent::Go(route))
+                .text(label);
+            if is_current {
+                anchor = anchor.attr("aria-current", "page");
+            }
+            anchor.into()
+        }))
+        .into()
+}
+
 /// A link that the app handles without a page load.
 pub(crate) fn link(label: &str, route: Route, class: &str) -> Node {
     el("a")
@@ -274,11 +335,26 @@ impl ButtonKind {
 
 /// A `type=button` control with a click intent, or `type=submit` when `intent` is `None`.
 pub(crate) fn button(label: &str, intent: Option<Intent>, kind: ButtonKind, is_busy: bool) -> Node {
+    button_named(label, label, intent, kind, is_busy)
+}
+
+/// A button whose accessible name says more than its short visible label (a row of "Play" buttons
+/// each names its own adventure).
+pub(crate) fn button_named(
+    label: &str,
+    accessible_name: &str,
+    intent: Option<Intent>,
+    kind: ButtonKind,
+    is_busy: bool,
+) -> Node {
     let mut control = el("button")
         .class(kind.class())
         .attr("type", if intent.is_some() { "button" } else { "submit" })
         .flag("disabled", is_busy)
         .text(label);
+    if accessible_name != label {
+        control = control.attr("aria-label", accessible_name);
+    }
     if is_busy {
         control = control.attr("aria-busy", "true");
     }
@@ -286,6 +362,21 @@ pub(crate) fn button(label: &str, intent: Option<Intent>, kind: ButtonKind, is_b
         control = control.on_click(intent);
     }
     control.into()
+}
+
+/// A filter chip: pressed when it is the one in force, and it says so to assistive technology.
+pub(crate) fn toggle_button(label: &str, intent: Intent, is_pressed: bool) -> Node {
+    el("button")
+        .class(if is_pressed {
+            "btn btn-outline btn-small is-pressed"
+        } else {
+            "btn btn-outline btn-small"
+        })
+        .attr("type", "button")
+        .attr("aria-pressed", if is_pressed { "true" } else { "false" })
+        .on_click(intent)
+        .text(label)
+        .into()
 }
 
 /// The submit button: while sending it says so and cannot be pressed twice (the server still
@@ -318,6 +409,11 @@ pub(crate) fn page(title: &str, lede: Option<&str>) -> Element {
     titled_page("page", title, lede)
 }
 
+/// A short centred page for one form or one message (sign in, sign up, verify, reset).
+pub(crate) fn form_page(title: &str, lede: Option<&str>) -> Element {
+    titled_page("page is-form", title, lede)
+}
+
 /// A page whose content (tables, columns) uses the full width instead of the form measure.
 pub(crate) fn page_wide(title: &str, lede: Option<&str>) -> Element {
     titled_page("page is-wide", title, lede)
@@ -348,6 +444,7 @@ pub(crate) fn failed(error: ApiError) -> Node {
     let problem = copy::problem(error);
     el("div")
         .class("problem")
+        .attr("lang", "en")
         .attr("role", "alert")
         .child(el("p").class("problem-what").text(problem.what))
         .child(el("p").text(problem.fix))
@@ -391,8 +488,10 @@ pub(crate) fn error_summary(error: Option<ApiError>) -> Node {
         return el("div").class("error-slot").into();
     };
     let problem = copy::problem(error);
+    // Error words are English on every screen, so a translated page marks them as such.
     let mut summary = el("div")
         .class("error-summary")
+        .attr("lang", "en")
         .attr("role", "alert")
         .attr("tabindex", "-1")
         .attr("data-df-focus", "error-summary")
@@ -427,6 +526,8 @@ pub(crate) enum InputKind {
     Password,
     /// A dollar amount typed as text (`inputmode=decimal`).
     Dollars,
+    /// A calendar date chosen with the browser's date picker (`YYYY-MM-DD`).
+    Date,
 }
 
 /// A labelled input with an optional hint and its inline error.
@@ -463,6 +564,7 @@ pub(crate) fn text_field(spec: TextField<'_>, error: Option<ApiError>) -> Node {
         wrapper = wrapper.child(
             el("p")
                 .class("field-error")
+                .attr("lang", "en")
                 .attr("id", format!("{id}-error"))
                 .text(message),
         );
@@ -472,6 +574,7 @@ pub(crate) fn text_field(spec: TextField<'_>, error: Option<ApiError>) -> Node {
         InputKind::Email => ("email", None),
         InputKind::Password => ("password", None),
         InputKind::Dollars => ("text", Some("decimal")),
+        InputKind::Date => ("date", None),
     };
     let mut input = el("input")
         .attr("id", id)
@@ -523,6 +626,7 @@ pub(crate) fn checkbox(
         wrapper = wrapper.child(
             el("p")
                 .class("field-error")
+                .attr("lang", "en")
                 .attr("id", format!("{id}-error"))
                 .text(message),
         );
@@ -555,7 +659,12 @@ pub(crate) fn radio_group(
         .attr("id", field.name())
         .child(el("legend").text(legend));
     if let Some(message) = message {
-        set = set.child(el("p").class("field-error").text(message));
+        set = set.child(
+            el("p")
+                .class("field-error")
+                .attr("lang", "en")
+                .text(message),
+        );
     }
     for choice in choices {
         let id = format!("{}-{}", choice.field.name(), choice.value);
@@ -597,6 +706,15 @@ pub(crate) fn fact(label: &str, value: impl Into<String>) -> Node {
 
 pub(crate) fn facts(rows: Vec<Node>) -> Node {
     el("dl").class("facts").children(rows).into()
+}
+
+/// A neutral note (where something stands, what to expect): not a success, so no "Done".
+pub(crate) fn note_line(message: impl Into<String>) -> Node {
+    el("p")
+        .class("note")
+        .attr("role", "status")
+        .text(message)
+        .into()
 }
 
 pub(crate) fn status_line(message: impl Into<String>) -> Node {

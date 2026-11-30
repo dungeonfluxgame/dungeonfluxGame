@@ -118,6 +118,9 @@ impl BackendKind {
 enum TextAdapter {
     Responses(ResponsesTextBackend),
     Codex(CodexTextBackend),
+    /// The fixture host's judge (`DF_TEXT_BACKEND=fixture`).
+    #[cfg(feature = "dev-surfaces")]
+    Fixture(crate::fixture_host::judge::FixtureJudge),
     /// A script of answers, for the host's tests.
     #[cfg(test)]
     Scripted(Arc<df_ai::text_fixture::ScriptedBackend>),
@@ -153,6 +156,8 @@ impl TextBackend for HostTextBackend {
         match &self.adapter {
             TextAdapter::Responses(backend) => backend.complete(request).await,
             TextAdapter::Codex(backend) => backend.complete(request).await,
+            #[cfg(feature = "dev-surfaces")]
+            TextAdapter::Fixture(backend) => backend.complete(request).await,
             #[cfg(test)]
             TextAdapter::Scripted(backend) => backend.complete(request).await,
         }
@@ -164,6 +169,9 @@ impl TextBackend for HostTextBackend {
 pub enum BackendChoice {
     Responses(Option<ResponsesRoute>),
     Codex(Option<CodexRoute>),
+    /// The fixture host's judge, answering every request from its script or tape.
+    #[cfg(feature = "dev-surfaces")]
+    Fixture(Arc<crate::fixture_host::FixtureHost>),
     /// A script of answers and the model it is asked for, for the host's tests.
     #[cfg(test)]
     Scripted(Arc<df_ai::text_fixture::ScriptedBackend>, Option<String>),
@@ -185,6 +193,12 @@ impl BackendChoice {
                 }
             }))
         };
+        #[cfg(feature = "dev-surfaces")]
+        if environment::text(BACKEND_VARIABLE).as_deref() == Some(crate::fixture_host::BACKEND_NAME)
+            && let Some(host) = crate::fixture_host::installed()
+        {
+            return Self::Fixture(host);
+        }
         match environment::text(BACKEND_VARIABLE).as_deref() {
             Some("codex") => codex(),
             Some("responses") => responses(key),
@@ -204,6 +218,8 @@ impl BackendChoice {
                 model: Some(model.to_owned()),
                 ..route.clone()
             })),
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(host) => Self::Fixture(Arc::clone(host)),
             #[cfg(test)]
             Self::Scripted(script, _) => Self::Scripted(Arc::clone(script), Some(model.to_owned())),
         }
@@ -223,6 +239,8 @@ impl BackendChoice {
                 Some(model) => format!("codex:{model}"),
                 None => "codex".to_owned(),
             },
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(_) => "fixture".to_owned(),
             #[cfg(test)]
             Self::Scripted(_, model) => match model {
                 Some(model) => format!("scripted:{model}"),
@@ -235,6 +253,8 @@ impl BackendChoice {
         match self {
             Self::Responses(route) => route.is_some(),
             Self::Codex(route) => route.is_some(),
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(_) => true,
             #[cfg(test)]
             Self::Scripted(..) => true,
         }
@@ -244,6 +264,8 @@ impl BackendChoice {
         match self {
             Self::Responses(_) => BackendKind::Responses,
             Self::Codex(_) => BackendKind::Codex,
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(_) => BackendKind::Codex,
             #[cfg(test)]
             Self::Scripted(..) => BackendKind::Codex,
         }
@@ -259,6 +281,8 @@ impl BackendChoice {
                     .to_owned(),
             ),
             Self::Codex(route) => route.as_ref().and_then(|route| route.model.clone()),
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(_) => None,
             #[cfg(test)]
             Self::Scripted(_, model) => model.clone(),
         }
@@ -269,6 +293,8 @@ impl BackendChoice {
         match self {
             Self::Responses(_) => KEY_VARIABLES[1],
             Self::Codex(_) => codex_text::EXECUTABLE_VARIABLE,
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(_) => "",
             #[cfg(test)]
             Self::Scripted(..) => "",
         }
@@ -288,6 +314,8 @@ impl BackendChoice {
                 "no Codex executable: set {} to the signed-in codex.exe, or put codex on the path",
                 codex_text::EXECUTABLE_VARIABLE
             ),
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(_) => String::new(),
             #[cfg(test)]
             Self::Scripted(..) => String::new(),
         }
@@ -301,6 +329,10 @@ impl BackendChoice {
         let adapter = match self {
             Self::Responses(route) => TextAdapter::Responses(ResponsesTextBackend::new(route)),
             Self::Codex(route) => TextAdapter::Codex(CodexTextBackend::new(route, record)),
+            #[cfg(feature = "dev-surfaces")]
+            Self::Fixture(host) => {
+                TextAdapter::Fixture(crate::fixture_host::judge::FixtureJudge::new(host))
+            }
             #[cfg(test)]
             Self::Scripted(script, _) => TextAdapter::Scripted(script),
         };

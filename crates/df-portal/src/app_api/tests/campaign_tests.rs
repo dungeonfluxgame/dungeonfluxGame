@@ -1,6 +1,5 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
 
 use super::fixtures::{Browser, Harness, ORIGIN};
 use crate::app_api::{ids::hex, ports::Actor};
@@ -772,7 +771,6 @@ async fn lobbyfix_play_now_uses_defaults_once() {
         .json();
     assert_eq!(repeated["campaign_id"], view["campaign_id"]);
     assert_eq!(repeated["lobby"]["session_id"], view["lobby"]["session_id"]);
-    assert_eq!(view["game_unavailable"], true);
     // Without a quote the host has seen, the table opens and nothing is consented or started.
     assert_eq!(view["lobby"]["has_started"], false);
     let fresh_operation = host.operation().await;
@@ -783,7 +781,9 @@ async fn lobbyfix_play_now_uses_defaults_once() {
         )
         .await;
     assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
-    assert_eq!(seen.json()["lobby"]["has_started"], true);
+    // Play now only opens the table: the credit is approved and nothing starts.
+    assert_eq!(seen.json()["lobby"]["has_started"], false);
+    assert_eq!(seen.json()["lobby"]["start_blockers"], json!([]));
     let campaign = view["campaign_id"].as_str().unwrap();
     let settings = host
         .get(&format!("/app/api/campaigns/{campaign}/settings"))
@@ -929,7 +929,7 @@ async fn a_named_adventure_never_silently_resumes_another_open_table() {
 }
 
 #[tokio::test]
-async fn play_now_with_enough_credit_approves_it_and_starts_in_the_same_click() {
+async fn play_now_with_enough_credit_approves_it_and_only_opens_the_table() {
     use crate::app_api::{ids, ports::FinancePort};
     let harness = Harness::new().await;
     let mut host = harness.browser();
@@ -1007,7 +1007,10 @@ async fn play_now_with_enough_credit_approves_it_and_starts_in_the_same_click() 
     let first = host.post("/app/api/campaigns/play-now", &request).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     let view = first.json();
-    assert_eq!(view["lobby"]["has_started"], true, "{view}");
+    assert_eq!(
+        view["lobby"]["has_started"], false,
+        "Play now never starts: {view}"
+    );
     let session = ids::session(view["lobby"]["session_id"].as_str().unwrap()).unwrap();
     let approved = harness
         .ports
@@ -1036,7 +1039,7 @@ async fn play_now_with_enough_credit_approves_it_and_starts_in_the_same_click() 
 }
 
 #[tokio::test]
-async fn play_now_again_returns_to_the_running_table_instead_of_starting_another() {
+async fn play_now_again_returns_to_the_open_table_instead_of_opening_another() {
     use crate::app_api::{ids, ports::FinancePort};
     let harness = Harness::new().await;
     let mut host = harness.browser();
@@ -1058,7 +1061,7 @@ async fn play_now_again_returns_to_the_running_table_instead_of_starting_another
         )
         .await
         .json();
-    assert_eq!(first["lobby"]["has_started"], true, "{first}");
+    assert_eq!(first["lobby"]["has_started"], false, "{first}");
     let session = ids::session(first["lobby"]["session_id"].as_str().unwrap()).unwrap();
     let approved = harness
         .ports
@@ -1183,7 +1186,7 @@ async fn lobbyfix_membership_has_no_game_room_fields_or_input_routes() {
 }
 
 #[tokio::test]
-async fn lobbyfix_start_still_requires_host_authority_and_funding_but_no_hero_or_readiness() {
+async fn the_lobby_start_route_is_disabled_and_opens_nothing() {
     let harness = Harness::new().await;
     let (mut host, campaign) = host_with_campaign(&harness).await;
     let session = harness
@@ -1191,156 +1194,20 @@ async fn lobbyfix_start_still_requires_host_authority_and_funding_but_no_hero_or
         .campaigns
         .seed_lobby(crate::app_api::ids::campaign(&campaign).unwrap())
         .unwrap();
-    let invitation = invite(&mut host, &campaign, "player").await;
-    let mut player = harness.browser();
-    player.sign_up_verified("room-player@example.test").await;
-    accept(
-        &mut player,
-        Some(&token_of(invitation["link"].as_str().unwrap())),
-    )
-    .await;
     let path = format!("/app/api/sessions/{}/lobby/start", hex(session.as_bytes()));
-    let operation = player.operation().await;
-    assert_eq!(
-        player
-            .post(&path, &json!({"operation": operation}))
-            .await
-            .status,
-        StatusCode::FORBIDDEN
-    );
     let operation = host.operation().await;
-    let started = host.post(&path, &json!({"operation": operation})).await;
-    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
-    assert_eq!(started.json()["has_started"], true);
-    let launch_path = format!("/app/api/sessions/{}/game", hex(session.as_bytes()));
-    let waiting = host.get(&launch_path).await;
-    assert_eq!(waiting.status, StatusCode::OK, "{}", waiting.body);
-    let waiting = waiting.json();
-    assert_eq!(waiting["has_started"], true);
-    assert_eq!(waiting["launcher_url"], Value::Null);
-    assert!(!waiting.to_string().contains("DF_GAMEPLAY"));
-    let session_hex = hex(session.as_bytes());
-    let links = |display: &str| df_account_app::wire_campaign::GameLinks {
-        display_url: display.to_owned(),
-        player_url: format!("https://game.example.test/sessions/{session_hex}/player?room=ABCDEF"),
-        room_code: Some("ABCDEF".to_owned()),
-    };
-    // A link carrying credentials is never handed to the browser.
-    harness.ports.campaigns.seed_game_links(
-        session,
-        links("https://user:secret@game.example.test/display"),
-    );
-    assert_eq!(
-        player.get(&launch_path).await.json()["launcher_url"],
-        Value::Null
-    );
-    harness.ports.campaigns.seed_game_links(
-        session,
-        links(&format!(
-            "https://game.example.test/sessions/{session_hex}/display"
-        )),
-    );
-    let launcher = format!("https://launcher.example.test/sessions/{session_hex}");
-    harness
-        .ports
-        .campaigns
-        .seed_launcher_url(session, launcher.clone());
-    // Placed, but the account only ever hands off to the game launcher: it never carries the table
-    // or player links or the room code (planning/client-architecture.md "Game start flow").
-    let manager_view = host.get(&launch_path).await.json();
-    assert_eq!(manager_view["launcher_url"], launcher);
-    let opened = player.get(&launch_path).await.json();
-    let text = opened.to_string();
-    assert!(!text.contains("/display") && !text.contains("/player") && !text.contains("ABCDEF"));
-    // A plain member never receives the manager's launcher address.
-    assert_eq!(opened["launcher_url"], Value::Null);
-}
-
-#[test]
-fn a_configured_launcher_address_is_only_returned_to_a_session_manager() {
-    let address = "https://launcher.example.test";
-    assert_eq!(
-        crate::app_api::campaign::game_launcher_url(false, true, true, None, Some(address)),
-        None
-    );
-    assert_eq!(
-        crate::app_api::campaign::game_launcher_url(true, true, true, None, Some(address)),
-        Some(address.to_owned())
-    );
-    assert_eq!(
-        crate::app_api::campaign::game_launcher_url(true, false, true, None, Some(address)),
-        None
-    );
-    assert_eq!(
-        crate::app_api::campaign::game_launcher_url(true, true, false, None, Some(address)),
-        None
-    );
-    assert_eq!(
-        crate::app_api::campaign::game_launcher_url(
-            true,
-            true,
-            true,
-            Some("https://placed.example.test/session"),
-            Some(address),
-        ),
-        Some("https://placed.example.test/session".to_owned())
-    );
-    assert_eq!(
-        crate::app_api::campaign::game_launcher_url(
-            true,
-            true,
-            true,
-            Some("javascript:alert(1)"),
-            Some(address),
-        ),
-        None
-    );
-}
-
-#[test]
-fn game_unavailable_audits_repeat_only_when_the_reason_changes_or_a_minute_passes() {
-    let now = Instant::now();
-    let mut audits = crate::app_api::campaign::GameUnavailableAudits::new();
-    assert!(audits.should_record("session-a", "runtime_unavailable", now));
-    assert!(!audits.should_record(
-        "session-a",
-        "runtime_unavailable",
-        now + Duration::from_secs(59)
-    ));
-    assert!(audits.should_record(
-        "session-a",
-        "runtime_deadline",
-        now + Duration::from_secs(59)
-    ));
-    assert!(audits.should_record(
-        "session-a",
-        "runtime_deadline",
-        now + Duration::from_secs(119)
-    ));
-}
-
-#[test]
-fn game_unavailable_audit_memory_evicts_the_oldest_session_at_its_bound() {
-    let now = Instant::now();
-    let mut audits = crate::app_api::campaign::GameUnavailableAudits::new();
-    for index in 0..1_024 {
-        assert!(audits.should_record(
-            &format!("session-{index}"),
-            "placement_missing",
-            now + Duration::from_secs(index)
-        ));
-    }
-    assert!(audits.should_record(
-        "session-new",
-        "placement_missing",
-        now + Duration::from_secs(2_000)
-    ));
-    assert_eq!(audits.len(), 1_024);
-    assert!(audits.should_record(
-        "session-0",
-        "placement_missing",
-        now + Duration::from_secs(2_001)
-    ));
+    let refused = host.post(&path, &json!({"operation": operation})).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.json()["code"], "stale_form");
+    assert_eq!(refused.json()["reason"], "not_openable");
+    let lobby = host
+        .get(&format!(
+            "/app/api/sessions/{}/lobby",
+            hex(session.as_bytes())
+        ))
+        .await
+        .json();
+    assert_eq!(lobby["has_started"], false);
 }
 
 #[tokio::test]
@@ -1411,14 +1278,21 @@ async fn lobbyfix_a_co_host_cannot_bypass_sponsor_consent_or_read_the_sponsors_w
     assert_eq!(view["start_blockers"], json!(["funding_not_ready"]));
     assert_eq!(view["funding_note"], "waiting_for_sponsor");
     assert!(!view.to_string().contains("available_micro_dollars"));
+    // The delegated co-host cannot open the table on the sponsor's missing consent.
+    let table = co_host
+        .get(&format!("/app/api/sessions/{session}/game"))
+        .await
+        .json();
+    assert_eq!(table["offered_action"], Value::Null);
     let operation = co_host.operation().await;
-    assert_eq!(
-        co_host
-            .post(&format!("{path}/start"), &json!({"operation": operation}))
-            .await
-            .status,
-        StatusCode::FORBIDDEN
-    );
+    let refused = co_host
+        .post(
+            &format!("/app/api/sessions/{session}/open-table"),
+            &json!({"operation": operation, "revision": table["revision"]}),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert_eq!(refused.json()["reason"], "not_funded");
     assert_eq!(host.get(&path).await.json()["has_started"], false);
 }
 
@@ -1502,7 +1376,7 @@ async fn a_replacement_that_stopped_after_its_binding_finishes_on_the_identical_
 }
 
 #[tokio::test]
-async fn a_named_adventure_press_never_starts_a_consented_table() {
+async fn no_play_now_press_starts_a_consented_table() {
     use crate::app_api::ids;
     let harness = Harness::new().await;
     let mut host = harness.browser();
@@ -1546,19 +1420,19 @@ async fn a_named_adventure_press_never_starts_a_consented_table() {
     assert_eq!(card.status, StatusCode::OK, "{}", card.body);
     assert_eq!(card.json()["lobby"]["has_started"], false, "{}", card.body);
     assert!(ids::session(&session).is_ok());
-    // Play now's own press, carrying the quote it displayed, starts it.
+    // Play now's own press, carrying the quote it displayed, approves it and still starts nothing.
     let own_operation = host.operation().await;
-    let started = host
+    let pressed = host
         .post(
             "/app/api/campaigns/play-now",
             &json!({"operation": own_operation, "quote": seen_quote(&card.json())}),
         )
         .await;
     assert_eq!(
-        started.json()["lobby"]["has_started"],
-        true,
+        pressed.json()["lobby"]["has_started"],
+        false,
         "{}",
-        started.body
+        pressed.body
     );
 }
 

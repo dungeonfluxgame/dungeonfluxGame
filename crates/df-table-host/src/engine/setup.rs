@@ -152,9 +152,6 @@ pub enum EngineStartError {
     /// The commit store could not be opened (`RestoreError`): held by another process, corrupt,
     /// of an unsupported format or unavailable.
     Store(RestoreError),
-    /// The store holds a saved table, which this build cannot rebuild yet (#1957): it refuses to
-    /// start over it rather than discard it.
-    SavedTableUnsupported,
     /// The configuration is inconsistent.
     Config {
         detail: &'static str,
@@ -182,12 +179,11 @@ pub enum StartCause {
     SpoolDirectory,
     Spool,
     Store,
-    SavedTableUnsupported,
     Config,
 }
 
 impl StartCause {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 18] = [
         Self::Name,
         Self::Conversation,
         Self::Spec,
@@ -205,7 +201,6 @@ impl StartCause {
         Self::SpoolDirectory,
         Self::Spool,
         Self::Store,
-        Self::SavedTableUnsupported,
         Self::Config,
     ];
 
@@ -228,7 +223,6 @@ impl StartCause {
             Self::SpoolDirectory => "spool_directory",
             Self::Spool => "spool",
             Self::Store => "store",
-            Self::SavedTableUnsupported => "saved_table_unsupported",
             Self::Config => "config",
         }
     }
@@ -259,7 +253,6 @@ impl EngineStartError {
             Self::SpoolDirectory { .. } => StartCause::SpoolDirectory,
             Self::Spool(_) => StartCause::Spool,
             Self::Store(_) => StartCause::Store,
-            Self::SavedTableUnsupported => StartCause::SavedTableUnsupported,
             Self::Config { .. } => StartCause::Config,
         }
     }
@@ -296,10 +289,6 @@ impl fmt::Display for EngineStartError {
             ),
             Self::Spool(error) => write!(formatter, "the event spool cannot be opened: {error}"),
             Self::Store(error) => write!(formatter, "the commit store cannot be opened: {error}"),
-            Self::SavedTableUnsupported => formatter.write_str(
-                "the store holds a saved table, which this build cannot rebuild yet (#1957); it \
-                 starts only over an empty store",
-            ),
             Self::Config { detail } => write!(formatter, "the configuration is invalid: {detail}"),
         }
     }

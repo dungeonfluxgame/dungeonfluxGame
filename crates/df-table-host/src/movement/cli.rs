@@ -52,6 +52,7 @@ use crate::persona::{
 use crate::shown_scene::ShownSceneError;
 use crate::world::inventory::request::{InventoryReply, InventoryView};
 use crate::world::inventory::routes::path as inventory_path;
+use crate::world::names::{NameGiven, NamesGiven};
 use crate::world::request::{ArriveRequest, PlaceSet, WorldReply};
 use crate::world::routes::path as world_path;
 use crate::world::{InventoryItem, ShopStock};
@@ -1074,26 +1075,25 @@ pub(super) async fn arrive(port: u16, plate: &str, design: &SceneDesign) -> Stri
     }
 }
 
-/// The file of every name a resident has been given, one a line, kept across runs and hosts (each
-/// host's persona store is its own). Unset, only the stored personas' names are known.
-pub const NAMES_GIVEN_VARIABLE: &str = "DF_NAMES_GIVEN";
-
-/// The names already given: the stored personas' and the file's ([`NAMES_GIVEN_VARIABLE`]), each
-/// once; what cannot be read adds none.
+/// The names already given: the stored personas' and the names the campaign keeps
+/// (`world::names`, in the world document), each once; what cannot be read adds none.
 async fn used_names(port: u16) -> Vec<String> {
     let listed: Result<PersonaReply<Vec<PersonaSummary>>, DevError> =
         get_json(port, persona_path::PERSONA).await;
-    let given = match crate::environment::path(NAMES_GIVEN_VARIABLE) {
-        Some(file) => tokio::fs::read_to_string(file).await.unwrap_or_default(),
-        None => String::new(),
-    };
+    let given: Result<WorldReply<NamesGiven>, DevError> =
+        get_json(port, world_path::WORLD_NAMES).await;
+    let given = given
+        .ok()
+        .and_then(|reply| dev_client::reply_value(reply).ok())
+        .map(|given| given.names)
+        .unwrap_or_default();
     let mut names: Vec<String> = listed
         .ok()
         .and_then(|reply| dev_client::reply_value(reply).ok())
         .unwrap_or_default()
         .into_iter()
         .map(|summary| summary.display_name)
-        .chain(given.lines().map(str::to_owned))
+        .chain(given)
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .collect();
@@ -1102,28 +1102,28 @@ async fn used_names(port: u16) -> Vec<String> {
     names
 }
 
-/// Adds `name` to the names given ([`NAMES_GIVEN_VARIABLE`]); the line that says what came of it,
-/// none when the file is not set.
-async fn keep_name_given(name: &str) -> Option<String> {
-    use tokio::io::AsyncWriteExt;
-    let file = crate::environment::path(NAMES_GIVEN_VARIABLE)?;
-    let name = name.trim().replace(['\n', '\r'], " ");
-    let written = async {
-        if let Some(parent) = file.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let mut names = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&file)
-            .await?;
-        names.write_all(format!("{name}\n").as_bytes()).await
+/// Adds `name` to the names the campaign keeps; the line that says what came of it.
+async fn keep_name_given(port: u16, name: &str) -> String {
+    let request = NameGiven {
+        name: name.to_owned(),
+    };
+    let kept: Result<NameGiven, DevError> = match post_json::<_, WorldReply<NameGiven>>(
+        port,
+        world_path::WORLD_NAMES,
+        &request,
+    )
+    .await
+    {
+        Ok(reply) => dev_client::reply_value(reply),
+        Err(error) => Err(error),
+    };
+    match kept {
+        Ok(kept) => format!("PERSONA name_given chars={}", kept.name.chars().count()),
+        Err(error) => format!(
+            "PERSONA name_unkept chars={}: {error}",
+            name.chars().count()
+        ),
     }
-    .await;
-    Some(match written {
-        Ok(()) => format!("PERSONA name_given name={name}"),
-        Err(error) => format!("PERSONA name_unkept name={name}: {error}"),
-    })
 }
 
 /// The things of the active place as the world keeps them (ids, looks with their states, close-up
@@ -1211,10 +1211,8 @@ pub(super) async fn resident_persona(
                 ),
                 resident.id
             );
-            match keep_name_given(&persona.display_name).await {
-                Some(kept) => format!("{made}\n{kept}"),
-                None => made,
-            }
+            let kept = keep_name_given(port, &persona.display_name).await;
+            format!("{made}\n{kept}")
         }
         Ok(Generation::KeptExisting { .. }) => format!(
             concat!(

@@ -5,6 +5,7 @@ mod join;
 mod lobby;
 mod overview;
 mod play;
+mod qr;
 
 use super::ButtonKind;
 use crate::{
@@ -59,3 +60,5 @@ fn row_button(
 
 #[cfg(test)]
 mod campaign_tests;
+#[cfg(test)]
+mod play_tests;

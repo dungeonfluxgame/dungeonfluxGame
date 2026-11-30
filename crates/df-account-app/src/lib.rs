@@ -9,6 +9,8 @@
 //! token in JS-reachable storage (decision 28).
 #![forbid(unsafe_code)]
 
+#[cfg(any(test, target_arch = "wasm32"))]
+mod ack;
 pub mod api;
 pub mod copy;
 pub mod diagnostics;
@@ -16,6 +18,8 @@ pub mod entry;
 pub mod money;
 pub mod node;
 pub mod patch;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod poll_timer;
 pub mod route;
 pub mod state;
 pub mod view;

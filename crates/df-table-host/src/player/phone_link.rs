@@ -19,10 +19,10 @@ const QUIET_MODULES: usize = 4;
 /// How large the code is drawn on the PC's screen, in CSS pixels.
 const QR_DRAWN_PX: usize = 360;
 
-/// The SVG of a QR code of `text` (the host's one QR maker, `seat::room::qr_modules`), or why it
+/// The SVG of a QR code of `text` (the workspace's one QR maker, `df_qr::qr_modules`), or why it
 /// could not be made.
-pub(super) fn qr_svg(text: &str) -> Result<String, qrcode::types::QrError> {
-    let code = crate::seat::room::qr_modules(text)?;
+pub(super) fn qr_svg(text: &str) -> Result<String, df_qr::QrError> {
+    let code = df_qr::qr_modules(text)?;
     let size = usize::from(code.width) + 2 * QUIET_MODULES;
     let mut dark = String::new();
     for (column, row) in code.dark_cells() {

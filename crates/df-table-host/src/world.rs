@@ -3,8 +3,10 @@
 //!
 //! The bible is data: `<playground>/world/bible.json`, read fresh on every call, so a designer's
 //! edit needs no rebuild. A missing file is an empty bible; one that does not read or is not valid
-//! is a typed [`WorldError`]. The active place is `<playground>/world/state.json`
-//! (`{"place": "<id>"}`, or a place designed in play held whole, see `store`).
+//! is a typed [`WorldError`]. The active place is the world state of the campaign's world document
+//! (`world::document`, checkpointed with the table): `{"place": "<id>"}`, or a place designed in
+//! play held whole, see `store`. The inventories, memories, persona states and names given are
+//! parts of the same document, so two campaigns share none of them.
 //!
 //! `context_for_viewer` (keeper sees ask, tiers and floor; anyone else only the posted facts) and
 //! `context_for` (keeper level, for tools) are the seams between the persona prompts and the
@@ -29,16 +31,20 @@
 //! - `/dev/world/memory/..`: the standard memory of any number of owners (see `memory`).
 //! - `/dev/world/quests..`: the quests offered and taken (see `quest`).
 //! - `/dev/world/region`: the region the party is in (see `region`).
+//! - `/dev/world/names`: the names given to people in this campaign (see `names`).
 //!
 //! The dev CLI's `world` verbs are these routes.
 
+pub mod book;
 #[cfg(feature = "dev-surfaces")]
 pub mod cli;
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) mod cli;
+pub(crate) mod document;
 mod facts;
 pub mod inventory;
 pub mod memory;
+pub(crate) mod names;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -87,6 +93,8 @@ use df_content::world_bible::clamp_quote;
 
 use crate::state::AppState;
 
+#[cfg(test)]
+mod document_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod inventory_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
@@ -127,10 +135,10 @@ pub fn context_for_viewer(app: &AppState, pack_ids: &[String], viewer_id: &str) 
 }
 
 fn context(app: &AppState, pack_ids: &[String], viewer: Option<&str>) -> WorldContext {
-    let directory = store::world_directory(app);
+    let home = store::world_directory(app);
     let context = (|| {
-        let bible = store::read_bible(&directory)?;
-        let facts = store::read_active_place(&directory, &bible)?
+        let bible = store::read_bible(&home)?;
+        let facts = store::read_active_place(&home, &bible)?
             .map_or(serde_json::Value::Null, |place| {
                 facts::place_facts(&bible, &place, viewer)
             });
@@ -150,8 +158,8 @@ fn context(app: &AppState, pack_ids: &[String], viewer: Option<&str>) -> WorldCo
 /// The voice packs the bible offers, for a model to choose a character's communities from: the id
 /// and a one-line description of each, as JSON.
 pub fn available_packs(app: &AppState) -> Vec<serde_json::Value> {
-    let directory = store::world_directory(app);
-    match store::read_bible(&directory) {
+    let home = store::world_directory(app);
+    match store::read_bible(&home) {
         Ok(bible) => bible
             .voice_packs
             .iter()
@@ -227,18 +235,11 @@ pub async fn note_thing(
     label: &str,
     (text, name): (&str, Option<&str>),
 ) -> Result<String, WorldError> {
-    let directory = store::world_directory(app);
+    let home = store::world_directory(app);
     let (id_owned, label_owned) = (id.to_owned(), label.to_owned());
     let (text, name) = (text.to_owned(), name.map(str::to_owned));
     let noted = crate::blocking::run_blocking(
-        move || {
-            store::note_thing(
-                &directory,
-                &id_owned,
-                &label_owned,
-                (&text, name.as_deref()),
-            )
-        },
+        move || store::note_thing(&home, &id_owned, &label_owned, (&text, name.as_deref())),
         WorldError::Stopped,
     )
     .await;
@@ -262,12 +263,12 @@ async fn keep_things(
     things: Vec<df_content::world_bible::Thing>,
     replace: bool,
 ) -> Result<String, WorldError> {
-    let directory = store::world_directory(app);
+    let home = store::world_directory(app);
     let ids: Vec<String> = things.iter().map(|thing| thing.id.clone()).collect();
     let added = crate::blocking::run_blocking(
         move || {
-            let bible = store::read_bible(&directory)?;
-            store::add_things(&directory, &bible, things, replace)
+            let bible = store::read_bible(&home)?;
+            store::add_things(&home, &bible, things, replace)
         },
         WorldError::Stopped,
     )
@@ -290,10 +291,10 @@ async fn keep_things(
 /// its stalls sell (each once, in the bible's order), then the things in sight there; empty with no
 /// place, or when the bible cannot be had.
 pub fn place_items(app: &AppState) -> Vec<PlaceItem> {
-    let directory = store::world_directory(app);
+    let home = store::world_directory(app);
     let items = (|| {
-        let bible = store::read_bible(&directory)?;
-        let Some(place) = store::read_active_place(&directory, &bible)? else {
+        let bible = store::read_bible(&home)?;
+        let Some(place) = store::read_active_place(&home, &bible)? else {
             return Ok(Vec::new());
         };
         let mut items: Vec<PlaceItem> = Vec::new();
@@ -396,9 +397,8 @@ pub fn revisit_place(app: &AppState, id: &str) -> Result<Option<KeptPlace>, Worl
 /// The name of the active place (designed on arrival, or the bible's), or none with no place or
 /// when the bible cannot be had (written as `WORLD place_unavailable error=..`). Blocking.
 pub fn active_place_name(app: &AppState) -> Option<String> {
-    let directory = store::world_directory(app);
-    let place = store::read_bible(&directory)
-        .and_then(|bible| store::read_active_place(&directory, &bible));
+    let home = store::world_directory(app);
+    let place = store::read_bible(&home).and_then(|bible| store::read_active_place(&home, &bible));
     match place {
         Ok(place) => place.map(|place| place.name),
         Err(error) => {

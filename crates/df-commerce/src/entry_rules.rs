@@ -64,7 +64,7 @@ const MANUAL: &[AccountCode] = &[
 ];
 
 /// The allowlist of 17.6, in the order of the SQL seed.
-pub static RULES: [KindRule; 37] = [
+pub static RULES: [KindRule; 40] = [
     rule(
         EntryKind::TrialGrant,
         Some(StreamKind::Payer),
@@ -296,13 +296,18 @@ pub static RULES: [KindRule; 37] = [
         EntryKind::DisputeCorrection,
         Some(StreamKind::Payer),
         &[Clearing],
-        &[Available, ChargebackLoss],
+        &[Available, AccountCode::PurchasedHeldBack, ChargebackLoss],
         false,
     ),
     rule(
         EntryKind::DisputeLost,
         Some(StreamKind::Payer),
-        &[Frozen, RefundPayable, ChargebackLoss],
+        &[
+            Frozen,
+            RefundPayable,
+            AccountCode::PurchasedHeldBack,
+            ChargebackLoss,
+        ],
         &[Withheld, Available],
         false,
     ),
@@ -333,6 +338,27 @@ pub static RULES: [KindRule; 37] = [
         &[Available],
         &[Round],
         true,
+    ),
+    rule(
+        EntryKind::HeldBack,
+        Some(StreamKind::Payer),
+        &[Available],
+        &[AccountCode::PurchasedHeldBack],
+        false,
+    ),
+    rule(
+        EntryKind::HeldBackRelease,
+        Some(StreamKind::Payer),
+        &[AccountCode::PurchasedHeldBack],
+        &[Available],
+        false,
+    ),
+    rule(
+        EntryKind::HeldBackBackfill,
+        Some(StreamKind::Payer),
+        &[Available],
+        &[AccountCode::PurchasedHeldBack],
+        false,
     ),
     rule(
         EntryKind::SupplierExposureWriteOff,

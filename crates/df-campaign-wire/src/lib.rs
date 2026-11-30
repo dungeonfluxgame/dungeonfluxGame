@@ -8,6 +8,16 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod qr;
+pub mod table;
+
+pub use qr::{
+    QR_MOST_MODULES, QrModules, ROOM_CODE_ALPHABET, ROOM_CODE_CHARACTERS, is_room_code, room_code,
+};
+
+#[cfg(test)]
+mod table_tests;
+
 /// The content rating a campaign was created with.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

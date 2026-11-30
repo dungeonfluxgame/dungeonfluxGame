@@ -73,6 +73,9 @@ pub struct LotRow {
     pub refunded_micro_dollars: u64,
     pub charged_back_micro_dollars: u64,
     pub extinguished_micro_dollars: u64,
+    /// Credit still to be booked to held-back instead of available when this lot's table frees it
+    /// (an external refund larger than the available credit left it; #1974).
+    pub held_back_owed_micro_dollars: u64,
     pub created_at_ms: i64,
     pub revision: i64,
 }

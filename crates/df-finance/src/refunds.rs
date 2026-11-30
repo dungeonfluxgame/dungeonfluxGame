@@ -4,12 +4,16 @@
 
 use df_commerce::digest::business_key;
 use df_commerce::dispute::{
-    DisputeCloseRequest, DisputeOpenRequest, DisputeOutcome, plan_dispute_close, plan_dispute_open,
+    DisputeCloseRequest, DisputeOpenRequest, DisputeOutcome, DisputeRefusal, plan_dispute_close,
+    plan_dispute_open,
 };
 use df_commerce::finance_ids::{
     EntryId, EventId, LotId, OperationKey, PayerId, RefundId, RefundLotId,
 };
 use df_commerce::funding::LotState;
+use df_commerce::hold_back::{
+    AccountReviewRow, ReviewResolutionRequest, ReviewStatus, plan_review_resolution,
+};
 use df_commerce::ledger::CurrencyTag;
 use df_commerce::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
 use df_commerce::refund::{
@@ -19,10 +23,38 @@ use df_commerce::refund::{
 use serde_json::json;
 
 use crate::ports::{FencePort, MediaPort, MemberPort, RefundCall, RefundProcessor};
-use crate::service::{Committed, FinanceError, FinanceService};
+use crate::service::{Committed, FinanceError, FinanceService, bad_sql};
 use crate::wire::{
-    parse_dispute_snapshot, parse_refund_lot_snapshot, parse_refund_request_snapshot,
+    event_json, parse_dispute_snapshot, parse_refund_lot_snapshot, parse_refund_request_snapshot,
 };
+
+/// What an operator decides for one review row (see `FinanceService::resolve_account_review`).
+#[derive(Clone, Debug)]
+pub struct ReviewResolution {
+    /// The caller's operation id: a retry of the same decision with the same id applies once.
+    pub operation: OperationKey,
+    /// How much of the open shortfall the resolution covers.
+    pub covered_micro_dollars: u64,
+    /// How much held-back credit returns to the wallet; at most what is covered.
+    pub release_micro_dollars: u64,
+    /// The operator who decided.
+    pub actor_id: [u8; 16],
+    /// The support case the operator acts under.
+    pub case_ref: String,
+    /// The approver, when one is needed; never the operator.
+    pub approver_id: Option<[u8; 16]>,
+}
+
+/// What resolving a review did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReviewResolutionOutcome {
+    /// The decision was committed now.
+    Applied(Committed),
+    /// The same operation had already committed this decision; nothing was applied again.
+    Replayed,
+    /// The review was already fully resolved by another operation; nothing was applied.
+    AlreadyResolved,
+}
 
 /// What paying one refund lot concluded.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -328,6 +360,136 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         .await
     }
 
+    /// The review rows still open for a payer, oldest first: external refunds the available credit
+    /// could not cover, which an operator resolves with [`Self::resolve_account_review`].
+    pub async fn open_account_reviews(
+        &self,
+        payer: PayerId,
+    ) -> Result<Vec<AccountReviewRow>, FinanceError> {
+        let rows = self
+            .client
+            .query(
+                "SELECT processor, refund_ref, payer_account_id, lot_id, shortfall_micro_dollars, \
+                        resolved_micro_dollars, status, revision, raised_at_ms \
+                   FROM finance.account_review \
+                  WHERE payer_account_id = $1 AND status = 'open' \
+                  ORDER BY raised_at_ms, processor, refund_ref",
+                &[&&payer.as_bytes()[..]],
+            )
+            .await?;
+        rows.iter()
+            .map(|row| {
+                let id = |index: usize| -> Result<Vec<u8>, FinanceError> {
+                    Ok(row.try_get::<_, Vec<u8>>(index)?)
+                };
+                let amount = |index: usize| -> Result<u64, FinanceError> {
+                    u64::try_from(row.try_get::<_, i64>(index)?)
+                        .map_err(|_| bad_sql("negative review amount"))
+                };
+                let status: String = row.try_get(6)?;
+                Ok(AccountReviewRow {
+                    processor: row.try_get(0)?,
+                    refund_ref: row.try_get(1)?,
+                    payer: PayerId::from_slice(&id(2)?).ok_or_else(|| bad_sql("review payer"))?,
+                    lot: LotId::from_slice(&id(3)?).ok_or_else(|| bad_sql("review lot"))?,
+                    shortfall_micro_dollars: amount(4)?,
+                    resolved_micro_dollars: amount(5)?,
+                    status: ReviewStatus::from_label(&status)
+                        .ok_or_else(|| bad_sql("review status"))?,
+                    revision: row.try_get(7)?,
+                    raised_at_ms: row.try_get(8)?,
+                })
+            })
+            .collect()
+    }
+
+    /// An operator resolves part or all of one review row: releases held-back credit to the
+    /// wallet and stops owing the rest of the covered amount (`plan_review_resolution`), recording
+    /// the actor, the case and the operation. The service's connection must act as
+    /// `df_finance_operator`: the posting goes through `finance.resolve_account_review`, which no
+    /// other role may call, and the database refuses a resolution posted any other way (HB9).
+    /// A retry with the same operation after a lost acknowledgement answers `Replayed` and
+    /// applies nothing; the same operation with another decision is refused.
+    pub async fn resolve_account_review(
+        &mut self,
+        review: &AccountReviewRow,
+        resolution: ReviewResolution,
+    ) -> Result<ReviewResolutionOutcome, FinanceError> {
+        let request = ReviewResolutionRequest {
+            event_id: EventId::from_array(self.id()),
+            entry_id: EntryId::from_array(self.id()),
+            operation_id: resolution.operation,
+            processor: review.processor.clone(),
+            refund_ref: review.refund_ref.clone(),
+            covered_micro_dollars: resolution.covered_micro_dollars,
+            release_micro_dollars: resolution.release_micro_dollars,
+            actor_id: resolution.actor_id,
+            case_ref: resolution.case_ref,
+            approver_id: resolution.approver_id,
+            now_ms: self.clock.now_ms(),
+        };
+        let transaction = Self::start(&mut self.client).await?;
+        let document = Self::lock(
+            &transaction,
+            "dispute_open",
+            json!({
+                "lot": review.lot.hex(),
+                "processor": review.processor,
+                "dispute_ref": review.refund_ref,
+            }),
+        )
+        .await?;
+        let Some(snapshot) = parse_dispute_snapshot(&document)? else {
+            return Err(FinanceError::Stale);
+        };
+        // Under the review's lock, an operation that already committed is a replay: the state it
+        // left must not be resolved again.
+        if let Some(row) = transaction
+            .query_opt(
+                "SELECT processor, refund_ref, covered_micro_dollars, released_micro_dollars \
+                   FROM finance.account_review_resolution WHERE operation_id = $1",
+                &[&&request.operation_id.as_bytes()[..]],
+            )
+            .await?
+        {
+            let same = row.try_get::<_, String>(0)? == request.processor
+                && row.try_get::<_, String>(1)? == request.refund_ref
+                && u64::try_from(row.try_get::<_, i64>(2)?).ok()
+                    == Some(request.covered_micro_dollars)
+                && u64::try_from(row.try_get::<_, i64>(3)?).ok()
+                    == Some(request.release_micro_dollars);
+            transaction.rollback().await?;
+            return if same {
+                Ok(ReviewResolutionOutcome::Replayed)
+            } else {
+                Err(FinanceError::Dispute(DisputeRefusal::ResolutionConflict))
+            };
+        }
+        let Some(plan) =
+            plan_review_resolution(&snapshot, &request).map_err(FinanceError::Dispute)?
+        else {
+            transaction.rollback().await?;
+            return Ok(ReviewResolutionOutcome::AlreadyResolved);
+        };
+        let text = event_json(&plan).to_string();
+        let row = transaction
+            .query_one(
+                "SELECT finance.resolve_account_review($1::text::jsonb)::text",
+                &[&text],
+            )
+            .await?;
+        let document: String = row.try_get(0)?;
+        let result: serde_json::Value =
+            serde_json::from_str(&document).map_err(|error| bad_sql(&error.to_string()))?;
+        if result.get("replayed").and_then(serde_json::Value::as_bool) == Some(true) {
+            transaction.rollback().await?;
+            return Ok(ReviewResolutionOutcome::Replayed);
+        }
+        let committed = Self::committed(&plan, &result)?;
+        transaction.commit().await?;
+        Ok(ReviewResolutionOutcome::Applied(committed))
+    }
+
     /// 14.2: opens a dispute on one lot; only that lot's funds freeze (REF-03).
     pub async fn open_dispute(
         &mut self,
@@ -406,9 +568,10 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         lot: LotId,
         request: &df_commerce::external_refund::ExternalRefundRequest,
     ) -> Result<Option<Committed>, FinanceError> {
-        let key = business_key(
-            "external_refund",
-            &[request.processor.as_bytes(), request.refund_ref.as_bytes()],
+        let key = df_commerce::external_refund::booking_key(
+            &request.processor,
+            &request.refund_ref,
+            request.booked_before_micro_dollars,
         );
         let document = Self::lock(
             transaction,

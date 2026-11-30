@@ -656,8 +656,6 @@ done
 # The frame watch reads one `<speaker id> | <line>` per line said, on fd 4.
 WATCH_PID=""
 FRAMES_LOG=${FRAMES_LOG:-artifacts/tmp/market/frames.log}
-# Every name a resident was given, kept across runs and hosts, so new people get new names.
-export DF_NAMES_GIVEN=${DF_NAMES_GIVEN:-artifacts/names-given.txt}
 start_watch() { # log, persona watch options...
   WATCH_LOG=$1
   shift

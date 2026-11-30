@@ -93,7 +93,13 @@ fn diff_node(old: &Node, new: &Node, path: &mut Path, ops: &mut Vec<Op>) {
                 });
             }
         }
-        (Node::Element(before), Node::Element(after)) if before.tag == after.tag => {
+        // A changed `data-df-key` means "a different thing in the same place": rebuilt, so live state
+        // such as an open `details` does not carry over (the mobile menu closes on navigation).
+        (Node::Element(before), Node::Element(after))
+            if before.tag == after.tag
+                && attribute_value(before, "data-df-key")
+                    == attribute_value(after, "data-df-key") =>
+        {
             diff_element(before, after, path, ops);
         }
         _ => ops.push(Op::Replace {

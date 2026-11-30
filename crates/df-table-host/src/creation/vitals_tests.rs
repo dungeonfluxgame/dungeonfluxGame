@@ -320,6 +320,7 @@ fn gain_a_ruby(running: &Running, owner: &str) {
             price_cp: Some(5_000),
             why: "found".to_owned(),
         },
+        None,
     )
     .expect("gains a ruby");
 }

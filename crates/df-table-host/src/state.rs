@@ -226,6 +226,9 @@ pub struct AppState {
     /// The table's engine, set once when its routes start, so the phone's seat routes on either
     /// listener reach the same owner.
     engine: OnceLock<SharedEngine>,
+    /// The world of the campaign (the place, inventories, memories, persona states and names): the
+    /// committed document the readers take and the writers change through the owner (F2).
+    world: crate::world::book::WorldBook,
     /// The engine the host started before it listened (over a file store), waiting for the
     /// developer routes to take it; `None` when the routes start the engine themselves.
     #[cfg(feature = "dev-surfaces")]
@@ -283,6 +286,12 @@ impl AppState {
             party_strip_rest: SpeakerRest::default(),
             player_links: OnceLock::new(),
             engine: OnceLock::new(),
+            // A host that has not started an owner has no durable world: its changes are refused.
+            // The unit tests of the routes run without an owner and use the in-memory book.
+            #[cfg(not(test))]
+            world: crate::world::book::WorldBook::new(),
+            #[cfg(test)]
+            world: crate::world::book::WorldBook::in_memory(),
             #[cfg(feature = "dev-surfaces")]
             prestarted: Mutex::new(None),
             seats,
@@ -325,6 +334,11 @@ impl AppState {
         // The first call wins; a second router over the same state would start a second engine
         // that no phone should reach.
         let _ = self.engine.set(engine);
+    }
+
+    /// The world of the campaign: read its snapshot, change it with a delta (`WorldBook`).
+    pub(crate) fn world_book(&self) -> &crate::world::book::WorldBook {
+        &self.world
     }
 
     /// The running engine, or `EngineError` saying why there is none.

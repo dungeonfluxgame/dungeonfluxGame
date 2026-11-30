@@ -370,6 +370,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         let document: String = row.get(0);
         let result: Value =
             serde_json::from_str(&document).map_err(|error| bad_sql(&error.to_string()))?;
+        Self::committed(plan, &result)
+    }
+
+    /// What `finance.commit_event` answered for `plan`: its entries with their chain positions.
+    pub(crate) fn committed(plan: &FinancePlan, result: &Value) -> Result<Committed, FinanceError> {
         let entries = result
             .get("entries")
             .and_then(Value::as_array)

@@ -228,6 +228,7 @@ never go below zero (section 17.1).
 | 2120 | `purchased_allocated` | General | liability | credit | allocation, lot | yes |
 | 2130 | `purchased_reserved` | General | liability | credit | allocation, lot | yes |
 | 2140 | `purchased_frozen` | General | liability | credit | lot | yes |
+| 2160 | `purchased_held_back` | General | liability | credit | payer, lot | yes (freed credit kept back after an external refund, 14.4; never spendable) |
 | 2300 | `supplier_payable` | General | liability | credit | provider | no |
 | 2310 | `supplier_accrued_unconfirmed` | General | liability | credit | provider | no |
 | 2400 | `tax_payable` | General | liability | credit | jurisdiction | no |
@@ -1177,17 +1178,58 @@ when every key of it is zero, it has no open reservation share and no pending re
 happens in the credit and refund-return flows, which hold the payer lock. A deferred trigger checks
 every state change against the lot's balances (17.3).
 
-**External refund drain order** (a dashboard refund `R` the processor reports that is not one of our
-refund lots, 16.14). The recorded lot balances are reduced in this order, each step taking what it
-can: (1) `purchased_available`; (2) the unreserved `purchased_allocated` of the lot's allocations
-(the allocation's remaining authorization shrinks, the payer is told); (3) `purchased_reserved`
-(newest hold first; the hold shrinks, its settlement charges at most what remains, and the
-uncharged part of a delivered result is recorded as forgone revenue `refunded_externally` in
-`finance.forgone_revenue` rows, never charged to another payer); (4) the remainder, which was consumed, to `refunds_of_consumed_service` (contra
-revenue). A pending own `refund_payable` is not drained: the processor will refuse our refund if
-the charge has too little left, the refund lot then goes to `failed_review` (14.1), and the conservation
-equation (21.7) still holds because the external refund took the consumed part. A `Frozen` lot is
-drained from `purchased_frozen` first. The sum of the four steps is `R`.
+**External refund (owner decision 2026-11-30, #1974; this replaces the drain order the plan first
+listed).** A dashboard refund `R` the processor reports that is not one of our refund lots (16.14)
+takes only what is available: `purchased_available` of the lot (or `purchased_frozen` first on a
+`Frozen` lot) is reduced by `min(R, available)` and recorded on the lot as refunded. The rest,
+`R - available`, is the company's cost: it is debited to `refunds_of_consumed_service` (contra
+revenue) and never taken from allocated or reserved credit, because a game in progress is never cut
+off and a table keeps its funded pot. A pending own `refund_payable` is not drained: the processor
+will refuse our refund if the charge has too little left, the refund lot then goes to
+`failed_review` (14.1), and the conservation equation (21.7) still holds.
+
+The cash for that rest has already gone back to the payer, so the credit the table later frees is
+**kept back**, never returned to the spendable wallet. Each processor refund is booked under its own
+refund id; it records its rest on the lot (`held_back_owed_micro_dollars`, added to by each such
+refund) and raises one review row (`finance.account_review`, keyed by processor and refund id, reason
+`external_refund_over_available`, with the `shortfall`) in the same event; a later growth of the same
+refund raises that row's shortfall and reopens it, never a second row. The database refuses an
+external refund that absorbs cash without raising the owed amount and the review row by exactly that
+cash (equations HB7-HB8). The review row flags the account for an operator; it does not restrict the
+account or stop a table in play. A lot that already carried such a refund when the rule shipped is
+backfilled from the journal by the migration, as a journaled event of its own: the credit its table
+had already returned after the refund, while still unspent, moves to held-back, and the rest stays
+owed.
+
+Hold-back applies on **every path** that returns credit to a lot's `purchased_available`: a
+settlement, release, meter charge or company loss, an allocation release, an account-funded draft
+release, a dispute won thawing frozen funds, a customer credit, a refund returned to credit and a
+dispute correction. The database does it, not the flow: at the end of every `commit_event`, for each
+lot the transaction returned net credit to that still owes a hold-back, it posts a `held_back` entry
+(Dr `purchased_available{payer, lot}` / Cr `purchased_held_back{payer, lot}`, account 2160, a
+liability that is neither spendable nor refundable) of `min(credit the transaction returned and the
+sweep has not yet held, owed, available)` and lowers the owed amount by it, in the same transaction,
+so the credit is never spendable, not even for an instant. Equation HB1-HB3 ties each such posting to
+one lot, to the credit the same transaction returned (`finance.hold_back_mark`) and to the exact
+decrease of the owed amount, so a hand-made posting is refused. A lot whose available key an event
+credits must be in the flow's lock set, and the sweep's payer stream and keys join the event's own
+journal locks, taken in one sorted set after every row lock (payer, payment state, session, quote,
+allocation, lot, attempt-level rows, then streams and balances), so the sweep's posting waits on
+nothing the transaction does not already hold. The customer balance, a refund preview and every admission read `purchased_available` only, so held-back
+credit never shows as spendable; the reserve report counts it as a liability.
+
+Held-back credit leaves in two ways only. (1) An operator resolves a review row, with a support
+case, through `held_back_release` (Dr `purchased_held_back` / Cr `purchased_available`, actor
+operator, reason `held_back_released`): the resolution covers part or all of the open shortfall,
+releases up to what is held back, and stops owing the rest of what it covers (equations HB4-HB6).
+Every resolution, a zero-dollar one included, records its operator, case and amounts by the caller's
+operation id (`finance.account_review_resolution`), so a retry applies once, and posts only through
+`finance.resolve_account_review`, which only the operator role may execute (HB9). (2) A dispute loss
+consumes it after the frozen funds and the pending refunds and before anything is booked as the
+company's loss (`dispute_lost` may debit account 2160), so a lot charged back for its whole
+unrefunded amount holds nothing. A correction of that loss gives the held-back part back to
+held-back, never to the wallet, and a correction the loss's own parts cannot cover is refused rather
+than left unbooked.
 
 ### 14.5 Account closure (plan 9.9, B's closure path)
 
@@ -1225,8 +1267,8 @@ outgoing transfer proposals (D31, S1's side).
 **Forgone revenue** is not a supplier cost and is never in 5200. It is a report table
 (`finance.forgone_revenue`, no journal entry) with a closed reason: `meter_unfunded` (time that
 was provided but could not be charged because the holds were exhausted, 13.2) and
-`refunded_externally` (a delivered charge reduced by an external refund that drained its hold,
-14.4). The uncertain meter tail (`uncertain_meter_tail`) of round 0 is removed: F cannot measure
+`refunded_externally` (reserved for a delivered charge reduced by an external refund; an external
+refund no longer drains a hold, so nothing writes it, 14.4). The uncertain meter tail (`uncertain_meter_tail`) of round 0 is removed: F cannot measure
 it (13.2).
 
 ### 15.2 Route status, unpriced and unmetered routes (ruling (e), H6)
@@ -1407,7 +1449,12 @@ to frozen at the dispute).
 
 **16.14 External refund (dashboard refund of $5 on a lot with $3 unspent).** `external_refund`.
 G Dr `purchased_available{payer, lot}` 3, Dr `refunds_of_consumed_service` 2 / Cr clearing 5.
-Drain order (14.4): available, unreserved allocated, reserved, then consumed.
+Only available credit is taken (14.4); the lot now owes a hold-back of 2, and an
+`account_review` row with shortfall 2 is raised under the refund's id. When any path later returns
+credit to the lot's available key, `held_back`: G Dr `purchased_available{payer, lot}` 2 / Cr
+`purchased_held_back{payer, lot}` 2 (at most the credit returned; the rest stays spendable).
+Operator release, `held_back_release`: G Dr `purchased_held_back{payer, lot}` / Cr
+`purchased_available{payer, lot}`, under a support case.
 
 **16.15 Promotional expiry (only if `promotional.expiry_days` is ever set).** `promotional_expiry`.
 P Dr `promotional_available{payer, lot}` x / Cr `promotional_offset{source}` x.
@@ -1829,7 +1876,7 @@ rows it has just written or updated), and against the lines' dimensions:
 | E5 | `customer_credit` | the credit lines equal the change in `usage_event.reversed` and in the shares' `reversed`; the reclass lines equal the change in `reclassified` | credit one micro-dollar more |
 | E6 | `reservation`, `meter_hold` | the reserved credits equal `reservation.retail_maximum` and the sum of the shares' `held`; the exposure lines equal `provider_attempt.supplier_exposure` | exposure line differs from the attempt |
 | E7 | `allocation`, `allocation_release` | the amounts equal the change in `allocation.drawn` or `returned` | release more than recorded |
-| E8 | `purchase`, `external_refund` | the credit to `purchased_available` equals the lot's `original` (net of tax); an external refund equals the change in the payment state's refunded total, drained in the order of 14.4 | purchase amount differs from the payment state |
+| E8 | `purchase`, `external_refund` | the credit to `purchased_available` equals the lot's `original` (net of tax); an external refund equals the change in the payment state's refunded total, of which only available credit is taken (14.4) | purchase amount differs from the payment state |
 | E9 | `refund_requested`, `refund_paid`, `manual_refund_payout`, `refund_returned_to_credit` | the amounts equal the `refund_lot` principal (and tax) | pay a different amount |
 | E10 | `dispute_freeze`, `dispute_withheld`, `dispute_won`, `dispute_lost` | the withheld and fee amounts equal the `dispute` row; the frozen amounts equal the lot's available and unreserved allocated balances read under the lock; `dispute_lost` follows the order and non-negativity of 14.2 (`x1 + x2 + x3 = D`, `x3 >= 0`, release `= f - x1`; only `pending`, `failed_review`, `manual_pending` and `blocked_by_dispute` refund lots enter `x2`, never `unknown`, `paid`, `returned_to_credit` or `cancelled_dispute_lost` ones) | negative loss; skip the release line; count an `unknown` refund lot in `x2`; leave a `manual_pending` or `blocked_by_dispute` lot payable |
 

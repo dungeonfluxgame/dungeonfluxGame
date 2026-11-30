@@ -379,3 +379,63 @@ async fn an_unplaced_character_is_written_with_no_scene_and_a_placed_one_must_be
             .is_some()
     );
 }
+
+fn name_fit(collides_with: &str) -> Value {
+    json!({
+        "person_presents": "unclear", "name_suits": "either",
+        "collides_with": collides_with, "because": "read by meaning"
+    })
+}
+
+#[tokio::test]
+async fn whether_a_name_is_taken_is_the_judges_answer_by_id_never_a_comparison_of_text() {
+    // The name written is spelled exactly as a name taken, and the judge says no name taken is it:
+    // the persona stands. Code does not compare the two texts.
+    let host = scripted_host(vec![
+        persona_answer("She keeps a ledger.", "The ledger hides a page."),
+        name_fit("none"),
+    ])
+    .await;
+    let written = done(generate(&host, json!({"names_taken": ["Marta Venn"]})).await);
+    assert!(
+        matches!(written, Generation::Generated { .. }),
+        "{written:?}"
+    );
+    assert_eq!(
+        host.calls(),
+        2,
+        "the persona and the judge, no second persona"
+    );
+    let asked = host.facts_of(1);
+    assert_eq!(asked["names_taken"][0]["id"], "taken-0");
+
+    // The judge names the id of a name taken that is the name (spelled another way): the persona
+    // is written again with why.
+    let mut again = persona_answer("She keeps a ledger.", "The ledger hides a page.");
+    again["display_name"] = json!("Orla Venn");
+    let host = scripted_host(vec![
+        persona_answer("She keeps a ledger.", "The ledger hides a page."),
+        name_fit("taken-0"),
+        again,
+        name_fit("none"),
+    ])
+    .await;
+    let written = done(generate(&host, json!({"names_taken": ["marta  venn"]})).await);
+    let Generation::Generated { persona, .. } = written else {
+        panic!("{written:?}");
+    };
+    assert_eq!(persona.display_name, "Orla Venn");
+    assert_eq!(host.calls(), 4);
+
+    // An id the judge was not offered is not an answer: the name stands, and the line says so.
+    let host = scripted_host(vec![
+        persona_answer("She keeps a ledger.", "The ledger hides a page."),
+        name_fit("taken-9"),
+    ])
+    .await;
+    let written = done(generate(&host, json!({"names_taken": ["Someone Else"]})).await);
+    assert!(
+        matches!(written, Generation::Generated { .. }),
+        "{written:?}"
+    );
+}

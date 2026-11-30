@@ -1,17 +1,21 @@
-//! The bible and the active place, read from the playground's `world` folder.
+//! The bible and the active place: the bible is read from the playground's `world` folder, the
+//! active place from the world document of the campaign.
 //!
 //! The bible (`bible.json`) is read fresh on every call, so a designer's edit needs no rebuild and
 //! no restart. A missing bible is an empty one; a file that does not read or is not a valid bible
-//! is a typed error. The active place is `state.json`: `{"place": "<id>"}` for a place of the
-//! bible, or `{"place": "<id>", "designed": {<place>}}` for a place designed in play (a move's
-//! destination), which the state holds whole. It is written whole or not at all; a missing file
-//! is no active place.
+//! is a typed error. The designer's file is the one thing here that stays a file.
+//!
+//! The active place is `WorldState` of the world document (`world::document`), which the commit
+//! protocol checkpoints with the table: `{"place": "<id>"}` for a place of the bible, or
+//! `{"place": "<id>", "designed": {<place>}}` for a place designed in play (a move's destination),
+//! which the state holds whole. A read takes the last committed snapshot; a change is planned over
+//! it and committed whole or not at all, and a state with no place is no active place.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use df_content::world_bible::{Place, Thing, WorldBible, is_valid_id};
-use serde::{Deserialize, Serialize};
 
 use super::quest::QuestRecord;
 use super::region::Region;
@@ -19,60 +23,33 @@ use super::request::WorldError;
 use super::town::Town;
 use super::visited::Visited;
 use crate::blocking::WriteLock;
-use crate::dev_http::BodyError;
 use crate::io_cause::IoCause;
 use crate::state::AppState;
+use crate::world::book::WorldBook;
+use crate::world::document::{WorldDelta, WorldState};
 
-/// The folder of the bible under the playground's assets.
-pub const WORLD_DIRECTORY: &str = "world";
-const BIBLE_FILE: &str = "bible.json";
-const STATE_FILE: &str = "state.json";
-
-/// Held around every write of `state.json`.
+/// Held around every change of the state, so two changes never plan from the same snapshot.
 pub(super) static WORLD_WRITES: WriteLock = WriteLock::new();
 
-/// The stored state of the world.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorldState {
-    #[serde(default)]
-    place: Option<String>,
-    /// The active place when it was designed in play rather than written in the bible.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    designed: Option<Place>,
-    /// The town the party is in, kept while places designed in play follow one another in it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    town: Option<Town>,
-    /// The places designed in play that the party has been to, oldest first, until a place of the
-    /// bible is made the active one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    visited: Vec<Visited>,
-    /// Every place designed in play the party has been to, by id, as it stood when it was left
-    /// (things added, close-ups kept), so the party can go back to it; until a place of the bible
-    /// is made the active one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    kept: Vec<Place>,
-    /// The quests offered and taken (`quest`), oldest first; they stay across places and regions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    quests: Vec<QuestRecord>,
-    /// The region the party is in (`region`); none before any crossing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    region: Option<Region>,
-    /// What play has noted on things of the places designed in play (a door's state now, what a
-    /// sign reads, what is inside), by thing id and kind of note: a note of a kind replaces the one
-    /// before it, and each is told after the thing's own look (`read_active_place`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    notes: BTreeMap<String, BTreeMap<String, String>>,
+/// Where the world is kept: the designer's bible file (as the playground's files configure it)
+/// and the committed state.
+#[derive(Debug, Clone)]
+pub(super) struct WorldHome {
+    bible: PathBuf,
+    book: WorldBook,
 }
 
-/// The `world` folder of the host's playground.
-pub(super) fn world_directory(app: &AppState) -> PathBuf {
-    app.playground().files().assets().join(WORLD_DIRECTORY)
+/// The configured bible file of the host's playground and the world the state is committed in.
+pub(super) fn world_directory(app: &AppState) -> WorldHome {
+    WorldHome {
+        bible: app.playground().files().world_bible().to_path_buf(),
+        book: app.world_book().clone(),
+    }
 }
 
-/// The bible in `directory`, read now. A missing file is an empty bible.
-pub(super) fn read_bible(directory: &Path) -> Result<WorldBible, WorldError> {
-    let text = match std::fs::read_to_string(directory.join(BIBLE_FILE)) {
+/// The bible in the home's file, read now. A missing file is an empty bible.
+pub(super) fn read_bible(home: &WorldHome) -> Result<WorldBible, WorldError> {
+    let text = match std::fs::read_to_string(&home.bible) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(WorldBible::default());
@@ -86,42 +63,31 @@ pub(super) fn read_bible(directory: &Path) -> Result<WorldBible, WorldError> {
     WorldBible::from_json_str(&text).map_err(|cause| WorldError::BibleInvalid { cause })
 }
 
-/// The stored state in `directory`: the default when there is no state file.
-fn read_state(directory: &Path) -> Result<WorldState, WorldError> {
-    let text = match std::fs::read_to_string(directory.join(STATE_FILE)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(WorldState::default());
-        }
-        Err(error) => {
-            return Err(WorldError::StateUnreadable {
-                cause: IoCause::from_kind(error.kind()),
-            });
-        }
-    };
-    serde_json::from_str(&text).map_err(|error| WorldError::StateInvalid {
-        cause: BodyError::from_json(&error),
-    })
+/// The committed state: the default when nothing was ever committed.
+fn read_state(home: &WorldHome) -> Arc<WorldState> {
+    Arc::clone(&home.book.snapshot().place)
 }
 
-/// The id of the active place in `directory`: none when there is no state file, or it names none.
-pub(super) fn read_place(directory: &Path) -> Result<Option<String>, WorldError> {
-    Ok(read_state(directory)?
+/// The id of the active place: none when there is no state, or it names none.
+pub(super) fn read_place(home: &WorldHome) -> Result<Option<String>, WorldError> {
+    Ok(read_state(home)
         .place
+        .clone()
         .filter(|place| is_valid_id(place)))
 }
 
-/// The active place in `directory` as `bible` has it, or as it was designed in play: none when
-/// there is no active place, or the bible no longer holds it.
+/// The active place as `bible` has it, or as it was designed in play: none when there is no
+/// active place, or the bible no longer holds it.
 pub(super) fn read_active_place(
-    directory: &Path,
+    home: &WorldHome,
     bible: &WorldBible,
 ) -> Result<Option<Place>, WorldError> {
-    let state = read_state(directory)?;
-    Ok(match state.designed {
-        Some(designed) => Some(with_notes(designed, &state.notes)),
+    let state = read_state(home);
+    Ok(match &state.designed {
+        Some(designed) => Some(with_notes(designed.clone(), &state.notes)),
         None => state
             .place
+            .clone()
             .filter(|place| is_valid_id(place))
             .and_then(|id| bible.place(&id).cloned()),
     })
@@ -140,43 +106,70 @@ fn with_notes(mut place: Place, notes: &BTreeMap<String, BTreeMap<String, String
     place
 }
 
+/// Changes the state with `change` and commits it, whole or not at all: a refusal commits
+/// nothing, and a change that leaves the state as it was needs no commit.
+fn change_state<T>(
+    home: &WorldHome,
+    change: impl FnOnce(&mut WorldState) -> Result<T, WorldError>,
+) -> Result<T, WorldError> {
+    let _writing = WORLD_WRITES.lock();
+    let before = (*read_state(home)).clone();
+    let mut state = before.clone();
+    let value = change(&mut state)?;
+    keep_designed(&mut state);
+    if state != before {
+        home.book
+            .commit(WorldDelta::place(before, state))
+            .map_err(|cause| WorldError::NotSaved { cause })?;
+    }
+    Ok(value)
+}
+
+/// The active place designed in play is kept, as it stands now, to go back to.
+fn keep_designed(state: &mut WorldState) {
+    if let Some(designed) = &state.designed {
+        state.kept.retain(|place| place.id != designed.id);
+        if state.kept.len() >= crate::limits::MAXIMUM_KEPT_PLACES {
+            state.kept.remove(0);
+        }
+        state.kept.push(designed.clone());
+    }
+}
+
 /// Notes `text` on the thing `id` of the active place designed in play, as its note of kind
 /// `label` (replacing the one before), and names it `name` when given. Answers the place's id.
 pub(super) fn note_thing(
-    directory: &Path,
+    home: &WorldHome,
     id: &str,
     label: &str,
     (text, name): (&str, Option<&str>),
 ) -> Result<String, WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let mut state = read_state(directory)?;
-    let designed = state.designed.as_mut().ok_or(WorldError::NotDesigned)?;
-    let thing = designed
-        .things
-        .iter_mut()
-        .find(|thing| thing.id == id)
-        .ok_or_else(|| WorldError::UnknownThing { id: id.to_owned() })?;
-    if let Some(name) = name {
-        name.clone_into(&mut thing.name);
-    }
-    let place = designed.id.clone();
-    state
-        .notes
-        .entry(id.to_owned())
-        .or_default()
-        .insert(label.to_owned(), text.to_owned());
-    write_state_locked(directory, &state)?;
-    Ok(place)
+    change_state(home, |state| {
+        let designed = state.designed.as_mut().ok_or(WorldError::NotDesigned)?;
+        let thing = designed
+            .things
+            .iter_mut()
+            .find(|thing| thing.id == id)
+            .ok_or_else(|| WorldError::UnknownThing { id: id.to_owned() })?;
+        if let Some(name) = name {
+            name.clone_into(&mut thing.name);
+        }
+        let place = designed.id.clone();
+        state
+            .notes
+            .entry(id.to_owned())
+            .or_default()
+            .insert(label.to_owned(), text.to_owned());
+        Ok(place)
+    })
 }
 
 /// Makes the bible's `place` the active one (none for no place), whole or not at all. The quests
 /// taken stay with the world from one day to the next; the town, the places and the region end.
-pub(super) fn write_place(directory: &Path, place: Option<&str>) -> Result<(), WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let quests = read_state(directory)?.quests;
-    write_state_locked(
-        directory,
-        &WorldState {
+pub(super) fn write_place(home: &WorldHome, place: Option<&str>) -> Result<(), WorldError> {
+    change_state(home, |state| {
+        let quests = std::mem::take(&mut state.quests);
+        *state = WorldState {
             place: place.map(str::to_owned),
             designed: None,
             town: None,
@@ -185,151 +178,141 @@ pub(super) fn write_place(directory: &Path, place: Option<&str>) -> Result<(), W
             quests,
             region: None,
             notes: BTreeMap::new(),
-        },
-    )
+        };
+        Ok(())
+    })
 }
 
 /// Makes `designed`, a place designed in play, the active one, whole or not at all. The town the
 /// party is in stays, and `feature` (when the design gave one) is kept with the place.
 pub(super) fn write_designed(
-    directory: &Path,
+    home: &WorldHome,
     designed: Place,
     feature: Option<String>,
 ) -> Result<(), WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let before = read_state(directory)?;
-    let mut visited = before.visited;
-    if let Some(feature) = feature {
-        visited.push(Visited {
-            name: designed.name.clone(),
-            feature,
-        });
-    }
-    write_state_locked(
-        directory,
-        &WorldState {
+    change_state(home, |state| {
+        let mut visited = std::mem::take(&mut state.visited);
+        if let Some(feature) = feature {
+            visited.push(Visited {
+                name: designed.name.clone(),
+                feature,
+            });
+        }
+        *state = WorldState {
             place: Some(designed.id.clone()),
             designed: Some(designed),
-            town: before.town,
+            town: state.town.take(),
             visited,
-            kept: before.kept,
-            quests: before.quests,
-            region: before.region,
-            notes: before.notes,
-        },
-    )
+            kept: std::mem::take(&mut state.kept),
+            quests: std::mem::take(&mut state.quests),
+            region: state.region.take(),
+            notes: std::mem::take(&mut state.notes),
+        };
+        Ok(())
+    })
 }
 
 /// Makes the kept place designed in play `id` the active one again, as it was left, keeping the
 /// town and the places visited; `None` when no such place is kept.
-pub(super) fn revisit(directory: &Path, id: &str) -> Result<Option<Place>, WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let mut state = read_state(directory)?;
-    let Some(place) = state.kept.iter().find(|place| place.id == id).cloned() else {
-        return Ok(None);
-    };
-    state.place = Some(place.id.clone());
-    state.designed = Some(place.clone());
-    write_state_locked(directory, &state)?;
-    Ok(Some(place))
+pub(super) fn revisit(home: &WorldHome, id: &str) -> Result<Option<Place>, WorldError> {
+    change_state(home, |state| {
+        let Some(place) = state.kept.iter().find(|place| place.id == id).cloned() else {
+            return Ok(None);
+        };
+        state.place = Some(place.id.clone());
+        state.designed = Some(place.clone());
+        Ok(Some(place))
+    })
 }
 
 /// The places designed in play the party can go back to, oldest first: every kept one but the
 /// active place.
-pub(super) fn read_kept(directory: &Path) -> Result<Vec<Place>, WorldError> {
-    let state = read_state(directory)?;
+pub(super) fn read_kept(home: &WorldHome) -> Result<Vec<Place>, WorldError> {
+    let state = read_state(home);
     Ok(state
         .kept
-        .into_iter()
+        .iter()
         .filter(|place| state.place.as_deref() != Some(place.id.as_str()))
+        .cloned()
         .collect())
 }
 
 /// The places designed in play that the party has been to, oldest first.
-pub(super) fn read_visited(directory: &Path) -> Result<Vec<Visited>, WorldError> {
-    Ok(read_state(directory)?.visited)
+pub(super) fn read_visited(home: &WorldHome) -> Result<Vec<Visited>, WorldError> {
+    Ok(read_state(home).visited.clone())
 }
 
 /// The town the party is in, if there is one.
-pub(super) fn read_town(directory: &Path) -> Result<Option<Town>, WorldError> {
-    Ok(read_state(directory)?.town)
+pub(super) fn read_town(home: &WorldHome) -> Result<Option<Town>, WorldError> {
+    Ok(read_state(home).town.clone())
 }
 
 /// Keeps `town` as the one the party is in (none: the party is in no town), whole or not at all,
 /// and answers the town it replaced.
-pub(super) fn write_town(directory: &Path, town: Option<Town>) -> Result<Option<Town>, WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let mut state = read_state(directory)?;
-    let before = std::mem::replace(&mut state.town, town);
-    write_state_locked(directory, &state)?;
-    Ok(before)
+pub(super) fn write_town(home: &WorldHome, town: Option<Town>) -> Result<Option<Town>, WorldError> {
+    change_state(home, |state| Ok(std::mem::replace(&mut state.town, town)))
 }
 
 /// The quests of the world state, oldest first.
-pub(super) fn read_quests(directory: &Path) -> Result<Vec<QuestRecord>, WorldError> {
-    Ok(read_state(directory)?.quests)
+pub(super) fn read_quests(home: &WorldHome) -> Result<Vec<QuestRecord>, WorldError> {
+    Ok(read_state(home).quests.clone())
 }
 
 /// Changes the quests with `change`, whole or not at all: a refusal writes nothing. Answers the
 /// quests as written and what `change` answered.
 pub(super) fn write_quests<T>(
-    directory: &Path,
+    home: &WorldHome,
     change: impl FnOnce(&mut Vec<QuestRecord>) -> Result<T, WorldError>,
 ) -> Result<(Vec<QuestRecord>, T), WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let mut state = read_state(directory)?;
-    let answered = change(&mut state.quests)?;
-    write_state_locked(directory, &state)?;
-    Ok((state.quests, answered))
+    change_state(home, |state| {
+        let answered = change(&mut state.quests)?;
+        Ok((state.quests.clone(), answered))
+    })
 }
 
 /// The region the party is in, if any.
-pub(super) fn read_region(directory: &Path) -> Result<Option<Region>, WorldError> {
-    Ok(read_state(directory)?.region)
+pub(super) fn read_region(home: &WorldHome) -> Result<Option<Region>, WorldError> {
+    Ok(read_state(home).region.clone())
 }
 
 /// The party crosses into `region`: no place is active, and the town, the places visited and the
 /// places kept to go back to end with the land left; the quests stay. Answers the region left.
-pub(super) fn enter_region(directory: &Path, region: Region) -> Result<Option<Region>, WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let before = read_state(directory)?;
-    write_state_locked(
-        directory,
-        &WorldState {
+pub(super) fn enter_region(home: &WorldHome, region: Region) -> Result<Option<Region>, WorldError> {
+    change_state(home, |state| {
+        let left = state.region.take();
+        *state = WorldState {
             place: None,
             designed: None,
             town: None,
             visited: Vec::new(),
             kept: Vec::new(),
-            quests: before.quests,
+            quests: std::mem::take(&mut state.quests),
             region: Some(region),
             notes: BTreeMap::new(),
-        },
-    )?;
-    Ok(before.region)
+        };
+        Ok(left)
+    })
 }
 
 /// Keeps `picture` as the close-up of the thing `item` at the active place, which must be a place
 /// designed in play (a bible place is the designer's file, never written by the host).
 pub(super) fn keep_thing_picture(
-    directory: &Path,
+    home: &WorldHome,
     item: &str,
     picture: &str,
 ) -> Result<String, WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let mut state = read_state(directory)?;
-    let designed = state.designed.as_mut().ok_or(WorldError::NotDesigned)?;
-    let thing = designed
-        .things
-        .iter_mut()
-        .find(|thing| thing.id == item)
-        .ok_or_else(|| WorldError::UnknownThing {
-            id: item.to_owned(),
-        })?;
-    thing.picture = Some(picture.to_owned());
-    let place = designed.id.clone();
-    write_state_locked(directory, &state)?;
-    Ok(place)
+    change_state(home, |state| {
+        let designed = state.designed.as_mut().ok_or(WorldError::NotDesigned)?;
+        let thing = designed
+            .things
+            .iter_mut()
+            .find(|thing| thing.id == item)
+            .ok_or_else(|| WorldError::UnknownThing {
+                id: item.to_owned(),
+            })?;
+        thing.picture = Some(picture.to_owned());
+        Ok(designed.id.clone())
+    })
 }
 
 /// Adds `things` to the active place, which must be a place designed in play, after checking the
@@ -337,50 +320,31 @@ pub(super) fn keep_thing_picture(
 /// the place's things and the bible's items, a name and a look that say something). All of them
 /// are added, or none. Answers the place's id.
 pub(super) fn add_things(
-    directory: &Path,
+    home: &WorldHome,
     bible: &WorldBible,
     things: Vec<Thing>,
     replace: bool,
 ) -> Result<String, WorldError> {
-    let _writing = WORLD_WRITES.lock();
-    let mut state = read_state(directory)?;
-    let designed = state.designed.as_mut().ok_or(WorldError::NotDesigned)?;
-    // Put again under its own id (`replace`), a thing is that thing as it is now (what it reads):
-    // it replaces the one kept, never a second thing with the same id. Added, a thing the place
-    // has already is refused by the place's check.
-    for mut thing in things {
-        match designed.things.iter_mut().find(|kept| kept.id == thing.id) {
-            Some(kept) if replace => {
-                // Its close-up kept stays with it.
-                if thing.picture.is_none() {
-                    thing.picture = kept.picture.take();
+    change_state(home, |state| {
+        let designed = state.designed.as_mut().ok_or(WorldError::NotDesigned)?;
+        // Put again under its own id (`replace`), a thing is that thing as it is now (what it
+        // reads): it replaces the one kept, never a second thing with the same id. Added, a thing
+        // the place has already is refused by the place's check.
+        for mut thing in things {
+            match designed.things.iter_mut().find(|kept| kept.id == thing.id) {
+                Some(kept) if replace => {
+                    // Its close-up kept stays with it.
+                    if thing.picture.is_none() {
+                        thing.picture = kept.picture.take();
+                    }
+                    *kept = thing;
                 }
-                *kept = thing;
+                _ => designed.things.push(thing),
             }
-            _ => designed.things.push(thing),
         }
-    }
-    bible
-        .check_place(designed)
-        .map_err(|cause| WorldError::PlaceInvalid { cause })?;
-    let place = designed.id.clone();
-    write_state_locked(directory, &state)?;
-    Ok(place)
-}
-
-fn write_state_locked(directory: &Path, state: &WorldState) -> Result<(), WorldError> {
-    let unwritable = |cause| WorldError::StateUnwritable { cause };
-    // The active place designed in play is kept, as it stands now, to go back to.
-    let mut state = state.clone();
-    if let Some(designed) = &state.designed {
-        state.kept.retain(|place| place.id != designed.id);
-        if state.kept.len() >= crate::limits::MAXIMUM_KEPT_PLACES {
-            state.kept.remove(0);
-        }
-        state.kept.push(designed.clone());
-    }
-    let text =
-        serde_json::to_string_pretty(&state).map_err(|_| unwritable(IoCause::InvalidData))?;
-    crate::atomic_file::write_atomically(directory, STATE_FILE, text.as_bytes())
-        .map_err(|error| unwritable(IoCause::from_kind(error.kind())))
+        bible
+            .check_place(designed)
+            .map_err(|cause| WorldError::PlaceInvalid { cause })?;
+        Ok(designed.id.clone())
+    })
 }

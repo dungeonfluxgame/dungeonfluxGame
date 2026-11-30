@@ -3,8 +3,8 @@
 use df_account_app::{
     wire::PlaySessionsView,
     wire_campaign::{
-        CampaignDraft, CampaignOverview, CampaignRole, DashboardView, InvitationCreated,
-        InvitationKind, InvitePreview, JoinRequested, LobbyView,
+        CampaignDraft, CampaignOverview, CampaignRole, DashboardView, FundingState,
+        InvitationCreated, InvitationKind, InvitePreview, JoinRequested, LobbyView,
     },
 };
 use df_campaign::{
@@ -20,6 +20,9 @@ pub(crate) struct Campaigns<
     service: CampaignService<Owners>,
     sessions: crate::campaign_sessions::Sessions,
     storage: S,
+    /// The ledger, for what each played session cost the account. Set once at composition
+    /// ([`Campaigns::connect_finance`]).
+    finance: std::sync::OnceLock<crate::finance::Finance>,
 }
 struct Owners;
 
@@ -31,7 +34,128 @@ impl ServicePorts for Owners {
     type Time = df_campaign::clock::SystemClock;
 }
 
+/// How many sessions one page of the play history holds.
+const PLAY_HISTORY_PAGE: i64 = 50;
+
+/// The most campaigns the spending page lists, most recently active first. An account is a member
+/// of far fewer than this; the bound keeps the read and the page small however many it were.
+const FUNDING_TARGET_LIMIT: i64 = 500;
+
 impl<S: crate::campaign_media::CampaignStorage> Campaigns<S> {
+    /// Gives the adapter the ledger it reads session spend from. Called once at composition; a
+    /// second call changes nothing.
+    pub(crate) fn connect_finance(&self, finance: crate::finance::Finance) {
+        let _ = self.finance.set(finance);
+    }
+
+    /// The name and table pace of each of `campaigns` that exists, for the credit pages.
+    pub(crate) async fn campaign_labels(
+        &self,
+        campaigns: &[CampaignId],
+    ) -> PortResult<Vec<crate::campaign_sessions::CampaignLabel>> {
+        self.sessions
+            .campaign_labels(campaigns)
+            .await
+            .map_err(|_| PortError::Unavailable)
+    }
+
+    /// Changes the table pace of a campaign the account hosts and keeps every other setting as it
+    /// is. A custom pace keeps the campaign's session ceiling when that covers the hour, and
+    /// otherwise raises it to one hour, so the settings stay valid. The write carries the revision
+    /// the settings were read at: a campaign changed meanwhile is a stale-revision refusal, never
+    /// overwritten.
+    pub(crate) async fn set_table_pace(
+        &self,
+        account: AccountId,
+        campaign: CampaignId,
+        spend_preset: df_campaign::draft::SpendPreset,
+        custom_hourly_micro_dollars: Option<u64>,
+        operation: OperationId,
+    ) -> PortResult<()> {
+        use crate::campaign_sessions::PaceOperation;
+        // An operation is applied once: a retry of an applied change answers as it did, and one
+        // that a later change has superseded is never applied over it.
+        let custom_hourly = custom_hourly_micro_dollars
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| PortError::Refused(df_account_app::wire::Refusal::CeilingOutOfRange))?;
+        match self
+            .sessions
+            .begin_pace_operation(
+                account,
+                operation,
+                campaign,
+                spend_preset.text(),
+                custom_hourly,
+            )
+            .await
+            .map_err(|_| PortError::Unavailable)?
+        {
+            PaceOperation::Applied | PaceOperation::Superseded => return Ok(()),
+            PaceOperation::Conflict => return Err(PortError::OPERATION_REUSED),
+            PaceOperation::New | PaceOperation::Retry => {}
+        }
+        let result = self
+            .apply_table_pace(account, campaign, spend_preset, custom_hourly_micro_dollars)
+            .await;
+        // A refused change is forgotten so the operation can be asked again; one whose outcome is
+        // unknown stays started and is applied again by the retry.
+        if result != Err(PortError::UnknownOutcome) {
+            let _ = self
+                .sessions
+                .finish_pace_operation(account, operation, result.is_ok())
+                .await;
+        }
+        result
+    }
+
+    async fn apply_table_pace(
+        &self,
+        account: AccountId,
+        campaign: CampaignId,
+        spend_preset: df_campaign::draft::SpendPreset,
+        custom_hourly_micro_dollars: Option<u64>,
+    ) -> PortResult<()> {
+        let view = self
+            .service
+            .overview(account, campaign)
+            .await
+            .map_err(failure)?;
+        if !view.can_edit_settings {
+            return Err(PortError::Forbidden);
+        }
+        let session_ceiling_micro_dollars = custom_hourly_micro_dollars.map(|hourly| {
+            view.settings
+                .session_ceiling_micro_dollars
+                .unwrap_or(0)
+                .max(hourly)
+        });
+        let update = df_campaign::draft::SettingsUpdate {
+            expected_revision: Some(view.campaign.revision),
+            name: view.campaign.name,
+            content_rating: view.campaign.content_rating,
+            seat_count: view.campaign.seat_count,
+            room_codes: view.campaign.room_codes,
+            default_co_host_delegations: view.campaign.default_co_host_delegations,
+            settings: df_campaign::draft::CampaignSettings {
+                spend_preset,
+                custom_hourly_micro_dollars,
+                session_ceiling_micro_dollars,
+                ..view.settings
+            },
+        };
+        self.service
+            .update_settings(account, campaign, update)
+            .await
+            .map_err(|error| match error {
+                // Someone changed the campaign since this page read it: say so, change nothing.
+                df_campaign::errors::Failure::Refused(
+                    df_campaign::errors::Refusal::StaleRevision,
+                ) => PortError::STALE_REVISION,
+                other => failure(other),
+            })
+    }
+
     async fn campaign_of(&self, session: SessionId) -> PortResult<CampaignId> {
         self.sessions
             .session(session)
@@ -39,6 +163,42 @@ impl<S: crate::campaign_media::CampaignStorage> Campaigns<S> {
             .map_err(|_| PortError::Unavailable)?
             .map(|facts| facts.campaign)
             .ok_or(PortError::NotFound)
+    }
+
+    /// The narrow read behind the session page: the campaign's name, how far the session has got,
+    /// whether this person may open and start tables now and, while the session still needs it,
+    /// the host's funding. One membership read, one campaign read, one session read and one
+    /// funding read (`CampaignService::table_scope`); nothing of the lobby and no roster
+    /// profiles, so an unrelated blocker never hides a table that ended.
+    pub(crate) async fn table_scope(
+        &self,
+        who: &Actor,
+        session: SessionId,
+    ) -> PortResult<(TableScope, FundingState)> {
+        let rows = self
+            .service
+            .table_scope(who.account, session)
+            .await
+            .map_err(failure)?;
+        Ok((
+            TableScope {
+                campaign_name: rows.campaign_name,
+                phase: match rows.phase {
+                    SessionPhase::Lobby => TablePhase::Lobby,
+                    SessionPhase::PreparingFundingClosed | SessionPhase::PreparingFundingOpen => {
+                        TablePhase::Preparing
+                    }
+                    SessionPhase::Playing => TablePhase::Playing,
+                    SessionPhase::Ended => TablePhase::Ended,
+                },
+                can_manage: rows.can_start,
+                poll_seconds: df_campaign::config::Tunables::default().feed_poll_seconds,
+            },
+            match rows.funding_ready {
+                Some(false) => FundingState::ConsentNeeded,
+                Some(true) | None => FundingState::Ready,
+            },
+        ))
     }
 
     pub(crate) fn new(
@@ -65,6 +225,7 @@ impl<S: crate::campaign_media::CampaignStorage> Campaigns<S> {
             ),
             sessions,
             storage,
+            finance: std::sync::OnceLock::new(),
         }
     }
 }
@@ -313,18 +474,87 @@ impl<S: crate::campaign_media::CampaignStorage> CampaignDirectory for Campaigns<
 
     async fn play_sessions(
         &self,
-        _account: AccountId,
-        _cursor: Option<&str>,
+        account: AccountId,
+        cursor: Option<&str>,
     ) -> PortResult<PlaySessionsView> {
-        crate::ports::unavailable("S1")
+        let after = cursor
+            .map(|text| {
+                let (at, session) = text.split_once('.').ok_or(PortError::NotFound)?;
+                Ok::<_, PortError>((
+                    at.parse::<i64>().map_err(|_| PortError::NotFound)?,
+                    SessionId::from_hex(session).map_err(|_| PortError::NotFound)?,
+                ))
+            })
+            .transpose()?;
+        let mut played = self
+            .sessions
+            .played_sessions(account, after, PLAY_HISTORY_PAGE + 1)
+            .await
+            .map_err(|_| PortError::Unavailable)?;
+        let has_more = played.len() > PLAY_HISTORY_PAGE as usize;
+        played.truncate(PLAY_HISTORY_PAGE as usize);
+        let next_cursor = has_more
+            .then(|| played.last())
+            .flatten()
+            .map(|last| format!("{}.{}", last.started_at_ms, hex(last.session.as_bytes())));
+        let now_ms = self.service.now_ms();
+        let spends = self
+            .finance
+            .get()
+            .ok_or(PortError::Unavailable)?
+            .session_spends(
+                account,
+                &played.iter().map(|row| row.session).collect::<Vec<_>>(),
+            )
+            .await?;
+        Ok(PlaySessionsView {
+            sessions: played
+                .into_iter()
+                .map(|row| {
+                    let started = u64::try_from(row.started_at_ms).unwrap_or(0);
+                    let ended = row.ended_at_ms.and_then(|at| u64::try_from(at).ok());
+                    Ok(df_account_app::wire::PlaySessionRow {
+                        session_id: hex(row.session.as_bytes()),
+                        campaign_id: hex(row.campaign.as_bytes()),
+                        campaign_name: row.campaign_name,
+                        started_at_ms: started,
+                        ended_at_ms: ended,
+                        duration_seconds: ended.unwrap_or(now_ms).saturating_sub(started) / 1000,
+                        players: u32::try_from(row.players).map_err(|_| PortError::Unavailable)?,
+                        spent_micro_dollars: spends
+                            .iter()
+                            .find(|(session, _)| *session == row.session)
+                            .map_or(0, |(_, spent)| *spent),
+                    })
+                })
+                .collect::<PortResult<Vec<_>>>()?,
+            next_cursor,
+        })
     }
 
-    async fn funding_targets(&self, _account: AccountId) -> PortResult<Vec<FundingTarget>> {
-        crate::ports::unavailable("S1")
+    async fn funding_targets(&self, account: AccountId) -> PortResult<Vec<FundingTarget>> {
+        // One read for the campaigns and their open tables, not the dashboard's capped list:
+        // every campaign the account belongs to has its spending controls, up to the bound.
+        Ok(self
+            .sessions
+            .funding_campaigns(account, FUNDING_TARGET_LIMIT)
+            .await
+            .map_err(|_| PortError::Unavailable)?
+            .into_iter()
+            .map(|campaign| FundingTarget {
+                campaign: campaign.campaign,
+                name: campaign.name,
+                can_choose_pace: campaign.is_host,
+                live_session: campaign.live_session,
+            })
+            .collect())
     }
 
-    async fn closure_blockers(&self, _account: AccountId) -> PortResult<Vec<String>> {
-        crate::ports::unavailable("S1")
+    async fn closure_blockers(&self, account: AccountId) -> PortResult<Vec<String>> {
+        self.sessions
+            .hosted_campaign_names(account)
+            .await
+            .map_err(|_| PortError::Unavailable)
     }
 
     async fn campaign(&self, who: &Actor, campaign: CampaignId) -> PortResult<CampaignOverview> {
@@ -435,6 +665,30 @@ impl<S: crate::campaign_media::CampaignStorage> CampaignDirectory for Campaigns<
     }
 
     async fn lobby(&self, who: &Actor, session: SessionId) -> PortResult<LobbyView> {
+        let facts = self
+            .sessions
+            .session(session)
+            .await
+            .map_err(|_| PortError::Unavailable)?
+            .ok_or(PortError::NotFound)?;
+        if facts.phase == SessionPhase::Ended {
+            // An ended session has nothing to show but that it ended: no lobby rows, no funding.
+            let (scope, _) = self.table_scope(who, session).await?;
+            let campaign = facts.campaign;
+            return Ok(LobbyView {
+                session_id: hex(session.as_bytes()),
+                campaign_id: hex(campaign.as_bytes()),
+                campaign_name: scope.campaign_name,
+                can_manage: false,
+                start_blockers: vec![
+                    df_account_app::wire_campaign::StartBlocker::SessionNotInLobby,
+                ],
+                members: Vec::new(),
+                funding_note: df_account_app::wire_campaign::FundingNote::NoChargeUntilHostStarts,
+                has_started: false,
+                poll_seconds: scope.poll_seconds,
+            });
+        }
         let campaign = self.campaign_of(session).await?;
         super::campaign_views::lobby(
             self.service
@@ -442,15 +696,6 @@ impl<S: crate::campaign_media::CampaignStorage> CampaignDirectory for Campaigns<
                 .await
                 .map_err(failure)?,
         )
-    }
-
-    async fn start_session(&self, who: &Actor, session: SessionId) -> PortResult<LobbyView> {
-        let campaign = self.campaign_of(session).await?;
-        self.service
-            .start_session(who.account, campaign, session)
-            .await
-            .map_err(failure)?;
-        self.lobby(who, session).await
     }
 
     async fn join_preview(&self, _token: &str) -> PortResult<InvitePreview> {

@@ -87,6 +87,7 @@ mod tests {
                 dev_sign_in: None,
                 account: signed_in.then(|| AccountView {
                     email: "google@example.test".to_owned(),
+                    id: "00ab".to_owned(),
                     display_name: None,
                     is_verified: true,
                     operator: None,

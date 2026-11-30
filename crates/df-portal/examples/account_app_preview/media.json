@@ -1,0 +1,11 @@
+{
+  "schema": "dungeonflux.preview-media/1",
+  "note": "Which of the public site's own files stands in for each seeded asset. Paths are served by the preview from the docs root; an asset with no entry (or no thumbnail) shows its kind icon.",
+  "assets": {
+    "asset-portrait-1": {"thumbnail": "/assets/vell-avatar.webp", "media": "/assets/vell-avatar.webp"},
+    "asset-scene-1": {"thumbnail": "/assets/scene-campfire-under-stars.webp", "media": "/assets/scene-campfire-under-stars.webp"},
+    "asset-music-1": {"media": "/assets/demo/dungeonflux-ui-demo.webm"},
+    "asset-video-1": {"media": "/assets/demo/dungeonflux-ui-demo.webm"},
+    "asset-scene-held": {"thumbnail": "/assets/scene-mountain-ruins-snowy-ridge-trek.webp"}
+  }
+}

@@ -149,6 +149,12 @@ BEGIN
   GRANT USAGE ON SCHEMA media TO $portal_runtime_role;
   GRANT SELECT ON ALL TABLES IN SCHEMA media TO $portal_runtime_role;
   ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA media GRANT SELECT ON TABLES TO $portal_runtime_role;
+  -- The account pages read the customer's character library (read only; migration 0079 grants
+  -- the same on an existing database, and the two table-session reads through definer functions).
+  CREATE SCHEMA IF NOT EXISTS library AUTHORIZATION $portal_migrator_role;
+  GRANT USAGE ON SCHEMA library TO $portal_runtime_role;
+  GRANT SELECT ON ALL TABLES IN SCHEMA library TO $portal_runtime_role;
+  ALTER DEFAULT PRIVILEGES FOR ROLE $portal_migrator_role IN SCHEMA library GRANT SELECT ON TABLES TO $portal_runtime_role;
 END
 \$\$;
 SQL

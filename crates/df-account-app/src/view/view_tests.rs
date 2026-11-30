@@ -17,6 +17,7 @@ fn session(is_signed_in: bool, is_operator: bool) -> SessionView {
         csrf: "csrf".to_owned(),
         account: is_signed_in.then(|| AccountView {
             email: "ana@example.test".to_owned(),
+            id: "00ab".to_owned(),
             display_name: Some("Ana".to_owned()),
             is_verified: true,
             operator: is_operator.then(|| OperatorView {
@@ -348,7 +349,10 @@ fn account_navigation_has_a_collapsed_mobile_menu_for_members() {
         element.tag == "details" && element.attribute("class") == Some("bar-menu")
     }));
     assert!(elements(&tree).iter().any(|element| {
-        element.tag == "summary" && Node::Element((*element).clone()).text_content() == "Menu"
+        element.tag == "summary"
+            && Node::Element((*element).clone())
+                .text_content()
+                .starts_with("Menu")
     }));
     let css = include_str!("../../web/css/base.css");
     assert!(css.contains(".bar-menu {\n  display: none;"));
@@ -368,6 +372,119 @@ fn the_current_section_is_marked_in_the_navigation() {
 
     assert_eq!(
         current,
-        vec!["Statements".to_owned(), "Statements".to_owned()]
+        vec![
+            "Credit".to_owned(),
+            "Credit".to_owned(),
+            "Activity".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn the_sign_in_and_sign_up_screens_speak_the_chosen_language_and_set_it_on_the_page() {
+    use crate::{copy::Lang, state::Effect};
+    for (lang, sign_in, sign_up, verify) in [
+        (
+            Lang::Es,
+            "Iniciar sesión",
+            "Crea tu cuenta",
+            "Revisa tu correo",
+        ),
+        (
+            Lang::De,
+            "Anmelden",
+            "Konto erstellen",
+            "Prüfe dein Postfach",
+        ),
+        (
+            Lang::Fr,
+            "Se connecter",
+            "Créez votre compte",
+            "Vérifiez vos e-mails",
+        ),
+    ] {
+        let mut model = opened(Route::SignIn, false, false);
+        let effects = model.update(Msg::LanguageChosen(lang));
+        assert!(effects.contains(&Effect::SetLanguage(lang)));
+        assert!(view(&model).text_content().contains(sign_in), "{lang:?}");
+        assert!(
+            !view(&model)
+                .text_content()
+                .contains("Forgot your password?")
+        );
+        let mut model = opened(Route::SignUp, false, false);
+        model.update(Msg::LanguageChosen(lang));
+        assert!(view(&model).text_content().contains(sign_up), "{lang:?}");
+        let mut model = opened(Route::VerifyEmail { token: None }, false, false);
+        model.update(Msg::LanguageChosen(lang));
+        assert!(view(&model).text_content().contains(verify), "{lang:?}");
+    }
+    // English is the default and the fallback.
+    let model = opened(Route::SignIn, false, false);
+    assert!(
+        view(&model)
+            .text_content()
+            .contains("Forgot your password?")
+    );
+}
+
+#[test]
+fn only_the_translated_screens_carry_the_chosen_language_and_the_rest_say_english() {
+    use crate::{
+        copy::{Lang, page_language, title_in},
+        state::Effect,
+    };
+    let mut model = opened(Route::SignIn, false, false);
+    model.update(Msg::LanguageChosen(Lang::Es));
+    assert_eq!(page_language(&model.screen, model.language), Lang::Es);
+    assert_eq!(
+        title_in(&model.screen, Lang::Es),
+        "Iniciar sesión | DungeonFlux"
+    );
+    let text = view(&model).text_content();
+    // The skip link and the header are in the chosen language too.
+    assert!(text.contains("Saltar al contenido"), "{text}");
+    assert!(text.contains("Crea una cuenta gratis"), "{text}");
+    assert!(!text.contains("Skip to content"));
+
+    // After sign-in the site is English whatever was chosen, and `<html lang>` says so.
+    let mut signed_in = opened(Route::Dashboard, true, false);
+    let effects = signed_in.update(Msg::LanguageChosen(Lang::Es));
+    assert!(
+        effects.contains(&Effect::SetLanguage(Lang::En)),
+        "{effects:?}"
+    );
+    let effects = signed_in.update(Msg::Intent(crate::state::Intent::Go(Route::Assets)));
+    assert!(
+        effects.contains(&Effect::SetLanguage(Lang::En)),
+        "{effects:?}"
+    );
+    assert_eq!(
+        page_language(&signed_in.screen, signed_in.language),
+        Lang::En
+    );
+    assert!(view(&signed_in).text_content().contains("Skip to content"));
+}
+
+#[test]
+fn a_translated_form_links_the_translated_terms_and_marks_its_english_errors() {
+    use crate::copy::Lang;
+    let mut model = opened(Route::SignUp, false, false);
+    model.update(Msg::LanguageChosen(Lang::De));
+    let tree = view(&model);
+    let hrefs: Vec<_> = tree
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.attribute("href"))
+        .collect();
+    assert!(hrefs.contains(&"/de/legal/terms/"), "{hrefs:?}");
+    assert!(hrefs.contains(&"/de/legal/privacy/"), "{hrefs:?}");
+    // English keeps the English pages.
+    let english = view(&opened(Route::SignUp, false, false));
+    assert!(
+        english
+            .elements()
+            .into_iter()
+            .any(|element| element.attribute("href") == Some("/legal/terms/"))
     );
 }

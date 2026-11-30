@@ -20,6 +20,17 @@ pub struct LiveSession {
     pub phase: SessionPhase,
 }
 
+/// What the table page needs of one campaign for one member: the name, whether they may start or
+/// pause sessions, the session's phase and (in a phase that needs it) whether funding is ready.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TableScopeRows {
+    pub campaign_name: String,
+    pub can_start: bool,
+    pub phase: SessionPhase,
+    /// `None` when the phase needs no funding.
+    pub funding_ready: Option<bool>,
+}
+
 /// What O1 said about a campaign's session. An unreadable session is `Unknown`, shown as such and
 /// never as "no session".
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -131,6 +142,52 @@ impl<P: Ports> CampaignService<P> {
         Ok(match self.inner.accounts.profile(host.account).await {
             Ok(Some(profile)) => profile.display_name,
             _ => None,
+        })
+    }
+
+    /// The narrow read behind the table page: one membership read, one campaign read, one session
+    /// read and, only while the session still needs funding, one funding read. No roster profiles
+    /// and no lobby. A non-member is `NotFound`; an unauthorized member `NotAllowed`; a funding
+    /// answer that cannot be read counts as not ready.
+    pub async fn table_scope(
+        &self,
+        account: AccountId,
+        session: SessionId,
+    ) -> Outcome<TableScopeRows> {
+        let Some(facts) = self.inner.sessions.session(session).await? else {
+            return refuse(Refusal::NotFound);
+        };
+        let campaign = facts.campaign;
+        let can_start = match self
+            .authorize_capability(account, campaign, Capability::StartOrPauseSession)
+            .await?
+        {
+            super::CapabilityDecision::Allowed(_) => true,
+            super::CapabilityDecision::Limited(..) => false,
+        };
+        let Some(campaign_name) = self.inner.store.campaign_name(account, campaign).await? else {
+            return refuse(Refusal::NotFound);
+        };
+        // An ended session needs no funding read, and nothing of the lobby is loaded.
+        let funding_ready = if matches!(
+            facts.phase,
+            SessionPhase::Lobby
+                | SessionPhase::PreparingFundingClosed
+                | SessionPhase::PreparingFundingOpen
+        ) {
+            Some(
+                self.funding_readiness(campaign, session)
+                    .await
+                    .is_some_and(|readiness| readiness.ready),
+            )
+        } else {
+            None
+        };
+        Ok(TableScopeRows {
+            campaign_name,
+            can_start,
+            phase: facts.phase,
+            funding_ready,
         })
     }
 

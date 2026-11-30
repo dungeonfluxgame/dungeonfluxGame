@@ -249,6 +249,13 @@ impl SeatTalk {
         if seats.len() > 1 {
             self.parties.insert(id, seats.to_vec());
         }
+        #[cfg(feature = "dev-surfaces")]
+        if let Some(seat) = seats.first() {
+            crate::fixture_host::note(crate::fixture_host::barrier::Barrier::AskSet {
+                seat: *seat,
+                ask: id,
+            });
+        }
         id
     }
 
@@ -291,6 +298,11 @@ impl SeatTalk {
     /// Gives `seat` a word from the table, in place of the one it had, until the next ask.
     pub(crate) fn note(&mut self, seat: u64, text: &str) {
         self.notices.insert(seat, text.to_owned());
+        #[cfg(feature = "dev-surfaces")]
+        crate::fixture_host::note(crate::fixture_host::barrier::Barrier::Notice {
+            seat,
+            text: text.to_owned(),
+        });
     }
 
     /// The word from the table `seat` shows now, if any.
@@ -556,6 +568,12 @@ impl SeatTalk {
             .min_by_key(|(at_ms, _)| *at_ms)
             .map(|(_, seat)| seat)?;
         let line = self.inboxes.get_mut(&seat)?.pop_front()?;
+        if let InboxEntry::Line(taken) = &line {
+            crate::fixture_host::note(crate::fixture_host::barrier::Barrier::LineTaken {
+                seat,
+                ask: taken.ask,
+            });
+        }
         Some((seat, line))
     }
 

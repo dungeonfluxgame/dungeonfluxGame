@@ -24,7 +24,7 @@ use super::request::{
     CaptureRequest, ComposeRequest, Composed, DeleteRequest, GetQuery, HistoryQuery, InspectQuery,
     ListQuery, MemoryError, ReferencesRequest,
 };
-use super::store::memory_directory;
+use super::store::memory_book;
 use super::{MemoryDraft, Put};
 use crate::blocking::run_blocking;
 use crate::dev_http::{parse_body, read_query, reply};
@@ -72,7 +72,7 @@ fn answer<T: Serialize>(app: &AppState, verb: &str, result: Result<T, MemoryErro
 
 pub(super) fn paths(app: &AppState) -> Paths {
     Paths {
-        memory: memory_directory(app),
+        memory: memory_book(app),
         media: media_directory(app.playground().files()),
     }
 }
@@ -92,8 +92,8 @@ pub(super) fn record_put(app: &AppState, put: &Put) {
 }
 
 async fn owners(State(app): State<Arc<AppState>>) -> Response {
-    let directory = memory_directory(&app);
-    let result = run_blocking(move || list_owners(&directory), MemoryError::Stopped).await;
+    let book = memory_book(&app);
+    let result = run_blocking(move || list_owners(&book), MemoryError::Stopped).await;
     answer(&app, "list", result)
 }
 
@@ -103,8 +103,8 @@ async fn listing(
 ) -> Response {
     let result = async {
         let query = read_query(query).map_err(MemoryError::InvalidQuery)?;
-        let directory = memory_directory(&app);
-        run_blocking(move || list(&directory, &query), MemoryError::Stopped).await
+        let book = memory_book(&app);
+        run_blocking(move || list(&book, &query), MemoryError::Stopped).await
     }
     .await;
     answer(&app, "list", result)
@@ -116,8 +116,8 @@ async fn one(
 ) -> Response {
     let result = async {
         let query = read_query(query).map_err(MemoryError::InvalidQuery)?;
-        let directory = memory_directory(&app);
-        run_blocking(move || get_memory(&directory, &query), MemoryError::Stopped).await
+        let book = memory_book(&app);
+        run_blocking(move || get_memory(&book, &query), MemoryError::Stopped).await
     }
     .await;
     answer(&app, "get", result)
@@ -152,9 +152,9 @@ async fn snap(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 async fn remove(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: DeleteRequest = parse_body(&bytes)?;
-        let directory = memory_directory(&app);
+        let book = memory_book(&app);
         run_blocking(
-            move || delete(&directory, &request.owner, &request.id),
+            move || delete(&book, &request.owner, &request.id),
             MemoryError::Stopped,
         )
         .await
@@ -173,12 +173,8 @@ async fn remove(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 async fn attach(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: ReferencesRequest = parse_body(&bytes)?;
-        let directory = memory_directory(&app);
-        run_blocking(
-            move || references(&directory, &request),
-            MemoryError::Stopped,
-        )
-        .await
+        let book = memory_book(&app);
+        run_blocking(move || references(&book, &request), MemoryError::Stopped).await
     }
     .await;
     answer(&app, "references", result)
@@ -188,7 +184,7 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: ComposeRequest = parse_body(&bytes)?;
         let paths = paths(&app);
-        let (media, directory) = (paths.media.clone(), paths.memory.clone());
+        let (media, book) = (paths.media.clone(), paths.memory.clone());
         let prepared = run_blocking(
             move || prepare_compose(&paths, &request),
             MemoryError::Stopped,
@@ -200,7 +196,7 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
                 detail: failure.to_string(),
             })?;
         run_blocking(
-            move || keep_members(&directory, &prepared).map(|()| prepared),
+            move || keep_members(&book, &prepared).map(|()| prepared),
             MemoryError::Stopped,
         )
         .await

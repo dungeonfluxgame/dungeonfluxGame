@@ -17,6 +17,7 @@ use super::request::PersonaError;
 use crate::dev_http::{BodyError, RouteError};
 use crate::io_cause::IoCause;
 use crate::state::AppState;
+use crate::world::book::WorldCommitError;
 
 /// The folder of the emotion list under the playground's assets.
 pub const EMOTIONS_DIRECTORY: &str = "persona";
@@ -35,14 +36,9 @@ pub enum EmotionError {
     EmotionsInvalid { cause: BodyError },
     /// The emotion file reads but is not a usable list.
     EmotionsRejected { cause: EmotionConfigError },
-    /// The state file of `id` could not be read.
-    StateUnreadable { id: String, cause: IoCause },
-    /// The state file of `id` is not valid; `cause` says where the reader stopped.
-    StateInvalid { id: String, cause: BodyError },
-    /// The state file of `id` holds the state of `found`.
-    StateIdMismatch { id: String, found: String },
-    /// The state file of `id` could not be written or removed.
-    StateUnwritable { id: String, cause: IoCause },
+    /// The change of the state of `id` was not saved with the table (nothing was changed);
+    /// `cause` says whether to try again.
+    StateNotSaved { id: String, cause: WorldCommitError },
     /// The emotion is not on the emotion list.
     UnknownEmotion { emotion: String },
     /// A standing cannot be held toward `toward`: not a character name, the character itself, or
@@ -62,10 +58,7 @@ impl EmotionError {
             Self::EmotionsUnreadable { .. } => "emotions_unreadable",
             Self::EmotionsInvalid { .. } => "emotions_invalid",
             Self::EmotionsRejected { .. } => "emotions_rejected",
-            Self::StateUnreadable { .. } => "state_unreadable",
-            Self::StateInvalid { .. } => "state_invalid",
-            Self::StateIdMismatch { .. } => "state_id_mismatch",
-            Self::StateUnwritable { .. } => "state_unwritable",
+            Self::StateNotSaved { .. } => "state_not_saved",
             Self::UnknownEmotion { .. } => "unknown_emotion",
             Self::InvalidStanding { .. } => "invalid_standing",
             Self::Persona { cause } => cause.key(),
@@ -91,28 +84,8 @@ impl fmt::Display for EmotionError {
                 formatter,
                 "the emotion file {EMOTIONS_DIRECTORY}/{EMOTIONS_FILE} is not usable: {cause}"
             ),
-            Self::StateUnreadable { id, cause } => {
-                write!(
-                    formatter,
-                    "the state file of {id:?} could not be read: {cause}"
-                )
-            }
-            Self::StateInvalid { id, cause } => write!(
-                formatter,
-                "the state file of {id:?} is not valid: {}",
-                cause.detail
-            ),
-            Self::StateIdMismatch { id, found } => {
-                write!(
-                    formatter,
-                    "the state file of {id:?} holds the state of {found:?}"
-                )
-            }
-            Self::StateUnwritable { id, cause } => {
-                write!(
-                    formatter,
-                    "the state file of {id:?} could not be written: {cause}"
-                )
+            Self::StateNotSaved { id, cause } => {
+                write!(formatter, "the state of {id:?} was not saved: {cause}")
             }
             Self::UnknownEmotion { emotion } => write!(
                 formatter,
@@ -154,11 +127,8 @@ impl RouteError for EmotionError {
             Self::EmotionsUnreadable { .. }
             | Self::EmotionsInvalid { .. }
             | Self::EmotionsRejected { .. }
-            | Self::StateUnreadable { .. }
-            | Self::StateInvalid { .. }
-            | Self::StateIdMismatch { .. }
-            | Self::StateUnwritable { .. }
             | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::StateNotSaved { cause, .. } => cause.status(),
         }
     }
 }

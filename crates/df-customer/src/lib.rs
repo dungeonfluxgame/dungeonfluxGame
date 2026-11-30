@@ -17,6 +17,7 @@ mod common_passwords;
 mod credentials;
 mod dev_outbox;
 mod email;
+mod export;
 mod hosts;
 mod lifecycle;
 mod mail_worker;
@@ -69,12 +70,17 @@ pub use credentials::{
 pub use dev_outbox::{DevOutbox, MAXIMUM_OUTBOX_MESSAGES, OutboxEntry};
 pub use df_auth::password_policy::PasswordRefusal;
 pub use email::{LinkStyle, MailPurpose, Message, utc_date};
+pub use export::{
+    DataProofResult, DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportDirection,
+    ExportExcerptEntry, ExportGeneratedMedia, ExportQuantity, ExportSections, ExportUpload, ExportUsageLine,
+    MAXIMUM_RECORD_TEXT_BYTES, MAXIMUM_SECTION_RECORDS, SectionError, VerifiedDataProof,
+};
 pub use hosts::{
     HOSTS_SCHEMA, HexId, HostConfig, HostsRefusal, MailIdentity, OriginRefusal, PublicOrigin,
 };
 pub use lifecycle::{
-    CLOSURE_REAUTHENTICATION_MS, CloseResult, ExportResult, ProfileResult, RECENT_SIGN_IN_MS,
-    Reauthentication, SecurityOverview,
+    CLOSURE_REAUTHENTICATION_MS, CloseResult, EXPORT_SECTIONS, ExportResult, ProfileResult,
+    RECENT_SIGN_IN_MS, Reauthentication, SecurityOverview,
 };
 pub use oauth::{OAuthOutcome, OAuthStart, OAuthStartForm};
 pub use oauth_provider::{

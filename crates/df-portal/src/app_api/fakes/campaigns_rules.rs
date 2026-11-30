@@ -17,7 +17,7 @@ use super::{
 };
 use crate::app_api::{
     ids::hex,
-    ports::{Actor, FundingTarget, PortError, PortResult},
+    ports::{Actor, FundingTarget, PortError, PortResult, TablePhase, TableScope},
 };
 
 const MAXIMUM_SEATS: u8 = 6;
@@ -38,8 +38,11 @@ const fn code_for(reason: Reason) -> ErrorCode {
         | Reason::RequestsFull
         | Reason::AllowBackFirst
         | Reason::DisplayLimit => ErrorCode::Invalid,
-        Reason::StaleRevision => ErrorCode::StaleForm,
-        Reason::AccountClosing => ErrorCode::Forbidden,
+        Reason::StaleRevision
+        | Reason::NotOpenable
+        | Reason::IntentOpen
+        | Reason::OperationReused => ErrorCode::StaleForm,
+        Reason::AccountClosing | Reason::NotManager | Reason::NotFunded => ErrorCode::Forbidden,
         Reason::EmailUnverified => ErrorCode::NotVerified,
     }
 }
@@ -313,6 +316,7 @@ impl State {
             Lobby {
                 campaign,
                 has_started: false,
+                is_preparing: false,
             },
         );
         Some(session)
@@ -360,7 +364,7 @@ impl State {
             session_id: hex(session.as_bytes()),
             campaign_id: hex(campaign.id.as_bytes()),
             campaign_name: campaign.name.clone(),
-            can_manage: me.can_manage(),
+            can_manage: me.can_start(campaign),
             start_blockers,
             members: seated_members
                 .iter()
@@ -375,22 +379,31 @@ impl State {
         })
     }
 
-    pub(super) fn start_session(
-        &mut self,
-        who: &Actor,
-        session: SessionId,
-    ) -> PortResult<LobbyView> {
-        let (_, _, me) = self.lobby_for(who, session)?;
-        if !me.can_manage() {
-            return Err(PortError::Forbidden);
+    /// What the session page needs, for a member of the session's campaign. An ended session
+    /// answers with its stop, not with "not found".
+    pub(super) fn table_scope(&self, who: &Actor, session: SessionId) -> PortResult<TableScope> {
+        if let Some(campaign) = self.ended.get(&session) {
+            let (found, me) = self.membership(who, *campaign)?;
+            return Ok(TableScope {
+                campaign_name: found.name.clone(),
+                phase: TablePhase::Ended,
+                can_manage: me.can_start(found),
+                poll_seconds: LOBBY_POLL_SECONDS,
+            });
         }
-        if !self.lobby_view(who, session)?.start_blockers.is_empty() {
-            return Err(because(Reason::StaleRevision));
-        }
-        if let Some(lobby) = self.lobbies.get_mut(&session) {
-            lobby.has_started = true;
-        }
-        self.lobby_view(who, session)
+        let (lobby, campaign, me) = self.lobby_for(who, session)?;
+        Ok(TableScope {
+            campaign_name: campaign.name.clone(),
+            phase: if lobby.has_started {
+                TablePhase::Playing
+            } else if lobby.is_preparing {
+                TablePhase::Preparing
+            } else {
+                TablePhase::Lobby
+            },
+            can_manage: me.can_start(campaign),
+            poll_seconds: LOBBY_POLL_SECONDS,
+        })
     }
 }
 

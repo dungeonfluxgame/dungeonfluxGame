@@ -8,15 +8,15 @@
 <meta name="robots" content="noindex">
 <link rel="canonical" href="https://dungeonfluxdnd.com/fr/404.html">
 <meta name="theme-color" content="#000000">
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="inner">
@@ -24,6 +24,8 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark mark-small" href="/fr/" aria-label="DungeonFlux, accueil"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
+    <input class="nav-toggle" type="checkbox" id="nav-toggle" aria-label="Menu">
+    <label class="nav-burger" for="nav-toggle" aria-hidden="true"><i></i>Menu</label>
     <nav class="bar-nav" aria-label="Navigation principale">
       <span class="bar-nav-links">
         <a href="/fr/how-it-works/">Fonctionnement</a>
@@ -31,8 +33,8 @@
         <a href="/fr/rules/">R&egrave;gles</a>
         <a href="/fr/help/">Aide</a>
       </span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in">Se connecter</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Se connecter<small>Bient&ocirc;t</small></span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Cr&eacute;er un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Inscription<small>Bient&ocirc;t</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=fr">Se connecter</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Se connecter<small>Bient&ocirc;t</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=fr">Cr&eacute;er un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Inscription<small>Bient&ocirc;t</small></span>
       <details class="language-switcher"><summary aria-label="Langue : fran&ccedil;ais">Fran&ccedil;ais</summary><div class="language-options"><ul><li><a href="/404.html" lang="en">English</a></li><li><a href="/es/404.html" lang="es">Espa&ntilde;ol</a></li><li><a href="/de/404.html" lang="de">Deutsch</a></li><li><a href="/fr/404.html" lang="fr" aria-current="page">Fran&ccedil;ais</a></li></ul></div></details>
     </nav>
   </div>

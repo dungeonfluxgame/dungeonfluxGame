@@ -6,6 +6,23 @@
 
 pub const MICRO_DOLLARS_PER_CENT: u64 = 10_000;
 
+static OFFSET_PROVIDER: std::sync::OnceLock<fn(u64) -> i32> = std::sync::OnceLock::new();
+
+/// Registers how the viewer's UTC offset (minutes east) is read for one instant. The browser
+/// registers its own time zone once at start; a zone's offset changes with daylight saving, so a
+/// single sample taken at startup is wrong for dates in the other half of the year.
+pub fn set_offset_provider(provider: fn(u64) -> i32) {
+    let _ = OFFSET_PROVIDER.set(provider);
+}
+
+/// The viewer's UTC offset in minutes east at `at_ms`: the registered zone's, or `fallback`
+/// (a fixed offset, as tests and native builds use) when no zone is registered.
+pub fn offset_east_at(at_ms: u64, fallback: i32) -> i32 {
+    OFFSET_PROVIDER
+        .get()
+        .map_or(fallback, |provider| provider(at_ms))
+}
+
 /// A balance or credit, rounded down to the cent: `$12.34`.
 pub fn balance(micro_dollars: u64) -> String {
     cents(micro_dollars / MICRO_DOLLARS_PER_CENT)
@@ -83,6 +100,100 @@ pub fn parse_dollars(text: &str) -> Result<u32, AmountRefusal> {
         .ok_or(AmountRefusal::TooLarge)
 }
 
+/// `1234.56` or `-1234.56`: whole dollars and cents, no currency sign and no separators, for a
+/// file another program reads.
+pub fn plain_dollars(cents: u64, is_negative: bool) -> String {
+    let sign = if is_negative && cents > 0 { "-" } else { "" };
+    format!("{sign}{}.{:02}", cents / 100, cents % 100)
+}
+
+const FULL_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// The period of whole local days (days since 1970-01-01), as a person writes it: `1–30 November
+/// 2026`, `1 November 2026`, `1 October 2026 – 3 November 2026`, `From 1 November 2026` or `Until
+/// 30 November 2026`.
+pub fn period(from_day: Option<i64>, to_day: Option<i64>) -> String {
+    let parts = |days: i64| {
+        let (year, month, day, _) = civil(u64::try_from(days).unwrap_or(0) * 86_400_000, 0);
+        (year, month, day)
+    };
+    let full = |days: i64| {
+        let (year, month, day) = parts(days);
+        format!("{day} {} {year}", FULL_MONTHS[month - 1])
+    };
+    match (from_day, to_day) {
+        (Some(from), Some(to)) if from == to => full(from),
+        (Some(from), Some(to)) => {
+            let (from_year, from_month, from_date) = parts(from);
+            let (to_year, to_month, _) = parts(to);
+            if (from_year, from_month) == (to_year, to_month) {
+                let (_, _, to_date) = parts(to);
+                format!(
+                    "{from_date}–{to_date} {} {from_year}",
+                    FULL_MONTHS[from_month - 1]
+                )
+            } else {
+                format!("{} – {}", full(from), full(to))
+            }
+        }
+        (Some(from), None) => format!("From {}", full(from)),
+        (None, Some(to)) => format!("Until {}", full(to)),
+        (None, None) => String::new(),
+    }
+}
+
+/// `November 2026` from `2026-11`; anything else is returned as it came.
+pub fn month_name(year_month: &str) -> String {
+    const NAMES: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    year_month
+        .split_once('-')
+        .and_then(|(year, month)| {
+            let month: usize = month.parse().ok()?;
+            let name = NAMES.get(month.checked_sub(1)?)?;
+            Some(format!("{name} {year}"))
+        })
+        .unwrap_or_else(|| year_month.to_owned())
+}
+
+/// `240 KB` or `1.5 MB`: a file size a person can read.
+pub fn file_size(bytes: u64) -> String {
+    const KB: u64 = 1_000;
+    const MB: u64 = 1_000_000;
+    if bytes >= MB {
+        format!("{}.{} MB", bytes / MB, bytes % MB / (MB / 10))
+    } else if bytes >= KB {
+        format!("{} KB", bytes / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// `1h 02m`, `42m 18s` or `9s`.
 pub fn duration(seconds: u64) -> String {
     let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -101,7 +212,8 @@ const MONTHS: [&str; 12] = [
 
 /// `24 Oct 2026, 21:05` in the viewer's time zone, given its offset east of UTC in minutes.
 pub fn date_time(at_ms: u64, offset_east_minutes: i32) -> String {
-    let (year, month, day, minute_of_day) = civil(at_ms, offset_east_minutes);
+    let (year, month, day, minute_of_day) =
+        civil(at_ms, offset_east_at(at_ms, offset_east_minutes));
     format!(
         "{day} {} {year}, {:02}:{:02}",
         MONTHS[month - 1],
@@ -112,7 +224,7 @@ pub fn date_time(at_ms: u64, offset_east_minutes: i32) -> String {
 
 /// `24 Oct 2026` in the viewer's time zone.
 pub fn date(at_ms: u64, offset_east_minutes: i32) -> String {
-    let (year, month, day, _) = civil(at_ms, offset_east_minutes);
+    let (year, month, day, _) = civil(at_ms, offset_east_at(at_ms, offset_east_minutes));
     format!("{day} {} {year}", MONTHS[month - 1])
 }
 
@@ -148,6 +260,40 @@ fn civil(at_ms: u64, offset_east_minutes: i32) -> (i64, usize, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_dollars_have_no_separators_or_signs_but_minus() {
+        assert_eq!(plain_dollars(123_456, false), "1234.56");
+        assert_eq!(plain_dollars(123_456, true), "-1234.56");
+        assert_eq!(plain_dollars(5, false), "0.05");
+        assert_eq!(plain_dollars(0, true), "0.00");
+    }
+
+    #[test]
+    fn periods_read_as_people_write_them() {
+        // Days since 1970-01-01: 2026-11-01 is 20758.
+        assert_eq!(period(Some(20_758), Some(20_787)), "1–30 November 2026");
+        assert_eq!(period(Some(20_758), Some(20_758)), "1 November 2026");
+        assert_eq!(
+            period(Some(20_756), Some(20_760)),
+            "30 October 2026 – 3 November 2026"
+        );
+        assert_eq!(period(Some(20_758), None), "From 1 November 2026");
+        assert_eq!(period(None, Some(20_787)), "Until 30 November 2026");
+    }
+
+    #[test]
+    fn months_read_as_names() {
+        assert_eq!(month_name("2026-11"), "November 2026");
+        assert_eq!(month_name("nonsense"), "nonsense");
+    }
+
+    #[test]
+    fn file_sizes_read_in_kilobytes_and_megabytes() {
+        assert_eq!(file_size(240_000), "240 KB");
+        assert_eq!(file_size(1_500_000), "1.5 MB");
+        assert_eq!(file_size(12), "12 B");
+    }
 
     #[test]
     fn balances_round_down_and_charges_round_up_to_the_cent() {

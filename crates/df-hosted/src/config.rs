@@ -28,6 +28,9 @@ pub struct Config {
     pub(crate) accounts_open: bool,
     pub(crate) listen: SocketAddr,
     pub(crate) origin: String,
+    /// The host tables are served under, `<session>.<domain>` (`DF_TABLE_DOMAIN`, `host` or
+    /// `host:port`); none means no table link validates.
+    pub(crate) table_domain: Option<String>,
     pub(crate) bundle: PathBuf,
     pub(crate) database: tokio_postgres::Config,
     pub(crate) transport: PostgresTransport,
@@ -241,6 +244,7 @@ impl Config {
             accounts_open,
             listen,
             origin,
+            table_domain: present(&get, "DF_TABLE_DOMAIN"),
             bundle: PathBuf::from(required(&get, "DF_PORTAL_BUNDLE_DIR")?),
             database,
             transport,

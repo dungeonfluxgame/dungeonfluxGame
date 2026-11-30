@@ -16,6 +16,31 @@ compose=(docker compose
   --env-file "$root/deploy/images/images.lock"
   --env-file "$root/deploy/compose/staging.env")
 
+# The staging edge serves the RENDERED, allowlisted site (never raw docs/). `up` builds it with build-site.sh into
+# DF_STAGING_SITE_DIR and records a stamp of everything it was built from; it refuses to start on an empty or
+# stale tree.
+site_dir=$(cd "$root/deploy/compose" && realpath -m "$(sed -n 's/^DF_STAGING_SITE_DIR=//p' staging.env)")
+site_source_stamp() {
+  (cd "$root" && {
+    find docs content/customer-prices.json content/site-assets.json deploy/demo/site-release.env \
+      deploy/scripts/site-tree.sh deploy/scripts/render-site.sh deploy/scripts/build-site.sh -type f -print0 \
+      | sort -z | xargs -0 sha256sum
+  } | sha256sum | cut -d' ' -f1)
+}
+ensure_site() {
+  local stamp
+  stamp=$(site_source_stamp)
+  if [ ! -s "$site_dir/index.html" ] || [ "$(cat "$site_dir.stamp" 2>/dev/null)" != "$stamp" ]; then
+    rm -rf "$site_dir.new"
+    bash "$root/deploy/scripts/build-site.sh" "$root/docs" "$site_dir.new" "$root/deploy/demo/site-release.env"
+    rm -rf "$site_dir"
+    mv "$site_dir.new" "$site_dir"
+    printf '%s' "$stamp" > "$site_dir.stamp"
+  fi
+  [ -s "$site_dir/index.html" ] && [ "$(cat "$site_dir.stamp")" = "$stamp" ] \
+    || { echo "refusing to start: the staging site tree is empty or stale ($site_dir)" >&2; exit 1; }
+}
+
 case "$action" in
   up)
     if grep -v '^[[:space:]]*#' "$root/deploy/images/images.lock" | grep -q 'TODO-CI'; then
@@ -24,6 +49,7 @@ case "$action" in
     fi
     [ -f "$root/artifacts/tmp/staging/secrets/postgres/db_admin_password" ] \
       || { echo "run deploy/scripts/staging-secrets.sh first" >&2; exit 1; }
+    ensure_site
     "${compose[@]}" up --detach --wait "$@"
     ;;
   down) "${compose[@]}" down "$@" ;;

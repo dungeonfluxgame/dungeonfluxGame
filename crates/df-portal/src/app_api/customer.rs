@@ -3,13 +3,15 @@
 //! one. Money moves only through the finance and checkout ports, under the caller's operation id.
 
 use axum::extract::{Path, Query, State, rejection::QueryRejection};
+use df_account_app::wire::InstantRange;
 use df_account_app::wire::{
     Accepted, AccountStats, AllocateRequest, ApiError, AssetKind, AssetsView, ChangeEmailRequest,
     ChangePasswordRequest, CheckoutCreated, CheckoutView, CloseAccountRequest, ClosedView,
     ClosureBlocker, ClosureState, CreateCheckoutRequest, CreditOffers, DeviceKind, DeviceSession,
-    EmailPreferencesRequest, ErrorCode, ExportRequest, ExportView, FundingView, OverviewView,
-    PacePreset, PlaySessionsView, ProfileRequest, Refusal, RevokeSessionRequest, RevokedView,
-    SetPaceRequest, SettingsView, SignInMethod, StatementFilter, StatementsView,
+    EmailPreferencesRequest, ErrorCode, ExportDocumentView, ExportRequest, ExportStatus,
+    ExportView, FundingView, OverviewView, PacePreset, PlaySessionsView, ProfileRequest, Refusal,
+    RevokeSessionRequest, RevokedView, SetPaceRequest, SettingsView, SignInMethod, StatementFilter,
+    StatementsView,
 };
 use df_customer::{
     AccountStatus, CloseResult, EmailChangeResult, ExportResult, PasswordChangeResult,
@@ -32,6 +34,7 @@ use super::{
     },
     state::AppApiState,
 };
+use crate::app_api::ports::{AllocationReplay, ExportAdmission, PortError};
 use crate::security::{ClientInfo, SESSION_COOKIE};
 
 const ACCEPTED: Accepted = Accepted { accepted: true };
@@ -119,13 +122,22 @@ pub(super) async fn funding<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
     SignedIn(caller): SignedIn,
 ) -> ApiResult<FundingView> {
-    let targets = state
-        .ports
-        .campaigns()
-        .funding_targets(caller.account.id)
-        .await?;
-    reply(funding_view(&state, caller.account.id, &targets).await?)
+    // One deadline for the whole page: the campaign lookup and the money reads share it.
+    let view = tokio::time::timeout(FUNDING_DEADLINE, async {
+        let targets = state
+            .ports
+            .campaigns()
+            .funding_targets(caller.account.id)
+            .await?;
+        funding_view(&state, caller.account.id, &targets).await
+    })
+    .await
+    .map_err(|_| ApiFailure::of(ErrorCode::Unavailable))??;
+    reply(view)
 }
+
+/// The spending page, the campaign lookup included, answers within this or says it is unavailable.
+const FUNDING_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) async fn set_pace<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
@@ -176,17 +188,31 @@ pub(super) async fn allocate<S: AccountStore, M: EmailSender, P: Ports>(
         .campaigns()
         .funding_targets(caller.account.id)
         .await?;
-    if !targets
-        .iter()
-        .any(|target| target.live_session == Some(session))
-    {
-        return Err(ApiFailure::of(ErrorCode::NotFound));
-    }
     if !body.consents_to_host_spending {
         return Err(refused(Refusal::ConsentRequired));
     }
     if body.amount_cents == 0 {
         return Err(refused(Refusal::AmountOutOfRange));
+    }
+    if !targets
+        .iter()
+        .any(|target| target.live_session == Some(session))
+    {
+        // The table is no longer one the account can add to (it ended, or the account left). A
+        // retry of a request that already moved credit still gets its original answer: the
+        // operation is looked up before the target is refused; anything else is a missing table.
+        return match state
+            .ports
+            .finance()
+            .allocation_replay(caller.account.id, session, operation, body.amount_cents)
+            .await?
+        {
+            AllocationReplay::Same => {
+                reply(funding_view(&state, caller.account.id, &targets).await?)
+            }
+            AllocationReplay::Different => Err(PortError::OPERATION_REUSED.into()),
+            AllocationReplay::NotApplied => Err(ApiFailure::of(ErrorCode::NotFound)),
+        };
     }
     state
         .ports
@@ -202,10 +228,31 @@ pub(super) struct StatementsQuery {
     cursor: Option<String>,
     #[serde(default)]
     filter: Option<String>,
+    /// `from-to,from-to`: instants in milliseconds, both ends included (see `InstantRange`).
     #[serde(default)]
-    from_ms: Option<u64>,
-    #[serde(default)]
-    to_ms: Option<u64>,
+    ranges: Option<String>,
+}
+
+/// The most ranges one statements request may carry: a few days' worth of clock changes.
+const MAXIMUM_STATEMENT_RANGES: usize = 8;
+
+fn parse_ranges(text: Option<&str>) -> Result<Vec<InstantRange>, ApiFailure> {
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let ranges: Vec<InstantRange> = text
+        .split(',')
+        .map(|pair| {
+            let (from, to) = pair.split_once('-')?;
+            let (from_ms, to_ms) = (from.parse().ok()?, to.parse().ok()?);
+            (from_ms <= to_ms).then_some(InstantRange { from_ms, to_ms })
+        })
+        .collect::<Option<_>>()
+        .ok_or(ApiFailure::of(ErrorCode::Invalid))?;
+    if ranges.len() > MAXIMUM_STATEMENT_RANGES {
+        return Err(ApiFailure::of(ErrorCode::Invalid));
+    }
+    Ok(ranges)
 }
 
 pub(super) async fn statements<S: AccountStore, M: EmailSender, P: Ports>(
@@ -220,17 +267,12 @@ pub(super) async fn statements<S: AccountStore, M: EmailSender, P: Ports>(
         Some("spend") => StatementFilter::Spend,
         Some(_) => return Err(ApiFailure::of(ErrorCode::Invalid)),
     };
+    let ranges = parse_ranges(query.ranges.as_deref())?;
     reply(
         state
             .ports
             .finance()
-            .statements_filtered(
-                caller.account.id,
-                filter,
-                query.from_ms,
-                query.to_ms,
-                query.cursor.as_deref(),
-            )
+            .statements_filtered(caller.account.id, filter, &ranges, query.cursor.as_deref())
             .await?,
     )
 }
@@ -316,28 +358,38 @@ pub(super) async fn account_stats<S: AccountStore, M: EmailSender, P: Ports>(
             .map_or_else(String::new, |name| name.as_str().to_owned()),
         is_verified: caller.account.is_verified,
     };
-    if let Ok(dashboard) = state.ports.campaigns().dashboard(&actor).await {
-        stats.campaigns_active = dashboard
-            .campaigns
-            .iter()
-            .filter(|card| !card.is_archived)
-            .count() as u64;
-        stats.campaigns_archived = dashboard
-            .campaigns
-            .iter()
-            .filter(|card| card.is_archived)
-            .count() as u64;
-        stats.characters = dashboard.campaigns.len() as u64;
-        stats.players_hosted = dashboard
-            .campaigns
-            .iter()
-            .map(|card| u64::from(card.party_size))
-            .sum();
-    }
-    // Page through play history with the bounded page size the port already enforces.
+    // A dependency that cannot answer fails the request: the numbers are never a partial sum
+    // presented as the whole.
+    let dashboard = state.ports.campaigns().dashboard(&actor).await?;
+    stats.campaigns_active = dashboard
+        .campaigns
+        .iter()
+        .filter(|card| !card.is_archived)
+        .count() as u64;
+    stats.campaigns_archived = dashboard
+        .campaigns
+        .iter()
+        .filter(|card| card.is_archived)
+        .count() as u64;
+    // Characters are the character templates the account owns, not its campaigns; players hosted
+    // are the seats of the campaigns it hosts, not of those it only joined.
+    stats.characters = state
+        .ports
+        .extras()
+        .character_templates(caller.account.id)
+        .await?
+        .len() as u64;
+    stats.players_hosted = dashboard
+        .campaigns
+        .iter()
+        .filter(|card| card.role == df_account_app::wire_campaign::CampaignRole::Host)
+        .map(|card| u64::from(card.party_size))
+        .sum();
+    // Page through play history with the bounded page size the port already enforces. A history
+    // longer than the pages allow fails the request: a partial total is never shown as the whole.
     let mut cursor: Option<String> = None;
     let mut sessions = Vec::new();
-    for _ in 0..50 {
+    for _ in 0..HISTORY_PAGE_LIMIT {
         let page = state
             .ports
             .campaigns()
@@ -349,33 +401,54 @@ pub(super) async fn account_stats<S: AccountStore, M: EmailSender, P: Ports>(
             None => break,
         }
     }
+    if cursor.is_some() {
+        return Err(ApiFailure::of(ErrorCode::Unavailable));
+    }
     stats.play_sessions = sessions.len() as u64;
     stats.played_seconds_total = sessions.iter().map(|row| row.duration_seconds).sum();
-    let month_start_ms = sessions
-        .iter()
-        .map(|row| row.started_at_ms)
-        .max()
-        .unwrap_or(now_ms)
-        .saturating_sub(31 * 24 * 60 * 60 * 1000);
+    // "This month" is the calendar month in UTC, up to now, the month the money side counts too.
+    // A session that spans a month boundary counts in each month only for the time inside it.
+    let month_start_ms = utc_month_start_ms(now_ms);
     stats.played_seconds_this_month = sessions
         .iter()
-        .filter(|row| row.started_at_ms >= month_start_ms)
-        .map(|row| row.duration_seconds)
+        .map(|row| {
+            let end_ms = row
+                .ended_at_ms
+                .unwrap_or_else(|| row.started_at_ms + row.duration_seconds * 1_000);
+            end_ms.saturating_sub(row.started_at_ms.max(month_start_ms)) / 1_000
+        })
         .sum();
     stats.average_spend_per_table_hour_micro_dollars = stats
         .spent_lifetime_micro_dollars
         .saturating_mul(3600)
         .checked_div(stats.played_seconds_total)
         .unwrap_or(0);
-    if let Ok(assets) = state
+    stats.assets_generated = state
         .ports
         .assets()
         .list(caller.account.id, None, None, None)
-        .await
-    {
-        stats.assets_generated = assets.total;
-    }
+        .await?
+        .total;
     reply(stats)
+}
+
+/// The most pages of play history the dashboard totals read.
+const HISTORY_PAGE_LIMIT: usize = 50;
+
+/// The first millisecond of the UTC calendar month `at_ms` falls in.
+fn utc_month_start_ms(at_ms: u64) -> u64 {
+    // Civil date from days since the Unix epoch (Howard Hinnant's algorithm).
+    let days = (at_ms / 86_400_000) as i64;
+    let shifted = days + 719_468;
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day_of_month = day_of_year - (153 * month_prime + 2) / 5;
+    // `days - (day_of_month)` is the day number of the first of the month (day 1 is offset 0).
+    let first = days - day_of_month;
+    u64::try_from(first).unwrap_or(0) * 86_400_000
 }
 
 const fn device_kind(label: DeviceLabel) -> DeviceKind {
@@ -564,29 +637,226 @@ pub(super) async fn save_preferences<S: AccountStore, M: EmailSender, P: Ports>(
     reply(ACCEPTED)
 }
 
+/// Re-proves the person for a data action: the password-attempt limit is applied before the
+/// password is checked, a wrong one counts against it, and a throttled or failed proof ends the
+/// request.
+async fn prove_for_data<S: AccountStore, M: EmailSender, P: Ports>(
+    state: &AppApiState<S, M, P>,
+    caller: &df_customer::Authenticated,
+    password: &str,
+) -> Result<df_customer::VerifiedDataProof, ApiFailure> {
+    let proof = sensitive_proof(state, caller, password).await?;
+    match state.service.verify_data_proof(caller, proof).await? {
+        df_customer::DataProofResult::Verified(token) => Ok(token),
+        df_customer::DataProofResult::NotReauthenticated => Err(refused(Refusal::WrongPassword)),
+        df_customer::DataProofResult::Throttled => Err(ApiFailure::of(ErrorCode::Throttled)),
+    }
+}
+
 pub(super) async fn request_export<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    ApiBody(body): ApiBody<ExportRequest>,
+) -> ApiResult<ExportView> {
+    let operation = ids::operation(&body.operation)?;
+    let extras = state.ports.extras();
+    // A copy that is already asked for (a second tab, a repeat after a lost answer) is answered
+    // with where it stands: nothing is spent, re-proved or recorded.
+    let (status, requested_at_ms) = extras.export_status(caller.account.id).await?;
+    if status != ExportStatus::NotRequested {
+        return reply(ExportView {
+            status,
+            requested_at_ms,
+        });
+    }
+    // The allowance and the password-attempt limit come before the password is checked.
+    let quota = state.service.data_quota();
+    if extras.export_allowance(caller.account.id, quota).await? == 0 {
+        return Err(ApiFailure::of(ErrorCode::Throttled));
+    }
+    prove_for_data(&state, &caller, &body.password).await?;
+    // Quota and job are decided together by the port, atomically: no job is visible before the
+    // decision and nothing is left to withdraw.
+    match extras
+        .admit_export_request(caller.account.id, operation, quota)
+        .await?
+    {
+        ExportAdmission::Created(job) => {
+            audit_customer("export_requested", caller.account.id);
+            reply(ExportView {
+                status: job.status,
+                requested_at_ms: job.requested_at_ms,
+            })
+        }
+        ExportAdmission::Existing(job) => reply(ExportView {
+            status: job.status,
+            requested_at_ms: job.requested_at_ms,
+        }),
+        ExportAdmission::QuotaExhausted => Err(ApiFailure::of(ErrorCode::Throttled)),
+    }
+}
+
+/// A statement line's quantity in the unit it is kept in.
+fn export_quantity(quantity: df_account_app::wire::Quantity) -> Option<df_customer::ExportQuantity> {
+    use df_account_app::wire::Quantity;
+    let (unit, amount) = match quantity {
+        Quantity::None => return None,
+        Quantity::Seconds { seconds } => ("seconds", seconds),
+        Quantity::AudioTenthsOfMinute { tenths } => ("audio_tenths_of_minute", tenths),
+        Quantity::Images { count } => ("images", u64::from(count)),
+    };
+    Some(df_customer::ExportQuantity {
+        unit: unit.to_owned(),
+        amount,
+    })
+}
+
+/// The most pages of statement lines or assets one export reads; an account past it fails the
+/// export rather than delivering a silently cut copy.
+const EXPORT_PAGE_LIMIT: usize = 200;
+
+/// Everything beyond the account's own record that a complete copy carries (launch plan 13.11),
+/// read through the ports that own it: characters, campaign excerpts and uploads (the extras
+/// port), usage statements with their exact micro-dollar amounts (finance) and generated media
+/// (media, under its own key: it is not an upload). A source that cannot be read refuses the whole
+/// copy. Other people's private notes, hidden game state, credentials and operator material are not
+/// in any of those reads.
+async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
+    state: &AppApiState<S, M, P>,
+    account: df_types::AccountId,
+) -> Result<df_customer::ExportSections, ApiFailure> {
+    use df_customer::{ExportDirection, ExportGeneratedMedia, ExportUsageLine};
+    let character_templates = state.ports.extras().character_templates(account).await?;
+    let campaign_excerpts = state.ports.extras().campaign_excerpts(account).await?;
+    let uploads = state.ports.extras().owned_uploads(account).await?;
+    let mut usage_statements = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..EXPORT_PAGE_LIMIT {
+        let page = state
+            .ports
+            .finance()
+            .statements_filtered(account, StatementFilter::All, &[], cursor.as_deref())
+            .await?;
+        usage_statements.extend(page.lines.into_iter().map(|line| {
+            let is_charge = line.direction == df_account_app::wire::Direction::Charge;
+            let cents = if is_charge {
+                line.amount_micro_dollars
+                    .div_ceil(df_account_app::money::MICRO_DOLLARS_PER_CENT)
+            } else {
+                line.amount_micro_dollars / df_account_app::money::MICRO_DOLLARS_PER_CENT
+            };
+            ExportUsageLine {
+                reference: line.line_id,
+                at_ms: line.at_ms,
+                what: df_account_app::copy::category_name(line.category).to_owned(),
+                campaign: line.campaign_name,
+                direction: if is_charge {
+                    ExportDirection::Charge
+                } else {
+                    ExportDirection::Credit
+                },
+                amount_micro_dollars: line.amount_micro_dollars,
+                amount_usd_shown: df_account_app::money::plain_dollars(cents, is_charge),
+                quantity: export_quantity(line.quantity),
+                status: df_account_app::copy::line_status(line.status).to_owned(),
+            }
+        }));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    if cursor.is_some() {
+        return Err(ApiFailure::of(ErrorCode::Unavailable));
+    }
+    let mut generated_media = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..EXPORT_PAGE_LIMIT {
+        let page = state
+            .ports
+            .assets()
+            .list(account, None, None, cursor.as_deref())
+            .await?;
+        generated_media.extend(page.assets.into_iter().map(|asset| ExportGeneratedMedia {
+            asset_id: asset.asset_id,
+            kind: df_account_app::copy::asset_kind_name(asset.kind).to_owned(),
+            campaign: asset.campaign_name,
+            created_at_ms: asset.created_at_ms,
+            size_bytes: asset.size_bytes,
+        }));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    if cursor.is_some() {
+        return Err(ApiFailure::of(ErrorCode::Unavailable));
+    }
+    Ok(df_customer::ExportSections {
+        character_templates,
+        campaign_excerpts,
+        usage_statements,
+        uploads,
+        generated_media,
+    })
+}
+
+/// The copy of the account's data that was asked for and is ready: the account's record plus every
+/// section, so a copy that cannot be completed fails instead of arriving looking whole. The order
+/// bounds the work. The allowance and the password-attempt limit come first, then the password;
+/// then the data action is reserved atomically at the port, and only an admitted request reads
+/// records (so concurrent requests cannot each scan before the quota decides). If the copy cannot
+/// be prepared after the slot was taken (a source, validation, the size, the audit write), the slot
+/// is given back in the same port, so a customer never loses one without receiving a file.
+pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
     SessionPost(caller): SessionPost,
     ClientInfo(client): ClientInfo,
     ApiBody(body): ApiBody<ExportRequest>,
-) -> ApiResult<ExportView> {
-    let operation = ids::operation(&body.operation)?;
-    let proof = sensitive_proof(&state, &caller, &body.password).await?;
-    match state.service.export(&caller, proof, client).await? {
-        ExportResult::Document(_) => {}
-        ExportResult::NotReauthenticated => return Err(refused(Refusal::WrongPassword)),
-        ExportResult::Throttled => return Err(ApiFailure::of(ErrorCode::Throttled)),
+) -> ApiResult<ExportDocumentView> {
+    ids::operation(&body.operation)?;
+    let extras = state.ports.extras();
+    let account = caller.account.id;
+    let (status, _) = extras.export_status(account).await?;
+    if status != ExportStatus::Ready {
+        return Err(ApiFailure::of(ErrorCode::NotFound));
     }
-    let (status, requested_at_ms) = state
-        .ports
-        .extras()
-        .request_export(caller.account.id, operation)
-        .await?;
-    audit_customer("export_requested", caller.account.id);
-    reply(ExportView {
-        status,
-        requested_at_ms,
-    })
+    let quota = state.service.data_quota();
+    if extras.export_allowance(account, quota).await? == 0 {
+        return Err(ApiFailure::of(ErrorCode::Throttled));
+    }
+    let token = prove_for_data(&state, &caller, &body.password).await?;
+    if !extras.admit_export_download(account, quota).await? {
+        return Err(ApiFailure::of(ErrorCode::Throttled));
+    }
+    let built = async {
+        let sections = export_sections(&state, account).await?;
+        match state
+            .service
+            .export_with_sections(token, client, sections)
+            .await?
+        {
+            ExportResult::Document(document) => Ok(document),
+            ExportResult::NotReauthenticated => Err(refused(Refusal::WrongPassword)),
+            ExportResult::Throttled => Err(ApiFailure::of(ErrorCode::Throttled)),
+        }
+    }
+    .await;
+    match built {
+        Ok(document) => {
+            audit_customer("export_downloaded", account);
+            reply(ExportDocumentView {
+                filename: "dungeonflux-account-data.json".to_owned(),
+                document,
+            })
+        }
+        Err(failure) => {
+            if extras.release_export_download(account).await.is_err() {
+                audit_customer("export_release_failed", account);
+            }
+            Err(failure)
+        }
+    }
 }
 
 pub(super) async fn revoke_session<S: AccountStore, M: EmailSender, P: Ports>(
@@ -702,4 +972,19 @@ async fn sensitive_proof<'a, S: AccountStore, M: EmailSender, P: Ports>(
         return Ok(Reauthentication::RecentSignIn);
     }
     Ok(Reauthentication::Password(password))
+}
+
+#[cfg(test)]
+mod month_tests {
+    use super::utc_month_start_ms;
+
+    #[test]
+    fn a_month_starts_at_midnight_utc_on_its_first_day() {
+        // 2026-11-30T23:59:59.999Z and 2026-12-01T00:00:00Z.
+        assert_eq!(utc_month_start_ms(1_796_083_199_999), 1_793_491_200_000);
+        assert_eq!(utc_month_start_ms(1_796_083_200_000), 1_796_083_200_000);
+        // The leap day: 2028-02-29T12:00:00Z is in the month starting 2028-02-01.
+        assert_eq!(utc_month_start_ms(1_835_438_400_000), 1_832_976_000_000);
+        assert_eq!(utc_month_start_ms(0), 0);
+    }
 }

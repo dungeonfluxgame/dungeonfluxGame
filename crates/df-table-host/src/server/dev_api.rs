@@ -327,6 +327,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         ))
         .merge(crate::tempo::routes::router(state.clone(), music))
         .merge(crate::player::dev_router(state.clone()))
+        .merge(crate::fixture_host::routes::router())
         // A route layer sees the matched route, and the answers of the body and query readers.
         .route_layer(middleware::from_fn_with_state(state.clone(), record_served))
         .layer(DefaultBodyLimit::max(MAXIMUM_REQUEST_BYTES))

@@ -1,8 +1,6 @@
 //! What each inventory operation does to the store, with no HTTP and no logging: the routes and the
 //! judged path call these, so there is one validation and one way to change an inventory.
 
-use std::path::Path;
-
 use df_playground::kit::ledger::{Ledger, LedgerItem, LedgerKind};
 
 use super::bag::{Bought, DealPaid, Paid, check_load, deal_transfers, paying, purchase, with_till};
@@ -17,6 +15,7 @@ use super::{
     exchange,
 };
 use crate::event_log::EventLog;
+use crate::world::book::WorldBook;
 use df_rules::srd_equipment_prices::Weight;
 
 /// `inventory` with the list panel's rows of it for the page: a loot row for each item the owner
@@ -46,22 +45,22 @@ pub(super) fn view_of(inventory: Inventory) -> InventoryView {
 }
 
 /// Every owner, from the index.
-pub(super) fn list(directory: &Path) -> Result<OwnerList, InventoryError> {
+pub(super) fn list(book: &WorldBook) -> Result<OwnerList, InventoryError> {
     Ok(OwnerList {
-        owners: read_index(directory)?,
+        owners: read_index(book)?,
     })
 }
 
 /// The inventory of `owner`.
-pub(super) fn get(directory: &Path, owner: &str) -> Result<InventoryView, InventoryError> {
+pub(super) fn get(book: &WorldBook, owner: &str) -> Result<InventoryView, InventoryError> {
     check_owner(owner)?;
-    read_inventory(directory, owner).map(view_of)
+    read_inventory(book, owner).map(view_of)
 }
 
 /// Makes `request.items` the whole inventory of `request.owner`, which is made when it is new.
-pub(super) fn set(directory: &Path, request: SetRequest) -> Result<Changed, InventoryError> {
+pub(super) fn set(book: &WorldBook, request: SetRequest) -> Result<Changed, InventoryError> {
     let inventory = Inventory::new(&request.owner, request.kind, request.items)?;
-    transact(directory, &[request.owner.as_str()], |_| {
+    transact(book, &[request.owner.as_str()], |_| {
         Ok((
             vec![inventory.clone()],
             Changed {
@@ -75,9 +74,9 @@ pub(super) fn set(directory: &Path, request: SetRequest) -> Result<Changed, Inve
 /// Gives `owner` a till that can make change ([`with_till`]): its coins topped up to the till's
 /// counts, and an inventory made, a shop's with no wares, when it has none (a fare-taker). Answers
 /// the inventory after it and the copper added.
-pub(super) fn till(directory: &Path, owner: &str) -> Result<(Changed, u64), InventoryError> {
+pub(super) fn till(book: &WorldBook, owner: &str) -> Result<(Changed, u64), InventoryError> {
     check_owner(owner)?;
-    transact(directory, &[owner], |stored| {
+    transact(book, &[owner], |stored| {
         let mut inventory = match stored.into_iter().next().flatten() {
             Some(inventory) => inventory,
             None => Inventory::new(owner, OwnerKind::Shop, Vec::new())?,
@@ -114,7 +113,7 @@ pub(super) struct GroundMove<'a> {
 /// ground is made when it holds nothing yet) and what they pick up comes off it, in the same
 /// transaction: both written, or neither.
 pub(super) fn change(
-    directory: &Path,
+    book: &WorldBook,
     owner: &str,
     changes: &[InventoryChange],
     capacity: Option<Weight>,
@@ -126,7 +125,7 @@ pub(super) fn change(
         check_owner(ground.owner)?;
         owners.push(ground.owner);
     }
-    transact(directory, &owners, |stored| {
+    transact(book, &owners, |stored| {
         let mut stored = stored.into_iter();
         let Some(Some(inventory)) = stored.next() else {
             return Err(InventoryError::UnknownOwner {
@@ -198,9 +197,9 @@ pub(super) fn change(
 
 /// Prices `request.item` of `request.owner` at `request.price_cp` when it has no price yet; a price
 /// it has is left alone.
-pub(super) fn price(directory: &Path, request: &PriceRequest) -> Result<Priced, InventoryError> {
+pub(super) fn price(book: &WorldBook, request: &PriceRequest) -> Result<Priced, InventoryError> {
     check_owner(&request.owner)?;
-    transact(directory, &[request.owner.as_str()], |stored| {
+    transact(book, &[request.owner.as_str()], |stored| {
         let Some(Some(mut inventory)) = stored.into_iter().next() else {
             return Err(InventoryError::UnknownOwner {
                 owner: request.owner.clone(),
@@ -233,7 +232,7 @@ pub(super) fn price(directory: &Path, request: &PriceRequest) -> Result<Priced, 
 
 /// `request.count` of `request.item` from one owner to another, both sides changed or neither.
 pub(super) fn move_between(
-    directory: &Path,
+    book: &WorldBook,
     request: &TransferRequest,
 ) -> Result<Changed, InventoryError> {
     check_owner(&request.from)?;
@@ -243,7 +242,7 @@ pub(super) fn move_between(
             owner: request.from.clone(),
         });
     }
-    transact(directory, &[&request.from, &request.to], |stored| {
+    transact(book, &[&request.from, &request.to], |stored| {
         let mut stored = stored.into_iter();
         let (from, to) = (stored.next().flatten(), stored.next().flatten());
         let from = from.ok_or_else(|| InventoryError::UnknownOwner {
@@ -283,7 +282,7 @@ pub(super) struct DealSide<'a> {
 /// `over_capacity` when it loads a side past its capacity ([`settled`]). Answers the change (the
 /// inventories of `a` and `b` after it, in that order) and the payment, when coins moved.
 pub(super) fn settle(
-    directory: &Path,
+    book: &WorldBook,
     a: DealSide<'_>,
     b: DealSide<'_>,
     why: &str,
@@ -295,7 +294,7 @@ pub(super) fn settle(
             owner: a.owner.to_owned(),
         });
     }
-    transact(directory, &[a.owner, b.owner], |stored| {
+    transact(book, &[a.owner, b.owner], |stored| {
         let (first, second) = both(stored, a.owner, b.owner)?;
         let (first, second, applied, paid) = settled((&first, a), (&second, b), why)?;
         Ok((
@@ -356,7 +355,7 @@ fn both(
 /// `buyer` buys `qty` of `item` from `shop` ([`purchase`]) under the inventory lock: both sides
 /// written, or neither.
 pub(super) fn buy(
-    directory: &Path,
+    book: &WorldBook,
     (buyer, shop): (&str, &str),
     (item, qty): (&str, u64),
     capacity: Weight,
@@ -368,7 +367,7 @@ pub(super) fn buy(
             owner: buyer.to_owned(),
         });
     }
-    transact(directory, &[buyer, shop], |stored| {
+    transact(book, &[buyer, shop], |stored| {
         let (buying, selling) = both(stored, buyer, shop)?;
         let (bought_into, sold_from, applied, bought) =
             purchase(&buying, &selling, (item, qty), capacity)?;
@@ -388,7 +387,7 @@ pub(super) fn buy(
 /// `payer` pays `amount` to `payee` ([`paying`]) under the inventory lock: both sides written, or
 /// neither.
 pub(super) fn pay(
-    directory: &Path,
+    book: &WorldBook,
     (payer, payee): (&str, &str),
     amount: df_rules::coins::Price,
     why: &str,
@@ -401,7 +400,7 @@ pub(super) fn pay(
             owner: payer.to_owned(),
         });
     }
-    transact(directory, &[payer, payee], |stored| {
+    transact(book, &[payer, payee], |stored| {
         let (from, to) = both(stored, payer, payee)?;
         let (paid_from, paid_to, applied, paid) = paying((&from, &to), amount, why, capacity)?;
         Ok((
@@ -421,7 +420,7 @@ pub(super) fn pay(
 /// item, a purse of coins) under the inventory lock: written whole or not at all. Answers the
 /// change and what the owner now carries.
 pub(super) fn take_in(
-    directory: &Path,
+    book: &WorldBook,
     owner: &str,
     capacity: Weight,
     change: impl FnOnce(
@@ -430,7 +429,7 @@ pub(super) fn take_in(
     ) -> Result<(Inventory, Vec<InventoryApplied>, Weight), InventoryError>,
 ) -> Result<(Changed, Weight), InventoryError> {
     check_owner(owner)?;
-    transact(directory, &[owner], |stored| {
+    transact(book, &[owner], |stored| {
         let Some(Some(inventory)) = stored.into_iter().next() else {
             return Err(InventoryError::UnknownOwner {
                 owner: owner.to_owned(),

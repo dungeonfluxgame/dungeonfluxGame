@@ -32,7 +32,9 @@ use super::{
     ItemUse, OwnerKind, Stowed, apply_changes, exchange, logged_id,
 };
 use crate::blocking::run_blocking;
+use crate::engine::fence::FenceClaim;
 use crate::state::AppState;
+use crate::world::document::WorldDocument;
 
 /// The weight of one unit of `item`: a coin's, or its catalog unit weight; none when the catalog
 /// does not list it.
@@ -753,12 +755,12 @@ pub(super) async fn pay_coins(
             Err(InventoryError::NoCarryingCapacity { .. }) => None,
             Err(error) => return Err(error),
         };
-        let directory = store::inventory_directory(app);
+        let book = store::inventory_book(app);
         let (from, to, words) = (payer.to_owned(), payee.to_owned(), why.to_owned());
         run_blocking(
             move || {
                 operations::pay(
-                    &directory,
+                    &book,
                     (&from, &to),
                     Price::from_copper(amount_cp),
                     &words,
@@ -1063,10 +1065,10 @@ async fn take_in(
     + 'static,
 ) -> Result<(super::request::Changed, Weight, Weight), InventoryError> {
     let capacity = capacity_of(app, owner).await?;
-    let directory = store::inventory_directory(app);
+    let book = store::inventory_book(app);
     let owner_id = owner.to_owned();
     let (changed, weight) = run_blocking(
-        move || operations::take_in(&directory, &owner_id, capacity, change),
+        move || operations::take_in(&book, &owner_id, capacity, change),
         InventoryError::Stopped,
     )
     .await?;
@@ -1138,7 +1140,7 @@ pub(crate) async fn receive(
 
 /// The carrying capacity of hero `owner` from their sheet (Strength and size, SRD p.178), or
 /// `no_carrying_capacity` when they have no sheet or no admitted size.
-pub(super) async fn capacity_of(app: &AppState, owner: &str) -> Result<Weight, InventoryError> {
+pub(crate) async fn capacity_of(app: &AppState, owner: &str) -> Result<Weight, InventoryError> {
     let none = || InventoryError::NoCarryingCapacity {
         owner: owner.to_owned(),
     };
@@ -1157,6 +1159,7 @@ pub(super) async fn capacity_of(app: &AppState, owner: &str) -> Result<Weight, I
 /// buy_refused owner= item= qty= from= reason=` line.
 pub(crate) async fn buy(
     app: &AppState,
+    claim: Option<FenceClaim>,
     buyer: &str,
     shop: &str,
     item: &str,
@@ -1164,12 +1167,12 @@ pub(crate) async fn buy(
 ) -> Result<Bought, InventoryError> {
     let result = async {
         let capacity = capacity_of(app, buyer).await?;
-        let directory = store::inventory_directory(app);
+        let book = store::inventory_book_claimed(app, claim);
         let (buyer_id, shop_id, item_id) = (buyer.to_owned(), shop.to_owned(), item.to_owned());
         run_blocking(
             move || {
                 operations::buy(
-                    &directory,
+                    &book,
                     (&buyer_id, &shop_id),
                     (&item_id, u64::from(qty)),
                     capacity,
@@ -1351,19 +1354,29 @@ pub(super) fn view_of_bag(
 /// What hero `hero` carries ([`BagView`]); `unknown_owner` when they have no inventory. A hero
 /// with no sheet or admitted size has no capacity in the view. Read-only.
 pub(crate) async fn bag_view(app: &AppState, hero: &str) -> Result<BagView, InventoryError> {
+    bag_view_in(app, &app.world_book().snapshot(), hero).await
+}
+
+/// [`bag_view`] of the hero's inventory in `world`, a snapshot the caller took (a page that shows
+/// the bag and the shops reads both from one).
+pub(crate) async fn bag_view_in(
+    app: &AppState,
+    world: &WorldDocument,
+    hero: &str,
+) -> Result<BagView, InventoryError> {
     let capacity = match capacity_of(app, hero).await {
         Ok(capacity) => Some(capacity),
         Err(InventoryError::NoCarryingCapacity { .. }) => None,
         Err(error) => return Err(error),
     };
-    let directory = store::inventory_directory(app);
-    let owner = hero.to_owned();
-    let inventory = run_blocking(
-        move || store::read_inventory(&directory, &owner),
-        InventoryError::Stopped,
-    )
-    .await?;
-    view_of_bag(&inventory, capacity)
+    super::check_owner(hero)?;
+    let inventory = world
+        .inventories
+        .get(hero)
+        .ok_or_else(|| InventoryError::UnknownOwner {
+            owner: hero.to_owned(),
+        })?;
+    view_of_bag(inventory, capacity)
 }
 
 /// One ware of a shop: how many it has, its price for `per` units and one unit's weight.
@@ -1433,12 +1446,17 @@ pub(super) fn view_of_shop(inventory: &Inventory) -> Result<ShopView, InventoryE
 
 /// The stock of shop `shop` ([`ShopView`]); `unknown_owner` or `not_a_shop` otherwise. Read-only.
 pub(crate) async fn shop_view(app: &AppState, shop: &str) -> Result<ShopView, InventoryError> {
-    let directory = store::inventory_directory(app);
-    let owner = shop.to_owned();
-    let inventory = run_blocking(
-        move || store::read_inventory(&directory, &owner),
-        InventoryError::Stopped,
-    )
-    .await?;
-    view_of_shop(&inventory)
+    shop_view_in(&app.world_book().snapshot(), shop)
+}
+
+/// [`shop_view`] of the shop's inventory in `world`, a snapshot the caller took.
+pub(crate) fn shop_view_in(world: &WorldDocument, shop: &str) -> Result<ShopView, InventoryError> {
+    super::check_owner(shop)?;
+    let inventory = world
+        .inventories
+        .get(shop)
+        .ok_or_else(|| InventoryError::UnknownOwner {
+            owner: shop.to_owned(),
+        })?;
+    view_of_shop(inventory)
 }

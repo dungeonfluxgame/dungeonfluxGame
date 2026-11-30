@@ -24,11 +24,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use df_playground::lobby::change::ScreenEdit;
-use df_playground::lobby::model::{
-    JoinCode, QrModules, ROOM_CODE_ALPHABET, ROOM_CODE_CHARACTERS, room_code,
-};
+use df_playground::lobby::model::{JoinCode, ROOM_CODE_ALPHABET, ROOM_CODE_CHARACTERS, room_code};
 use df_playground::scene::SceneChange;
-use qrcode::{Color, QrCode};
 
 use crate::state::AppState;
 
@@ -163,19 +160,6 @@ impl RoomDoor {
     }
 }
 
-/// The modules of a QR code of `text`, row by row (`QrModules`): the one place the host makes a
-/// QR code, for the TV lobby and the phone link page alike.
-pub(crate) fn qr_modules(text: &str) -> Result<QrModules, qrcode::types::QrError> {
-    let code = QrCode::new(text.as_bytes())?;
-    let width = u16::try_from(code.width()).map_err(|_| qrcode::types::QrError::DataTooLong)?;
-    let dark = code
-        .to_colors()
-        .into_iter()
-        .map(|color| if color == Color::Dark { '1' } else { '0' })
-        .collect();
-    Ok(QrModules { width, dark })
-}
-
 /// The join link of `code` on the player listener's first address, when it listens.
 fn join_link(state: &AppState, code: &str) -> Option<String> {
     state
@@ -187,7 +171,9 @@ fn join_link(state: &AppState, code: &str) -> Option<String> {
 /// The TV lobby's join panel for `code`: the code, its join link and the link's QR code.
 pub(crate) fn join_code(state: &AppState, code: &str) -> JoinCode {
     let join_link = join_link(state, code);
-    let qr = join_link.as_deref().and_then(|link| qr_modules(link).ok());
+    let qr = join_link
+        .as_deref()
+        .and_then(|link| df_qr::qr_modules(link).ok());
     JoinCode {
         hint: None,
         join_link,

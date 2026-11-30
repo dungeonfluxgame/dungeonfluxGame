@@ -8,13 +8,12 @@ mod assets;
 mod campaigns;
 mod campaigns_join;
 mod campaigns_rules;
-#[cfg(feature = "test-fakes")]
-mod campaigns_runtime;
 mod checkout;
 mod extras;
 mod finance;
 mod finance_operator;
 mod operators;
+mod placement;
 
 use std::{
     collections::HashMap,
@@ -27,11 +26,14 @@ use df_types::{AccountId, OperationId, SessionId};
 pub use assets::FakeAssets;
 pub use campaigns::FakeCampaigns;
 pub use checkout::FakeCheckout;
-pub use extras::FakeExtras;
+pub use extras::{EntryAudience, FakeExtras, SeededCampaign, SeededEntry};
 pub use finance::FakeFinance;
 pub use operators::{FakeOperators, FakeReview};
+pub use placement::{
+    Advance, FakePlacement, LossPoint, PlacementReport, PlacementScenario, SessionReport,
+};
 
-use super::ports::Ports;
+use super::{ports::Ports, table_origin::TableOrigin};
 
 /// Locks a fake's state; a panic in another test thread never hides this one's failure.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -73,7 +75,8 @@ impl<T> Default for Receipts<T> {
 #[derive(Default)]
 pub(super) struct SessionLedger {
     pub opened: Vec<(AccountId, SessionId)>,
-    pub ended: std::collections::HashSet<SessionId>,
+    /// Sessions ended since the campaign fake last looked; it takes them all, so this stays short.
+    pub ended: Vec<SessionId>,
 }
 
 pub(super) type Ledger = Arc<Mutex<SessionLedger>>;
@@ -82,20 +85,29 @@ pub(super) type Ledger = Arc<Mutex<SessionLedger>>;
 pub struct FakePorts {
     pub finance: FakeFinance,
     pub checkout: FakeCheckout,
-    pub campaigns: FakeCampaigns,
+    pub campaigns: Arc<FakeCampaigns>,
     pub operators: FakeOperators,
     pub review: FakeReview,
     pub assets: FakeAssets,
     pub extras: FakeExtras,
+    pub placement: FakePlacement,
 }
 
 impl FakePorts {
     /// `origin` is the configured public origin: checkout and invitation links are built on it.
-    pub fn new(origin: &str, clock: Arc<dyn Clock>) -> Self {
+    /// `table_origin` is where the fake's tables live; the router's `AppApiState` must be given
+    /// the same one (`with_table_origin`) or no table link validates.
+    pub fn new(origin: &str, clock: Arc<dyn Clock>, table_origin: TableOrigin) -> Self {
         let finance = FakeFinance::new(Arc::clone(&clock));
-        let campaigns = FakeCampaigns::new(origin, Arc::clone(&clock));
+        let campaigns = Arc::new(FakeCampaigns::new(origin, Arc::clone(&clock)));
         campaigns.share_ledger(finance.ledger());
         Self {
+            placement: FakePlacement::new(
+                Arc::clone(&campaigns),
+                finance.clone(),
+                table_origin,
+                Arc::clone(&clock),
+            ),
             checkout: FakeCheckout::new(finance.clone()),
             campaigns,
             operators: FakeOperators::new(Arc::clone(&clock)),
@@ -115,6 +127,7 @@ impl Ports for FakePorts {
     type Review = FakeReview;
     type Assets = FakeAssets;
     type Extras = FakeExtras;
+    type Placement = FakePlacement;
 
     fn finance(&self) -> &FakeFinance {
         &self.finance
@@ -142,5 +155,9 @@ impl Ports for FakePorts {
 
     fn extras(&self) -> &FakeExtras {
         &self.extras
+    }
+
+    fn placement(&self) -> &FakePlacement {
+        &self.placement
     }
 }

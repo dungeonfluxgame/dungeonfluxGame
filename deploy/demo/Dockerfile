@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cp docs/assets/establishing-harbor-canal-rowboat-bridge.webp /opt/dungeonflux/app/assets/landing.webp
 
 RUN mkdir -p /opt/dungeonflux/site /opt/dungeonflux/assets && \
-    cp -a docs/. /opt/dungeonflux/site/ && \
+    bash deploy/scripts/build-site.sh docs /opt/dungeonflux/site && \
     cp -a assets/ui /opt/dungeonflux/assets/ui && \
     if [ -d assets/music ]; then cp -a assets/music /opt/dungeonflux/assets/music; fi
 

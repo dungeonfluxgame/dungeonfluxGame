@@ -452,6 +452,7 @@ async fn lobbyfix_native_settings_are_durable_host_only_and_remember_the_hosts_o
             funding_model: FundingModel::NamedSponsor,
             sponsor: Some(host),
         },
+        expected_revision: None,
     };
     assert!(
         world
@@ -480,9 +481,31 @@ async fn lobbyfix_native_settings_are_durable_host_only_and_remember_the_hosts_o
             df_campaign::errors::Refusal::AccountClosing
         ))
     ));
+    // A change made from an older revision is refused and writes nothing.
+    let current = world
+        .store
+        .campaign_overview(host, campaign.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .campaign
+        .revision;
+    let mut stale = update.clone();
+    stale.expected_revision = Some(current + 1);
+    assert!(matches!(
+        world
+            .store
+            .update_settings(host, campaign.id, stale, crate::fixture::START_MS)
+            .await,
+        Err(df_campaign::errors::Failure::Refused(
+            df_campaign::errors::Refusal::StaleRevision
+        ))
+    ));
+    let mut fresh = update.clone();
+    fresh.expected_revision = Some(current);
     world
         .store
-        .update_settings(host, campaign.id, update, crate::fixture::START_MS)
+        .update_settings(host, campaign.id, fresh, crate::fixture::START_MS)
         .await
         .unwrap();
     let persisted = world

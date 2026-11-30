@@ -14,12 +14,12 @@ use crate::wire::{
     AdminSummary, AllocateRequest, ApiError, AssetsView, AuditRow, ChangeEmailRequest,
     ChangePasswordRequest, CheckoutCreated, CheckoutView, CloseAccountRequest, ClosedView,
     CreateCheckoutRequest, CreditOffers, DisputeRow, EmailPreferencesRequest, ErrorCode,
-    ExportRequest, ExportView, ForgotPasswordRequest, FundingView, GoodwillCreditRequest,
-    OperationView, OverviewView, PlaySessionsView, ProfileRequest, ProviderRow, ReasonRequest,
-    ReconciliationView, RefundRequest, ResetOutcome, ResetPasswordRequest, ReviewDecisionRequest,
-    ReviewItem, RevokeSessionRequest, RevokedView, SessionView, SetPaceRequest, SettingsView,
-    SignInRequest, SignUpRequest, StatementFilter, StatementsView, VerifyEmailRequest,
-    VerifyOutcome,
+    ExportDocumentView, ExportRequest, ExportView, ForgotPasswordRequest, FundingView,
+    GoodwillCreditRequest, OperationView, OverviewView, PlaySessionsView, ProfileRequest,
+    ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, ResetOutcome,
+    ResetPasswordRequest, ReviewDecisionRequest, ReviewItem, RevokeSessionRequest, RevokedView,
+    SessionView, SetPaceRequest, SettingsView, SignInRequest, SignUpRequest, StatementFilter,
+    StatementsView, VerifyEmailRequest, VerifyOutcome,
 };
 use crate::wire_campaign::{
     ApproveRequestBody, CampaignOverview, CampaignSettingsView, CreateInvitationRequest,
@@ -104,8 +104,9 @@ pub enum ApiCall {
     Statements {
         cursor: Option<String>,
         filter: StatementFilter,
-        from_ms: Option<u64>,
-        to_ms: Option<u64>,
+        /// Only lines at these instants (their union), and totals over exactly those; empty means
+        /// every line.
+        ranges: Vec<crate::wire::InstantRange>,
     },
     AccountStats,
     PlaySessions {
@@ -113,7 +114,6 @@ pub enum ApiCall {
     },
     Assets {
         kind: Option<crate::wire::AssetKind>,
-        campaign: Option<String>,
         cursor: Option<String>,
     },
     Settings,
@@ -121,7 +121,12 @@ pub enum ApiCall {
     ChangeEmail(ChangeEmailRequest),
     ChangePassword(ChangePasswordRequest),
     SavePreferences(EmailPreferencesRequest),
+    /// `POST settings/export`: asks for a copy of the account's data (password or fresh Google
+    /// proof; a repeat while one is asked for or ready changes nothing).
     RequestExport(ExportRequest),
+    /// `POST settings/export/download`: the prepared copy, only once its status is ready, with the
+    /// password checked again. Each one is one of the account's three daily data actions.
+    DownloadExport(ExportRequest),
     RevokeSession(RevokeSessionRequest),
     RevokeOtherSessions,
     RevokeAllSessions,
@@ -204,9 +209,20 @@ pub enum ApiCall {
     GameLaunch {
         session_id: String,
     },
-    StartSession {
+    /// `POST sessions/:id/open-table`: open (or wake) the table.
+    OpenTable {
         session_id: String,
-        request: OperationRequest,
+        request: crate::wire_campaign::TableActionRequest,
+    },
+    /// `POST sessions/:id/seen`: the page has drawn this step of the table.
+    TableSeen {
+        session_id: String,
+        request: crate::wire_campaign::TableSeenRequest,
+    },
+    /// `POST sessions/:id/restart`: restart the table.
+    RestartTable {
+        session_id: String,
+        request: crate::wire_campaign::TableActionRequest,
     },
     CancelLobby {
         session_id: String,
@@ -264,7 +280,10 @@ pub enum Reply {
     EmailChangeSent(Result<Accepted, ApiError>),
     PasswordChanged(Result<SessionView, ApiError>),
     PreferencesSaved(Result<Accepted, ApiError>),
+    /// Where the asked-for copy stands (`requested`, or `ready` when a repeat finds it prepared).
     ExportRequested(Result<ExportView, ApiError>),
+    /// The prepared copy: its file name and text, to be handed to the browser to save.
+    ExportDownloaded(Result<ExportDocumentView, ApiError>),
     Revoked(Result<RevokedView, ApiError>),
     Closed(Result<ClosedView, ApiError>),
     AdminSummary(Result<AdminSummary, ApiError>),
@@ -286,6 +305,10 @@ pub enum Reply {
     LobbyOpened(Result<LobbyOpened, ApiError>),
     Lobby(Result<LobbyView, ApiError>),
     GameLaunch(Result<crate::wire_campaign::GameLaunchView, ApiError>),
+    /// The answer to an open-table or restart action: the table as it is after the action.
+    Table(Result<crate::wire_campaign::GameLaunchView, ApiError>),
+    /// The server's answer to `TableSeen`; the page does nothing with it.
+    TableSeen(Result<Accepted, ApiError>),
     LobbyCancelled(Result<Accepted, ApiError>),
     JoinPreview(Result<InvitePreview, ApiError>),
     JoinHeld(Result<Accepted, ApiError>),
@@ -342,7 +365,25 @@ fn encode_component(text: &str) -> String {
     encoded
 }
 
+/// How long the browser waits for an answer before it counts as lost (plan 11: a mutation then
+/// reads as an unknown outcome, a read as unavailable), unless `ApiCall::timeout_ms` says
+/// otherwise.
+pub const DEFAULT_TIMEOUT_MS: u64 = 15_000;
+
 impl ApiCall {
+    /// How long the browser waits for this call, from sending it to having its whole answer. A
+    /// table read and a table action are held to the page's stop-visibility figures
+    /// (`state::STOP_VISIBLE_BOUND_MS`); the rest wait the default.
+    pub fn timeout_ms(&self) -> u64 {
+        match self {
+            Self::GameLaunch { .. } => crate::state::READ_CLIENT_TIMEOUT_MS,
+            Self::OpenTable { .. } | Self::RestartTable { .. } => {
+                crate::state::ACTION_CLIENT_TIMEOUT_MS
+            }
+            _ => DEFAULT_TIMEOUT_MS,
+        }
+    }
+
     pub fn request(&self) -> HttpRequest {
         match self {
             Self::Integration(call) => call.request(),
@@ -365,8 +406,7 @@ impl ApiCall {
             Self::Statements {
                 cursor,
                 filter,
-                from_ms,
-                to_ms,
+                ranges,
             } => {
                 let filter_name = match filter {
                     StatementFilter::All => "all",
@@ -377,11 +417,12 @@ impl ApiCall {
                 if let Some(cursor) = cursor {
                     path.push_str(&format!("&cursor={}", encode_component(cursor)));
                 }
-                if let Some(from_ms) = from_ms {
-                    path.push_str(&format!("&from_ms={from_ms}"));
-                }
-                if let Some(to_ms) = to_ms {
-                    path.push_str(&format!("&to_ms={to_ms}"));
+                if !ranges.is_empty() {
+                    let list: Vec<String> = ranges
+                        .iter()
+                        .map(|range| format!("{}-{}", range.from_ms, range.to_ms))
+                        .collect();
+                    path.push_str(&format!("&ranges={}", list.join(",")));
                 }
                 get(at(&path))
             }
@@ -393,11 +434,7 @@ impl ApiCall {
                     encode_component(cursor)
                 ))),
             },
-            Self::Assets {
-                kind,
-                campaign,
-                cursor,
-            } => {
+            Self::Assets { kind, cursor } => {
                 let mut path = "assets?".to_owned();
                 if let Some(kind) = kind {
                     let name = match kind {
@@ -407,9 +444,6 @@ impl ApiCall {
                         crate::wire::AssetKind::Video => "video",
                     };
                     path.push_str(&format!("kind={name}&"));
-                }
-                if let Some(campaign) = campaign {
-                    path.push_str(&format!("campaign={}&", encode_component(campaign)));
                 }
                 if let Some(cursor) = cursor {
                     path.push_str(&format!("cursor={}", encode_component(cursor)));
@@ -422,6 +456,7 @@ impl ApiCall {
             Self::ChangePassword(body) => post(at("settings/password"), body),
             Self::SavePreferences(body) => post(at("settings/preferences"), body),
             Self::RequestExport(body) => post(at("settings/export"), body),
+            Self::DownloadExport(body) => post(at("settings/export/download"), body),
             Self::RevokeSession(body) => post(at("settings/sessions/revoke"), body),
             Self::RevokeOtherSessions => post_empty(at("settings/sessions/revoke-others")),
             Self::RevokeAllSessions => post_empty(at("settings/sessions/revoke-all")),
@@ -548,10 +583,18 @@ impl ApiCall {
             } => post(at(&format!("sessions/{session_id}/lobby/cancel")), request),
             Self::Lobby { session_id } => get(at(&format!("sessions/{session_id}/lobby"))),
             Self::GameLaunch { session_id } => get(at(&format!("sessions/{session_id}/game"))),
-            Self::StartSession {
+            Self::OpenTable {
                 session_id,
                 request,
-            } => post(at(&format!("sessions/{session_id}/lobby/start")), request),
+            } => post(at(&format!("sessions/{session_id}/open-table")), request),
+            Self::RestartTable {
+                session_id,
+                request,
+            } => post(at(&format!("sessions/{session_id}/restart")), request),
+            Self::TableSeen {
+                session_id,
+                request,
+            } => post(at(&format!("sessions/{session_id}/seen")), request),
             Self::ConsentHostFunding {
                 session_id,
                 request,
@@ -616,6 +659,7 @@ impl ApiCall {
             Self::ChangePassword(_) => Reply::PasswordChanged(read!()),
             Self::SavePreferences(_) => Reply::PreferencesSaved(read!()),
             Self::RequestExport(_) => Reply::ExportRequested(read!()),
+            Self::DownloadExport(_) => Reply::ExportDownloaded(read!()),
             Self::RevokeSession(_) | Self::RevokeOtherSessions | Self::RevokeAllSessions => {
                 Reply::Revoked(read!())
             }
@@ -648,9 +692,9 @@ impl ApiCall {
             Self::OpenLobby { .. } => Reply::LobbyOpened(read!()),
             Self::CancelLobby { .. } => Reply::LobbyCancelled(read!()),
             Self::GameLaunch { .. } => Reply::GameLaunch(read!()),
-            Self::Lobby { .. } | Self::ConsentHostFunding { .. } | Self::StartSession { .. } => {
-                Reply::Lobby(read!())
-            }
+            Self::OpenTable { .. } | Self::RestartTable { .. } => Reply::Table(read!()),
+            Self::TableSeen { .. } => Reply::TableSeen(read!()),
+            Self::Lobby { .. } | Self::ConsentHostFunding { .. } => Reply::Lobby(read!()),
             Self::JoinPreview(_) | Self::CodeLookup(_) => Reply::JoinPreview(read!()),
             Self::JoinHold(_) => Reply::JoinHeld(read!()),
             Self::JoinAccept(_) => Reply::Joined(read!()),

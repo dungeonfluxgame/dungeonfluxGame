@@ -297,6 +297,14 @@ impl CampaignStore for PgCampaignStore {
         views::dashboard_campaigns(&self.reads, account, limit).await
     }
 
+    async fn campaign_name(
+        &self,
+        account: AccountId,
+        campaign: CampaignId,
+    ) -> StoreResult<Option<String>> {
+        views::campaign_name(&self.reads, account, campaign).await
+    }
+
     async fn campaign_overview(
         &self,
         account: AccountId,

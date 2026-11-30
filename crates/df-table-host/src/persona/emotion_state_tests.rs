@@ -13,12 +13,15 @@ use super::emotions::{EmotionError, emotions_path, read_emotions};
 use super::fixtures::{CHARACTER, ScriptedHost, scripted_host};
 use super::parse as parse_persona;
 use super::request::{AnswerError, Edited, PersonaError, PersonaReply};
-use super::state::{apply_appraisal, load_state, read_state, state_directory, write_state};
+use super::state::{
+    apply_appraisal, load_state, read_state, remove_state, state_book, write_state,
+};
 use super::state_view::{SetEmotionRequest, StateTarget, StateView, TemperamentRequest};
 use super::storage::write_persona;
 use crate::command::CommandError;
 use crate::dev_client::{get_json, post_json};
 use crate::dev_http::{BodyCause, DevReply};
+use crate::world::book::WorldBook;
 
 type EmotionReply<T> = DevReply<T, EmotionError>;
 
@@ -125,9 +128,9 @@ fn the_shipped_emotion_file_is_the_built_in_list() {
 }
 
 #[test]
-fn a_state_file_round_trips_and_a_wrong_or_broken_one_is_typed() {
-    let directory = tempfile::TempDir::new().unwrap();
-    assert_eq!(read_state(directory.path(), "innkeeper"), Ok(None));
+fn a_state_round_trips_through_the_book_and_a_removed_one_is_the_persona_at_rest() {
+    let book = WorldBook::in_memory();
+    assert_eq!(read_state(&book, "innkeeper"), Ok(None));
     let state = PersonaState {
         id: "innkeeper".to_owned(),
         turn: 3,
@@ -141,31 +144,20 @@ fn a_state_file_round_trips_and_a_wrong_or_broken_one_is_typed() {
         },
         ..PersonaState::default()
     };
-    write_state(directory.path(), &state).unwrap();
-    assert_eq!(
-        read_state(directory.path(), "innkeeper"),
-        Ok(Some(state.clone()))
-    );
+    write_state(&book, &state).unwrap();
+    assert_eq!(read_state(&book, "innkeeper"), Ok(Some(state.clone())));
 
     let other = PersonaState {
         id: "wizard".to_owned(),
-        ..state
+        ..state.clone()
     };
-    write_state(directory.path(), &other).unwrap();
-    std::fs::rename(
-        directory.path().join("wizard.json"),
-        directory.path().join("innkeeper.json"),
-    )
-    .unwrap();
-    assert_eq!(
-        read_state(directory.path(), "innkeeper").unwrap_err().key(),
-        "state_id_mismatch"
-    );
-    std::fs::write(directory.path().join("innkeeper.json"), "{ nope").unwrap();
-    assert_eq!(
-        read_state(directory.path(), "innkeeper").unwrap_err().key(),
-        "state_invalid"
-    );
+    write_state(&book, &other).unwrap();
+    assert_eq!(read_state(&book, "wizard"), Ok(Some(other)));
+    assert_eq!(read_state(&book, "innkeeper"), Ok(Some(state)));
+
+    remove_state(&book, "innkeeper").unwrap();
+    assert_eq!(read_state(&book, "innkeeper"), Ok(None));
+    assert_eq!(remove_state(&book, "innkeeper"), Ok(()));
 }
 
 #[tokio::test]
@@ -179,12 +171,23 @@ async fn an_appraisal_is_kept_per_persona_read_again_and_follows_the_file_withou
         (fresh.level("trust"), fresh.level("joy"), fresh.turn),
         (30, 0, 0)
     );
-    assert!(!state_directory(app).join("innkeeper.json").exists());
+    assert_eq!(read_state(&state_book(app), CHARACTER), Ok(None));
 
     let after = apply_appraisal(app, &own, &appraisal(&[("joy", 40), ("rage", 50)]));
     assert_eq!((after.level("joy"), after.turn), (40, 1));
     assert_eq!(load_state(app, CHARACTER), after);
-    assert!(state_directory(app).join("innkeeper.json").exists());
+    assert_eq!(
+        read_state(&state_book(app), CHARACTER),
+        Ok(Some(after.clone()))
+    );
+    assert!(
+        !app.playground()
+            .files()
+            .assets()
+            .join("persona-state")
+            .exists(),
+        "a state is kept in the campaign's world, never as a file"
+    );
     let applied = lines_with(&host, "PERSONA state_applied");
     assert_eq!(applied.len(), 1);
     assert!(applied[0].contains("dropped_emotions=1"), "{}", applied[0]);
@@ -326,10 +329,9 @@ async fn the_state_routes_show_set_and_reset_the_live_state() {
         (view.state.level("fear"), view.state.level("trust")),
         (0, 30)
     );
-    assert!(
-        !state_directory(&host.running.state)
-            .join("innkeeper.json")
-            .exists()
+    assert_eq!(
+        read_state(&state_book(&host.running.state), "innkeeper"),
+        Ok(None)
     );
     assert!(
         lines_with(

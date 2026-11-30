@@ -16,7 +16,7 @@
 <meta property="og:title" content="Règles prises en charge par DungeonFlux et contenu de cinquième édition">
 <meta property="og:description" content="Découvrez quelles règles de cinquième édition DungeonFlux prend en charge, comment le serveur les applique et ce qui ne fait pas partie des règles du pilote.">
 <meta property="og:url" content="https://dungeonfluxdnd.com/fr/rules/">
-<meta property="og:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
+<meta data-df-asset="og-rules" property="og:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Un groupe affronte un liche dans une crypte éclairée aux chandelles">
@@ -28,19 +28,19 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Règles prises en charge par DungeonFlux et contenu de cinquième édition">
 <meta name="twitter:description" content="Découvrez quelles règles de cinquième édition DungeonFlux prend en charge, comment le serveur les applique et ce qui ne fait pas partie des règles du pilote.">
-<meta name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
+<meta data-df-asset="og-rules" name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
 <meta name="twitter:image:alt" content="Un groupe affronte un liche dans une crypte éclairée aux chandelles">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Accueil", "item": "https://dungeonfluxdnd.com/"}, {"@type": "ListItem", "position": 2, "name": "Règles prises en charge par DungeonFlux et contenu de cinquième édition", "item": "https://dungeonfluxdnd.com/rules/"}]}</script>
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <meta name="theme-color" content="#000000">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="inner">
@@ -50,22 +50,35 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark mark-small" href="/fr/" aria-label="DungeonFlux, accueil"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
-    <nav class="bar-nav" aria-label="Navigation principale">
+    <nav class="bar-nav bar-nav-wide" aria-label="Navigation principale">
       <span class="bar-nav-links">
         <a href="/fr/how-it-works/">Fonctionnement</a>
         <a href="/fr/pricing/">Tarifs</a>
         <a href="/fr/rules/" aria-current="page">Règles</a>
         <a href="/fr/help/">Aide</a>
       </span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in">Se connecter</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Se connecter<small>Bient&ocirc;t</small></span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Inscription<small>Bient&ocirc;t</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=fr">Se connecter</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Se connecter<small>Bient&ocirc;t</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=fr">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Inscription<small>Bient&ocirc;t</small></span>
       <details class="language-switcher"><summary aria-label="Langue : français">Français</summary><div class="language-options"><ul><li><a href="/rules/" lang="en">English</a></li><li><a href="/es/rules/" lang="es">Español</a></li><li><a href="/de/rules/" lang="de">Deutsch</a></li><li><a href="/fr/rules/" lang="fr" aria-current="page">Français</a></li></ul></div></details>
     </nav>
+    <details class="menu"><summary class="nav-burger"><i></i>Menu</summary>
+    <nav class="bar-nav bar-nav-menu" aria-label="Navigation principale">
+      <span class="bar-nav-links">
+        <a href="/fr/how-it-works/">Fonctionnement</a>
+        <a href="/fr/pricing/">Tarifs</a>
+        <a href="/fr/rules/" aria-current="page">Règles</a>
+        <a href="/fr/help/">Aide</a>
+      </span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=fr">Se connecter</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Se connecter<small>Bient&ocirc;t</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=fr">Créer un compte gratuit</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Inscription<small>Bient&ocirc;t</small></span>
+      <details class="language-switcher"><summary aria-label="Langue : français">Français</summary><div class="language-options"><ul><li><a href="/rules/" lang="en">English</a></li><li><a href="/es/rules/" lang="es">Español</a></li><li><a href="/de/rules/" lang="de">Deutsch</a></li><li><a href="/fr/rules/" lang="fr" aria-current="page">Français</a></li></ul></div></details>
+    </nav>
+    </details>
   </div>
 </header>
 
 <section class="page-head is-story" aria-labelledby="page-h">
-  <img class="page-head-art" src="/assets/combat-harbor-docks-wide-lanterns.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
+  <img data-df-asset="combat-harbor-docks-wide-lanterns" class="page-head-art" src="/assets/combat-harbor-docks-wide-lanterns.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
   <div class="wrap">
     <h1 id="page-h">Règles et contenu pris en charge</h1>
     <p class="page-lede">DungeonFlux applique les règles de fantasy de cinquième édition du System Reference Document 5.2.1. Cette page en précise la source, l’application et les limites du pilote.</p>
@@ -92,7 +105,7 @@
           <li>Un moteur de règles sur le serveur lance les dés et applique les règles indiquées ci-dessous. Votre téléphone et le téléviseur en affichent le résultat.</li>
           <li>Le conteur décrit ce que les dés ont décidé. Sa narration ne peut pas modifier un résultat.</li>
           <li>Lorsque vous tentez une action qui n’est pas une action prédéfinie, le conteur détermine la compétence concernée et le serveur effectue le jet.</li>
-          <li>En combat, votre téléphone ne propose que les actions possibles à cet instant.</li>
+          <li>Si un combat éclate, l’histoire s’arrête pour l’instant à ce moment. Le combat jouable arrive avec la prochaine version.</li>
           <li>Les règles de différentes éditions ne sont pas mélangées et les règles maison ne sont pas présentées comme des règles standard.</li>
         </ul>
       </div>
@@ -101,7 +114,7 @@
     <section class="section-block" aria-labelledby="sup-h">
       <h2 id="sup-h">Règles prises en charge par le pilote</h2>
       <div class="note is-draft">
-        <p><strong>Accès anticipé : liste provisoire.</strong> Cette liste reflète une lecture du code au 24 octobre 2026. Chaque élément devra encore être confirmé dans la version testée avant le lancement ; la liste évoluera avec le jeu. Si un élément n’est pas mentionné ici, ne supposez pas qu’il est pris en charge.</p>
+        <p><strong>Ce que prend en charge le jeu hébergé.</strong> Voici le périmètre actuel du jeu hébergé ; il s’étend avec le jeu. Si un élément n’est pas mentionné ici, ne supposez pas qu’il est pris en charge.</p>
       </div>
       <div class="rules-groups">
 
@@ -109,12 +122,8 @@
           <h3><span class="pill pill-proposed">Déjà implémenté</span></h3>
           <ul>
             <li><strong>Votre personnage.</strong> Un guerrier de niveau 1 avec l’historique Soldat et l’une des espèces du SRD : nain, drakéide, elfe, gnome, halfelin, humain, orc ou tieffelin. Le goliath est en cours de test (voir ci-dessous). Les valeurs de caractéristiques sont choisies parmi deux séries fixes et tout le monde commence avec le même équipement.</li>
-            <li><strong>Combats sur une grille.</strong> Vous vous déplacez, y compris sur un terrain difficile, en rampant ou en vous relevant après avoir subi l’état à terre. Chaque tour comprend une action, une action bonus et une réaction. L’initiative correspond à un d20 plus le modificateur de Dextérité.</li>
-            <li><strong>Les actions.</strong> Attaque (portée au corps à corps, distance à distance, abri, avantage et désavantage, coups critiques), Déplacement, Foncer, Se désengager, Esquiver, Se relever, Aider, Second souffle, Sursaut d’action et attaques d’opportunité.</li>
-            <li><strong>Agonie.</strong> Jets contre la mort, stabilisation et retour à 1 point de vie.</li>
             <li><strong>Tests de caractéristique.</strong> Un d20 auquel s’ajoutent votre modificateur et votre bonus de maîtrise, contre un degré de difficulté. Les 18 compétences sont associées à la caractéristique correspondante.</li>
             <li><strong>Tests d’influence sur des personnes.</strong> Lorsqu’on demande quelque chose à une personne hésitante, le serveur effectue un test contre un DD de 15 (ou contre son Intelligence si cette valeur est supérieure). Le test est facilité si elle vous apprécie et compliqué si elle vous est hostile. Le conteur détermine d’abord si elle est disposée à vous aider ; aucune personne consentante ne nécessite de jet.</li>
-            <li><strong>Un repos court après un combat.</strong> Une heure. Vous pouvez dépenser des dés de vie pour récupérer des points de vie ; Second souffle et Sursaut d’action sont également récupérés.</li>
           </ul>
         </div>
 
@@ -123,18 +132,29 @@
           <ul>
             <li><strong>Aptitudes d’espèce.</strong> Fonctionnels : vision dans le noir et Robustesse naine des nains, Chance des halfelins, Ingéniosité des humains et Endurance implacable des orcs. L’Endurance implacable des orcs n’est pas récupérée, car le repos long n’existe pas. Non fonctionnels : souffle draconique des drakéides, sorts et tours de magie des elfes, gnomes et tieffelins, ainsi que de nombreuses aptitudes secondaires.</li>
             <li><strong>Historiques.</strong> Soldat uniquement, avec le don Assaillant sauvage.</li>
+            <li><strong>Détails des tests d’influence.</strong> Une tentative échouée reste bloquée jusqu’à la fin de la visite de cette scène, et non pendant 24 heures comme dans le SRD. Un mensonge ordinaire fait l’objet d’un test de Tromperie contre une valeur passive de Perspicacité. Les relations amoureuses ne sont jamais résolues par un jet.</li>
+            <li><strong>Compétences.</strong> Perception passive et Perspicacité passive uniquement. Pas de tests de groupe.</li>
+            <li><strong>Équipement.</strong> Armes, boucliers, trousse de soins, ramassage et abandon des armes, ainsi que les objets de scène que vous pouvez examiner, prendre, voler, acheter ou donner. La classe d’armure est fixée à 17.</li>
+            <li><strong>Exploration.</strong> Les déplacements entre les lieux sont narratifs. Les recherches utilisent la Perception et un test de Discrétion avec un DD de 15.</li>
+            <li><strong>Dés.</strong> Le serveur lance tous les dés. Le téléviseur affiche les résultats des jets pour tout le monde, sauf pour les tests secrets : ces résultats restent sur le téléphone du joueur.</li>
+          </ul>
+        </div>
+
+        <div class="rules-group">
+          <h3><span class="pill pill-early">Combat : pas encore jouable</span></h3>
+          <p class="fine">Le moteur de règles les connaît, mais dans la version hébergée un combat s’arrête au moment où il éclate. Le combat sur grille jouable arrive avec la prochaine version.</p>
+          <ul>
+            <li><strong>Combats sur une grille.</strong> Vous vous déplacez, y compris sur un terrain difficile, en rampant ou en vous relevant après avoir subi l’état à terre. Chaque tour comprend une action, une action bonus et une réaction. L’initiative correspond à un d20 plus le modificateur de Dextérité.</li>
+            <li><strong>Les actions.</strong> Attaque (portée au corps à corps, distance à distance, abri, avantage et désavantage, coups critiques), Déplacement, Foncer, Se désengager, Esquiver, Se relever, Aider, Second souffle, Sursaut d’action et attaques d’opportunité.</li>
+            <li><strong>Agonie.</strong> Jets contre la mort, stabilisation et retour à 1 point de vie.</li>
+            <li><strong>Un repos court après un combat.</strong> Une heure. Vous pouvez dépenser des dés de vie pour récupérer des points de vie ; Second souffle et Sursaut d’action sont également récupérés.</li>
             <li><strong>Esquive.</strong> Les attaques contre une créature qui esquive subissent un désavantage. Le bonus aux jets de sauvegarde de Dextérité n’est pas appliqué.</li>
             <li><strong>Aide.</strong> Aider un allié à attaquer et stabiliser un allié à l’agonie sont pris en charge. La stabilisation n’ajoute pas le bonus de maîtrise en Médecine.</li>
             <li><strong>Maîtrises d’armes.</strong> Éraflure, Affaiblissement, Ralentissement, Vexation et Entaille. Clivage, Repousser et Renversement ne sont pas implémentés.</li>
             <li><strong>États.</strong> À terre, inconscient, esquive, ralenti et affaibli, ainsi que les états d’agonie. Les autres états ne sont pas pris en charge.</li>
             <li><strong>Défenses contre les dégâts.</strong> La résistance et la vulnérabilité ne s’appliquent qu’aux attaques de certaines créatures et ne sont pas gérées comme des règles générales.</li>
-            <li><strong>Détails des tests d’influence.</strong> Une tentative échouée reste bloquée jusqu’à la fin de la visite de cette scène, et non pendant 24 heures comme dans le SRD. Un mensonge ordinaire fait l’objet d’un test de Tromperie contre une valeur passive de Perspicacité. Les relations amoureuses ne sont jamais résolues par un jet.</li>
-            <li><strong>Compétences.</strong> Perception passive et Perspicacité passive uniquement. Pas de tests de groupe.</li>
-            <li><strong>Équipement.</strong> Armes, boucliers, trousse de soins, ramassage et abandon des armes, ainsi que les objets de scène que vous pouvez examiner, prendre, voler, acheter ou donner. La classe d’armure est fixée à 17.</li>
-            <li><strong>Exploration.</strong> Les déplacements entre les lieux sont narratifs. Les recherches utilisent la Perception et un test de Discrétion avec un DD de 15.</li>
             <li><strong>Expérience.</strong> Les PX obtenus lors d’un combat sont calculés et affichés, mais ne sont ni sauvegardés ni dépensés.</li>
             <li><strong>Monstres.</strong> 17 créatures du SRD. Les aptitudes non implémentées sont indiquées dans la note de combat.</li>
-            <li><strong>Dés.</strong> Le serveur lance tous les dés dans les parcours que nous avons vérifiés. Le téléviseur affiche les lignes de jets, mais nous n’avons pas encore confirmé que tous les jets y apparaissent.</li>
             <li><strong>Écarts par rapport au SRD.</strong> Certaines règles de grille diffèrent, par exemple la mesure des abris et le départage des égalités d’initiative. La note de combat répertorie les écarts connus, mais cette liste n’est pas encore complète.</li>
           </ul>
         </div>
@@ -162,7 +182,6 @@
             <li><strong>Goliath.</strong> Cette espèce figure dans la liste, mais les ascendances Endurance de la pierre et Tonnerre de la tempête ne sont pas indiquées comme prises en charge. Nous vérifions si elles peuvent bloquer la progression d’un combat. En attendant, ne comptez pas pouvoir jouer un goliath.</li>
           </ul>
         </div>
-
       </div>
     </section>
 

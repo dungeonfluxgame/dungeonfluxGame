@@ -31,6 +31,7 @@ fn model_with(screen: Screen, is_verified: bool) -> Model {
         csrf: "csrf".to_owned(),
         account: Some(AccountView {
             email: "ana@example.com".to_owned(),
+            id: "00ab".to_owned(),
             display_name: Some("Ana".to_owned()),
             is_verified,
             operator: None,
@@ -142,13 +143,6 @@ fn dashboard_screen() -> DashboardScreen {
         is_resent: false,
         join_operation: Remote::Ready("op-join".to_owned()),
         join: Submit::Idle,
-        stats: Remote::Ready(crate::wire::AccountStats::default()),
-        latest_assets: Remote::Ready(crate::wire::AssetsView {
-            assets: Vec::new(),
-            next_cursor: None,
-            total: 0,
-        }),
-        topups: Remote::Ready(Vec::new()),
     }
 }
 
@@ -303,6 +297,10 @@ fn statements_screen(lines: Vec<StatementLine>, next_cursor: Option<&str>) -> St
         filter: crate::wire::StatementFilter::All,
         from_text: String::new(),
         to_text: String::new(),
+        applied_ranges: Vec::new(),
+        applied_from_day: None,
+        applied_to_day: None,
+        range_error: None,
         totals: None,
         monthly: Vec::new(),
         per_campaign: Vec::new(),
@@ -379,6 +377,11 @@ fn settings_screen(settings: SettingsView) -> SettingsScreen {
         export_operation: Remote::Ready("op-export".to_owned()),
         export: Submit::Idle,
         export_view: None,
+        export_download: crate::state::ExportDownload::Idle,
+        export_polls: 0,
+        export_check_pending: false,
+        export_check_failed: false,
+        stats: Remote::Ready(crate::wire::AccountStats::default()),
     }
 }
 
@@ -464,7 +467,7 @@ fn dashboard_parts_fail_and_load_independently() {
     assert!(has_text(&node, "We could not reach DungeonFlux just now."));
     assert!(has_text(&node, "Checking for an invitation..."));
     assert!(
-        find_link(&node, "Resume lobby").is_some(),
+        find_link(&node, "Campaign details").is_some(),
         "the campaign list still renders"
     );
 }
@@ -479,10 +482,8 @@ fn dashboard_shows_the_five_amounts_with_balances_rounded_down_and_use_rounded_u
         .map(element_text)
         .collect();
     let five = [
-        "Available purchased credit $12.34",
+        "Purchased credit $12.34",
         "Free play credit $7.50",
-        "Set aside for tables $3.00",
-        "Held for pending work $0.45",
         "Used this month $12.35",
     ];
     let positions: Vec<usize> = five
@@ -509,7 +510,6 @@ fn dashboard_says_the_trial_state_in_plain_words() {
             },
             "Your $10.00 of free play credit arrives when you verify your email.",
         ),
-        (active_trial(), "Free play credit: $7.50 left of $10.00."),
         (
             TrialView::Spent {
                 granted_micro_dollars: 10_000_000,
@@ -523,6 +523,13 @@ fn dashboard_says_the_trial_state_in_plain_words() {
         ),
         (TrialView::NotEligible, "already received free play credit"),
     ];
+    // An active trial adds no line: its remaining amount is already on the Free play credit tile.
+    let mut active = dashboard_screen();
+    active.overview = Remote::Ready(overview(active_trial()));
+    assert!(!has_text(
+        &render(Screen::Dashboard(active)),
+        "left of $10.00"
+    ));
     for (trial, expected) in cases {
         let mut screen = dashboard_screen();
         screen.overview = Remote::Ready(overview(trial));
@@ -538,7 +545,7 @@ fn dashboard_links_to_add_credit_and_statements() {
     assert!(credit.is_some());
     let statements = node.elements().into_iter().find(|element| {
         element.tag == "a"
-            && element_text(element) == "Statements"
+            && element_text(element) == "Credit and activity"
             && element.attribute("class") == Some("btn btn-outline")
     });
     assert_eq!(
@@ -644,21 +651,25 @@ fn dashboard_shows_no_invitation_when_none_is_waiting() {
 #[test]
 fn dashboard_lists_campaigns_with_resume_lobby_or_open_and_an_archived_tag() {
     let node = render(Screen::Dashboard(dashboard_screen()));
-    let resume = find_link(&node, "Resume lobby").expect("a resume link");
+    // The host's open table is continued from the top of the page, so its row only opens the
+    // campaign; there is one way to resume, not two.
+    assert!(find_link(&node, "Resume lobby").is_none());
+    let keep = find_link(&node, "Campaign details").expect("a details link");
     assert_eq!(
-        resume.on_click,
-        Some(Intent::Go(Route::Lobby {
-            session_id: "session-1".to_owned()
-        }))
+        keep.attribute("aria-label"),
+        Some("Campaign details for Keep")
     );
-    let open = find_link(&node, "Open").expect("an open link");
+    let open = node
+        .elements()
+        .into_iter()
+        .find(|element| element.attribute("aria-label") == Some("Campaign details for Mines"))
+        .expect("the archived campaign's details link");
     assert_eq!(
         open.on_click,
         Some(Intent::Go(Route::Campaign {
             campaign_id: "campaign-Mines".to_owned()
         }))
     );
-    assert_eq!(open.attribute("aria-label"), Some("Open Mines"));
     let words = text_of(&node);
     assert!(words.contains("Mines Archived"));
     assert!(words.contains("Your role: Host."));
@@ -671,10 +682,15 @@ fn dashboard_puts_resume_first_and_shows_the_catalog_price_and_limit() {
     let mut model = model_with(Screen::Dashboard(dashboard_screen()), true);
     model.play_operation = Remote::Ready("play".to_owned());
     let node = view(&model);
-    let resume = find_link(&node, "Resume Keep").expect("top resume action");
+    let resume = node
+        .elements()
+        .into_iter()
+        .find(|element| element.attribute("aria-label") == Some("Resume Keep"))
+        .expect("top resume action");
+    assert_eq!(element_text(resume), "Resume");
     assert_eq!(
         resume.on_click,
-        Some(Intent::Go(Route::Lobby {
+        Some(Intent::Go(Route::Play {
             session_id: "session-1".to_owned()
         }))
     );
@@ -687,9 +703,9 @@ fn dashboard_puts_resume_first_and_shows_the_catalog_price_and_limit() {
             && node
                 .text_content()
                 .contains("Charged only while the game runs")
-            && node.text_content().contains(
-                "Pressing Play now approves using your credit at this price and spending limit"
-            )
+            && node
+                .text_content()
+                .contains("Approving uses your credit at this price and spending limit")
     );
     let links = node.elements();
     let resume_position = links
@@ -714,11 +730,15 @@ fn dashboard_reserves_the_top_resume_action_for_the_host() {
         can_create: true,
     });
     let node = render(Screen::Dashboard(screen));
-    assert!(find_link(&node, "Resume Keep").is_none());
+    assert!(
+        node.elements()
+            .iter()
+            .all(|element| element.attribute("aria-label") != Some("Resume Keep"))
+    );
 }
 
 #[test]
-fn new_play_now_points_to_the_funds_page_for_price_and_approval() {
+fn new_play_now_says_the_price_is_shown_before_credit_is_used() {
     let mut screen = dashboard_screen();
     screen.campaigns = Remote::Ready(DashboardView {
         adventures: Vec::new(),
@@ -728,7 +748,8 @@ fn new_play_now_points_to_the_funds_page_for_price_and_approval() {
     let node = render(Screen::Dashboard(screen));
     let text = node.text_content();
     assert!(text.contains("Play now opens a table."));
-    assert!(text.contains("Funds page"));
+    assert!(text.contains("shown first"));
+    assert!(text.contains("only after you approve"));
 }
 
 #[test]
@@ -762,17 +783,18 @@ fn dashboard_lists_the_catalog_adventures_with_titles_pictures_and_a_play_button
     assert!(text.contains("1 to 2 players") && text.contains("1 player"));
     assert!(node.elements().iter().any(|element| element.tag == "img"
         && element.attribute("src") == Some("/app/assets/adventures/town-to-tomb.webp")));
-    let play = find_button(&node, "Play Town to Tomb").expect("a play button");
+    let play = node
+        .elements()
+        .into_iter()
+        .find(|element| element.attribute("aria-label") == Some("Play Town to Tomb"))
+        .expect("a play button");
+    assert_eq!(element_text(play), "Play");
     assert_eq!(
         play.on_click,
         Some(Intent::PlayAdventure("town-to-tomb".to_owned()))
     );
-    // Each card says, beside its own button, that pressing it approves nothing.
-    assert_eq!(
-        text.matches("Opens this table. No credit is used until you approve its price.")
-            .count(),
-        2
-    );
+    // The disclosure is said once, above the cards: pressing Play approves nothing.
+    assert_eq!(text.matches(crate::copy::ADVENTURE_DISCLOSURE).count(), 1);
 }
 
 #[test]
@@ -797,7 +819,7 @@ fn dashboard_keeps_play_now_available_without_a_wizard_catalog() {
     assert!(
         find_button(&node, "Play now").is_some_and(|button| button.attribute("disabled").is_none())
     );
-    assert!(node.text_content().contains("Funds page"));
+    assert!(node.text_content().contains("shown first"));
 }
 
 fn asset_row(kind: crate::wire::AssetKind, thumbnail_url: Option<&str>) -> crate::wire::AssetRow {
@@ -809,18 +831,22 @@ fn asset_row(kind: crate::wire::AssetKind, thumbnail_url: Option<&str>) -> crate
         created_at_ms: WHEN_MS,
         size_bytes: 10,
         thumbnail_url: thumbnail_url.map(str::to_owned),
+        media_url: None,
         hold_state: crate::wire::AssetHoldState::Ready,
     }
 }
 
 #[test]
-fn asset_rows_render_images_over_kind_initials_and_keep_missing_fallbacks() {
+fn asset_rows_render_images_over_kind_icons_and_keep_missing_fallbacks() {
     let url = "/app/media/thumb/asset-1";
-    for (kind, initial) in [
-        (crate::wire::AssetKind::Portrait, "P"),
-        (crate::wire::AssetKind::Scene, "S"),
-        (crate::wire::AssetKind::Music, "M"),
-        (crate::wire::AssetKind::Video, "V"),
+    for (kind, class) in [
+        (
+            crate::wire::AssetKind::Portrait,
+            "asset-tile asset-tile-portrait",
+        ),
+        (crate::wire::AssetKind::Scene, "asset-tile asset-tile-scene"),
+        (crate::wire::AssetKind::Music, "asset-tile asset-tile-music"),
+        (crate::wire::AssetKind::Video, "asset-tile asset-tile-video"),
     ] {
         for thumbnail_url in [None, Some(url)] {
             let node = render(Screen::Assets(crate::state::AssetsScreen {
@@ -828,58 +854,35 @@ fn asset_rows_render_images_over_kind_initials_and_keep_missing_fallbacks() {
                 next_cursor: None,
                 total: 1,
                 kind: None,
-                campaign: String::new(),
                 more: Submit::Idle,
             }));
             let elements = node.elements();
             let tile = elements
                 .iter()
-                .find(|element| element.attribute("class") == Some("asset-thumb-placeholder"))
-                .expect("asset thumbnail fallback");
+                .find(|element| element.attribute("class") == Some(class))
+                .expect("asset tile");
             assert_eq!(tile.attribute("aria-hidden"), Some("true"));
-            assert_eq!(element_text(tile), initial);
-            assert_eq!(tile.children[0].text_content(), initial);
             let image = elements.iter().find(|element| element.tag == "img");
             if let Some(url) = thumbnail_url {
                 let image = image.expect("asset thumbnail image");
                 assert_eq!(image.attribute("src"), Some(url));
                 assert_eq!(image.attribute("alt"), Some(""));
                 assert_eq!(image.attribute("class"), Some("asset-thumb"));
-                assert_eq!(tile.children[1], Node::Element((*image).clone()));
             } else {
                 assert!(image.is_none());
-                assert_eq!(tile.children.len(), 1);
+                assert!(tile.children.is_empty());
             }
             assert!(elements.iter().all(|element| element.tag != "object"));
+            // A customer reads a size and a date, never a byte count or a one-letter placeholder.
+            let words = node.text_content();
+            assert!(words.contains("10 B"), "{words}");
+            assert!(!words.contains("bytes"), "{words}");
         }
     }
 }
 
 #[test]
-fn dashboard_assets_render_a_thumbnail_without_plugin_elements() {
-    let url = "/app/media/thumb/asset-1";
-    let mut dashboard = dashboard_screen();
-    dashboard.latest_assets = Remote::Ready(crate::wire::AssetsView {
-        assets: vec![asset_row(crate::wire::AssetKind::Portrait, Some(url))],
-        next_cursor: None,
-        total: 1,
-    });
-    let node = render(Screen::Dashboard(dashboard));
-    let elements = node.elements();
-    assert!(
-        elements
-            .iter()
-            .any(|element| { element.tag == "img" && element.attribute("src") == Some(url) })
-    );
-    assert!(elements.iter().any(|element| {
-        element.attribute("class") == Some("asset-thumb-placeholder")
-            && element_text(element) == "P"
-    }));
-    assert!(elements.iter().all(|element| element.tag != "object"));
-}
-
-#[test]
-fn asset_thumbnail_styles_stack_the_image_over_the_fallback() {
+fn asset_thumbnail_styles_stack_the_image_over_the_icon() {
     let css = include_str!("../../../web/css/customer.css");
     let rule = |selector: &str| {
         css.split_once(selector)
@@ -887,16 +890,11 @@ fn asset_thumbnail_styles_stack_the_image_over_the_fallback() {
             .map(|(declarations, _)| declarations)
             .expect("thumbnail style")
     };
-    let tile = rule(".asset-thumb-placeholder {");
-    assert!(tile.contains("display: inline-grid;"));
-    assert!(tile.contains("place-items: center;"));
-    assert!(tile.contains("width: 96px;"));
-    assert!(tile.contains("height: 96px;"));
+    let tile = rule(".asset-tile {");
+    assert!(tile.contains("position: relative;"));
     assert!(tile.contains("overflow: hidden;"));
-    assert!(rule(".asset-thumb-placeholder > * {").contains("grid-area: 1 / 1;"));
     let image = rule(".asset-thumb {");
-    assert!(image.contains("width: 100%;"));
-    assert!(image.contains("height: 100%;"));
+    assert!(image.contains("position: absolute;"));
     assert!(image.contains("object-fit: cover;"));
 }
 
@@ -909,9 +907,9 @@ fn dashboard_with_no_campaigns_shows_the_empty_state_and_a_room_code_link() {
         can_create: true,
     });
     let node = render(Screen::Dashboard(screen));
-    assert!(has_text(&node, "Your first adventure starts with a table."));
-    assert!(has_text(&node, "Invited already? Enter a room code."));
-    let room = find_link(&node, "Enter a room code.").expect("a room code link");
+    assert!(has_text(&node, crate::copy::NO_CAMPAIGNS_YET));
+    // The room code link sits with the play actions, not at the bottom of the page.
+    let room = find_link(&node, "Join with a room code").expect("a room code link");
     assert_eq!(room.on_click, Some(Intent::Go(Route::Join { token: None })));
 }
 
@@ -929,6 +927,7 @@ fn dashboard_offers_play_now_only_when_the_account_is_verified() {
     model.session = Remote::Ready(SessionView {
         account: Some(AccountView {
             email: "ana@example.com".to_owned(),
+            id: "00ab".to_owned(),
             display_name: None,
             is_verified: false,
             operator: None,
@@ -1522,7 +1521,7 @@ fn statements_while_loading_failed_or_empty_says_what_is_happening() {
     let mut screen = statements_screen(Vec::new(), None);
     screen.lines = Remote::Loading;
     let node = render(Screen::Statements(screen.clone()));
-    assert!(has_text(&node, "Loading your statement..."));
+    assert!(has_text(&node, "Loading your activity..."));
     assert_one_heading(&node);
 
     screen.lines = Remote::Failed(failure());
@@ -1574,14 +1573,14 @@ fn statements_table_has_a_caption_header_cells_and_labelled_stacking_cells() {
         .filter(|element| element.tag == "th")
         .map(element_text)
         .collect();
-    assert_eq!(headers, vec!["When", "What", "Status", "Amount"]);
+    assert_eq!(headers, vec!["When", "What", "Amount"]);
     let labels: Vec<&str> = node
         .elements()
         .into_iter()
         .filter(|element| element.tag == "td")
         .filter_map(|element| element.attribute("data-label"))
         .collect();
-    assert_eq!(labels, vec!["When", "What", "Status", "Amount"]);
+    assert_eq!(labels, vec!["When", "What", "Amount"]);
 }
 
 #[test]
@@ -1610,7 +1609,7 @@ fn statements_row_says_when_what_status_and_amount_in_words() {
         .expect("a row");
     assert_eq!(
         row,
-        "25 Oct 2026, 01:05 Active table time Campaign: The Keep 42m 18s Final Charge -$1.24"
+        "25 Oct 2026, 01:05 Active table time Campaign: The Keep 42m 18s -$1.24"
     );
 }
 
@@ -1640,7 +1639,7 @@ fn statements_round_charges_up_and_credits_down_and_write_the_direction() {
         .filter(|element| element.tag == "td" && element.attribute("class") == Some("num"))
         .map(element_text)
         .collect();
-    assert_eq!(amounts, vec!["Charge -$0.01", "Credit +$19.99"]);
+    assert_eq!(amounts, vec!["-$0.01", "+$19.99"]);
 }
 
 #[test]
@@ -1685,12 +1684,8 @@ fn statements_status_is_a_pill_with_words_for_every_status() {
         .collect();
     assert_eq!(
         pills,
-        vec![
-            "Final",
-            "Provisional: can only go down",
-            "Pending",
-            "Refunded"
-        ]
+        // A settled line is the normal case and carries no badge.
+        vec!["Provisional: can only go down", "Pending", "Refunded"]
     );
 }
 
@@ -1746,7 +1741,7 @@ fn statements_show_older_loads_the_next_page_and_shows_sending_and_failure() {
     let node = render(Screen::Statements(screen));
     assert!(has_text(&node, "We could not reach DungeonFlux just now."));
     assert!(
-        find_button(&node, "Show older").is_some(),
+        find_button(&node, "Try again").is_some(),
         "the person can try again"
     );
 
@@ -2025,12 +2020,12 @@ fn every_screen() -> Vec<Screen> {
                 created_at_ms: WHEN_MS,
                 size_bytes: 1234,
                 thumbnail_url: Some("/app/media/thumb/a1".to_owned()),
+                media_url: None,
                 hold_state: crate::wire::AssetHoldState::Ready,
             }]),
             next_cursor: None,
             total: 1,
             kind: None,
-            campaign: String::new(),
             more: Submit::Idle,
         }),
     ]
@@ -2053,7 +2048,7 @@ fn the_new_screens_name_what_they_show_in_plain_words() {
         more: Submit::Idle,
     }));
     let words = text_of(&sessions);
-    assert!(words.contains("Play sessions"), "{words}");
+    assert!(words.contains("Play history"), "{words}");
     assert!(words.contains("Keep"));
     let assets = render(Screen::Assets(crate::state::AssetsScreen {
         assets: Remote::Ready(vec![crate::wire::AssetRow {
@@ -2064,12 +2059,12 @@ fn the_new_screens_name_what_they_show_in_plain_words() {
             created_at_ms: WHEN_MS,
             size_bytes: 99,
             thumbnail_url: None,
+            media_url: None,
             hold_state: crate::wire::AssetHoldState::Held,
         }]),
         next_cursor: None,
         total: 1,
         kind: None,
-        campaign: String::new(),
         more: Submit::Idle,
     }));
     let words = text_of(&assets);
@@ -2079,7 +2074,7 @@ fn the_new_screens_name_what_they_show_in_plain_words() {
     let settings = render(Screen::Settings(settings_screen(settings_view(vec![], 1))));
     let words = text_of(&settings);
     for label in [
-        "Your account",
+        "Profile",
         "Change email address",
         "Change password",
         "Email choices",
@@ -2092,13 +2087,19 @@ fn the_new_screens_name_what_they_show_in_plain_words() {
     let dashboard = render(Screen::Dashboard(dashboard_screen()));
     let words = text_of(&dashboard);
     for label in [
-        "Hours played",
-        "Spent in total",
-        "Funds",
-        "Top up",
-        "Your account",
+        "Continue your campaign",
+        "Your credit",
+        "Add credit",
+        "Join with a room code",
     ] {
         assert!(words.contains(label), "dashboard misses {label}: {words}");
+    }
+    // Numbers, funds and account links live on their own pages, not on the overview.
+    for label in ["Hours played", "Funds", "Latest assets", "Security"] {
+        assert!(
+            !words.contains(label),
+            "dashboard still shows {label}: {words}"
+        );
     }
 }
 
@@ -2253,4 +2254,367 @@ fn the_credit_form_offers_each_way_to_pay_and_says_when_there_is_none() {
     screen.offers = Remote::Ready(none);
     let node = render(Screen::AddCredit(screen));
     assert!(has_text(&node, "Payment is unavailable right now"));
+}
+
+// ------------------------------------------------------------------------ round 2 behaviours
+
+fn aria_labelled<'a>(node: &'a Node, label: &str) -> Option<&'a Element> {
+    node.elements()
+        .into_iter()
+        .find(|element| element.attribute("aria-label") == Some(label))
+}
+
+#[test]
+fn a_running_table_is_continued_not_started_again_and_a_waiting_one_says_what_play_does() {
+    let mut model = model_with(Screen::Dashboard(dashboard_screen()), true);
+    model.play_operation = Remote::Ready("play".to_owned());
+    let node = view(&model);
+    // The campaign's name is the heading; the one primary action is Resume.
+    let heading = node
+        .elements()
+        .into_iter()
+        .find(|element| element.attribute("id") == Some("play-title"))
+        .expect("the panel heading");
+    assert_eq!(element_text(heading), "Keep");
+    assert!(aria_labelled(&node, "Resume Keep").is_some());
+    // A table that has not started and has a loaded quote: the button names the price it
+    // approves, and its click sends that exact quote for approval.
+    let approve = find_button(&node, "Approve $8.00/hour and continue").expect("approve button");
+    assert_eq!(approve.on_click, Some(Intent::PlayNow));
+    assert!(
+        node.text_content()
+            .contains("Table price: up to $8.00 per active hour")
+    );
+    assert!(find_button(&node, "Play now").is_none());
+    let effects = model.update(crate::state::Msg::Intent(Intent::PlayNow));
+    let request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            crate::state::Effect::Api {
+                call: crate::api::ApiCall::PlayNow(request),
+                ..
+            } => Some(request),
+            _ => None,
+        })
+        .expect("the approval is sent");
+    let quote = request
+        .quote
+        .as_ref()
+        .expect("the displayed quote is approved");
+    assert_eq!(quote.hourly_micro_dollars, 8_000_000);
+    assert_eq!(quote.cap_micro_dollars, 25_000_000);
+    assert_eq!(quote.session_id, "session-1");
+    assert!(request.adventure_id.is_none() && request.replace_session_id.is_none());
+    model.play_now = Submit::Idle;
+
+    // No quote loaded: nothing to approve, so no approve button at all.
+    let mut quoteless = model.clone();
+    if let Screen::Dashboard(screen) = &mut quoteless.screen
+        && let Remote::Ready(lobby) = &mut screen.resume_lobby
+    {
+        lobby.funding_note = FundingNote::NoChargeUntilHostStarts;
+    }
+    let node = view(&quoteless);
+    assert!(!node.text_content().contains("Approve"));
+
+    if let Screen::Dashboard(screen) = &mut model.screen
+        && let Remote::Ready(lobby) = &mut screen.resume_lobby
+    {
+        lobby.has_started = true;
+    }
+    let node = view(&model);
+    assert!(!node.text_content().contains("Approve $"));
+    assert!(find_button(&node, "Play now").is_none());
+    assert!(aria_labelled(&node, "Resume Keep").is_some());
+}
+
+#[test]
+fn statement_filters_use_date_pickers_say_which_is_pressed_and_refuse_a_bad_range_inline() {
+    let mut screen = statements_screen(Vec::new(), None);
+    screen.filter = crate::wire::StatementFilter::Spend;
+    screen.range_error = Some(crate::state::RangeError::FromNotADate);
+    let node = render(Screen::Statements(screen));
+    let dates: Vec<_> = node
+        .elements()
+        .into_iter()
+        .filter(|element| element.tag == "input" && element.attribute("type") == Some("date"))
+        .collect();
+    assert_eq!(dates.len(), 2);
+    let pressed: Vec<String> = node
+        .elements()
+        .into_iter()
+        .filter(|element| element.attribute("aria-pressed") == Some("true"))
+        .map(element_text)
+        .collect();
+    assert_eq!(pressed, vec!["Spending"]);
+    assert!(has_text(&node, "Choose a real date for From."));
+    // A filter that matches nothing offers the way back; first use does not.
+    assert!(has_text(&node, crate::copy::NO_STATEMENT_MATCHES));
+    assert!(find_button(&node, "Clear filters").is_some());
+    let first_use = render(Screen::Statements(statements_screen(Vec::new(), None)));
+    assert!(has_text(&first_use, "Your first session will appear here"));
+    assert!(find_button(&first_use, "Clear filters").is_none());
+}
+
+#[test]
+fn statement_months_read_as_names_and_numbers_keep_their_labels() {
+    let mut screen = statements_screen(
+        vec![line(
+            StatementCategory::TableTime,
+            Direction::Charge,
+            10_000,
+            LineStatus::Settled,
+        )],
+        None,
+    );
+    screen.monthly = vec![crate::wire::MonthlySummary {
+        month: "2026-11".to_owned(),
+        topped_up_micro_dollars: 0,
+        promotional_granted_micro_dollars: 0,
+        spent_micro_dollars: 0,
+        refunded_micro_dollars: 0,
+    }];
+    let node = render(Screen::Statements(screen));
+    assert!(has_text(&node, "November 2026"));
+    assert!(!has_text(&node, "2026-11"));
+    let labelled = node
+        .elements()
+        .into_iter()
+        .filter(|element| element.tag == "td" && element.attribute("data-label") == Some("Spent"))
+        .count();
+    assert_eq!(
+        labelled, 1,
+        "the month table keeps its labels for the phone layout"
+    );
+}
+
+#[test]
+fn a_ready_asset_opens_with_a_view_or_play_action_and_empty_states_respect_the_kind() {
+    let mut picture = asset_row(crate::wire::AssetKind::Scene, Some("/assets/a.webp"));
+    picture.media_url = Some("/assets/a.webp".to_owned());
+    let mut song = asset_row(crate::wire::AssetKind::Music, None);
+    song.media_url = Some("/assets/a.mp3".to_owned());
+    let mut held = asset_row(crate::wire::AssetKind::Scene, None);
+    held.media_url = Some("/assets/h.webp".to_owned());
+    held.hold_state = crate::wire::AssetHoldState::Held;
+    let screen = |assets: Vec<crate::wire::AssetRow>, kind| crate::state::AssetsScreen {
+        assets: Remote::Ready(assets),
+        next_cursor: None,
+        total: 3,
+        kind,
+        more: Submit::Idle,
+    };
+    let node = render(Screen::Assets(screen(vec![picture, song, held], None)));
+    let actions: Vec<String> = node
+        .elements()
+        .into_iter()
+        .filter(|element| element.tag == "a" && element.attribute("target") == Some("_blank"))
+        .map(element_text)
+        .collect();
+    assert_eq!(actions, vec!["View", "Play"], "a held asset opens nothing");
+    // Nothing of a chosen kind is not "generate a portrait", and it can be cleared.
+    let node = render(Screen::Assets(screen(
+        Vec::new(),
+        Some(crate::wire::AssetKind::Music),
+    )));
+    assert!(has_text(&node, "You have no music tracks yet."));
+    let show_all = find_button(&node, "Show all kinds").expect("a way back");
+    assert_eq!(show_all.on_click, Some(Intent::SetAssetKind(None)));
+    let pressed: Vec<String> = node
+        .elements()
+        .into_iter()
+        .filter(|element| element.attribute("aria-pressed") == Some("true"))
+        .map(element_text)
+        .collect();
+    assert_eq!(pressed, vec!["Music"]);
+}
+
+#[test]
+fn a_failed_older_page_is_shown_beside_the_rows_with_a_retry() {
+    let mut screen = crate::state::AssetsScreen {
+        assets: Remote::Ready(vec![asset_row(crate::wire::AssetKind::Music, None)]),
+        next_cursor: Some("c".to_owned()),
+        total: 9,
+        kind: None,
+        more: Submit::Refused(failure()),
+    };
+    let node = render(Screen::Assets(screen.clone()));
+    assert!(has_text(&node, "We could not reach DungeonFlux just now."));
+    assert!(find_button(&node, "Try again").is_some());
+    screen.more = Submit::Idle;
+    let node = render(Screen::Assets(screen));
+    assert!(find_button(&node, "Show more").is_some());
+}
+
+#[test]
+fn share_buttons_name_their_session_and_the_history_has_one_name() {
+    let row = |id: &str, name: &str| crate::wire::PlaySessionRow {
+        session_id: id.to_owned(),
+        campaign_id: "c1".to_owned(),
+        campaign_name: name.to_owned(),
+        started_at_ms: WHEN_MS,
+        ended_at_ms: Some(WHEN_MS + 1),
+        duration_seconds: 1,
+        players: 1,
+        spent_micro_dollars: 0,
+    };
+    let node = render(Screen::PlaySessions(crate::state::PlaySessionsScreen {
+        sessions: Remote::Ready(vec![row("a1", "Keep"), row("b2", "Mines")]),
+        next_cursor: None,
+        more: Submit::Idle,
+    }));
+    assert!(aria_labelled(&node, "Share session: Keep, 25 Oct 2026, 01:05").is_some());
+    assert!(aria_labelled(&node, "Share session: Mines, 25 Oct 2026, 01:05").is_some());
+}
+
+#[test]
+fn the_account_page_starts_with_security_and_offers_the_download_when_it_is_ready() {
+    let mut screen = settings_screen(settings_view(vec![], 1));
+    screen.export_view = Some(crate::wire::ExportView {
+        status: crate::wire::ExportStatus::Ready,
+        requested_at_ms: Some(1),
+    });
+    let node = render(Screen::Settings(screen));
+    let words = text_of(&node);
+    let security = words.find("Sign-in methods").expect("security panel");
+    assert!(security < words.find("Profile").expect("profile panel"));
+    assert!(security < words.find("Email choices").expect("choices panel"));
+    // Ready: the same password check, then the file itself.
+    assert!(find_button(&node, "Download my data").is_some());
+    assert!(find_button(&node, "Request download").is_none());
+    assert!(!words.contains("above"), "{words}");
+}
+
+#[test]
+fn linking_google_asks_for_the_password_only_inside_what_the_customer_opens() {
+    let mut view_of = settings_view(vec![], 1);
+    view_of.sign_in_methods = vec![crate::wire::SignInMethod::Password];
+    let mut model = model_with(Screen::Settings(settings_screen(view_of)), true);
+    if let Remote::Ready(session) = &mut model.session {
+        session.google_enabled = true;
+    }
+    let node = view(&model);
+    let reveal = node
+        .elements()
+        .into_iter()
+        .find(|element| element.tag == "details" && element.attribute("class") == Some("reveal"))
+        .expect("the link Google disclosure");
+    assert!(element_text(reveal).starts_with("Link Google"));
+}
+
+#[test]
+fn an_already_approved_price_is_not_offered_for_approval_again() {
+    let mut model = model_with(Screen::Dashboard(dashboard_screen()), true);
+    model.play_operation = Remote::Ready("play".to_owned());
+    if let Screen::Dashboard(screen) = &mut model.screen
+        && let Remote::Ready(lobby) = &mut screen.resume_lobby
+        && let FundingNote::HostCredit(quote) = &mut lobby.funding_note
+    {
+        quote.consented_at_ms = Some(1);
+    }
+    let node = view(&model);
+    assert!(!node.text_content().contains("Approve $"));
+    assert!(node.text_content().contains("You have approved this price"));
+    assert!(aria_labelled(&node, "Resume Keep").is_some());
+}
+
+#[test]
+fn a_requested_export_says_it_is_being_prepared_with_no_request_button_and_no_success_prefix() {
+    let mut screen = settings_screen(settings_view(vec![], 1));
+    screen.export_view = Some(crate::wire::ExportView {
+        status: crate::wire::ExportStatus::Requested,
+        requested_at_ms: Some(1),
+    });
+    screen.export_check_pending = true;
+    let node = render(Screen::Settings(screen.clone()));
+    assert!(has_text(&node, "We're preparing your download."));
+    assert!(has_text(&node, "checks by itself"));
+    assert!(find_button(&node, "Request download").is_none());
+    assert!(find_button(&node, "Download my data").is_none());
+    assert!(
+        find_button(&node, "Check again").is_none(),
+        "still checking by itself"
+    );
+    // It is a note, not a success, so no "Done:" is drawn before it.
+    let notes: Vec<_> = node
+        .elements()
+        .into_iter()
+        .filter(|element| element.attribute("class") == Some("note"))
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        node.elements()
+            .iter()
+            .all(|element| element.attribute("class") != Some("success"))
+    );
+    // Once the last automatic check has finished the person can check again, and the page no longer
+    // claims to check by itself.
+    screen.export_polls = crate::state::EXPORT_POLL_DELAYS_MS.len();
+    screen.export_check_pending = false;
+    let node = render(Screen::Settings(screen));
+    assert!(find_button(&node, "Check again").is_some());
+    assert!(!has_text(&node, "checks by itself"));
+    assert!(has_text(&node, "stopped checking"));
+}
+
+#[test]
+fn the_download_note_does_not_claim_the_file_arrived() {
+    let mut screen = settings_screen(settings_view(vec![], 1));
+    screen.export_view = Some(crate::wire::ExportView {
+        status: crate::wire::ExportStatus::Ready,
+        requested_at_ms: Some(1),
+    });
+    screen.export_download = crate::state::ExportDownload::Triggered;
+    let node = render(Screen::Settings(screen));
+    assert!(has_text(
+        &node,
+        "Your download should start now. If it didn't, try again."
+    ));
+    assert!(!has_text(&node, "download started"));
+}
+
+#[test]
+fn totals_over_chosen_days_are_the_periods_own_and_say_which_period() {
+    let mut screen = statements_screen(
+        vec![line(
+            StatementCategory::TableTime,
+            Direction::Charge,
+            10_000,
+            LineStatus::Settled,
+        )],
+        None,
+    );
+    screen.totals = Some(crate::wire::StatementTotals::default());
+    let node = render(Screen::Statements(screen.clone()));
+    assert!(has_text(&node, "Topped up"));
+    assert!(!node.elements().iter().any(|e| e.attribute("class") == Some("period")));
+    // Dates chosen: the same totals, now the period's own (the server computed them over exactly
+    // the chosen local days), named; the UTC-month table is left out.
+    screen.applied_from_day = Some(20_758);
+    screen.applied_to_day = Some(20_787);
+    screen.monthly = vec![crate::wire::MonthlySummary {
+        month: "2026-11".to_owned(),
+        topped_up_micro_dollars: 0,
+        promotional_granted_micro_dollars: 0,
+        spent_micro_dollars: 0,
+        refunded_micro_dollars: 0,
+    }];
+    let node = render(Screen::Statements(screen));
+    assert!(has_text(&node, "Topped up"));
+    assert!(has_text(&node, "1–30 November 2026"));
+    assert!(!has_text(&node, "By month"));
+}
+
+#[test]
+fn a_failed_status_check_says_so_and_offers_check_again() {
+    let mut screen = settings_screen(settings_view(vec![], 1));
+    screen.export_view = Some(crate::wire::ExportView {
+        status: crate::wire::ExportStatus::Requested,
+        requested_at_ms: Some(1),
+    });
+    screen.export_check_failed = true;
+    let node = render(Screen::Settings(screen));
+    assert!(has_text(&node, "We couldn't check the status of your download."));
+    assert!(!has_text(&node, "checks by itself"));
+    assert!(find_button(&node, "Check again").is_some());
 }

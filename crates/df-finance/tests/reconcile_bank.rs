@@ -18,7 +18,14 @@ fn books_reserve_report_reads_purchased_credit_from_journal_as_of_time() {
             .await
             .expect("invented purchase posts");
 
-        let report = report_as_of(&world.admin, support::attack::now_ms())
+        // The ledger stamps entries with the database clock, which can run ahead of this process's.
+        let as_of: i64 = world
+            .admin
+            .query_one("SELECT finance.now_ms()", &[])
+            .await
+            .expect("database clock")
+            .get(0);
+        let report = report_as_of(&world.admin, as_of)
             .await
             .expect("read reserve report");
         assert_eq!(report.purchased_unspent_micro_dollars, 1_250_000);

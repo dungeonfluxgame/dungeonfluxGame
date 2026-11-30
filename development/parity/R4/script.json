@@ -1,0 +1,1296 @@
+{
+  "id": "R4",
+  "seed": 0,
+  "beats": "development/parity/explore.beats",
+  "snapshot": "S0",
+  "preparation": {
+    "persona": [
+      {
+        "backstory": "Lives here and knows the town.",
+        "behaviors": [
+          {
+            "description": "Keeps an easy pace.",
+            "id": "calm",
+            "speech_style": ""
+          }
+        ],
+        "boundaries": [
+          "Will not harm the innocent."
+        ],
+        "default_behavior": "calm",
+        "display_name": "Mara",
+        "emotional_triggers": [],
+        "expertise": [],
+        "fears": [
+          "Being lost on a strange road."
+        ],
+        "goals": [
+          "Find work worth doing."
+        ],
+        "job": "A traveller new to this land.",
+        "leaked_excerpt": "",
+        "leaks_private_side": false,
+        "motivations": [
+          "Wants a quiet life."
+        ],
+        "needs": [
+          "A warm meal."
+        ],
+        "personality": [
+          "Curious",
+          "Steady"
+        ],
+        "private_backstory": "Keeps a small worry.",
+        "secrets": [],
+        "speech_style": "Plain and friendly.",
+        "temperament": {
+          "attention_capacity": 5,
+          "baseline": [
+            {
+              "emotion": "joy",
+              "level": 25
+            }
+          ],
+          "decay_percent": 10,
+          "distractibility": 5,
+          "patience": 5,
+          "pride": 5,
+          "reactivity": 5,
+          "warmth": 5
+        },
+        "triggers": [],
+        "voice": {
+          "address": "friend",
+          "deflection": "changes the subject",
+          "diction": {
+            "favored": [],
+            "never": []
+          },
+          "idioms": [],
+          "rhythm": "even",
+          "samples": [],
+          "tics": []
+        },
+        "voice_packs": []
+      }
+    ]
+  },
+  "actions": [
+    {
+      "n": 1,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I head into town.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "move",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [
+        "ad4"
+      ],
+      "judges": {
+        "persona": [
+          {
+            "backstory": "Lives here and knows the town.",
+            "behaviors": [
+              {
+                "description": "Keeps an easy pace.",
+                "id": "calm",
+                "speech_style": ""
+              }
+            ],
+            "boundaries": [
+              "Will not harm the innocent."
+            ],
+            "default_behavior": "calm",
+            "display_name": "Ines",
+            "emotional_triggers": [],
+            "expertise": [],
+            "fears": [
+              "Being lost on a strange road."
+            ],
+            "goals": [
+              "Find work worth doing."
+            ],
+            "job": "A fruit seller",
+            "leaked_excerpt": "",
+            "leaks_private_side": false,
+            "motivations": [
+              "Wants a quiet life."
+            ],
+            "needs": [
+              "A warm meal."
+            ],
+            "personality": [
+              "Curious",
+              "Steady"
+            ],
+            "private_backstory": "Keeps a small worry.",
+            "secrets": [],
+            "speech_style": "Plain and friendly.",
+            "temperament": {
+              "attention_capacity": 5,
+              "baseline": [
+                {
+                  "emotion": "joy",
+                  "level": 25
+                }
+              ],
+              "decay_percent": 10,
+              "distractibility": 5,
+              "patience": 5,
+              "pride": 5,
+              "reactivity": 5,
+              "warmth": 5
+            },
+            "triggers": [],
+            "voice": {
+              "address": "friend",
+              "deflection": "changes the subject",
+              "diction": {
+                "favored": [],
+                "never": []
+              },
+              "idioms": [],
+              "rhythm": "even",
+              "samples": [],
+              "tics": []
+            },
+            "voice_packs": []
+          }
+        ],
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "move",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": "town",
+            "words": null
+          }
+        ],
+        "scan": [
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          }
+        ],
+        "scene_design": [
+          {
+            "distances": [
+              {
+                "distance": "within_reach",
+                "id": "well"
+              },
+              {
+                "distance": "across_the_square",
+                "id": "notice-board"
+              },
+              {
+                "distance": "within_reach",
+                "id": "vendor_ines"
+              }
+            ],
+            "elements": [
+              "cobbles",
+              "stalls"
+            ],
+            "feature": "well",
+            "mood": "busy",
+            "place": "Town Square",
+            "placements": [
+              {
+                "character": "hero-1",
+                "depth": "middle",
+                "doing": "stands here",
+                "side": "centre"
+              }
+            ],
+            "residents": [
+              {
+                "coin": null,
+                "depth": "middle",
+                "display_name": "Ines",
+                "doing": "tending the stall",
+                "id": "vendor_ines",
+                "job": "A fruit seller",
+                "look": "A fruit seller of the place",
+                "side": "left",
+                "wares": [
+                  {
+                    "count": 10,
+                    "id": "apple",
+                    "look": "Apple",
+                    "name": "Apple",
+                    "price_cp": 100,
+                    "use": "consumed"
+                  }
+                ]
+              }
+            ],
+            "shown_items": [],
+            "stages": [
+              {
+                "id": "first-sight",
+                "pose": "walking",
+                "sight": "A busy gate."
+              },
+              {
+                "id": "second-sight",
+                "pose": "walking",
+                "sight": "A lane of shuttered shops."
+              }
+            ],
+            "things": [
+              {
+                "id": "well",
+                "look": "It is the stone well.",
+                "name": "the stone well"
+              },
+              {
+                "id": "notice-board",
+                "look": "It is the notice board.",
+                "name": "the notice board"
+              }
+            ],
+            "town_look": "A walled market town of pale stone."
+          }
+        ]
+      }
+    },
+    {
+      "n": 2,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I go on to the market.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "move",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [
+        "ad4"
+      ],
+      "judges": {
+        "persona": [
+          {
+            "backstory": "Lives here and knows the town.",
+            "behaviors": [
+              {
+                "description": "Keeps an easy pace.",
+                "id": "calm",
+                "speech_style": ""
+              }
+            ],
+            "boundaries": [
+              "Will not harm the innocent."
+            ],
+            "default_behavior": "calm",
+            "display_name": "Brann",
+            "emotional_triggers": [],
+            "expertise": [],
+            "fears": [
+              "Being lost on a strange road."
+            ],
+            "goals": [
+              "Find work worth doing."
+            ],
+            "job": "A rope seller",
+            "leaked_excerpt": "",
+            "leaks_private_side": false,
+            "motivations": [
+              "Wants a quiet life."
+            ],
+            "needs": [
+              "A warm meal."
+            ],
+            "personality": [
+              "Curious",
+              "Steady"
+            ],
+            "private_backstory": "Keeps a small worry.",
+            "secrets": [],
+            "speech_style": "Plain and friendly.",
+            "temperament": {
+              "attention_capacity": 5,
+              "baseline": [
+                {
+                  "emotion": "joy",
+                  "level": 25
+                }
+              ],
+              "decay_percent": 10,
+              "distractibility": 5,
+              "patience": 5,
+              "pride": 5,
+              "reactivity": 5,
+              "warmth": 5
+            },
+            "triggers": [],
+            "voice": {
+              "address": "friend",
+              "deflection": "changes the subject",
+              "diction": {
+                "favored": [],
+                "never": []
+              },
+              "idioms": [],
+              "rhythm": "even",
+              "samples": [],
+              "tics": []
+            },
+            "voice_packs": []
+          }
+        ],
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "move",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": "market",
+            "words": null
+          }
+        ],
+        "scan": [
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          }
+        ],
+        "scene_design": [
+          {
+            "distances": [
+              {
+                "distance": "within_reach",
+                "id": "awning"
+              },
+              {
+                "distance": "across_the_square",
+                "id": "crates"
+              },
+              {
+                "distance": "within_reach",
+                "id": "vendor_brann"
+              }
+            ],
+            "elements": [
+              "cobbles",
+              "stalls"
+            ],
+            "feature": "awning",
+            "mood": "busy",
+            "place": "The Market",
+            "placements": [
+              {
+                "character": "hero-1",
+                "depth": "middle",
+                "doing": "stands here",
+                "side": "centre"
+              }
+            ],
+            "residents": [
+              {
+                "coin": null,
+                "depth": "middle",
+                "display_name": "Brann",
+                "doing": "tending the stall",
+                "id": "vendor_brann",
+                "job": "A rope seller",
+                "look": "A rope seller of the place",
+                "side": "left",
+                "wares": [
+                  {
+                    "count": 10,
+                    "id": "rope",
+                    "look": "Hempen rope",
+                    "name": "Hempen rope",
+                    "price_cp": 100,
+                    "use": "consumed"
+                  }
+                ]
+              }
+            ],
+            "shown_items": [],
+            "stages": [
+              {
+                "id": "first-sight",
+                "pose": "walking",
+                "sight": "A busy gate."
+              },
+              {
+                "id": "second-sight",
+                "pose": "walking",
+                "sight": "A lane of shuttered shops."
+              }
+            ],
+            "things": [
+              {
+                "id": "awning",
+                "look": "It is the striped awning.",
+                "name": "the striped awning"
+              },
+              {
+                "id": "crates",
+                "look": "It is the stacked crates.",
+                "name": "the stacked crates"
+              }
+            ],
+            "town_look": "A walled market town of pale stone."
+          }
+        ]
+      }
+    },
+    {
+      "n": 3,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I look at the striped awning.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "look",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "look",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": "awning",
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 4,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I take the road out.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "move",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [
+        "ad4"
+      ],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "move",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": "road",
+            "words": null
+          }
+        ],
+        "scan": [
+          {
+            "regions": 1
+          },
+          {
+            "regions": 1
+          },
+          {
+            "regions": 1
+          },
+          {
+            "regions": 1
+          },
+          {
+            "regions": 1
+          },
+          {
+            "regions": 1
+          }
+        ],
+        "scene_design": [
+          {
+            "distances": [
+              {
+                "distance": "within_reach",
+                "id": "milestone"
+              },
+              {
+                "distance": "across_the_square",
+                "id": "hedge"
+              }
+            ],
+            "elements": [
+              "cobbles",
+              "stalls"
+            ],
+            "feature": "milestone",
+            "mood": "busy",
+            "place": "The Road",
+            "placements": [
+              {
+                "character": "hero-1",
+                "depth": "middle",
+                "doing": "stands here",
+                "side": "centre"
+              }
+            ],
+            "residents": [],
+            "shown_items": [],
+            "stages": [
+              {
+                "id": "first-sight",
+                "pose": "walking",
+                "sight": "A busy gate."
+              }
+            ],
+            "things": [
+              {
+                "id": "milestone",
+                "look": "It is the old milestone.",
+                "name": "the old milestone"
+              },
+              {
+                "id": "hedge",
+                "look": "It is the thorn hedge.",
+                "name": "the thorn hedge"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "n": 5,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I go back to the market.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "move",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "move",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": {
+              "$fact": "/context/visited/1/id"
+            },
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 6,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "Show me what rope you sell.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "trade",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "persona_deal": [
+          {
+            "because": "the fixture's reading",
+            "claims_exchange": false,
+            "gets": [
+              {
+                "count": 1,
+                "item": "rope"
+              }
+            ],
+            "gets_coins": [],
+            "gives": [],
+            "gives_coins": [
+              {
+                "amount": 1,
+                "coin": "gp"
+              }
+            ],
+            "state": "offer",
+            "with": "person-1"
+          },
+          {
+            "because": "the fixture's reading",
+            "claims_exchange": true,
+            "gets": [
+              {
+                "count": 1,
+                "item": "rope"
+              }
+            ],
+            "gets_coins": [],
+            "gives": [],
+            "gives_coins": [
+              {
+                "amount": 1,
+                "coin": "gp"
+              }
+            ],
+            "state": "accept",
+            "with": "person-1"
+          }
+        ],
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "trade",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": "Show me what rope you sell.",
+            "target": "vendor_brann",
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 7,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I go back to the first square I saw.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "move",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "move",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": {
+              "$fact": "/context/visited/0/id"
+            },
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 8,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "What can I see from here?",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "ask",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "ask",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 9,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I go down to the market again.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "move",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [
+        "ad4"
+      ],
+      "judges": {
+        "persona": [
+          {
+            "backstory": "Lives here and knows the town.",
+            "behaviors": [
+              {
+                "description": "Keeps an easy pace.",
+                "id": "calm",
+                "speech_style": ""
+              }
+            ],
+            "boundaries": [
+              "Will not harm the innocent."
+            ],
+            "default_behavior": "calm",
+            "display_name": "Brann",
+            "emotional_triggers": [],
+            "expertise": [],
+            "fears": [
+              "Being lost on a strange road."
+            ],
+            "goals": [
+              "Find work worth doing."
+            ],
+            "job": "A rope seller",
+            "leaked_excerpt": "",
+            "leaks_private_side": false,
+            "motivations": [
+              "Wants a quiet life."
+            ],
+            "needs": [
+              "A warm meal."
+            ],
+            "personality": [
+              "Curious",
+              "Steady"
+            ],
+            "private_backstory": "Keeps a small worry.",
+            "secrets": [],
+            "speech_style": "Plain and friendly.",
+            "temperament": {
+              "attention_capacity": 5,
+              "baseline": [
+                {
+                  "emotion": "joy",
+                  "level": 25
+                }
+              ],
+              "decay_percent": 10,
+              "distractibility": 5,
+              "patience": 5,
+              "pride": 5,
+              "reactivity": 5,
+              "warmth": 5
+            },
+            "triggers": [],
+            "voice": {
+              "address": "friend",
+              "deflection": "changes the subject",
+              "diction": {
+                "favored": [],
+                "never": []
+              },
+              "idioms": [],
+              "rhythm": "even",
+              "samples": [],
+              "tics": []
+            },
+            "voice_packs": []
+          }
+        ],
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "move",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": "market",
+            "words": null
+          }
+        ],
+        "scan": [
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          },
+          {
+            "regions": 2
+          }
+        ],
+        "scene_design": [
+          {
+            "distances": [
+              {
+                "distance": "within_reach",
+                "id": "awning"
+              },
+              {
+                "distance": "across_the_square",
+                "id": "crates"
+              },
+              {
+                "distance": "within_reach",
+                "id": "vendor_brann"
+              }
+            ],
+            "elements": [
+              "cobbles",
+              "stalls"
+            ],
+            "feature": "awning",
+            "mood": "busy",
+            "place": "The Market",
+            "placements": [
+              {
+                "character": "hero-1",
+                "depth": "middle",
+                "doing": "stands here",
+                "side": "centre"
+              }
+            ],
+            "residents": [
+              {
+                "coin": null,
+                "depth": "middle",
+                "display_name": "Brann",
+                "doing": "tending the stall",
+                "id": "vendor_brann",
+                "job": "A rope seller",
+                "look": "A rope seller of the place",
+                "side": "left",
+                "wares": [
+                  {
+                    "count": 10,
+                    "id": "rope",
+                    "look": "Hempen rope",
+                    "name": "Hempen rope",
+                    "price_cp": 100,
+                    "use": "consumed"
+                  }
+                ]
+              }
+            ],
+            "shown_items": [],
+            "stages": [
+              {
+                "id": "first-sight",
+                "pose": "walking",
+                "sight": "A busy gate."
+              },
+              {
+                "id": "second-sight",
+                "pose": "walking",
+                "sight": "A lane of shuttered shops."
+              }
+            ],
+            "things": [
+              {
+                "id": "awning",
+                "look": "It is the striped awning.",
+                "name": "the striped awning"
+              },
+              {
+                "id": "crates",
+                "look": "It is the stacked crates.",
+                "name": "the stacked crates"
+              }
+            ],
+            "town_look": "A walled market town of pale stone."
+          }
+        ]
+      }
+    },
+    {
+      "n": 10,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "Back to the town square.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "move",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "move",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": {
+              "$fact": "/context/visited/0/id"
+            },
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 11,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I am done for today.",
+        "card": null
+      },
+      "follow_ups": [
+        {
+          "input": "confirm",
+          "yes": true
+        }
+      ],
+      "intends": "done",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "terminal_done",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "done",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    }
+  ]
+}

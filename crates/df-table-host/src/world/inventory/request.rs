@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Inventory, InventoryApplied, InventoryChange, InventoryItem, ItemUse, OwnerKind};
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
-use crate::io_cause::IoCause;
+use crate::world::book::WorldCommitError;
 
 /// The answer of an inventory route: its value, or why it was refused.
 pub type InventoryReply<T> = DevReply<T, InventoryError>;
@@ -265,17 +265,10 @@ pub enum InventoryError {
     ScreenRefused {
         detail: String,
     },
-    /// An inventory file could not be read.
-    StoreUnreadable {
-        cause: IoCause,
-    },
-    /// An inventory file is not the stored shape.
-    StoreInvalid {
-        cause: BodyError,
-    },
-    /// An inventory file could not be written (nothing was changed).
-    StoreUnwritable {
-        cause: IoCause,
+    /// The change was not saved with the table (nothing was changed); `cause` says whether to try
+    /// again.
+    NotSaved {
+        cause: WorldCommitError,
     },
     Stopped,
     /// A transfer would add a coin to an item of the receiver's that is another coin, or no coin.
@@ -356,9 +349,7 @@ impl InventoryError {
             Self::Overflow { .. } => "overflow",
             Self::SameOwner { .. } => "same_owner",
             Self::ScreenRefused { .. } => "screen_refused",
-            Self::StoreUnreadable { .. } => "store_unreadable",
-            Self::StoreInvalid { .. } => "store_invalid",
-            Self::StoreUnwritable { .. } => "store_unwritable",
+            Self::NotSaved { .. } => "not_saved",
             Self::Stopped => "stopped",
             Self::CoinMismatch { .. } => "coin_mismatch",
             Self::NotInCatalog { .. } => "not_in_catalog",
@@ -477,12 +468,8 @@ impl fmt::Display for InventoryError {
                     "the shared screen refused the inventory: {detail}"
                 )
             }
-            Self::StoreUnreadable { cause } => {
-                write!(formatter, "an inventory file could not be read: {cause}")
-            }
-            Self::StoreInvalid { cause } => write!(formatter, "an inventory file: {cause}"),
-            Self::StoreUnwritable { cause } => {
-                write!(formatter, "an inventory file could not be written: {cause}")
+            Self::NotSaved { cause } => {
+                write!(formatter, "the inventory change was not saved: {cause}")
             }
             Self::Stopped => formatter.write_str("the host stopped before the work finished"),
             Self::CoinMismatch { owner, item } => {
@@ -567,10 +554,8 @@ impl RouteError for InventoryError {
             | Self::ContainerFull { .. }
             | Self::OverCapacity { .. }
             | Self::NoCarryingCapacity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::StoreUnreadable { .. }
-            | Self::StoreInvalid { .. }
-            | Self::StoreUnwritable { .. }
-            | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::NotSaved { cause } => cause.status(),
+            Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 }

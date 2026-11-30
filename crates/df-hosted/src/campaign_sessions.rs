@@ -303,6 +303,24 @@ impl SessionDirectory for Sessions {
         }
         tx.execute("UPDATE campaigns.lobby_member SET frozen_at_ms = (extract(epoch FROM clock_timestamp()) * 1000)::bigint WHERE session_id = $1 AND campaign_id = $2", &[&session.as_bytes().as_slice(), &campaign.as_bytes().as_slice()]).await.map_err(query_error)?;
         tx.execute("UPDATE df_runtime.table_sessions SET phase = 'preparing' WHERE tenant_id = $1 AND session_id = $2", &[&tenant, &session.as_bytes().as_slice()]).await.map_err(query_error)?;
+        // The durable record of who sat at this table and when it started, for the play history:
+        // lobby rows are cleared when a member leaves, this record never changes.
+        let players: Vec<Vec<u8>> = roster
+            .iter()
+            .map(|member| member.account.as_bytes().to_vec())
+            .collect();
+        tx.execute(
+            "INSERT INTO hosted.session_start (session_id, campaign_id, started_at_ms, players) \
+             VALUES ($1, $2, (extract(epoch FROM clock_timestamp()) * 1000)::bigint, $3) \
+             ON CONFLICT (session_id) DO NOTHING",
+            &[
+                &session.as_bytes().as_slice(),
+                &campaign.as_bytes().as_slice(),
+                &players,
+            ],
+        )
+        .await
+        .map_err(query_error)?;
         tx.commit().await.map_err(|error| {
             query_error(error);
             StoreError::Unknown
@@ -315,6 +333,303 @@ impl SessionDirectory for Sessions {
                 df_commerce::finance_ids::hex(session.as_bytes())
             ),
         );
+        Ok(())
+    }
+}
+
+/// One session the account played, as the play history shows it.
+pub(super) struct PlayedSession {
+    pub(super) session: SessionId,
+    pub(super) campaign: CampaignId,
+    pub(super) campaign_name: String,
+    pub(super) started_at_ms: i64,
+    pub(super) ended_at_ms: Option<i64>,
+    pub(super) players: i64,
+}
+
+/// What the account pages show of a campaign: its name and its table pace as the host chose it.
+pub(super) struct CampaignLabel {
+    pub(super) campaign: CampaignId,
+    pub(super) name: String,
+    pub(super) spend_preset: String,
+    pub(super) custom_hourly_micro_dollars: Option<i64>,
+}
+
+/// A campaign the account belongs to, with what the spending page needs to know about it.
+pub(super) struct FundingCampaign {
+    pub(super) campaign: CampaignId,
+    pub(super) name: String,
+    pub(super) is_host: bool,
+    /// The campaign's open lobby or running session.
+    pub(super) live_session: Option<SessionId>,
+}
+
+impl Sessions {
+    /// The sessions the account played in, newest first (started at, then session id), strictly
+    /// after `after`, at most `limit`. They come from the durable start record
+    /// (`hosted.session_start`, written when the roster froze), so leaving or being removed from
+    /// the campaign later changes neither the sessions nor their start and player count; a lobby
+    /// that was cancelled or never started has no record and is not play.
+    pub(super) async fn played_sessions(
+        &self,
+        account: df_types::AccountId,
+        after: Option<(i64, SessionId)>,
+        limit: i64,
+    ) -> StoreResult<Vec<PlayedSession>> {
+        let after_at = after.map(|(at, _)| at);
+        let after_session = after.map(|(_, session)| session.as_bytes().to_vec());
+        let rows = self
+            .0
+            .lock()
+            .await
+            .client
+            .query(
+                "SELECT ss.session_id, ss.campaign_id, c.name, ss.started_at_ms, \
+               t.ended_at_ms, cardinality(ss.players)::bigint \
+               FROM hosted.session_start ss \
+               JOIN campaigns.campaign c ON c.campaign_id = ss.campaign_id \
+               LEFT JOIN LATERAL df_runtime.portal_session_ends(ARRAY[ss.session_id]) t ON true \
+              WHERE ss.players @> ARRAY[$1::bytea] AND c.status <> 'draft' \
+                AND ($2::bigint IS NULL \
+                     OR (ss.started_at_ms, ss.session_id) < ($2::bigint, $3::bytea)) \
+              ORDER BY ss.started_at_ms DESC, ss.session_id DESC LIMIT $4",
+                &[
+                    &account.as_bytes().as_slice(),
+                    &after_at,
+                    &after_session,
+                    &limit,
+                ],
+            )
+            .await
+            .map_err(query_error)?;
+        rows.iter()
+            .map(|row| {
+                let session: Vec<u8> = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
+                let campaign: Vec<u8> = row.try_get(1).map_err(|_| StoreError::InvalidRecord)?;
+                Ok(PlayedSession {
+                    session: SessionId::from_bytes(&session)
+                        .map_err(|_| StoreError::InvalidRecord)?,
+                    campaign: CampaignId::from_bytes(&campaign)
+                        .map_err(|_| StoreError::InvalidRecord)?,
+                    campaign_name: row.try_get(2).map_err(|_| StoreError::InvalidRecord)?,
+                    started_at_ms: row.try_get(3).map_err(|_| StoreError::InvalidRecord)?,
+                    ended_at_ms: row.try_get(4).map_err(|_| StoreError::InvalidRecord)?,
+                    players: row.try_get(5).map_err(|_| StoreError::InvalidRecord)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The active campaigns the account is an active member of, most recently active first, at
+    /// most `limit`, each with its open session, in one read.
+    pub(super) async fn funding_campaigns(
+        &self,
+        account: df_types::AccountId,
+        limit: i64,
+    ) -> StoreResult<Vec<FundingCampaign>> {
+        let rows = self
+            .0
+            .lock()
+            .await
+            .client
+            .query(
+                "SELECT c.campaign_id, c.name, m.role = 'host', live.session_id \
+               FROM campaigns.campaign_member m \
+               JOIN campaigns.campaign c ON c.campaign_id = m.campaign_id \
+               LEFT JOIN LATERAL (SELECT t.session_id \
+                                    FROM df_runtime.portal_live_sessions(ARRAY[c.campaign_id]) t \
+                                   LIMIT 1) live ON true \
+              WHERE m.account_id = $1 AND m.status = 'active' AND c.status = 'active' \
+              ORDER BY c.last_event_at_ms DESC, c.campaign_id LIMIT $2",
+                &[&account.as_bytes().as_slice(), &limit],
+            )
+            .await
+            .map_err(query_error)?;
+        rows.iter()
+            .map(|row| {
+                let campaign: Vec<u8> = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
+                let live: Option<Vec<u8>> =
+                    row.try_get(3).map_err(|_| StoreError::InvalidRecord)?;
+                Ok(FundingCampaign {
+                    campaign: CampaignId::from_bytes(&campaign)
+                        .map_err(|_| StoreError::InvalidRecord)?,
+                    name: row.try_get(1).map_err(|_| StoreError::InvalidRecord)?,
+                    is_host: row.try_get(2).map_err(|_| StoreError::InvalidRecord)?,
+                    live_session: live
+                        .map(|id| SessionId::from_bytes(&id).map_err(|_| StoreError::InvalidRecord))
+                        .transpose()?,
+                })
+            })
+            .collect()
+    }
+
+    /// The names of the active campaigns the account hosts, for the closure blockers.
+    pub(super) async fn hosted_campaign_names(
+        &self,
+        account: df_types::AccountId,
+    ) -> StoreResult<Vec<String>> {
+        let rows = self
+            .0
+            .lock()
+            .await
+            .client
+            .query(
+                "SELECT c.name FROM campaigns.campaign c \
+               JOIN campaigns.campaign_member m ON m.campaign_id = c.campaign_id \
+              WHERE m.account_id = $1 AND m.role = 'host' AND m.status = 'active' \
+                AND c.status = 'active' ORDER BY c.name, c.campaign_id",
+                &[&account.as_bytes().as_slice()],
+            )
+            .await
+            .map_err(query_error)?;
+        rows.iter()
+            .map(|row| row.try_get(0).map_err(|_| StoreError::InvalidRecord))
+            .collect()
+    }
+
+    /// The name and table pace of each of the campaigns that exist.
+    pub(super) async fn campaign_labels(
+        &self,
+        campaigns: &[CampaignId],
+    ) -> StoreResult<Vec<CampaignLabel>> {
+        let ids: Vec<Vec<u8>> = campaigns.iter().map(|id| id.as_bytes().to_vec()).collect();
+        let rows = self
+            .0
+            .lock()
+            .await
+            .client
+            .query(
+                "SELECT campaign_id, name, spend_preset, custom_hourly_micro_dollars \
+               FROM campaigns.campaign WHERE campaign_id = ANY($1)",
+                &[&ids],
+            )
+            .await
+            .map_err(query_error)?;
+        rows.iter()
+            .map(|row| {
+                let campaign: Vec<u8> = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
+                Ok(CampaignLabel {
+                    campaign: CampaignId::from_bytes(&campaign)
+                        .map_err(|_| StoreError::InvalidRecord)?,
+                    name: row.try_get(1).map_err(|_| StoreError::InvalidRecord)?,
+                    spend_preset: row.try_get(2).map_err(|_| StoreError::InvalidRecord)?,
+                    custom_hourly_micro_dollars: row
+                        .try_get(3)
+                        .map_err(|_| StoreError::InvalidRecord)?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Where a table-pace change stands, by its operation id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PaceOperation {
+    /// No change was recorded under this operation: it was recorded now, as started.
+    New,
+    /// The same change was started before and never finished: apply it again.
+    Retry,
+    /// The same change was applied; answer as it was answered, change nothing.
+    Applied,
+    /// The same change was started and a later change to the campaign has been recorded since:
+    /// never apply it over that.
+    Superseded,
+    /// The operation was used for another campaign or pace.
+    Conflict,
+}
+
+impl Sessions {
+    /// Records the start of a pace change, or says what became of it before, in one statement
+    /// each way. An operation is applied once: a retry carrying the same operation never applies
+    /// the old choice over a later one.
+    pub(super) async fn begin_pace_operation(
+        &self,
+        account: df_types::AccountId,
+        operation: df_types::OperationId,
+        campaign: CampaignId,
+        preset: &str,
+        custom_hourly_micro_dollars: Option<i64>,
+    ) -> StoreResult<PaceOperation> {
+        let connection = self.0.lock().await;
+        let inserted = connection
+            .client
+            .execute(
+                "INSERT INTO hosted.pace_operation (account_id, operation_id, campaign_id, \
+                    preset, custom_hourly_micro_dollars, state, at_ms) \
+                 VALUES ($1, $2, $3, $4, $5, 'started', \
+                    (extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
+                 ON CONFLICT (account_id, operation_id) DO NOTHING",
+                &[
+                    &account.as_bytes().as_slice(),
+                    &operation.as_bytes().as_slice(),
+                    &campaign.as_bytes().as_slice(),
+                    &preset,
+                    &custom_hourly_micro_dollars,
+                ],
+            )
+            .await
+            .map_err(query_error)?;
+        if inserted == 1 {
+            return Ok(PaceOperation::New);
+        }
+        let row = connection
+            .client
+            .query_one(
+                "SELECT o.campaign_id = $3 AND o.preset = $4 \
+                        AND o.custom_hourly_micro_dollars IS NOT DISTINCT FROM $5, \
+                        o.state, \
+                        EXISTS (SELECT 1 FROM hosted.pace_operation later \
+                                 WHERE later.campaign_id = o.campaign_id AND later.seq > o.seq) \
+                   FROM hosted.pace_operation o WHERE o.account_id = $1 AND o.operation_id = $2",
+                &[
+                    &account.as_bytes().as_slice(),
+                    &operation.as_bytes().as_slice(),
+                    &campaign.as_bytes().as_slice(),
+                    &preset,
+                    &custom_hourly_micro_dollars,
+                ],
+            )
+            .await
+            .map_err(query_error)?;
+        let same: bool = row.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
+        let state: String = row.try_get(1).map_err(|_| StoreError::InvalidRecord)?;
+        let superseded: bool = row.try_get(2).map_err(|_| StoreError::InvalidRecord)?;
+        Ok(match (same, state.as_str(), superseded) {
+            (false, _, _) => PaceOperation::Conflict,
+            (true, "applied", _) => PaceOperation::Applied,
+            (true, _, true) => PaceOperation::Superseded,
+            (true, _, false) => PaceOperation::Retry,
+        })
+    }
+
+    /// Marks a started pace change applied, or, when it was refused for good, forgets it so the
+    /// same operation can be asked again.
+    pub(super) async fn finish_pace_operation(
+        &self,
+        account: df_types::AccountId,
+        operation: df_types::OperationId,
+        applied: bool,
+    ) -> StoreResult<()> {
+        let sql = if applied {
+            "UPDATE hosted.pace_operation SET state = 'applied' \
+              WHERE account_id = $1 AND operation_id = $2"
+        } else {
+            "DELETE FROM hosted.pace_operation \
+              WHERE account_id = $1 AND operation_id = $2 AND state = 'started'"
+        };
+        self.0
+            .lock()
+            .await
+            .client
+            .execute(
+                sql,
+                &[
+                    &account.as_bytes().as_slice(),
+                    &operation.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(query_error)?;
         Ok(())
     }
 }

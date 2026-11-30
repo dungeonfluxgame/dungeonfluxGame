@@ -18,7 +18,7 @@ const PARTIALS: [(&str, &str); 3] = [
 
 /// The value of `--name` in the first `:root` block of `css`.
 fn token(css: &str, name: &str) -> Option<String> {
-    let root = css.split(":root").nth(1)?;
+    let root = css.split(":root {").nth(1)?;
     let block = root.split('}').next()?;
     let declaration = block
         .lines()
@@ -112,4 +112,119 @@ fn every_interactive_control_keeps_a_visible_keyboard_focus_ring() {
 fn reduced_motion_removes_every_animation() {
     assert!(BASE.contains("@media (prefers-reduced-motion: reduce)"));
     assert!(BASE.contains("animation: none !important; /* "));
+}
+
+#[test]
+fn the_app_uses_the_public_sites_type_and_spacing_scales_unchanged() {
+    for name in [
+        "--fs-xs",
+        "--fs-sm",
+        "--fs-md",
+        "--fs-body",
+        "--fs-lg",
+        "--fs-h4",
+        "--fs-h3",
+        "--fs-h2",
+        "--sp-1",
+        "--sp-2",
+        "--sp-3",
+        "--sp-4",
+        "--sp-5",
+        "--sp-6",
+        "--sp-7",
+        "--sp-8",
+        "--ash-hi",
+        "--lantern-hi",
+        "--on-lantern",
+        "--focus",
+    ] {
+        let site = token(SITE, name);
+        assert!(site.is_some(), "{name} is missing from docs/styles.css");
+        assert_eq!(token(BASE, name), site, "{name}");
+    }
+}
+
+/// Every rule of a stylesheet as (inside a media block, selectors, declarations): naive, but enough
+/// for rules written one block at a time.
+fn rules(css: &str) -> Vec<(bool, Vec<String>, String)> {
+    css.split('}')
+        .filter_map(|chunk| {
+            let (head, body) = chunk.rsplit_once('{')?;
+            let selectors = head.rsplit('{').next()?;
+            Some((
+                head.contains("@media"),
+                selectors
+                    .split(',')
+                    .map(|selector| selector.trim().to_owned())
+                    .collect(),
+                body.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn declaration(body: &str, property: &str) -> Option<String> {
+    body.lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix(&format!("{property}:")))
+        .map(|value| value.trim_end_matches(';').trim().to_owned())
+}
+
+#[test]
+fn a_generic_link_rule_never_paints_over_an_anchor_button() {
+    // The generic hover colour must leave buttons alone.
+    for (_, selectors, _) in rules(BASE) {
+        assert!(
+            !selectors.iter().any(|selector| selector == "a:hover"),
+            "a bare `a:hover` rule would colour anchor buttons"
+        );
+    }
+    // Every variant states its text colour for each link state outside any media block, so a phone
+    // (where :hover sticks after a tap) never falls back to a link colour.
+    let all = rules(BASE);
+    for variant in ["gilt", "outline", "danger", "quiet"] {
+        for state in [":link", ":visited", ":hover", ":active", ":focus-visible"] {
+            let wanted = format!("a.btn-{variant}{state}");
+            let colour = all.iter().find_map(|(in_media, selectors, body)| {
+                (!in_media && selectors.contains(&wanted))
+                    .then(|| declaration(body, "color"))
+                    .flatten()
+            });
+            assert!(colour.is_some(), "{wanted} sets no text colour");
+        }
+    }
+}
+
+#[test]
+fn no_button_variant_has_text_the_same_colour_as_its_background_in_either_media() {
+    // Gilt buttons are lantern (lantern-hi on a hovering pointer): their text must be neither.
+    let backgrounds = ["var(--lantern)", "var(--lantern-hi)"];
+    for (in_media, selectors, body) in rules(BASE) {
+        let about_gilt = selectors.iter().any(|selector| selector.contains("btn-gilt"));
+        if !about_gilt {
+            continue;
+        }
+        if let Some(colour) = declaration(&body, "color") {
+            assert!(
+                !backgrounds.contains(&colour.as_str()),
+                "gilt text {colour} on a gilt background ({selectors:?}, media: {in_media})"
+            );
+        }
+        if let (Some(colour), Some(background)) =
+            (declaration(&body, "color"), declaration(&body, "background"))
+        {
+            assert_ne!(colour, background, "{selectors:?}");
+        }
+    }
+    // Every other variant: a rule that sets both never makes them equal.
+    for (_, selectors, body) in rules(BASE) {
+        if !selectors.iter().any(|selector| selector.contains(".btn-")) {
+            continue;
+        }
+        if let (Some(colour), Some(background)) =
+            (declaration(&body, "color"), declaration(&body, "background"))
+        {
+            assert_ne!(colour, background, "{selectors:?}");
+        }
+    }
 }

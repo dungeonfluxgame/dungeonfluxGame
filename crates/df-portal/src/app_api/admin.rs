@@ -310,8 +310,7 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
         .statements_filtered(
             id,
             df_account_app::wire::StatementFilter::All,
-            None,
-            None,
+            &[],
             None,
         )
         .await?;

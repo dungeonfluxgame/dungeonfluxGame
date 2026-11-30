@@ -16,7 +16,7 @@
 <meta property="og:title" content="Unterstützte Regeln und Inhalte der fünften Edition bei DungeonFlux">
 <meta property="og:description" content="Erfahre, welche Regeln der fünften Edition DungeonFlux unterstützt, wie der Server sie anwendet und was derzeit nicht zum Regelumfang des Piloten gehört.">
 <meta property="og:url" content="https://dungeonfluxdnd.com/de/rules/">
-<meta property="og:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
+<meta data-df-asset="og-rules" property="og:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Eine Gruppe steht einer Lich in einer von Kerzen erhellten Gruft">
@@ -27,19 +27,19 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Unterstützte Regeln und Inhalte der fünften Edition bei DungeonFlux">
 <meta name="twitter:description" content="Erfahre, welche Regeln der fünften Edition DungeonFlux unterstützt, wie der Server sie anwendet und was derzeit nicht zum Regelumfang des Piloten gehört.">
-<meta name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
+<meta data-df-asset="og-rules" name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-rules.jpg">
 <meta name="twitter:image:alt" content="Eine Gruppe steht einer Lich in einer von Kerzen erhellten Gruft">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Startseite", "item": "https://dungeonfluxdnd.com/de/"}, {"@type": "ListItem", "position": 2, "name": "Unterstützte Regeln und Inhalte der fünften Edition bei DungeonFlux", "item": "https://dungeonfluxdnd.com/de/rules/"}]}</script>
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <meta name="theme-color" content="#000000">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="inner">
@@ -49,22 +49,35 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark mark-small" href="/de/" aria-label="DungeonFlux, Startseite"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
-    <nav class="bar-nav" aria-label="Hauptnavigation">
+    <nav class="bar-nav bar-nav-wide" aria-label="Hauptnavigation">
       <span class="bar-nav-links">
         <a href="/de/how-it-works/">So funktioniert es</a>
         <a href="/de/pricing/">Preise</a>
         <a href="/de/rules/" aria-current="page">Regeln</a>
         <a href="/de/help/">Hilfe</a>
       </span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in">Anmelden</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Anmelden<small>Demn&auml;chst</small></span>
-      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up">Kostenloses Konto erstellen</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registrieren<small>Demn&auml;chst</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=de">Anmelden</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Anmelden<small>Demn&auml;chst</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=de">Kostenloses Konto erstellen</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registrieren<small>Demn&auml;chst</small></span>
       <details class="language-switcher"><summary aria-label="Sprache: Deutsch">Deutsch</summary><div class="language-options"><ul><li><a href="/rules/" lang="en">English</a></li><li><a href="/es/rules/" lang="es">Español</a></li><li><a href="/de/rules/" lang="de" aria-current="page">Deutsch</a></li><li><a href="/fr/rules/" lang="fr">Français</a></li></ul></div></details>
     </nav>
+    <details class="menu"><summary class="nav-burger"><i></i>Men&uuml;</summary>
+    <nav class="bar-nav bar-nav-menu" aria-label="Hauptnavigation">
+      <span class="bar-nav-links">
+        <a href="/de/how-it-works/">So funktioniert es</a>
+        <a href="/de/pricing/">Preise</a>
+        <a href="/de/rules/" aria-current="page">Regeln</a>
+        <a href="/de/help/">Hilfe</a>
+      </span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a href="/app/sign-in?lang=de">Anmelden</a></span><span data-df="accounts-cta" data-df-state="closed" class="account-closed" aria-disabled="true">Anmelden<small>Demn&auml;chst</small></span>
+      <span data-df="accounts-cta" data-df-state="open" hidden><a class="cta" href="/app/sign-up?lang=de">Kostenloses Konto erstellen</a></span><span data-df="accounts-cta" data-df-state="closed" class="cta account-closed account-closed-cta" aria-disabled="true">Registrieren<small>Demn&auml;chst</small></span>
+      <details class="language-switcher"><summary aria-label="Sprache: Deutsch">Deutsch</summary><div class="language-options"><ul><li><a href="/rules/" lang="en">English</a></li><li><a href="/es/rules/" lang="es">Español</a></li><li><a href="/de/rules/" lang="de" aria-current="page">Deutsch</a></li><li><a href="/fr/rules/" lang="fr">Français</a></li></ul></div></details>
+    </nav>
+    </details>
   </div>
 </header>
 
 <section class="page-head is-story" aria-labelledby="page-h">
-  <img class="page-head-art" src="/assets/combat-harbor-docks-wide-lanterns.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
+  <img data-df-asset="combat-harbor-docks-wide-lanterns" class="page-head-art" src="/assets/combat-harbor-docks-wide-lanterns.webp" alt="" width="1672" height="941" fetchpriority="high" decoding="async">
   <div class="wrap">
     <h1 id="page-h">Regeln und unterstützte Inhalte</h1>
     <p class="page-lede">DungeonFlux verwendet Fantasyregeln der fünften Edition aus dem System Reference Document 5.2.1. Diese Seite erklärt die Herkunft der Regeln, ihre Anwendung und welche Angaben wir für den Pilot nicht machen.</p>
@@ -91,7 +104,7 @@
           <li>Eine Regel-Engine auf dem Server würfelt und wendet die unten aufgeführten Regeln an. Dein Smartphone und der Fernseher zeigen das Ergebnis.</li>
           <li>Die erzählende KI beschreibt, was die Würfel entschieden haben. Ihre Erzählung kann kein Ergebnis ändern.</li>
           <li>Wenn du etwas versuchst, das kein festgelegter Zug ist, wählt die erzählende KI die passende Fertigkeit und der Server würfelt.</li>
-          <li>Im Kampf zeigt dein Smartphone die Züge an, die gerade möglich sind.</li>
+          <li>Bricht ein Kampf aus, hält die Geschichte vorerst in diesem Moment an. Spielbarer Kampf folgt mit dem nächsten Release.</li>
           <li>Regeln verschiedener Editionen werden nicht vermischt, und Hausregeln werden nicht als Standardregeln ausgegeben.</li>
         </ul>
       </div>
@@ -100,7 +113,7 @@
     <section class="section-block" aria-labelledby="sup-h">
       <h2 id="sup-h">Was der Pilot unterstützt</h2>
       <div class="note is-draft">
-        <p><strong>Früher Zugang, vorläufige Liste.</strong> Diese Liste beruht auf einer Prüfung des Quellcodes am 24. Oktober 2026. Jeder Punkt muss vor dem Start in einem getesteten Build bestätigt werden. Die Liste ändert sich mit dem Spiel. Wenn etwas hier nicht genannt wird, gehe nicht davon aus, dass es funktioniert.</p>
+        <p><strong>Was das gehostete Spiel unterstützt.</strong> Das ist der heutige Umfang des gehosteten Spiels. Er wächst mit dem Spiel. Wenn etwas hier nicht genannt wird, gehe nicht davon aus, dass es funktioniert.</p>
       </div>
       <div class="rules-groups">
 
@@ -108,12 +121,8 @@
           <h3><span class="pill pill-proposed">Bisher umgesetzt</span></h3>
           <ul>
             <li><strong>Deine Heldenfigur.</strong> Ein Kämpfer der 1. Stufe mit dem Hintergrund Soldat und einer der Spezies aus dem SRD: Zwerg, Drakonier, Elf, Gnom, Halbling, Mensch, Ork oder Tiefling. Der Goliath wird getestet (siehe unten). Die Attributswerte stammen aus einer von zwei festen Reihen; alle beginnen mit derselben festen Ausrüstung.</li>
-            <li><strong>Kämpfe auf einem Raster.</strong> Du bewegst dich über schwieriges Gelände, kannst kriechen und aus dem Zustand liegend aufstehen. Pro Zug hast du eine Aktion, eine Bonusaktion und eine Reaktion. Die Initiative ergibt sich aus einem W20 plus Geschicklichkeit.</li>
-            <li><strong>Die Züge.</strong> Angriff (Nahkampfreichweite, Fernkampfreichweite, Deckung, Vorteil und Nachteil, kritische Treffer), Bewegung, Spurt, Rückzug, Ausweichen, Aufstehen, Helfen, Zweiter Atem, Aktionsschub und Gelegenheitsangriffe.</li>
-            <li><strong>Sterben.</strong> Todesrettungswürfe, Stabilisieren und Erholung mit 1 Trefferpunkt.</li>
             <li><strong>Attributswürfe.</strong> Ein W20 plus Modifikator und Übungsbonus gegen einen Schwierigkeitsgrad. Alle 18 Fertigkeiten sind dem passenden Attribut zugeordnet.</li>
             <li><strong>Einflussproben bei Personen.</strong> Wird eine zögernde Person um etwas gebeten, würfelt der Server gegen SG 15 oder gegen ihren Intelligenzwert, falls dieser höher ist. Es ist leichter, wenn sie dich mag, und schwieriger, wenn sie dir feindlich gesinnt ist. Zuerst entscheidet die erzählende KI, ob die Person dazu bereit ist. Bei Zustimmung ist kein Wurf nötig.</li>
-            <li><strong>Eine kurze Rast nach einem Kampf.</strong> Eine Stunde. Du kannst Trefferwürfel zur Heilung ausgeben. Zweiter Atem und Aktionsschub laden sich wieder auf.</li>
           </ul>
         </div>
 
@@ -122,18 +131,29 @@
           <ul>
             <li><strong>Speziesmerkmale.</strong> Funktionieren: Dunkelsicht und Zwergenwiderstandskraft des Zwergs, Halblingsglück, Menschliche Zähigkeit und Unerbittliches Durchhaltevermögen des Orks. Dieses Merkmal des Orks lädt sich nicht wieder auf, da es keine lange Rast gibt. Nicht funktionsfähig: der Odem des Drakoniers, Zauber und Zaubertricks von Elf, Gnom und Tiefling sowie viele kleinere Merkmale.</li>
             <li><strong>Hintergründe.</strong> Nur der Hintergrund Soldat mit dem Talent Wilder Angreifer.</li>
+            <li><strong>Details zu Einflussproben.</strong> Ein gescheiterter Versuch bleibt für den Rest dieses Szenenbesuchs gesperrt, nicht wie im SRD für 24 Stunden. Eine einfache Lüge erfordert eine Täuschungsprobe gegen passive Einsicht. Romanze wird nie ausgewürfelt.</li>
+            <li><strong>Fertigkeiten.</strong> Nur passive Wahrnehmung und passive Einsicht. Keine Gruppenproben.</li>
+            <li><strong>Ausrüstung.</strong> Waffen, Schilde, Heilerkit, Waffen aufheben und ablegen sowie Szenengegenstände, die du untersuchen, nehmen, stehlen, kaufen oder verschenken kannst. Die Rüstungsklasse ist fest auf 17 gesetzt.</li>
+            <li><strong>Erkundung.</strong> Reisen zwischen Orten werden erzählerisch abgehandelt. Bei der Suche kommen Wahrnehmung und eine Heimlichkeitsprobe gegen SG 15 zum Einsatz.</li>
+            <li><strong>Würfel.</strong> Der Server würfelt jeden Wurf. Der Fernseher zeigt die Wurfergebnisse für alle, außer bei geheimen Proben: Deren Ergebnisse bleiben auf dem Smartphone der jeweiligen Person.</li>
+          </ul>
+        </div>
+
+        <div class="rules-group">
+          <h3><span class="pill pill-early">Kampf: noch nicht spielbar</span></h3>
+          <p class="fine">Die Regel-Engine kennt diese Regeln, aber im gehosteten Spiel endet eine Auseinandersetzung in dem Moment, in dem sie ausbricht. Spielbarer Kampf auf dem Raster folgt mit dem nächsten Release.</p>
+          <ul>
+            <li><strong>Kämpfe auf einem Raster.</strong> Du bewegst dich über schwieriges Gelände, kannst kriechen und aus dem Zustand liegend aufstehen. Pro Zug hast du eine Aktion, eine Bonusaktion und eine Reaktion. Die Initiative ergibt sich aus einem W20 plus Geschicklichkeit.</li>
+            <li><strong>Die Züge.</strong> Angriff (Nahkampfreichweite, Fernkampfreichweite, Deckung, Vorteil und Nachteil, kritische Treffer), Bewegung, Spurt, Rückzug, Ausweichen, Aufstehen, Helfen, Zweiter Atem, Aktionsschub und Gelegenheitsangriffe.</li>
+            <li><strong>Sterben.</strong> Todesrettungswürfe, Stabilisieren und Erholung mit 1 Trefferpunkt.</li>
+            <li><strong>Eine kurze Rast nach einem Kampf.</strong> Eine Stunde. Du kannst Trefferwürfel zur Heilung ausgeben. Zweiter Atem und Aktionsschub laden sich wieder auf.</li>
             <li><strong>Ausweichen.</strong> Angriffe gegen eine ausweichende Kreatur haben Nachteil. Der Bonus auf Geschicklichkeitsrettungswürfe wird nicht verwendet.</li>
             <li><strong>Helfen.</strong> Einem Verbündeten beim Angriff zu helfen und eine sterbende Person zu stabilisieren funktioniert. Beim Stabilisieren wird kein Übungsbonus auf Heilkunde hinzugefügt.</li>
             <li><strong>Waffenmeisterschaften.</strong> Streifhieb, Schwächen, Verlangsamen, Ärgern und Kratzen sind umgesetzt. Spalten, Stoßen und Umwerfen fehlen.</li>
             <li><strong>Zustände.</strong> Liegend, bewusstlos, ausweichend, verlangsamt und geschwächt sowie die Zustände im Sterben. Andere Zustände fehlen.</li>
             <li><strong>Schadensabwehr.</strong> Resistenz und Verwundbarkeit gelten nur für Angriffe bestimmter Kreaturen, nicht allgemein.</li>
-            <li><strong>Details zu Einflussproben.</strong> Ein gescheiterter Versuch bleibt für den Rest dieses Szenenbesuchs gesperrt, nicht wie im SRD für 24 Stunden. Eine einfache Lüge erfordert eine Täuschungsprobe gegen passive Einsicht. Romanze wird nie ausgewürfelt.</li>
-            <li><strong>Fertigkeiten.</strong> Nur passive Wahrnehmung und passive Einsicht. Keine Gruppenproben.</li>
-            <li><strong>Ausrüstung.</strong> Waffen, Schilde, Heilerkit, Waffen aufheben und ablegen sowie Szenengegenstände, die du untersuchen, nehmen, stehlen, kaufen oder verschenken kannst. Die Rüstungsklasse ist fest auf 17 gesetzt.</li>
-            <li><strong>Erkundung.</strong> Reisen zwischen Orten werden erzählerisch abgehandelt. Bei der Suche kommen Wahrnehmung und eine Heimlichkeitsprobe gegen SG 15 zum Einsatz.</li>
             <li><strong>Erfahrung.</strong> Die Erfahrungspunkte für einen Kampf werden berechnet und angezeigt, aber weder gespeichert noch ausgegeben.</li>
             <li><strong>Monster.</strong> 17 Kreaturen aus dem SRD. Nicht umgesetzte Merkmale stehen in der Kampfübersicht.</li>
-            <li><strong>Würfel.</strong> Der Server würfelt bei allen von uns geprüften Abläufen. Der Fernseher zeigt Würfelreihen an; wir haben noch nicht bestätigt, dass dort jeder Wurf erscheint.</li>
             <li><strong>Abweichungen vom SRD.</strong> Einige Rasterregeln weichen ab, etwa die Messung von Deckung und die Reihenfolge bei Gleichstand der Initiative. Die Kampfübersicht nennt bekannte Abweichungen, aber die Liste ist noch unvollständig.</li>
           </ul>
         </div>
@@ -161,7 +181,6 @@
             <li><strong>Goliath.</strong> Der Goliath steht auf der Speziesliste, aber seine Abstammungsmerkmale Steinhausdauer und Donnergrollen werden nicht als unterstützt aufgeführt. Wir prüfen, ob sie den Fortgang eines Kampfes blockieren können. Bis zur Klärung solltest du nicht mit einer Goliath-Heldenfigur rechnen.</li>
           </ul>
         </div>
-
       </div>
     </section>
 

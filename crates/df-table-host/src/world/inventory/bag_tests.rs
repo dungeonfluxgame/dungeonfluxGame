@@ -282,13 +282,13 @@ fn a_deal_that_would_load_a_hero_past_their_capacity_is_refused_and_moves_nothin
 fn a_line_that_loads_a_hero_past_their_capacity_changes_nothing() {
     use super::operations::{change, get, set};
     use super::request::SetRequest;
-    let directory = tempfile::tempdir().expect("a directory");
+    let book = crate::world::book::WorldBook::in_memory();
     let request = SetRequest {
         owner: "hero-1".to_owned(),
         kind: OwnerKind::Character,
         items: vec![ware("chain-mail", 1)],
     };
-    set(directory.path(), request).expect("set");
+    set(&book, request).expect("set");
     let plate = InventoryChange::Add {
         item: "plate-armor".to_owned(),
         count: 1,
@@ -301,7 +301,7 @@ fn a_line_that_loads_a_hero_past_their_capacity_changes_nothing() {
     // Strength 7: 105 lb. Chain mail is 55 lb, plate armour 65 lb more.
     let weak = carrying_capacity(7, SpeciesSize::Medium);
     let refused = change(
-        directory.path(),
+        &book,
         "hero-1",
         std::slice::from_ref(&plate),
         Some(weak),
@@ -311,10 +311,10 @@ fn a_line_that_loads_a_hero_past_their_capacity_changes_nothing() {
         matches!(refused, Err(InventoryError::OverCapacity { .. })),
         "{refused:?}"
     );
-    let kept = get(directory.path(), "hero-1").expect("the hero").inventory;
+    let kept = get(&book, "hero-1").expect("the hero").inventory;
     assert_eq!(count(&kept, "plate-armor"), 0, "nothing of it is taken");
     // With room, or no capacity to check (a resident), it is taken.
-    change(directory.path(), "hero-1", &[plate], Some(ROOMY), None).expect("taken");
+    change(&book, "hero-1", &[plate], Some(ROOMY), None).expect("taken");
 }
 
 #[test]
@@ -660,4 +660,76 @@ fn a_reason_is_logged_as_an_id() {
         "a-reward-advance-from-mara-on-the-sunken-crypt"
     );
     assert_eq!(super::bag::why_id("  "), "-");
+}
+
+#[test]
+fn eight_seats_buying_the_last_plate_armor_at_once_leave_exactly_one_buyer() {
+    use super::operations::{buy, get, set};
+    use super::request::SetRequest;
+    let book = crate::world::book::WorldBook::in_memory();
+    set(
+        &book,
+        SetRequest {
+            owner: "outfitter".to_owned(),
+            kind: OwnerKind::Shop,
+            items: outfitter().items,
+        },
+    )
+    .expect("the shop");
+    for seat in 0..8 {
+        set(
+            &book,
+            SetRequest {
+                owner: format!("hero-{seat}"),
+                kind: OwnerKind::Character,
+                items: vec![coin("gold", Denomination::Gp, 2_000)],
+            },
+        )
+        .expect("a hero");
+    }
+
+    let answers: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|seat| {
+                let book = &book;
+                scope.spawn(move || {
+                    buy(
+                        book,
+                        (&format!("hero-{seat}"), "outfitter"),
+                        ("plate-armor", 1),
+                        ROOMY,
+                    )
+                    .map(|_| ())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a buyer"))
+            .collect()
+    });
+
+    assert_eq!(
+        answers.iter().filter(|answer| answer.is_ok()).count(),
+        1,
+        "{answers:?}"
+    );
+    assert!(
+        answers
+            .iter()
+            .filter_map(|answer| answer.as_ref().err())
+            .all(|error| matches!(error, InventoryError::NotForSale { .. })),
+        "{answers:?}"
+    );
+    let shop = get(&book, "outfitter").expect("the shop").inventory;
+    assert_eq!(count(&shop, "plate-armor"), 0);
+    let holders = (0..8)
+        .filter(|seat| {
+            let hero = get(&book, &format!("hero-{seat}"))
+                .expect("a hero")
+                .inventory;
+            count(&hero, "plate-armor") == 1
+        })
+        .count();
+    assert_eq!(holders, 1);
 }

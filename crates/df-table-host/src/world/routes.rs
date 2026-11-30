@@ -4,7 +4,6 @@
 //! things=<n>` for a place designed in play. A thing's kept close-up is `WORLD thing_picture
 //! place=.. item=..`. The town is `town`; the inventory routes are `inventory::routes`.
 
-use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -20,12 +19,13 @@ use df_table::ports::Clock;
 
 use super::facts::place_facts;
 use super::inventory::stock_shop;
+use super::names::{NameGiven, give, given};
 use super::request::{
     ArriveRequest, Listed, PlaceRequest, PlaceSet, QuoteQuery, Quoted, ThingAdd, ThingNote,
     ThingPicture, Validated, WorldError, WorldView,
 };
 use super::store::{
-    keep_thing_picture, read_active_place, read_bible, read_place, read_town, revisit,
+    WorldHome, keep_thing_picture, read_active_place, read_bible, read_place, read_town, revisit,
     world_directory, write_designed, write_place,
 };
 use super::town::TownView;
@@ -55,6 +55,8 @@ pub mod path {
     pub const WORLD_VALIDATE: &str = "/dev/world/validate";
     /// The town the party is in, if any (GET).
     pub const WORLD_TOWN: &str = "/dev/world/town";
+    /// The names given to people in this campaign (GET), or one more given (POST a `NameGiven`).
+    pub const WORLD_NAMES: &str = "/dev/world/names";
     /// Notes a stage of a move's walk in the audit log (POST a `WalkStageNote`).
     pub const WORLD_WALK: &str = "/dev/world/walk";
     /// The quests offered and taken (GET).
@@ -86,10 +88,10 @@ fn answer<T: serde::Serialize>(
 }
 
 /// The bible's contents and the active place with its facts.
-pub(super) fn view(directory: &Path) -> Result<WorldView, WorldError> {
-    let bible = read_bible(directory)?;
-    let place = read_place(directory)?;
-    let facts = read_active_place(directory, &bible)?.map_or(serde_json::Value::Null, |place| {
+pub(super) fn view(home: &WorldHome) -> Result<WorldView, WorldError> {
+    let bible = read_bible(home)?;
+    let place = read_place(home)?;
+    let facts = read_active_place(home, &bible)?.map_or(serde_json::Value::Null, |place| {
         place_facts(&bible, &place, None)
     });
     Ok(WorldView {
@@ -116,39 +118,39 @@ pub(super) fn view(directory: &Path) -> Result<WorldView, WorldError> {
 }
 
 /// Makes `place` the active one after checking the bible holds it; none clears it.
-pub(super) fn set_place(directory: &Path, place: Option<String>) -> Result<PlaceSet, WorldError> {
+pub(super) fn set_place(home: &WorldHome, place: Option<String>) -> Result<PlaceSet, WorldError> {
     if let Some(id) = &place
-        && (!is_valid_id(id) || read_bible(directory)?.place(id).is_none())
+        && (!is_valid_id(id) || read_bible(home)?.place(id).is_none())
     {
         // A place designed in play the party has been to is gone back to as it was left, in the
         // same town; the places visited stay.
-        if is_valid_id(id) && revisit(directory, id)?.is_some() {
+        if is_valid_id(id) && revisit(home, id)?.is_some() {
             return Ok(PlaceSet { place });
         }
         return Err(WorldError::UnknownPlace { id: id.clone() });
     }
-    write_place(directory, place.as_deref())?;
+    write_place(home, place.as_deref())?;
     Ok(PlaceSet { place })
 }
 
 /// Makes `place`, designed in play, the active one after checking it as the bible's places are.
 pub(super) fn arrive_at(
-    directory: &Path,
+    home: &WorldHome,
     place: Place,
     feature: Option<String>,
 ) -> Result<PlaceSet, WorldError> {
-    read_bible(directory)?
+    read_bible(home)?
         .check_place(&place)
         .map_err(|cause| WorldError::PlaceInvalid { cause })?;
     let id = place.id.clone();
-    write_designed(directory, place, feature)?;
+    write_designed(home, place, feature)?;
     Ok(PlaceSet { place: Some(id) })
 }
 
 /// The quote of `query.item` at the active place.
-pub(super) fn quote_here(directory: &Path, query: &QuoteQuery) -> Result<Quoted, WorldError> {
-    let place = read_place(directory)?.ok_or(WorldError::NoActivePlace)?;
-    let quote = read_bible(directory)?
+pub(super) fn quote_here(home: &WorldHome, query: &QuoteQuery) -> Result<Quoted, WorldError> {
+    let place = read_place(home)?.ok_or(WorldError::NoActivePlace)?;
+    let quote = read_bible(home)?
         .quote_at(&place, &query.item, query.qty)
         .map_err(|cause| WorldError::Quote { cause })?;
     Ok(Quoted {
@@ -168,8 +170,8 @@ fn counted(bible: &WorldBible) -> Validated {
 }
 
 async fn show(State(app): State<Arc<AppState>>) -> Response {
-    let directory = world_directory(&app);
-    let result = run_blocking(move || view(&directory), WorldError::Stopped).await;
+    let home = world_directory(&app);
+    let result = run_blocking(move || view(&home), WorldError::Stopped).await;
     answer(&app, "show", result)
 }
 
@@ -221,12 +223,8 @@ async fn show_party_strip(app: &Arc<AppState>, place: &str) {
 async fn place(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: PlaceRequest = parse_body(&bytes)?;
-        let directory = world_directory(&app);
-        run_blocking(
-            move || set_place(&directory, request.place),
-            WorldError::Stopped,
-        )
-        .await
+        let home = world_directory(&app);
+        run_blocking(move || set_place(&home, request.place), WorldError::Stopped).await
     }
     .await;
     if let Ok(set) = &result {
@@ -248,9 +246,9 @@ async fn arrive(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
         let request: ArriveRequest = parse_body(&bytes)?;
         things = request.place.things.len();
         shops = request.shops;
-        let directory = world_directory(&app);
+        let home = world_directory(&app);
         run_blocking(
-            move || arrive_at(&directory, request.place, request.feature),
+            move || arrive_at(&home, request.place, request.feature),
             WorldError::Stopped,
         )
         .await
@@ -283,10 +281,10 @@ async fn arrive(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 async fn picture(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: ThingPicture = parse_body(&bytes)?;
-        let directory = world_directory(&app);
+        let home = world_directory(&app);
         run_blocking(
             move || {
-                keep_thing_picture(&directory, &request.item, &request.picture)
+                keep_thing_picture(&home, &request.item, &request.picture)
                     .map(|place| (place, request.item))
             },
             WorldError::Stopped,
@@ -344,17 +342,17 @@ async fn quote(
 ) -> Response {
     let result = async {
         let query = read_query(query).map_err(WorldError::InvalidQuery)?;
-        let directory = world_directory(&app);
-        run_blocking(move || quote_here(&directory, &query), WorldError::Stopped).await
+        let home = world_directory(&app);
+        run_blocking(move || quote_here(&home, &query), WorldError::Stopped).await
     }
     .await;
     answer(&app, "quote", result)
 }
 
 async fn validate(State(app): State<Arc<AppState>>) -> Response {
-    let directory = world_directory(&app);
+    let home = world_directory(&app);
     let result = run_blocking(
-        move || read_bible(&directory).map(|bible| counted(&bible)),
+        move || read_bible(&home).map(|bible| counted(&bible)),
         WorldError::Stopped,
     )
     .await;
@@ -362,13 +360,35 @@ async fn validate(State(app): State<Arc<AppState>>) -> Response {
 }
 
 async fn town(State(app): State<Arc<AppState>>) -> Response {
-    let directory = world_directory(&app);
+    let home = world_directory(&app);
     let result = run_blocking(
-        move || read_town(&directory).map(|town| TownView { town }),
+        move || read_town(&home).map(|town| TownView { town }),
         WorldError::Stopped,
     )
     .await;
     answer(&app, "town", result)
+}
+
+async fn names_given(State(app): State<Arc<AppState>>) -> Response {
+    let book = app.world_book().clone();
+    let result = run_blocking(move || Ok(given(&book)), WorldError::Stopped).await;
+    answer(&app, "names", result)
+}
+
+async fn give_name(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
+    let result = async {
+        let request: NameGiven = parse_body(&bytes)?;
+        let book = app.world_book().clone();
+        let given = run_blocking(move || give(&book, &request.name), WorldError::Stopped).await?;
+        // The name came in a request: the audit line says how long it was, never what it said.
+        app.record_line(format!(
+            "PERSONA name_given chars={}",
+            given.name.chars().count()
+        ));
+        Ok(given)
+    }
+    .await;
+    answer(&app, "name_give", result)
 }
 
 async fn walk(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
@@ -414,6 +434,7 @@ pub fn router_with(app: Arc<AppState>) -> Router {
         .route(path::WORLD_VALIDATE, get(validate))
         .route(path::WORLD_TOWN, get(town))
         .route(path::WORLD_WALK, post(walk))
+        .route(path::WORLD_NAMES, get(names_given).post(give_name))
         .with_state(Arc::clone(&app))
         .merge(super::memory::routes::router_with(Arc::clone(&app)))
         .merge(super::quest::router_with(Arc::clone(&app)))

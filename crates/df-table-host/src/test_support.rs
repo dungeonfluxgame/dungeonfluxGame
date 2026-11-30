@@ -73,10 +73,18 @@ impl Running {
         std::fs::write(self.directory.path().join(file_name), text).expect("writes a file");
     }
 
-    /// Writes a playground asset (`index.html`, `theme.css`, or `fixtures/<name>.json`). A fixture
+    /// Writes a playground asset (`index.html`, `theme.css`, or `fixtures/<name>.json`), or seeds a
+    /// world document from the JSON its file held (`world/state.json`,
+    /// `world/inventory/<owner>.json`, `persona-state/<id>.json`,
+    /// `world/memory/owners/<owner>.json`). A fixture
     /// is written the way `fixture write` does it: the host then reconciles what it shows with the
     /// files (a read never does) and tells the pages.
     pub fn write_asset(&self, relative_path: &str, text: &str) {
+        // The world's documents (the place, the inventories, the persona states, the memory books)
+        // are not files any more: a test seeds them in the same JSON the files held (F2).
+        if crate::world::document::seed_from_file(self.state.world_book(), relative_path, text) {
+            return;
+        }
         let path = self.playground.path().join("assets").join(relative_path);
         std::fs::create_dir_all(path.parent().expect("has a parent")).expect("makes a directory");
         std::fs::write(path, text).expect("writes an asset");

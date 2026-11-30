@@ -845,6 +845,18 @@ async fn backfills(
     answer::<Vec<BackfillRecord>>(app, "backfills", known.as_deref(), read)
 }
 
+/// The check kit's dice: the fixture host's when this process runs one, else the system's.
+#[cfg(feature = "dev-surfaces")]
+fn check_dice() -> RecordedDice {
+    crate::fixture_host::dice::check_dice()
+}
+
+/// The check kit's dice: the system's.
+#[cfg(not(feature = "dev-surfaces"))]
+fn check_dice() -> RecordedDice {
+    RecordedDice::from_system_entropy()
+}
+
 /// The persona routes, asking the text service of `text` and voicing lines with `speech`.
 pub fn router_with(app: Arc<AppState>, text: Arc<TextRuntime>, speech: Speech) -> Router {
     let routes = Arc::new(PersonaRoutes {
@@ -878,10 +890,7 @@ pub fn router_with(app: Arc<AppState>, text: Arc<TextRuntime>, speech: Speech) -
             post(super::intent::post_scene),
         )
         .with_state(Arc::clone(&routes))
-        .merge(super::check::router_over(
-            routes,
-            Arc::new(RecordedDice::from_system_entropy()),
-        ))
+        .merge(super::check::router_over(routes, Arc::new(check_dice())))
         .merge(super::perceive::router_with(
             Arc::clone(&app),
             Arc::clone(&text),

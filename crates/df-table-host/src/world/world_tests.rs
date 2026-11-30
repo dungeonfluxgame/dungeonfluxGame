@@ -242,10 +242,11 @@ async fn the_active_place_must_be_in_the_bible_and_none_clears_it() {
     );
     let set = done(set_place(&host, Some("market")).await);
     assert_eq!(set.place.as_deref(), Some("market"));
-    let state = std::fs::read_to_string(host.playground_path("assets/world/state.json")).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&state).unwrap(),
-        json!({"place": "market"})
+    let state = serde_json::to_value(&*host.state.world_book().snapshot().place).unwrap();
+    assert_eq!(state, json!({"place": "market"}));
+    assert!(
+        !host.playground_path("assets/world/state.json").exists(),
+        "the place is kept in the campaign's world, never as a file"
     );
     let view: WorldView = done(get_json(host.port, path::WORLD).await.unwrap());
     assert_eq!(view.place.as_deref(), Some("market"));
@@ -720,7 +721,7 @@ async fn a_thing_dropped_from_the_bag_lies_in_sight_at_that_place_only() {
         }
     };
     done(arrive(field("field-1")).await);
-    let applied = super::drop_own(&host.state, "hero-11", "dagger", 1).unwrap();
+    let applied = super::drop_own(&host.state, "hero-11", "dagger", 1, None).unwrap();
     assert_eq!(applied[0].after, 1);
     let lying = PlaceItem {
         id: "dagger".to_owned(),
@@ -784,5 +785,114 @@ async fn a_note_on_a_thing_is_told_after_its_look_and_replaces_only_its_own_kind
                 .unwrap()
         ),
         "unknown_thing"
+    );
+}
+
+#[tokio::test]
+async fn the_names_given_are_the_campaigns_own_kept_in_its_world_and_never_in_a_file() {
+    use super::names::{NameGiven, NamesGiven};
+    let host = host().await;
+    let given = |host: &Running| {
+        let port = host.port;
+        async move {
+            done(
+                get_json::<WorldReply<NamesGiven>>(port, path::WORLD_NAMES)
+                    .await
+                    .unwrap(),
+            )
+            .names
+        }
+    };
+    assert!(given(&host).await.is_empty());
+
+    for name in ["  Mara ", "Aldric\r\nthe  Tall", "Mara"] {
+        let kept: NameGiven = done(
+            post_json(host.port, path::WORLD_NAMES, &json!({"name": name}))
+                .await
+                .unwrap(),
+        );
+        assert!(!kept.name.contains(['\n', '\r']), "{kept:?}");
+    }
+
+    assert_eq!(given(&host).await, ["Aldric the Tall", "Mara"]);
+    assert_eq!(
+        host.state.world_book().snapshot().names.len(),
+        2,
+        "the names are in the campaign's world document"
+    );
+    assert_eq!(
+        refusal(
+            post_json::<_, WorldReply<NameGiven>>(
+                host.port,
+                path::WORLD_NAMES,
+                &json!({"name": "  "})
+            )
+            .await
+            .unwrap()
+        ),
+        "empty_name"
+    );
+    assert!(
+        !host.playground_path("assets/names-given.txt").exists()
+            && !host.playground_path("names-given.txt").exists()
+    );
+}
+
+#[tokio::test]
+async fn a_quest_whose_reward_cannot_be_paid_is_not_completed_and_pays_nobody() {
+    use super::quest::{Quest, QuestAccepted, QuestStanding, QuestsView};
+    let host = host().await;
+    for hero in ["hero-a", "hero-b"] {
+        host.write_asset(
+            &format!("world/inventory/{hero}.json"),
+            &json!({"schema": 1, "owner": hero, "kind": "character", "items": []}).to_string(),
+        );
+    }
+    let quest = Quest {
+        id: "tomb".to_owned(),
+        title: "The tomb".to_owned(),
+        giver: "the guild master".to_owned(),
+        reward_gp: 10,
+        advance_gp: 0,
+        site: "the tomb".to_owned(),
+        clues: Vec::new(),
+    };
+    let _: WorldReply<Value> = post_json(
+        host.port,
+        path::WORLD_QUEST_OFFER,
+        &json!({"quests": [quest]}),
+    )
+    .await
+    .unwrap();
+    let accepted: WorldReply<QuestAccepted> = post_json(
+        host.port,
+        path::WORLD_QUEST_ACCEPT,
+        &json!({"quest": "tomb", "heroes": ["hero-a", "hero-b"]}),
+    )
+    .await
+    .unwrap();
+    done(accepted);
+    let before = host.state.world_book().snapshot();
+
+    // The heroes have no sheet to carry gold by: the reward cannot be paid to either of them.
+    let completed: WorldReply<Value> = post_json(
+        host.port,
+        path::WORLD_QUEST_COMPLETE,
+        &json!({"quest": "tomb"}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(refusal(completed), "payout_refused");
+    assert_eq!(
+        host.state.world_book().snapshot().inventories,
+        before.inventories,
+        "nobody was paid"
+    );
+    let view: WorldReply<QuestsView> = get_json(host.port, path::WORLD_QUESTS).await.unwrap();
+    assert_eq!(
+        done(view).quests[0].standing,
+        QuestStanding::Accepted,
+        "the quest was not completed"
     );
 }

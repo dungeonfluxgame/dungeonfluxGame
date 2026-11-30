@@ -76,6 +76,8 @@ pub mod director;
 pub mod engine;
 pub mod environment;
 pub mod event_log;
+#[cfg(feature = "dev-surfaces")]
+pub mod fixture_host;
 pub mod forge;
 pub mod guard;
 #[cfg_attr(

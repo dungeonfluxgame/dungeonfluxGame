@@ -43,6 +43,8 @@ use crate::state::AppState;
 const INDEX_FILE: &str = "index.html";
 #[cfg(feature = "dev-surfaces")]
 const THEME_FILE: &str = "theme.css";
+/// Where the world bible is under the assets until `with_world_bible` says otherwise.
+const WORLD_BIBLE_DEFAULT: &str = "world/bible.json";
 pub(super) const FIXTURE_DIRECTORY: &str = "fixtures";
 pub(super) const FIXTURE_EXTENSIONS: [&str; 1] = ["json"];
 const DICE_DIRECTORY: &str = "dice";
@@ -64,6 +66,9 @@ pub(super) use self::served::{dice, fixture, package_file, page, theme};
 pub struct PlaygroundFiles {
     assets: PathBuf,
     package: PathBuf,
+    /// The world bible: the designer's file the host reads fresh and never writes. Where it is
+    /// is this entry's, set with the files (`with_world_bible`), not a path any reader builds.
+    world_bible: PathBuf,
     /// The verified release package the production host serves its client files and fixtures
     /// from, held in memory (`package::load_package`); none until it is loaded.
     #[cfg(not(feature = "dev-surfaces"))]
@@ -75,11 +80,25 @@ impl PlaygroundFiles {
     /// package in `package`. The production host serves neither directory: see `with_package`.
     pub fn new(assets: PathBuf, package: PathBuf) -> Self {
         Self {
+            world_bible: assets.join(WORLD_BIBLE_DEFAULT),
             assets,
             package,
             #[cfg(not(feature = "dev-surfaces"))]
             served: None,
         }
+    }
+
+    /// The same files, with the world bible read from `file`.
+    pub fn with_world_bible(self, file: PathBuf) -> Self {
+        Self {
+            world_bible: file,
+            ..self
+        }
+    }
+
+    /// The world bible file.
+    pub fn world_bible(&self) -> &Path {
+        &self.world_bible
     }
 
     /// The same files, serving the client files and fixtures of `package` to the player listener

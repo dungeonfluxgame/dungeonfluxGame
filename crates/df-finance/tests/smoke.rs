@@ -21,7 +21,7 @@ fn the_migrations_apply_to_a_scratch_database() {
             .await
             .unwrap()
             .get(0);
-        assert_eq!(accounts, 30);
+        assert_eq!(accounts, 32);
         scratch.finish().await;
     });
 }

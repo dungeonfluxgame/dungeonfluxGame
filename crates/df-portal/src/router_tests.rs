@@ -534,12 +534,12 @@ async fn one_account_cannot_sign_out_another_accounts_device_through_the_form() 
     assert_eq!(portal.get("/account", &marian).await.status, StatusCode::OK);
 }
 
-fn captured() -> &'static Mutex<Vec<String>> {
+pub(crate) fn captured() -> &'static Mutex<Vec<String>> {
     static LINES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
     LINES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn capture(_event: &'static str, line: String) {
+pub(crate) fn capture(_event: &'static str, line: String) {
     captured().lock().unwrap().push(line);
 }
 
@@ -637,7 +637,11 @@ async fn the_composed_router_serves_the_app_shell_at_join_with_no_redirect_besid
         "<!doctype html><title>DungeonFlux</title><div id=\"app\"></div>",
     )
     .unwrap();
-    let ports = Arc::new(FakePorts::new(ORIGIN, Arc::new(FakeClock::at(START_MS))));
+    let ports = Arc::new(FakePorts::new(
+        ORIGIN,
+        Arc::new(FakeClock::at(START_MS)),
+        crate::app_api::TableOrigin::none(),
+    ));
     let state = PortalState::new(portal.service.clone(), PortalOrigin::parse(ORIGIN).unwrap());
     let mut composed = portal;
     composed.router = crate::router_with_app(state, ports, directory.clone());

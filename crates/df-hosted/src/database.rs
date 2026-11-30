@@ -327,6 +327,7 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
         include_str!("../migrations/0111_fact_provider_times.sql"),
     ),
     (112, include_str!("../migrations/0112_dispute_replaced.sql")),
+    (113, include_str!("../migrations/0113_account_records.sql")),
     (
         58,
         include_str!("../../df-persistence/migrations/0058_portal_runtime_media_read.sql"),
@@ -372,5 +373,17 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
     (
         71,
         include_str!("../../df-persistence/migrations/0071_dispute_correction_event.sql"),
+    ),
+    (
+        77,
+        include_str!("../../df-persistence/migrations/0077_held_back_credit.sql"),
+    ),
+    (
+        78,
+        include_str!("../../df-persistence/migrations/0078_allocation_membership.sql"),
+    ),
+    (
+        79,
+        include_str!("../../df-persistence/migrations/0079_portal_runtime_account_reads.sql"),
     ),
 ];

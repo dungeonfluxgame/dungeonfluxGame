@@ -46,6 +46,7 @@ pub struct Harness {
     pub ports: Arc<FakePorts>,
     pub clock: FakeClock,
     pub bundle: Bundle,
+    pub tasks: Arc<crate::app_api::state::TableTasks>,
     next_client: AtomicU8,
     _tasks: ServiceTasks,
 }
@@ -111,6 +112,14 @@ impl Reply {
     }
 }
 
+/// Where the fake tables live in tests: the session's own host under the preview domain.
+pub fn table_origin() -> crate::app_api::TableOrigin {
+    crate::app_api::TableOrigin::preview(TABLE_DOMAIN, TABLE_PORT)
+}
+
+pub const TABLE_DOMAIN: &str = "tables.example.test";
+pub const TABLE_PORT: u16 = 8800;
+
 impl Harness {
     pub async fn new() -> Self {
         Self::configured(false).await
@@ -157,14 +166,21 @@ impl Harness {
         } else {
             service
         };
-        let ports = Arc::new(FakePorts::new(ORIGIN, Arc::new(clock.clone())));
+        let ports = Arc::new(FakePorts::new(
+            ORIGIN,
+            Arc::new(clock.clone()),
+            table_origin(),
+        ));
         let bundle = Bundle::create();
         let state = AppApiState::new(
             service.clone(),
             PortalOrigin::parse(ORIGIN).unwrap(),
             Arc::clone(&ports),
-        );
+        )
+        .with_table_origin(table_origin());
+        let table_tasks = Arc::clone(&state.table_tasks);
         Self {
+            tasks: table_tasks,
             router: router(state, bundle.0.clone()),
             service,
             mail,

@@ -6,7 +6,7 @@
 //! hook and starts the router. Nothing that logs, reports an error or reads `location.href` exists
 //! before the replacement (S1 8.2; B 7).
 
-use crate::{route::Route, state::Msg};
+use crate::{copy::Lang, route::Route, state::Msg};
 
 /// The address as the browser reports it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,8 +26,14 @@ pub trait Host {
     /// `history.replaceState` with this path.
     fn replace_state(&mut self, path: &str);
     fn install_panic_hook(&mut self);
-    /// Starts the router with the first message.
-    fn start_router(&mut self, started: Msg);
+    /// The language kept for this browser session by an earlier `?lang=`, if any.
+    fn stored_language(&self) -> Option<Lang> {
+        None
+    }
+    /// Keeps the language chosen by `?lang=` for the rest of the browser session.
+    fn remember_language(&mut self, _language: Lang) {}
+    /// Starts the router with the first message, in the chosen language.
+    fn start_router(&mut self, started: Msg, language: Lang);
 }
 
 /// The address to leave in the bar: the token-free route path, or the path as typed when the route
@@ -45,11 +51,20 @@ pub fn boot(host: &mut impl Host) {
     if !location.fragment.is_empty() || route.carries_token() || route == Route::GoogleWelcome {
         host.replace_state(&clean_address(&location, &route));
     }
+    // `?lang=` chooses the language and is kept for the session; without it the kept one is used.
+    let asked = Lang::from_query(&location.query);
+    if let Some(language) = asked {
+        host.remember_language(language);
+    }
+    let language = asked.or_else(|| host.stored_language()).unwrap_or_default();
     host.install_panic_hook();
-    host.start_router(Msg::Started {
-        route,
-        offset_east_minutes: host.offset_east_minutes(),
-    });
+    host.start_router(
+        Msg::Started {
+            route,
+            offset_east_minutes: host.offset_east_minutes(),
+        },
+        language,
+    );
 }
 
 #[cfg(test)]

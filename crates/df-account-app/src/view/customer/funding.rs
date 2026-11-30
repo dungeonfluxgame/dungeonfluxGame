@@ -2,8 +2,8 @@
 
 use super::{plural, section, submit_control};
 use crate::view::{
-    ButtonKind, InputKind, RadioChoice, TextField, button, checkbox, error_summary, fact, facts,
-    form, link, page_wide, radio_group, remote, status_line, text_field,
+    ButtonKind, InputKind, RadioChoice, TextField, button, checkbox, credit_tabs, error_summary,
+    fact, facts, form, link, page_wide, radio_group, remote, status_line, text_field,
 };
 use crate::{
     copy, money,
@@ -15,11 +15,12 @@ use crate::{
 
 pub(in crate::view) fn funding(screen: &FundingScreen) -> Node {
     page_wide(
-        "Table pace",
+        copy::SPENDING_LIMITS_TITLE,
         Some(
             "The pace is the most a table may spend in an hour of play. You pay for what is used, never more than that.",
         ),
     )
+    .child(credit_tabs(&Route::Funding))
     .child(remote(&screen.funding, "Loading table pace", |funding| {
         funding_content(screen, funding)
     }))

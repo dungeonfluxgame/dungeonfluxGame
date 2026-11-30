@@ -32,6 +32,31 @@
   --radius: 8px;
   --radius-large: 10px;
   --gap: 16px;
+
+  --lift: 0 8px 24px rgba(0, 0, 0, 0.35);
+
+  /* The public site's type, spacing and interaction scales (docs/styles.css; pinned by a test). Headings
+     and body speak in the serif; every control, label, number and row speaks in the sans. */
+  --fs-xs: 13px;
+  --fs-sm: 15px;
+  --fs-md: 17px;
+  --fs-body: 18px;
+  --fs-lg: clamp(19px, 1.5vw, 22px);
+  --fs-h4: 24px;
+  --fs-h3: clamp(24px, 2.4vw, 32px);
+  --fs-h2: clamp(30px, 3.6vw, 48px);
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+  --sp-8: 64px;
+  --ash-hi: #54463a;
+  --lantern-hi: #f3bd6c;
+  --on-lantern: #1d1206;
+  --focus: var(--tide);
   --target: 44px;
   --google-surface: #fff;
   --google-ink: #1f1f1f;
@@ -111,12 +136,12 @@ h3 {
 }
 
 h2 {
-  font-size: clamp(26px, 2.6vw, 34px);
+  font-size: var(--fs-h3);
   margin-bottom: 14px;
 }
 
 h3 {
-  font-size: 22px;
+  font-size: var(--fs-h4);
   margin-bottom: 8px;
 }
 
@@ -135,12 +160,13 @@ a {
   text-underline-offset: 3px;
 }
 
-a:hover {
+/* A plain link warms on hover; a button sets its own colour (see the .btn variants below). */
+a:hover:not(.btn):not(.skip) {
   color: var(--lantern);
 }
 
 :focus-visible {
-  outline: 2px solid var(--lantern);
+  outline: 3px solid var(--focus);
   outline-offset: 3px;
   border-radius: 2px;
 }
@@ -168,7 +194,7 @@ li::marker {
 .hint,
 .aside {
   font-family: var(--sans);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
   color: var(--tallow);
 }
@@ -249,10 +275,10 @@ li::marker {
 .bar-nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 24px;
+  gap: 2px var(--sp-5);
   font-family: var(--sans);
   font-weight: 500;
-  font-size: 17px;
+  font-size: var(--fs-md);
   flex: 1 1 auto;
 }
 
@@ -284,21 +310,98 @@ li::marker {
   align-items: center;
   gap: 8px 16px;
   font-family: var(--sans);
-  font-size: 16px;
-}
-
-.bar-who {
-  color: var(--tallow);
-  max-width: 18ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--fs-md);
 }
 
 .bar-link {
   color: var(--parchment);
   font-weight: 500;
   padding: 10px 4px;
+}
+
+/* The phone menu button says what pressing it will do. */
+.menu-close,
+.bar-menu[open] > summary > .menu-open {
+  display: none;
+}
+
+.bar-menu[open] > summary > .menu-close {
+  display: inline;
+}
+
+/* The account menu: who is signed in, and Sign out. */
+.account-menu {
+  position: relative;
+}
+
+.account-menu > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--target);
+  max-width: 24ch;
+  padding: 6px 14px;
+  color: var(--parchment);
+  border: 1px solid var(--ash);
+  border-radius: 999px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 500;
+}
+
+.account-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.account-menu > summary::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.account-menu > summary:hover,
+.account-menu[open] > summary {
+  border-color: var(--lantern);
+}
+
+.account-menu-trigger {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-menu-panel {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + var(--sp-2));
+  right: 0;
+  display: grid;
+  gap: var(--sp-3);
+  width: max-content;
+  min-width: 16rem;
+  max-width: calc(100vw - 2 * var(--gutter));
+  padding: var(--sp-4);
+  background: var(--black);
+  border: 1px solid var(--ash);
+  border-radius: var(--radius);
+  box-shadow: var(--lift);
+}
+
+.account-menu-email {
+  margin: 0;
+  color: var(--tallow);
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+
+.bar-menu-foot {
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--ash);
 }
 
 @media (max-width: 640px) {
@@ -339,7 +442,7 @@ li::marker {
     display: none;
   }
 
-  .bar-menu > .bar-nav {
+  .bar-menu > .bar-menu-panel {
     position: absolute;
     z-index: 10;
     top: calc(100% + 8px);
@@ -353,19 +456,25 @@ li::marker {
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
   }
 
+  .bar-menu .bar-nav {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 0;
+  }
+
   .bar-menu .nav-link {
     display: flex;
     padding: 6px 0;
-    font-size: 16px;
+    font-size: var(--fs-md);
   }
 
-  .bar-actions {
-    order: 3;
-    margin-left: auto;
-  }
-
-  .bar-who {
+  .bar-actions-account {
     display: none;
+  }
+
+  .bar-menu > summary {
+    min-width: 5.5rem;
+    justify-content: center;
   }
 }
 
@@ -389,7 +498,7 @@ li::marker {
   margin: 20px 0 0;
   padding: 12px 16px;
   font-family: var(--sans);
-  font-size: 17px;
+  font-size: var(--fs-md);
   background: var(--smoke);
   border-left: 3px solid var(--lantern);
   border-radius: 0 var(--radius) var(--radius) 0;
@@ -398,7 +507,7 @@ li::marker {
 /* ---------------------------------------------------------------- pages and headings */
 
 .page {
-  padding: clamp(32px, 5vw, 72px) 0 clamp(48px, 7vw, 96px);
+  padding: clamp(24px, 4vw, 56px) 0 clamp(48px, 7vw, 96px);
 }
 
 .page > h1,
@@ -415,10 +524,23 @@ li::marker {
   max-width: none;
 }
 
+/* A short centred page: one form or one message on a card. */
+.page.is-form {
+  max-width: 34rem;
+  margin: 0 auto;
+}
+
+.page.is-form > form {
+  padding: clamp(18px, 3vw, 28px);
+  background: var(--smoke);
+  border: 1px solid var(--ash);
+  border-radius: var(--radius-large);
+}
+
 h1 {
-  font-size: clamp(34px, 4.6vw, 56px);
+  font-size: var(--fs-h2);
   font-weight: 300;
-  margin-bottom: 18px;
+  margin-bottom: var(--sp-4);
 }
 
 .lede {
@@ -452,7 +574,7 @@ h1 {
 }
 
 .section {
-  margin-top: clamp(32px, 4vw, 56px);
+  margin-top: clamp(32px, 4vw, 48px);
 }
 
 .section > h2 {
@@ -485,13 +607,19 @@ h1 {
   border-radius: 6px;
   font-family: var(--sans);
   font-weight: 600;
-  font-size: 18px;
+  font-size: var(--fs-md);
   line-height: 1.2;
   text-decoration: none;
+  text-align: center;
   cursor: pointer;
   touch-action: manipulation;
   background: none;
   color: var(--parchment);
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, transform 0.06s;
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .btn:disabled,
@@ -500,15 +628,39 @@ h1 {
   opacity: 0.6;
 }
 
+/* Every button variant sets its own text colour in every link state, so no generic link rule
+   (a:hover) can paint an anchor button's label over its own background: gilt text on a gilt
+   button was invisible on a phone, where :hover sticks after a tap. Pointer-only colour changes
+   live in the (hover: hover) blocks, and each keeps a text colour that differs from its background. */
+.btn-gilt,
+a.btn-gilt:link,
+a.btn-gilt:visited,
+a.btn-gilt:hover,
+a.btn-gilt:active,
+a.btn-gilt:focus-visible {
+  color: var(--on-lantern);
+}
+
 .btn-gilt {
-  color: #1d1206;
   background: var(--lantern);
   box-shadow: inset 0 0 0 1px rgba(255, 236, 200, 0.5);
 }
 
-.btn-gilt:hover:not(:disabled) {
-  background: #f3bd6c;
-  color: #1d1206;
+@media (hover: hover) {
+  .btn-gilt:hover:not(:disabled),
+  a.btn-gilt:hover {
+    background: var(--lantern-hi);
+    color: var(--on-lantern);
+  }
+}
+
+.btn-outline,
+a.btn-outline:link,
+a.btn-outline:visited,
+a.btn-outline:hover,
+a.btn-outline:active,
+a.btn-outline:focus-visible {
+  color: var(--parchment);
 }
 
 .btn-outline {
@@ -516,39 +668,64 @@ h1 {
   background: transparent;
 }
 
-.btn-outline:hover:not(:disabled) {
-  border-color: var(--lantern);
-  color: var(--lantern);
+@media (hover: hover) {
+  .btn-outline:hover:not(:disabled),
+  a.btn-outline:hover {
+    border-color: var(--lantern);
+    color: var(--lantern);
+  }
+}
+
+.btn-danger,
+a.btn-danger:link,
+a.btn-danger:visited,
+a.btn-danger:hover,
+a.btn-danger:active,
+a.btn-danger:focus-visible {
+  color: var(--ember);
 }
 
 .btn-danger {
   border-color: var(--ember);
-  color: var(--ember);
 }
 
-.btn-danger:hover:not(:disabled) {
-  background: var(--ember-dim);
-  color: var(--parchment);
+@media (hover: hover) {
+  .btn-danger:hover:not(:disabled),
+  a.btn-danger:hover {
+    background: var(--ember-dim);
+    color: var(--parchment);
+  }
+}
+
+.btn-quiet,
+a.btn-quiet:link,
+a.btn-quiet:visited,
+a.btn-quiet:hover,
+a.btn-quiet:active,
+a.btn-quiet:focus-visible {
+  color: var(--tallow);
 }
 
 .btn-quiet {
   padding-left: 8px;
   padding-right: 8px;
-  color: var(--tallow);
   text-decoration: underline;
   text-decoration-color: var(--lantern);
   text-underline-offset: 3px;
   font-weight: 500;
 }
 
-.btn-quiet:hover:not(:disabled) {
-  color: var(--parchment);
+@media (hover: hover) {
+  .btn-quiet:hover:not(:disabled),
+  a.btn-quiet:hover {
+    color: var(--parchment);
+  }
 }
 
 .btn-small {
-  min-height: 38px;
+  min-height: var(--target);
   padding: 6px 14px;
-  font-size: 16px;
+  font-size: var(--fs-md);
 }
 
 /* ---------------------------------------------------------------- forms */
@@ -570,7 +747,7 @@ h1 {
 .field-label {
   font-family: var(--sans);
   font-weight: 600;
-  font-size: 17px;
+  font-size: var(--fs-md);
   color: var(--parchment);
 }
 
@@ -579,6 +756,7 @@ input[type="email"],
 input[type="password"],
 input[type="search"],
 input[type="number"],
+input[type="date"],
 select,
 textarea {
   width: 100%;
@@ -607,7 +785,7 @@ textarea:hover {
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--lantern);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -650,11 +828,19 @@ input[type="radio"] {
   accent-color: var(--lantern);
 }
 
+.check {
+  min-height: var(--target);
+  align-items: center;
+}
+
 .check > label {
+  display: flex;
+  align-items: center;
+  min-height: var(--target);
   font-family: var(--sans);
-  font-size: 18px;
+  font-size: var(--fs-body);
   line-height: 1.4;
-  padding-top: 1px;
+  cursor: pointer;
 }
 
 .terms {
@@ -752,8 +938,20 @@ input[type="radio"] {
   margin: 0 0 10px;
 }
 
+.note {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  color: var(--tallow);
+  border-left: 3px solid var(--ash-hi);
+  background: var(--smoke);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
 .success {
   font-family: var(--sans);
+  font-size: var(--fs-md);
   font-weight: 600;
   color: var(--moss);
 }
@@ -762,10 +960,97 @@ input[type="radio"] {
   content: "Done: ";
 }
 
+/* A row of filter chips: the one in force is pressed, by shape and not by colour alone. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-4);
+}
+
+.btn.is-pressed,
+.btn[aria-pressed="true"] {
+  color: var(--parchment);
+  background: var(--smoke-2);
+  border-color: var(--lantern);
+  box-shadow: inset 0 -3px 0 var(--lantern);
+}
+
+/* Something that opens when asked for: a button-looking summary and what it reveals. */
+.reveal > summary {
+  width: max-content;
+  max-width: 100%;
+  list-style: none;
+  cursor: pointer;
+}
+
+.reveal > summary::-webkit-details-marker {
+  display: none;
+}
+
+.reveal[open] > summary {
+  margin-bottom: var(--sp-3);
+  border-color: var(--lantern);
+}
+
+/* A row of sibling pages inside one section (Credit: activity, add credit, table pace). */
+.subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-5);
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.subnav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target);
+  padding: 6px var(--sp-4);
+  color: var(--tallow);
+  text-decoration: none;
+  border: 1px solid var(--ash);
+  border-radius: 999px;
+}
+
+.subnav-link:hover {
+  color: var(--parchment);
+  border-color: var(--tallow);
+}
+
+@media (max-width: 480px) {
+  /* Three tabs on a phone: tighter, and a wrapped row shares its width instead of ending ragged. */
+  .subnav {
+    gap: var(--sp-1);
+  }
+
+  .subnav-link {
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 6px var(--sp-3);
+  }
+}
+
+.subnav-link.is-current {
+  color: var(--parchment);
+  background: var(--smoke-2);
+  border-color: var(--lantern);
+}
+
+.section-lede {
+  margin: 0 0 var(--sp-4);
+  color: var(--tallow);
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+}
+
 /* ---------------------------------------------------------------- panels, ledger, tables */
 
 .panel {
   padding: clamp(18px, 2.4vw, 28px);
+  min-width: 0;
   background: var(--smoke);
   border: 1px solid var(--ash);
   border-radius: var(--radius-large);
@@ -797,61 +1082,67 @@ input[type="radio"] {
   }
 }
 
-/* The ledger: a row of money amounts read like the engine's own numbers (tide), not a card grid. */
+/* The ledger: figures in even tiles. One tile size for any count, numbers in the theme's neutral. */
 .ledger {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 0;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: var(--sp-3);
   margin: 0;
-  border-top: 1px solid var(--ash);
-  border-bottom: 1px solid var(--ash);
   font-family: var(--sans);
 }
 
 .ledger-item {
-  padding: 16px 20px 16px 0;
   min-width: 0;
-}
-
-.ledger-item + .ledger-item {
-  padding-left: 20px;
-  border-left: 1px solid var(--ash);
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
+  background: var(--smoke);
+  border: 1px solid var(--ash);
+  border-radius: var(--radius);
 }
 
 .ledger dt {
-  font-size: 15px;
+  font-size: var(--fs-md);
+  line-height: 1.3;
   color: var(--tallow);
-  margin: 0 0 2px;
+  margin: 0 0 var(--sp-1);
 }
 
 .ledger dd {
   margin: 0;
-  font-size: clamp(28px, 3vw, 38px);
+  font-size: var(--fs-h3);
   font-weight: 600;
   line-height: 1.1;
-  color: var(--tide);
+  color: var(--parchment);
   font-variant-numeric: tabular-nums;
 }
 
 .ledger dd.is-quiet {
+  color: var(--tallow);
+}
+
+.ledger + .hint,
+.ledger + .more-numbers {
+  margin-top: var(--sp-3);
+}
+
+.more-numbers > summary {
+  cursor: pointer;
+  width: max-content;
+  padding: var(--sp-2) 0;
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--tallow);
+  text-decoration: underline;
+  text-decoration-color: var(--lantern);
+  text-underline-offset: 3px;
+}
+
+.more-numbers > summary:hover {
   color: var(--parchment);
 }
 
-@media (max-width: 599px) {
-  .ledger {
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .ledger-item,
-  .ledger-item + .ledger-item {
-    padding: 14px 12px 14px 0;
-    border-left: 0;
-  }
-
-  .ledger-item:nth-child(even) {
-    padding-left: 16px;
-    border-left: 1px solid var(--ash);
-  }
+.more-numbers[open] > summary {
+  margin-bottom: var(--sp-2);
 }
 
 .facts {
@@ -871,12 +1162,13 @@ input[type="radio"] {
 
 .fact dt {
   color: var(--tallow);
-  font-size: 16px;
+  font-size: var(--fs-md);
 }
 
 .fact dd {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--fs-body);
+  font-weight: 500;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -899,15 +1191,16 @@ input[type="radio"] {
   width: 100%;
   border-collapse: collapse;
   font-family: var(--sans);
-  font-size: 16px;
+  font-size: var(--fs-md);
   line-height: 1.45;
 }
 
 .data caption {
   text-align: left;
   padding: 16px 18px 12px;
-  font-family: var(--serif);
-  font-size: 20px;
+  font-family: var(--sans);
+  font-size: var(--fs-lg);
+  font-weight: 600;
   color: var(--parchment);
 }
 
@@ -922,7 +1215,7 @@ input[type="radio"] {
 .data thead th {
   color: var(--tallow);
   font-weight: 500;
-  font-size: 15px;
+  font-size: var(--fs-sm);
   background: var(--soot);
 }
 
@@ -935,6 +1228,7 @@ input[type="radio"] {
   color: #ddd2c0;
 }
 
+.data th.num,
 .data .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -942,7 +1236,7 @@ input[type="radio"] {
 }
 
 .data td.num {
-  color: var(--tide);
+  color: var(--parchment);
   font-weight: 600;
 }
 
@@ -1002,9 +1296,13 @@ input[type="radio"] {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 20px;
-  padding: 14px 2px;
+  gap: var(--sp-2) var(--sp-5);
+  padding: var(--sp-4) var(--sp-2);
   border-bottom: 1px solid var(--ash);
+}
+
+.rows > li:hover {
+  background: var(--smoke);
 }
 
 .rows .row-main {
@@ -1013,15 +1311,27 @@ input[type="radio"] {
 }
 
 .rows .row-title {
-  font-family: var(--serif);
-  font-size: 21px;
+  font-family: var(--sans);
+  font-size: var(--fs-lg);
+  font-weight: 600;
   display: block;
   line-height: 1.25;
 }
 
 .rows .row-meta {
-  font-size: 15px;
+  display: block;
+  margin-top: var(--sp-1);
+  font-size: var(--fs-md);
+  line-height: 1.4;
   color: var(--tallow);
+}
+
+.rows .row-amount {
+  font-family: var(--sans);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .rows .row-actions {
@@ -1035,7 +1345,7 @@ input[type="radio"] {
   display: inline-block;
   font-family: var(--sans);
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--fs-sm);
   line-height: 1.3;
   border-radius: 999px;
   padding: 2px 12px;
@@ -1261,7 +1571,7 @@ input[type="radio"] {
 }
 
 .choice-cta.is-lit {
-  color: #1d1206;
+  color: var(--on-lantern);
   background: var(--lantern);
   border-color: var(--lantern);
   font-weight: 500;
@@ -1269,8 +1579,8 @@ input[type="radio"] {
 }
 
 .choice-cta.is-lit:hover {
-  background: #f3bd6c;
-  color: #1d1206;
+  background: var(--lantern-hi);
+  color: var(--on-lantern);
 }
 
 .hero-fine {

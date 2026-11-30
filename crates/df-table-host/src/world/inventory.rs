@@ -1,7 +1,9 @@
 //! The standard inventory of the dev host: what any owner holds, as items with a count, for any
 //! number of owners. An owner is a character (player or NPC), a party's stash, a container or a
-//! shop, told apart by its [`OwnerKind`] and nothing else. The host keeps one file per owner and an
-//! index of owners (`store`), reads them again on every call, and writes them whole or not at all.
+//! shop, told apart by its [`OwnerKind`] and nothing else. The host keeps one inventory per owner
+//! in the campaign's world document (`store`, `world::document`), which is checkpointed with the
+//! table; it reads the last committed snapshot on every call and commits a change whole or not
+//! at all.
 //!
 //! The contract is typed and keyed by an owner id (`df_content::world_bible::is_valid_id`, the id
 //! grammar of the world bible; item ids use it too, so an item may name a bible item). An item is
@@ -73,19 +75,21 @@ use df_content::world_bible::is_valid_id;
 use df_rules::srd_equipment_prices::Weight;
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::bag::coin_of;
 pub use self::bag::{
     BagLine, BagView, Bought, CoinLine, ContainerLoad, ShareLoad, ShopView, StockLine,
     standard_coin_of,
 };
 pub(crate) use self::bag::{
-    bag_view, buy, coins_in, counting_coin, exact_coins, gain_coins, gain_starting_coins, purse_of,
-    receive, shop_view,
+    bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins, gain_coins,
+    gain_starting_coins, purse_of, receive, shop_view, shop_view_in,
 };
+pub(crate) use self::bag::{capacity_of, coin_of};
 pub use self::request::InventoryError;
 use self::routes::{record_changed, record_refused};
 pub use self::screen::follow_judged;
+use crate::engine::fence::FenceClaim;
 use crate::state::AppState;
+use crate::world::book::WorldCommitError;
 
 #[cfg(test)]
 mod bag_tests;
@@ -1058,7 +1062,7 @@ pub fn judge_deltas(
 /// (most characters have none), or when it cannot be had (one `WORLD refused
 /// verb=inventory_read error=<key>` line).
 pub fn inventory_of(app: &AppState, owner: &str) -> Vec<InventoryItem> {
-    match operations::get(&store::inventory_directory(app), owner) {
+    match operations::get(&store::inventory_book(app), owner) {
         Ok(view) => view.inventory.items,
         Err(InventoryError::UnknownOwner { .. }) => Vec::new(),
         Err(error) => {
@@ -1066,6 +1070,50 @@ pub fn inventory_of(app: &AppState, owner: &str) -> Vec<InventoryItem> {
             Vec::new()
         }
     }
+}
+
+/// What `inventory` becomes when its owner is paid `gp` gold pieces for `why` (a quest's
+/// reward), planned and not made: the inventory after, what each change came to and the load.
+/// Refused whole when it would load them past `capacity` or the gold is not a coin they hold.
+pub(crate) fn plan_gold(
+    inventory: &Inventory,
+    gp: u64,
+    why: &str,
+    capacity: df_rules::srd_equipment_prices::Weight,
+) -> Result<
+    (
+        Inventory,
+        Vec<InventoryApplied>,
+        df_rules::srd_equipment_prices::Weight,
+    ),
+    InventoryError,
+> {
+    bag::gaining_coins(
+        inventory,
+        (df_rules::coins::Denomination::Gp, gp),
+        why,
+        capacity,
+    )
+}
+
+/// Held by a change that plans from the inventories and commits more than they, so no inventory
+/// change plans from the snapshot it read (the quest's completion with its payouts).
+pub(crate) fn writing() -> std::sync::MutexGuard<'static, ()> {
+    store::writing()
+}
+
+/// The items `owner` holds in `world`, a snapshot the caller took: none when they have no
+/// inventory. A page that shows several owners reads them all from one snapshot, so a purchase
+/// that commits meanwhile cannot show the old bag beside the depleted shop.
+pub(crate) fn inventory_in(
+    world: &crate::world::document::WorldDocument,
+    owner: &str,
+) -> Vec<InventoryItem> {
+    world
+        .inventories
+        .get(owner)
+        .map(|inventory| inventory.items.clone())
+        .unwrap_or_default()
 }
 
 /// [`judge_deltas`] of `deltas` against `inventory`, with the things offered at the place read
@@ -1144,16 +1192,16 @@ pub fn lying_items_here(app: &AppState) -> Vec<InventoryItem> {
     let Some(place) = active_place_id(app) else {
         return Vec::new();
     };
-    store::read_inventory(&store::inventory_directory(app), &ground_of(&place))
+    store::read_inventory(&store::inventory_book(app), &ground_of(&place))
         .map(|ground| ground.held().cloned().collect())
         .unwrap_or_default()
 }
 
 /// The id of the active place, when there is one.
 fn active_place_id(app: &AppState) -> Option<String> {
-    let directory = super::store::world_directory(app);
-    let bible = super::store::read_bible(&directory).ok()?;
-    super::store::read_active_place(&directory, &bible)
+    let home = super::store::world_directory(app);
+    let bible = super::store::read_bible(&home).ok()?;
+    super::store::read_active_place(&home, &bible)
         .ok()
         .flatten()
         .map(|place| place.id)
@@ -1277,7 +1325,7 @@ pub fn judged_miss(
     if deltas.iter().all(|delta| delta.change == 0) {
         return None;
     }
-    let inventory = store::read_inventory(&store::inventory_directory(app), owner).ok()?;
+    let inventory = store::read_inventory(&store::inventory_book(app), owner).ok()?;
     let Judged {
         refused, repaired, ..
     } = judge_line(app, &inventory, deltas, present);
@@ -1313,8 +1361,8 @@ pub fn take_judged_changes(
     if deltas.iter().all(|delta| delta.change == 0) {
         return Vec::new();
     }
-    let directory = store::inventory_directory(app);
-    let inventory = match store::read_inventory(&directory, owner) {
+    let book = store::inventory_book(app);
+    let inventory = match store::read_inventory(&book, owner) {
         Ok(inventory) => inventory,
         Err(InventoryError::UnknownOwner { .. }) => return Vec::new(),
         Err(error) => {
@@ -1372,7 +1420,7 @@ pub fn take_judged_changes(
             left: &left,
             picked: &picked,
         });
-    match operations::change(&directory, owner, &changes, capacity, moves) {
+    match operations::change(&book, owner, &changes, capacity, moves) {
         Ok(changed) => {
             record_changed(app, &changed);
             record_left(app, owner, &left, place.as_deref());
@@ -1388,14 +1436,16 @@ pub fn take_judged_changes(
 
 /// One change `owner`'s own hands make (a seat's Bag: using or dropping a thing), taken or refused
 /// whole: each change one `WORLD inventory_changed` line, a refusal one `WORLD refused
-/// verb=inventory_bag` line.
+/// verb=inventory_bag` line. `claim` is the seat's fence claim, checked again where the change is
+/// committed (none for a change no seat made).
 pub fn change_own(
     app: &AppState,
     owner: &str,
     change: InventoryChange,
+    claim: Option<FenceClaim>,
 ) -> Result<Vec<InventoryApplied>, InventoryError> {
-    let directory = store::inventory_directory(app);
-    match operations::change(&directory, owner, &[change], None, None) {
+    let book = store::inventory_book_claimed(app, claim);
+    match operations::change(&book, owner, &[change], None, None) {
         Ok(changed) => {
             record_changed(app, &changed);
             Ok(changed.applied)
@@ -1416,8 +1466,9 @@ pub fn drop_own(
     owner: &str,
     item: &str,
     count: u64,
+    claim: Option<FenceClaim>,
 ) -> Result<Vec<InventoryApplied>, InventoryError> {
-    let directory = store::inventory_directory(app);
+    let book = store::inventory_book_claimed(app, claim);
     let change = InventoryChange::Remove {
         item: item.to_owned(),
         count,
@@ -1434,7 +1485,7 @@ pub fn drop_own(
         left: &left,
         picked: &[],
     });
-    match operations::change(&directory, owner, &[change], None, moves) {
+    match operations::change(&book, owner, &[change], None, moves) {
         Ok(changed) => {
             record_changed(app, &changed);
             if place.is_some() {
@@ -1881,9 +1932,9 @@ fn settle_preview(
     app: &AppState,
     open: &OpenDeal,
 ) -> Result<Option<bag::DealPaid>, InventoryError> {
-    let directory = store::inventory_directory(app);
-    let proposer = store::read_inventory(&directory, &open.proposer)?;
-    let other = store::read_inventory(&directory, &open.other)?;
+    let book = store::inventory_book(app);
+    let proposer = store::read_inventory(&book, &open.proposer)?;
+    let other = store::read_inventory(&book, &open.other)?;
     if let Some(unpaid) = unpaid_wares((&proposer, &open.gives), (&other, &open.gets)) {
         return Err(unpaid);
     }
@@ -1953,8 +2004,8 @@ fn same_terms(left: &[ItemCount], right: &[ItemCount]) -> bool {
 
 /// Why a shop would give `items` it has no price for: a ware of a shop is sold only at its price.
 fn unpriced_miss(app: &AppState, owner: &str, items: &[ItemCount]) -> Option<String> {
-    let directory = store::inventory_directory(app);
-    let shop = store::read_inventory(&directory, owner).ok()?;
+    let book = store::inventory_book(app);
+    let shop = store::read_inventory(&book, owner).ok()?;
     if shop.kind != OwnerKind::Shop {
         return None;
     }
@@ -2095,7 +2146,7 @@ fn accept_differs(app: &AppState, owner: &str, deal: &DealRecord) -> bool {
 
 /// Whether `owner` keeps a shop (a keeper whose wares have prices), from their stored inventory.
 pub fn is_shop(app: &AppState, owner: &str) -> bool {
-    store::read_inventory(&store::inventory_directory(app), owner)
+    store::read_inventory(&store::inventory_book(app), owner)
         .is_ok_and(|inventory| inventory.kind == OwnerKind::Shop)
 }
 
@@ -2238,10 +2289,12 @@ pub fn settle_deal(
                 ));
                 return settle_deal(app, owner, &counter, present);
             }
-            let Some(open) = app.deals().take(owner, &deal.with) else {
+            // The offer stays open until the settlement is committed: a save that did not happen
+            // (busy, not committed, withheld) leaves it where it was, to be accepted again.
+            let Some(open) = app.deals().between(owner, &deal.with) else {
                 return Vec::new();
             };
-            let directory = store::inventory_directory(app);
+            let book = store::inventory_book(app);
             let why = format!("deal between {} and {}", open.proposer, open.other);
             let side = |owner, gives| operations::DealSide {
                 owner,
@@ -2252,12 +2305,31 @@ pub fn settle_deal(
             // then written in one transaction.
             let settled = settle_preview(app, &open).and_then(|_| {
                 operations::settle(
-                    &directory,
+                    &book,
                     side(&open.proposer, &open.gives),
                     side(&open.other, &open.gets),
                     &why,
                 )
             });
+            let retryable = matches!(
+                &settled,
+                Err(InventoryError::NotSaved {
+                    cause: WorldCommitError::Busy
+                        | WorldCommitError::NotCommitted
+                        | WorldCommitError::Unavailable
+                        | WorldCommitError::Withheld
+                })
+            );
+            if retryable {
+                if let Err(error) = &settled {
+                    record_refused(app, "deal", error);
+                }
+                app.record_line(format!(
+                    "WORLD deal_kept owner={owner} with={with} reason=not_saved"
+                ));
+                return Vec::new();
+            }
+            app.deals().take(owner, &deal.with);
             let (gives, gets) = open.terms_of(owner);
             // What the wares cost and what the coins are worth, each side's, before they moved.
             let (gives_wares, gives_coins) = worth_cp(app, owner, gives);
@@ -2339,7 +2411,7 @@ fn give(app: &AppState, owner: &str, deal: &DealRecord) -> Vec<InventoryApplied>
         capacity: app.deals().capacity(owner),
     };
     let settled = operations::settle(
-        &store::inventory_directory(app),
+        &store::inventory_book(app),
         side(owner, &deal.gives),
         side(&deal.with, &[]),
         &format!("gift from {owner} to {}", deal.with),
@@ -2481,7 +2553,7 @@ fn repriced(kept: Inventory, shop: &ShopStock) -> Kept {
 /// change from their own purse (`planning/town-to-tomb.md` part C, Change). One `INVENTORY till
 /// owner= added_cp=` line, or `INVENTORY till_refused owner= reason=`. Blocking.
 pub(super) fn give_till(app: &AppState, owner: &str) -> Result<request::Changed, InventoryError> {
-    match operations::till(&store::inventory_directory(app), owner) {
+    match operations::till(&store::inventory_book(app), owner) {
         Ok((changed, added_cp)) => {
             app.record_line(format!(
                 "INVENTORY till owner={} added_cp={added_cp}",
@@ -2518,8 +2590,8 @@ pub fn stock_shop(app: &AppState, shop: ShopStock) {
 
 /// The stock of [`stock_shop`]; whether the trader has one now.
 fn stock_wares(app: &AppState, shop: ShopStock) -> bool {
-    let directory = store::inventory_directory(app);
-    match store::read_inventory(&directory, &shop.owner) {
+    let book = store::inventory_book(app);
+    match store::read_inventory(&book, &shop.owner) {
         Ok(kept) => match repriced(kept, &shop) {
             Kept::AsItIs => {
                 app.record_line(format!("WORLD shop_kept owner={}", logged_id(&shop.owner)));
@@ -2535,7 +2607,7 @@ fn stock_wares(app: &AppState, shop: ShopStock) -> bool {
                     kind: OwnerKind::Shop,
                     items,
                 };
-                return match operations::set(&directory, request) {
+                return match operations::set(&book, request) {
                     Ok(_) => {
                         if count > 0 {
                             app.record_line(format!(
@@ -2575,7 +2647,7 @@ fn stock_wares(app: &AppState, shop: ShopStock) -> bool {
         items,
     };
     let owner = request.owner.clone();
-    match operations::set(&directory, request) {
+    match operations::set(&book, request) {
         Ok(_) => {
             app.record_line(format!(
                 "WORLD shop_stocked owner={} items={stocked} coins={coins}",
@@ -2675,6 +2747,19 @@ impl Inventory {
             }
         }
         Ok(())
+    }
+
+    /// The owner's row of the index of owners: its kind and how many items and units it holds.
+    pub(crate) fn summary(&self) -> request::OwnerSummary {
+        request::OwnerSummary {
+            owner: self.owner.clone(),
+            kind: self.kind,
+            items: self.items.len(),
+            units: self
+                .items
+                .iter()
+                .fold(0, |units, item| units.saturating_add(item.count)),
+        }
     }
 
     /// The item `id`, if the owner holds it (a count of zero included).

@@ -194,7 +194,8 @@ pub(crate) fn start_dev_engine(
         )
     } else {
         Extras::from_environment(log)?
-    };
+    }
+    .with_world(app.world_book().clone());
     let spooled = extras.spooled;
     let adapters = Adapters {
         broker: BrokerSide::dev(

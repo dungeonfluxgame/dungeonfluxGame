@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![cfg(not(target_arch = "wasm32"))]
 
+mod account_records;
 mod campaign_accounts;
 mod campaign_funding;
 mod campaign_media;
@@ -18,6 +19,7 @@ mod draft_images_tests;
 mod finance;
 mod mail;
 mod ports;
+mod table_placement_stub;
 
 mod account_closure;
 mod accounts_gate;

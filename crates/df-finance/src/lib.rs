@@ -11,6 +11,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 pub mod admit;
+pub mod customer_reads;
 pub mod draft_image;
 pub mod exports;
 pub mod fakes;

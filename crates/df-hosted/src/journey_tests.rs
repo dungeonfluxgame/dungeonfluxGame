@@ -63,7 +63,12 @@ impl Fixture {
     }
 
     fn config(&self) -> Config {
-        let values = BTreeMap::from([
+        self.config_in(None)
+    }
+
+    /// The configuration, with telemetry kept in `telemetry_dir` when it is given.
+    fn config_in(&self, telemetry_dir: Option<&std::path::Path>) -> Config {
+        let mut values = BTreeMap::from([
             ("DF_PROFILE", "development".to_owned()),
             ("DF_TRIAL_EMAIL_HMAC_KEY", "33".repeat(32)),
             ("DF_CAMPAIGN_IP_KEY", "11".repeat(32)),
@@ -81,6 +86,9 @@ impl Fixture {
                 self.root.join("outbox").to_string_lossy().into_owned(),
             ),
         ]);
+        if let Some(dir) = telemetry_dir {
+            values.insert("DF_TELEMETRY_DIR", dir.to_string_lossy().into_owned());
+        }
         Config::parse(|key| values.get(key).cloned()).unwrap()
     }
 
@@ -148,6 +156,8 @@ struct Browser {
     router: Router,
     cookies: BTreeMap<String, String>,
     csrf: String,
+    /// Sent as `traceparent` with every request when set.
+    traceparent: Option<String>,
 }
 
 impl Browser {
@@ -156,6 +166,7 @@ impl Browser {
             router,
             cookies: BTreeMap::new(),
             csrf: String::new(),
+            traceparent: None,
         }
     }
 
@@ -192,6 +203,11 @@ impl Browser {
                 })
             })
             .unwrap();
+        if let Some(traceparent) = &self.traceparent {
+            request
+                .headers_mut()
+                .insert("traceparent", traceparent.parse().unwrap());
+        }
         request
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 43210))));
@@ -217,12 +233,24 @@ impl Browser {
     }
 
     async fn verified(&mut self, fixture: &Fixture) {
+        self.verified_as(fixture, "journey@example.test").await;
+    }
+
+    async fn verified_as(&mut self, fixture: &Fixture, email: &str) {
         assert_eq!(
             self.request("GET", "/app/api/session", Value::Null).await.0,
             StatusCode::OK
         );
         let operation = self.operation().await;
-        let (status, body) = self.request("POST", "/app/api/sign-up", json!({"email":"journey@example.test","password":PASSWORD,"is_adult":true,"accepts_terms":true,"terms_version":"terms-2026-10","operation":operation})).await;
+        let (status, body) = self
+            .request(
+                "POST",
+                "/app/api/sign-up",
+                json!({"email": email, "password": PASSWORD, "is_adult": true,
+                    "accepts_terms": true, "terms_version": "terms-2026-10",
+                    "operation": operation}),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let connection = Connection::open(
             &fixture.url.parse().unwrap(),
@@ -230,7 +258,15 @@ impl Browser {
         )
         .await
         .unwrap();
-        let row = connection.client.query_one("SELECT count(*) FROM accounts.tenant t JOIN accounts.account a ON a.account_id = t.owner_account_id WHERE a.email_normalized = 'journey@example.test'", &[]).await.unwrap();
+        let row = connection
+            .client
+            .query_one(
+                "SELECT count(*) FROM accounts.tenant t JOIN accounts.account a \
+                 ON a.account_id = t.owner_account_id WHERE a.email_normalized = $1",
+                &[&email],
+            )
+            .await
+            .unwrap();
         assert_eq!(
             row.get::<_, i64>(0),
             0,
@@ -254,7 +290,7 @@ impl Browser {
             .request(
                 "POST",
                 "/app/api/sign-in",
-                json!({"email":"journey@example.test","password":PASSWORD}),
+                json!({"email":email,"password":PASSWORD}),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -413,7 +449,7 @@ async fn journey_01_campaign_detail_after_creation_and_restart_restores_balance(
 }
 
 #[tokio::test]
-#[ignore = "JOURNEY-01 successful Start awaits O1 runtime owner placement; funding consent/allocation/cancel prefix is active"]
+#[ignore = "JOURNEY-01 opening the table awaits the placement owner (A1)"]
 async fn journey_01_signup_verify_signin_topup_create_campaign_open_lobby_start_session() {
     with_fixture(async |fixture| {
     let hosted = Hosted::open(fixture.config()).await.unwrap();
@@ -498,16 +534,12 @@ async fn journey_01_signup_verify_signin_topup_create_campaign_open_lobby_start_
             .0,
         StatusCode::OK
     );
-    let operation = browser.operation().await;
-    let (status, started) = browser
-        .request(
-            "POST",
-            &format!("/app/api/sessions/{session}/lobby/start"),
-            json!({"operation":operation}),
-        )
+    // The Start route is gone: the session page shows the table that is not open yet.
+    let (status, game) = browser
+        .request("GET", &format!("/app/api/sessions/{session}/game"), json!(null))
         .await;
-    assert_eq!(status, StatusCode::OK, "{started}");
-    assert_eq!(started["has_started"], true);
+    assert_eq!(status, StatusCode::OK, "{game}");
+    assert_eq!(game["table"]["state"], "not_opened");
     drop(browser);
     hosted.shutdown().await;
     }).await;
@@ -813,6 +845,206 @@ async fn session_start_requires_a_live_owner_fence_and_freezes_the_ready_roster(
 }
 
 #[tokio::test]
+async fn the_session_page_reports_not_open_to_a_host_and_ended_when_it_ended() {
+    with_fixture(async |fixture| {
+        let hosted = Hosted::open(fixture.config()).await.unwrap();
+        let mut host = Browser::new(hosted.router());
+        host.verified(fixture).await;
+        let operation = host.operation().await;
+        let (status, opened) = host
+            .request(
+                "POST",
+                "/app/api/campaigns/play-now",
+                json!({"operation": operation, "adventure_id": "town-to-tomb"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        assert_eq!(
+            opened["lobby"]["has_started"], false,
+            "Play now only opens: {opened}"
+        );
+        let session = opened["lobby"]["session_id"].as_str().unwrap().to_owned();
+        let game = format!("/app/api/sessions/{session}/game");
+        let (status, view) = host.request("GET", &game, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(view["table"], json!({"state": "not_opened"}));
+        assert_eq!(view["can_manage"], true);
+        assert_eq!(
+            view["offered_action"],
+            Value::Null,
+            "no placement owner yet"
+        );
+        // Resume lands here: a lobby whose credit is not approved says so and links to it.
+        assert_eq!(view["funding_needed"], true, "{view}");
+        assert!(view.get("display_url").is_none() && view.get("join_url").is_none());
+        // The manager's open is refused as not openable; nothing is placed.
+        let operation = host.operation().await;
+        let (status, refused) = host
+            .request(
+                "POST",
+                &format!("/app/api/sessions/{session}/open-table"),
+                json!({"operation": operation, "revision": view["revision"]}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["reason"], "not_openable");
+        // Someone outside the campaign sees a missing session, and cannot act on it.
+        let mut stranger = Browser::new(hosted.router());
+        stranger.verified_as(fixture, "stranger@example.test").await;
+        assert_eq!(
+            stranger.request("GET", &game, Value::Null).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let operation = stranger.operation().await;
+        let (status, _) = stranger
+            .request(
+                "POST",
+                &format!("/app/api/sessions/{session}/restart"),
+                json!({"operation": operation, "revision": 1}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // The hosted placement does not wait for a page's acknowledgement: that route is an
+        // unknown path for a member, a stranger and a session that does not exist alike.
+        let seen = format!("/app/api/sessions/{session}/seen");
+        let body = json!({"revision": view["revision"], "step": "not_opened"});
+        for (name, status) in [
+            ("host", host.request("POST", &seen, body.clone()).await.0),
+            (
+                "stranger",
+                stranger.request("POST", &seen, body.clone()).await.0,
+            ),
+            (
+                "missing",
+                host.request(
+                    "POST",
+                    &format!("/app/api/sessions/{}/seen", "ab".repeat(16)),
+                    body.clone(),
+                )
+                .await
+                .0,
+            ),
+        ] {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+        }
+        // The session ends while the lobby still has its funding blocker: the page says ended.
+        let db = Connection::open(
+            &fixture.url.parse().unwrap(),
+            &df_persistence::postgres_tls::PostgresTransport::PlaintextLoopbackOnly,
+        )
+        .await
+        .unwrap();
+        let session_id = df_types::SessionId::from_hex(&session).unwrap();
+        db.client
+            .execute(
+                "UPDATE df_runtime.table_sessions SET phase = 'ended', \
+                 ended_at = clock_timestamp() WHERE session_id = $1",
+                &[&session_id.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
+        let (status, ended) = host.request("GET", &game, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{ended}");
+        assert_eq!(
+            ended["table"],
+            json!({"state": "stopped", "reason": "ended"})
+        );
+        assert_eq!(ended["offered_action"], Value::Null);
+        assert_ne!(ended["revision"], view["revision"], "ending is a new state");
+        assert_eq!(ended["funding_needed"], false);
+        drop(db);
+        drop(stranger);
+        drop(host);
+        hosted.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_table_actions_audit_record_carries_the_requests_trace() {
+    with_fixture(async |fixture| {
+        // The telemetry store lives where the diagnostic reader accepts a root (as the telemetry
+        // tests' do), under a name of its own, and goes with the test.
+        let telemetry_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("artifacts/tmp/agents/OBSEXPORT/data")
+            .join(format!("journey-{}", fixture.database));
+        std::fs::create_dir_all(telemetry_dir.parent().unwrap()).unwrap();
+        struct Removed(PathBuf);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _removed = Removed(telemetry_dir.clone());
+        let hosted = Hosted::open(fixture.config_in(Some(&telemetry_dir)))
+            .await
+            .unwrap();
+        let mut host = Browser::new(hosted.router());
+        host.verified(fixture).await;
+        let operation = host.operation().await;
+        let (status, opened) = host
+            .request(
+                "POST",
+                "/app/api/campaigns/play-now",
+                json!({"operation": operation, "adventure_id": "town-to-tomb"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        let session = opened["lobby"]["session_id"].as_str().unwrap().to_owned();
+        let (_, view) = host
+            .request(
+                "GET",
+                &format!("/app/api/sessions/{session}/game"),
+                Value::Null,
+            )
+            .await;
+        host.traceparent = Some(format!("00-{}-{}-01", "7a".repeat(16), "8b".repeat(8)));
+        let operation = host.operation().await;
+        // The hosted table is not open to place: the action is admitted, runs on its own task
+        // and ends refused. Its record must still carry the request's trace.
+        let (status, refused) = host
+            .request(
+                "POST",
+                &format!("/app/api/sessions/{session}/open-table"),
+                json!({"operation": operation, "revision": view["revision"]}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        drop(host);
+        hosted.shutdown().await;
+        let mut reader = df_telemetry::DiagnosticReader::open(&telemetry_dir).unwrap();
+        let page = reader
+            .query(
+                &df_telemetry::QueryFilter {
+                    trace: Some([0x7a; 16]),
+                    ..Default::default()
+                },
+                0,
+                100,
+            )
+            .unwrap();
+        let has = |record: &df_telemetry::RecordView, text: &str| {
+            record
+                .otlp
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        };
+        assert!(
+            page.records.iter().any(|record| {
+                record.signal == df_observe::Signal::Logs && has(record, "portal.table_action")
+            }),
+            "the action's audit record is in the request's trace"
+        );
+        drop(reader);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn play_now_open_never_reopens_a_campaign_whose_table_ended() {
     use df_campaign::store::{SessionDirectory, SessionPhase};
     with_fixture(async |fixture| {
@@ -903,15 +1135,26 @@ async fn fundingwire_journey_01_through_consent_and_cancel_before_start() {
         assert_eq!(balance["balance"]["allocated_micro_dollars"], 0);
         assert_eq!(balance["balance"]["purchased_available_micro_dollars"], 20_000_000);
         assert_eq!(balance["balance"]["promotional_available_micro_dollars"], 10_000_000);
+        // The Start route is gone: the table opens from the session page, and until placement
+        // (A1) lands the page says tables are not open for play yet and offers nothing.
         let operation = browser.operation().await;
         let (status, started) = browser.request("POST", &format!("{path}/start"), json!({"operation":operation})).await;
-        // Finance opens first; no fixture manufactures O1's missing owner placement (#1833, hosted
-        // placement), so the Start route answers its typed unavailable (503).
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{started}");
-        assert_eq!(started["code"], "unavailable");
+        assert_eq!(status, StatusCode::CONFLICT, "{started}");
+        assert_eq!(started["reason"], "not_openable");
+        let (status, game) = browser
+            .request(
+                "GET",
+                &format!("/app/api/sessions/{session}/game"),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{game}");
+        assert_eq!(game["table"]["state"], "not_opened");
+        assert_eq!(game["offered_action"], Value::Null);
+        assert_eq!(game["can_manage"], true);
         let (status, allocated) = browser.request("GET", "/app/api/overview", Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{allocated}");
-        assert_eq!(allocated["balance"]["allocated_micro_dollars"], 3_000_000);
+        assert_eq!(allocated["balance"]["allocated_micro_dollars"], 0);
         let operation = browser.operation().await;
         let (status, cancelled) = browser.request("POST", &format!("{path}/cancel"), json!({"operation":operation})).await;
         assert_eq!(status, StatusCode::OK, "{cancelled}");
@@ -1003,11 +1246,12 @@ async fn play_now_creates_the_chosen_campaign_and_consents_only_to_the_seen_quot
                 }}),
             )
             .await;
-        // Consent is recorded, then Start runs. This fixture has no runtime placement (#1833, hosted
-        // placement), so Start fails after the consent and Play now reports its deliberate partial
-        // outcome for a failure after creation: unknown_outcome (504, `launch_after_creation_failed`).
-        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{seen}");
-        assert_eq!(seen["code"], "unknown_outcome");
+        // Consent is recorded and the table is open; Play now never starts anything, so the
+        // click is answered as soon as the credit is approved and the host goes on to the table
+        // page, which opens the table once placement is there (#1833).
+        assert_eq!(status, StatusCode::OK, "{seen}");
+        assert_eq!(seen["lobby"]["has_started"], false);
+        assert_eq!(seen["lobby"]["start_blockers"], json!([]));
         let (_, consented) = browser.request("GET", &path, Value::Null).await;
         assert!(!consented["funding_note"]["host_credit"]["consented_at_ms"].is_null());
         // The durable campaign carries the catalog adventure and the host's seat.
@@ -1502,3 +1746,6 @@ async fn fundingwire_startup_without_migrator_publishes_customer_prices_idempote
     })
     .await;
 }
+
+#[path = "journey_account_tests.rs"]
+mod account_pages;

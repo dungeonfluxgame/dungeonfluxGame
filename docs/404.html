@@ -13,7 +13,7 @@
 <meta property="og:title" content="Page not found on DungeonFlux: return to the site">
 <meta property="og:description" content="This DungeonFlux page could not be found. Return to the home page or visit help for setup guidance and answers about joining a table.">
 <meta property="og:url" content="https://dungeonfluxdnd.com/404.html">
-<meta property="og:image" content="https://dungeonfluxdnd.com/assets/og-default.jpg">
+<meta data-df-asset="og-default" property="og:image" content="https://dungeonfluxdnd.com/assets/og-default.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A fantasy party gathers by a campfire under a starry sky">
@@ -21,18 +21,18 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Page not found on DungeonFlux: return to the site">
 <meta name="twitter:description" content="This DungeonFlux page could not be found. Return to the home page or visit help for setup guidance and answers about joining a table.">
-<meta name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-default.jpg">
+<meta data-df-asset="og-default" name="twitter:image" content="https://dungeonfluxdnd.com/assets/og-default.jpg">
 <meta name="twitter:image:alt" content="A fantasy party gathers by a campfire under a starry sky">
 
-<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/assets/favicon.ico" sizes="32x32">
-<link rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
-<link rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
-<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link data-df-asset="icon" rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link data-df-asset="favicon" rel="icon" href="/assets/favicon.ico" sizes="32x32">
+<link data-df-asset="icon-192" rel="icon" href="/assets/icon-192.png" type="image/png" sizes="192x192">
+<link data-df-asset="icon-512" rel="icon" href="/assets/icon-512.png" type="image/png" sizes="512x512">
+<link data-df-asset="apple-touch-icon" rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.googleapis.com">
+<link data-df-font="preconnect" rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link data-df-font="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="inner">
@@ -40,6 +40,8 @@
 <header class="bar">
   <div class="wrap bar-inner">
     <a class="mark mark-small" href="/" aria-label="DungeonFlux, home"><span class="mark-dungeon">Dungeon</span><span class="mark-flux">Flux</span></a>
+    <input class="nav-toggle" type="checkbox" id="nav-toggle" aria-label="Menu">
+    <label class="nav-burger" for="nav-toggle" aria-hidden="true"><i></i>Menu</label>
     <nav class="bar-nav" aria-label="Main">
       <span class="bar-nav-links">
         <a href="/how-it-works/">How it works</a>

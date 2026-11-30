@@ -568,6 +568,12 @@ pub(super) async fn update_settings(
     if member.role != CampaignRole::Host {
         return refuse(Refusal::NotAllowed);
     }
+    if update
+        .expected_revision
+        .is_some_and(|expected| expected != row.revision)
+    {
+        return refuse(Refusal::StaleRevision);
+    }
     let seats = tx.query_one("SELECT count(*) FROM campaigns.campaign_member WHERE campaign_id = $1 AND status = 'active' AND holds_seat", &[&campaign.as_bytes().as_slice()]).await?;
     let seats: i64 = seats.try_get(0).map_err(|_| StoreError::InvalidRecord)?;
     if seats > i64::from(update.seat_count) {

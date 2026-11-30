@@ -1,7 +1,7 @@
 //! The quests of the world state: each authored in the scenario (an id, a title, its giver, the
 //! reward and the advance in gold, the site and the ids of its clues), offered on a board and
-//! taken by the party. The record lives in `world/state.json` beside the active place
-//! (`store`), written whole or not at all.
+//! taken by the party. The record lives in the world state (`world::document`) beside the active
+//! place (`store`), committed whole or not at all.
 //!
 //! Taking a quest (`accept`) marks it accepted by the heroes, pays each hero the advance through
 //! the inventory's own coin gain (`gain_coins`, gold pieces into the hero's purse, a new gold item
@@ -23,6 +23,7 @@
 //! id= hero= memory=`, `QUEST shown id= at=` (or `QUEST shown_refused status=`) and `WORLD refused
 //! verb=quest_* error=<key>`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -37,6 +38,7 @@ use df_playground::scene::SceneChange;
 use df_rules::coins::Denomination;
 use serde::{Deserialize, Serialize};
 
+use super::document::WorldDelta;
 use super::memory::{MemoryDraft, keep_next};
 use super::request::WorldError;
 use super::routes::path;
@@ -228,10 +230,10 @@ pub fn quests_of(app: &AppState) -> Vec<QuestRecord> {
 /// `planning/town-to-tomb.md` part C). One `QUEST cleared count=` line (the quests there were), or
 /// `QUEST clear_refused error=`.
 pub(crate) async fn clear_quests(app: &AppState) {
-    let directory = world_directory(app);
+    let home = world_directory(app);
     let cleared = run_blocking(
         move || {
-            write_quests(&directory, |records| {
+            write_quests(&home, |records| {
                 let count = records.len();
                 records.clear();
                 Ok(count)
@@ -470,9 +472,9 @@ fn answer<T: Serialize>(app: &AppState, verb: &str, result: Result<T, WorldError
 }
 
 async fn get_quests(State(app): State<Arc<AppState>>) -> Response {
-    let directory = world_directory(&app);
+    let home = world_directory(&app);
     let result = run_blocking(
-        move || read_quests(&directory).map(|quests| QuestsView { quests }),
+        move || read_quests(&home).map(|quests| QuestsView { quests }),
         WorldError::Stopped,
     )
     .await;
@@ -482,10 +484,10 @@ async fn get_quests(State(app): State<Arc<AppState>>) -> Response {
 async fn post_offer(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: QuestOffer = parse_body(&bytes)?;
-        let directory = world_directory(&app);
+        let home = world_directory(&app);
         let offered = request.quests.clone();
         let (quests, ()) = run_blocking(
-            move || write_quests(&directory, |records| offer(records, request.quests)),
+            move || write_quests(&home, |records| offer(records, request.quests)),
             WorldError::Stopped,
         )
         .await?;
@@ -507,11 +509,11 @@ async fn post_offer(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response 
 async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: QuestAccept = parse_body(&bytes)?;
-        let directory = world_directory(&app);
+        let home = world_directory(&app);
         let heroes = request.heroes.clone();
         let (_, (quest, newly)) = run_blocking(
             move || {
-                write_quests(&directory, |records| {
+                write_quests(&home, |records| {
                     accept(records, &request.quest, &request.heroes)
                 })
             },
@@ -561,18 +563,88 @@ async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
     answer(&app, "quest_accept", result)
 }
 
+/// Completes the quest `id` and pays each hero who holds it their share of the reward, as ONE
+/// committed change: the quest's standing and every hero's gold are one delta, so a refusal (a hero
+/// who cannot carry the gold, a save the table did not take) completes nothing and pays nobody.
+/// Answers the quest, its heroes, each one's share and the item each was paid into.
+async fn complete_and_pay(
+    app: &Arc<AppState>,
+    id: &str,
+) -> Result<(Quest, Vec<String>, Vec<u64>, BTreeMap<String, String>), WorldError> {
+    let home = world_directory(app);
+    let records = read_quests(&home)?;
+    let record = records
+        .iter()
+        .find(|record| record.quest.id == id)
+        .ok_or_else(|| WorldError::UnknownQuest { id: id.to_owned() })?;
+    let heroes = record.accepted_by.clone();
+    // What each hero can carry is asked before the commit; the plan below uses it.
+    let mut capacities = Vec::with_capacity(heroes.len());
+    for hero in &heroes {
+        let capacity = super::inventory::capacity_of(app, hero)
+            .await
+            .map_err(|error| WorldError::PayoutRefused {
+                hero: hero.clone(),
+                reason: error.key().to_owned(),
+            })?;
+        capacities.push(capacity);
+    }
+    let (reader, id) = (Arc::clone(app), id.to_owned());
+    run_blocking(
+        move || {
+            let _world = super::store::WORLD_WRITES.lock();
+            let _inventories = super::inventory::writing();
+            let snapshot = reader.world_book().snapshot();
+            let before = (*snapshot.place).clone();
+            let mut state = before.clone();
+            let (quest, heroes) = complete(&mut state.quests, &id)?;
+            let why = format!("the reward from {} for {}", quest.giver, quest.title);
+            let shares: Vec<u64> = (0..heroes.len())
+                .map(|position| share_of(quest.reward_gp, heroes.len(), position))
+                .collect();
+            let (mut expect, mut puts, mut items) = (Vec::new(), Vec::new(), BTreeMap::new());
+            for ((hero, gp), capacity) in heroes.iter().zip(&shares).zip(capacities) {
+                let refused = |reason: &str| WorldError::PayoutRefused {
+                    hero: hero.clone(),
+                    reason: reason.to_owned(),
+                };
+                let held = snapshot
+                    .inventories
+                    .get(hero)
+                    .ok_or_else(|| refused("unknown_owner"))?;
+                if *gp == 0 {
+                    continue;
+                }
+                let (after, applied, _) = super::inventory::plan_gold(held, *gp, &why, capacity)
+                    .map_err(|error| refused(error.key()))?;
+                items.insert(
+                    hero.clone(),
+                    applied
+                        .first()
+                        .map_or_else(String::new, |applied| applied.item.clone()),
+                );
+                expect.push((hero.clone(), Some(held.clone())));
+                puts.push(after);
+            }
+            let mut delta = WorldDelta::place(before, state);
+            if !puts.is_empty() {
+                delta = delta.then(WorldDelta::inventories(expect, puts));
+            }
+            reader
+                .world_book()
+                .commit(delta)
+                .map_err(|cause| WorldError::NotSaved { cause })?;
+            Ok((quest, heroes, shares, items))
+        },
+        WorldError::Stopped,
+    )
+    .await
+}
+
 async fn post_complete(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: QuestComplete = parse_body(&bytes)?;
-        let directory = world_directory(&app);
-        let (_, (quest, heroes)) = run_blocking(
-            move || write_quests(&directory, |records| complete(records, &request.quest)),
-            WorldError::Stopped,
-        )
-        .await?;
-        let shares: Vec<u64> = (0..heroes.len())
-            .map(|position| share_of(quest.reward_gp, heroes.len(), position))
-            .collect();
+        let (quest, heroes, shares, payouts) = complete_and_pay(&app, &request.quest).await?;
         // Each hero's share past the first, who also takes what is left over.
         app.record_line(format!(
             "QUEST completed id={} by={} reward_gp={} each_gp={} remainder_to={}",
@@ -582,11 +654,19 @@ async fn post_complete(State(app): State<Arc<AppState>>, bytes: Bytes) -> Respon
             shares.last().copied().unwrap_or(0),
             heroes.first().map_or("-", String::as_str)
         ));
-        let why = format!("the reward from {} for {}", quest.giver, quest.title);
         let mut paid = Vec::new();
         let mut noted = Vec::new();
         for (hero, gp) in heroes.iter().zip(shares) {
-            paid.push(pay_gp(&app, &quest, hero, gp, &why).await);
+            app.record_line(format!(
+                "QUEST paid id={} hero={hero} gp={gp} item={} count={gp}",
+                quest.id,
+                payouts.get(hero).map_or("", String::as_str)
+            ));
+            paid.push(GoldPaid::Paid {
+                hero: hero.clone(),
+                item: payouts.get(hero).cloned().unwrap_or_default(),
+                count: gp,
+            });
             if let Some(memory) = note(&app, &quest, hero, true).await {
                 noted.push((hero.clone(), memory));
             }
@@ -612,8 +692,8 @@ async fn post_progress(State(app): State<Arc<AppState>>, bytes: Bytes) -> Respon
                 request.index, request.total, request.place
             )));
         }
-        let directory = world_directory(&app);
-        let quests = run_blocking(move || read_quests(&directory), WorldError::Stopped).await?;
+        let home = world_directory(&app);
+        let quests = run_blocking(move || read_quests(&home), WorldError::Stopped).await?;
         let quest = quests
             .iter()
             .rev()

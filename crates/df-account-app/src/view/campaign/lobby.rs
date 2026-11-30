@@ -25,39 +25,12 @@ pub(in crate::view) fn lobby(screen: &LobbyScreen, _offset_east_minutes: i32) ->
     };
     let busy = is_busy(screen.action, &screen.operation);
     let mut sections = el("div").class("stack");
-    if lobby.has_started {
-        sections = sections.child(started_panel(&screen.session_id, lobby.can_manage));
-    }
     sections = sections.child(members_panel(lobby));
     // The pre-start cost wording ("No charge until ...") is wrong once the session runs.
-    if !lobby.has_started {
+    if is_open(lobby) {
         sections = sections.child(funding_panel(lobby.funding_note, screen, busy));
-        if lobby.can_manage {
-            let mut start = panel("Start the session");
-            if !lobby.start_blockers.is_empty() {
-                start = start.child(blockers_list(&lobby.start_blockers));
-            }
-            start = start.child(actions(vec![
-                button(
-                    "Start the session",
-                    Some(Intent::StartSession),
-                    ButtonKind::Primary,
-                    busy || !lobby.start_blockers.is_empty(),
-                ),
-                button(
-                    "Cancel",
-                    Some(Intent::CancelLobby),
-                    ButtonKind::Secondary,
-                    busy,
-                ),
-            ]));
-            sections = sections.child(start);
-        } else {
-            sections = sections.child(
-                panel("Join the game").child(el("p").text("Waiting for the host to start.")),
-            );
-        }
     }
+    sections = sections.child(table_panel(lobby, &screen.session_id, busy));
     page_wide(&lobby.campaign_name, None)
         .child(error_summary(screen.action.error()))
         .child(el("p").class("hint").text("This page updates by itself."))
@@ -65,18 +38,44 @@ pub(in crate::view) fn lobby(screen: &LobbyScreen, _offset_east_minutes: i32) ->
         .into()
 }
 
-fn started_panel(session_id: &str, can_manage: bool) -> Element {
-    let mut started = panel("The session has started");
-    if can_manage {
-        started = started.child(actions(vec![link(
-            "Open the game",
-            Route::Play {
-                session_id: session_id.to_owned(),
-            },
-            "btn btn-gilt",
-        )]));
+/// The way on to the table page, open to everyone and never held back by a blocker (a table that
+/// cannot open says why there); the host may also cancel a lobby that has not started.
+fn table_panel(lobby: &LobbyView, session_id: &str, busy: bool) -> Element {
+    let mut table = panel("The table");
+    if lobby.can_manage && is_open(lobby) && !lobby.start_blockers.is_empty() {
+        table = table.child(blockers_list(&lobby.start_blockers));
     }
-    started
+    let mut buttons = vec![link(
+        "Go to the table",
+        Route::Play {
+            session_id: session_id.to_owned(),
+        },
+        "btn btn-gilt",
+    )];
+    if can_cancel(lobby) {
+        buttons.push(button(
+            "Cancel",
+            Some(Intent::CancelLobby),
+            ButtonKind::Secondary,
+            busy,
+        ));
+    }
+    table.child(actions(buttons))
+}
+
+/// A lobby that is still gathering: not started and not over (an ended session's lobby is the
+/// `SessionNotInLobby` blocker alone).
+fn is_open(lobby: &LobbyView) -> bool {
+    !lobby.has_started
+        && !lobby
+            .start_blockers
+            .contains(&StartBlocker::SessionNotInLobby)
+}
+
+/// Cancelling returns the sponsor's credit, so only the person whose credit it is is offered it:
+/// the host, who alone is shown the credit note (a co-host would be refused).
+fn can_cancel(lobby: &LobbyView) -> bool {
+    lobby.can_manage && is_open(lobby) && matches!(lobby.funding_note, FundingNote::HostCredit(_))
 }
 
 fn members_panel(lobby: &LobbyView) -> Element {

@@ -67,24 +67,6 @@ pub struct LobbyScreen {
     pub consent_checked: bool,
 }
 
-/// The pre-game launcher for a started session: the table screen, the player screen and the room code.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PlayScreen {
-    pub session_id: String,
-    pub launch: Remote<crate::wire_campaign::GameLaunchView>,
-    /// How many times the page has asked while the started game was not reachable yet.
-    pub waiting_polls: u32,
-    pub waiting_elapsed_ms: u32,
-    pub next_poll_delay_ms: u32,
-    pub polling_timed_out: bool,
-}
-
-/// After about two minutes of unanswered checks the page says the game is slow to start.
-pub const SLOW_START_POLLS: u32 = 6;
-/// Maximum elapsed time before launcher polling stops and offers a manual retry.
-pub const MAXIMUM_GAME_START_WAIT_MS: u32 = 10 * 60 * 1_000;
-const MAXIMUM_GAME_START_POLL_DELAY_MS: u32 = 30_000;
-
 impl Model {
     pub(super) fn enter_campaign(&mut self, route: Route) -> Vec<Effect> {
         match route {
@@ -123,17 +105,7 @@ impl Model {
                     self.issue_operation(OperationSlot::Primary),
                 ]
             }
-            Route::Play { session_id } => {
-                self.screen = Screen::Play(PlayScreen {
-                    session_id: session_id.clone(),
-                    launch: Remote::Loading,
-                    waiting_polls: 0,
-                    waiting_elapsed_ms: 0,
-                    next_poll_delay_ms: 0,
-                    polling_timed_out: false,
-                });
-                vec![self.api(ApiCall::GameLaunch { session_id })]
-            }
+            Route::Play { session_id } => self.enter_play(session_id),
             Route::Join { token } => {
                 let mut effects = Vec::new();
                 if let Some(token) = &token {
@@ -164,6 +136,7 @@ impl Model {
         match &self.screen {
             Screen::Join(_) => self.join_intent(intent),
             Screen::Lobby(_) => self.lobby_intent(intent),
+            Screen::Play(_) => self.play_intent(intent),
             Screen::Campaign(_) => self.overview_intent(intent),
             Screen::Dashboard(_) => match intent {
                 Intent::AcceptPendingInvitation => self.accept_pending_invitation(),
@@ -320,7 +293,6 @@ impl Model {
     }
 
     fn lobby_intent(&mut self, intent: Intent) -> Vec<Effect> {
-        let opens_game = intent == Intent::StartSession;
         let generation = self.generation;
         let Screen::Lobby(screen) = &mut self.screen else {
             return Vec::new();
@@ -328,24 +300,15 @@ impl Model {
         if let Intent::CopyText(text) = intent {
             return vec![Effect::CopyText(text)];
         }
-        if !matches!(intent, Intent::StartSession | Intent::CancelLobby) {
+        if intent != Intent::CancelLobby {
             return Vec::new();
         }
         let Some(operation) = take_operation(&mut screen.operation, &mut screen.action) else {
             return Vec::new();
         };
-        let session_id = screen.session_id.clone();
-        let request = OperationRequest { operation };
-        let call = if opens_game {
-            ApiCall::StartSession {
-                session_id,
-                request,
-            }
-        } else {
-            ApiCall::CancelLobby {
-                session_id,
-                request,
-            }
+        let call = ApiCall::CancelLobby {
+            session_id: screen.session_id.clone(),
+            request: OperationRequest { operation },
         };
         vec![Effect::Api { generation, call }]
     }
@@ -501,7 +464,7 @@ impl Model {
                 _,
             ) => self.overview_reply(reply),
             (reply @ Reply::Lobby(_), _) => self.lobby_reply(reply),
-            (reply @ Reply::GameLaunch(_), _) => self.play_reply(reply),
+            (reply @ (Reply::GameLaunch(_) | Reply::Table(_)), _) => self.play_reply(reply),
             (
                 reply @ (Reply::JoinPreview(_)
                 | Reply::JoinHeld(_)
@@ -583,7 +546,8 @@ impl Model {
                         {
                             screen.consent_checked = false;
                         }
-                        let started_now = was_action && lobby.has_started;
+                        let was_blocked = screen.lobby.ready().is_some_and(is_funding_blocked);
+                        let is_blocked = is_funding_blocked(&lobby);
                         if was_action {
                             screen.action = Submit::Idle;
                             effects.push(Effect::IssueOperation {
@@ -595,8 +559,9 @@ impl Model {
                         let is_open = !lobby.has_started;
                         let session_id = screen.session_id.clone();
                         screen.lobby = Remote::Ready(lobby);
-                        if started_now {
-                            // The host just started it: go on to the pre-game launcher.
+                        if was_blocked && !is_blocked {
+                            // The funding that held the table back is settled (the host's consent,
+                            // or the sponsor's approval seen by a player): on to the table page.
                             return self.navigate(Route::Play { session_id }, History::Push);
                         }
                         if is_open && !was_action {
@@ -817,65 +782,6 @@ impl Model {
         }))]
     }
 
-    fn play_reply(&mut self, reply: Reply) -> Vec<Effect> {
-        let generation = self.generation;
-        let (Reply::GameLaunch(result), Screen::Play(screen)) = (reply, &mut self.screen) else {
-            return Vec::new();
-        };
-        match result {
-            Ok(view) => {
-                let waiting = view.has_started && view.can_manage && view.launcher_url.is_none();
-                if waiting && screen.next_poll_delay_ms == 0 {
-                    screen.next_poll_delay_ms = view.poll_seconds.saturating_mul(1_000).max(1_000);
-                }
-                let delay_ms = if waiting && !screen.polling_timed_out {
-                    screen
-                        .next_poll_delay_ms
-                        .min(MAXIMUM_GAME_START_WAIT_MS.saturating_sub(screen.waiting_elapsed_ms))
-                } else {
-                    0
-                };
-                if delay_ms > 0 {
-                    screen.waiting_elapsed_ms = screen.waiting_elapsed_ms.saturating_add(delay_ms);
-                    screen.waiting_polls = screen.waiting_polls.saturating_add(1);
-                    screen.next_poll_delay_ms = screen
-                        .next_poll_delay_ms
-                        .saturating_mul(2)
-                        .min(MAXIMUM_GAME_START_POLL_DELAY_MS);
-                } else if waiting {
-                    screen.polling_timed_out = true;
-                }
-                screen.launch = Remote::Ready(view);
-                if delay_ms > 0 {
-                    vec![Effect::After {
-                        generation,
-                        delay_ms,
-                    }]
-                } else {
-                    Vec::new()
-                }
-            }
-            Err(error) => {
-                screen.launch = Remote::Failed(error);
-                Vec::new()
-            }
-        }
-    }
-
-    pub(super) fn refresh_play(&mut self) -> Vec<Effect> {
-        let session_id = {
-            let Screen::Play(screen) = &mut self.screen else {
-                return Vec::new();
-            };
-            if screen.waiting_elapsed_ms >= MAXIMUM_GAME_START_WAIT_MS {
-                screen.polling_timed_out = true;
-                return Vec::new();
-            }
-            screen.session_id.clone()
-        };
-        vec![self.api(ApiCall::GameLaunch { session_id })]
-    }
-
     fn play_now_reply(
         &mut self,
         result: Result<crate::wire_campaign::PlayNowView, ApiError>,
@@ -886,12 +792,13 @@ impl Model {
                 self.play_replace = None;
                 self.play_operation = Remote::Loading;
                 let session_id = view.lobby.session_id.clone();
-                // Started: the pre-game launcher. Still waiting for funding: the session page.
+                // The table page, unless the new session's credit still needs the host's consent: a
+                // first-time host approves it on the lobby, which then goes on to the table page.
                 self.navigate(
-                    if view.lobby.has_started {
-                        Route::Play { session_id }
-                    } else {
+                    if is_funding_blocked(&view.lobby) {
                         Route::Lobby { session_id }
+                    } else {
+                        Route::Play { session_id }
                     },
                     History::Push,
                 )
@@ -935,4 +842,11 @@ impl Model {
             }
         }
     }
+}
+
+/// Whether the session's credit still needs the host's consent or funding.
+fn is_funding_blocked(lobby: &LobbyView) -> bool {
+    lobby
+        .start_blockers
+        .contains(&crate::wire_campaign::StartBlocker::FundingNotReady)
 }

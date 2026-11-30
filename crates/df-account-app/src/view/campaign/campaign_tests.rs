@@ -9,9 +9,9 @@ use crate::{
     wire::{AccountView, ApiError, ErrorCode, PacePreset, SessionView},
     wire_campaign::{
         CampaignDraft, CampaignOverview, CampaignRole, ContentRating, FundingModel, FundingNote,
-        GameLaunchView, HeroChoice, InvitationCreated, InvitationKind, InvitationRow,
-        InvitePreview, JoinMode, JoinRequestRow, JoinRequested, LobbyMember, LobbyView, MemberRow,
-        PictureDefault, Reason, RoomCodeState, StartBlocker,
+        HeroChoice, InvitationCreated, InvitationKind, InvitationRow, InvitePreview, JoinMode,
+        JoinRequestRow, JoinRequested, LobbyMember, LobbyView, MemberRow, PictureDefault, Reason,
+        RoomCodeState, StartBlocker,
     },
 };
 
@@ -24,6 +24,7 @@ fn signed_in(is_verified: bool) -> Model {
         csrf: "csrf".to_owned(),
         account: Some(AccountView {
             email: "ana@example.com".to_owned(),
+            id: "00ab".to_owned(),
             display_name: Some("Ana".to_owned()),
             is_verified,
             operator: None,
@@ -789,6 +790,21 @@ fn lobby_data() -> LobbyView {
     }
 }
 
+/// The lobby as its sponsor sees it: only the host is shown the credit note.
+fn sponsor_lobby() -> LobbyView {
+    let mut lobby = lobby_data();
+    lobby.funding_note = FundingNote::HostCredit(crate::wire_campaign::HostCreditView {
+        price_version: [1; 16],
+        hourly_micro_dollars: 1,
+        available_micro_dollars: 1,
+        cap_micro_dollars: 1,
+        terms_version: 1,
+        consented_at_ms: None,
+        is_fundable: false,
+    });
+    lobby
+}
+
 fn lobby_screen(lobby: LobbyView) -> LobbyScreen {
     LobbyScreen {
         session_id: "sess-1".to_owned(),
@@ -843,123 +859,66 @@ fn the_lobby_funding_note_follows_the_server() {
 }
 
 #[test]
-fn start_blockers_are_listed_in_words_beside_a_disabled_start_button() {
+fn the_lobby_offers_go_to_the_table_not_start() {
+    for can_manage in [true, false] {
+        let mut lobby = lobby_data();
+        lobby.can_manage = can_manage;
+        let tree = lobby_page(lobby_screen(lobby));
+        let table = control(&tree, "Go to the table");
+        assert_eq!(table.tag, "a");
+        assert_eq!(table.attribute("href"), Some("/app/sessions/sess-1/play"));
+        assert!(!is_disabled(table), "never disabled by a blocker");
+        assert!(!has_control(&tree, "Start the session"));
+        assert!(
+            !tree
+                .text_content()
+                .contains("Waiting for the host to start")
+        );
+    }
+}
+
+#[test]
+fn start_blockers_are_listed_in_words_for_the_host_without_holding_back_the_table() {
     let tree = lobby_page(lobby_screen(lobby_data()));
-    let text = tree.text_content();
-    assert!(text.contains("funding"));
-    let start = control(&tree, "Start the session");
-    assert!(is_disabled(start));
+    assert!(tree.text_content().contains("funding"));
     assert!(
         all_elements(&tree)
             .into_iter()
-            .any(|element| element.attribute("id") == Some("start-blockers")),
-        "the reason the button points at exists"
+            .any(|element| element.attribute("id") == Some("start-blockers"))
     );
+    assert!(!is_disabled(control(&tree, "Go to the table")));
 }
 
 #[test]
-fn start_is_enabled_when_nothing_blocks_it() {
-    let mut lobby = lobby_data();
-    lobby.start_blockers.clear();
-    let tree = lobby_page(lobby_screen(lobby));
-    let start = control(&tree, "Start the session");
-    assert!(!is_disabled(start));
-    assert_eq!(start.on_click, Some(Intent::StartSession));
-}
-
-#[test]
-fn a_member_who_cannot_manage_waits_for_the_host_when_nothing_blocks() {
-    let mut lobby = lobby_data();
-    lobby.can_manage = false;
-    lobby.start_blockers.clear();
-    assert!(
-        lobby_page(lobby_screen(lobby))
-            .text_content()
-            .contains("Waiting for the host to start.")
-    );
-}
-
-#[test]
-fn a_started_session_links_to_the_pre_game_launcher() {
-    let mut lobby = lobby_data();
-    lobby.has_started = true;
-    let tree = lobby_page(lobby_screen(lobby));
-    assert!(tree.text_content().contains("The session has started"));
-    let game = control(&tree, "Open the game");
-    assert_eq!(game.tag, "a");
-    assert_eq!(game.attribute("href"), Some("/app/sessions/sess-1/play"));
-    assert!(!has_control(&tree, "Start the session"));
-    // The launcher page opens in this tab; it opens the table and player screens in new ones.
-    assert_eq!(game.attribute("target"), None);
-}
-
-#[test]
-fn a_started_session_hides_the_launcher_link_from_a_member() {
-    let mut lobby = lobby_data();
-    lobby.has_started = true;
-    lobby.can_manage = false;
-    let tree = lobby_page(lobby_screen(lobby));
-    assert!(tree.text_content().contains("The session has started"));
-    assert!(!has_control(&tree, "Open the game"));
-}
-
-#[test]
-fn a_member_is_told_to_join_from_the_table_screen() {
-    let screen = PlayScreen {
-        session_id: "sess-1".to_owned(),
-        launch: Remote::Ready(GameLaunchView {
-            session_id: "sess-1".to_owned(),
-            campaign_name: "Friday table".to_owned(),
-            has_started: true,
-            can_manage: false,
-            launcher_url: None,
-            poll_seconds: 3,
-        }),
-        waiting_polls: 0,
-        waiting_elapsed_ms: 0,
-        next_poll_delay_ms: 0,
-        polling_timed_out: false,
-    };
-    let tree = view(&with_screen(signed_in(true), Screen::Play(screen)));
-    let text = tree.text_content();
-    assert!(text.contains("The host runs the table"));
-    assert!(
-        text.contains("Join from the table screen with the room code the host shares with you.")
-    );
-}
-
-#[test]
-fn a_game_start_timeout_shows_a_retry_action() {
-    let screen = PlayScreen {
-        session_id: "sess-1".to_owned(),
-        launch: Remote::Ready(GameLaunchView {
-            session_id: "sess-1".to_owned(),
-            campaign_name: "Friday table".to_owned(),
-            has_started: true,
-            can_manage: true,
-            launcher_url: None,
-            poll_seconds: 3,
-        }),
-        waiting_polls: 6,
-        waiting_elapsed_ms: crate::state::MAXIMUM_GAME_START_WAIT_MS,
-        next_poll_delay_ms: 30_000,
-        polling_timed_out: true,
-    };
-    let tree = view(&with_screen(signed_in(true), Screen::Play(screen)));
-    assert!(tree.text_content().contains("We couldn't start your game"));
-    assert_eq!(control(&tree, "Try again").on_click, Some(Intent::Retry));
+fn cancel_stays_reachable() {
+    let tree = lobby_page(lobby_screen(sponsor_lobby()));
+    assert_eq!(control(&tree, "Cancel").on_click, Some(Intent::CancelLobby));
+    let mut member = sponsor_lobby();
+    member.can_manage = false;
+    assert!(!has_control(&lobby_page(lobby_screen(member)), "Cancel"));
+    // A co-host who is not the sponsor is not offered what finance would refuse.
+    assert!(!has_control(
+        &lobby_page(lobby_screen(lobby_data())),
+        "Cancel"
+    ));
+    // An ended session offers nothing to cancel or fund.
+    let mut over = sponsor_lobby();
+    over.start_blockers = vec![StartBlocker::SessionNotInLobby];
+    over.can_manage = false;
+    let tree = lobby_page(lobby_screen(over));
+    assert!(!has_control(&tree, "Cancel"));
+    assert!(!tree.text_content().contains("Cost"));
+    let mut started = sponsor_lobby();
+    started.has_started = true;
+    let tree = lobby_page(lobby_screen(started));
+    assert!(!has_control(&tree, "Cancel"));
+    assert!(has_control(&tree, "Go to the table"));
 }
 
 #[test]
 fn an_unknown_or_ended_game_links_back_to_the_dashboard_without_retry() {
-    let screen = PlayScreen {
-        session_id: "sess-missing".to_owned(),
-        launch: Remote::Failed(ApiError::of(ErrorCode::NotFound)),
-        waiting_polls: 0,
-        waiting_elapsed_ms: 0,
-        next_poll_delay_ms: 0,
-        polling_timed_out: false,
-    };
+    let mut screen = PlayScreen::new("sess-missing".to_owned(), 0);
+    screen.launch = Remote::Failed(ApiError::of(ErrorCode::NotFound));
     let tree = view(&with_screen(signed_in(true), Screen::Play(screen)));
     assert!(tree.text_content().contains("This game is no longer open"));
     assert!(tree.text_content().contains("This session may have ended"));
@@ -1007,7 +966,7 @@ fn every_campaign_screen_state_has_exactly_one_heading() {
 
 #[test]
 fn lobbyfix_website_membership_has_no_hero_ready_microphone_or_pairing_controls() {
-    let tree = lobby_page(lobby_screen(lobby_data()));
+    let tree = lobby_page(lobby_screen(sponsor_lobby()));
     let text = tree.text_content();
     assert!(text.contains("Ana You") && text.contains("Ben"));
     for label in [
@@ -1070,17 +1029,13 @@ fn campaign_settings_keep_funding_and_co_host_permissions_without_gameplay_contr
 
 #[test]
 fn an_action_in_flight_disables_the_lobby_controls() {
-    let lobby = lobby_data();
+    let lobby = sponsor_lobby();
     let mut screen = lobby_screen(lobby);
     screen.action = Submit::Sending;
     screen.operation = Remote::Loading;
     let tree = lobby_page(screen);
-    for label in ["Start the session", "Cancel"] {
-        let button = control(&tree, label);
-        assert!(is_disabled(button), "{label}");
-    }
-    assert_eq!(
-        control(&tree, "Start the session").attribute("aria-busy"),
-        Some("true")
-    );
+    let button = control(&tree, "Cancel");
+    assert!(is_disabled(button));
+    assert_eq!(button.attribute("aria-busy"), Some("true"));
+    assert!(!is_disabled(control(&tree, "Go to the table")));
 }
