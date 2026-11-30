@@ -81,6 +81,12 @@ pub(crate) const DOCUMENT_SCHEMA: u32 = 1;
 pub(crate) const MAXIMUM_NAMES: usize = 10_000;
 /// The most gallery sheets a campaign keeps the members of.
 pub(crate) const MAXIMUM_GALLERIES: usize = 10_000;
+/// How many applied operations the world remembers: a repeat of one of the newest this many is
+/// answered with its first result and never applied again; an older one is forgotten (the window).
+pub(crate) const MAXIMUM_OPERATIONS: usize = 4_096;
+/// The longest operation id.
+pub(crate) const MAXIMUM_OPERATION_ID_CHARS: usize = 128;
+
 /// How much of the checkpoint the world segments may take: the rest is the engine's and the
 /// headroom of a change. A world at this size refuses changes (`WorldRefusal::TooLarge`).
 pub(crate) const MAXIMUM_WORLD_BYTES: u64 = MAXIMUM_CHECKPOINT_BYTES / 2;
@@ -150,9 +156,20 @@ impl PartialEq for Encoded {
 
 impl Eq for Encoded {}
 
+/// A world-changing operation that was applied, and what it answered the first time: a repeat
+/// after a restart is answered from this and never applied again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AppliedOperation {
+    /// Its place in the order applied; the window forgets the lowest first.
+    pub(crate) seq: u64,
+    pub(crate) result: serde_json::Value,
+}
+
 /// The host truth of one campaign that a checkpoint carries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WorldDocument {
+    pub(crate) operations: Arc<BTreeMap<String, AppliedOperation>>,
     pub(crate) place: Arc<WorldState>,
     pub(crate) inventories: Arc<BTreeMap<String, Inventory>>,
     pub(crate) memory: Arc<BTreeMap<String, MemoryBook>>,
@@ -172,6 +189,7 @@ pub enum WorldPart {
     Names,
     Place,
     Persona,
+    Operations,
 }
 
 impl WorldPart {
@@ -184,6 +202,7 @@ impl WorldPart {
             Self::Names => "names",
             Self::Place => "place",
             Self::Persona => "persona",
+            Self::Operations => "operations",
         }
     }
 }
@@ -241,6 +260,10 @@ enum Write {
     },
     Name {
         name: String,
+    },
+    Operation {
+        id: String,
+        result: serde_json::Value,
     },
 }
 
@@ -304,6 +327,16 @@ impl WorldDelta {
     pub(crate) fn name(name: &str) -> Self {
         Self::of(Write::Name {
             name: name.to_owned(),
+        })
+    }
+
+    /// Records the operation `id` as applied, with what it answered (`result`): in the same change
+    /// as what it did, so the two are committed together or not at all. An id already recorded is a
+    /// conflict.
+    pub(crate) fn operation(id: &str, result: serde_json::Value) -> Self {
+        Self::of(Write::Operation {
+            id: id.to_owned(),
+            result,
         })
     }
 
@@ -417,6 +450,33 @@ impl WorldDocument {
                 }
                 self.changed(PERSONA);
             }
+            Write::Operation { id, result } => {
+                if self.operations.contains_key(id) {
+                    return conflict(WorldPart::Operations);
+                }
+                let held = Arc::make_mut(&mut self.operations);
+                let next = held
+                    .values()
+                    .map(|applied| applied.seq)
+                    .max()
+                    .map_or(0, |seq| seq + 1);
+                if held.len() >= MAXIMUM_OPERATIONS
+                    && let Some(oldest) = held
+                        .iter()
+                        .min_by_key(|(_, applied)| applied.seq)
+                        .map(|(id, _)| id.clone())
+                {
+                    held.remove(&oldest);
+                }
+                held.insert(
+                    id.clone(),
+                    AppliedOperation {
+                        seq: next,
+                        result: result.clone(),
+                    },
+                );
+                self.changed(INVENTORY);
+            }
             Write::Name { name } => {
                 if self.names.contains(name) {
                     return Ok(());
@@ -489,6 +549,9 @@ struct InventoryWire {
     schema: u32,
     owners: BTreeMap<String, Inventory>,
     index: Vec<InventorySummary>,
+    /// The operations applied, newest window (a store from before they were kept has none).
+    #[serde(default)]
+    operations: BTreeMap<String, AppliedOperation>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -551,6 +614,7 @@ impl WorldDocument {
                 schema: DOCUMENT_SCHEMA,
                 owners: (*self.inventories).clone(),
                 index: self.inventories.values().map(Inventory::summary).collect(),
+                operations: (*self.operations).clone(),
             }),
             MEMORY => encoded(&MemoryWire {
                 schema: DOCUMENT_SCHEMA,
@@ -627,7 +691,14 @@ impl WorldDocument {
             .values()
             .map(Inventory::summary)
             .collect();
-        if !held_inventories_are_whole || inventories.index != inventory_index {
+        if !held_inventories_are_whole
+            || inventories.index != inventory_index
+            || inventories.operations.len() > MAXIMUM_OPERATIONS
+            || inventories
+                .operations
+                .keys()
+                .any(|id| id.is_empty() || id.chars().count() > MAXIMUM_OPERATION_ID_CHARS)
+        {
             return Err(invalid(SEGMENT_INVENTORY));
         }
         let books_are_whole = memory.books.iter().all(|(key, book)| {
@@ -659,6 +730,7 @@ impl WorldDocument {
             inventories: Arc::new(inventories.owners),
             memory: Arc::new(memory.books),
             galleries: Arc::new(memory.galleries),
+            operations: Arc::new(inventories.operations),
             personas: Arc::new(personas.states),
             names: Arc::new(names.names),
             encoded: Default::default(),

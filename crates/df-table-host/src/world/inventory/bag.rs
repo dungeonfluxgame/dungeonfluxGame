@@ -494,7 +494,7 @@ pub(super) fn carried_pounds(inventory: &Inventory) -> Result<String, InventoryE
 }
 
 /// What one purchase came to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Bought {
     pub owner: String,
     pub shop: String,
@@ -1159,7 +1159,7 @@ pub(crate) async fn capacity_of(app: &AppState, owner: &str) -> Result<Weight, I
 /// buy_refused owner= item= qty= from= reason=` line.
 pub(crate) async fn buy(
     app: &AppState,
-    claim: Option<FenceClaim>,
+    (claim, operation): (Option<FenceClaim>, Option<String>),
     buyer: &str,
     shop: &str,
     item: &str,
@@ -1173,6 +1173,7 @@ pub(crate) async fn buy(
             move || {
                 operations::buy(
                     &book,
+                    operation.as_deref(),
                     (&buyer_id, &shop_id),
                     (&item_id, u64::from(qty)),
                     capacity,
@@ -1184,7 +1185,15 @@ pub(crate) async fn buy(
     }
     .await;
     match result {
-        Ok((changed, bought)) => {
+        // A repeat of a purchase that was applied answers its first answer and records nothing.
+        Ok(store::Once {
+            value: (_, bought),
+            replayed: true,
+        }) => Ok(bought),
+        Ok(store::Once {
+            value: (changed, bought),
+            ..
+        }) => {
             record_changed(app, &changed);
             app.record_line(format!(
                 "INVENTORY buy owner={} item={} qty={qty} from={} to={} coins_before={} \

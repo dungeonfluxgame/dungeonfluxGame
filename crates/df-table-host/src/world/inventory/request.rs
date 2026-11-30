@@ -105,6 +105,10 @@ pub struct TransferRequest {
     pub count: u64,
     #[serde(default)]
     pub why: String,
+    /// Names this transfer so a repeat of it (a retry, or a send again after a restart) is
+    /// answered with the first answer and moves nothing a second time.
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 /// `POST /dev/world/inventory/pay`: `amount_cp` copper's worth of `from`'s coins to `to`, with
@@ -265,6 +269,8 @@ pub enum InventoryError {
     ScreenRefused {
         detail: String,
     },
+    /// An operation id is empty or longer than the world keeps.
+    InvalidOperation,
     /// The change was not saved with the table (nothing was changed); `cause` says whether to try
     /// again.
     NotSaved {
@@ -350,6 +356,7 @@ impl InventoryError {
             Self::SameOwner { .. } => "same_owner",
             Self::ScreenRefused { .. } => "screen_refused",
             Self::NotSaved { .. } => "not_saved",
+            Self::InvalidOperation => "invalid_operation",
             Self::Stopped => "stopped",
             Self::CoinMismatch { .. } => "coin_mismatch",
             Self::NotInCatalog { .. } => "not_in_catalog",
@@ -380,6 +387,13 @@ impl InventoryError {
             Self::NoCarryingCapacity { .. } => PagesErrorKind::NoCarryingCapacity,
             Self::ZeroCount { .. } => PagesErrorKind::ZeroCount,
             Self::CoinMismatch { .. } => PagesErrorKind::CoinMismatch,
+            // Nothing was changed and the same action may be sent again.
+            Self::NotSaved {
+                cause:
+                    WorldCommitError::Busy
+                    | WorldCommitError::NotCommitted
+                    | WorldCommitError::Unavailable,
+            } => PagesErrorKind::StoreUnavailable,
             _ => PagesErrorKind::Inventory,
         }
     }
@@ -471,6 +485,9 @@ impl fmt::Display for InventoryError {
             Self::NotSaved { cause } => {
                 write!(formatter, "the inventory change was not saved: {cause}")
             }
+            Self::InvalidOperation => {
+                formatter.write_str("an operation id is not empty and at most 128 characters")
+            }
             Self::Stopped => formatter.write_str("the host stopped before the work finished"),
             Self::CoinMismatch { owner, item } => {
                 write!(
@@ -555,6 +572,7 @@ impl RouteError for InventoryError {
             | Self::OverCapacity { .. }
             | Self::NoCarryingCapacity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotSaved { cause } => cause.status(),
+            Self::InvalidOperation => StatusCode::BAD_REQUEST,
             Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

@@ -427,15 +427,47 @@ async fn whether_a_name_is_taken_is_the_judges_answer_by_id_never_a_comparison_o
     assert_eq!(persona.display_name, "Orla Venn");
     assert_eq!(host.calls(), 4);
 
-    // An id the judge was not offered is not an answer: the name stands, and the line says so.
+    // An id the judge was not offered is not an answer, and neither is a failed one: the judge is
+    // asked again, and a name no valid answer judged is not established (nothing is stored).
+    let bad = || persona_answer("She keeps a ledger.", "The ledger hides a page.");
     let host = scripted_host(vec![
-        persona_answer("She keeps a ledger.", "The ledger hides a page."),
+        bad(),
+        name_fit("taken-9"),
+        name_fit("taken-9"),
         name_fit("taken-9"),
     ])
     .await;
+    let refused = generate(&host, json!({"names_taken": ["Someone Else"]})).await;
+    assert!(
+        matches!(&refused, DevReply::Rejected { error, .. } if error.key() == "name_not_judged"),
+        "{refused:?}"
+    );
+    assert!(
+        host.file("innkeeper.persona.json").is_none(),
+        "no persona was stored"
+    );
+    // A judge that answers validly on a later try establishes the name.
+    let host = scripted_host(vec![bad(), name_fit("taken-9"), name_fit("none")]).await;
     let written = done(generate(&host, json!({"names_taken": ["Someone Else"]})).await);
     assert!(
         matches!(written, Generation::Generated { .. }),
         "{written:?}"
     );
+
+    // Every name written taken: the last stands for nobody, and nothing is stored.
+    let host = scripted_host(vec![
+        bad(),
+        name_fit("taken-0"),
+        bad(),
+        name_fit("taken-0"),
+        bad(),
+        name_fit("taken-0"),
+    ])
+    .await;
+    let refused = generate(&host, json!({"names_taken": ["Marta Venn"]})).await;
+    assert!(
+        matches!(&refused, DevReply::Rejected { error, .. } if error.key() == "name_taken"),
+        "{refused:?}"
+    );
+    assert!(host.file("innkeeper.persona.json").is_none());
 }

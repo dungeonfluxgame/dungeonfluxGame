@@ -14,8 +14,11 @@
 use crate::blocking::WriteLock;
 use crate::engine::fence::FenceClaim;
 use crate::state::AppState;
-use crate::world::book::WorldBook;
-use crate::world::document::WorldDelta;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::world::book::{WorldBook, WorldCommitError};
+use crate::world::document::{MAXIMUM_OPERATION_ID_CHARS, WorldDelta};
 
 use super::request::{InventoryError, OwnerSummary};
 use super::{Inventory, check_owner};
@@ -75,6 +78,67 @@ pub(super) fn transact<T>(
     change: impl FnOnce(Vec<Option<Inventory>>) -> Result<(Vec<Inventory>, T), InventoryError>,
 ) -> Result<T, InventoryError> {
     let _writing = INVENTORY_WRITES.lock();
+    transact_locked(book, owners, change, |_| Ok(None))
+}
+
+/// What a change that carries an operation id answered.
+pub(super) struct Once<T> {
+    pub(super) value: T,
+    /// The operation was applied before (a retry, or a repeat after a restart): `value` is what it
+    /// answered then, and nothing was changed now.
+    pub(super) replayed: bool,
+}
+
+/// `transact` for a change the caller may send again (a client's retry, a phone's repeat after a
+/// restart): `operation` names it. An id the world has applied answers its first result and
+/// changes nothing; a new one is recorded in the same committed change as what it did, so the
+/// record and the effect are never apart.
+pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
+    book: &WorldBook,
+    operation: Option<&str>,
+    owners: &[&str],
+    change: impl FnOnce(Vec<Option<Inventory>>) -> Result<(Vec<Inventory>, T), InventoryError>,
+) -> Result<Once<T>, InventoryError> {
+    let Some(id) = operation else {
+        return transact(book, owners, change).map(|value| Once {
+            value,
+            replayed: false,
+        });
+    };
+    if id.is_empty() || id.chars().count() > MAXIMUM_OPERATION_ID_CHARS {
+        return Err(InventoryError::InvalidOperation);
+    }
+    let _writing = INVENTORY_WRITES.lock();
+    if let Some(applied) = book.snapshot().operations.get(id) {
+        let value = serde_json::from_value(applied.result.clone()).map_err(|_| {
+            InventoryError::NotSaved {
+                cause: WorldCommitError::Rejected,
+            }
+        })?;
+        return Ok(Once {
+            value,
+            replayed: true,
+        });
+    }
+    let value = transact_locked(book, owners, change, |value: &T| {
+        serde_json::to_value(value)
+            .map(|result| Some(WorldDelta::operation(id, result)))
+            .map_err(|_| InventoryError::NotSaved {
+                cause: WorldCommitError::Rejected,
+            })
+    })?;
+    Ok(Once {
+        value,
+        replayed: false,
+    })
+}
+
+fn transact_locked<T>(
+    book: &WorldBook,
+    owners: &[&str],
+    change: impl FnOnce(Vec<Option<Inventory>>) -> Result<(Vec<Inventory>, T), InventoryError>,
+    record: impl FnOnce(&T) -> Result<Option<WorldDelta>, InventoryError>,
+) -> Result<T, InventoryError> {
     let snapshot = book.snapshot();
     let stored = owners
         .iter()
@@ -89,7 +153,11 @@ pub(super) fn transact<T>(
         .zip(stored.iter().cloned())
         .collect();
     let (updated, value) = change(stored)?;
-    book.commit(WorldDelta::inventories(expect, updated))
+    let mut delta = WorldDelta::inventories(expect, updated);
+    if let Some(operation) = record(&value)? {
+        delta = delta.then(operation);
+    }
+    book.commit(delta)
         .map_err(|cause| InventoryError::NotSaved { cause })?;
     Ok(value)
 }

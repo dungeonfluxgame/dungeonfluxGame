@@ -265,7 +265,7 @@
                     "id": "apple",
                     "look": "Apple",
                     "name": "Apple",
-                    "price_cp": 100,
+                    "price_cp": 2,
                     "use": "consumed"
                   }
                 ]

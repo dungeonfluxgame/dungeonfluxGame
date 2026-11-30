@@ -12,7 +12,6 @@
 //! it and committed whole or not at all, and a state with no place is no active place.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use df_content::world_bible::{Place, Thing, WorldBible, is_valid_id};
@@ -24,6 +23,7 @@ use super::town::Town;
 use super::visited::Visited;
 use crate::blocking::WriteLock;
 use crate::io_cause::IoCause;
+use crate::playground::PlaygroundFiles;
 use crate::state::AppState;
 use crate::world::book::WorldBook;
 use crate::world::document::{WorldDelta, WorldState};
@@ -31,25 +31,31 @@ use crate::world::document::{WorldDelta, WorldState};
 /// Held around every change of the state, so two changes never plan from the same snapshot.
 pub(super) static WORLD_WRITES: WriteLock = WriteLock::new();
 
-/// Where the world is kept: the designer's bible file (as the playground's files configure it)
-/// and the committed state.
+/// Where the world is kept: the playground's files (which say where the designer's bible is) and
+/// the committed state.
 #[derive(Debug, Clone)]
 pub(super) struct WorldHome {
-    bible: PathBuf,
+    files: PlaygroundFiles,
     book: WorldBook,
 }
 
 /// The configured bible file of the host's playground and the world the state is committed in.
 pub(super) fn world_directory(app: &AppState) -> WorldHome {
     WorldHome {
-        bible: app.playground().files().world_bible().to_path_buf(),
+        files: app.playground().files().clone(),
         book: app.world_book().clone(),
     }
 }
 
 /// The bible in the home's file, read now. A missing file is an empty bible.
 pub(super) fn read_bible(home: &WorldHome) -> Result<WorldBible, WorldError> {
-    let text = match std::fs::read_to_string(&home.bible) {
+    let unreadable = |kind| WorldError::BibleUnreadable {
+        cause: IoCause::from_kind(kind),
+    };
+    let Some(file) = home.files.world_bible().map_err(unreadable)? else {
+        return Ok(WorldBible::default());
+    };
+    let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(WorldBible::default());

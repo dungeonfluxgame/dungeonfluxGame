@@ -344,7 +344,7 @@ pub(super) fn prepare_compose(
 }
 
 /// Writes the sidecar that lists the members of the sheet `prepared` made.
-pub(super) fn keep_members(book: &WorldBook, prepared: &Prepared) -> Result<(), MemoryError> {
+fn keep_members(book: &WorldBook, prepared: &Prepared) -> Result<(), MemoryError> {
     keep_gallery(
         book,
         (&prepared.owner, &prepared.name),
@@ -360,6 +360,33 @@ pub(super) fn keep_members(book: &WorldBook, prepared: &Prepared) -> Result<(), 
             rows: prepared.rows,
         },
     )
+}
+
+/// Keeps the sheet `prepared` made, whose picture is stored under the unique name `pending` in
+/// `media`: the counter and the sidecar are committed first (one change, checked against what the
+/// plan read), and only a committed sheet has its picture renamed into place as `<name>.png`. A
+/// sheet that lost (a conflict, a save that did not happen) removes its pending picture and never
+/// touches the winner's.
+pub(super) fn publish_sheet(
+    media: &Path,
+    book: &WorldBook,
+    prepared: Prepared,
+    pending: &str,
+) -> Result<Prepared, MemoryError> {
+    if let Err(error) = keep_members(book, &prepared) {
+        // Nothing of the sheet was kept; the pending picture is the only thing left of it, and a
+        // failure to remove it only leaves a file of its own name in the library.
+        let _ = std::fs::remove_file(media.join(pending));
+        return Err(error);
+    }
+    std::fs::rename(
+        media.join(pending),
+        media.join(format!("{}.png", prepared.name)),
+    )
+    .map_err(|error| MemoryError::PictureNotStored {
+        detail: error.to_string(),
+    })?;
+    Ok(prepared)
 }
 
 /// Whether the picture `query.picture` of the media library is near blank (see

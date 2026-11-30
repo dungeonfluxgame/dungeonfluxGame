@@ -89,7 +89,6 @@ use self::routes::{record_changed, record_refused};
 pub use self::screen::follow_judged;
 use crate::engine::fence::FenceClaim;
 use crate::state::AppState;
-use crate::world::book::WorldCommitError;
 
 #[cfg(test)]
 mod bag_tests;
@@ -2311,15 +2310,10 @@ pub fn settle_deal(
                     &why,
                 )
             });
-            let retryable = matches!(
-                &settled,
-                Err(InventoryError::NotSaved {
-                    cause: WorldCommitError::Busy
-                        | WorldCommitError::NotCommitted
-                        | WorldCommitError::Unavailable
-                        | WorldCommitError::Withheld
-                })
-            );
+            // Only a committed trade consumes the offer: whatever kept the change from being saved
+            // (busy, not committed, withheld, a stale plan, a checkpoint the store refused or that
+            // was too large) leaves it open, and accepting again plans afresh.
+            let retryable = matches!(&settled, Err(InventoryError::NotSaved { .. }));
             if retryable {
                 if let Err(error) = &settled {
                     record_refused(app, "deal", error);

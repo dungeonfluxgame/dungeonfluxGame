@@ -355,10 +355,12 @@ fn variant_number(error: &PersonaError) -> usize {
         PersonaError::GuidanceUnreadable { .. } => 27,
         PersonaError::GuidanceInvalid { .. } => 28,
         PersonaError::GuidanceUnwritable { .. } => 29,
+        PersonaError::NameNotJudged => 30,
+        PersonaError::NameTaken => 31,
     }
 }
 
-const PERSONA_ERROR_VARIANTS: usize = 30;
+const PERSONA_ERROR_VARIANTS: usize = 32;
 
 fn every_persona_error() -> Vec<PersonaError> {
     use crate::io_cause::IoCause;
@@ -420,6 +422,8 @@ fn every_persona_error() -> Vec<PersonaError> {
             },
         },
         PersonaError::InvalidOperationKey,
+        PersonaError::NameNotJudged,
+        PersonaError::NameTaken,
         PersonaError::InvalidModel {
             cause: ModelCause::TooManyModels,
         },

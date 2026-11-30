@@ -18,7 +18,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Router};
 use df_playground::look::wire::PackStatus;
 use df_playground::overlay::Edit;
-use df_playground::pages::wire::BuyDone;
+use df_playground::pages::wire::{BuyDone, PagesErrorKind};
 use df_playground::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
     PLAY_SEAT_ACTION, PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
@@ -952,8 +952,22 @@ async fn seat_action(
     if let Err(error) = &result {
         state.record_line(format!("SEAT refused reason={}", error.key()));
     }
-    reply(result)
+    let unavailable = matches!(
+        &result,
+        Err(SeatActionError::Buy(refusal)) if refusal.error == PagesErrorKind::StoreUnavailable
+    );
+    let mut response = reply(result);
+    if unavailable {
+        // The change was not made; the phone may send the same action again after this long.
+        response
+            .headers_mut()
+            .insert(RETRY_AFTER, HeaderValue::from(STORE_RETRY_AFTER_S));
+    }
+    response
 }
+
+/// How long a phone is told to wait before it sends again an action the table could not save.
+const STORE_RETRY_AFTER_S: u32 = 2;
 
 /// The answer to a seat action from a key the book no longer seats: the repeat of the lobby Leave
 /// it left the table with (`SeatTalk::left_receipt`), delivered as any answer to that seat is
@@ -1155,9 +1169,12 @@ async fn act(
             clue: close_clue(state, seat).await?,
         },
         SeatAction::Buy {
-            shop, item, qty, ..
+            said,
+            shop,
+            item,
+            qty,
         } => SeatOutcome::Bought {
-            buy: buy(state, caller, &shop, &item, qty).await?,
+            buy: buy(state, caller, said, &shop, &item, qty).await?,
         },
         SeatAction::Cast {
             spell,
@@ -1180,6 +1197,7 @@ async fn act(
 async fn buy(
     state: &Arc<AppState>,
     caller: &SeatCaller,
+    said: u64,
     shop: &str,
     item: &str,
     qty: u32,
@@ -1199,22 +1217,28 @@ async fn buy(
     // the purchase is committed: a hold, a revocation or a pause that lands in between refuses
     // it there, with nothing moved.
     let seat = caller.seat();
+    // The seat's `said` names this purchase to the world: a repeat of it after a restart (the
+    // phone sends it again) is answered from the first purchase and moves nothing twice.
+    let operation = format!("seat-{seat}-said-{said}");
     let claim = match state.engine() {
         Ok(engine) => Some(engine.seat_claim(seat).await.map_err(SeatError::from)?),
         Err(_) => None,
     };
-    let bought = match crate::world::inventory::buy(state, claim, buyer, shop, item, qty).await {
-        Ok(bought) => bought,
-        Err(InventoryError::NotSaved {
-            cause: WorldCommitError::Withheld,
-        }) => {
-            if let Ok(engine) = state.engine() {
-                table::withheld_gate(engine, seat, false).await?;
+    let bought =
+        match crate::world::inventory::buy(state, (claim, Some(operation)), buyer, shop, item, qty)
+            .await
+        {
+            Ok(bought) => bought,
+            Err(InventoryError::NotSaved {
+                cause: WorldCommitError::Withheld,
+            }) => {
+                if let Ok(engine) = state.engine() {
+                    table::withheld_gate(engine, seat, false).await?;
+                }
+                return Err(SeatError::NotApplied.into());
             }
-            return Err(SeatError::NotApplied.into());
-        }
-        Err(error) => return Err(error.into()),
-    };
+            Err(error) => return Err(error.into()),
+        };
     Ok(BuyDone {
         item: bought.item,
         qty: bought.qty,

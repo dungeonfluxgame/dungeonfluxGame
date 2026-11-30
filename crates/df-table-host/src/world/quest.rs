@@ -38,7 +38,8 @@ use df_playground::scene::SceneChange;
 use df_rules::coins::Denomination;
 use serde::{Deserialize, Serialize};
 
-use super::document::WorldDelta;
+use super::book::WorldCommitError;
+use super::document::{WorldDelta, WorldPart};
 use super::memory::{MemoryDraft, keep_next};
 use super::request::WorldError;
 use super::routes::path;
@@ -567,78 +568,123 @@ async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
 /// committed change: the quest's standing and every hero's gold are one delta, so a refusal (a hero
 /// who cannot carry the gold, a save the table did not take) completes nothing and pays nobody.
 /// Answers the quest, its heroes, each one's share and the item each was paid into.
-async fn complete_and_pay(
-    app: &Arc<AppState>,
-    id: &str,
-) -> Result<(Quest, Vec<String>, Vec<u64>, BTreeMap<String, String>), WorldError> {
-    let home = world_directory(app);
-    let records = read_quests(&home)?;
-    let record = records
+async fn complete_and_pay(app: &Arc<AppState>, id: &str) -> Result<Completed, WorldError> {
+    // What each hero can carry is asked before the commit, for the heroes who hold the quest now;
+    // the plan is made from the list of heroes read again under the lock, and a hero who joined in
+    // between (not asked yet) sends it round again, so no hero of the split goes unpaid.
+    let mut capacities: BTreeMap<String, df_rules::srd_equipment_prices::Weight> = BTreeMap::new();
+    let mut asked = heroes_holding(app, id)?;
+    for _ in 0..COMPLETION_ROUNDS {
+        for hero in &asked {
+            if capacities.contains_key(hero) {
+                continue;
+            }
+            let capacity = super::inventory::capacity_of(app, hero)
+                .await
+                .map_err(|error| WorldError::PayoutRefused {
+                    hero: hero.clone(),
+                    reason: error.key().to_owned(),
+                })?;
+            capacities.insert(hero.clone(), capacity);
+        }
+        let (reader, quest_id, known) = (Arc::clone(app), id.to_owned(), capacities.clone());
+        let staged = run_blocking(
+            move || commit_completion(&reader, &quest_id, &known),
+            WorldError::Stopped,
+        )
+        .await?;
+        match staged {
+            Staged::Done(done) => return Ok(*done),
+            Staged::NeedCapacity(heroes) => asked = heroes,
+        }
+    }
+    Err(WorldError::NotSaved {
+        cause: WorldCommitError::Conflict {
+            part: WorldPart::Place,
+        },
+    })
+}
+
+/// How many times completing a quest asks again for the capacity of heroes who joined it meanwhile.
+const COMPLETION_ROUNDS: usize = 4;
+
+/// A quest completed: the quest, its heroes, each one's share and the item each was paid into.
+type Completed = (Quest, Vec<String>, Vec<u64>, BTreeMap<String, String>);
+
+/// What one try at completing a quest came to.
+enum Staged {
+    Done(Box<Completed>),
+    /// The heroes who hold the quest now, one of whom has no capacity asked yet.
+    NeedCapacity(Vec<String>),
+}
+
+/// The heroes who hold the quest `id` now.
+fn heroes_holding(app: &Arc<AppState>, id: &str) -> Result<Vec<String>, WorldError> {
+    let records = read_quests(&world_directory(app))?;
+    records
         .iter()
         .find(|record| record.quest.id == id)
-        .ok_or_else(|| WorldError::UnknownQuest { id: id.to_owned() })?;
-    let heroes = record.accepted_by.clone();
-    // What each hero can carry is asked before the commit; the plan below uses it.
-    let mut capacities = Vec::with_capacity(heroes.len());
-    for hero in &heroes {
-        let capacity = super::inventory::capacity_of(app, hero)
-            .await
-            .map_err(|error| WorldError::PayoutRefused {
-                hero: hero.clone(),
-                reason: error.key().to_owned(),
-            })?;
-        capacities.push(capacity);
+        .map(|record| record.accepted_by.clone())
+        .ok_or_else(|| WorldError::UnknownQuest { id: id.to_owned() })
+}
+
+/// Completes the quest and pays the heroes in one committed change, from the list of heroes read
+/// under the locks of the quests and the inventories. A hero with no capacity in `known` is not
+/// paid by guesswork: the caller is told to ask for them and come again.
+fn commit_completion(
+    app: &Arc<AppState>,
+    id: &str,
+    known: &BTreeMap<String, df_rules::srd_equipment_prices::Weight>,
+) -> Result<Staged, WorldError> {
+    let _world = super::store::WORLD_WRITES.lock();
+    let _inventories = super::inventory::writing();
+    let snapshot = app.world_book().snapshot();
+    let before = (*snapshot.place).clone();
+    let mut state = before.clone();
+    let (quest, heroes) = complete(&mut state.quests, id)?;
+    if heroes.iter().any(|hero| !known.contains_key(hero)) {
+        return Ok(Staged::NeedCapacity(heroes));
     }
-    let (reader, id) = (Arc::clone(app), id.to_owned());
-    run_blocking(
-        move || {
-            let _world = super::store::WORLD_WRITES.lock();
-            let _inventories = super::inventory::writing();
-            let snapshot = reader.world_book().snapshot();
-            let before = (*snapshot.place).clone();
-            let mut state = before.clone();
-            let (quest, heroes) = complete(&mut state.quests, &id)?;
-            let why = format!("the reward from {} for {}", quest.giver, quest.title);
-            let shares: Vec<u64> = (0..heroes.len())
-                .map(|position| share_of(quest.reward_gp, heroes.len(), position))
-                .collect();
-            let (mut expect, mut puts, mut items) = (Vec::new(), Vec::new(), BTreeMap::new());
-            for ((hero, gp), capacity) in heroes.iter().zip(&shares).zip(capacities) {
-                let refused = |reason: &str| WorldError::PayoutRefused {
-                    hero: hero.clone(),
-                    reason: reason.to_owned(),
-                };
-                let held = snapshot
-                    .inventories
-                    .get(hero)
-                    .ok_or_else(|| refused("unknown_owner"))?;
-                if *gp == 0 {
-                    continue;
-                }
-                let (after, applied, _) = super::inventory::plan_gold(held, *gp, &why, capacity)
-                    .map_err(|error| refused(error.key()))?;
-                items.insert(
-                    hero.clone(),
-                    applied
-                        .first()
-                        .map_or_else(String::new, |applied| applied.item.clone()),
-                );
-                expect.push((hero.clone(), Some(held.clone())));
-                puts.push(after);
-            }
-            let mut delta = WorldDelta::place(before, state);
-            if !puts.is_empty() {
-                delta = delta.then(WorldDelta::inventories(expect, puts));
-            }
-            reader
-                .world_book()
-                .commit(delta)
-                .map_err(|cause| WorldError::NotSaved { cause })?;
-            Ok((quest, heroes, shares, items))
-        },
-        WorldError::Stopped,
-    )
-    .await
+    let why = format!("the reward from {} for {}", quest.giver, quest.title);
+    let shares: Vec<u64> = (0..heroes.len())
+        .map(|position| share_of(quest.reward_gp, heroes.len(), position))
+        .collect();
+    let (mut expect, mut puts, mut items) = (Vec::new(), Vec::new(), BTreeMap::new());
+    for (hero, gp) in heroes.iter().zip(&shares) {
+        let refused = |reason: &str| WorldError::PayoutRefused {
+            hero: hero.clone(),
+            reason: reason.to_owned(),
+        };
+        let held = snapshot
+            .inventories
+            .get(hero)
+            .ok_or_else(|| refused("unknown_owner"))?;
+        if *gp == 0 {
+            continue;
+        }
+        let capacity = known
+            .get(hero)
+            .copied()
+            .ok_or_else(|| refused("no_capacity"))?;
+        let (after, applied, _) = super::inventory::plan_gold(held, *gp, &why, capacity)
+            .map_err(|error| refused(error.key()))?;
+        items.insert(
+            hero.clone(),
+            applied
+                .first()
+                .map_or_else(String::new, |applied| applied.item.clone()),
+        );
+        expect.push((hero.clone(), Some(held.clone())));
+        puts.push(after);
+    }
+    let mut delta = WorldDelta::place(before, state);
+    if !puts.is_empty() {
+        delta = delta.then(WorldDelta::inventories(expect, puts));
+    }
+    app.world_book()
+        .commit(delta)
+        .map_err(|cause| WorldError::NotSaved { cause })?;
+    Ok(Staged::Done(Box::new((quest, heroes, shares, items))))
 }
 
 async fn post_complete(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
@@ -722,3 +768,6 @@ pub(super) fn router_with(app: Arc<AppState>) -> Router {
         .route(path::WORLD_QUEST_COMPLETE, post(post_complete))
         .with_state(app)
 }
+
+#[cfg(all(test, feature = "dev-surfaces"))]
+mod completion_tests;

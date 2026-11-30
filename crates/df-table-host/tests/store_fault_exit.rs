@@ -263,12 +263,27 @@ fn a_garbage_head_ends_the_host_with_69_before_it_listens() {
     assert!(!host.listened(), "{:?}", host.seen);
 }
 
+/// The commit and the names segment of the head `store` holds, read as another process would.
+fn head_of(store: &Path) -> (u64, serde_json::Value) {
+    let mut reopened = FileCommitStore::new(RealFs, store.to_path_buf());
+    let OpenOutcome::At(head) = reopened.open().expect("the store opens").outcome else {
+        panic!("a head");
+    };
+    let names = head.segments.get("world_names").expect("a names segment");
+    (
+        head.commit.get(),
+        serde_json::from_slice(names).expect("json"),
+    )
+}
+
 /// F2 (#1957, the world's part): a host killed after it answered a change of the world, started
-/// again over the same store, serves the same world, and its first commit goes on from the head.
+/// again over the same store, serves the same world; a transfer it answered is not done twice when
+/// the same operation is sent again; and the second process's own commit is the head's child.
 #[test]
-fn a_restart_over_a_saved_head_serves_the_world_that_was_answered_before_the_kill() {
+fn a_restart_over_a_saved_head_serves_the_world_and_never_repeats_a_transfer_it_answered() {
     let directory = tempfile::TempDir::new().expect("a directory");
     let (store, scratch) = paths(directory.path());
+    let transfer = r#"{"from":"hero","to":"stash","item":"rope","count":1,"operation":"op-1"}"#;
     {
         let mut first = Host::start(&store, &scratch);
         let address = first.address();
@@ -277,23 +292,50 @@ fn a_restart_over_a_saved_head_serves_the_world_that_was_answered_before_the_kil
         let (status, body) =
             post(&address, "/dev/world/names", r#"{"name":"Mara"}"#).expect("an answer");
         assert_eq!((status, body.contains("Mara")), (200, true), "{body}");
-        let seed = r#"{"owner":"hero","kind":"character","items":[{"id":"rope","name":"rope",
-            "look":"a rope","count":3}]}"#;
-        let (status, body) = post(&address, "/dev/world/inventory/set", seed).expect("an answer");
+        for (owner, count) in [("hero", 2), ("stash", 0)] {
+            let seed = format!(
+                r#"{{"owner":"{owner}","kind":"character","items":[{{"id":"rope","name":"rope",
+                "look":"a rope","count":{count}}}]}}"#
+            );
+            let (status, body) =
+                post(&address, "/dev/world/inventory/set", &seed).expect("an answer");
+            assert_eq!(status, 200, "{body}");
+        }
+        let (status, body) =
+            post(&address, "/dev/world/inventory/transfer", transfer).expect("an answer");
         assert_eq!(status, 200, "{body}");
         let _ = first.child.kill();
         let _ = first.child.wait();
     }
+    let (first_commit, _) = head_of(&store);
     let mut host = Host::start(&store, &scratch);
     let address = host.address();
 
     let (status, names) = get(&address, "/dev/world/names").expect("an answer");
     assert_eq!(status, 200);
     assert!(names.contains("Mara"), "the name given is back: {names:?}");
-    let (status, owner) =
-        get(&address, "/dev/world/inventory/owner?owner=hero").expect("an answer");
-    assert_eq!(status, 200);
-    assert!(owner.contains("rope"), "the bag is back: {owner}");
+    let counts = |address: &str| {
+        let rope = |owner: &str| {
+            let path = format!("/dev/world/inventory/owner?owner={owner}");
+            let (status, body) = get(address, &path).expect("an answer");
+            assert_eq!(status, 200, "{body}");
+            let view: serde_json::Value = serde_json::from_str(&body).expect("json");
+            view["value"]["inventory"]["items"][0]["count"]
+                .as_u64()
+                .expect("a count")
+        };
+        (rope("hero"), rope("stash"))
+    };
+    assert_eq!(
+        counts(&address),
+        (1, 1),
+        "the transfer that was answered is back"
+    );
+    // The same operation sent again after the restart is answered as it was and moves nothing.
+    let (status, body) =
+        post(&address, "/dev/world/inventory/transfer", transfer).expect("an answer");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(counts(&address), (1, 1), "no second rope moved");
     let (status, _) = post(&address, "/dev/world/names", r#"{"name":"Aldric"}"#).expect("answer");
     assert_eq!(
         status, 200,
@@ -301,14 +343,15 @@ fn a_restart_over_a_saved_head_serves_the_world_that_was_answered_before_the_kil
     );
     let _ = host.child.kill();
     let _ = host.child.wait();
-    let mut reopened = FileCommitStore::new(RealFs, store);
-    let OpenOutcome::At(head) = reopened.open().expect("the store reopens").outcome else {
-        panic!("a head");
-    };
+
+    let (last_commit, names) = head_of(&store);
     assert!(
-        head.commit.get() >= 3,
-        "the head is the restarted run's commit"
+        last_commit > first_commit,
+        "the second process's commit {last_commit} follows the first's {first_commit}"
     );
+    let names = names["names"].as_array().expect("names");
+    assert!(names.iter().any(|name| name == "Aldric"), "{names:?}");
+    assert!(names.iter().any(|name| name == "Mara"), "{names:?}");
 }
 
 #[test]

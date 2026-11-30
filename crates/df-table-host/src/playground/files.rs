@@ -43,8 +43,15 @@ use crate::state::AppState;
 const INDEX_FILE: &str = "index.html";
 #[cfg(feature = "dev-surfaces")]
 const THEME_FILE: &str = "theme.css";
-/// Where the world bible is under the assets until `with_world_bible` says otherwise.
-const WORLD_BIBLE_DEFAULT: &str = "world/bible.json";
+/// The content manifest of the assets: which file is each piece of content, by id.
+const CONTENT_MANIFEST: &str = "content.json";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContentManifest {
+    #[serde(default)]
+    world_bible: Option<String>,
+}
 pub(super) const FIXTURE_DIRECTORY: &str = "fixtures";
 pub(super) const FIXTURE_EXTENSIONS: [&str; 1] = ["json"];
 const DICE_DIRECTORY: &str = "dice";
@@ -66,9 +73,9 @@ pub(super) use self::served::{dice, fixture, package_file, page, theme};
 pub struct PlaygroundFiles {
     assets: PathBuf,
     package: PathBuf,
-    /// The world bible: the designer's file the host reads fresh and never writes. Where it is
-    /// is this entry's, set with the files (`with_world_bible`), not a path any reader builds.
-    world_bible: PathBuf,
+    /// The world bible's file when the host is told where it is (`with_world_bible`); otherwise
+    /// the content manifest of the assets says (`world_bible`).
+    world_bible: Option<PathBuf>,
     /// The verified release package the production host serves its client files and fixtures
     /// from, held in memory (`package::load_package`); none until it is loaded.
     #[cfg(not(feature = "dev-surfaces"))]
@@ -80,7 +87,7 @@ impl PlaygroundFiles {
     /// package in `package`. The production host serves neither directory: see `with_package`.
     pub fn new(assets: PathBuf, package: PathBuf) -> Self {
         Self {
-            world_bible: assets.join(WORLD_BIBLE_DEFAULT),
+            world_bible: None,
             assets,
             package,
             #[cfg(not(feature = "dev-surfaces"))]
@@ -91,14 +98,38 @@ impl PlaygroundFiles {
     /// The same files, with the world bible read from `file`.
     pub fn with_world_bible(self, file: PathBuf) -> Self {
         Self {
-            world_bible: file,
+            world_bible: Some(file),
             ..self
         }
     }
 
-    /// The world bible file.
-    pub fn world_bible(&self) -> &Path {
-        &self.world_bible
+    /// The world bible file: the one the host was told (`with_world_bible`), else the one the
+    /// content manifest of the assets (`content.json`, `{"world_bible": "<path under the assets>"}`)
+    /// names. None when there is no manifest or it names none (the bible is then empty); a
+    /// manifest that is not one, or an entry that leaves the assets, is `InvalidData`. Blocks on
+    /// the manifest, so callers run it off the async workers.
+    pub fn world_bible(&self) -> Result<Option<PathBuf>, ErrorKind> {
+        if let Some(file) = &self.world_bible {
+            return Ok(Some(file.clone()));
+        }
+        let text = match std::fs::read_to_string(self.assets.join(CONTENT_MANIFEST)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.kind()),
+        };
+        let manifest: ContentManifest =
+            serde_json::from_str(&text).map_err(|_| ErrorKind::InvalidData)?;
+        let Some(entry) = manifest.world_bible else {
+            return Ok(None);
+        };
+        let relative = Path::new(&entry);
+        let stays_inside = relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !stays_inside {
+            return Err(ErrorKind::InvalidData);
+        }
+        Ok(Some(self.assets.join(relative)))
     }
 
     /// The same files, serving the client files and fixtures of `package` to the player listener

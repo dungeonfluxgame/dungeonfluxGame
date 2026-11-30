@@ -265,7 +265,7 @@
                     "id": "apple",
                     "look": "Apple",
                     "name": "Apple",
-                    "price_cp": 100,
+                    "price_cp": 2,
                     "use": "consumed"
                   }
                 ]
@@ -316,48 +316,6 @@
       "disposition": "compare",
       "ads": [],
       "judges": {
-        "persona_deal": [
-          {
-            "because": "the fixture's reading",
-            "claims_exchange": false,
-            "gets": [
-              {
-                "count": 1,
-                "item": "apple"
-              }
-            ],
-            "gets_coins": [],
-            "gives": [],
-            "gives_coins": [
-              {
-                "amount": 1,
-                "coin": "gp"
-              }
-            ],
-            "state": "offer",
-            "with": "person-1"
-          },
-          {
-            "because": "the fixture's reading",
-            "claims_exchange": true,
-            "gets": [
-              {
-                "count": 1,
-                "item": "apple"
-              }
-            ],
-            "gets_coins": [],
-            "gives": [],
-            "gives_coins": [
-              {
-                "amount": 1,
-                "coin": "gp"
-              }
-            ],
-            "state": "accept",
-            "with": "person-1"
-          }
-        ],
         "player_intent": [
           {
             "addressees": [],
@@ -658,48 +616,6 @@
       "disposition": "compare",
       "ads": [],
       "judges": {
-        "persona_deal": [
-          {
-            "because": "the fixture's reading",
-            "claims_exchange": false,
-            "gets": [
-              {
-                "count": 1,
-                "item": "apple"
-              }
-            ],
-            "gets_coins": [],
-            "gives": [],
-            "gives_coins": [
-              {
-                "amount": 1,
-                "coin": "gp"
-              }
-            ],
-            "state": "offer",
-            "with": "person-1"
-          },
-          {
-            "because": "the fixture's reading",
-            "claims_exchange": true,
-            "gets": [
-              {
-                "count": 1,
-                "item": "apple"
-              }
-            ],
-            "gets_coins": [],
-            "gives": [],
-            "gives_coins": [
-              {
-                "amount": 1,
-                "coin": "gp"
-              }
-            ],
-            "state": "accept",
-            "with": "person-1"
-          }
-        ],
         "player_intent": [
           {
             "addressees": [],
@@ -1049,48 +965,6 @@
       "disposition": "compare",
       "ads": [],
       "judges": {
-        "persona_deal": [
-          {
-            "because": "the fixture's reading",
-            "claims_exchange": false,
-            "gets": [
-              {
-                "count": 1,
-                "item": "rope"
-              }
-            ],
-            "gets_coins": [],
-            "gives": [],
-            "gives_coins": [
-              {
-                "amount": 1,
-                "coin": "gp"
-              }
-            ],
-            "state": "offer",
-            "with": "person-1"
-          },
-          {
-            "because": "the fixture's reading",
-            "claims_exchange": true,
-            "gets": [
-              {
-                "count": 1,
-                "item": "rope"
-              }
-            ],
-            "gets_coins": [],
-            "gives": [],
-            "gives_coins": [
-              {
-                "amount": 1,
-                "coin": "gp"
-              }
-            ],
-            "state": "accept",
-            "with": "person-1"
-          }
-        ],
         "player_intent": [
           {
             "addressees": [],

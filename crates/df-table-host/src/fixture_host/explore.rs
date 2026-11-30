@@ -290,6 +290,7 @@ fn attack() -> Value {
         "target_creature": "commoner", "reason": "uncertain_with_consequence"
     })
 }
+
 /// A script under construction: the actions so far and the place the hero stands in.
 struct Builder {
     id: &'static str,
@@ -377,11 +378,14 @@ impl Builder {
         );
         self.push(text, &reading, Handler::Move, judges);
     }
+
     /// Goes back to place number `index` of those gone to: shown as it was left, nothing
     /// designed again.
     fn back(&mut self, text: &str, index: usize) {
         let mut reading = Reading::of("move");
-        reading.revisit = Some(json!({"$fact": format!("/context/visited/{index}/id")}));
+        // The host lists the place the day opened on before the places designed in play.
+        let listed = index + 1;
+        reading.revisit = Some(json!({"$fact": format!("/context/visited/{listed}/id")}));
         self.push(text, &reading, Handler::Move, BTreeMap::new());
         self.at = self.visited.get(index).copied().or(self.at);
     }
@@ -473,7 +477,7 @@ impl Builder {
     }
 }
 
-/// R1: look, talk, ask, clarify and done lines from the first town.
+/// R1: twenty look, talk, ask, clarify and done lines, in the first town.
 fn r1() -> Script {
     let mut script = Builder::new("R1", 0);
     script.go("I head into town.", "town");
@@ -486,6 +490,14 @@ fn r1() -> Script {
     script.say("Is it a busy day for you?", false);
     script.ask("Is there anything dangerous about this square?");
     script.look("I look at the well again.", 0);
+    script.say("Do you know a place to rest?", false);
+    script.ask("Who lives around here?");
+    script.say("And where does the road go?", false);
+    script.look("I look over the notice board once more.", 1);
+    script.clarify("Show me the other one.", "The well or the notice board?");
+    script.look("The well.", 0);
+    script.say("I have been on the road a long while.", false);
+    script.ask("What time of day is it?");
     script.say("Have a good day.", false);
     script.done()
 }
@@ -542,6 +554,7 @@ fn r5() -> Script {
     script.ask("What can I see from here?");
     script.done()
 }
+
 /// The numbers of the seeded list: a splitmix generator, so the list is the same everywhere.
 struct Rng(u64);
 
@@ -644,6 +657,7 @@ fn r4() -> Script {
     script.back("Back to the town square.", 0);
     script.done()
 }
+
 /// Every baseline of the explore scenario.
 pub fn scripts() -> Vec<Script> {
     vec![r1(), r2(), r3(), r4(), r5(), j3(J3_SEED)]

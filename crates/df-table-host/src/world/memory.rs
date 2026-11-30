@@ -37,6 +37,8 @@
 pub mod cli;
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) mod cli;
+#[cfg(test)]
+mod compose_tests;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")

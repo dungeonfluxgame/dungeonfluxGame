@@ -17,8 +17,8 @@ use axum::routing::{get, post};
 use serde::Serialize;
 
 use super::operations::{
-    Paths, capture, delete, get as get_memory, history, inspect, keep_members, list, list_owners,
-    prepare_compose, put, references,
+    Paths, capture, delete, get as get_memory, history, inspect, list, list_owners,
+    prepare_compose, publish_sheet, put, references,
 };
 use super::request::{
     CaptureRequest, ComposeRequest, Composed, DeleteRequest, GetQuery, HistoryQuery, InspectQuery,
@@ -68,6 +68,12 @@ fn answer<T: Serialize>(app: &AppState, verb: &str, result: Result<T, MemoryErro
         record_refused(app, verb, error);
     }
     reply::<T, MemoryError>(result)
+}
+
+/// A number no other pending sheet of this process has had.
+fn next_pending() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(super) fn paths(app: &AppState) -> Paths {
@@ -190,13 +196,16 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
             MemoryError::Stopped,
         )
         .await?;
-        store_bytes(media, &format!("{}.png", prepared.name), &prepared.sheet)
+        // The picture is stored under a name of its own and renamed into place only once the
+        // sheet is committed, so a compose that loses never replaces the winner's picture.
+        let pending = format!("{}-pending-{}.png", prepared.name, next_pending());
+        store_bytes(media.clone(), &pending, &prepared.sheet)
             .await
             .map_err(|failure| MemoryError::PictureNotStored {
                 detail: failure.to_string(),
             })?;
         run_blocking(
-            move || keep_members(&book, &prepared).map(|()| prepared),
+            move || publish_sheet(&media, &book, prepared, &pending),
             MemoryError::Stopped,
         )
         .await

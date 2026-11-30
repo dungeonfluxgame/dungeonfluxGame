@@ -4,7 +4,7 @@ use super::fixtures::{Harness, Reply};
 
 const SHELL_MARKER: &str = "<div id=\"app\">";
 const EXPECTED_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
-    style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; \
+    style-src 'self'; font-src 'self'; \
     img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; \
     form-action 'self' https://accounts.google.com";
 

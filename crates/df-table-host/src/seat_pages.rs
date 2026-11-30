@@ -865,12 +865,7 @@ pub(crate) async fn bag_act(
                 // The seat's claim is made before the work and checked again where the change is
                 // committed; the commit waits on the owner, so it runs off the async workers.
                 let claim = match state.engine() {
-                    Ok(engine) => Some(
-                        engine
-                            .seat_claim(seat)
-                            .await
-                            .map_err(SeatError::from)?,
-                    ),
+                    Ok(engine) => Some(engine.seat_claim(seat).await.map_err(SeatError::from)?),
                     Err(_) => None,
                 };
                 let (writer, owner, item_id) = (Arc::clone(state), hero.clone(), item.id.clone());

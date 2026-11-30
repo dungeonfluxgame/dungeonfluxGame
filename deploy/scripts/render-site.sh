@@ -295,7 +295,7 @@ find "$site_dir" -type f \( -name '*.html' -o -name '*.webmanifest' \) -print0 |
 # Every path the assets file names must exist in the published tree.
 while IFS= read -r asset_path; do
   [[ -e "$site_dir$asset_path" ]] || fail "the site assets file names a missing file: $asset_path"
-done < <(perl -MJSON::PP -e 'local $/; open my $h, "<", $ARGV[0] or die; print "$_\n" for sort values %{ decode_json(<$h>)->{assets} };' "$assets_file")
+done < <(perl -MJSON::PP -e 'local $/; open my $h, "<", $ARGV[0] or die; my $site = decode_json(<$h>); my $css = $site->{fonts}{stylesheet} // ""; print "$_\n" for sort(values %{ $site->{assets} }), ($css =~ m{^/} ? $css : ());' "$assets_file")
 
 mkdir -p "$site_dir/.well-known"
 printf 'Contact: mailto:%s\n' "${values[DF_SECURITY_EMAIL]}" > "$site_dir/.well-known/security.txt"

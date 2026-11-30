@@ -135,6 +135,13 @@ pub async fn start(files: &[(&str, &str)]) -> Running {
         playground.path().join("assets"),
         playground.path().join("pkg"),
     );
+    // The content manifest the host looks the world bible up in, as the shipped assets have it.
+    std::fs::create_dir_all(playground.path().join("assets")).expect("makes the assets");
+    std::fs::write(
+        playground.path().join("assets").join("content.json"),
+        r#"{"world_bible": "world/bible.json"}"#,
+    )
+    .expect("writes the content manifest");
     let state = Arc::new(AppState::new(
         Canvas::new(registry),
         sink,

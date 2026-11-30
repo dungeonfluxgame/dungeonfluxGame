@@ -695,6 +695,7 @@ fn eight_seats_buying_the_last_plate_armor_at_once_leave_exactly_one_buyer() {
                 scope.spawn(move || {
                     buy(
                         book,
+                        None,
                         (&format!("hero-{seat}"), "outfitter"),
                         ("plate-armor", 1),
                         ROOMY,

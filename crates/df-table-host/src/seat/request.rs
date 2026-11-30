@@ -479,7 +479,12 @@ impl RouteError for SeatActionError {
             Self::Roll(_) => StatusCode::CONFLICT,
             // The rules refused the cast as the hero stands now.
             Self::Cast(_) => StatusCode::CONFLICT,
-            // The purchase does not stand as the bag, the purse and the shop are now.
+            // A table that could not save the purchase is unavailable for it and the phone may
+            // send it again (503); any other refusal is the purchase not standing as the bag, the
+            // purse and the shop are now (409).
+            Self::Buy(refusal) if refusal.error == PagesErrorKind::StoreUnavailable => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::Buy(_) => StatusCode::CONFLICT,
         }
     }

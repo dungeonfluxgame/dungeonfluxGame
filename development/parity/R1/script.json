@@ -265,7 +265,7 @@
                     "id": "apple",
                     "look": "Apple",
                     "name": "Apple",
-                    "price_cp": 100,
+                    "price_cp": 2,
                     "use": "consumed"
                   }
                 ]
@@ -777,6 +777,425 @@
       "seat": 1,
       "input": {
         "input": "line",
+        "text": "Do you know a place to rest?",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "talk",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "talk",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": "Do you know a place to rest?",
+            "target": "vendor_ines",
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 12,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "Who lives around here?",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "ask",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "ask",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 13,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "And where does the road go?",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "talk",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "talk",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": "And where does the road go?",
+            "target": "vendor_ines",
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 14,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I look over the notice board once more.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "look",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "look",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": "notice-board",
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 15,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "Show me the other one.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "clarify",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [
+              "well",
+              "notice-board"
+            ],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "clarify",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": "The well or the notice board?",
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 16,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "The well.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "look",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "look",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": "well",
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 17,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "I have been on the road a long while.",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "talk",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "talk",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": "I have been on the road a long while.",
+            "target": "vendor_ines",
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 18,
+      "seat": 1,
+      "input": {
+        "input": "line",
+        "text": "What time of day is it?",
+        "card": null
+      },
+      "follow_ups": [],
+      "intends": "ask",
+      "hostile": false,
+      "end_stub": false,
+      "disposition": "compare",
+      "ads": [],
+      "judges": {
+        "player_intent": [
+          {
+            "addressees": [],
+            "affects": null,
+            "away": false,
+            "because": "the fixture's reading",
+            "candidates": [],
+            "committed": true,
+            "continue": false,
+            "depends": false,
+            "direction": null,
+            "distance": null,
+            "enter": null,
+            "intent": "ask",
+            "into": false,
+            "meaningful": true,
+            "named": null,
+            "named_id": null,
+            "noun": null,
+            "pace": null,
+            "pose": null,
+            "question": null,
+            "reads": false,
+            "renamed": null,
+            "revisit": null,
+            "sets": null,
+            "spoken": null,
+            "target": null,
+            "target_is_named": false,
+            "then": [],
+            "toward": null,
+            "way": null,
+            "words": null
+          }
+        ]
+      }
+    },
+    {
+      "n": 19,
+      "seat": 1,
+      "input": {
+        "input": "line",
         "text": "Have a good day.",
         "card": null
       },
@@ -825,7 +1244,7 @@
       }
     },
     {
-      "n": 12,
+      "n": 20,
       "seat": 1,
       "input": {
         "input": "line",

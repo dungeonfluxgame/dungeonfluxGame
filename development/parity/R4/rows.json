@@ -51,10 +51,12 @@
       ]
     ],
     "notice": null,
-    "sights": [],
+    "sights": [
+      "A lane of shuttered shops."
+    ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 25980,
+    "timing_ms": 27336,
     "picture": null
   },
   {
@@ -109,13 +111,10 @@
       ]
     ],
     "notice": null,
-    "sights": [
-      "A busy gate.",
-      "A lane of shuttered shops."
-    ],
+    "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 40828,
+    "timing_ms": 21063,
     "picture": null
   },
   {
@@ -173,7 +172,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 31303,
+    "timing_ms": 24962,
     "picture": null
   },
   {
@@ -214,18 +213,24 @@
       "words": null
     },
     "handler": "move",
-    "place": "#2",
+    "place": "#4",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
     "roll": [],
-    "speech": [],
-    "visibility": [],
-    "notice": "The way there didn't open this time. Try again.",
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 19152,
+    "timing_ms": 20783,
     "picture": null
   },
   {
@@ -285,7 +290,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 17626,
+    "timing_ms": 17743,
     "picture": null
   },
   {
@@ -318,7 +323,7 @@
       "revisit": null,
       "sets": null,
       "spoken": "Show me what rope you sell.",
-      "target": "#4",
+      "target": "#5",
       "target_is_named": false,
       "then": [],
       "toward": null,
@@ -337,7 +342,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 10448,
+    "timing_ms": 9359,
     "picture": null
   },
   {
@@ -380,7 +385,7 @@
       "words": null
     },
     "handler": "move",
-    "place": "#5",
+    "place": "#6",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
@@ -397,7 +402,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 15357,
+    "timing_ms": 13383,
     "picture": null
   },
   {
@@ -438,7 +443,7 @@
       "words": null
     },
     "handler": "ask",
-    "place": "#5",
+    "place": "#6",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
@@ -455,7 +460,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 14756,
+    "timing_ms": 12610,
     "picture": null
   },
   {
@@ -496,7 +501,7 @@
       "words": null
     },
     "handler": "move",
-    "place": "#5",
+    "place": "#6",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
@@ -507,7 +512,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 16313,
+    "timing_ms": 13292,
     "picture": null
   },
   {
@@ -567,7 +572,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 17311,
+    "timing_ms": 15456,
     "picture": null
   },
   {
@@ -619,7 +624,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 18887,
+    "timing_ms": 12737,
     "picture": null
   }
 ]

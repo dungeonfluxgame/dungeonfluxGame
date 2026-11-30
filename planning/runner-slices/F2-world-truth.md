@@ -91,3 +91,27 @@ and committed. The designer's `world/bible.json` stays a file (read fresh, never
 - **Live check (not done: subagents start no servers).** On the dev host (`development/playground.sh serve`): buy from
   two phones at once (one buys, one is refused), hold a seat then buy (refused, the TV unchanged), restart the host
   and see the bag, the quest board and the names unchanged, and open the Shop page while another phone buys.
+
+## 6. Round 3: operations, status, and what a production owner needs
+
+- **Operations.** A world-changing route carries an operation id (`transfer`: `operation`; the phone's Buy: `seat-<seat>-said-<said>`).
+  The id and the first answer are in the same committed delta as the change (`operations` of the `world_inventory` segment,
+  newest 4,096), so a repeat after a kill is answered and moves nothing. Quest completion and gallery keeps are single deltas
+  and need no id; the HTTP routes other than transfer and the phone's Bag use/drop do not carry one yet.
+- **Status.** A Buy the table could not save is `PagesErrorKind::StoreUnavailable`, HTTP 503 with `Retry-After: 2`; 409 stays
+  for a purchase that does not stand.
+- **Gallery** pictures are written as `<name>-pending-<n>.png` and renamed into place after the sidecar commit; a loser deletes its own.
+- **Naming** refuses (`name_not_judged`, `name_taken`) instead of publishing on an invalid or exhausted judgement.
+- **World bible** is the `world_bible` entry of `assets/playground/content.json` (or `--world-bible`).
+
+**Composing a production owner (the next slice).** The production `df-table serve` starts no engine, so `WorldBook::new()`
+refuses every change (`Unavailable`, 503 on the phone). It needs: (1) a campaign store directory in `ServeOptions` that is
+not `dev-surfaces`-only, opened as `start_file_engine` does (`OpenedStore::open` off the async workers within
+`STORE_OPEN_DEADLINE_MS`, a typed `ServeError::Engine` refusal, exit 66/67/69/70/73); (2) production adapters in place of
+`start_dev_engine`'s `DevClock`, `DevNarrator`, `DevKnowledge`, `ChaosInterpreter` and scripted dice (`EngineHandle::start_with_extras`
+takes them as `Adapters`); (3) `Extras::with_world(state.world_book().clone())`, `state.set_engine`, and the watch on `ended`
+that exits the host; (4) the campaign scope: the store directory is `<table_data_root>/<campaign>/store/` and the persona
+library the resident judge reads names from must be that campaign's, not the shared assets (#1938); (5) the production
+surface allowlist (`development/production-routes.json`) naming which world routes exist (none today) and a
+`production_surface` test that the dev-only `/dev/world/*` routes stay absent; (6) table restore (#1957's rest) so a restart
+also finds the table. Until then the world is durable only on the dev host with `--engine-store`.

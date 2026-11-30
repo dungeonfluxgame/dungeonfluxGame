@@ -35,3 +35,15 @@ pub struct BarrierEvent {
     #[serde(flatten)]
     pub barrier: Barrier,
 }
+
+impl Barrier {
+    /// The event's name, for the audit line.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::AskSet { .. } => "ask_set",
+            Self::LineTaken { .. } => "line_taken",
+            Self::Notice { .. } => "notice",
+            Self::PositionShown { .. } => "position_shown",
+        }
+    }
+}

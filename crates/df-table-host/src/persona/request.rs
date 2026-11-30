@@ -793,6 +793,12 @@ pub enum PersonaError {
     AnswerRefused { replayed: bool, cause: AnswerError },
     /// The text-service operation key is not valid.
     InvalidOperationKey,
+    /// The name of the persona could not be judged (the judge gave no valid answer within its
+    /// tries), so no name is established and the character keeps its placeholder.
+    NameNotJudged,
+    /// Every persona written for the character took a name another character has, as the judge
+    /// read them: no name is established and the character keeps its placeholder.
+    NameTaken,
     /// A line to show or voice has no words (`persona narrate`).
     EmptyLine,
     /// The model name is not usable.
@@ -865,6 +871,8 @@ impl PersonaError {
             Self::GuidanceInvalid { .. } => "guidance_invalid",
             Self::GuidanceUnwritable { .. } => "guidance_unwritable",
             Self::Stopped => "stopped",
+            Self::NameNotJudged => "name_not_judged",
+            Self::NameTaken => "name_taken",
         }
     }
 }
@@ -979,6 +987,11 @@ impl fmt::Display for PersonaError {
                 "the story guidance {id:?} was given could not be kept or forgotten: {cause}"
             ),
             Self::Stopped => formatter.write_str("the persona task stopped without an answer"),
+            Self::NameNotJudged => formatter.write_str(
+                "the name could not be judged, so none is established and the placeholder stays",
+            ),
+            Self::NameTaken => formatter
+                .write_str("every name written was another character's, so none is established"),
         }
     }
 }
@@ -1039,7 +1052,10 @@ impl RouteError for PersonaError {
             Self::Shown { cause } => cause.status(),
             Self::UnknownPersona { .. } => StatusCode::NOT_FOUND,
             Self::TextServiceMissing { .. } => StatusCode::SERVICE_UNAVAILABLE,
-            Self::TextService { .. } | Self::AnswerRefused { .. } => StatusCode::BAD_GATEWAY,
+            Self::TextService { .. } | Self::AnswerRefused { .. } | Self::NameNotJudged => {
+                StatusCode::BAD_GATEWAY
+            }
+            Self::NameTaken => StatusCode::UNPROCESSABLE_ENTITY,
             Self::FolderUnreadable { .. }
             | Self::Unreadable { .. }
             | Self::StoredInvalid { .. }

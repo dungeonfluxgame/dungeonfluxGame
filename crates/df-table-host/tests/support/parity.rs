@@ -808,7 +808,6 @@ pub fn taped_answer(directory: &Path, row: u64, kind: &str) -> Value {
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str::<TapeEntry>(line).ok())
-        .filter(|entry| entry.row == row && entry.kind == kind)
-        .next_back()
+        .rfind(|entry| entry.row == row && entry.kind == kind)
         .map_or(Value::Null, |entry| entry.answer)
 }

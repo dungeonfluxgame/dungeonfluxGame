@@ -51,13 +51,10 @@
       ]
     ],
     "notice": null,
-    "sights": [
-      "A busy gate.",
-      "A lane of shuttered shops."
-    ],
+    "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 35140,
+    "timing_ms": 19782,
     "picture": null
   },
   {
@@ -115,7 +112,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 28212,
+    "timing_ms": 25279,
     "picture": null
   },
   {
@@ -173,7 +170,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 28713,
+    "timing_ms": 27003,
     "picture": null
   },
   {
@@ -228,13 +225,10 @@
       ]
     ],
     "notice": null,
-    "sights": [
-      "A busy gate.",
-      "A lane of shuttered shops."
-    ],
+    "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 33985,
+    "timing_ms": 19930,
     "picture": null
   },
   {
@@ -292,7 +286,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 27654,
+    "timing_ms": 28691,
     "picture": null
   },
   {
@@ -350,7 +344,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 30392,
+    "timing_ms": 34110,
     "picture": null
   },
   {
@@ -391,76 +385,30 @@
       "words": null
     },
     "handler": "move",
-    "place": "#4",
+    "place": "#7",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
     "roll": [],
-    "speech": [],
-    "visibility": [],
-    "notice": "The way there didn't open this time. Try again.",
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 20270,
+    "timing_ms": 20672,
     "picture": null
   },
   {
     "n": 8,
     "seat": 1,
     "input": "I look closely at the old milestone.",
-    "intent": {
-      "addressees": [],
-      "affects": null,
-      "away": false,
-      "because": "the fixture's reading",
-      "candidates": [],
-      "committed": true,
-      "continue": false,
-      "depends": false,
-      "direction": null,
-      "distance": null,
-      "enter": null,
-      "intent": "look",
-      "into": false,
-      "meaningful": true,
-      "named": null,
-      "named_id": null,
-      "noun": null,
-      "pace": null,
-      "pose": null,
-      "question": null,
-      "reads": false,
-      "renamed": null,
-      "revisit": null,
-      "sets": null,
-      "spoken": null,
-      "target": "#7",
-      "target_is_named": false,
-      "then": [],
-      "toward": null,
-      "way": null,
-      "words": null
-    },
-    "handler": "none",
-    "place": "#4",
-    "inventory_delta": {},
-    "coin_delta": 0,
-    "thing_state_delta": {},
-    "roll": [],
-    "speech": [],
-    "visibility": [],
-    "notice": null,
-    "sights": [],
-    "stub": null,
-    "receipt": null,
-    "timing_ms": 11393,
-    "picture": null
-  },
-  {
-    "n": 9,
-    "seat": 1,
-    "input": "I look closely at the thorn hedge.",
     "intent": {
       "addressees": [],
       "affects": null,
@@ -494,19 +442,83 @@
       "way": null,
       "words": null
     },
-    "handler": "none",
-    "place": "#4",
+    "handler": "look",
+    "place": "#7",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
     "roll": [],
-    "speech": [],
-    "visibility": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
     "notice": null,
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 12339,
+    "timing_ms": 24632,
+    "picture": null
+  },
+  {
+    "n": 9,
+    "seat": 1,
+    "input": "I look closely at the thorn hedge.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "look",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#9",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "look",
+    "place": "#7",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 23647,
     "picture": null
   },
   {
@@ -547,7 +559,7 @@
       "words": null
     },
     "handler": "done",
-    "place": "#4",
+    "place": "#7",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
@@ -558,7 +570,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 16241,
+    "timing_ms": 11712,
     "picture": null
   }
 ]

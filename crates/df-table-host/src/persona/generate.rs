@@ -236,6 +236,9 @@ const NAME_ATTEMPTS: u32 = 3;
 
 const NAME_FIT_OUTPUT: &str = "name_fit";
 
+/// How many times the name-fit judge is asked for one name before the name is left unjudged.
+const NAME_JUDGE_TRIES: u32 = 3;
+
 /// What the name-fit judge answers when no name taken is the name.
 const NO_COLLISION: &str = "none";
 
@@ -277,9 +280,9 @@ async fn name_misfit(
     id: &PersonaId,
     name: &str,
     writing: Writing<'_>,
-) -> Option<String> {
+) -> NameCheck {
     if writing.names_taken.is_empty() && writing.as_painted.is_none() {
-        return None;
+        return NameCheck::Stands;
     }
     // The names taken are given to the judge with ids of their own, and the judge answers with
     // the id of the one that is the name (or none): the decision is the judge's, and code only
@@ -312,8 +315,14 @@ async fn name_misfit(
     let offered: Vec<String> = (0..taken.len())
         .map(|position| format!("taken-{position}"))
         .collect();
-    let read = match operation_key("name_fit") {
-        Ok(key) => route
+    // A judgement that fails or is malformed is not "no collision": the judge is asked again within
+    // its tries, and a name that no valid answer has judged is not established.
+    let mut read = None;
+    for _ in 0..NAME_JUDGE_TRIES {
+        let Ok(key) = operation_key("name_fit") else {
+            break;
+        };
+        let asked = route
             .ask(&key, &request, |answer| {
                 let field = |key: &str| answer.get(key).and_then(Value::as_str);
                 let collides = match field("collides_with") {
@@ -329,11 +338,12 @@ async fn name_misfit(
                     _ => Err("person_presents or name_suits is not on its list"),
                 }
             })
-            .await
-            .ok()
-            .map(|asked| asked.value),
-        Err(_) => None,
-    };
+            .await;
+        if let Ok(asked) = asked {
+            read = Some(asked.value);
+            break;
+        }
+    }
     let reused = read.is_some_and(|(_, _, collides)| collides);
     let word = |presents: Option<Presents>| match presents {
         Some(Presents::Man) => "man",
@@ -350,17 +360,37 @@ async fn name_misfit(
         word(read.map(|(_, suits, _)| suits)),
         !misfit
     ));
-    if reused {
-        return Some(format!(
-            "The name {name} is already another character's: give them a name of their own."
-        ));
+    if read.is_none() {
+        return NameCheck::Unjudged;
     }
-    misfit.then(|| {
-        format!(
-            "The name {name} does not fit the person as painted ({}): give them a name that does.",
-            writing.as_painted.unwrap_or_default()
-        )
-    })
+    if reused {
+        return NameCheck::Again {
+            why: format!(
+                "The name {name} is already another character's: give them a name of their own."
+            ),
+            collides: true,
+        };
+    }
+    if misfit {
+        return NameCheck::Again {
+            why: format!(
+                "The name {name} does not fit the person as painted ({}): give them one that does.",
+                writing.as_painted.unwrap_or_default()
+            ),
+            collides: false,
+        };
+    }
+    NameCheck::Stands
+}
+
+/// What the name-fit judge made of a name.
+enum NameCheck {
+    /// The name was judged and stands (or there was nothing to judge it against).
+    Stands,
+    /// The judge read the name as another character's or as not fitting the person as painted.
+    Again { why: String, collides: bool },
+    /// No valid judgement came within the tries: the name is not established.
+    Unjudged,
 }
 
 /// Writes the persona of the checked character `character` of `scene` (of no scene: told of no
@@ -481,14 +511,21 @@ async fn generate(
             .value;
         let name = summary_of(&persona).display_name;
         match name_misfit(app, &route, &id, &name, writing).await {
-            Some(why) if attempt < NAME_ATTEMPTS => {
+            NameCheck::Stands => break (persona, leak_suspect, started),
+            // Never canon on an answer that is not valid: nothing is stored and the character
+            // keeps the placeholder it had.
+            NameCheck::Unjudged => return Err(PersonaError::NameNotJudged),
+            NameCheck::Again { why, .. } if attempt < NAME_ATTEMPTS => {
                 attempt += 1;
                 hint = Some(match &hint {
                     Some(hint) => format!("{hint} {why}"),
                     None => why,
                 });
             }
-            _ => break (persona, leak_suspect, started),
+            // Every try took a name another character has: a duplicate is never published.
+            NameCheck::Again { collides: true, .. } => return Err(PersonaError::NameTaken),
+            // A name that only suits the picture poorly stands after the last try.
+            NameCheck::Again { .. } => break (persona, leak_suspect, started),
         }
     };
     let overwrite = writing.overwrite;

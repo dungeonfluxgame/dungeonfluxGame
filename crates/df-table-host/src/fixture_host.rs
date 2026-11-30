@@ -303,20 +303,26 @@ impl FixtureHost {
 
     /// Notes that `barrier` happened.
     pub fn note(&self, barrier: Barrier, at_ms: u64) {
-        {
+        let line = {
             let mut state = self.locked();
             if state.barriers.len() >= MAXIMUM_BARRIER_EVENTS {
                 return;
             }
             let seq = state.barriers.len() as u64 + 1;
             let row = state.row;
+            let line = format!(
+                "FIXTURE barrier seq={seq} row={row} barrier={}",
+                barrier.key()
+            );
             state.barriers.push(BarrierEvent {
                 seq,
                 at_ms,
                 row,
                 barrier,
             });
-        }
+            line
+        };
+        audit(line);
         self.wake.notify_waiters();
     }
 
@@ -347,6 +353,29 @@ impl FixtureHost {
     /// when the baseline has none (a kind outside the tape, or a call it never made). The call is
     /// keyed and counted here.
     pub(crate) fn answer(&self, kind: &str, facts: &Value, schema: &Value) -> Answer {
+        let before = self.strays();
+        let answer = self.decide(kind, facts, schema);
+        let (row, misses, mismatches) = self.strays();
+        audit(format!(
+            "FIXTURE call kind={kind} row={row} outcome={}",
+            answer.key()
+        ));
+        if (misses, mismatches) != (before.1, before.2) {
+            audit(format!(
+                "FIXTURE stray kind={kind} row={row} misses={misses} mismatches={mismatches}"
+            ));
+        }
+        answer
+    }
+
+    /// The row now, and how many calls the tape has no answer for and how many it answers with other
+    /// facts.
+    fn strays(&self) -> (u64, usize, usize) {
+        let state = self.locked();
+        (state.row, state.misses.len(), state.mismatches.len())
+    }
+
+    fn decide(&self, kind: &str, facts: &Value, schema: &Value) -> Answer {
         let mut state = self.locked();
         state.answered = state.answered.saturating_add(1);
         if let Some(derived) = derive::derived(kind, facts) {
@@ -481,10 +510,17 @@ impl FixtureHost {
                 };
                 append(&self.directory, ROLLS_FILE, &line).ok()?;
                 state.rolls.insert((row, occurrence), bits);
+                audit(format!(
+                    "FIXTURE roll row={row} occurrence={occurrence} mode=record"
+                ));
                 Some(bits)
             }
             Mode::Replay => {
                 let found = state.rolls.get(&(row, occurrence)).copied();
+                audit(format!(
+                    "FIXTURE roll row={row} occurrence={occurrence} mode=replay found={}",
+                    found.is_some()
+                ));
                 if found.is_none() {
                     state.missed_rolls.push((row, occurrence));
                 }
@@ -601,6 +637,14 @@ pub(crate) fn note_roll(draws: &[crate::adapters::dev_check::ReportedDraw]) {
     }
 }
 
+/// The audit area of the fixture host's lines (FIXTURE call, FIXTURE barrier, FIXTURE roll).
+const AREA: &str = "FIXTURE";
+
+/// Records one line through the shared audit path.
+fn audit(line: String) {
+    df_observe::record_audit_line(AREA, line);
+}
+
 /// Notes `barrier` at the installed fixture host, when there is one. The seams call this and
 /// nothing else.
 pub(crate) fn note(barrier: Barrier) {
@@ -611,3 +655,15 @@ pub(crate) fn note(barrier: Barrier) {
 
 #[cfg(test)]
 mod fixture_host_tests;
+
+impl Answer {
+    /// How the call was answered, for the audit line.
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Said(_) => "said",
+            Self::Exhausted => "exhausted",
+            Self::Filled(_) => "filled",
+            Self::Failed => "failed",
+        }
+    }
+}

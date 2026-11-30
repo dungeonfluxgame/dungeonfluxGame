@@ -8,7 +8,7 @@ use super::request::{Changed, InventoryError, InventoryView, SetRequest};
 use super::request::{
     History, HistoryEntry, HistoryQuery, OwnerList, PriceRequest, Priced, TransferRequest,
 };
-use super::store::{read_index, read_inventory, transact};
+use super::store::{Once, read_index, read_inventory, transact, transact_once};
 use super::transfer;
 use super::{
     Inventory, InventoryApplied, InventoryChange, ItemCount, OwnerKind, apply_changes, check_owner,
@@ -234,7 +234,7 @@ pub(super) fn price(book: &WorldBook, request: &PriceRequest) -> Result<Priced, 
 pub(super) fn move_between(
     book: &WorldBook,
     request: &TransferRequest,
-) -> Result<Changed, InventoryError> {
+) -> Result<Once<Changed>, InventoryError> {
     check_owner(&request.from)?;
     check_owner(&request.to)?;
     if request.from == request.to {
@@ -242,29 +242,34 @@ pub(super) fn move_between(
             owner: request.from.clone(),
         });
     }
-    transact(book, &[&request.from, &request.to], |stored| {
-        let mut stored = stored.into_iter();
-        let (from, to) = (stored.next().flatten(), stored.next().flatten());
-        let from = from.ok_or_else(|| InventoryError::UnknownOwner {
-            owner: request.from.clone(),
-        })?;
-        let to = to.ok_or_else(|| InventoryError::UnknownOwner {
-            owner: request.to.clone(),
-        })?;
-        let (from_after, to_after, applied) = transfer(
-            &from,
-            &to,
-            (request.item.as_str(), request.count),
-            &request.why,
-        )?;
-        Ok((
-            vec![from_after.clone(), to_after.clone()],
-            Changed {
-                applied,
-                owners: vec![view_of(from_after), view_of(to_after)],
-            },
-        ))
-    })
+    transact_once(
+        book,
+        request.operation.as_deref(),
+        &[&request.from, &request.to],
+        |stored| {
+            let mut stored = stored.into_iter();
+            let (from, to) = (stored.next().flatten(), stored.next().flatten());
+            let from = from.ok_or_else(|| InventoryError::UnknownOwner {
+                owner: request.from.clone(),
+            })?;
+            let to = to.ok_or_else(|| InventoryError::UnknownOwner {
+                owner: request.to.clone(),
+            })?;
+            let (from_after, to_after, applied) = transfer(
+                &from,
+                &to,
+                (request.item.as_str(), request.count),
+                &request.why,
+            )?;
+            Ok((
+                vec![from_after.clone(), to_after.clone()],
+                Changed {
+                    applied,
+                    owners: vec![view_of(from_after), view_of(to_after)],
+                },
+            ))
+        },
+    )
 }
 
 /// One side of a deal to settle: whose it is, what they hand over, and their carrying capacity
@@ -356,10 +361,11 @@ fn both(
 /// written, or neither.
 pub(super) fn buy(
     book: &WorldBook,
+    operation: Option<&str>,
     (buyer, shop): (&str, &str),
     (item, qty): (&str, u64),
     capacity: Weight,
-) -> Result<(Changed, Bought), InventoryError> {
+) -> Result<Once<(Changed, Bought)>, InventoryError> {
     check_owner(buyer)?;
     check_owner(shop)?;
     if buyer == shop {
@@ -367,7 +373,7 @@ pub(super) fn buy(
             owner: buyer.to_owned(),
         });
     }
-    transact(book, &[buyer, shop], |stored| {
+    transact_once(book, operation, &[buyer, shop], |stored| {
         let (buying, selling) = both(stored, buyer, shop)?;
         let (bought_into, sold_from, applied, bought) =
             purchase(&buying, &selling, (item, qty), capacity)?;

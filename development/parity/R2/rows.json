@@ -51,10 +51,12 @@
       ]
     ],
     "notice": null,
-    "sights": [],
+    "sights": [
+      "A lane of shuttered shops."
+    ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 21082,
+    "timing_ms": 25729,
     "picture": null
   },
   {
@@ -102,7 +104,7 @@
     "roll": [],
     "speech": [
       "Mara: I will buy two apples.",
-      "narrator: fixture"
+      "The A fruit seller: fixture"
     ],
     "visibility": [
       [
@@ -116,7 +118,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 27106,
+    "timing_ms": 25661,
     "picture": null
   },
   {
@@ -187,7 +189,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 38435,
+    "timing_ms": 39187,
     "picture": null
   },
   {
@@ -249,7 +251,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 14084,
+    "timing_ms": 14356,
     "picture": null
   },
   {
@@ -328,7 +330,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 58838,
+    "timing_ms": 79109,
     "picture": null
   },
   {
@@ -386,7 +388,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 28062,
+    "timing_ms": 41582,
     "picture": null
   },
   {
@@ -434,7 +436,7 @@
     "roll": [],
     "speech": [
       "Mara: I would like a few more apples.",
-      "narrator: fixture"
+      "The A fruit seller: fixture"
     ],
     "visibility": [
       [
@@ -448,7 +450,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 28239,
+    "timing_ms": 25211,
     "picture": null
   },
   {
@@ -519,7 +521,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 39572,
+    "timing_ms": 39274,
     "picture": null
   },
   {
@@ -580,7 +582,7 @@
     ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 30341,
+    "timing_ms": 30206,
     "picture": null
   },
   {
@@ -628,7 +630,7 @@
     "roll": [],
     "speech": [
       "Mara: Show me what rope you sell.",
-      "narrator: fixture"
+      "The A rope seller: fixture"
     ],
     "visibility": [
       [
@@ -642,7 +644,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 26885,
+    "timing_ms": 23575,
     "picture": null
   },
   {
@@ -717,7 +719,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 41070,
+    "timing_ms": 45553,
     "picture": null
   },
   {
@@ -788,7 +790,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 42252,
+    "timing_ms": 41315,
     "picture": null
   },
   {
@@ -846,7 +848,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 23723,
+    "timing_ms": 17030,
     "picture": null
   },
   {
@@ -898,7 +900,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 15352,
+    "timing_ms": 12695,
     "picture": null
   }
 ]

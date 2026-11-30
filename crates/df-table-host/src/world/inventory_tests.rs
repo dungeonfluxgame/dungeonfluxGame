@@ -3620,3 +3620,78 @@ async fn an_accept_the_table_could_not_save_leaves_the_offer_open_and_it_settles
     let hero = held(&host, "hero-6").await;
     assert!(hero.contains(&("painting_01".to_owned(), 0)), "{hero:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accept_whose_checkpoint_the_store_refused_for_good_leaves_the_offer_open() {
+    use super::inventory::{DealRecord, DealState, settle_deal};
+    use crate::engine::request::{ChaosRequest, CommitFault};
+    let host = host().await;
+    seed(
+        &host,
+        "hero-6",
+        "character",
+        &[("painting_01", 1), ("coins", 20)],
+    )
+    .await;
+    seed(
+        &host,
+        "fruit_vendor",
+        "character",
+        &[("apples", 30), ("coins", 40)],
+    )
+    .await;
+    let present = vec!["fruit_vendor".to_owned(), "hero-6".to_owned()];
+    let offer = DealRecord {
+        with: "fruit_vendor".to_owned(),
+        state: DealState::Offer,
+        gives: vec![ItemCount {
+            item: "painting_01".to_owned(),
+            count: 1,
+        }],
+        gets: vec![ItemCount {
+            item: "coins".to_owned(),
+            count: 5,
+        }],
+    };
+    let accept = DealRecord {
+        with: "hero-6".to_owned(),
+        state: DealState::Accept,
+        gives: Vec::new(),
+        gets: Vec::new(),
+    };
+    let state = std::sync::Arc::clone(&host.state);
+    let settle = |owner: &'static str, deal: DealRecord| {
+        let (state, present) = (std::sync::Arc::clone(&state), present.clone());
+        tokio::task::spawn_blocking(move || settle_deal(&state, owner, &deal, &present))
+    };
+    assert!(settle("hero-6", offer).await.unwrap().is_empty());
+    host.state
+        .engine()
+        .expect("the host's owner")
+        .chaos(ChaosRequest::Commit {
+            fault: CommitFault::Refused,
+            count: 1,
+        })
+        .await
+        .expect("scripted");
+
+    let refused = settle("fruit_vendor", accept.clone()).await.unwrap();
+
+    assert!(refused.is_empty());
+    assert!(
+        host.state
+            .deals()
+            .between("hero-6", "fruit_vendor")
+            .is_some(),
+        "a checkpoint the store refused for good moved nothing and consumed no offer"
+    );
+    let mut moved = Vec::new();
+    for _ in 0..80 {
+        moved = settle("fruit_vendor", accept.clone()).await.unwrap();
+        if !moved.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    assert!(!moved.is_empty(), "the offer is accepted again and settles");
+}

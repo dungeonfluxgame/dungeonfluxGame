@@ -180,13 +180,14 @@ pub fn parse(words: &[String]) -> Result<InventoryCommand, CommandError> {
             file: PathBuf::from(file),
         }),
         ("transfer", [from, to, item, count, tail @ ..]) => {
-            let taken = pairs(tail, &["why"])?;
+            let taken = pairs(tail, &["why", "operation"])?;
             Ok(InventoryCommand::Transfer(TransferRequest {
                 from: from.clone(),
                 to: to.clone(),
                 item: item.clone(),
                 count: count_word(count)?,
                 why: value_of(&taken, "why").unwrap_or_default().to_owned(),
+                operation: value_of(&taken, "operation").map(str::to_owned),
             }))
         }
         ("pay", [from, to, amount, tail @ ..]) => {

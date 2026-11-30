@@ -324,11 +324,14 @@ async fn transfer(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
         .await
     }
     .await;
-    if let Ok(changed) = &result {
+    // A repeat of a transfer already applied is answered with its first answer and records and
+    // shows nothing again.
+    let result = result.map(|once| (once.value, !once.replayed));
+    if let Ok((changed, true)) = &result {
         record_changed(&app, changed);
         follow_changed(&app, changed).await;
     }
-    answer(&app, "transfer", result)
+    answer(&app, "transfer", result.map(|(changed, _)| changed))
 }
 
 /// Pays coins with exact change (`bag::pay_coins`, which writes its own `INVENTORY` line).

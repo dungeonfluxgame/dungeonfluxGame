@@ -122,6 +122,9 @@ grep -Fq 'Seite <a' "$work/real-closed/de/pricing/index.html" || die 'German pag
 if grep -Fq '</a> Seite.' "$work/real-closed/de/pricing/index.html"; then die 'German page still repeats Seite'; fi
 grep -Fq 'roll results to everyone, except secret checks' "$work/real-closed/rules/index.html" || die 'the rules page omits the secret-roll exception'
 grep -Fq '"logo": "https://dungeonfluxdnd.com/assets/icon-512.png"' "$work/real-closed/index.html" || die 'the real structured-data logo is missing'
+grep -Fq 'href="/assets/fonts/fonts.css"' "$work/real-closed/index.html" || die 'the site does not load its local fonts stylesheet'
+if grep -rIl 'fonts.googleapis.com\|fonts.gstatic.com' "$work/real-closed" "$work/real-open" | grep -q .; then die 'a published page still names Google Fonts'; fi
+[[ -s "$work/real-closed/assets/fonts/fonts.css" && -s "$work/real-closed/assets/fonts/OFL-spectral.txt" && -s "$work/real-closed/assets/fonts/OFL-barlow-semi-condensed.txt" ]] || die 'the local fonts or their licences are not in the published tree'
 
 # Every rendered page ends with the footer, the legal links and the SRD attribution (nothing is truncated).
 for tree in "$work/real-closed" "$work/real-open"; do
