@@ -304,7 +304,8 @@ pub(super) fn last_result(action: &AdminActionView) -> Node {
         ActionOutcome::DoneLinkNotSent => (
             Tone::Warn,
             "Done, no link",
-            " Every session ended, but the reset link was not sent: the account's sending limit              was reached or it has no address. Send it later from Staff actions.",
+            " Every session ended, but the reset link was not sent: the account's sending \
+             limit was reached or it has no address. Send it later from Staff actions.",
         ),
     };
     el("div")

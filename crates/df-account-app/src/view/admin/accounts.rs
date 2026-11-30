@@ -313,7 +313,9 @@ fn account_body(
                 .class("panel panel-warn")
                 .attr("role", "status")
                 .child(el("p").text(
-                    "Billing data unavailable: the balance, ledger, funding, statements and                      disputes could not be read, so they are not shown. The account details and                      staff actions below are current.",
+                    "Billing data unavailable: the balance, ledger, funding, statements and \
+                     disputes could not be read, so they are not shown. The account details \
+                     and staff actions below are current.",
                 )),
         );
     }
