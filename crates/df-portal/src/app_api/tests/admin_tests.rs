@@ -525,3 +525,47 @@ async fn holding_an_asset_and_revoking_a_session_are_audited() {
         .await;
     assert_eq!(missing.code(), "not_found");
 }
+
+#[tokio::test]
+async fn account_reviews_are_listed_and_searched_for_any_account_not_only_recent_ones() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness).await;
+    // An account no recent-accounts list shows: the review list still finds it.
+    let unlisted = df_types::AccountId::from_bytes(&[0x7e; 16]).unwrap();
+    harness
+        .ports
+        .finance
+        .seed_account_review(console.customer, "pay_1:re_1", 7_000_000);
+    harness
+        .ports
+        .finance
+        .seed_account_review(unlisted, "pay_9:re_9", 3_000_000);
+    let every = console
+        .operator
+        .get("/app/api/admin/account-reviews")
+        .await
+        .json();
+    assert_eq!(every.as_array().map(Vec::len), Some(2));
+    let found = console
+        .operator
+        .get(&format!(
+            "/app/api/admin/account-reviews?account={}",
+            account_text(unlisted)
+        ))
+        .await
+        .json();
+    assert_eq!(found[0]["refund_ref"], json!("pay_9:re_9"));
+    assert_eq!(found[0]["shortfall_micro_dollars"], json!(3_000_000));
+    assert_eq!(found[0]["reason"], json!("external_refund_over_available"));
+    let by_refund = console
+        .operator
+        .get("/app/api/admin/account-reviews?refund=pay_1:re_1")
+        .await
+        .json();
+    assert_eq!(by_refund[0]["account_id"], json!(console.customer_id));
+    let bad_cursor = console
+        .operator
+        .get("/app/api/admin/account-reviews?after_at_ms=1")
+        .await;
+    assert_eq!(bad_cursor.code(), "invalid");
+}

@@ -1179,12 +1179,31 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
                 .unwrap(),
             ExportAdmission::Created(_)
         ));
-        assert!(extras.admit_export_download(account, quota).await.unwrap());
+        let reservation = extras
+            .admit_export_download(account, quota)
+            .await
+            .unwrap()
+            .expect("the allowance had room");
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
-        // A download slot given back frees it; giving back again, with none left, changes nothing.
-        extras.release_export_download(account).await.unwrap();
+        // The slot a reservation took is given back by that reservation only: once, and never
+        // another's.
+        let other = df_portal::app_api::ports::ExportReservation {
+            id: "999999".to_owned(),
+        };
+        extras
+            .release_export_download(account, &other)
+            .await
+            .unwrap();
+        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
+        extras
+            .release_export_download(account, &reservation)
+            .await
+            .unwrap();
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 2);
-        extras.release_export_download(account).await.unwrap();
+        extras
+            .release_export_download(account, &reservation)
+            .await
+            .unwrap();
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 2);
         extras
             .save_preferences(

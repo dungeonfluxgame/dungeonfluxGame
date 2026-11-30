@@ -83,6 +83,7 @@ pub(super) struct State {
     pub paid_checkouts: HashSet<String>,
     pub receipts: Receipts<ActionOutcome>,
     pub disputes: Vec<DisputeRow>,
+    pub account_reviews: Vec<df_account_app::wire::AccountReviewView>,
     pub providers: Vec<ProviderRow>,
     pub reconciliation: ReconciliationView,
     pub sequence: u64,
@@ -191,6 +192,7 @@ impl FakeFinance {
                 paid_checkouts: HashSet::new(),
                 receipts: Receipts::default(),
                 disputes: Vec::new(),
+                account_reviews: Vec::new(),
                 providers: Vec::new(),
                 reconciliation: ReconciliationView {
                     last_run_at_ms: None,
@@ -983,6 +985,13 @@ impl FinancePort for FakeFinance {
 
     async fn disputes(&self) -> PortResult<Vec<DisputeRow>> {
         Ok(lock(&self.state).disputes.clone())
+    }
+
+    async fn account_reviews(
+        &self,
+        search: crate::app_api::ports::AccountReviewSearch,
+    ) -> PortResult<Vec<df_account_app::wire::AccountReviewView>> {
+        Ok(self.account_reviews_now(&search))
     }
 
     async fn dispute_evidence(

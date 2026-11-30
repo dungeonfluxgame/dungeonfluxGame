@@ -357,6 +357,11 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         self.record_throttle(scope, decision)
     }
 
+    /// Gives back the attempt `admit` counted (see `Throttles::refund`).
+    pub(crate) fn refund_attempt(&self, scope: ThrottleScope, subject: Subject<'_>) {
+        self.shared.throttles.refund(scope, subject);
+    }
+
     pub(crate) fn count_failure(&self, scope: ThrottleScope, subject: Subject<'_>) {
         let policy = self.shared.tunables.policy(scope);
         self.shared

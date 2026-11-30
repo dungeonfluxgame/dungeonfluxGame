@@ -104,9 +104,10 @@ pub enum ApiCall {
     Statements {
         cursor: Option<String>,
         filter: StatementFilter,
-        /// Only lines at these instants (their union), and totals over exactly those; empty means
-        /// every line.
-        ranges: Vec<crate::wire::InstantRange>,
+        /// `None`: no dates chosen, every line. `Some(ranges)`: only lines at these instants (their
+        /// union), and totals over exactly those; `Some` of an empty list is a period with no
+        /// instants at all (a skipped day) and answers nothing, never all-time activity.
+        ranges: Option<Vec<crate::wire::InstantRange>>,
     },
     AccountStats,
     PlaySessions {
@@ -417,7 +418,8 @@ impl ApiCall {
                 if let Some(cursor) = cursor {
                     path.push_str(&format!("&cursor={}", encode_component(cursor)));
                 }
-                if !ranges.is_empty() {
+                // Present and empty is the empty period; absent is no dates.
+                if let Some(ranges) = ranges {
                     let list: Vec<String> = ranges
                         .iter()
                         .map(|range| format!("{}-{}", range.from_ms, range.to_ms))

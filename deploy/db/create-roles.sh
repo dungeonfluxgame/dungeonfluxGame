@@ -57,5 +57,18 @@ for r in $roles; do
   printf "SELECT 'CREATE ROLE df_%s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION INHERIT' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_%s') \\\\gexec\n" "$r" "$r"
   printf "ALTER ROLE df_%s PASSWORD '%s';\n" "$r" "$verifier"
 done
+# The finance migrations' own roles, NOLOGIN, made here because df_migrator is NOCREATEROLE: the
+# migrations create them only when absent (0020 df_finance_definer, 0024 df_finance_service and
+# df_finance_replay, 0077 df_finance_operator). df_finance_service and df_finance_operator are
+# members of df_finance, as the migrations make them. df_migrator is a member of
+# df_finance_definer so the migrations can give it their definer functions (ALTER FUNCTION ... OWNER
+# TO df_finance_definer). The operator's login that S2 provisions is granted df_finance_operator
+# (TODO(FIN-11)); no login here is.
+nologin_roles="finance_definer finance_service finance_replay finance_operator"
+for r in $nologin_roles; do
+  printf "SELECT 'CREATE ROLE df_%s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION INHERIT' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'df_%s') \\\\gexec\n" "$r" "$r"
+done
+echo 'GRANT df_finance TO df_finance_service, df_finance_operator;'
+echo 'GRANT df_finance_definer TO df_migrator;'
 printf "\\\\set db '%s'\n" "$database"
 cat "$here/grants.sql"

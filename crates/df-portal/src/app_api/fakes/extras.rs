@@ -20,7 +20,9 @@ use df_customer::{
 use df_types::{AccountId, OperationId};
 
 use super::lock;
-use crate::app_api::ports::{AccountExtrasPort, ExportAdmission, ExportJob, PortError, PortResult};
+use crate::app_api::ports::{
+    AccountExtrasPort, ExportAdmission, ExportJob, ExportReservation, PortError, PortResult,
+};
 
 /// Who may read one entry of a campaign's record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,12 +55,21 @@ pub struct SeededCampaign {
     pub entries: Vec<SeededEntry>,
 }
 
+/// One data action spent: when, and the reservation that took it (a request has none to release).
+#[derive(Clone, Debug)]
+struct Spend {
+    at_ms: u64,
+    reservation: Option<u64>,
+}
+
 #[derive(Default)]
 struct ExtrasState {
     preferences: HashMap<AccountId, EmailPreferences>,
     exports: HashMap<AccountId, (ExportStatus, Option<u64>)>,
     /// When each data action (a request or a download) of an account was spent.
-    spends: HashMap<AccountId, Vec<u64>>,
+    spends: HashMap<AccountId, Vec<Spend>>,
+    /// The next reservation id.
+    next_reservation: u64,
     characters: HashMap<AccountId, Vec<ExportCharacter>>,
     uploads: HashMap<AccountId, Vec<ExportUpload>>,
     campaigns: Vec<SeededCampaign>,
@@ -117,10 +128,10 @@ impl FakeExtras {
     }
 }
 
-fn in_window(spends: &[u64], now_ms: u64, quota: DataQuota) -> usize {
+fn in_window(spends: &[Spend], now_ms: u64, quota: DataQuota) -> usize {
     spends
         .iter()
-        .filter(|at| now_ms.saturating_sub(**at) < quota.window_ms)
+        .filter(|spend| now_ms.saturating_sub(spend.at_ms) < quota.window_ms)
         .count()
 }
 
@@ -199,11 +210,14 @@ impl AccountExtrasPort for FakeExtras {
             }));
         }
         let spends = state.spends.entry(account).or_default();
-        spends.retain(|at| now.saturating_sub(*at) < quota.window_ms);
+        spends.retain(|spend| now.saturating_sub(spend.at_ms) < quota.window_ms);
         if spends.len() >= usize::try_from(quota.limit).unwrap_or(usize::MAX) {
             return Ok(ExportAdmission::QuotaExhausted);
         }
-        spends.push(now);
+        spends.push(Spend {
+            at_ms: now,
+            reservation: None,
+        });
         let job = (ExportStatus::Requested, Some(now));
         state.exports.insert(account, job);
         Ok(ExportAdmission::Created(ExportJob {
@@ -216,24 +230,38 @@ impl AccountExtrasPort for FakeExtras {
         &self,
         account: AccountId,
         quota: DataQuota,
-    ) -> PortResult<bool> {
+    ) -> PortResult<Option<ExportReservation>> {
         if self.fail_writes.load(Ordering::SeqCst) {
             return Err(PortError::Unavailable);
         }
         let now = self.clock.now_ms();
         let mut state = lock(&self.state);
+        state.next_reservation += 1;
+        let id = state.next_reservation;
         let spends = state.spends.entry(account).or_default();
-        spends.retain(|at| now.saturating_sub(*at) < quota.window_ms);
+        spends.retain(|spend| now.saturating_sub(spend.at_ms) < quota.window_ms);
         if spends.len() >= usize::try_from(quota.limit).unwrap_or(usize::MAX) {
-            return Ok(false);
+            return Ok(None);
         }
-        spends.push(now);
-        Ok(true)
+        spends.push(Spend {
+            at_ms: now,
+            reservation: Some(id),
+        });
+        Ok(Some(ExportReservation { id: id.to_string() }))
     }
 
-    async fn release_export_download(&self, account: AccountId) -> PortResult<()> {
+    /// Deletes the one reservation named, and nothing else: another request's slot is never
+    /// returned by a late failure.
+    async fn release_export_download(
+        &self,
+        account: AccountId,
+        reservation: &ExportReservation,
+    ) -> PortResult<()> {
+        let Ok(id) = reservation.id.parse::<u64>() else {
+            return Ok(());
+        };
         if let Some(spends) = lock(&self.state).spends.get_mut(&account) {
-            spends.pop();
+            spends.retain(|spend| spend.reservation != Some(id));
         }
         Ok(())
     }

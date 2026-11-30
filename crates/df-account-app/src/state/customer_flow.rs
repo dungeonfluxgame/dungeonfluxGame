@@ -319,6 +319,31 @@ pub fn civil_days(text: &str) -> Option<i64> {
     Some(era * 146_097 + day_of_era - 719_468)
 }
 
+/// Ranges up to this many days apart are scanned whole; longer ones at their two ends.
+const MAXIMUM_DIRECT_DAYS: i64 = 8;
+
+/// The overlap of two sorted lists of disjoint ranges.
+fn intersect_ranges(
+    first: &[crate::wire::InstantRange],
+    second: &[crate::wire::InstantRange],
+) -> Vec<crate::wire::InstantRange> {
+    let (mut one, mut two) = (0, 0);
+    let mut overlap = Vec::new();
+    while one < first.len() && two < second.len() {
+        let from_ms = first[one].from_ms.max(second[two].from_ms);
+        let to_ms = first[one].to_ms.min(second[two].to_ms);
+        if from_ms <= to_ms {
+            overlap.push(crate::wire::InstantRange { from_ms, to_ms });
+        }
+        if first[one].to_ms < second[two].to_ms {
+            one += 1;
+        } else {
+            two += 1;
+        }
+    }
+    overlap
+}
+
 /// No zone is more than this far from UTC, so a local day lies within it of its UTC day.
 const FIFTEEN_HOURS_MS: i64 = 15 * 3_600_000;
 /// How far past a day a single open end is scanned for clock changes.
@@ -349,7 +374,20 @@ pub fn statement_ranges_in(
     to_day: Option<i64>,
     offset_east_at: &impl Fn(u64) -> i32,
 ) -> Vec<crate::wire::InstantRange> {
+    // A long range is decided at its two ends only: clock changes inside it cannot change which
+    // instants qualify, so the days at the start (everything from there on) and at the end
+    // (everything up to there) are worked out separately and overlapped. The work is the same
+    // few days' scan whether the range is a week or the whole accepted span.
+    if let (Some(from), Some(to)) = (from_day, to_day)
+        && to - from > MAXIMUM_DIRECT_DAYS
+    {
+        return intersect_ranges(
+            &statement_ranges_in(Some(from), None, offset_east_at),
+            &statement_ranges_in(None, Some(to), offset_east_at),
+        );
+    }
     let day = DAY_MS as i64;
+
     let (window_start, window_end) = match (from_day, to_day) {
         (Some(from), Some(to)) => (
             from * day - FIFTEEN_HOURS_MS,
@@ -607,6 +645,7 @@ impl Model {
         let Screen::Statements(screen) = &mut self.screen else {
             return Vec::new();
         };
+        let is_dated = bounds.from_day.is_some() || bounds.to_day.is_some();
         screen.filter = filter;
         screen.applied_ranges.clone_from(&bounds.ranges);
         screen.applied_from_day = bounds.from_day;
@@ -620,7 +659,7 @@ impl Model {
             self.api(ApiCall::Statements {
                 cursor: None,
                 filter,
-                ranges: bounds.ranges,
+                ranges: is_dated.then_some(bounds.ranges),
             }),
         ]
     }
@@ -736,7 +775,7 @@ impl Model {
                 vec![self.api(ApiCall::Statements {
                     cursor: None,
                     filter: StatementFilter::All,
-                    ranges: Vec::new(),
+                    ranges: None,
                 })]
             }
             Route::PlaySessions => {
@@ -895,7 +934,9 @@ impl Model {
                 screen.more = Submit::Sending;
                 // The page after the lines on screen is asked for under the filter those lines
                 // were asked for, not under what is typed in the boxes now.
-                let (filter, ranges) = (screen.filter, screen.applied_ranges.clone());
+                let filter = screen.filter;
+                let ranges = (screen.applied_from_day.is_some() || screen.applied_to_day.is_some())
+                    .then(|| screen.applied_ranges.clone());
                 vec![self.api(ApiCall::Statements {
                     cursor: Some(cursor),
                     filter,

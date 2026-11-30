@@ -1013,6 +1013,32 @@ pub enum DisputeStatus {
     Lost,
 }
 
+/// One account review row for the operator's list (`GET /app/api/admin/account-reviews`): an
+/// external refund larger than the available credit, or a dispute correction the ledger could not
+/// account for (#1974). Amounts are micro-dollars.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AccountReviewView {
+    pub processor: String,
+    /// `<payment>:<refund id>`, `legacy:<payment>`, or a loss's dispute reference.
+    pub refund_ref: String,
+    pub account_id: String,
+    pub lot_id: String,
+    pub reason: AccountReviewReason,
+    pub shortfall_micro_dollars: u64,
+    pub resolved_micro_dollars: u64,
+    /// Whether some of the shortfall is still unresolved.
+    pub open: bool,
+    pub raised_at_ms: u64,
+}
+
+/// Why an account review row was raised.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountReviewReason {
+    ExternalRefundOverAvailable,
+    DisputeCorrectionUnbooked,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReasonRequest {

@@ -187,11 +187,11 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
     }
 
     /// Proves the person is who they say for a data export, under the password-attempt limit. The
-    /// attempt is claimed before the password is checked (a bounded number of checks may be in
-    /// flight per address, held for the whole check, exactly as sign-in does), so a burst of
-    /// parallel guesses cannot all pass the limit before the first failure is counted; a wrong
-    /// password then counts as a failure. A fresh Google confirmation is no password attempt.
-    /// Nothing is spent from the data allowance here.
+    /// attempt is reserved atomically BEFORE the password is checked (one lock decides the check
+    /// and the count, so of two checks racing for the last attempt before the ceiling exactly one
+    /// runs); a wrong password keeps the reservation as a failure, a right one gives it back. A
+    /// bounded number of checks per address may also be in flight, as in sign-in. A fresh Google
+    /// confirmation is no password attempt. Nothing is spent from the data allowance here.
     pub async fn verify_data_proof(
         &self,
         caller: &Authenticated,
@@ -203,48 +203,54 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             .as_ref()
             .map(|email| email.normalized().to_owned());
         let is_password = matches!(proof, Reauthentication::Password(_));
+        // The scope and subject the attempt is reserved against.
+        let (scope, account_subject);
+        let subject = match normalized.as_deref() {
+            Some(email) => {
+                scope = ThrottleScope::LoginFailuresPerEmail;
+                Subject::Email(email)
+            }
+            None => {
+                scope = ThrottleScope::PasswordChangePerAccount;
+                account_subject = Subject::Account(caller.account.id);
+                account_subject
+            }
+        };
         // Held until the check ends.
         let mut _slot = None;
         if is_password {
-            match normalized.as_deref() {
-                Some(email) => {
-                    if !self.allowed(ThrottleScope::LoginFailuresPerEmail, Subject::Email(email)) {
-                        return Ok(DataProofResult::Throttled);
-                    }
-                    _slot = self.shared.throttles.enter_sign_in(email);
-                    if _slot.is_none() {
-                        return Ok(DataProofResult::Throttled);
-                    }
-                }
-                None => {
-                    if !self.allowed(
-                        ThrottleScope::PasswordChangePerAccount,
-                        Subject::Account(caller.account.id),
-                    ) {
-                        return Ok(DataProofResult::Throttled);
-                    }
+            if !self.admit(scope, subject) {
+                return Ok(DataProofResult::Throttled);
+            }
+            if let Some(email) = normalized.as_deref() {
+                _slot = self.shared.throttles.enter_sign_in(email);
+                if _slot.is_none() {
+                    self.refund_attempt(scope, subject);
+                    return Ok(DataProofResult::Throttled);
                 }
             }
         }
-        if self
+        let verified = match self
             .is_reauthenticated(caller, proof, RECENT_SIGN_IN_MS)
-            .await?
+            .await
         {
+            Ok(verified) => verified,
+            Err(error) => {
+                // The check itself could not run: it was not a wrong password.
+                if is_password {
+                    self.refund_attempt(scope, subject);
+                }
+                return Err(error);
+            }
+        };
+        if verified {
+            if is_password {
+                self.refund_attempt(scope, subject);
+            }
             return Ok(DataProofResult::Verified(VerifiedDataProof {
                 caller: Box::new(caller.clone()),
                 nonce: self.proof_nonce(caller),
             }));
-        }
-        if is_password {
-            match normalized.as_deref() {
-                Some(email) => {
-                    self.count_failure(ThrottleScope::LoginFailuresPerEmail, Subject::Email(email));
-                }
-                None => self.count_failure(
-                    ThrottleScope::PasswordChangePerAccount,
-                    Subject::Account(caller.account.id),
-                ),
-            }
         }
         Ok(DataProofResult::NotReauthenticated)
     }
@@ -286,6 +292,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
     ) -> Result<ExportResult, ServiceError> {
         let overview = self.security_overview(caller).await?;
         let account = &caller.account;
+        let is_complete = sections.is_some();
         let mut document = json!({
             "schema": "dungeonflux.account-export/1",
             "account": {
@@ -315,8 +322,13 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                     .map(|(key, value)| (key.to_owned(), value)),
             );
         }
-        let text =
-            serde_json::to_string_pretty(&document).map_err(|_| ServiceError::Unavailable)?;
+        // The complete copy is compact JSON: pretty-printing only adds bytes to the cap.
+        let text = if is_complete {
+            serde_json::to_string(&document)
+        } else {
+            serde_json::to_string_pretty(&document)
+        }
+        .map_err(|_| ServiceError::Unavailable)?;
         if text.len() > MAXIMUM_EXPORT_BYTES {
             return Err(ServiceError::Unavailable);
         }

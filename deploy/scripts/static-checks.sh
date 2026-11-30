@@ -83,6 +83,7 @@ step "database-only DNS stub (forwards the database suffix, refuses every other 
 if [ "$slow" -eq 1 ]; then step "activation state machine against a fake docker" bash deploy/scripts/tests/test-df-stack.sh; else echo "SKIP activation state machine (--skip-slow)"; skips=$((skips + 1)); fi
 if need_tool openssl "SCRAM verifier and PKI tests"; then
   step "SCRAM verifier derivation" bash deploy/db/test-scram-verifier.sh
+  step "database role generator (finance roles before the migrations)" bash deploy/db/test-create-roles.sh
   step "staging PKI (pathlen, EKU, name constraints)" bash deploy/scripts/tests/test-pki.sh
 fi
 

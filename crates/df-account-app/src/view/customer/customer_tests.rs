@@ -2626,3 +2626,16 @@ fn a_failed_status_check_says_so_and_offers_check_again() {
     assert!(!has_text(&node, "checks by itself"));
     assert!(find_button(&node, "Check again").is_some());
 }
+
+#[test]
+fn a_valid_period_with_no_rows_still_shows_its_label_and_zero_totals() {
+    let mut screen = statements_screen(Vec::new(), None);
+    screen.totals = Some(crate::wire::StatementTotals::default());
+    screen.applied_from_day = Some(20_758);
+    screen.applied_to_day = Some(20_787);
+    let node = render(Screen::Statements(screen));
+    assert!(has_text(&node, "1–30 November 2026"));
+    assert!(has_text(&node, "Topped up"));
+    assert!(has_text(&node, "$0.00"));
+    assert!(has_text(&node, crate::copy::NO_STATEMENT_MATCHES));
+}

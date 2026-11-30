@@ -89,6 +89,7 @@ pub fn admin_reads() -> Vec<String> {
         "admin/accounts",
         &format!("admin/accounts/{ID}"),
         "admin/disputes",
+        "admin/account-reviews",
         "admin/reconciliation",
         "admin/providers",
         "admin/review",

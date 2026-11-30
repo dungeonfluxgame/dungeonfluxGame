@@ -151,6 +151,10 @@ fn admin_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiSta
         )
         .route("/app/api/admin/disputes", get(admin::disputes::<S, M, P>))
         .route(
+            "/app/api/admin/account-reviews",
+            get(admin::account_reviews::<S, M, P>),
+        )
+        .route(
             "/app/api/admin/disputes/{dispute_id}/evidence",
             post(admin::dispute_evidence::<S, M, P>),
         )

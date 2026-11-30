@@ -182,7 +182,8 @@ impl Throttles {
         windows.insert(key, next);
     }
 
-    /// Checks and, when allowed, counts in one step (for limits on every attempt).
+    /// Checks and, when allowed, counts in one step (for limits on every attempt). The check and the
+    /// count happen under one lock: of two callers racing for the last place exactly one gets it.
     pub fn admit(
         &self,
         scope: ThrottleScope,
@@ -190,11 +191,27 @@ impl Throttles {
         policy: ThrottlePolicy,
         now_ms: u64,
     ) -> ThrottleDecision {
-        let decision = self.check(scope, subject, policy, now_ms);
+        let key = self.key(scope, subject);
+        let mut windows = self.windows();
+        let current = windows.get(&key).copied();
+        let decision = decide(policy, current, now_ms);
         if decision == ThrottleDecision::Allowed {
-            self.count(scope, subject, policy, now_ms);
+            let next = counted(policy, current, now_ms);
+            if current.is_none() && windows.len() >= MAXIMUM_TRACKED_KEYS {
+                evict(&mut windows, policy, now_ms);
+            }
+            windows.insert(key, next);
         }
         decision
+    }
+
+    /// Gives back one counted attempt (the one an `admit` took for an attempt that turned out to
+    /// be fine, such as a password that was right).
+    pub fn refund(&self, scope: ThrottleScope, subject: Subject<'_>) {
+        let key = self.key(scope, subject);
+        if let Some(window) = self.windows().get_mut(&key) {
+            window.count = window.count.saturating_sub(1);
+        }
     }
 
     #[cfg(test)]
@@ -269,6 +286,31 @@ mod tests {
                 POLICY,
                 0
             ),
+            ThrottleDecision::Allowed
+        );
+    }
+
+    #[test]
+    fn the_last_place_before_the_ceiling_goes_to_exactly_one_of_two_callers_and_a_refund_gives_it_back()
+     {
+        let throttles = Throttles::new().unwrap();
+        let subject = Subject::Email("a@example.test");
+        let scope = ThrottleScope::LoginFailuresPerEmail;
+        assert_eq!(
+            throttles.admit(scope, subject, POLICY, 0),
+            ThrottleDecision::Allowed
+        );
+        assert_eq!(
+            throttles.admit(scope, subject, POLICY, 0),
+            ThrottleDecision::Allowed
+        );
+        assert!(matches!(
+            throttles.admit(scope, subject, POLICY, 0),
+            ThrottleDecision::Throttled { .. }
+        ));
+        throttles.refund(scope, subject);
+        assert_eq!(
+            throttles.admit(scope, subject, POLICY, 0),
             ThrottleDecision::Allowed
         );
     }

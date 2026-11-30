@@ -4,9 +4,9 @@
 use df_account_app::{
     api::ProviderSwitch,
     wire::{
-        ActionOutcome, Direction, DisputeRow, DisputeStatus, LedgerEntry, LedgerKind, LineStatus,
-        ProviderHealth, ProviderRow, ReconciliationDifference, ReconciliationKind, RefundableLot,
-        Refusal, StatementCategory,
+        AccountReviewReason, AccountReviewView, ActionOutcome, Direction, DisputeRow,
+        DisputeStatus, LedgerEntry, LedgerKind, LineStatus, ProviderHealth, ProviderRow,
+        ReconciliationDifference, ReconciliationKind, RefundableLot, Refusal, StatementCategory,
     },
 };
 use df_types::AccountId;
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::app_api::{
     ids::account_text,
-    ports::{FinanceSummary, OperatorAct, PortError, PortResult},
+    ports::{AccountReviewSearch, FinanceSummary, OperatorAct, PortError, PortResult},
 };
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -183,6 +183,68 @@ impl FakeFinance {
             evidence_due_at_ms: now_ms + 5 * DAY_MS,
         });
         dispute_id
+    }
+
+    /// An open account review of `account`, as the finance owner raises it for an external
+    /// refund larger than the available credit (#1974).
+    pub fn seed_account_review(
+        &self,
+        account: AccountId,
+        refund_ref: &str,
+        shortfall_micro_dollars: u64,
+    ) {
+        let now_ms = self.now_ms();
+        lock(&self.state).account_reviews.push(AccountReviewView {
+            processor: "fake".to_owned(),
+            refund_ref: refund_ref.to_owned(),
+            account_id: account_text(account),
+            lot_id: "lot-1".to_owned(),
+            reason: AccountReviewReason::ExternalRefundOverAvailable,
+            shortfall_micro_dollars,
+            resolved_micro_dollars: 0,
+            open: true,
+            raised_at_ms: now_ms,
+        });
+    }
+
+    /// The seeded reviews a search names, oldest first, as the finance owner pages them.
+    pub(super) fn account_reviews_now(
+        &self,
+        search: &AccountReviewSearch,
+    ) -> Vec<AccountReviewView> {
+        let state = lock(&self.state);
+        let account = search.account.map(account_text);
+        let mut rows: Vec<AccountReviewView> = state
+            .account_reviews
+            .iter()
+            .filter(|row| {
+                account
+                    .as_ref()
+                    .is_none_or(|account| &row.account_id == account)
+            })
+            .filter(|row| {
+                search
+                    .refund_ref
+                    .as_ref()
+                    .is_none_or(|refund| &row.refund_ref == refund)
+            })
+            .filter(|row| search.include_resolved || row.open)
+            .filter(|row| {
+                search.after.as_ref().is_none_or(|(at, processor, refund)| {
+                    (row.raised_at_ms, &row.processor, &row.refund_ref) > (*at, processor, refund)
+                })
+            })
+            .cloned()
+            .collect();
+        rows.sort_by(|left, right| {
+            (left.raised_at_ms, &left.processor, &left.refund_ref).cmp(&(
+                right.raised_at_ms,
+                &right.processor,
+                &right.refund_ref,
+            ))
+        });
+        rows.truncate(usize::try_from(search.limit).unwrap_or(usize::MAX));
+        rows
     }
 
     pub fn seed_reconciliation_difference(

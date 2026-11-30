@@ -1218,6 +1218,61 @@ impl FinancePort for Finance {
         crate::ports::unavailable("F")
     }
 
+    /// Every account's review rows the search names (#1974), read on the finance connection
+    /// (`df_finance` may read `finance.account_review`). A malformed row answers `Unavailable`.
+    async fn account_reviews(
+        &self,
+        search: AccountReviewSearch,
+    ) -> PortResult<Vec<df_account_app::wire::AccountReviewView>> {
+        use df_account_app::wire::{AccountReviewReason, AccountReviewView};
+        use df_commerce::hold_back::{ReviewReason, ReviewStatus};
+        let after = match search.after {
+            Some((at, processor, refund_ref)) => Some((
+                i64::try_from(at).map_err(|_| PortError::Unavailable)?,
+                processor,
+                refund_ref,
+            )),
+            None => None,
+        };
+        let query = df_finance::refunds::ReviewQuery {
+            payer: search
+                .account
+                .map(|account| PayerId::from_array(*account.as_bytes())),
+            refund_ref: search.refund_ref,
+            include_resolved: search.include_resolved,
+            after,
+            limit: search.limit,
+        };
+        let service = self.inner.service.lock().await;
+        let rows = service
+            .account_reviews(&query)
+            .await
+            .map_err(|_| PortError::Unavailable)?;
+        rows.into_iter()
+            .map(|review| {
+                Ok(AccountReviewView {
+                    account_id: review.payer.hex(),
+                    lot_id: review.lot.hex(),
+                    reason: match review.reason {
+                        ReviewReason::ExternalRefundOverAvailable => {
+                            AccountReviewReason::ExternalRefundOverAvailable
+                        }
+                        ReviewReason::DisputeCorrectionUnbooked => {
+                            AccountReviewReason::DisputeCorrectionUnbooked
+                        }
+                    },
+                    shortfall_micro_dollars: review.shortfall_micro_dollars,
+                    resolved_micro_dollars: review.resolved_micro_dollars,
+                    open: review.status == ReviewStatus::Open,
+                    raised_at_ms: u64::try_from(review.raised_at_ms)
+                        .map_err(|_| PortError::Unavailable)?,
+                    processor: review.processor,
+                    refund_ref: review.refund_ref,
+                })
+            })
+            .collect()
+    }
+
     async fn dispute_evidence(
         &self,
         _act: OperatorAct,

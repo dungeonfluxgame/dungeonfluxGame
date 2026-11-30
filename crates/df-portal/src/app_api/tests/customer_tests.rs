@@ -1021,6 +1021,7 @@ async fn a_request_with_no_quota_left_shows_no_job_and_spends_nothing() {
                 .admit_export_download(account, quota)
                 .await
                 .unwrap()
+                .is_some()
         );
     }
     let refused = ask(&mut browser, PASSWORD).await;
@@ -1390,4 +1391,126 @@ async fn the_usage_statement_keeps_the_exact_amount_the_reference_and_the_quanti
     assert_eq!(line["amount_usd_shown"], json!("-0.02"));
     assert!(line["reference"].as_str().is_some_and(|id| !id.is_empty()));
     assert_eq!(line["quantity"], json!({"unit": "seconds", "amount": 90}));
+}
+
+#[tokio::test]
+async fn two_checks_racing_for_the_last_password_attempt_cannot_both_verify() {
+    let harness = Harness::new().await;
+    let (mut first, _) = ready_export_for(&harness, "robin@example.test").await;
+    let mut second = harness.browser();
+    second.sign_in("robin@example.test", PASSWORD).await;
+    // Four wrong passwords: one attempt left before the ceiling of five.
+    for _ in 0..4 {
+        let wrong = download(&mut first, "not the password").await;
+        assert_ne!(wrong.code(), "throttled", "{}", wrong.json());
+    }
+    let first_body = json!({"password": PASSWORD, "operation": first.operation().await});
+    let second_body = json!({"password": PASSWORD, "operation": second.operation().await});
+    let (one, two) = tokio::join!(
+        first.post(DOWNLOAD_URL, &first_body),
+        second.post(DOWNLOAD_URL, &second_body),
+    );
+    let delivered = [one, two]
+        .iter()
+        .filter(|reply| reply.json().get("document").is_some())
+        .count();
+    // The last attempt is reserved before the password is checked, so only one of the two runs; the
+    // other is refused as throttled. (Counting after the check let both through.)
+    assert_eq!(delivered, 1);
+}
+
+#[tokio::test]
+async fn a_release_returns_only_its_own_reservation_even_when_it_arrives_late() {
+    use crate::app_api::ports::AccountExtrasPort;
+    let harness = Harness::new().await;
+    let (_browser, account) = ready_export_for(&harness, "robin@example.test").await;
+    let extras = &harness.ports.extras;
+    let quota = df_customer::DataQuota {
+        limit: 3,
+        window_ms: 86_400_000,
+    };
+    // The request spent one; two downloads reserve the other two.
+    let slow = extras
+        .admit_export_download(account, quota)
+        .await
+        .unwrap()
+        .unwrap();
+    let fast = extras
+        .admit_export_download(account, quota)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(slow.id, fast.id);
+    assert!(
+        extras
+            .admit_export_download(account, quota)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(extras.spent_in_window(account, quota), 3);
+    // The newer download succeeds; the older one fails late and releases: only its own slot returns,
+    // the newer request's record stays.
+    extras
+        .release_export_download(account, &slow)
+        .await
+        .unwrap();
+    assert_eq!(extras.spent_in_window(account, quota), 2);
+    // Releasing it again, or a stranger's id, changes nothing; the newer one can still be released.
+    extras
+        .release_export_download(account, &slow)
+        .await
+        .unwrap();
+    assert_eq!(extras.spent_in_window(account, quota), 2);
+    extras
+        .release_export_download(account, &fast)
+        .await
+        .unwrap();
+    assert_eq!(extras.spent_in_window(account, quota), 1);
+}
+
+#[tokio::test]
+async fn a_copy_that_could_not_fit_stops_while_collecting_and_a_good_one_is_compact_json() {
+    use df_customer::ExportCharacter;
+    let harness = Harness::new().await;
+    let (mut browser, account) = ready_export_for(&harness, "robin@example.test").await;
+    let quota = df_customer::DataQuota {
+        limit: 3,
+        window_ms: 86_400_000,
+    };
+    // Many templates whose text together passes the 8 MiB cap, each under the per-record limit.
+    let big: Vec<ExportCharacter> = (0..12)
+        .map(|index| ExportCharacter {
+            template_id: format!("t{index}"),
+            name: "Vell".to_owned(),
+            summary: String::new(),
+            details: "x".repeat(900_000),
+        })
+        .collect();
+    harness.ports.extras.seed_characters(account, big);
+    let refused = download(&mut browser, PASSWORD).await;
+    assert!(
+        refused.json().get("document").is_none(),
+        "{}",
+        refused.json()
+    );
+    assert_eq!(
+        harness.ports.extras.spent_in_window(account, quota),
+        1,
+        "the slot came back"
+    );
+    harness.ports.extras.seed_characters(
+        account,
+        vec![ExportCharacter {
+            template_id: "t".to_owned(),
+            name: "Vell".to_owned(),
+            summary: "A ranger.".to_owned(),
+            details: String::new(),
+        }],
+    );
+    let text = download(&mut browser, PASSWORD).await.json()["document"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!text.contains('\n'), "the complete copy is compact JSON");
 }

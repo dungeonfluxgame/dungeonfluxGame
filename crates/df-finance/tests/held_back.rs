@@ -4,24 +4,29 @@
 //! planning/finance-ledger-research.md 14.4 and 16.14): every path that returns credit to the
 //! lot's available key holds it back, an operator (only through the operator role) or a dispute
 //! loss ends it, a corrected loss gives it back, and the database refuses an absorbed refund
-//! without its debt. Also the lock order, the cumulative refund keys, the idempotent partial
-//! resolution and the upgrade backfill.
+//! without its debt or bound to another refund. Also the lot balance of reviews (HB13), the
+//! system's settlement of reviews on a loss and their reopening on a correction, corrections that
+//! never block a payment, an older build's posting completed by the database, the operator's list,
+//! the lock order, the cumulative refund keys, the idempotent partial resolution against a really
+//! lost acknowledgement, and the upgrade backfill.
 
 mod support;
 
 use df_commerce::dispute::DisputeOutcome;
 use df_commerce::external_refund::{ExternalRefundRequest, plan_external_refund};
 use df_commerce::finance_ids::{EntryId, EventId, LotId, OperationKey};
-use df_commerce::hold_back::{AccountReviewRow, ReviewResolutionRequest, plan_review_resolution};
+use df_commerce::hold_back::{
+    AccountReviewRow, ReviewReason, ReviewResolutionRequest, plan_review_resolution,
+};
 use df_finance::fakes::{FakeFence, FakeMedia, FakeMembers, SeededIds, SystemClock};
 use df_finance::ports::{FenceVerdict, MediaVerdict};
-use df_finance::refunds::{ReviewResolution, ReviewResolutionOutcome};
+use df_finance::refunds::{ReviewQuery, ReviewResolution, ReviewResolutionOutcome};
 use df_finance::service::{FinanceConfig, FinanceService};
 use df_finance::settlement::{DisputeFact, DisputeStage, PaymentFacts, RefundFact};
 use df_finance::wire::{event_json, parse_dispute_snapshot};
 use serde_json::{Value, json};
 use support::attack::run_event;
-use support::world::{World, operation, payer, purchase};
+use support::world::{CURRENCY, World, operation, payer, purchase};
 
 const SPENDABLE_AFTER_HOLD_BACK: i64 = 8_000_000;
 
@@ -127,23 +132,83 @@ impl World {
 
     /// A service whose connection acts as the operator role, the only one that may resolve.
     async fn operator_service(&self) -> support::world::Service {
-        let client = self.scratch.connect().await;
-        client
-            .batch_execute(
-                "SET ROLE df_finance_operator; SET lock_timeout = '2s'; \
-                 SET statement_timeout = '30s'",
+        service_on(self.scratch.connect().await, "df_finance_operator").await
+    }
+
+    /// A service acting as `role` whose connection goes through a proxy that drops the
+    /// acknowledgement of its first COMMIT after the server committed it, and closes.
+    async fn lossy_service(
+        &self,
+        role: &str,
+    ) -> (
+        support::world::Service,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ) {
+        let backend: u16 = std::env::var("DUNGEONFLUX_FINANCE_PG_PORT")
+            .expect("scratch port")
+            .parse()
+            .expect("port");
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let proxy = tokio::spawn(support::lost_ack::lose_commit_ack(listener, backend));
+        let scratch = self.scratch.config();
+        let mut config = tokio_postgres::Config::new();
+        config
+            .host("127.0.0.1")
+            .port(port)
+            .user(scratch.get_user().expect("user"))
+            .dbname(scratch.get_dbname().expect("database"))
+            .ssl_mode(tokio_postgres::config::SslMode::Disable);
+        let (client, connection) = config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .expect("through the proxy");
+        tokio::spawn(async move {
+            let _ended = connection.await;
+        });
+        (service_on(client, role).await, proxy)
+    }
+}
+
+/// A service on `client`, acting as `role`, with ids no other service of the test shares.
+async fn service_on(client: tokio_postgres::Client, role: &str) -> support::world::Service {
+    static SEEDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(7_000);
+    client
+        .batch_execute(&format!(
+            "SET ROLE {role}; SET lock_timeout = '2s'; SET statement_timeout = '30s'"
+        ))
+        .await
+        .expect("role");
+    FinanceService::new(
+        client,
+        FakeFence::new(FenceVerdict::Current),
+        FakeMedia::new(MediaVerdict::Admitted),
+        FakeMembers::new((1..=6).map(payer)),
+        Box::new(SystemClock),
+        Box::new(SeededIds::new(
+            SEEDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        )),
+        FinanceConfig::default(),
+    )
+}
+
+impl World {
+    /// `(actor_kind, reason, covered)` of every resolution row of `refund_ref`, oldest first.
+    async fn resolutions(&self, refund_ref: &str) -> Vec<(String, String, i64)> {
+        self.admin
+            .query(
+                "SELECT actor_kind, reason, covered_micro_dollars \
+                   FROM finance.account_review_resolution WHERE refund_ref = $1 \
+                  ORDER BY resolved_at_ms, operation_id",
+                &[&refund_ref],
             )
             .await
-            .expect("operator role");
-        FinanceService::new(
-            client,
-            FakeFence::new(FenceVerdict::Current),
-            FakeMedia::new(MediaVerdict::Admitted),
-            FakeMembers::new((1..=6).map(payer)),
-            Box::new(SystemClock),
-            Box::new(SeededIds::new(7_000)),
-            FinanceConfig::default(),
-        )
+            .expect("resolutions")
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect()
     }
 }
 
@@ -220,6 +285,20 @@ fn a_dispute_loss_extinguishes_held_back_credit_in_the_same_posting() {
         assert_eq!(world.natural(2140, None, None, None).await, 0);
         assert_eq!(world.natural(2110, None, Some(lot), None).await, 0);
         assert_eq!(world.line_sum(5500).await, 0);
+        // The review the $7 stood for is settled in the same posting, by the system.
+        assert_eq!(
+            world.reviews().await,
+            vec![(
+                "pay_1:re_1".to_owned(),
+                7_000_000,
+                7_000_000,
+                "resolved".to_owned()
+            )]
+        );
+        assert_eq!(
+            world.resolutions("pay_1:re_1").await,
+            vec![("system".to_owned(), "dispute_lost".to_owned(), 7_000_000)]
+        );
         let state: String = world
             .admin
             .query_one("SELECT state FROM finance.funding_lot", &[])
@@ -289,6 +368,22 @@ fn a_corrected_loss_gives_frozen_credit_back_to_the_wallet_and_held_back_credit_
         assert_eq!(world.natural(2160, None, Some(lot), None).await, 7_000_000);
         assert_eq!(world.line_sum(5500).await, 0);
         assert_eq!(world.entries_of("dispute_correction").await, 1);
+        // The review the loss settled is open again for the $7 held back once more.
+        assert_eq!(
+            world.reviews().await,
+            vec![("pay_1:re_1".to_owned(), 7_000_000, 0, "open".to_owned())]
+        );
+        assert_eq!(
+            world.resolutions("pay_1:re_1").await,
+            vec![
+                ("system".to_owned(), "dispute_lost".to_owned(), 7_000_000),
+                (
+                    "system".to_owned(),
+                    "dispute_corrected".to_owned(),
+                    7_000_000
+                ),
+            ]
+        );
         let row = world
             .admin
             .query_one(
@@ -505,62 +600,28 @@ fn the_service_role_can_neither_call_the_operator_resolution_nor_forge_one() {
 #[test]
 fn a_partial_resolution_whose_acknowledgement_was_lost_applies_once() {
     support::run(async {
-        let Some((world, _service, lot)) = refunded_world().await else {
+        let Some((world, _service, _lot)) = refunded_world().await else {
             return;
         };
         let review = open_review(&world.operator_service().await).await;
         let partial = resolution(50, 3_000_000, 0);
-        // The first attempt commits on its own operator connection and its reply is dropped.
-        let document = {
-            let mut client = world.scratch.connect().await;
-            client
-                .batch_execute("SET ROLE df_finance_operator")
-                .await
-                .expect("operator role");
-            let transaction = client.transaction().await.expect("begin");
-            let snapshot: String = transaction
-                .query_one(
-                    "SELECT finance.lock_flow('dispute_open', $1::text::jsonb)::text",
-                    &[&json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "pay_1:re_1"})
-                        .to_string()],
-                )
-                .await
-                .expect("lock")
-                .get(0);
-            let snapshot = parse_dispute_snapshot(&serde_json::from_str(&snapshot).expect("json"))
-                .expect("snapshot")
-                .expect("lot");
-            let plan = plan_review_resolution(
-                &snapshot,
-                &ReviewResolutionRequest {
-                    event_id: EventId::from_array([0xa1; 16]),
-                    entry_id: EntryId::from_array([0xa2; 16]),
-                    operation_id: partial.operation,
-                    processor: review.processor.clone(),
-                    refund_ref: review.refund_ref.clone(),
-                    covered_micro_dollars: partial.covered_micro_dollars,
-                    release_micro_dollars: partial.release_micro_dollars,
-                    actor_id: partial.actor_id,
-                    case_ref: partial.case_ref.clone(),
-                    approver_id: None,
-                    now_ms: support::attack::now_ms(),
-                },
-            )
-            .expect("plan")
-            .expect("open");
-            let document = event_json(&plan).to_string();
-            let _lost_reply = transaction
-                .query_one(
-                    "SELECT finance.resolve_account_review($1::text::jsonb)::text",
-                    &[&document],
-                )
-                .await
-                .expect("first attempt");
-            transaction.commit().await.expect("commit");
-            document
-        };
-        assert_eq!(world.owed().await, 4_000_000);
-        // The caller never saw the answer and retries the same operation on a fresh connection.
+        // The server commits the first attempt; the proxy drops its COMMIT reply and closes.
+        let (mut lossy, proxy) = world.lossy_service("df_finance_operator").await;
+        let lost = lossy
+            .resolve_account_review(&review, partial.clone())
+            .await
+            .expect_err("the caller never reads the commit's reply");
+        assert!(
+            !matches!(lost, df_finance::service::FinanceError::Dispute(_)),
+            "{lost:?}"
+        );
+        drop(lossy);
+        proxy
+            .await
+            .expect("proxy")
+            .expect("proxy dropped the reply");
+        assert_eq!(world.owed().await, 4_000_000, "the server committed it");
+        // The caller retries the same operation on a fresh connection: applied once.
         let mut retry = world.operator_service().await;
         assert_eq!(
             retry
@@ -568,24 +629,6 @@ fn a_partial_resolution_whose_acknowledgement_was_lost_applies_once() {
                 .await
                 .expect("retry"),
             ReviewResolutionOutcome::Replayed
-        );
-        // The database's own check answers a replay of the very same document the same way.
-        let client = world.scratch.connect().await;
-        client
-            .batch_execute("SET ROLE df_finance_operator")
-            .await
-            .expect("operator role");
-        let answer: String = client
-            .query_one(
-                "SELECT finance.resolve_account_review($1::text::jsonb)::text",
-                &[&document],
-            )
-            .await
-            .expect("database replay")
-            .get(0);
-        assert_eq!(
-            serde_json::from_str::<Value>(&answer).expect("json"),
-            json!({"replayed": true})
         );
         assert_eq!(
             world.reviews().await,
@@ -598,12 +641,6 @@ fn a_partial_resolution_whose_acknowledgement_was_lost_applies_once() {
         );
         assert_eq!(world.owed().await, 4_000_000);
         assert_eq!(world.count("account_review_resolution").await, 1);
-        // The same operation with another decision is refused; a new operation finishes it.
-        let conflict = retry
-            .resolve_account_review(&review, resolution(50, 4_000_000, 0))
-            .await
-            .expect_err("another decision under the same operation");
-        assert!(format!("{conflict:?}").contains("ResolutionConflict"));
         assert!(matches!(
             retry
                 .resolve_account_review(&review, resolution(51, 4_000_000, 0))
@@ -613,6 +650,94 @@ fn a_partial_resolution_whose_acknowledgement_was_lost_applies_once() {
         ));
         assert_eq!(world.owed().await, 0);
         assert_eq!(world.reviews().await[0].3, "resolved");
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_replay_with_another_actor_case_or_approver_is_a_conflict_in_rust_and_in_the_database() {
+    support::run(async {
+        let Some((world, _service, lot)) = refunded_world().await else {
+            return;
+        };
+        let mut operator = world.operator_service().await;
+        let review = open_review(&operator).await;
+        let decision = resolution(70, 3_000_000, 0);
+        assert!(matches!(
+            operator
+                .resolve_account_review(&review, decision.clone())
+                .await
+                .expect("applied"),
+            ReviewResolutionOutcome::Applied(_)
+        ));
+        let mut other_actor = decision.clone();
+        other_actor.actor_id = [4; 16];
+        let mut other_case = decision.clone();
+        other_case.case_ref = "case-other".to_owned();
+        let mut other_approver = decision.clone();
+        other_approver.approver_id = Some([5; 16]);
+        for changed in [other_actor, other_case, other_approver.clone()] {
+            let conflict = operator
+                .resolve_account_review(&review, changed)
+                .await
+                .expect_err("the same operation with another decision");
+            assert!(
+                format!("{conflict:?}").contains("ResolutionConflict"),
+                "{conflict:?}"
+            );
+        }
+        // The database's own replay check refuses the other approver too.
+        let client = world.scratch.connect().await;
+        client
+            .batch_execute("SET ROLE df_finance_operator")
+            .await
+            .expect("operator role");
+        let snapshot: String = client
+            .query_one(
+                "SELECT finance.lock_flow('dispute_open', $1::text::jsonb)::text",
+                &[
+                    &json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "pay_1:re_1"})
+                        .to_string(),
+                ],
+            )
+            .await
+            .expect("lock")
+            .get(0);
+        let snapshot = parse_dispute_snapshot(&serde_json::from_str(&snapshot).expect("json"))
+            .expect("snapshot")
+            .expect("lot");
+        let plan = plan_review_resolution(
+            &snapshot,
+            &ReviewResolutionRequest {
+                event_id: EventId::from_array([0xa3; 16]),
+                entry_id: EntryId::from_array([0xa4; 16]),
+                operation_id: decision.operation,
+                processor: review.processor.clone(),
+                refund_ref: review.refund_ref.clone(),
+                covered_micro_dollars: decision.covered_micro_dollars,
+                release_micro_dollars: 0,
+                actor_id: decision.actor_id,
+                case_ref: decision.case_ref.clone(),
+                approver_id: other_approver.approver_id,
+                now_ms: support::attack::now_ms(),
+            },
+        )
+        .expect("plan")
+        .expect("open");
+        let refused = client
+            .query_one(
+                "SELECT finance.resolve_account_review($1::text::jsonb)::text",
+                &[&event_json(&plan).to_string()],
+            )
+            .await
+            .expect_err("another approver under the same operation");
+        assert!(
+            refused.to_string().contains("another decision")
+                || format!("{refused:?}").contains("another decision"),
+            "{refused:?}"
+        );
+        assert_eq!(world.count("account_review_resolution").await, 1);
+        assert_eq!(world.owed().await, 4_000_000);
         world.finish().await;
     });
 }
@@ -709,14 +834,19 @@ fn strip_changes(event: &mut Value, kind: &str) {
 }
 
 #[test]
-fn an_external_refund_that_absorbs_cash_without_its_debt_and_review_is_refused() {
+fn an_external_refund_that_absorbs_cash_without_its_debt_or_for_another_refund_is_refused() {
     support::run(async {
         let Some((world, _service)) = funded_world().await else {
             return;
         };
         let lot = world.lots_of(payer(1)).await[0];
-        // $12 against $5 available: $7 absorbed. Strip the review row, then the owed amount too.
-        for (strip_owed, equation) in [(false, "HB8"), (true, "HB7")] {
+        // $12 against $5 available: $7 absorbed. Keep the owed amount but drop the review row;
+        // keep the review row but drop the owed amount; or raise the row of another refund id.
+        for (case, equation) in [
+            ("no review", "HB8"),
+            ("no owed", "HB7"),
+            ("other id", "HB8"),
+        ] {
             let refused = run_event(
                 &world,
                 Some((
@@ -724,38 +854,31 @@ fn an_external_refund_that_absorbs_cash_without_its_debt_and_review_is_refused()
                     json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "pay_1:re_x"}),
                 )),
                 |snapshot| {
-                    let snapshot = parse_dispute_snapshot(snapshot)
-                        .expect("snapshot")
-                        .expect("lot");
-                    let plan = plan_external_refund(
-                        &snapshot,
-                        &ExternalRefundRequest {
-                            event_id: EventId::from_array([0xd1; 16]),
-                            entry_id: EntryId::from_array([0xd2; 16]),
-                            processor: "fake".to_owned(),
-                            refund_ref: "pay_1:re_x".to_owned(),
-                            booked_before_micro_dollars: 0,
-                            amount_micro_dollars: 12_000_000,
-                            now_ms: support::attack::now_ms(),
-                        },
-                    )
-                    .expect("plan")
-                    .expect("refund");
-                    let mut event = event_json(&plan);
-                    strip_changes(&mut event, "account_review_insert");
-                    if strip_owed {
-                        for change in event["changes"].as_array_mut().expect("changes") {
-                            if let Some(row) = change["row"].as_object_mut() {
+                    let mut event = absorbed_refund(snapshot, "pay_1:re_x");
+                    for change in event["changes"].as_array_mut().expect("changes") {
+                        let row = change["row"].as_object_mut().expect("row");
+                        match case {
+                            "no owed" => {
                                 row.remove("held_back_owed_micro_dollars");
                             }
+                            "other id" if change["kind"] == "account_review_insert" => {
+                                change["row"]["refund_ref"] = json!("pay_1:re_other");
+                            }
+                            _ => {}
                         }
+                    }
+                    if case == "no review" {
+                        strip_changes(&mut event, "account_review_insert");
                     }
                     event
                 },
             )
             .await
-            .expect_err("an absorbed refund without its debt is refused");
-            assert!(format!("{refused:?}").contains(equation), "{refused:?}");
+            .expect_err("refused");
+            assert!(
+                format!("{refused:?}").contains(equation),
+                "{case}: {refused:?}"
+            );
         }
         assert_eq!(world.owed().await, 0);
         assert_eq!(world.entries_of("external_refund").await, 0);
@@ -764,19 +887,100 @@ fn an_external_refund_that_absorbs_cash_without_its_debt_and_review_is_refused()
     });
 }
 
+/// The current planner's posting of a $12 refund of `refund_ref` against the lot's snapshot.
+fn absorbed_refund(snapshot: &Value, refund_ref: &str) -> Value {
+    let snapshot = parse_dispute_snapshot(snapshot)
+        .expect("snapshot")
+        .expect("lot");
+    let plan = plan_external_refund(
+        &snapshot,
+        &ExternalRefundRequest {
+            event_id: EventId::from_array([0xd1; 16]),
+            entry_id: EntryId::from_array([0xd2; 16]),
+            processor: "fake".to_owned(),
+            refund_ref: refund_ref.to_owned(),
+            booked_before_micro_dollars: 0,
+            amount_micro_dollars: 12_000_000,
+            now_ms: support::attack::now_ms(),
+        },
+    )
+    .expect("plan")
+    .expect("refund");
+    event_json(&plan)
+}
+
 #[test]
-fn a_retry_on_a_fresh_connection_after_a_lost_acknowledgement_posts_nothing_again() {
+fn an_older_build_s_absorbed_refund_is_accepted_and_completed_by_the_database() {
     support::run(async {
-        let Some((world, service, _lot)) = refunded_world().await else {
+        let Some((world, mut service)) = funded_world().await else {
             return;
         };
-        let mut first = service;
-        first
+        let lot = world.lots_of(payer(1)).await[0];
+        // The previous binary posts the refund without the owed amount and without a review row.
+        run_event(
+            &world,
+            Some((
+                "dispute_open",
+                json!({"lot": lot.hex(), "processor": "fake", "dispute_ref": "pay_1:old"}),
+            )),
+            |snapshot| {
+                let mut event = absorbed_refund(snapshot, "pay_1:old");
+                strip_changes(&mut event, "account_review_insert");
+                for change in event["changes"].as_array_mut().expect("changes") {
+                    change["row"]
+                        .as_object_mut()
+                        .expect("row")
+                        .remove("held_back_owed_micro_dollars");
+                }
+                event
+            },
+        )
+        .await
+        .expect("an older build's posting is accepted during a rollback window");
+        // The database raised the owed amount and the payment's legacy review row itself.
+        assert_eq!(world.owed().await, 7_000_000);
+        assert_eq!(
+            world.reviews().await,
+            vec![("legacy:pay_1".to_owned(), 7_000_000, 0, "open".to_owned())]
+        );
+        assert_eq!(world.entries_of("external_refund").await, 1);
+        // And the hold-back applies to it as to any other.
+        service
             .withdraw_allocation(payer(1), world.session, operation(2))
             .await
             .expect("withdraw");
-        drop(first);
-        // The acknowledgement never arrived: the caller retries both calls on a new connection.
+        assert_eq!(world.natural(2160, None, Some(lot), None).await, 7_000_000);
+        assert_eq!(
+            world.natural(2110, None, Some(lot), None).await,
+            SPENDABLE_AFTER_HOLD_BACK
+        );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_withdrawal_whose_commit_acknowledgement_was_lost_holds_back_once_on_retry() {
+    support::run(async {
+        let Some((world, _service, _lot)) = refunded_world().await else {
+            return;
+        };
+        // The server commits the withdrawal (and its hold-back); the reply never arrives.
+        let (mut lossy, proxy) = world.lossy_service("df_finance").await;
+        lossy
+            .withdraw_allocation(payer(1), world.session, operation(2))
+            .await
+            .expect_err("the caller never reads the commit's reply");
+        drop(lossy);
+        proxy
+            .await
+            .expect("proxy")
+            .expect("proxy dropped the reply");
+        assert_eq!(
+            world.entries_of("held_back").await,
+            1,
+            "the server committed it"
+        );
+        // The caller retries both calls on a fresh connection.
         let mut retry = world.service().await;
         retry
             .settle_payment(None, &refund_facts(&[refund("re_1", 12_000_000)]))
@@ -797,6 +1001,243 @@ fn a_retry_on_a_fresh_connection_after_a_lost_acknowledgement_posts_nothing_agai
         assert_eq!(
             world.natural(2110, Some(payer(1)), None, None).await,
             SPENDABLE_AFTER_HOLD_BACK
+        );
+        world.finish().await;
+    });
+}
+
+#[test]
+fn a_corrected_loss_that_cancelled_a_pending_refund_gives_it_back_as_credit() {
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+        service
+            .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
+            .await
+            .expect("purchase");
+        service
+            .request_refund(payer(1), operation(9), 5_000_000, CURRENCY)
+            .await
+            .expect("refund request");
+        assert_eq!(world.natural(2500, None, None, None).await, 5_000_000);
+        let lot = world.lots_of(payer(1)).await[0];
+        let facts = |stage| {
+            [DisputeFact {
+                id: "dp_1".to_owned(),
+                micro_dollars: 20_000_000,
+                stage,
+            }]
+        };
+        let lost = facts(DisputeStage::Lost);
+        service
+            .settle_payment(None, &dispute_facts(&lost))
+            .await
+            .expect("lost");
+        // The $20 loss took the $15 spendable and the $5 pending refund.
+        assert_eq!(world.natural(2110, None, Some(lot), None).await, 0);
+        assert_eq!(world.natural(2500, None, None, None).await, 0);
+        let released = facts(DisputeStage::Released);
+        for _ in 0..2 {
+            service
+                .settle_payment(None, &dispute_facts(&released))
+                .await
+                .expect("a corrected loss settles, never blocks the payment");
+        }
+        // Both parts come back to the wallet, once; nothing is left as loss.
+        assert_eq!(world.natural(2110, None, Some(lot), None).await, 20_000_000);
+        assert_eq!(world.line_sum(5500).await, 0);
+        assert_eq!(world.entries_of("dispute_correction").await, 1);
+        assert_eq!(world.count("account_review").await, 0);
+        world.finish().await;
+    });
+}
+
+fn dispute_facts(disputes: &[DisputeFact]) -> PaymentFacts<'_> {
+    PaymentFacts {
+        processors: &["fake"],
+        payment_ref: "pay_1",
+        disputes,
+        refunds: &[],
+    }
+}
+
+#[test]
+fn a_correction_its_loss_cannot_account_for_is_booked_and_reviewed_never_blocked() {
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+        service
+            .apply_purchase(purchase(payer(1), "pay_1", 20_000_000))
+            .await
+            .expect("purchase");
+        let lot = world.lots_of(payer(1)).await[0];
+        let facts = |stage| {
+            [DisputeFact {
+                id: "dp_1".to_owned(),
+                micro_dollars: 15_000_000,
+                stage,
+            }]
+        };
+        service
+            .settle_payment(None, &dispute_facts(&facts(DisputeStage::Lost)))
+            .await
+            .expect("lost");
+        // The ledger's dispute row says $2 more than its loss posting took (a record the loss's
+        // own parts cannot account for).
+        world
+            .seed(
+                "UPDATE finance.dispute \
+                    SET disputed_micro_dollars = disputed_micro_dollars + 2000000 \
+                  WHERE dispute_ref LIKE 'loss:%'",
+            )
+            .await;
+        let released = facts(DisputeStage::Released);
+        for _ in 0..2 {
+            service
+                .settle_payment(None, &dispute_facts(&released))
+                .await
+                .expect("the payment settles");
+        }
+        // The $15 comes back as credit; the $2 is booked as a recovered loss and reviewed.
+        assert_eq!(world.natural(2110, None, Some(lot), None).await, 20_000_000);
+        assert_eq!(world.line_sum(5500).await, -2_000_000);
+        assert_eq!(world.entries_of("dispute_correction").await, 1);
+        assert_eq!(
+            world.reviews().await,
+            vec![(
+                "loss:pay_1:dp_1".to_owned(),
+                2_000_000,
+                0,
+                "open".to_owned()
+            )]
+        );
+        // An operator resolves it; it owes and releases nothing.
+        let mut operator = world.operator_service().await;
+        let review = open_review(&operator).await;
+        assert_eq!(review.reason, ReviewReason::DisputeCorrectionUnbooked);
+        assert!(
+            operator
+                .resolve_account_review(&review, resolution(80, 2_000_000, 1))
+                .await
+                .is_err(),
+            "a correction review releases nothing"
+        );
+        assert!(matches!(
+            operator
+                .resolve_account_review(&review, resolution(81, 2_000_000, 0))
+                .await
+                .expect("resolve"),
+            ReviewResolutionOutcome::Applied(_)
+        ));
+        assert_eq!(world.reviews().await[0].3, "resolved");
+        assert_eq!(world.owed().await, 0);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn the_operator_lists_and_searches_reviews_across_every_account() {
+    support::run(async {
+        let Some(world) = World::open().await else {
+            return;
+        };
+        let mut service = world.service().await;
+        for tag in 1..=2_u8 {
+            let payment = format!("pay_{tag}");
+            service
+                .apply_purchase(purchase(payer(tag), &payment, 20_000_000))
+                .await
+                .expect("purchase");
+            service
+                .allocate(
+                    payer(tag),
+                    world.session,
+                    operation(tag),
+                    15_000_000,
+                    world.consent(),
+                )
+                .await
+                .expect("allocate");
+            let refunds = [refund("re_1", 12_000_000)];
+            service
+                .settle_payment(
+                    None,
+                    &PaymentFacts {
+                        processors: &["fake"],
+                        payment_ref: &payment,
+                        disputes: &[],
+                        refunds: &refunds,
+                    },
+                )
+                .await
+                .expect("refund");
+        }
+        let all = ReviewQuery {
+            limit: 10,
+            ..ReviewQuery::default()
+        };
+        let every = service.account_reviews(&all).await.expect("list");
+        assert_eq!(every.len(), 2);
+        let mine = service
+            .account_reviews(&ReviewQuery {
+                payer: Some(payer(2)),
+                ..all.clone()
+            })
+            .await
+            .expect("by payer");
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].refund_ref, "pay_2:re_1");
+        let found = service
+            .account_reviews(&ReviewQuery {
+                refund_ref: Some("pay_1:re_1".to_owned()),
+                ..all.clone()
+            })
+            .await
+            .expect("by refund");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].payer, payer(1));
+        let first = service
+            .account_reviews(&ReviewQuery {
+                limit: 1,
+                ..all.clone()
+            })
+            .await
+            .expect("page");
+        let next = service
+            .account_reviews(&ReviewQuery {
+                limit: 1,
+                after: Some((
+                    first[0].raised_at_ms,
+                    first[0].processor.clone(),
+                    first[0].refund_ref.clone(),
+                )),
+                ..all.clone()
+            })
+            .await
+            .expect("next page");
+        assert_eq!(next.len(), 1);
+        assert_ne!(next[0].refund_ref, first[0].refund_ref);
+        // A resolved review leaves the open list and stays findable.
+        let mut operator = world.operator_service().await;
+        operator
+            .resolve_account_review(&first[0], resolution(90, 7_000_000, 0))
+            .await
+            .expect("resolve");
+        assert_eq!(service.account_reviews(&all).await.expect("open").len(), 1);
+        assert_eq!(
+            service
+                .account_reviews(&ReviewQuery {
+                    include_resolved: true,
+                    ..all
+                })
+                .await
+                .expect("all")
+                .len(),
+            2
         );
         world.finish().await;
     });

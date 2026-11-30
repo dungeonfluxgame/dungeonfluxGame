@@ -203,6 +203,16 @@ fn statement_content(
     offset_east_minutes: i32,
 ) -> Node {
     if lines.is_empty() {
+        // A valid period with nothing in it still shows its name and its (zero) totals: the
+        // reconciliation answer is "nothing happened on these days".
+        if (screen.applied_from_day.is_some() || screen.applied_to_day.is_some())
+            && screen.totals.is_some()
+        {
+            return el("div")
+                .child(summaries(screen))
+                .child(empty_statement(screen))
+                .into();
+        }
         return empty_statement(screen);
     }
     let mut content = el("div").child(summaries(screen));

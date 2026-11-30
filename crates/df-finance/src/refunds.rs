@@ -405,9 +405,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     ) -> Result<Vec<AccountReviewRow>, FinanceError> {
         let payer = query.payer.map(|payer| payer.as_bytes().to_vec());
         let (after_at, after_processor, after_ref) = match &query.after {
-            Some((at, processor, refund_ref)) => {
-                (Some(*at), Some(processor.as_str()), Some(refund_ref.as_str()))
-            }
+            Some((at, processor, refund_ref)) => (
+                Some(*at),
+                Some(processor.as_str()),
+                Some(refund_ref.as_str()),
+            ),
             None => (None, None, None),
         };
         let limit = i64::from(query.limit.clamp(1, REVIEW_PAGE_LIMIT));
@@ -523,8 +525,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 && u64::try_from(row.try_get::<_, i64>(3)?).ok()
                     == Some(request.release_micro_dollars)
                 && row.try_get::<_, String>(4)? == "operator"
-                && row.try_get::<_, Option<Vec<u8>>>(5)?.as_deref()
-                    == Some(&request.actor_id[..])
+                && row.try_get::<_, Option<Vec<u8>>>(5)?.as_deref() == Some(&request.actor_id[..])
                 && row.try_get::<_, Option<String>>(6)?.as_deref()
                     == Some(request.case_ref.as_str())
                 && row.try_get::<_, Option<Vec<u8>>>(7)?.as_deref()

@@ -249,7 +249,7 @@ impl AccountExtrasPort for Extras {
                 .map_err(|error| write_failed(&error))?;
             return Ok(ExportAdmission::QuotaExhausted);
         }
-        record_action(&transaction, account, "request")
+        let _ = record_action(&transaction, account, "request")
             .await
             .map_err(|error| write_failed(&error))?;
         let created = transaction
@@ -276,18 +276,25 @@ impl AccountExtrasPort for Extras {
         ))
     }
 
-    /// Gives back the account's most recent download reservation, in one statement; nothing to
-    /// give back changes nothing.
-    async fn release_export_download(&self, account: AccountId) -> PortResult<()> {
+    /// Gives back the one data action `reservation` took (its row id), in one statement, and no
+    /// other; a reservation already released, or an id that names none of the account's, changes
+    /// nothing.
+    async fn release_export_download(
+        &self,
+        account: AccountId,
+        reservation: &ExportReservation,
+    ) -> PortResult<()> {
+        let Ok(action) = reservation.id.parse::<i64>() else {
+            return Ok(());
+        };
         self.0
             .lock()
             .await
             .client
             .execute(
-                "DELETE FROM hosted.data_action WHERE action_id = ( \
-                    SELECT max(action_id) FROM hosted.data_action \
-                     WHERE account_id = $1 AND kind = 'download')",
-                &[&account.as_bytes().as_slice()],
+                "DELETE FROM hosted.data_action \
+                  WHERE action_id = $2 AND account_id = $1 AND kind = 'download'",
+                &[&account.as_bytes().as_slice(), &action],
             )
             .await
             .map_err(|error| write_failed(&error))?;
@@ -300,7 +307,7 @@ impl AccountExtrasPort for Extras {
         &self,
         account: AccountId,
         quota: DataQuota,
-    ) -> PortResult<bool> {
+    ) -> PortResult<Option<ExportReservation>> {
         let mut connection = self.0.lock().await;
         let transaction = connection
             .client
@@ -318,16 +325,18 @@ impl AccountExtrasPort for Extras {
                 .rollback()
                 .await
                 .map_err(|error| write_failed(&error))?;
-            return Ok(false);
+            return Ok(None);
         }
-        record_action(&transaction, account, "download")
+        let action = record_action(&transaction, account, "download")
             .await
             .map_err(|error| write_failed(&error))?;
         transaction
             .commit()
             .await
             .map_err(|error| write_failed(&error))?;
-        Ok(true)
+        Ok(Some(ExportReservation {
+            id: action.to_string(),
+        }))
     }
 
     /// The character templates the account owns (not deleted), as the library stores them: the
@@ -587,15 +596,16 @@ async fn record_action(
     transaction: &tokio_postgres::Transaction<'_>,
     account: AccountId,
     kind: &str,
-) -> Result<(), tokio_postgres::Error> {
+) -> Result<i64, tokio_postgres::Error> {
     transaction
-        .execute(
+        .query_one(
             "INSERT INTO hosted.data_action (account_id, kind, at_ms) \
-             VALUES ($1, $2, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)",
+             VALUES ($1, $2, (extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
+             RETURNING action_id",
             &[&account.as_bytes().as_slice(), &kind],
         )
-        .await
-        .map(drop)
+        .await?
+        .try_get(0)
 }
 
 /// The job a (requested, prepared) row of `hosted.data_export_request` describes: ready only once

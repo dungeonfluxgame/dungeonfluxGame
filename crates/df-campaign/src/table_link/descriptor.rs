@@ -1,0 +1,434 @@
+//! The start descriptor (`planning/hosted-placement.md` 2.3): one JSON frame of at most 64 KiB on
+//! the placed host's stdin. Nothing secret reaches argv, the environment, a file or a log, so
+//! every secret field is a zeroizing type and the descriptor's `Debug` prints field names only.
+//!
+//! The host reads it with [`StartDescriptor::from_frame`], which checks the size, the schema
+//! (`deny_unknown_fields` everywhere), the version, that the frame's `placement_id` and
+//! `generation` equal the `--expect-placement` argument, and the shape of what the host will rely
+//! on. Every refusal maps to a [`StartExit`] through [`DescriptorError::exit`].
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use super::status::{EndCause, StartExit};
+use super::token::{CallbackToken, ControlKey, EdgeToken, LinkKey};
+use super::{PlacementId, SecretText, WireId};
+use df_types::{CampaignId, MemberId, OperationId, SessionId, TenantId};
+
+/// The one descriptor version this module reads and writes.
+pub const DESCRIPTOR_VERSION: u8 = 1;
+/// The most bytes a frame may hold.
+pub const MAXIMUM_FRAME_BYTES: usize = 64 * 1024;
+/// The most bytes the `providers` section may serialize to.
+pub const MAXIMUM_PROVIDER_BYTES: usize = 8 * 1024;
+/// The longest `trace_parent` accepted (a W3C `traceparent` is 55 characters).
+pub const MAXIMUM_TRACE_PARENT_CHARS: usize = 128;
+
+/// The portal's view of the session when it placed the table.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPhase {
+    /// Session zero.
+    Lobby,
+    /// A Start is being prepared.
+    Preparing,
+    /// The run is live.
+    Active,
+    /// The session is over.
+    Ended,
+}
+
+/// The adventure the table plays.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdventureRef {
+    /// The catalog id.
+    pub catalog_id: String,
+    /// The pinned content revision.
+    pub content_revision: String,
+}
+
+/// The Start grant the portal holds for this session.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GrantState {
+    /// No Start decision exists.
+    None,
+    /// The portal granted the Start; the host has not yet reported `activated`.
+    Granted {
+        /// The grant's operation.
+        id: WireId<OperationId>,
+    },
+    /// The Start was activated.
+    Activated {
+        /// The grant's operation.
+        id: WireId<OperationId>,
+    },
+    /// The Start was aborted.
+    Aborted {
+        /// The grant's operation.
+        id: WireId<OperationId>,
+    },
+}
+
+/// An earlier session whose head the portal ended; the runner commits its `Ended` first.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeadSession {
+    /// The earlier session.
+    pub session: WireId<SessionId>,
+    /// The phase it was in.
+    pub phase: SessionPhase,
+    /// Why the portal ended it.
+    pub cause: Option<EndCause>,
+}
+
+/// The party as the portal knows it: a revision and the members seated or allowed.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MembershipSnapshot {
+    /// Increases on every change.
+    pub revision: u64,
+    /// The members a seat grant is honoured for.
+    pub members: Vec<WireId<MemberId>>,
+}
+
+/// The portal's credit signal; `spent` pauses play with cause `Credit`, `low` only warns.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreditSignal {
+    /// Enough credit.
+    Ok,
+    /// Running low; warns the host.
+    Low,
+    /// Spent; play pauses.
+    Spent,
+}
+
+/// The table's safety profile (`in-host-runner.md` A5).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SafetyProfile {
+    /// Increases on every change.
+    pub revision: u64,
+    /// Content the table will not play.
+    pub lines: Vec<String>,
+    /// Content the table plays off-screen.
+    pub veils: Vec<String>,
+}
+
+/// A service a provider supplies.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderCapability {
+    /// Text and Jev.
+    Text,
+    /// Pictures.
+    Image,
+    /// Voices.
+    Voice,
+    /// Music.
+    Music,
+    /// Speech to text.
+    Speech,
+}
+
+/// The provider and model chosen for one capability, by configuration.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderChoice {
+    /// What it supplies.
+    pub capability: ProviderCapability,
+    /// The provider's config name.
+    pub provider: String,
+    /// The model's config name.
+    pub model: String,
+}
+
+/// A provider's key, held in memory only (5.1).
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderKey {
+    /// The provider's config name.
+    pub provider: String,
+    /// The key.
+    pub key: SecretText,
+}
+
+/// The providers the table uses and their keys; at most [`MAXIMUM_PROVIDER_BYTES`] serialized.
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderGrant {
+    /// The choice per capability.
+    pub selection: Vec<ProviderChoice>,
+    /// The keys of the chosen providers.
+    pub keys: Vec<ProviderKey>,
+}
+
+/// The durations and counts the host enforces, from the portal's configuration.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DescriptorLimits {
+    /// Pending guest admissions at once.
+    pub max_pending_admissions: u16,
+    /// Silence from the portal after which signed-in seats pause.
+    pub member_lease_ms: u64,
+    /// How old an answer's `issued_at` may be.
+    pub claim_retry_window_ms: u64,
+    /// The heartbeat interval once the fence arrived.
+    pub heartbeat_interval_ms: u64,
+    /// The host fences itself this long before `lease_until`.
+    pub lease_safety_margin_ms: u64,
+}
+
+/// The frame the placer writes to the host's stdin.
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartDescriptor {
+    /// Must be [`DESCRIPTOR_VERSION`].
+    pub version: u8,
+    /// The placement the host is started for.
+    pub placement_id: WireId<PlacementId>,
+    /// The placement generation.
+    pub generation: u64,
+    /// The placer's epoch when it wrote the frame.
+    pub placer_epoch: u64,
+    /// The session.
+    pub session: WireId<SessionId>,
+    /// The campaign.
+    pub campaign: WireId<CampaignId>,
+    /// The tenant.
+    pub tenant: WireId<TenantId>,
+    /// The portal's view of the session.
+    pub session_phase: SessionPhase,
+    /// The adventure.
+    pub adventure: AdventureRef,
+    /// The Start grant.
+    pub grant: GrantState,
+    /// An earlier session's head to end first.
+    pub head_session: Option<HeadSession>,
+    /// The host's member.
+    pub host_member: WireId<MemberId>,
+    /// The most seats (#1849).
+    pub max_seats: u8,
+    /// This table's origin, `https://<session>.<table_domain>`; every link the host writes is
+    /// built from it.
+    pub public_origin: String,
+    /// Signs link tokens.
+    pub link_key: LinkKey,
+    /// The link generation of `link_key`.
+    pub link_generation: u64,
+    /// The current join epoch.
+    pub join_epoch: u64,
+    /// Signs control requests and the heartbeat answer.
+    pub control_key: ControlKey,
+    /// The edge's identity header value.
+    pub edge_token: EdgeToken,
+    /// The host's bearer on the portal socket.
+    pub callback_token: CallbackToken,
+    /// The party.
+    pub members: MembershipSnapshot,
+    /// The credit signal.
+    pub credit: CreditSignal,
+    /// The safety profile.
+    pub safety: SafetyProfile,
+    /// The providers and keys.
+    pub providers: ProviderGrant,
+    /// The enforced limits.
+    pub limits: DescriptorLimits,
+    /// The portal's W3C trace context.
+    pub trace_parent: Option<String>,
+}
+
+/// The placement an argument (`--expect-placement`) says this host is for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExpectedPlacement {
+    /// The placement id.
+    pub placement_id: PlacementId,
+    /// The generation.
+    pub generation: u64,
+}
+
+/// Why a frame is refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DescriptorCause {
+    /// The frame is over [`MAXIMUM_FRAME_BYTES`].
+    TooLarge,
+    /// Not valid JSON of this schema (an unknown field included). Carries no text of the frame.
+    Malformed,
+    /// A version other than [`DESCRIPTOR_VERSION`].
+    UnsupportedVersion,
+    /// The frame's placement or generation is not the one the arguments name.
+    PlacementMismatch,
+    /// `providers` serializes to more than [`MAXIMUM_PROVIDER_BYTES`].
+    ProvidersTooLarge,
+    /// A chosen provider has no key.
+    ProviderKeyMissing,
+    /// `public_origin` is not `scheme://host[:port]`.
+    InvalidOrigin,
+    /// `max_seats` is zero.
+    NoSeats,
+    /// `trace_parent` is over [`MAXIMUM_TRACE_PARENT_CHARS`].
+    InvalidTraceParent,
+}
+
+/// A refused frame. Never carries any part of the frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DescriptorError {
+    /// The closed reason.
+    pub cause: DescriptorCause,
+}
+
+impl DescriptorError {
+    /// The exit the host stops with.
+    pub fn exit(&self) -> StartExit {
+        match self.cause {
+            DescriptorCause::ProviderKeyMissing => StartExit::ProviderKeyMissing,
+            _ => StartExit::DescriptorRejected,
+        }
+    }
+}
+
+impl fmt::Display for DescriptorError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.cause {
+            DescriptorCause::TooLarge => "the start frame is too large",
+            DescriptorCause::Malformed => "the start frame is not a valid descriptor",
+            DescriptorCause::UnsupportedVersion => "the start frame version is not supported",
+            DescriptorCause::PlacementMismatch => "the start frame is for another placement",
+            DescriptorCause::ProvidersTooLarge => "the provider section is too large",
+            DescriptorCause::ProviderKeyMissing => "a chosen provider has no key",
+            DescriptorCause::InvalidOrigin => "the public origin is not an origin",
+            DescriptorCause::NoSeats => "the table has no seats",
+            DescriptorCause::InvalidTraceParent => "the trace parent is too long",
+        })
+    }
+}
+
+impl std::error::Error for DescriptorError {}
+
+/// Every field name, in declaration order, for `Debug`.
+const FIELD_NAMES: [&str; 25] = [
+    "version",
+    "placement_id",
+    "generation",
+    "placer_epoch",
+    "session",
+    "campaign",
+    "tenant",
+    "session_phase",
+    "adventure",
+    "grant",
+    "head_session",
+    "host_member",
+    "max_seats",
+    "public_origin",
+    "link_key",
+    "link_generation",
+    "join_epoch",
+    "control_key",
+    "edge_token",
+    "callback_token",
+    "members",
+    "credit",
+    "safety",
+    "providers",
+    "limits",
+];
+
+struct Elided;
+
+impl fmt::Debug for Elided {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("_")
+    }
+}
+
+impl fmt::Debug for StartDescriptor {
+    /// Field names only: no value of the descriptor is ever printed.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = formatter.debug_struct("StartDescriptor");
+        for name in FIELD_NAMES {
+            shown.field(name, &Elided);
+        }
+        shown.field("trace_parent", &Elided).finish()
+    }
+}
+
+/// An origin is `scheme://host[:port]` with nothing after it.
+fn is_origin(text: &str) -> bool {
+    let Some((scheme, authority)) = text.split_once("://") else {
+        return false;
+    };
+    matches!(scheme, "http" | "https")
+        && !authority.is_empty()
+        && authority
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
+}
+
+impl StartDescriptor {
+    /// Reads and checks a stdin frame for the placement the arguments name.
+    pub fn from_frame(
+        frame: &[u8],
+        expected: &ExpectedPlacement,
+    ) -> Result<Self, DescriptorError> {
+        let refuse = |cause| Err(DescriptorError { cause });
+        if frame.len() > MAXIMUM_FRAME_BYTES {
+            return refuse(DescriptorCause::TooLarge);
+        }
+        let Ok(descriptor) = serde_json::from_slice::<Self>(frame) else {
+            return refuse(DescriptorCause::Malformed);
+        };
+        if descriptor.version != DESCRIPTOR_VERSION {
+            return refuse(DescriptorCause::UnsupportedVersion);
+        }
+        if descriptor.placement_id.0 != expected.placement_id
+            || descriptor.generation != expected.generation
+        {
+            return refuse(DescriptorCause::PlacementMismatch);
+        }
+        descriptor.check().map(|()| descriptor)
+    }
+
+    /// Writes the frame; refuses a descriptor [`Self::from_frame`] would refuse for size or shape.
+    /// The bytes hold secrets and are wiped on drop.
+    pub fn to_frame(&self) -> Result<Zeroizing<Vec<u8>>, DescriptorError> {
+        self.check()?;
+        let bytes = Zeroizing::new(
+            serde_json::to_vec(self)
+                .map_err(|_| DescriptorError { cause: DescriptorCause::Malformed })?,
+        );
+        if bytes.len() > MAXIMUM_FRAME_BYTES {
+            return Err(DescriptorError { cause: DescriptorCause::TooLarge });
+        }
+        Ok(bytes)
+    }
+
+    fn check(&self) -> Result<(), DescriptorError> {
+        let refuse = |cause| Err(DescriptorError { cause });
+        if !is_origin(&self.public_origin) {
+            return refuse(DescriptorCause::InvalidOrigin);
+        }
+        if self.max_seats == 0 {
+            return refuse(DescriptorCause::NoSeats);
+        }
+        if self.trace_parent.as_ref().is_some_and(|text| text.len() > MAXIMUM_TRACE_PARENT_CHARS) {
+            return refuse(DescriptorCause::InvalidTraceParent);
+        }
+        let providers = Zeroizing::new(
+            serde_json::to_vec(&self.providers)
+                .map_err(|_| DescriptorError { cause: DescriptorCause::Malformed })?,
+        );
+        if providers.len() > MAXIMUM_PROVIDER_BYTES {
+            return refuse(DescriptorCause::ProvidersTooLarge);
+        }
+        let keyed = |provider: &str| self.providers.keys.iter().any(|key| key.provider == provider);
+        if !self.providers.selection.iter().all(|choice| keyed(&choice.provider)) {
+            return refuse(DescriptorCause::ProviderKeyMissing);
+        }
+        Ok(())
+    }
+}

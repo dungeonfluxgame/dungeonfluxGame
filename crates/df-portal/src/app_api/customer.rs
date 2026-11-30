@@ -34,7 +34,7 @@ use super::{
     },
     state::AppApiState,
 };
-use crate::app_api::ports::{AllocationReplay, ExportAdmission, PortError};
+use crate::app_api::ports::{AllocationReplay, ExportAdmission, ExportReservation, PortError};
 use crate::security::{ClientInfo, SESSION_COOKIE};
 
 const ACCEPTED: Accepted = Accepted { accepted: true };
@@ -236,10 +236,15 @@ pub(super) struct StatementsQuery {
 /// The most ranges one statements request may carry: a few days' worth of clock changes.
 const MAXIMUM_STATEMENT_RANGES: usize = 8;
 
-fn parse_ranges(text: Option<&str>) -> Result<Vec<InstantRange>, ApiFailure> {
-    let Some(text) = text.filter(|text| !text.is_empty()) else {
-        return Ok(Vec::new());
+/// `None`: no `ranges` parameter, every line. `Some` of an empty list: `ranges=` with nothing in it,
+/// a period with no instants (a skipped day): the answer is empty and the port is never asked.
+fn parse_ranges(text: Option<&str>) -> Result<Option<Vec<InstantRange>>, ApiFailure> {
+    let Some(text) = text else {
+        return Ok(None);
     };
+    if text.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
     let ranges: Vec<InstantRange> = text
         .split(',')
         .map(|pair| {
@@ -252,7 +257,7 @@ fn parse_ranges(text: Option<&str>) -> Result<Vec<InstantRange>, ApiFailure> {
     if ranges.len() > MAXIMUM_STATEMENT_RANGES {
         return Err(ApiFailure::of(ErrorCode::Invalid));
     }
-    Ok(ranges)
+    Ok(Some(ranges))
 }
 
 pub(super) async fn statements<S: AccountStore, M: EmailSender, P: Ports>(
@@ -268,11 +273,25 @@ pub(super) async fn statements<S: AccountStore, M: EmailSender, P: Ports>(
         Some(_) => return Err(ApiFailure::of(ErrorCode::Invalid)),
     };
     let ranges = parse_ranges(query.ranges.as_deref())?;
+    if ranges.as_ref().is_some_and(Vec::is_empty) {
+        return reply(StatementsView {
+            lines: Vec::new(),
+            next_cursor: None,
+            totals: df_account_app::wire::StatementTotals::default(),
+            monthly: Vec::new(),
+            per_campaign: Vec::new(),
+        });
+    }
     reply(
         state
             .ports
             .finance()
-            .statements_filtered(caller.account.id, filter, &ranges, query.cursor.as_deref())
+            .statements_filtered(
+                caller.account.id,
+                filter,
+                ranges.as_deref().unwrap_or(&[]),
+                query.cursor.as_deref(),
+            )
             .await?,
     )
 }
@@ -727,14 +746,29 @@ const EXPORT_PAGE_LIMIT: usize = 200;
 /// (media, under its own key: it is not an upload). A source that cannot be read refuses the whole
 /// copy. Other people's private notes, hidden game state, credentials and operator material are not
 /// in any of those reads.
+///
+/// The cap on the copy's size is enforced while collecting: every record takes its estimated size
+/// from a budget before it is kept, so a copy that cannot fit stops here, before the rest is read,
+/// allocated or serialised. (A port that returns a whole list at once has already built it.)
 async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
     state: &AppApiState<S, M, P>,
     account: df_types::AccountId,
 ) -> Result<df_customer::ExportSections, ApiFailure> {
     use df_customer::{ExportDirection, ExportGeneratedMedia, ExportUsageLine};
+    let mut budget = df_customer::ExportBudget::new();
+    let too_large = |_| ApiFailure::of(ErrorCode::Unavailable);
     let character_templates = state.ports.extras().character_templates(account).await?;
+    for record in &character_templates {
+        budget.take(record.estimated_bytes()).map_err(too_large)?;
+    }
     let campaign_excerpts = state.ports.extras().campaign_excerpts(account).await?;
+    for record in &campaign_excerpts {
+        budget.take(record.estimated_bytes()).map_err(too_large)?;
+    }
     let uploads = state.ports.extras().owned_uploads(account).await?;
+    for record in &uploads {
+        budget.take(record.estimated_bytes()).map_err(too_large)?;
+    }
     let mut usage_statements = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..EXPORT_PAGE_LIMIT {
@@ -743,7 +777,7 @@ async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
             .finance()
             .statements_filtered(account, StatementFilter::All, &[], cursor.as_deref())
             .await?;
-        usage_statements.extend(page.lines.into_iter().map(|line| {
+        for line in page.lines {
             let is_charge = line.direction == df_account_app::wire::Direction::Charge;
             let cents = if is_charge {
                 line.amount_micro_dollars
@@ -751,7 +785,7 @@ async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
             } else {
                 line.amount_micro_dollars / df_account_app::money::MICRO_DOLLARS_PER_CENT
             };
-            ExportUsageLine {
+            let record = ExportUsageLine {
                 reference: line.line_id,
                 at_ms: line.at_ms,
                 what: df_account_app::copy::category_name(line.category).to_owned(),
@@ -765,8 +799,10 @@ async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
                 amount_usd_shown: df_account_app::money::plain_dollars(cents, is_charge),
                 quantity: export_quantity(line.quantity),
                 status: df_account_app::copy::line_status(line.status).to_owned(),
-            }
-        }));
+            };
+            budget.take(record.estimated_bytes()).map_err(too_large)?;
+            usage_statements.push(record);
+        }
         cursor = page.next_cursor;
         if cursor.is_none() {
             break;
@@ -783,13 +819,17 @@ async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
             .assets()
             .list(account, None, None, cursor.as_deref())
             .await?;
-        generated_media.extend(page.assets.into_iter().map(|asset| ExportGeneratedMedia {
-            asset_id: asset.asset_id,
-            kind: df_account_app::copy::asset_kind_name(asset.kind).to_owned(),
-            campaign: asset.campaign_name,
-            created_at_ms: asset.created_at_ms,
-            size_bytes: asset.size_bytes,
-        }));
+        for asset in page.assets {
+            let record = ExportGeneratedMedia {
+                asset_id: asset.asset_id,
+                kind: df_account_app::copy::asset_kind_name(asset.kind).to_owned(),
+                campaign: asset.campaign_name,
+                created_at_ms: asset.created_at_ms,
+                size_bytes: asset.size_bytes,
+            };
+            budget.take(record.estimated_bytes()).map_err(too_large)?;
+            generated_media.push(record);
+        }
         cursor = page.next_cursor;
         if cursor.is_none() {
             break;
@@ -807,13 +847,66 @@ async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
     })
 }
 
+/// A reserved download slot that is given back unless the copy was delivered. Dropping it while
+/// still armed (the request was cancelled after the slot was taken) gives the slot back from a
+/// spawned task, so a cancelled request cannot keep a slot for a file that never came.
+struct DownloadReservation<P: Ports> {
+    ports: std::sync::Arc<P>,
+    account: df_types::AccountId,
+    reservation: Option<ExportReservation>,
+}
+
+impl<P: Ports> DownloadReservation<P> {
+    /// The copy was delivered: the slot is spent.
+    fn confirm(mut self) {
+        self.reservation = None;
+    }
+
+    /// The copy could not be prepared: give the slot back now, and say so if that fails.
+    async fn release(mut self) {
+        if let Some(reservation) = self.reservation.take()
+            && self
+                .ports
+                .extras()
+                .release_export_download(self.account, &reservation)
+                .await
+                .is_err()
+        {
+            audit_customer("export_release_failed", self.account);
+        }
+    }
+}
+
+impl<P: Ports> Drop for DownloadReservation<P> {
+    fn drop(&mut self) {
+        let Some(reservation) = self.reservation.take() else {
+            return;
+        };
+        let (ports, account) = (self.ports.clone(), self.account);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if ports
+                    .extras()
+                    .release_export_download(account, &reservation)
+                    .await
+                    .is_err()
+                {
+                    audit_customer("export_release_failed", account);
+                }
+            });
+        }
+    }
+}
+
 /// The copy of the account's data that was asked for and is ready: the account's record plus every
 /// section, so a copy that cannot be completed fails instead of arriving looking whole. The order
 /// bounds the work. The allowance and the password-attempt limit come first, then the password;
 /// then the data action is reserved atomically at the port, and only an admitted request reads
-/// records (so concurrent requests cannot each scan before the quota decides). If the copy cannot
-/// be prepared after the slot was taken (a source, validation, the size, the audit write), the slot
-/// is given back in the same port, so a customer never loses one without receiving a file.
+/// records (so concurrent requests cannot each scan before the quota decides). The reservation
+/// names its own row: if the copy cannot be prepared after the slot was taken (a source, validation,
+/// the size, the audit write) or the request is cancelled, that reservation, and only it, is given
+/// back, so a customer never loses a slot without receiving a file and a late failure never returns
+/// someone else's slot.
 pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
     SessionPost(caller): SessionPost,
@@ -832,9 +925,14 @@ pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
         return Err(ApiFailure::of(ErrorCode::Throttled));
     }
     let token = prove_for_data(&state, &caller, &body.password).await?;
-    if !extras.admit_export_download(account, quota).await? {
+    let Some(reservation) = extras.admit_export_download(account, quota).await? else {
         return Err(ApiFailure::of(ErrorCode::Throttled));
-    }
+    };
+    let guard = DownloadReservation {
+        ports: state.ports.clone(),
+        account,
+        reservation: Some(reservation),
+    };
     let built = async {
         let sections = export_sections(&state, account).await?;
         match state
@@ -850,6 +948,7 @@ pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
     .await;
     match built {
         Ok(document) => {
+            guard.confirm();
             audit_customer("export_downloaded", account);
             reply(ExportDocumentView {
                 filename: "dungeonflux-account-data.json".to_owned(),
@@ -857,9 +956,7 @@ pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
             })
         }
         Err(failure) => {
-            if extras.release_export_download(account).await.is_err() {
-                audit_customer("export_release_failed", account);
-            }
+            guard.release().await;
             Err(failure)
         }
     }

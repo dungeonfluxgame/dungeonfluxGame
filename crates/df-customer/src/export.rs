@@ -73,6 +73,7 @@ pub struct ExportUsageLine {
 pub struct ExportQuantity {
     /// `seconds`, `audio_tenths_of_minute` or `images`.
     pub unit: String,
+    /// How many of that unit were used.
     pub amount: u64,
 }
 
@@ -107,9 +108,14 @@ pub struct ExportSections {
     pub generated_media: Vec<ExportGeneratedMedia>,
 }
 
+/// Bytes a record costs in the copy beyond its text: keys, quotes, separators.
+const RECORD_OVERHEAD_BYTES: usize = 96;
+
 /// Why a set of sections was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SectionError {
+    /// The copy would be larger than `MAXIMUM_EXPORT_BYTES`.
+    TooLarge,
     /// A record has no id (or a repeated one) or a name that is empty.
     BadRecord,
     /// A section has more records than a copy may carry.
@@ -123,9 +129,123 @@ fn unique(ids: impl Iterator<Item = String>) -> bool {
     ids.into_iter().all(|id| !id.is_empty() && seen.insert(id))
 }
 
+impl ExportCharacter {
+    /// About how many bytes this record takes in the copy (its text plus keys and separators).
+    pub fn estimated_bytes(&self) -> usize {
+        RECORD_OVERHEAD_BYTES
+            + self.template_id.len()
+            + self.name.len()
+            + self.summary.len()
+            + self.details.len()
+    }
+}
+
+impl ExportCampaignExcerpt {
+    /// About how many bytes this record takes in the copy.
+    pub fn estimated_bytes(&self) -> usize {
+        RECORD_OVERHEAD_BYTES
+            + self.campaign_id.len()
+            + self.campaign_name.len()
+            + self.role.len()
+            + self
+                .entries
+                .iter()
+                .map(|entry| RECORD_OVERHEAD_BYTES + entry.entry_id.len() + entry.text.len())
+                .sum::<usize>()
+    }
+}
+
+impl ExportUsageLine {
+    /// About how many bytes this record takes in the copy.
+    pub fn estimated_bytes(&self) -> usize {
+        RECORD_OVERHEAD_BYTES
+            + self.reference.len()
+            + self.what.len()
+            + self.campaign.as_ref().map_or(0, String::len)
+            + self.amount_usd_shown.len()
+            + self.status.len()
+    }
+}
+
+impl ExportUpload {
+    /// About how many bytes this record takes in the copy.
+    pub fn estimated_bytes(&self) -> usize {
+        RECORD_OVERHEAD_BYTES + self.upload_id.len() + self.kind.len()
+    }
+}
+
+impl ExportGeneratedMedia {
+    /// About how many bytes this record takes in the copy.
+    pub fn estimated_bytes(&self) -> usize {
+        RECORD_OVERHEAD_BYTES
+            + self.asset_id.len()
+            + self.kind.len()
+            + self.campaign.as_ref().map_or(0, String::len)
+    }
+}
+
+/// The room left in a copy while its sections are collected. A caller takes each record's
+/// estimated size as it adds the record, and stops with `SectionError::TooLarge` the moment the
+/// copy could no longer fit, before collecting the rest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExportBudget {
+    remaining: usize,
+}
+
+impl ExportBudget {
+    /// A budget of the whole copy: `MAXIMUM_EXPORT_BYTES`, less room for the account's own record.
+    pub fn new() -> Self {
+        Self {
+            remaining: crate::lifecycle::MAXIMUM_EXPORT_BYTES.saturating_sub(64 * 1024),
+        }
+    }
+
+    /// Takes `bytes` from the budget; refuses, and takes nothing, when they do not fit.
+    pub fn take(&mut self, bytes: usize) -> Result<(), SectionError> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes)
+            .ok_or(SectionError::TooLarge)?;
+        Ok(())
+    }
+}
+
+impl Default for ExportBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ExportSections {
-    /// Refuses malformed sections: empty or repeated ids, oversized sections or texts.
+    /// About how many bytes the sections take in the copy, summed without building it.
+    pub fn estimated_bytes(&self) -> usize {
+        self.character_templates
+            .iter()
+            .map(ExportCharacter::estimated_bytes)
+            .chain(
+                self.campaign_excerpts
+                    .iter()
+                    .map(ExportCampaignExcerpt::estimated_bytes),
+            )
+            .chain(
+                self.usage_statements
+                    .iter()
+                    .map(ExportUsageLine::estimated_bytes),
+            )
+            .chain(self.uploads.iter().map(ExportUpload::estimated_bytes))
+            .chain(
+                self.generated_media
+                    .iter()
+                    .map(ExportGeneratedMedia::estimated_bytes),
+            )
+            .sum()
+    }
+
+    /// Refuses malformed sections: empty or repeated ids, oversized sections or texts, and sections
+    /// that cannot fit in a copy.
     pub fn validate(&self) -> Result<(), SectionError> {
+        let mut budget = ExportBudget::new();
+        budget.take(self.estimated_bytes())?;
         let counts = [
             self.character_templates.len(),
             self.campaign_excerpts.len(),
@@ -365,6 +485,25 @@ mod tests {
             ..ExportSections::default()
         };
         assert_eq!(sections.validate(), Err(SectionError::TooLong));
+    }
+
+    #[test]
+    fn the_budget_refuses_a_record_that_would_not_fit_and_takes_nothing_for_it() {
+        let mut budget = ExportBudget::new();
+        assert_eq!(
+            budget.take(crate::lifecycle::MAXIMUM_EXPORT_BYTES),
+            Err(SectionError::TooLarge)
+        );
+        assert_eq!(budget.take(1_000), Ok(()));
+        let big = ExportCharacter {
+            details: "x".repeat(crate::lifecycle::MAXIMUM_EXPORT_BYTES),
+            ..character("a")
+        };
+        let sections = ExportSections {
+            character_templates: vec![big],
+            ..ExportSections::default()
+        };
+        assert_eq!(sections.validate(), Err(SectionError::TooLarge));
     }
 
     #[test]

@@ -7,11 +7,11 @@ use axum::extract::{Path, Query, State, rejection::QueryRejection};
 use df_account_app::{
     api::ProviderSwitch,
     wire::{
-        ActionOutcome, AdminAccountDetail, AdminAccountRow, AdminActionView, AdminAssetHoldRequest,
-        AdminRevokeSessionRequest, AdminSummary, ApiError, AuditAction, AuditRow, ClosureState,
-        DisputeRow, ErrorCode, GoodwillCreditRequest, MAXIMUM_REASON_CHARS, OperatorCapability,
-        ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, Refusal, ReviewDecision,
-        ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
+        AccountReviewView, ActionOutcome, AdminAccountDetail, AdminAccountRow, AdminActionView,
+        AdminAssetHoldRequest, AdminRevokeSessionRequest, AdminSummary, ApiError, AuditAction,
+        AuditRow, ClosureState, DisputeRow, ErrorCode, GoodwillCreditRequest, MAXIMUM_REASON_CHARS,
+        OperatorCapability, ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, Refusal,
+        ReviewDecision, ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
     },
 };
 use df_customer::{AccountStatus, AccountStore, Authenticated, EmailSender, RecentAccount};
@@ -22,8 +22,8 @@ use super::{
     guard::{ApiBody, ApiFailure, ApiResult, SessionPost, SignedIn, reply},
     ids,
     ports::{
-        AssetsPort, AuditEntry, CampaignDirectory, FinancePort, OperatorAct, OperatorDirectory,
-        Ports, ReviewQueue,
+        AccountReviewSearch, AssetsPort, AuditEntry, CampaignDirectory, FinancePort, OperatorAct,
+        OperatorDirectory, Ports, ReviewQueue,
     },
     state::AppApiState,
 };
@@ -507,6 +507,58 @@ pub(super) async fn goodwill_credit<S: AccountStore, M: EmailSender, P: Ports>(
         outcome,
     )
     .await
+}
+
+/// The operator's list and search of account review rows (#1974): `account` (hex id), `refund`
+/// (`<payment>:<refund id>`), `all` (resolved too), `limit`, and a cursor of the last row seen
+/// (`after_at_ms`, `after_processor`, `after_refund`, all or none). It reads every account's rows,
+/// never only the recent accounts the account list shows.
+#[derive(Deserialize)]
+pub(super) struct AccountReviewsQuery {
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    refund: Option<String>,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    limit: Option<u32>,
+    #[serde(default)]
+    after_at_ms: Option<u64>,
+    #[serde(default)]
+    after_processor: Option<String>,
+    #[serde(default)]
+    after_refund: Option<String>,
+}
+
+/// The default and largest page of account review rows.
+const ACCOUNT_REVIEW_PAGE: u32 = 200;
+
+pub(super) async fn account_reviews<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SignedIn(caller): SignedIn,
+    query: Result<Query<AccountReviewsQuery>, QueryRejection>,
+) -> ApiResult<Vec<AccountReviewView>> {
+    operator(&state, &caller, OperatorCapability::SupportInspect).await?;
+    let Query(query) = query.map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
+    let account = query.account.as_deref().map(ids::account).transpose()?;
+    let after = match (query.after_at_ms, query.after_processor, query.after_refund) {
+        (Some(at), Some(processor), Some(refund_ref)) => Some((at, processor, refund_ref)),
+        (None, None, None) => None,
+        _ => return Err(ApiFailure::of(ErrorCode::Invalid)),
+    };
+    let limit = query.limit.unwrap_or(ACCOUNT_REVIEW_PAGE);
+    if limit == 0 || limit > ACCOUNT_REVIEW_PAGE {
+        return Err(ApiFailure::of(ErrorCode::Invalid));
+    }
+    let search = AccountReviewSearch {
+        account,
+        refund_ref: query.refund.filter(|refund| !refund.trim().is_empty()),
+        include_resolved: query.all,
+        after,
+        limit,
+    };
+    reply(state.ports.finance().account_reviews(search).await?)
 }
 
 pub(super) async fn disputes<S: AccountStore, M: EmailSender, P: Ports>(

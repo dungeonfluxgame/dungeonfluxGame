@@ -13,11 +13,12 @@ use df_account_app::wire::InstantRange;
 use df_account_app::{
     api::ProviderSwitch,
     wire::{
-        AccountStats, ActionOutcome, ApiError, AssetKind, AssetsView, AuditAction, AuditRow,
-        CheckoutCreated, CheckoutView, ClosureBlocker, CreditOffers, DisputeRow, EmailPreferences,
-        ErrorCode, ExportStatus, FundingView, LedgerEntry, OperatorCapability, OverviewView,
-        PacePreset, PlaySessionsView, ProviderRow, ReconciliationView, RefundableLot, Refusal,
-        ReviewDecision, ReviewItem, StatementFilter, StatementsView,
+        AccountReviewView, AccountStats, ActionOutcome, ApiError, AssetKind, AssetsView,
+        AuditAction, AuditRow, CheckoutCreated, CheckoutView, ClosureBlocker, CreditOffers,
+        DisputeRow, EmailPreferences, ErrorCode, ExportStatus, FundingView, LedgerEntry,
+        OperatorCapability, OverviewView, PacePreset, PlaySessionsView, ProviderRow,
+        ReconciliationView, RefundableLot, Refusal, ReviewDecision, ReviewItem, StatementFilter,
+        StatementsView,
     },
     wire_campaign::{
         CampaignDraft, CampaignOverview, DashboardView, FundingState, InvitationCreated,
@@ -87,6 +88,22 @@ impl PortError {
 }
 
 pub type PortResult<T> = Result<T, PortError>;
+
+/// Which account review rows the operator's list reads (#1974): every account's, not only the
+/// recent ones, filtered and paged by the finance owner.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AccountReviewSearch {
+    /// Only this account's rows.
+    pub account: Option<AccountId>,
+    /// Only the row of this processor refund (`<payment>:<refund id>`, exact).
+    pub refund_ref: Option<String>,
+    /// Resolved rows too, not only open ones.
+    pub include_resolved: bool,
+    /// Continue after this row: its `(raised_at_ms, processor, refund_ref)`.
+    pub after: Option<(u64, String, String)>,
+    /// At most this many rows (the finance owner caps it).
+    pub limit: u32,
+}
 
 /// A campaign the caller can see, with what funding needs to know about it (S1 owns membership,
 /// F owns the money).
@@ -304,6 +321,15 @@ pub trait FinancePort: Send + Sync + 'static {
     ) -> impl Future<Output = PortResult<ActionOutcome>> + Send;
 
     fn disputes(&self) -> impl Future<Output = PortResult<Vec<DisputeRow>>> + Send;
+
+    /// The account review rows a search names, oldest first (#1974). Unavailable until the
+    /// finance owner implements it.
+    fn account_reviews(
+        &self,
+        _search: AccountReviewSearch,
+    ) -> impl Future<Output = PortResult<Vec<AccountReviewView>>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
 
     fn dispute_evidence(
         &self,
@@ -783,6 +809,13 @@ pub struct ExportJob {
     pub requested_at_ms: Option<u64>,
 }
 
+/// One reserved download slot, named by the row the reservation created.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExportReservation {
+    /// An id unique to the reservation within its account.
+    pub id: String,
+}
+
 /// The answer to asking, atomically, for a copy of an account's data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExportAdmission {
@@ -844,22 +877,25 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         async { Err(PortError::Unavailable) }
     }
 
-    /// Reserves one data action for a download, atomically: true when the quota had room and one
-    /// was spent, false (nothing spent) when it is used up.
+    /// Reserves one data action for a download, atomically: `Some(reservation)` when the quota had
+    /// room and one was spent, `None` (nothing spent) when it is used up. The reservation names
+    /// exactly the row this call created.
     fn admit_export_download(
         &self,
         _account: AccountId,
         _quota: DataQuota,
-    ) -> impl Future<Output = PortResult<bool>> + Send {
+    ) -> impl Future<Output = PortResult<Option<ExportReservation>>> + Send {
         async { Err(PortError::Unavailable) }
     }
 
-    /// Gives back the data action the account's latest `admit_export_download` reserved, atomically,
-    /// because the copy could not be prepared after the slot was taken: the customer never loses a
-    /// slot without receiving a file. A call that finds nothing to give back changes nothing.
+    /// Gives back the data action that one reservation took, atomically, because the copy could not
+    /// be prepared after the slot was taken: the customer never loses a slot without receiving a
+    /// file. It deletes that reservation and no other (a late failure cannot return someone else's
+    /// slot), and a reservation already released or never made changes nothing.
     fn release_export_download(
         &self,
         _account: AccountId,
+        _reservation: &ExportReservation,
     ) -> impl Future<Output = PortResult<()>> + Send {
         async { Err(PortError::Unavailable) }
     }

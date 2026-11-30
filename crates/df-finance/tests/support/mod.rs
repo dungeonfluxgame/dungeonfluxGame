@@ -21,6 +21,7 @@ use tokio_postgres::{Client, Config, NoTls, Row, types::ToSql};
 pub mod attack;
 pub mod catalog;
 pub mod invariants;
+pub mod lost_ack;
 pub mod mutants;
 pub mod scenario;
 pub mod world;

@@ -18,11 +18,11 @@ use crate::digest::business_key;
 use crate::dispute::{DisputeRefusal, DisputeSnapshot};
 use crate::finance_ids::{EntryId, EventId};
 use crate::funding::{LotClass, LotState};
+use crate::hold_back::{ReviewReason, ReviewStatus};
 use crate::keys::Keys;
 use crate::ledger::{
     Actor, Correlation, EntryKind, EntryReason, ExternalRefKind, JournalEntry, Line, StreamKind,
 };
-use crate::hold_back::{ReviewReason, ReviewStatus};
 use crate::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
 
 /// One correction of the loss booked under `dispute_ref`.
@@ -79,15 +79,16 @@ pub fn plan_dispute_correction(
     let total = restored
         .checked_add(loss)
         .ok_or(DisputeRefusal::Arithmetic)?;
-    if total == 0 || total > snapshot.lot.charged_back_micro_dollars {
-        return if total == 0 {
-            Ok(None)
-        } else {
-            Err(DisputeRefusal::Arithmetic)
-        };
+    if total == 0 {
+        return Ok(None);
     }
     let keys = Keys::new(snapshot.currency);
-    let charged_back = snapshot.lot.charged_back_micro_dollars - total;
+    // Cash beyond what the lot counts as charged back is the unbooked part reviewed above; the
+    // counter never goes below zero and the correction is never refused for it.
+    let charged_back = snapshot
+        .lot
+        .charged_back_micro_dollars
+        .saturating_sub(total);
     let state = if snapshot.lot.state == LotState::ChargedBack
         && charged_back
             .checked_add(snapshot.lot.refunded_micro_dollars)
@@ -125,7 +126,8 @@ pub fn plan_dispute_correction(
             )?);
     }
     if unbooked > 0 {
-        plan.changes.push(unbooked_review(snapshot, request, unbooked)?);
+        plan.changes
+            .push(unbooked_review(snapshot, request, unbooked)?);
     }
     let mut lines = vec![Line::debit(keys.clearing(&request.processor), total)?];
     if credit > 0 {
@@ -179,9 +181,10 @@ fn unbooked_review(
     request: &DisputeCorrectionRequest,
     unbooked: u64,
 ) -> Result<RowChange, DisputeRefusal> {
-    let existing = snapshot.reviews.iter().find(|row| {
-        row.processor == request.processor && row.refund_ref == request.dispute_ref
-    });
+    let existing = snapshot
+        .reviews
+        .iter()
+        .find(|row| row.processor == request.processor && row.refund_ref == request.dispute_ref);
     Ok(match existing {
         Some(review) => RowChange::update(
             ChangeKind::AccountReviewUpdate,

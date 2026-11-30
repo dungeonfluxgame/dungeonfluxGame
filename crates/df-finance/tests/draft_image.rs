@@ -16,9 +16,6 @@ use df_types::AccountId;
 use support::world::{World, operation, payer, purchase};
 use tokio_postgres::Transaction;
 
-const MIGRATION: &str =
-    include_str!("../../df-persistence/migrations/0043_imagery_draft_funding.sql");
-
 fn account() -> AccountId {
     AccountId::from_bytes(payer(1).as_bytes()).unwrap()
 }
@@ -51,6 +48,9 @@ async fn world() -> Option<World> {
         std::process::id()
     );
     use std::io::Write;
+    let owned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../artifacts/tmp/imagery-20261027/wave2");
+    std::fs::create_dir_all(&owned).unwrap();
     let mut registry =
         std::fs::OpenOptions::new()
             .create(true)
@@ -60,7 +60,7 @@ async fn world() -> Option<World> {
             ))
             .unwrap();
     writeln!(registry, "pid={} database={database}", std::process::id()).unwrap();
-    world.admin.batch_execute(MIGRATION).await.expect("0043");
+    // World::open applied 0043 with the shared registry; applying it again would fail.
     world
         .admin
         .batch_execute(
@@ -615,65 +615,6 @@ fn known_supplier_overrun_books_platform_loss_and_never_charges_above_the_quote(
     });
 }
 
-/// Drops the backend COMMIT acknowledgement only after PostgreSQL says COMMIT.
-/// The forwarded transaction is real; no application error or fake receipt stands in.
-async fn lose_commit_ack(listener: tokio::net::TcpListener) -> std::io::Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (mut frontend, _) = listener.accept().await?;
-    let mut backend = tokio::net::TcpStream::connect(("127.0.0.1", 55471)).await?;
-    let startup_len = frontend.read_u32().await?;
-    if !(8..=65_536).contains(&startup_len) {
-        return Err(std::io::Error::other("startup bound"));
-    }
-    let mut startup = vec![0; usize::try_from(startup_len - 4).unwrap()];
-    frontend.read_exact(&mut startup).await?;
-    backend.write_u32(startup_len).await?;
-    backend.write_all(&startup).await?;
-    let (mut input, mut output) = frontend.into_split();
-    let (mut responses, mut commands) = backend.into_split();
-    let commit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let sent = commit.clone();
-    let upstream = async move {
-        loop {
-            let kind = input.read_u8().await?;
-            let len = input.read_u32().await?;
-            if !(4..=16_777_216).contains(&len) {
-                return Err::<(), std::io::Error>(std::io::Error::other("message bound"));
-            }
-            let mut body = vec![0; usize::try_from(len - 4).unwrap()];
-            input.read_exact(&mut body).await?;
-            if kind == b'Q' && body == b"COMMIT\0" {
-                sent.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-            commands.write_u8(kind).await?;
-            commands.write_u32(len).await?;
-            commands.write_all(&body).await?;
-        }
-    };
-    let downstream = async move {
-        loop {
-            let kind = responses.read_u8().await?;
-            let len = responses.read_u32().await?;
-            if !(4..=16_777_216).contains(&len) {
-                return Err::<(), std::io::Error>(std::io::Error::other("message bound"));
-            }
-            let mut body = vec![0; usize::try_from(len - 4).unwrap()];
-            responses.read_exact(&mut body).await?;
-            if kind == b'C'
-                && body == b"COMMIT\0"
-                && commit.load(std::sync::atomic::Ordering::SeqCst)
-            {
-                output.shutdown().await?;
-                return Ok::<(), std::io::Error>(());
-            }
-            output.write_u8(kind).await?;
-            output.write_u32(len).await?;
-            output.write_all(&body).await?;
-        }
-    };
-    tokio::select! {result=upstream=>result,result=downstream=>result}
-}
-
 #[test]
 fn lost_real_commit_ack_recovers_the_same_receipt_without_another_reservation() {
     support::run(async {
@@ -689,7 +630,7 @@ fn lost_real_commit_ack_recovers_the_same_receipt_without_another_reservation() 
             .await
             .unwrap();
         let port = listener.local_addr().unwrap().port();
-        let proxy = tokio::spawn(lose_commit_ack(listener));
+        let proxy = tokio::spawn(support::lost_ack::lose_commit_ack(listener, 55471));
         let mut config = tokio_postgres::Config::new();
         config
             .host("127.0.0.1")

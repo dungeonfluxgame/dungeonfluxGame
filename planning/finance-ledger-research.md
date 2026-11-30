@@ -1228,8 +1228,20 @@ operation id (`finance.account_review_resolution`), so a retry applies once, and
 consumes it after the frozen funds and the pending refunds and before anything is booked as the
 company's loss (`dispute_lost` may debit account 2160), so a lot charged back for its whole
 unrefunded amount holds nothing. A correction of that loss gives the held-back part back to
-held-back, never to the wallet, and a correction the loss's own parts cannot cover is refused rather
-than left unbooked.
+held-back, never to the wallet; the frozen funds and the pending refunds the loss cancelled come back
+as available credit.
+
+The database keeps one balance per lot (HB13, migration 0080): the open part of the lot's
+external-refund reviews equals its held-back credit plus what it still owes. So the loss that
+extinguishes held-back credit settles as much of the open reviews in the same posting (a resolution
+row of the system, reason `dispute_lost`), and its correction reopens as much (reason
+`dispute_corrected`): no review stays open with nothing behind it. A correction never blocks the
+payment's settlement: cash the loss's own parts cannot account for is booked as a recovered loss
+and raises a `dispute_correction_unbooked` review, which an operator resolves without a release. An
+absorbed refund's review row is the refund its entry's booking key names (HB8). An absorbed refund
+posted in an older build's format (no owed amount, no review row) is accepted during a rollback
+window, and the database raises the owed amount and the payment's `legacy:<payment>` review row in
+the same transaction.
 
 ### 14.5 Account closure (plan 9.9, B's closure path)
 

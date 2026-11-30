@@ -594,7 +594,7 @@ fn older_statement_pages_append_and_the_screen_holds_at_most_the_bound() {
         Some(&ApiCall::Statements {
             cursor: Some("c1".to_owned()),
             filter: crate::wire::StatementFilter::All,
-            ranges: Vec::new(),
+            ranges: None,
         })
     );
     assert!(calls(&click(&mut model, Intent::LoadOlderStatements)).is_empty());
@@ -1549,7 +1549,7 @@ fn an_older_answer_cannot_replace_or_extend_a_newer_filter() {
             cursor: None,
             filter: crate::wire::StatementFilter::Spend,
             ranges,
-        }) if ranges.len() == 1
+        }) if ranges.as_ref().is_some_and(|ranges| ranges.len() == 1)
     ));
     // The late answer to the old request is dropped, whatever it holds.
     model.update(Msg::Replied {
@@ -1578,7 +1578,10 @@ fn an_older_answer_cannot_replace_or_extend_a_newer_filter() {
     };
     assert_eq!(*filter, crate::wire::StatementFilter::Spend);
     assert_eq!(
-        ranges.first().map(|range| range.from_ms),
+        ranges
+            .as_ref()
+            .and_then(|ranges| ranges.first())
+            .map(|range| range.from_ms),
         parse_date_ms("2026-03-01", false, 0)
     );
 }
@@ -1598,7 +1601,7 @@ fn clearing_the_filters_asks_for_everything_again() {
         Some(&ApiCall::Statements {
             cursor: None,
             filter: crate::wire::StatementFilter::All,
-            ranges: Vec::new(),
+            ranges: None,
         })
     );
     let Screen::Statements(screen) = &model.screen else {
@@ -1870,7 +1873,7 @@ fn try_again_after_a_failed_filtered_request_keeps_the_filter_and_dates() {
             filter: crate::wire::StatementFilter::Spend,
             ranges,
             cursor: None,
-        }) if ranges.len() == 1
+        }) if ranges.as_ref().is_some_and(|ranges| ranges.len() == 1)
     ));
     let Screen::Statements(screen) = &model.screen else {
         panic!("statements");
@@ -2053,4 +2056,64 @@ fn a_failed_status_refresh_is_said_and_stops_the_automatic_checks() {
         panic!("settings");
     };
     assert!(!screen.export_check_failed);
+}
+
+#[test]
+fn a_day_that_never_happened_asks_for_the_empty_period_not_for_everything() {
+    use crate::state::customer_flow::statement_range_in;
+    // Pacific/Apia: at 2011-12-30T10:00Z the clocks jump from 23:59 on the 29th (UTC-10) to
+    // 00:00 on the 31st (UTC+14), so 30 December has no instants at all.
+    let jump = civil_days("2011-12-30").unwrap() as u64 * 86_400_000 + 10 * 3_600_000;
+    let apia = move |at_ms: u64| if at_ms < jump { -600 } else { 840 };
+    let bounds = statement_range_in("2011-12-30", "2011-12-30", apia).unwrap();
+    assert!(bounds.ranges.is_empty(), "{bounds:?}");
+    assert_eq!(bounds.from_day, civil_days("2011-12-30"));
+    // The neighbours are real.
+    assert_eq!(day_ranges("2011-12-29", "2011-12-29", apia).len(), 1);
+    assert_eq!(day_ranges("2011-12-31", "2011-12-31", apia).len(), 1);
+    // On the wire a chosen period is always sent, and an empty one is sent as empty: the server
+    // answers nothing for `ranges=`, never every line.
+    let call = |ranges| ApiCall::Statements {
+        cursor: None,
+        filter: crate::wire::StatementFilter::All,
+        ranges,
+    };
+    assert_eq!(
+        call(Some(Vec::new())).request().path,
+        "/app/api/statements?filter=all&ranges="
+    );
+    assert_eq!(call(None).request().path, "/app/api/statements?filter=all");
+}
+
+#[test]
+fn a_very_wide_range_costs_the_same_few_offset_reads_as_a_short_one() {
+    use std::cell::Cell;
+    let reads = Cell::new(0_u32);
+    // A zone with a clock change every spring and autumn, so a scan that walked the span would
+    // see millions of reads and the ends-only scan sees only a few hundred.
+    let counting = |at_ms: u64| {
+        reads.set(reads.get() + 1);
+        let year_ms = 31_556_952_000_u64;
+        if (at_ms % year_ms) < year_ms / 2 {
+            -240
+        } else {
+            -300
+        }
+    };
+    let ranges = statement_ranges_in(
+        civil_days("1970-01-01"),
+        civil_days("9999-12-31"),
+        &counting,
+    );
+    assert_eq!(ranges.len(), 1, "{ranges:?}");
+    assert!(reads.get() < 1_000, "{} offset reads", reads.get());
+    // A short range is still scanned whole and gives the same answer as ends-only would.
+    reads.set(0);
+    let week = statement_ranges_in(
+        civil_days("2026-03-01"),
+        civil_days("2026-03-07"),
+        &counting,
+    );
+    assert_eq!(week.len(), 1);
+    assert!(reads.get() < 1_000);
 }
