@@ -41,7 +41,30 @@ struct CustomerPrice {
 struct CustomerPrices {
     price_version_id: String,
     effective_date: String,
+    /// Whether the owner has approved this price version. Until it is true the version is published as a
+    /// proposed pilot and the portal offers no payment method (see `customer_prices_summary`).
+    #[serde(default)]
+    approved: bool,
     prices: [CustomerPrice; 3],
+}
+
+/// What the portal reads from the customer price file: the version, its effective date and its approval.
+pub(crate) struct CatalogSummary {
+    pub(crate) price_version_id: String,
+    pub(crate) effective_date: String,
+    pub(crate) approved: bool,
+}
+
+/// Reads the customer price file at `path` (the caller's, from `Config::customer_prices`) and returns its
+/// version, date and approval, or `PortError::Unavailable` when it is unreadable or invalid.
+pub(crate) fn customer_prices_summary(path: &std::path::Path) -> PortResult<CatalogSummary> {
+    let bytes = std::fs::read(path).map_err(|_| PortError::Unavailable)?;
+    let prices = CustomerPrices::parse(&bytes)?;
+    Ok(CatalogSummary {
+        price_version_id: prices.price_version_id,
+        effective_date: prices.effective_date,
+        approved: prices.approved,
+    })
 }
 
 impl CustomerPrices {
@@ -121,7 +144,7 @@ pub(crate) async fn publish_customer_prices(
         markup_numerator: 1,
         markup_denominator: 1,
         tariff: Vec::new(),
-        proposed_pilot: true,
+        proposed_pilot: !config.approved,
     };
     df_finance::host_funding::publish_host_price_version(
         client,
@@ -1301,6 +1324,16 @@ mod tests {
         assert!(
             super::CustomerPrices::parse(bytes.replace("Cinematic", "Custom").as_bytes()).is_err()
         );
+    }
+
+    #[test]
+    fn customer_prices_are_unapproved_unless_the_catalog_says_approved() {
+        let bytes = include_str!("../../../content/customer-prices.json");
+        assert!(!super::CustomerPrices::parse(bytes.as_bytes()).unwrap().approved);
+        let approved = bytes.replacen("\"approved\": false", "\"approved\": true", 1);
+        assert!(super::CustomerPrices::parse(approved.as_bytes()).unwrap().approved);
+        let unmarked = bytes.replacen("\"approved\": false,", "", 1);
+        assert!(!super::CustomerPrices::parse(unmarked.as_bytes()).unwrap().approved);
     }
 
     #[test]

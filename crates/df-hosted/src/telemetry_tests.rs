@@ -692,6 +692,50 @@ fn global_shared_operation_spans_reach_sqlite_without_private_payloads() {
 }
 
 #[test]
+fn dispatched_work_is_dropped_inside_its_request_context() {
+    /// Records, when dropped, whether a request context was entered on this thread.
+    struct Probe(Arc<Mutex<Vec<bool>>>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(CURRENT.with_borrow(Option::is_some));
+        }
+    }
+    fn work(probe: Probe) -> df_portal::app_api::DispatchedWork {
+        Box::pin(async move {
+            let _probe = probe;
+            std::future::pending::<()>().await;
+        })
+    }
+    let context = RequestContext {
+        telemetry: Arc::new(HostedTelemetry::disabled()),
+        span: SpanContext::new(
+            TraceId::from_bytes([0x11; 16]),
+            SpanId::from_bytes([0x22; 8]),
+            TraceFlags::SAMPLED,
+            true,
+            TraceState::default(),
+        ),
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    // Cancelled before it ever ran.
+    drop(context.clone().dispatched(work(Probe(Arc::clone(&seen)))));
+    // Cancelled while suspended, after one poll.
+    let mut suspended = context.dispatched(work(Probe(Arc::clone(&seen))));
+    let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(suspended.as_mut().poll(&mut task).is_pending());
+    assert!(
+        CURRENT.with_borrow(Option::is_none),
+        "nothing is held across the suspension"
+    );
+    drop(suspended);
+    assert_eq!(*seen.lock().unwrap(), [true, true]);
+    assert!(CURRENT.with_borrow(Option::is_none));
+}
+
+#[test]
 fn disabled_audit_pipeline_emits_redacted_independent_fallback_instead_of_losing_logs() {
     let telemetry = HostedTelemetry::disabled();
     telemetry.record_audit(
@@ -729,4 +773,67 @@ fn emergency_fallback_keeps_only_validated_correlation_identifiers() {
     assert!(line.contains("payload=redacted"));
     let invalid = SpanContext::empty_context();
     assert!(fallback_line("test.failure", Some(&invalid)).contains("trace=none span=none"));
+}
+
+#[tokio::test]
+async fn ledger_and_account_record_failures_keep_their_cause_and_sqlstate() {
+    let ingress = Arc::new(Collected::default());
+    let telemetry = pipeline(ingress.clone());
+    telemetry.record_audit(
+        "hosted.finance_unavailable",
+        "HOSTED finance_unavailable cause=database sqlstate=55P03",
+        None,
+    );
+    telemetry.record_audit(
+        "hosted.finance_unavailable",
+        "HOSTED finance_unavailable cause=funding_deadline",
+        None,
+    );
+    telemetry.record_audit(
+        "hosted.account_records_failed",
+        "HOSTED account_records_failed cause=person@example.test sqlstate=person@example.test",
+        None,
+    );
+    let exports = ingress.bytes.lock().unwrap();
+    let records: Vec<_> = exports
+        .iter()
+        .flat_map(|bytes| log_records(bytes))
+        .collect();
+    let text = |value: &str| Some(Attribute::Text(value.to_owned()));
+    let finance: Vec<_> = records
+        .iter()
+        .filter(|(name, _)| name == "hosted.finance_unavailable")
+        .map(|(_, attributes)| attributes)
+        .collect();
+    assert_eq!(finance.len(), 2);
+    assert_eq!(
+        attribute(finance[0], "failure.cause"),
+        text("database").as_ref()
+    );
+    assert_eq!(
+        attribute(finance[0], "failure.sqlstate"),
+        text("55P03").as_ref()
+    );
+    assert_eq!(
+        attribute(finance[1], "failure.cause"),
+        text("funding_deadline").as_ref()
+    );
+    assert_eq!(
+        attribute(finance[1], "failure.sqlstate"),
+        text("none").as_ref()
+    );
+    let records_failed: Vec<_> = records
+        .iter()
+        .filter(|(name, _)| name == "hosted.account_records_failed")
+        .map(|(_, attributes)| attributes)
+        .collect();
+    assert_eq!(
+        attribute(records_failed[0], "failure.cause"),
+        text("unclassified").as_ref(),
+        "free text never passes through"
+    );
+    assert_eq!(
+        attribute(records_failed[0], "failure.sqlstate"),
+        text("none").as_ref()
+    );
 }

@@ -515,8 +515,8 @@ impl FakePlacement {
         }
     }
 
-    /// Names an account for the preview's observer barrier; unnamed accounts use their display
-    /// name in lower case.
+    /// Names an account (in lower case) for the preview's observer barrier. Only a named account
+    /// is waited for: an unnamed one's acknowledgement credits nobody, whatever its display name.
     pub fn label_account(&self, account: AccountId, label: &str) {
         lock(&self.state)
             .labels

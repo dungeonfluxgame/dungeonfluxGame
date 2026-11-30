@@ -80,6 +80,62 @@ fn required(
 }
 
 impl Config {
+    /// Checkout readiness as this configuration validates it, for `df-portal-hosted --check-config`: the
+    /// profile, whether accounts are open, whether a processor is configured and live, the price catalog
+    /// file's version and approval, and the effective published price version in the database (the one
+    /// quotes use). `purchases_open` is true only for live-mode checkout on open accounts with an
+    /// approved price version. It holds no secret.
+    pub async fn checkout_readiness_json(&self) -> String {
+        let live = [
+            self.stripe.as_ref().map(|settings| settings.is_test_mode),
+            self.paypal.as_ref().map(|settings| settings.is_test_mode),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|is_test_mode| !is_test_mode);
+        let configured = self.stripe.is_some() || self.paypal.is_some();
+        let catalog = crate::finance::customer_prices_summary(&self.customer_prices).ok();
+        let approved = catalog.as_ref().is_some_and(|summary| summary.approved);
+        let profile = match self.profile {
+            Profile::Development => "development",
+            Profile::Demo => "demo",
+            Profile::Production => "production",
+        };
+        let published = match crate::database::Connection::open(&self.database, &self.transport).await {
+            Ok(connection) => connection
+                .client
+                .query_opt(
+                    concat!(
+                        "SELECT encode(price_version_id, 'hex'), proposed_pilot ",
+                        "FROM finance.price_version ",
+                        "WHERE status = 'published' AND currency = 'USD' ",
+                        "AND effective_from_ms <= (extract(epoch FROM now()) * 1000)::bigint ",
+                        "ORDER BY effective_from_ms DESC, price_version_id DESC LIMIT 1"
+                    ),
+                    &[],
+                )
+                .await
+                .ok()
+                .flatten()
+                .map(|row| (row.get::<_, String>(0), row.get::<_, bool>(1))),
+            Err(_) => None,
+        };
+        serde_json::json!({
+            "profile": profile,
+            "accounts_open": self.accounts_open,
+            "checkout_configured": configured,
+            "checkout_live": live,
+            "prices_approved": approved,
+            "price_version_id": catalog.as_ref().map(|summary| summary.price_version_id.clone()),
+            "effective_date": catalog.as_ref().map(|summary| summary.effective_date.clone()),
+            "price_catalog": self.customer_prices.display().to_string(),
+            "published_price_version_id": published.as_ref().map(|(id, _)| id.clone()),
+            "published_proposed_pilot": published.as_ref().map(|(_, proposed)| *proposed),
+            "purchases_open": self.accounts_open && live && approved,
+        })
+        .to_string()
+    }
+
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::parse(|key| std::env::var(key).ok())
     }

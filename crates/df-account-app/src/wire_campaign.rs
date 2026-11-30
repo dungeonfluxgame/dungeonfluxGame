@@ -490,7 +490,9 @@ impl std::fmt::Debug for GameLaunchView {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableActionRequest {
+    /// The operation id (from `GET /app/api/operation`) the action is sent and replayed with.
     pub operation: String,
+    /// The table revision the action was offered under; another revision is `stale_revision`.
     pub revision: u64,
 }
 
@@ -499,7 +501,9 @@ pub struct TableActionRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableSeenRequest {
+    /// The revision of the table the page drew.
     pub revision: u64,
+    /// The state of the table the page drew.
     pub step: PlacementKind,
 }
 

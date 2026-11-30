@@ -34,15 +34,16 @@ const FUNDING_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A read that failed leaves nothing changed, so it is `Unavailable`.
 fn read_failed(error: reads::ReadError) -> PortError {
-    let cause = match error {
-        reads::ReadError::Unavailable { sqlstate } => {
-            sqlstate.unwrap_or_else(|| "connection".to_owned())
-        }
-        reads::ReadError::InvalidRecord => "invalid_record".to_owned(),
+    let (cause, sqlstate) = match error {
+        reads::ReadError::Unavailable {
+            sqlstate: Some(code),
+        } => ("database", code),
+        reads::ReadError::Unavailable { sqlstate: None } => ("connection", "none".to_owned()),
+        reads::ReadError::InvalidRecord => ("invalid_record", "none".to_owned()),
     };
     df_observe::record_audit_line(
         "hosted.finance_unavailable",
-        format!("HOSTED finance_unavailable cause={cause}"),
+        format!("HOSTED finance_unavailable cause={cause} sqlstate={sqlstate}"),
     );
     PortError::Unavailable
 }

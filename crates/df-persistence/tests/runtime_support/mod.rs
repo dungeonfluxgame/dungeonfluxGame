@@ -129,6 +129,7 @@ pub const MIGRATIONS: [Migration; 73] = [
     migration!("0077", "0077_held_back_credit.sql"),
     migration!("0078", "0078_allocation_membership.sql"),
     migration!("0079", "0079_portal_runtime_account_reads.sql"),
+    migration!("0080", "0080_held_back_balance.sql"),
 ];
 
 /// Migration files that are deliberately not applied to the hosted database.

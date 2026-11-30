@@ -341,11 +341,13 @@ fn action_line(session_hex: &str, operation_hash: u64, action: &str, result: &st
     format!("SESSION table_action {who} action={action} result={result}")
 }
 
-/// What the owned action task tells the waiting request.
-type ActionOutcome = Result<TableSnapshot, PortError>;
+/// What the owned action task tells the waiting request: whether the action applied (the reply is
+/// built from a read after it, `table_after_commit`).
+type ActionOutcome = Result<(), PortError>;
 
-/// The terminal record of one admitted action. It is written when the action ends, and if the
-/// task is dropped before that (cancelled at shutdown, or unwound) the drop writes it as
+/// The terminal record of one admitted action. It is made when the action is admitted, before its
+/// task is spawned, and written when the action ends; if the task is dropped before that
+/// (cancelled at shutdown before or after it first ran, or unwound) the drop writes it as
 /// `abandoned`: every admitted action leaves exactly one terminal record.
 struct ActionRecord {
     session_hex: String,
@@ -371,31 +373,23 @@ impl Drop for ActionRecord {
     }
 }
 
-/// The caller's authority now, after the action committed: a manager demoted since gets no
-/// television credential and no offered action. A failed check is an unknown outcome (the replay
-/// answers), never a reply built from the commit's authority alone.
-async fn with_current_authority<P: Ports>(
+/// The table as it is now, read after the action committed, which the reply is built from: a
+/// fresh read (`TablePlacement::table`) comes after the commit, so it shows the change, and with it
+/// whatever happened since (the table stopped, the caller demoted) under the caller's authority
+/// now. The commit's own snapshot is never projected, so it cannot republish a stopped table's
+/// links or a demoted manager's television credential. A failed read is an unknown outcome (the
+/// replay answers).
+async fn table_after_commit<P: Ports>(
     ports: &P,
     who: &Actor,
     session: SessionId,
-    mut snapshot: TableSnapshot,
     timing: Timing,
 ) -> Result<TableSnapshot, ApiFailure> {
-    if !snapshot.scope.can_manage {
-        return Ok(snapshot);
-    }
     let left = timing.deadline.saturating_sub(timing.started.elapsed());
-    let now = match tokio::time::timeout(left, ports.placement().table(who, session)).await {
-        Ok(Ok(now)) => now,
-        _ => return Err(ApiFailure::of(timing.late)),
-    };
-    if !now.scope.can_manage {
-        snapshot.scope.can_manage = false;
-        if let Some(links) = snapshot.links.as_mut() {
-            links.display_url = None;
-        }
+    match tokio::time::timeout(left, ports.placement().table(who, session)).await {
+        Ok(Ok(now)) => Ok(now),
+        _ => Err(ApiFailure::of(timing.late)),
     }
-    Ok(snapshot)
 }
 
 /// One action, owned by a tracked task of the state (`TableTasks`): it ends, and is recorded,
@@ -423,16 +417,18 @@ async fn act<S: AccountStore, M: EmailSender, P: Ports>(
     let (answer_to, answered) = tokio::sync::oneshot::channel::<ActionOutcome>();
     let ports = Arc::clone(&state.ports);
     let revision = body.revision;
+    // Made here, not when the task first runs: a task cancelled before it ever ran still drops
+    // it, and so still leaves its record.
+    let mut record = ActionRecord {
+        session_hex: ids::hex(session.as_bytes()),
+        operation_hash: df_observe::operation_hash(operation.as_bytes()),
+        action: action.key(),
+        is_written: false,
+    };
     let work = {
         let ports = Arc::clone(&ports);
         let who = who.clone();
         async move {
-            let mut record = ActionRecord {
-                session_hex: ids::hex(session.as_bytes()),
-                operation_hash: df_observe::operation_hash(operation.as_bytes()),
-                action: action.key(),
-                is_written: false,
-            };
             let mut span = df_observe::begin(
                 &df_observe::OperationContext {
                     trace_parent,
@@ -479,7 +475,11 @@ async fn act<S: AccountStore, M: EmailSender, P: Ports>(
             );
             span.finish_audit_record();
             // The request may be gone (a disconnect); the outcome is recorded either way.
-            let _ = answer_to.send(outcome.unwrap_or(Err(PortError::UnknownOutcome)));
+            let _ = answer_to.send(match outcome {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(PortError::UnknownOutcome),
+            });
         }
     };
     let work: DispatchedWork = Box::pin(work);
@@ -493,8 +493,8 @@ async fn act<S: AccountStore, M: EmailSender, P: Ports>(
         late: ErrorCode::UnknownOutcome,
     };
     match tokio::time::timeout(ACTION_DEADLINE, answered).await {
-        Ok(Ok(Ok(snapshot))) => {
-            let snapshot = with_current_authority(&*ports, &who, session, snapshot, timing).await?;
+        Ok(Ok(Ok(()))) => {
+            let snapshot = table_after_commit(&*ports, &who, session, timing).await?;
             project_within(
                 &state.table_origin,
                 &state.table_tasks,

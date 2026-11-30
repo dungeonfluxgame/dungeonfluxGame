@@ -18,9 +18,7 @@
 //! holds the whole cash returned. A lost dispute is written off through the dispute flow's loss
 //! path.
 
-use df_commerce::dispute::{
-    DisputeCloseRequest, DisputeOpenRequest, DisputeOutcome, DisputeRefusal,
-};
+use df_commerce::dispute::{DisputeCloseRequest, DisputeOpenRequest, DisputeOutcome};
 use df_commerce::dispute_correction::DisputeCorrectionRequest;
 use df_commerce::external_refund::{ExternalRefundRequest, booking_key};
 use df_commerce::finance_ids::{EntryId, EventId, LotId};
@@ -222,6 +220,7 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 correction_key: correction.key,
                 restore_credit_micro_dollars: correction.credit,
                 restore_held_back_micro_dollars: correction.held_back,
+                unbooked_micro_dollars: correction.unbooked,
                 restore_loss_micro_dollars: correction.loss,
                 now_ms,
             };
@@ -407,6 +406,8 @@ struct Correction {
     credit: u64,
     held_back: u64,
     loss: u64,
+    /// Cash the loss's parts do not account for: booked as a recovered loss and reviewed.
+    unbooked: u64,
     key: String,
 }
 
@@ -419,6 +420,21 @@ struct LossParts {
     given_credit: u64,
     given_held_back: u64,
     given_consumed: u64,
+}
+
+impl LossParts {
+    /// The key of the next correction of this loss: what was already given back. A loss without
+    /// held-back credit keeps the key an older build gave it.
+    fn correction_key(&self) -> String {
+        if self.held_back == 0 {
+            format!("{}:{}", self.given_credit, self.given_consumed)
+        } else {
+            format!(
+                "{}:{}:{}",
+                self.given_credit, self.given_consumed, self.given_held_back
+            )
+        }
+    }
 }
 
 /// One booking of a processor refund still to make: the refund, the cash of it already booked,
@@ -521,8 +537,9 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
 
     /// What one booked loss took from credit and what it found consumed, from its own entry:
     /// `(credit, held back, consumed)`. Credit is the frozen funds the loss extinguished (the
-    /// frozen debit less what it released back); held back is the held-back credit it
-    /// extinguished; consumed is what it booked to the chargeback-loss expense.
+    /// frozen debit less what it released back) plus the pending refunds it cancelled (its
+    /// `refund_payable` debit); held back is the held-back credit it extinguished; consumed is
+    /// what it booked to the chargeback-loss expense. The four parts sum to the loss.
     async fn loss_parts(
         transaction: &Transaction<'_>,
         lot: LotId,
@@ -542,7 +559,8 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 &[&format!("{processor}|{reference}"), &lot_bytes],
             )
             .await?;
-        let (mut frozen, mut released, mut held_back, mut consumed) = (0_u64, 0_u64, 0_u64, 0_u64);
+        let (mut frozen, mut released, mut payable, mut held_back, mut consumed) =
+            (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
         for row in rows {
             let code: i32 = row.try_get(0)?;
             let amount = u64::try_from(row.try_get::<_, i64>(1)?)
@@ -551,11 +569,16 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 2140 => frozen = amount,
                 2110 => released = amount,
                 2160 => held_back = amount,
+                2500 => payable = amount,
                 5500 => consumed = amount,
                 _ => {}
             }
         }
-        Ok((frozen.saturating_sub(released), held_back, consumed))
+        let credit = frozen
+            .saturating_sub(released)
+            .checked_add(payable)
+            .ok_or_else(|| bad_sql("loss parts overflow"))?;
+        Ok((credit, held_back, consumed))
     }
 
     /// What corrections already gave back against one loss: `(credit, held back, consumed)`.
@@ -600,8 +623,10 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
     /// `loss:<payment>:<id>`, a larger revised loss adds `loss:<payment>:<id>:+<already booked>`.
     /// A correction is made per loss, from what that loss itself took (its own entry), newest
     /// first, so it never gives back what another dispute's loss took from the same lot: credit
-    /// first, then held-back credit, then the loss expense. A correction that those parts cannot
-    /// cover is refused (`DisputeRefusal::CorrectionUnbooked`), never reported as booked.
+    /// (frozen funds and pending refunds the loss took), then held-back credit, then the loss
+    /// expense. Cash those parts cannot account for is never left unbooked and never blocks the
+    /// payment: the newest loss's correction books it as a recovered loss and raises a review row
+    /// for an operator (`Correction::unbooked`).
     async fn loss_work(
         transaction: &Transaction<'_>,
         lot: LotId,
@@ -680,6 +705,10 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 losses.push((reference, desired - net));
             } else if desired < net {
                 let mut need = net - desired;
+                let first = corrections.len();
+                let newest = parts
+                    .last()
+                    .map(|part| (part.reference.clone(), part.correction_key()));
                 // Newest loss first.
                 for part in parts.into_iter().rev() {
                     if need == 0 {
@@ -693,26 +722,33 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                     let back_loss = need.min(part.consumed.saturating_sub(part.given_consumed));
                     need -= back_loss;
                     if back_credit + back_held_back + back_loss > 0 {
-                        // A loss without held-back credit keeps the key an older build gave it.
-                        let key = if part.held_back == 0 {
-                            format!("{}:{}", part.given_credit, part.given_consumed)
-                        } else {
-                            format!(
-                                "{}:{}:{}",
-                                part.given_credit, part.given_consumed, part.given_held_back
-                            )
-                        };
+                        let key = part.correction_key();
                         corrections.push(Correction {
                             reference: part.reference,
                             credit: back_credit,
                             held_back: back_held_back,
                             loss: back_loss,
+                            unbooked: 0,
                             key,
                         });
                     }
                 }
                 if need > 0 {
-                    return Err(FinanceError::Dispute(DisputeRefusal::CorrectionUnbooked));
+                    match corrections.get_mut(first) {
+                        Some(correction) => correction.unbooked = need,
+                        None => {
+                            if let Some((reference, key)) = newest {
+                                corrections.push(Correction {
+                                    reference,
+                                    credit: 0,
+                                    held_back: 0,
+                                    loss: 0,
+                                    unbooked: need,
+                                    key,
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }

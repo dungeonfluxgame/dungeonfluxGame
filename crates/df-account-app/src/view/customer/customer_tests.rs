@@ -2587,7 +2587,12 @@ fn totals_over_chosen_days_are_the_periods_own_and_say_which_period() {
     screen.totals = Some(crate::wire::StatementTotals::default());
     let node = render(Screen::Statements(screen.clone()));
     assert!(has_text(&node, "Topped up"));
-    assert!(!node.elements().iter().any(|e| e.attribute("class") == Some("period")));
+    assert!(
+        !node
+            .elements()
+            .iter()
+            .any(|e| e.attribute("class") == Some("period"))
+    );
     // Dates chosen: the same totals, now the period's own (the server computed them over exactly
     // the chosen local days), named; the UTC-month table is left out.
     screen.applied_from_day = Some(20_758);
@@ -2614,7 +2619,10 @@ fn a_failed_status_check_says_so_and_offers_check_again() {
     });
     screen.export_check_failed = true;
     let node = render(Screen::Settings(screen));
-    assert!(has_text(&node, "We couldn't check the status of your download."));
+    assert!(has_text(
+        &node,
+        "We couldn't check the status of your download."
+    ));
     assert!(!has_text(&node, "checks by itself"));
     assert!(find_button(&node, "Check again").is_some());
 }

@@ -231,7 +231,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             .await?
         {
             return Ok(DataProofResult::Verified(VerifiedDataProof {
-                caller: caller.clone(),
+                caller: Box::new(caller.clone()),
                 nonce: self.proof_nonce(caller),
             }));
         }

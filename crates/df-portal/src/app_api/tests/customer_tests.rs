@@ -633,14 +633,22 @@ async fn statements_filter_totals_and_monthly_summary_cover_the_filtered_range()
         .get("/app/api/statements?ranges=1700000000000-1700000000001,1700100000000-1700100000001")
         .await
         .json();
-    assert_eq!(union["totals"]["topped_up_micro_dollars"], json!(20_000_000));
+    assert_eq!(
+        union["totals"]["topped_up_micro_dollars"],
+        json!(20_000_000)
+    );
     assert_eq!(union["totals"]["spent_micro_dollars"], json!(3_000_000));
     let gap = browser
         .get("/app/api/statements?ranges=1700000000002-1700099999999")
         .await
         .json();
     assert_eq!(gap["lines"].as_array().unwrap().len(), 0);
-    for bad in ["5-4", "x-1", "1", "1-2,3-4,5-6,7-8,9-10,11-12,13-14,15-16,17-18"] {
+    for bad in [
+        "5-4",
+        "x-1",
+        "1",
+        "1-2,3-4,5-6,7-8,9-10,11-12,13-14,15-16,17-18",
+    ] {
         let refused = browser
             .get(&format!("/app/api/statements?ranges={bad}"))
             .await;

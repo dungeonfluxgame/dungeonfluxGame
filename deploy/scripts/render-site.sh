@@ -3,7 +3,7 @@
 # has three read-only modes that share its parser, so the deploy's comparisons and the render never disagree:
 #   render-site.sh --get <env-file> <KEY>
 #   render-site.sh --compare-prices <portal-catalog> <site-catalog>
-#   render-site.sh --check-portal <business.env> <portal.service> <site-catalog>
+#   render-site.sh --check-portal <business.env> <portal-readiness.json> <site-catalog>
 set -Eeuo pipefail
 
 fail() { printf 'site renderer: %s\n' "$1" >&2; exit 1; }
@@ -31,131 +31,45 @@ read_env_file() {
 compare_catalogs() {
   perl -MJSON::PP -e '
     sub load { local $/; open my $h, "<", $_[0] or die "cannot read $_[0]\n"; my $c = decode_json(<$h>);
-      return join("|", $c->{price_version_id} // "", $c->{effective_date} // "",
+      return join("|", $c->{price_version_id} // "", $c->{effective_date} // "", $c->{approved} ? "approved" : "proposed",
         map { "$_->{name}=$_->{micro_dollars_per_hour}" } sort { $a->{name} cmp $b->{name} } @{ $c->{prices} }); }
     exit(load($ARGV[0]) eq load($ARGV[1]) ? 0 : 1);' "$1" "$2"
 }
 
-# The portal's effective environment, composed the way its systemd unit composes it: Environment= and
-# EnvironmentFile= lines in order (later wins), then the assignments after `/usr/bin/env` in ExecStart.
-# DF_PORTAL_ROOT prefixes every absolute path the unit names (for tests).
-load_portal_environment() {
-  local unit=$1 line value entry key
-  local -n result=$2
-  local -a files=()
-  local root=${DF_PORTAL_ROOT:-}
-  [[ -r "$unit" ]] || fail "portal unit is missing or unreadable: $unit"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line=${line%$'\r'}
-    case "$line" in
-      Environment=*)
-        value=${line#Environment=}
-        result["${value%%=*}"]=${value#*=}
-        ;;
-      EnvironmentFile=*)
-        files+=("${line#EnvironmentFile=}")
-        ;;
-      WorkingDirectory=*)
-        result[WorkingDirectory]=${line#WorkingDirectory=}
-        ;;
-      ExecStart=/usr/bin/env\ *)
-        for entry in ${line#ExecStart=/usr/bin/env }; do
-          [[ "$entry" =~ ^[A-Z][A-Z0-9_]*= ]] || break
-          forced["${entry%%=*}"]=${entry#*=}
-        done
-        ;;
-    esac
-  done < "$unit"
-  local file optional
-  for file in "${files[@]}"; do
-    optional=false
-    if [[ $file == -* ]]; then optional=true; file=${file#-}; fi
-    if [[ ! -r "$root$file" ]]; then
-      [[ $optional == true ]] && continue
-      fail "portal environment file is missing or unreadable: $file"
-    fi
-    declare -A loaded=()
-    read_env_file "$root$file" loaded
-    for key in "${!loaded[@]}"; do
-      value=${loaded[$key]}
-      if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then value=${BASH_REMATCH[1]}; fi
-      result["$key"]=$value
-    done
-    unset loaded
-  done
-  for key in "${!forced[@]}"; do
-    result["$key"]=${forced[$key]}
-  done
-}
-
-# Mirrors crates/df-hosted/src/checkout/settings.rs and paypal_settings.rs: prints none, test or live, or fails
-# where the portal would refuse to start.
-stripe_mode() {
-  local -n env=$1
-  local live=${env[DF_STRIPE_LIVE]:-} key=${env[DF_STRIPE_SECRET_KEY]:-} webhook=${env[DF_STRIPE_WEBHOOK_SECRET]:-}
-  live=${live//[[:space:]]/}; key=${key//[[:space:]]/}; webhook=${webhook//[[:space:]]/}
-  [[ -z $live || $live == true || $live == false ]] || fail 'DF_STRIPE_LIVE is invalid'
-  if [[ -z $key && -z $webhook ]]; then printf 'none'; return; fi
-  [[ -n $key && -n $webhook ]] || fail 'DF_STRIPE_SECRET_KEY and DF_STRIPE_WEBHOOK_SECRET must be set together'
-  [[ $webhook == whsec_* ]] || fail 'DF_STRIPE_WEBHOOK_SECRET is invalid'
-  if [[ $key == sk_test_* ]]; then printf 'test'; return; fi
-  [[ $live == true && $key == sk_live_* ]] || fail 'DF_STRIPE_SECRET_KEY is invalid'
-  printf 'live'
-}
-
-paypal_mode() {
-  local -n env=$1
-  local live=${env[DF_PAYPAL_LIVE]:-} mode=${env[DF_PAYPAL_ENV]:-} id=${env[DF_PAYPAL_CLIENT_ID]:-} secret=${env[DF_PAYPAL_CLIENT_SECRET]:-} webhook=${env[DF_PAYPAL_WEBHOOK_ID]:-}
-  live=${live//[[:space:]]/}; mode=${mode//[[:space:]]/}; id=${id//[[:space:]]/}; secret=${secret//[[:space:]]/}; webhook=${webhook//[[:space:]]/}
-  [[ -z $live || $live == true || $live == false ]] || fail 'DF_PAYPAL_LIVE is invalid'
-  if [[ -z $mode && -z $id && -z $secret ]]; then
-    [[ -z $webhook ]] || fail 'PayPal credentials are incomplete'
-    printf 'none'
-    return
-  fi
-  local result
-  case "$mode" in
-    ''|sandbox) result=test ;;
-    live) [[ $live == true ]] || fail 'DF_PAYPAL_LIVE is invalid'; result=live ;;
-    *) fail 'DF_PAYPAL_ENV is invalid' ;;
-  esac
-  [[ -n $id && -n $secret && -n $webhook ]] || fail 'PayPal credentials are incomplete'
-  printf '%s' "$result"
-}
-
+# Compares the site with the portal's own answer: the JSON that `df-portal-hosted --check-config` prints (its
+# environment validated by the portal, the checkout it would offer, the catalog file it resolves, and the
+# effective published price version in the database). Nothing about the portal's configuration is
+# re-derived here.
 check_portal() {
-  local business_file=$1 unit=$2 site_catalog=$3
-  declare -A business=() effective=() forced=()
+  local business_file=$1 readiness=$2 site_catalog=$3
+  declare -A business=() portal=()
   read_env_file "$business_file" business
-  load_portal_environment "$unit" effective
-  local profile=${effective[DF_PROFILE]:-}
-  case "$profile" in development|demo|production) ;; *) fail 'the portal DF_PROFILE is missing or invalid' ;; esac
-  local portal_accounts=${effective[DF_ACCOUNTS_OPEN]:-false}
-  [[ $portal_accounts == true || $portal_accounts == false ]] || fail 'the portal DF_ACCOUNTS_OPEN must be true or false'
-  [[ $profile != development ]] || portal_accounts=true
+  local key value
+  while IFS='=' read -r key value; do portal["$key"]=$value; done < <(perl -MJSON::PP -e '
+    local $/; open my $h, "<", $ARGV[0] or die "cannot read the portal readiness $ARGV[0]\n";
+    my $r = decode_json(<$h>);
+    for my $k (qw(accounts_open purchases_open prices_approved price_version_id price_catalog published_price_version_id published_proposed_pilot)) {
+      my $v = $r->{$k}; $v = JSON::PP::is_bool($v) ? ($v ? "true" : "false") : (defined $v ? $v : "");
+      print "$k=$v\n";
+    }' "$readiness")
   local business_accounts=${business[DF_ACCOUNTS_OPEN]:-false}
   [[ $business_accounts == true || $business_accounts == false ]] || fail 'DF_ACCOUNTS_OPEN must be true or false'
-  [[ $business_accounts == "$portal_accounts" ]] || fail 'the site DF_ACCOUNTS_OPEN differs from the portal DF_ACCOUNTS_OPEN'
-  local stripe paypal
-  stripe=$(stripe_mode effective)
-  paypal=$(paypal_mode effective)
-  if [[ $profile == production && ( $stripe == test || $paypal == test ) ]]; then fail 'the portal refuses test-mode checkout in production'; fi
-  if [[ $stripe != none && $paypal != none && $stripe != "$paypal" ]]; then fail 'the portal refuses mixed test and live checkout'; fi
-  local derived=false
-  if [[ $stripe == live || $paypal == live ]]; then derived=true; fi
-  if [[ -n ${business[DF_PURCHASES_OPEN]:-} && ${business[DF_PURCHASES_OPEN]} != "$derived" ]]; then
-    fail "the site DF_PURCHASES_OPEN differs from the portal's live checkout ($derived)"
+  [[ $business_accounts == "${portal[accounts_open]}" ]] || fail 'the site DF_ACCOUNTS_OPEN differs from the portal'"'"'s accounts_open'
+  if [[ -n ${business[DF_PURCHASES_OPEN]:-} && ${business[DF_PURCHASES_OPEN]} != "${portal[purchases_open]}" ]]; then
+    fail "the site DF_PURCHASES_OPEN differs from the portal's purchases_open (${portal[purchases_open]})"
   fi
-  [[ $derived == false || $business_accounts == true ]] || fail 'the portal has live checkout while accounts are closed'
-  # The catalog the portal resolves: DF_CUSTOMER_PRICES, else customer-prices.json beside DF_PORTAL_CONFIG.
-  local catalog=${effective[DF_CUSTOMER_PRICES]:-}
-  if [[ -z $catalog ]]; then
-    catalog=${effective[DF_PORTAL_CONFIG]:-content/portal.json}
-    catalog=$(dirname -- "$catalog")/customer-prices.json
+  # The portal's catalog file, and the effective published version in its database, must be the site's catalog.
+  compare_catalogs "${DF_PORTAL_ROOT:-}${portal[price_catalog]}" "$site_catalog" \
+    || fail "the site price catalog differs from the portal's (${portal[price_catalog]}): version, date, approval or amounts"
+  local site_version site_approved
+  site_version=$(perl -MJSON::PP -e 'local $/; open my $h, "<", $ARGV[0] or die; my $c = decode_json(<$h>); print $c->{price_version_id}' "$site_catalog")
+  site_approved=$(perl -MJSON::PP -e 'local $/; open my $h, "<", $ARGV[0] or die; my $c = decode_json(<$h>); print $c->{approved} ? "true" : "false"' "$site_catalog")
+  [[ ${portal[published_price_version_id]} == "$site_version" ]] \
+    || fail 'the effective published price version in the portal database differs from the site catalog'
+  if [[ $site_approved == true && ${portal[published_proposed_pilot]} != false ]] || [[ $site_approved == false && ${portal[published_proposed_pilot]} != true ]]; then
+    fail 'the published price version approval in the portal database differs from the site catalog'
   fi
-  [[ $catalog == /* ]] || catalog=${effective[WorkingDirectory]:-/}/$catalog
-  compare_catalogs "${DF_PORTAL_ROOT:-}$catalog" "$site_catalog" || fail "the site price catalog differs from the portal's ($catalog): version, date or amounts"
-  printf 'DF_PURCHASES_OPEN=%s\n' "$derived"
+  printf 'DF_PURCHASES_OPEN=%s\n' "${portal[purchases_open]}"
 }
 
 case "${1:-}" in
@@ -172,7 +86,7 @@ case "${1:-}" in
     exit 0
     ;;
   --check-portal)
-    [[ $# -eq 4 ]] || fail 'usage: render-site.sh --check-portal <business.env> <portal.service> <site-catalog>'
+    [[ $# -eq 4 ]] || fail 'usage: render-site.sh --check-portal <business.env> <portal-readiness.json> <site-catalog>'
     check_portal "$2" "$3" "$4"
     exit 0
     ;;
@@ -225,16 +139,14 @@ assets_file=${DF_SITE_ASSETS:-$script_dir/../../content/site-assets.json}
 [[ -r $assets_file ]] || fail 'the site assets file (DF_SITE_ASSETS) is missing or unreadable'
 export DF_PRICES_JSON=$prices_file DF_ASSETS_JSON=$assets_file
 
-# Purchases open means an approved, effective price version: the assets file records the version the owner
-# approved (approved_price_version) and it must be the catalog's version, whose effective date has arrived.
+# Purchases open means an approved, effective price version: the catalog the portal loads says so itself
+# (approved) and its effective date has arrived. The portal withholds payment methods until it does.
 if [[ $purchases_open == true ]]; then
   perl -MJSON::PP -e '
-    sub load { local $/; open my $h, "<", $_[0] or die "cannot read $_[0]\n"; return decode_json(<$h>); }
-    my ($catalog, $site, $today) = (load($ARGV[0]), load($ARGV[1]), $ARGV[2]);
-    my $approved = $site->{approved_price_version} // "";
-    $approved ne "" and $approved eq $catalog->{price_version_id} or die "the catalog price version is not the approved one\n";
-    ($catalog->{effective_date} // "9999-12-31") le $today or die "the catalog price version is not effective yet\n";' \
-    "$prices_file" "$assets_file" "$(date -u +%F)" || fail 'DF_PURCHASES_OPEN=true needs an approved, effective price version'
+    local $/; open my $h, "<", $ARGV[0] or die "cannot read $ARGV[0]\n"; my $catalog = decode_json(<$h>);
+    $catalog->{approved} or die "the catalog price version is not approved\n";
+    ($catalog->{effective_date} // "9999-12-31") le $ARGV[1] or die "the catalog price version is not effective yet\n";' \
+    "$prices_file" "$(date -u +%F)" || fail 'DF_PURCHASES_OPEN=true needs an approved, effective price version'
 fi
 
 # Per page: amounts (data-df-money="Pace*n/d") come from the catalog by pace id, exactly; pictures
@@ -281,6 +193,10 @@ if ($file =~ /\.webmanifest$/) {
   close $mout;
   next;
 }
+s{<(title|script) data-df="purchase-copy" data-df-state="\Q$purchase\E"(?: hidden)?([^>]*)>(.*?)</\1>}{<$1$2>$3</$1>}gs;
+s{<(?:title|script) data-df="purchase-copy" data-df-state="(?:open|closed)"(?: hidden)?[^>]*>.*?</(?:title|script)>\n?}{}gs;
+s{<meta data-df="purchase-copy" data-df-state="\Q$purchase\E"(?: hidden)?([^>]*)>}{<meta$1>}gs;
+s{<meta data-df="purchase-copy" data-df-state="(?:open|closed)"(?: hidden)?[^>]*>\n?}{}gs;
 s{<(p|li|div) data-df="purchase-copy" data-df-state="\Q$purchase\E"(?: hidden)?>(.*?)</\1>}{<$1>$2</$1>}gs;
 s{<(p|li|div) data-df="purchase-copy" data-df-state="(?:open|closed)"(?: hidden)?>(.*?)</\1>}{}gs;
 s{<span data-df="purchase-copy" data-df-state="\Q$purchase\E"(?: hidden)?>(.*?)</span>}{$1}gs;

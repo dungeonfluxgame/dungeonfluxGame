@@ -401,9 +401,12 @@ pub fn project(input: &PlacementInput) -> PlacementView {
 /// What the policy needs to decide an offer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OfferInput<'a> {
+    /// The table as it will be shown (after an ended phase or a link failure replaced it).
     pub table: &'a PlacementView,
     /// Current authority (the delegated start-or-pause rule for a co-host).
     pub can_manage: bool,
+    /// Whether the host's funding can open the table now (read with the table); it gates
+    /// `OpenTable` only while `phase_needs_funding`.
     pub funding: FundingState,
     /// Another change to this table is in progress.
     pub change_in_progress: bool,

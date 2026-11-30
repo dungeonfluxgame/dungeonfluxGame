@@ -160,6 +160,9 @@ pub struct DevSignIn {
 pub struct AccountView {
     /// The account's stable id (hex): it never changes when the email does, so the page keys
     /// what it keeps on this device for an account (a table action not yet confirmed) by it.
+    /// Empty from a server that predates it (a bundle newer than its server during a rolling
+    /// deploy), and the page then keys by the email (`Model::account_key`).
+    #[serde(default)]
     pub id: String,
     pub email: String,
     pub display_name: Option<String>,

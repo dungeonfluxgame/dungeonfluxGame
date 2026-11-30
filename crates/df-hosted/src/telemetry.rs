@@ -44,23 +44,81 @@ pub(crate) struct RequestContext {
     span: SpanContext,
 }
 impl RequestContext {
+    /// Enters this context on this thread until the guard drops; never held across a suspension.
+    fn enter(&self) -> Entered {
+        let previous = CURRENT.replace(Some(self.clone()));
+        let otel = Context::new()
+            .with_remote_span_context(self.span.clone())
+            .attach();
+        Entered {
+            _otel: otel,
+            previous,
+        }
+    }
+
     pub(crate) async fn scope<F: Future>(&self, future: F) -> F::Output {
         let mut future = std::pin::pin!(future);
         std::future::poll_fn(|task| {
-            let previous = CURRENT.replace(Some(self.clone()));
-            struct Reset(Option<RequestContext>);
-            impl Drop for Reset {
-                fn drop(&mut self) {
-                    CURRENT.set(self.0.take());
-                }
-            }
             // Re-enter on each poll, never hold thread-local context across suspension.
-            let _reset = Reset(previous);
-            let context = Context::new().with_remote_span_context(self.span.clone());
-            let _otel = context.attach();
+            let _entered = self.enter();
             future.as_mut().poll(task)
         })
         .await
+    }
+
+    /// Scopes work the request dispatches to an owned task, as `scope` does, and also drops it
+    /// inside this context: what the work records when it is cancelled before it ends (a table
+    /// action abandoned at shutdown) carries the request's trace too.
+    fn dispatched(
+        self,
+        work: df_portal::app_api::DispatchedWork,
+    ) -> df_portal::app_api::DispatchedWork {
+        Box::pin(Dispatched {
+            context: self,
+            work: Some(work),
+        })
+    }
+}
+/// The thread's context while a `RequestContext` is entered; dropping it restores the previous.
+struct Entered {
+    _otel: opentelemetry::ContextGuard,
+    previous: Option<RequestContext>,
+}
+impl Drop for Entered {
+    fn drop(&mut self) {
+        CURRENT.set(self.previous.take());
+    }
+}
+/// Dispatched work polled, finished and dropped inside its request's context.
+struct Dispatched {
+    context: RequestContext,
+    work: Option<df_portal::app_api::DispatchedWork>,
+}
+impl Future for Dispatched {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        task: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        let this = &mut *self;
+        let _entered = this.context.enter();
+        let Some(work) = this.work.as_mut() else {
+            return std::task::Poll::Ready(());
+        };
+        let polled = work.as_mut().poll(task);
+        if polled.is_ready() {
+            this.work = None;
+        }
+        polled
+    }
+}
+impl Drop for Dispatched {
+    fn drop(&mut self) {
+        if self.work.is_some() {
+            let _entered = self.context.enter();
+            self.work = None;
+        }
     }
 }
 struct Capture {
@@ -354,6 +412,12 @@ impl HostedTelemetry {
             attributes.push(closed_value(line, "result", "table.result", TABLE_RESULTS));
         } else if event == "hosted.trial_worker_failed" {
             attributes.push(closed_value(line, "error", "trial.error", TRIAL_ERRORS));
+        } else if event == "hosted.finance_unavailable" || event == "hosted.account_records_failed"
+        {
+            // Which kind of failure and which database code: both are shapes the emitting code
+            // chose (a closed cause, five characters of SQLSTATE), never text from a request.
+            attributes.push(closed_value(line, "cause", "failure.cause", FAILURE_CAUSES));
+            attributes.push(sqlstate_value(line));
         }
         let severity = if event.ends_with("_failed")
             || event.ends_with("_unavailable")
@@ -670,6 +734,35 @@ const TRIAL_ERRORS: &[&str] = &[
 
 /// The value of `key=` in an audit line when it is one of `allowed`, else `unclassified`, as
 /// the attribute `name`. Free text never passes through.
+/// The causes `hosted.finance_unavailable` and `hosted.account_records_failed` report.
+const FAILURE_CAUSES: &[&str] = &[
+    "database",
+    "connection",
+    "invalid_record",
+    "funding_deadline",
+    "allocate_unavailable",
+    "allocate_unknown",
+    "template_record_unreadable",
+    "no_audience_scoped_campaign_record",
+];
+
+/// The `sqlstate=` of an audit line when it is a SQLSTATE (five digits or capitals), else `none`.
+fn sqlstate_value(line: &str) -> (String, AnyValue) {
+    let value: String = line
+        .split_ascii_whitespace()
+        .filter_map(|field| field.split_once('='))
+        .find(|(field, _)| *field == "sqlstate")
+        .map(|(_, value)| value.to_owned())
+        .filter(|value| {
+            value.len() == 5
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+        })
+        .unwrap_or_else(|| "none".to_owned());
+    ("failure.sqlstate".to_owned(), AnyValue::String(value.into()))
+}
+
 fn closed_value(
     line: &str,
     key: &str,
@@ -851,8 +944,7 @@ pub(crate) async fn observe(
     request
         .extensions_mut()
         .insert(df_portal::app_api::DispatchScope::new(move |work| {
-            let context = dispatched.clone();
-            Box::pin(async move { context.scope(work).await })
+            dispatched.clone().dispatched(work)
         }));
     // What the router runs under is a child of this request's span: a handler that opens its own
     // operation span (the table action's) reads the parent from this header and joins the trace.

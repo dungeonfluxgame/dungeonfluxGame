@@ -27,9 +27,6 @@ pub enum DisputeRefusal {
     /// A review resolution covers more than is open, releases more than is held back, or lowers
     /// the owed hold-back by more than the lot owes.
     ResolutionOutOfRange,
-    /// A corrected dispute calls for giving back more than its booked losses took from credit,
-    /// held-back credit and the loss expense: the rest would be left unbooked, so nothing is.
-    CorrectionUnbooked,
     /// The operation of a review resolution already committed a different decision.
     ResolutionConflict,
     Entry(EntryRefusal),
@@ -399,6 +396,17 @@ pub fn plan_dispute_close(
             // and the pending refunds, before anything is booked as the company's loss.
             let xh = remainder.min(snapshot.held_back_micro_dollars);
             remainder -= xh;
+            // The extinguished held-back credit settles as much of the lot's open reviews, as the
+            // system, so no review is left open with nothing behind it.
+            if xh > 0 {
+                plan.changes
+                    .extend(crate::hold_back::settle_reviews_for_loss(
+                        snapshot,
+                        request.event_id,
+                        xh,
+                        request.now_ms,
+                    )?);
+            }
             let x3 = remainder;
             let released = frozen - x1;
             let mut lines = Vec::new();

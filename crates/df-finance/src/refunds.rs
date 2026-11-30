@@ -12,7 +12,7 @@ use df_commerce::finance_ids::{
 };
 use df_commerce::funding::LotState;
 use df_commerce::hold_back::{
-    AccountReviewRow, ReviewResolutionRequest, ReviewStatus, plan_review_resolution,
+    AccountReviewRow, ReviewReason, ReviewResolutionRequest, ReviewStatus, plan_review_resolution,
 };
 use df_commerce::ledger::CurrencyTag;
 use df_commerce::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
@@ -43,6 +43,25 @@ pub struct ReviewResolution {
     pub case_ref: String,
     /// The approver, when one is needed; never the operator.
     pub approver_id: Option<[u8; 16]>,
+}
+
+/// The most review rows one read returns.
+pub const REVIEW_PAGE_LIMIT: u32 = 200;
+
+/// Which review rows the operator's list reads (see `FinanceService::account_reviews`).
+#[derive(Clone, Debug, Default)]
+pub struct ReviewQuery {
+    /// Only this payer's rows.
+    pub payer: Option<PayerId>,
+    /// Only the row of this processor refund (`<payment>:<refund id>`, `legacy:<payment>`, or a
+    /// loss's dispute reference).
+    pub refund_ref: Option<String>,
+    /// Resolved rows too, not only open ones.
+    pub include_resolved: bool,
+    /// Continue after this row: its `(raised_at_ms, processor, refund_ref)`.
+    pub after: Option<(i64, String, String)>,
+    /// At most this many rows (1 to [`REVIEW_PAGE_LIMIT`]).
+    pub limit: u32,
 }
 
 /// What resolving a review did.
@@ -366,15 +385,54 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         &self,
         payer: PayerId,
     ) -> Result<Vec<AccountReviewRow>, FinanceError> {
+        self.account_reviews(&ReviewQuery {
+            payer: Some(payer),
+            refund_ref: None,
+            include_resolved: false,
+            after: None,
+            limit: REVIEW_PAGE_LIMIT,
+        })
+        .await
+    }
+
+    /// One page of review rows for the operator's list and search, oldest first, across every
+    /// account: filtered by payer, by processor refund (`refund_ref`, exact) and by status, and
+    /// continued after a row's `(raised_at_ms, processor, refund_ref)`. A `limit` above
+    /// [`REVIEW_PAGE_LIMIT`] reads that many.
+    pub async fn account_reviews(
+        &self,
+        query: &ReviewQuery,
+    ) -> Result<Vec<AccountReviewRow>, FinanceError> {
+        let payer = query.payer.map(|payer| payer.as_bytes().to_vec());
+        let (after_at, after_processor, after_ref) = match &query.after {
+            Some((at, processor, refund_ref)) => {
+                (Some(*at), Some(processor.as_str()), Some(refund_ref.as_str()))
+            }
+            None => (None, None, None),
+        };
+        let limit = i64::from(query.limit.clamp(1, REVIEW_PAGE_LIMIT));
         let rows = self
             .client
             .query(
                 "SELECT processor, refund_ref, payer_account_id, lot_id, shortfall_micro_dollars, \
-                        resolved_micro_dollars, status, revision, raised_at_ms \
+                        resolved_micro_dollars, status, revision, raised_at_ms, reason \
                    FROM finance.account_review \
-                  WHERE payer_account_id = $1 AND status = 'open' \
-                  ORDER BY raised_at_ms, processor, refund_ref",
-                &[&&payer.as_bytes()[..]],
+                  WHERE ($1::bytea IS NULL OR payer_account_id = $1) \
+                    AND ($2::text IS NULL OR refund_ref = $2) \
+                    AND ($3 OR status = 'open') \
+                    AND ($4::bigint IS NULL \
+                         OR (raised_at_ms, processor, refund_ref) > ($4, $5::text, $6::text)) \
+                  ORDER BY raised_at_ms, processor, refund_ref \
+                  LIMIT $7",
+                &[
+                    &payer,
+                    &query.refund_ref,
+                    &query.include_resolved,
+                    &after_at,
+                    &after_processor,
+                    &after_ref,
+                    &limit,
+                ],
             )
             .await?;
         rows.iter()
@@ -387,9 +445,12 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                         .map_err(|_| bad_sql("negative review amount"))
                 };
                 let status: String = row.try_get(6)?;
+                let reason: String = row.try_get(9)?;
                 Ok(AccountReviewRow {
                     processor: row.try_get(0)?,
                     refund_ref: row.try_get(1)?,
+                    reason: ReviewReason::from_label(&reason)
+                        .ok_or_else(|| bad_sql("review reason"))?,
                     payer: PayerId::from_slice(&id(2)?).ok_or_else(|| bad_sql("review payer"))?,
                     lot: LotId::from_slice(&id(3)?).ok_or_else(|| bad_sql("review lot"))?,
                     shortfall_micro_dollars: amount(4)?,
@@ -444,9 +505,12 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
         };
         // Under the review's lock, an operation that already committed is a replay: the state it
         // left must not be resolved again.
+        // The decision's whole identity is compared, as finance.resolve_account_review does:
+        // refund, amounts, actor, case and approver. Any difference is a conflict.
         if let Some(row) = transaction
             .query_opt(
-                "SELECT processor, refund_ref, covered_micro_dollars, released_micro_dollars \
+                "SELECT processor, refund_ref, covered_micro_dollars, released_micro_dollars, \
+                        actor_kind, actor_id, case_ref, approver_id \
                    FROM finance.account_review_resolution WHERE operation_id = $1",
                 &[&&request.operation_id.as_bytes()[..]],
             )
@@ -457,7 +521,14 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
                 && u64::try_from(row.try_get::<_, i64>(2)?).ok()
                     == Some(request.covered_micro_dollars)
                 && u64::try_from(row.try_get::<_, i64>(3)?).ok()
-                    == Some(request.release_micro_dollars);
+                    == Some(request.release_micro_dollars)
+                && row.try_get::<_, String>(4)? == "operator"
+                && row.try_get::<_, Option<Vec<u8>>>(5)?.as_deref()
+                    == Some(&request.actor_id[..])
+                && row.try_get::<_, Option<String>>(6)?.as_deref()
+                    == Some(request.case_ref.as_str())
+                && row.try_get::<_, Option<Vec<u8>>>(7)?.as_deref()
+                    == request.approver_id.as_ref().map(|id| &id[..]);
             transaction.rollback().await?;
             return if same {
                 Ok(ReviewResolutionOutcome::Replayed)

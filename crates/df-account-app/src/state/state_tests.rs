@@ -205,10 +205,14 @@ fn navigating_aborts_requests_in_flight_and_moves_the_address() {
 fn the_browsers_clock_is_kept_for_the_views() {
     let mut model = Model::default();
 
-    let effects = model.update(Msg::Clock { now_ms: 1_800_000 });
+    let effects = model.update(Msg::Clock {
+        now_ms: 1_800_000,
+        elapsed_ms: 2_500,
+    });
 
     assert!(effects.is_empty());
     assert_eq!(model.now_ms, 1_800_000);
+    assert_eq!(model.elapsed_ms, 2_500);
 }
 
 #[test]

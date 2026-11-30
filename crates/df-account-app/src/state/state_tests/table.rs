@@ -44,9 +44,17 @@ fn offered(mut view: GameLaunchView, action: PlacementAction) -> GameLaunchView 
     view
 }
 
+/// The page's monotonic clock reads `now_ms`; the wall clock is set far from it, so a test that
+/// passes reads only the monotonic one.
 fn at(model: &mut Model, now_ms: u64) {
-    model.update(Msg::Clock { now_ms });
+    model.update(Msg::Clock {
+        now_ms: now_ms + WALL_OFFSET_MS,
+        elapsed_ms: now_ms,
+    });
 }
+
+/// Where the wall clock is relative to the page's monotonic clock in these tests.
+const WALL_OFFSET_MS: u64 = 1_700_000_000_000;
 
 fn reply_at(model: &mut Model, now_ms: u64, reply: Reply) -> Vec<Effect> {
     at(model, now_ms);
@@ -925,6 +933,66 @@ fn changing_the_email_keeps_the_same_accounts_kept_operation_because_the_id_is_s
     assert!(!screen(&model).other_account_action);
     let replay = click(&mut model, Intent::CheckAgain);
     assert!(calls(&replay).contains(&&open_table_call("op-kept", 4)));
+}
+
+#[test]
+fn a_change_of_the_devices_time_neither_stalls_nor_hurries_the_polling() {
+    let mut model = booted(
+        Route::Play {
+            session_id: SESSION.to_owned(),
+        },
+        signed_in(true),
+    );
+    read_ok(&mut model, 0, view(PlacementView::Ready, 4, 2));
+    // The device's time steps back an hour while the page's own clock moves on 2 s: the read due
+    // then is sent.
+    model.update(Msg::Clock {
+        now_ms: WALL_OFFSET_MS - 3_600_000,
+        elapsed_ms: 2_000,
+    });
+    let effects = model.update(Msg::TimerFired {
+        generation: model.generation,
+    });
+    assert_eq!(read_calls(&effects), 1, "{effects:?}");
+    // It steps forward two hours: the links are not out of date.
+    model.update(Msg::Clock {
+        now_ms: WALL_OFFSET_MS + 3_600_000,
+        elapsed_ms: 2_100,
+    });
+    model.update(Msg::TimerFired {
+        generation: model.generation,
+    });
+    assert!(!screen(&model).links_stale);
+}
+
+#[test]
+fn a_server_older_than_the_account_id_still_signs_in_and_the_page_keeps_actions_by_email() {
+    // The signed-in reply of a server from before `AccountView.id` (a rolling deploy).
+    let mut older = serde_json::to_value(signed_in(true)).unwrap();
+    older["account"].as_object_mut().unwrap().remove("id");
+    let session: crate::wire::SessionView = serde_json::from_value(older).unwrap();
+    let email = session.account.as_ref().unwrap().email.clone();
+    assert!(session.account.as_ref().unwrap().id.is_empty());
+    let mut model = booted(
+        Route::Play {
+            session_id: SESSION.to_owned(),
+        },
+        session,
+    );
+    read_ok(
+        &mut model,
+        0,
+        offered(
+            view(PlacementView::NotOpened, 4, 3),
+            PlacementAction::OpenTable,
+        ),
+    );
+    issue(&mut model, OperationSlot::Primary, "op-1");
+    let kept = click(&mut model, Intent::OpenTable);
+    assert!(kept.iter().any(|effect| matches!(
+        effect,
+        Effect::RememberTableAction { pending, .. } if pending.account == email
+    )));
 }
 
 #[test]

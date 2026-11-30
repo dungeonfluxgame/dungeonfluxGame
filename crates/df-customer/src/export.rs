@@ -142,7 +142,11 @@ impl ExportSections {
                 .map(|c| c.template_id.clone()),
         ) && unique(self.campaign_excerpts.iter().map(|c| c.campaign_id.clone()))
             && unique(self.uploads.iter().map(|u| u.upload_id.clone()))
-            && unique(self.usage_statements.iter().map(|line| line.reference.clone()))
+            && unique(
+                self.usage_statements
+                    .iter()
+                    .map(|line| line.reference.clone()),
+            )
             && unique(self.generated_media.iter().map(|m| m.asset_id.clone()))
             && self.campaign_excerpts.iter().all(|campaign| {
                 unique(campaign.entries.iter().map(|entry| entry.entry_id.clone()))
@@ -276,7 +280,7 @@ pub struct DataQuota {
 /// a nonce, and only `CustomerService::verify_data_proof` makes one; `export_with_sections`
 /// consumes it and exports that account and no other.
 pub struct VerifiedDataProof {
-    pub(crate) caller: Authenticated,
+    pub(crate) caller: Box<Authenticated>,
     pub(crate) nonce: u64,
 }
 
@@ -344,7 +348,10 @@ mod tests {
             with(vec![character("a"), character("a")]).validate(),
             Err(SectionError::BadRecord)
         );
-        assert_eq!(with(vec![character("a"), character("b")]).validate(), Ok(()));
+        assert_eq!(
+            with(vec![character("a"), character("b")]).validate(),
+            Ok(())
+        );
     }
 
     #[test]

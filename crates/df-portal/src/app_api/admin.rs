@@ -307,12 +307,7 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
     let statements = state
         .ports
         .finance()
-        .statements_filtered(
-            id,
-            df_account_app::wire::StatementFilter::All,
-            &[],
-            None,
-        )
+        .statements_filtered(id, df_account_app::wire::StatementFilter::All, &[], None)
         .await?;
     let all_audit = state.ports.operators().audit().await?;
     let account_audit: Vec<AuditRow> = all_audit

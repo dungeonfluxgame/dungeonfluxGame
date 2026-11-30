@@ -289,7 +289,6 @@ pub enum RangeError {
 
 const DAY_MS: u64 = 86_400_000;
 
-
 /// Days since 1970-01-01 of a `YYYY-MM-DD` calendar date; `None` unless it is a real date in
 /// 1970..=9999.
 pub fn civil_days(text: &str) -> Option<i64> {
@@ -352,8 +351,14 @@ pub fn statement_ranges_in(
 ) -> Vec<crate::wire::InstantRange> {
     let day = DAY_MS as i64;
     let (window_start, window_end) = match (from_day, to_day) {
-        (Some(from), Some(to)) => (from * day - FIFTEEN_HOURS_MS, (to + 1) * day + FIFTEEN_HOURS_MS),
-        (Some(from), None) => (from * day - FIFTEEN_HOURS_MS, from * day + OPEN_END_WINDOW_MS),
+        (Some(from), Some(to)) => (
+            from * day - FIFTEEN_HOURS_MS,
+            (to + 1) * day + FIFTEEN_HOURS_MS,
+        ),
+        (Some(from), None) => (
+            from * day - FIFTEEN_HOURS_MS,
+            from * day + OPEN_END_WINDOW_MS,
+        ),
         (None, Some(to)) => (
             (to + 1) * day - OPEN_END_WINDOW_MS,
             (to + 1) * day + FIFTEEN_HOURS_MS,

@@ -18,7 +18,7 @@ use df_commerce::funding_flows::{
     AllocateSnapshot, ExistingAllocation, OtherAllocation, PayerLot, TrialSnapshot, WithdrawLot,
     WithdrawalSnapshot,
 };
-use df_commerce::hold_back::{AccountReviewRow, ReviewStatus};
+use df_commerce::hold_back::{AccountReviewRow, ReviewReason, ReviewStatus};
 use df_commerce::ledger::{Actor, CurrencyTag, JournalEntry};
 use df_commerce::plan::{FinancePlan, Row, RowChange, Value as RowValue};
 use df_commerce::price_schedule::{PriceVersion, TariffLine};
@@ -638,6 +638,12 @@ pub fn parse_refund_lot_snapshot(value: &Value) -> Wire<Option<RefundLotSnapshot
     }))
 }
 
+/// Reads the document of the dispute lock flow (`finance.lock_flow_dispute`): the lot, its
+/// available, frozen and held-back (`held_back`, account 2160) balances, its review rows
+/// (`reviews`), allocations, refund lots, the named dispute and the payment state. `Ok(None)` when
+/// the flow answered `missing`. Refused (`WireError`), never defaulted: an absent `held_back` or
+/// `reviews`, a lot without `held_back_owed_micro_dollars`, and a review row that is malformed,
+/// names an unknown reason or status, or is resolved beyond its shortfall.
 pub fn parse_dispute_snapshot(value: &Value) -> Wire<Option<DisputeSnapshot>> {
     if value.get("missing").and_then(Value::as_bool) == Some(true) {
         return Ok(None);
@@ -677,6 +683,7 @@ pub fn parse_dispute_snapshot(value: &Value) -> Wire<Option<DisputeSnapshot>> {
         .iter()
         .map(|row| {
             let status = text_field(row, "status")?;
+            let reason = text_field(row, "reason")?;
             let shortfall = uint_field(row, "shortfall_micro_dollars")?;
             let resolved = uint_field(row, "resolved_micro_dollars")?;
             if resolved > shortfall {
@@ -687,6 +694,8 @@ pub fn parse_dispute_snapshot(value: &Value) -> Wire<Option<DisputeSnapshot>> {
             Ok(AccountReviewRow {
                 processor: text_field(row, "processor")?.to_owned(),
                 refund_ref: text_field(row, "refund_ref")?.to_owned(),
+                reason: ReviewReason::from_label(reason)
+                    .ok_or_else(|| WireError(format!("review reason {reason}")))?,
                 payer: id_field(row, "payer_account_id", PayerId::from_slice)?,
                 lot: id_field(row, "lot_id", LotId::from_slice)?,
                 shortfall_micro_dollars: shortfall,

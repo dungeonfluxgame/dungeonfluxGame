@@ -29,8 +29,13 @@ fn audit_failed(error: &tokio_postgres::Error) {
     df_observe::record_audit_line(
         "hosted.account_records_failed",
         format!(
-            "HOSTED account_records_failed sqlstate={}",
-            error.code().map_or("connection", |code| code.code())
+            "HOSTED account_records_failed cause={} sqlstate={}",
+            if error.code().is_some() {
+                "database"
+            } else {
+                "connection"
+            },
+            error.code().map_or("none", |code| code.code())
         ),
     );
 }
@@ -55,6 +60,7 @@ fn write_failed(error: &tokio_postgres::Error) -> PortError {
 /// Email choices (`hosted.email_preference`) and data-export requests
 /// (`hosted.data_export_request`). The copy of the data is built on demand when it is
 /// downloaded, so a recorded request is ready.
+#[derive(Clone)]
 pub(crate) struct Extras(Arc<Mutex<Connection>>);
 
 impl Extras {
@@ -180,12 +186,9 @@ impl AccountExtrasPort for Extras {
         let Some(row) = row else {
             return Ok((ExportStatus::NotRequested, None));
         };
+        // A plain read: a job is ready only if it was prepared (when it was asked for, or when it
+        // was asked for again); reading its status prepares nothing.
         let job = job_of(&row)?;
-        if job.status == ExportStatus::Requested {
-            // A job still waiting is prepared now; if that cannot be done it stays requested.
-            let job = self.prepared_or_waiting(account, job).await;
-            return Ok((job.status, job.requested_at_ms));
-        }
         Ok((job.status, job.requested_at_ms))
     }
 
@@ -271,6 +274,24 @@ impl AccountExtrasPort for Extras {
         Ok(ExportAdmission::Created(
             self.prepared_or_waiting(account, job).await,
         ))
+    }
+
+    /// Gives back the account's most recent download reservation, in one statement; nothing to
+    /// give back changes nothing.
+    async fn release_export_download(&self, account: AccountId) -> PortResult<()> {
+        self.0
+            .lock()
+            .await
+            .client
+            .execute(
+                "DELETE FROM hosted.data_action WHERE action_id = ( \
+                    SELECT max(action_id) FROM hosted.data_action \
+                     WHERE account_id = $1 AND kind = 'download')",
+                &[&account.as_bytes().as_slice()],
+            )
+            .await
+            .map_err(|error| write_failed(&error))?;
+        Ok(())
     }
 
     /// Counts the data actions in the window and, with room, records one for a download in the
@@ -438,10 +459,26 @@ impl Extras {
     /// Marks the account's job prepared once every section the account's own records supply can be
     /// read, and answers the job: ready when prepared, otherwise still requested.
     async fn prepared_or_waiting(&self, account: AccountId, job: ExportJob) -> ExportJob {
+        let prepared = self.prepare(account).await;
+        ExportJob {
+            status: if prepared || job.status == ExportStatus::Ready {
+                ExportStatus::Ready
+            } else {
+                ExportStatus::Requested
+            },
+            requested_at_ms: job.requested_at_ms,
+        }
+    }
+}
+
+impl Extras {
+    /// Marks the account's job prepared once every section the account's own records supply can be
+    /// read; true when it is prepared. A job whose sections cannot be read stays requested.
+    async fn prepare(&self, account: AccountId) -> bool {
         let sections_read = self.character_templates(account).await.is_ok()
             && self.campaign_excerpts(account).await.is_ok()
             && self.owned_uploads(account).await.is_ok();
-        let prepared = sections_read
+        sections_read
             && self
                 .0
                 .lock()
@@ -455,15 +492,55 @@ impl Extras {
                     &[&account.as_bytes().as_slice()],
                 )
                 .await
-                .is_ok();
-        ExportJob {
-            status: if prepared || job.status == ExportStatus::Ready {
-                ExportStatus::Ready
-            } else {
-                ExportStatus::Requested
-            },
-            requested_at_ms: job.requested_at_ms,
+                .is_ok()
+    }
+
+    /// Prepares the oldest jobs still waiting (a job whose preparation failed when it was asked
+    /// for, or whose sections have changed since); the number prepared.
+    pub(crate) async fn prepare_waiting(&self) -> PortResult<usize> {
+        let waiting = self
+            .0
+            .lock()
+            .await
+            .client
+            .query(
+                "SELECT account_id FROM hosted.data_export_request \
+                  WHERE prepared_at_ms IS NULL ORDER BY requested_at_ms LIMIT 50",
+                &[],
+            )
+            .await
+            .map_err(|error| read_failed(&error))?;
+        let mut prepared = 0;
+        for row in waiting {
+            let id: Vec<u8> = row.try_get(0).map_err(|error| read_failed(&error))?;
+            let account = AccountId::from_bytes(&id).map_err(|_| PortError::Unavailable)?;
+            if self.prepare(account).await {
+                prepared += 1;
+            }
         }
+        Ok(prepared)
+    }
+
+    /// Starts the task that prepares waiting jobs every `interval`; dropping the handle stops it.
+    pub(crate) fn spawn_preparer(&self, interval: std::time::Duration) -> ExportPreparer {
+        let extras = self.clone();
+        ExportPreparer(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                let _ = extras.prepare_waiting().await;
+            }
+        }))
+    }
+}
+
+/// The running preparer of waiting export jobs; dropping it stops it.
+pub(crate) struct ExportPreparer(tokio::task::JoinHandle<()>);
+
+impl Drop for ExportPreparer {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -560,10 +637,12 @@ const KIND_SQL: &str = "CASE WHEN a.kind = 'image' AND a.template_id IS NOT NULL
                              WHEN a.kind = 'audio' THEN 'music' \
                              ELSE 'video' END";
 
-/// The assets of the account the page may list: its own, ready or archived, that its current
-/// audience includes (`$1` is the account; `a` is `media.asset`, `mm` the account's active
-/// membership of the asset's campaign, if any).
-const LISTABLE_SQL: &str = "a.origin_account = $1 AND a.state IN ('ready', 'archived') \
+/// The assets of the account the page may list: media the service generated for it (not its
+/// uploads, which `Extras::owned_uploads` lists), ready or archived, that its current audience
+/// includes (`$1` is the account; `a` is `media.asset`, `mm` the account's active membership of
+/// the asset's campaign, if any).
+const LISTABLE_SQL: &str = "a.origin_account = $1 AND a.provenance = 'generated' \
+    AND a.state IN ('ready', 'archived') \
     AND a.kind IN ('image', 'audio', 'video') \
     AND (a.audience_kind = 'public_static' \
          OR (a.audience_kind = 'owner_private' AND a.audience_account = $1) \

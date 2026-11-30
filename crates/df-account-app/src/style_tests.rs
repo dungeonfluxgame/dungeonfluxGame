@@ -200,7 +200,9 @@ fn no_button_variant_has_text_the_same_colour_as_its_background_in_either_media(
     // Gilt buttons are lantern (lantern-hi on a hovering pointer): their text must be neither.
     let backgrounds = ["var(--lantern)", "var(--lantern-hi)"];
     for (in_media, selectors, body) in rules(BASE) {
-        let about_gilt = selectors.iter().any(|selector| selector.contains("btn-gilt"));
+        let about_gilt = selectors
+            .iter()
+            .any(|selector| selector.contains("btn-gilt"));
         if !about_gilt {
             continue;
         }
@@ -210,9 +212,10 @@ fn no_button_variant_has_text_the_same_colour_as_its_background_in_either_media(
                 "gilt text {colour} on a gilt background ({selectors:?}, media: {in_media})"
             );
         }
-        if let (Some(colour), Some(background)) =
-            (declaration(&body, "color"), declaration(&body, "background"))
-        {
+        if let (Some(colour), Some(background)) = (
+            declaration(&body, "color"),
+            declaration(&body, "background"),
+        ) {
             assert_ne!(colour, background, "{selectors:?}");
         }
     }
@@ -221,9 +224,10 @@ fn no_button_variant_has_text_the_same_colour_as_its_background_in_either_media(
         if !selectors.iter().any(|selector| selector.contains(".btn-")) {
             continue;
         }
-        if let (Some(colour), Some(background)) =
-            (declaration(&body, "color"), declaration(&body, "background"))
-        {
+        if let (Some(colour), Some(background)) = (
+            declaration(&body, "color"),
+            declaration(&body, "background"),
+        ) {
             assert_ne!(colour, background, "{selectors:?}");
         }
     }

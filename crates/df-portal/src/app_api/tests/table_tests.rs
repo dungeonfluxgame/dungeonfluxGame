@@ -1789,22 +1789,68 @@ async fn shutdown_lets_a_finishing_action_complete_within_its_grace() {
     t.set(PlacementScenario::ReadyQuickly);
     let view = read(&mut people.host, &t).await;
     let operation = people.host.operation().await;
-    let reply = act(
+    let request = act(
         &mut people.host,
         &t,
         "open-table",
         &operation,
         revision(&view),
-    )
-    .await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    harness
-        .tasks
-        .shutdown(std::time::Duration::from_secs(2))
-        .await;
+    );
+    // The request is polled first: its action is admitted, then shutdown starts while the action
+    // has not run yet, and the action finishes inside the grace.
+    let stop = harness.tasks.shutdown(std::time::Duration::from_secs(2));
+    let (reply, ()) = tokio::join!(request, stop);
     let lines = audit_of(&hex_of(&t));
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("result=ok"), "{}", lines[0]);
+    assert_eq!(harness.tasks.running(), 0);
+    // The action applied, but its reply could not be projected once shutdown began: the page is
+    // told the outcome is unknown and its replay answers.
+    assert_eq!(
+        reply.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        reply.body
+    );
+}
+
+#[tokio::test]
+async fn shutdown_records_an_admitted_action_that_never_ran_as_abandoned() {
+    capture_audit();
+    let harness = Harness::new().await;
+    let (t, mut people) = table(&harness).await;
+    t.set(PlacementScenario::ReadyQuickly);
+    let view = read(&mut people.host, &t).await;
+    let operation = people.host.operation().await;
+    {
+        let request = act(
+            &mut people.host,
+            &t,
+            "open-table",
+            &operation,
+            revision(&view),
+        );
+        let mut request = std::pin::pin!(request);
+        // Polled by hand, never yielding to the runtime: the action is admitted, and its task has
+        // not run once.
+        std::future::poll_fn(|context| {
+            for _ in 0..10_000 {
+                assert!(request.as_mut().poll(context).is_pending(), "answered");
+                if harness.tasks.running() == 1 {
+                    return std::task::Poll::Ready(());
+                }
+            }
+            panic!("the action was never admitted");
+        })
+        .await;
+        // The request goes away (a disconnect) before the action ever ran.
+    }
+    assert!(audit_of(&hex_of(&t)).is_empty());
+    harness.tasks.shutdown(std::time::Duration::ZERO).await;
+    assert_eq!(harness.tasks.running(), 0);
+    let lines = audit_of(&hex_of(&t));
+    assert_eq!(lines.len(), 1, "one terminal record: {lines:?}");
+    assert!(lines[0].contains("result=abandoned"), "{}", lines[0]);
 }
 
 #[tokio::test]
@@ -1863,6 +1909,52 @@ async fn a_manager_demoted_after_the_commit_gets_no_television_credential() {
         body.get("join_url").is_some(),
         "a player's phone link stays"
     );
+}
+
+#[tokio::test]
+async fn a_table_stopped_after_the_commit_is_answered_stopped_without_links() {
+    let harness = Harness::new().await;
+    let (t, mut people) = table(&harness).await;
+    t.set(PlacementScenario::ReadyQuickly);
+    let view = read(&mut people.host, &t).await;
+    let operation = people.host.operation().await;
+    let first = act(
+        &mut people.host,
+        &t,
+        "open-table",
+        &operation,
+        revision(&view),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    t.advance();
+    // The replay commits against a ready table, and the table ends before the reply is built,
+    // while the host still manages it.
+    let ports = std::sync::Arc::clone(&harness.ports);
+    let session = t.session;
+    harness.ports.placement.on_next_commit_done(move || {
+        ports
+            .placement
+            .set_scenario(session, PlacementScenario::Ended);
+    });
+    let after = act(
+        &mut people.host,
+        &t,
+        "open-table",
+        &operation,
+        revision(&view),
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK, "{}", after.body);
+    let body = after.json();
+    assert_eq!(
+        body["table"],
+        json!({"state": "stopped", "reason": "ended"})
+    );
+    for link in ["display_url", "join_url", "join_qr", "room_code"] {
+        assert!(body.get(link).is_none(), "{link}: {body}");
+    }
+    assert!(body["can_manage"].as_bool().unwrap(), "{body}");
 }
 
 #[tokio::test]

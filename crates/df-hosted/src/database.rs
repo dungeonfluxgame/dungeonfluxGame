@@ -386,4 +386,8 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
         79,
         include_str!("../../df-persistence/migrations/0079_portal_runtime_account_reads.sql"),
     ),
+    (
+        80,
+        include_str!("../../df-persistence/migrations/0080_held_back_balance.sql"),
+    ),
 ];

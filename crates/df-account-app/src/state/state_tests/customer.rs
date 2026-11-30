@@ -1945,7 +1945,8 @@ fn a_cell_a_spreadsheet_would_run_as_a_formula_is_made_plain_text() {
 }
 
 #[test]
-fn a_day_after_the_clock_falls_back_across_midnight_is_exactly_the_instants_whose_local_date_it_is() {
+fn a_day_after_the_clock_falls_back_across_midnight_is_exactly_the_instants_whose_local_date_it_is()
+{
     // America/St_Johns, 2009-11-01: local midnight at 02:30 UTC (UTC-2:30); at 02:31 UTC the clock
     // falls back to 23:01 on October 31 (UTC-3:30); November 1 begins again at 03:30 UTC.
     let base = 1_257_033_600_000_u64; // 2009-11-01T00:00:00Z
@@ -1999,13 +2000,19 @@ fn a_day_after_the_clock_falls_back_across_midnight_is_exactly_the_instants_whos
         (at(3, 30), true),
     ] {
         assert_eq!(in_any(&november_1, instant), day_is_november_1, "{instant}");
-        assert_eq!(in_any(&october_31, instant), !day_is_november_1, "{instant}");
+        assert_eq!(
+            in_any(&october_31, instant),
+            !day_is_november_1,
+            "{instant}"
+        );
     }
     // A range of both days is one stretch with no gap.
     assert_eq!(day_ranges("2009-10-31", "2009-11-01", st_johns).len(), 1);
     // An open end runs on, and an open start runs back.
     assert_eq!(
-        day_ranges("2009-11-01", "", st_johns).last().map(|range| range.to_ms),
+        day_ranges("2009-11-01", "", st_johns)
+            .last()
+            .map(|range| range.to_ms),
         Some(u64::MAX)
     );
     assert_eq!(
@@ -2015,7 +2022,6 @@ fn a_day_after_the_clock_falls_back_across_midnight_is_exactly_the_instants_whos
         Some(0)
     );
 }
-
 
 #[test]
 fn a_failed_status_refresh_is_said_and_stops_the_automatic_checks() {

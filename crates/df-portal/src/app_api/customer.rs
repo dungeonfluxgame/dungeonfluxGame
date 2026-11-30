@@ -411,12 +411,7 @@ pub(super) async fn account_stats<S: AccountStore, M: EmailSender, P: Ports>(
     let month_start_ms = utc_month_start_ms(now_ms);
     stats.played_seconds_this_month = sessions
         .iter()
-        .map(|row| {
-            let end_ms = row
-                .ended_at_ms
-                .unwrap_or_else(|| row.started_at_ms + row.duration_seconds * 1_000);
-            end_ms.saturating_sub(row.started_at_ms.max(month_start_ms)) / 1_000
-        })
+        .map(|row| seconds_since(row, month_start_ms))
         .sum();
     stats.average_spend_per_table_hour_micro_dollars = stats
         .spent_lifetime_micro_dollars
@@ -430,6 +425,15 @@ pub(super) async fn account_stats<S: AccountStore, M: EmailSender, P: Ports>(
         .await?
         .total;
     reply(stats)
+}
+
+/// The seconds of a played session that fall at or after `from_ms` (a session that began before it
+/// counts only the time after it).
+fn seconds_since(row: &df_account_app::wire::PlaySessionRow, from_ms: u64) -> u64 {
+    let end_ms = row
+        .ended_at_ms
+        .unwrap_or_else(|| row.started_at_ms + row.duration_seconds * 1_000);
+    end_ms.saturating_sub(row.started_at_ms.max(from_ms)) / 1_000
 }
 
 /// The most pages of play history the dashboard totals read.
@@ -697,7 +701,9 @@ pub(super) async fn request_export<S: AccountStore, M: EmailSender, P: Ports>(
 }
 
 /// A statement line's quantity in the unit it is kept in.
-fn export_quantity(quantity: df_account_app::wire::Quantity) -> Option<df_customer::ExportQuantity> {
+fn export_quantity(
+    quantity: df_account_app::wire::Quantity,
+) -> Option<df_customer::ExportQuantity> {
     use df_account_app::wire::Quantity;
     let (unit, amount) = match quantity {
         Quantity::None => return None,
@@ -976,7 +982,40 @@ async fn sensitive_proof<'a, S: AccountStore, M: EmailSender, P: Ports>(
 
 #[cfg(test)]
 mod month_tests {
-    use super::utc_month_start_ms;
+    use super::{seconds_since, utc_month_start_ms};
+    use df_account_app::wire::PlaySessionRow;
+
+    fn session(
+        started_at_ms: u64,
+        ended_at_ms: Option<u64>,
+        duration_seconds: u64,
+    ) -> PlaySessionRow {
+        PlaySessionRow {
+            session_id: String::new(),
+            campaign_id: String::new(),
+            campaign_name: String::new(),
+            started_at_ms,
+            ended_at_ms,
+            duration_seconds,
+            players: 1,
+            spent_micro_dollars: 0,
+        }
+    }
+
+    #[test]
+    fn a_session_across_a_month_boundary_counts_only_its_time_in_each_month() {
+        // 23:00 on 30 November to 01:00 on 1 December 2026, UTC: an hour in each month.
+        let december = 1_796_083_200_000;
+        let row = session(december - 3_600_000, Some(december + 3_600_000), 7_200);
+        assert_eq!(seconds_since(&row, december), 3_600);
+        assert_eq!(seconds_since(&row, utc_month_start_ms(december - 1)), 7_200);
+        // One that is still running counts up to its recorded length.
+        let running = session(december - 1_800_000, None, 3_600);
+        assert_eq!(seconds_since(&running, december), 1_800);
+        // A session wholly before the month counts nothing.
+        let old = session(december - 10_000_000, Some(december - 5_000_000), 5_000);
+        assert_eq!(seconds_since(&old, december), 0);
+    }
 
     #[test]
     fn a_month_starts_at_midnight_utc_on_its_first_day() {

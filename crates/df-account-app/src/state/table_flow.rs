@@ -25,6 +25,11 @@
 //! whether the lost action applied. The next read is due one interval after the last read
 //! *started*, so a stop shows within one interval of a read that saw it; the links' freshness has
 //! a timer of its own, which keeps running while an action is out.
+//!
+//! Every time here is the page's monotonic clock (`Model::elapsed_ms`, `performance.now()`), never
+//! the wall clock: a change of the device's time neither stalls the polling nor marks the links
+//! out of date. A timer that fires late sends what is due then; one that fires before its target
+//! re-arms for the rest.
 
 use super::{Effect, Intent, Model, OperationSlot, Remote, Screen};
 use crate::{
@@ -167,7 +172,9 @@ pub struct PlayScreen {
 }
 
 impl PlayScreen {
-    /// The page as it is when it opens: nothing read yet.
+    /// The page for `session_id` as it is when it opens at `now_ms` (the page's monotonic clock,
+    /// `Model::elapsed_ms`): nothing read yet, the first read counted as started then and the
+    /// links' freshness measured from then.
     pub fn new(session_id: String, now_ms: u64) -> Self {
         Self {
             session_id,
@@ -253,7 +260,7 @@ fn is_unknown_outcome(error: ApiError) -> bool {
 
 impl Model {
     pub(super) fn enter_play(&mut self, session_id: String) -> Vec<Effect> {
-        self.screen = Screen::Play(PlayScreen::new(session_id.clone(), self.now_ms));
+        self.screen = Screen::Play(PlayScreen::new(session_id.clone(), self.elapsed_ms));
         vec![
             self.api(ApiCall::GameLaunch {
                 session_id: session_id.clone(),
@@ -335,11 +342,17 @@ impl Model {
         Vec::new()
     }
 
-    /// The signed-in account's stable id, by which the page keeps actions for it; empty when
-    /// nobody is signed in.
+    /// The signed-in account's stable id, by which the page keeps actions for it; its email when
+    /// the server sent no id (one older than this page); empty when nobody is signed in.
     fn account_key(&self) -> String {
         self.account()
-            .map(|account| account.id.clone())
+            .map(|account| {
+                if account.id.is_empty() {
+                    account.email.clone()
+                } else {
+                    account.id.clone()
+                }
+            })
             .unwrap_or_default()
     }
 
@@ -405,7 +418,7 @@ impl Model {
     }
 
     fn read_answered(&mut self, result: Result<GameLaunchView, ApiError>) -> Vec<Effect> {
-        let now_ms = self.now_ms;
+        let now_ms = self.elapsed_ms;
         let Screen::Play(screen) = &mut self.screen else {
             return Vec::new();
         };
@@ -438,7 +451,7 @@ impl Model {
     }
 
     fn action_answered(&mut self, result: Result<GameLaunchView, ApiError>) -> Vec<Effect> {
-        let now_ms = self.now_ms;
+        let now_ms = self.elapsed_ms;
         let generation = self.generation;
         let Screen::Play(screen) = &mut self.screen else {
             return Vec::new();
@@ -499,7 +512,7 @@ impl Model {
 
     /// The timer fired: mark stale links, send the read that is due and arm what is next.
     pub(super) fn refresh_play(&mut self) -> Vec<Effect> {
-        let now_ms = self.now_ms;
+        let now_ms = self.elapsed_ms;
         let generation = self.generation;
         let Screen::Play(screen) = &mut self.screen else {
             return Vec::new();
@@ -534,7 +547,7 @@ impl Model {
     /// out of date, replacing the one armed before (the runtime cancels its handle), or cancels it
     /// when nothing more is due.
     fn arm_timer(&mut self) -> Vec<Effect> {
-        let now_ms = self.now_ms;
+        let now_ms = self.elapsed_ms;
         let generation = self.generation;
         let Screen::Play(screen) = &mut self.screen else {
             return Vec::new();

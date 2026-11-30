@@ -358,9 +358,12 @@ pub enum Msg {
     },
     /// Back or forward in the browser.
     LocationChanged(Route),
-    /// The browser's clock, sent just before each reply so deadlines can say "overdue".
+    /// The browser's clocks, sent just before each reply and timer: the wall clock (`Date.now()`),
+    /// so deadlines can say "overdue", and the page's monotonic clock (`performance.now()`), which
+    /// a change of the device's time never moves, for the page's own timers.
     Clock {
         now_ms: u64,
+        elapsed_ms: u64,
     },
     Intent(Intent),
     Edit(Field, String),
@@ -569,6 +572,10 @@ pub struct Model {
     pub language: crate::copy::Lang,
     /// The browser's clock as of the last message that carried it; views never read a clock.
     pub now_ms: u64,
+    /// The page's monotonic clock (milliseconds since the page opened) as of the last message that
+    /// carried it: the session page's polling and freshness run on it, so a change of the
+    /// device's time never stalls or hurries them.
+    pub elapsed_ms: u64,
     pub notice: Option<Notice>,
     after_sign_in: Option<Route>,
     sent_to: Option<String>,
@@ -591,6 +598,7 @@ impl Default for Model {
             offset_east_minutes: 0,
             language: crate::copy::Lang::default(),
             now_ms: 0,
+            elapsed_ms: 0,
             notice: None,
             after_sign_in: None,
             sent_to: None,
@@ -628,8 +636,9 @@ impl Model {
                 vec![self.api(ApiCall::Session)]
             }
             Msg::LocationChanged(route) => self.navigate(route, History::Keep),
-            Msg::Clock { now_ms } => {
+            Msg::Clock { now_ms, elapsed_ms } => {
                 self.now_ms = now_ms;
+                self.elapsed_ms = elapsed_ms;
                 Vec::new()
             }
             Msg::Intent(intent) => self.intent(intent),

@@ -71,6 +71,25 @@ fn now_ms() -> u64 {
     Date::now().max(0.0) as u64
 }
 
+/// The page's monotonic clock: milliseconds since the page opened (`performance.now()`), which a
+/// change of the device's time never moves. The page's timers (polling, freshness, the retries of
+/// an acknowledgement) run on it.
+fn elapsed_ms() -> u64 {
+    // Never negative; the fraction is dropped. Every browser that runs this page has
+    // `performance`; without it the wall clock still keeps the timers going.
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or_else(now_ms, |performance| performance.now().max(0.0) as u64)
+}
+
+/// Both of the browser's clocks, as the model takes them.
+fn clock() -> Msg {
+    Msg::Clock {
+        now_ms: now_ms(),
+        elapsed_ms: elapsed_ms(),
+    }
+}
+
 /// A `setTimeout` whose closure it owns; dropping it clears the timer.
 struct Timeout {
     window: Window,
@@ -456,7 +475,7 @@ impl App {
             let state = self.state.borrow();
             (state.model.shown_table(), state.model.generation)
         };
-        let now = now_ms();
+        let now = elapsed_ms();
         let due = {
             let mut state = self.state.borrow_mut();
             match is_drawn {
@@ -491,7 +510,7 @@ impl App {
             session_id,
             request.revision,
             is_accepted,
-            now_ms(),
+            elapsed_ms(),
         );
         if let Some(wait) = wait {
             self.start_ack_timer(wait);
@@ -550,6 +569,10 @@ impl App {
             && self.dom.rebuild(&tree).is_err()
         {
             refused("render");
+            // The DOM does not show this tree, so it is not kept as what is shown: the next
+            // render rebuilds instead of patching against it, and a step is reported as drawn
+            // only once a patch or a rebuild took it.
+            self.state.borrow_mut().tree = None;
             return false;
         }
         true
@@ -850,10 +873,7 @@ impl App {
             return;
         };
         self.retire(timer);
-        self.dispatch_all(vec![
-            Msg::Clock { now_ms: now_ms() },
-            Msg::TimerFired { generation },
-        ]);
+        self.dispatch_all(vec![clock(), Msg::TimerFired { generation }]);
     }
 
     fn change_history(&self, path: &str, is_push: bool) {
@@ -1115,7 +1135,7 @@ fn is_plain_left_click(event: &MouseEvent) -> bool {
 
 /// The browser's clock, then the delivery: the model's deadlines read the clock.
 fn reply_messages(generation: u64, purpose: Purpose, reply: Reply) -> Vec<Msg> {
-    let clock = Msg::Clock { now_ms: now_ms() };
+    let clock = clock();
     match (purpose, reply) {
         (Purpose::Operation(slot), Reply::Operation(result)) => vec![
             clock,

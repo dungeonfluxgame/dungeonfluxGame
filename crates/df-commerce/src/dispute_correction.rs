@@ -7,7 +7,12 @@
 //! because its cash already went back to the payer; what it found already consumed
 //! (`restore_loss_micro_dollars`) returns to the chargeback-loss expense it was booked to, because
 //! consumed service cannot be given back as credit. All come from the loss itself, never from the
-//! lot's totals, so another dispute's loss on the same lot is never touched.
+//! lot's totals, so another dispute's loss on the same lot is never touched. What the loss took
+//! from a pending refund (the refund was cancelled by the loss) returns as available credit too.
+//!
+//! A correction never blocks the payment's settlement: cash the loss's own parts cannot account
+//! for (`unbooked_micro_dollars`, or a part the lot no longer counts as extinguished) is booked as a
+//! recovered loss and raises a `dispute_correction_unbooked` review row for an operator.
 
 use crate::digest::business_key;
 use crate::dispute::{DisputeRefusal, DisputeSnapshot};
@@ -17,6 +22,7 @@ use crate::keys::Keys;
 use crate::ledger::{
     Actor, Correlation, EntryKind, EntryReason, ExternalRefKind, JournalEntry, Line, StreamKind,
 };
+use crate::hold_back::{ReviewReason, ReviewStatus};
 use crate::plan::{ChangeKind, EventKind, FinancePlan, Row, RowChange};
 
 /// One correction of the loss booked under `dispute_ref`.
@@ -36,6 +42,9 @@ pub struct DisputeCorrectionRequest {
     pub restore_held_back_micro_dollars: u64,
     /// What that loss found consumed and the correction returns to the chargeback-loss expense.
     pub restore_loss_micro_dollars: u64,
+    /// Cash the processor gave back that the loss's own parts do not account for: booked to the
+    /// chargeback-loss expense and raised as a review row an operator resolves.
+    pub unbooked_micro_dollars: u64,
     pub now_ms: i64,
 }
 
@@ -50,16 +59,20 @@ pub fn plan_dispute_correction(
     {
         return Err(DisputeRefusal::LotNotPurchased);
     }
-    let credit = request
-        .restore_credit_micro_dollars
-        .min(snapshot.lot.extinguished_micro_dollars);
-    // Held-back credit the lot no longer counts as extinguished cannot come back: refused, never
-    // booked short.
-    let held_back = request.restore_held_back_micro_dollars;
-    if held_back > snapshot.lot.extinguished_micro_dollars - credit {
-        return Err(DisputeRefusal::CorrectionUnbooked);
-    }
-    let loss = request.restore_loss_micro_dollars;
+    let extinguished = snapshot.lot.extinguished_micro_dollars;
+    let credit = request.restore_credit_micro_dollars.min(extinguished);
+    let held_back = request
+        .restore_held_back_micro_dollars
+        .min(extinguished - credit);
+    // What the lot no longer counts as extinguished cannot come back as credit: it is reviewed.
+    let unbooked = (request.restore_credit_micro_dollars - credit)
+        .checked_add(request.restore_held_back_micro_dollars - held_back)
+        .and_then(|beyond| beyond.checked_add(request.unbooked_micro_dollars))
+        .ok_or(DisputeRefusal::Arithmetic)?;
+    let loss = request
+        .restore_loss_micro_dollars
+        .checked_add(unbooked)
+        .ok_or(DisputeRefusal::Arithmetic)?;
     let restored = credit
         .checked_add(held_back)
         .ok_or(DisputeRefusal::Arithmetic)?;
@@ -102,6 +115,18 @@ pub fn plan_dispute_correction(
             ),
         snapshot.lot.revision,
     ));
+    if held_back > 0 {
+        plan.changes
+            .extend(crate::hold_back::reopen_reviews_for_correction(
+                snapshot,
+                request.event_id,
+                held_back,
+                request.now_ms,
+            )?);
+    }
+    if unbooked > 0 {
+        plan.changes.push(unbooked_review(snapshot, request, unbooked)?);
+    }
     let mut lines = vec![Line::debit(keys.clearing(&request.processor), total)?];
     if credit > 0 {
         lines.push(Line::credit(
@@ -145,4 +170,45 @@ pub fn plan_dispute_correction(
     });
     plan.check().map_err(DisputeRefusal::Plan)?;
     Ok(Some(plan))
+}
+
+/// The review row of cash a correction could not account for: the loss's own row, raised by
+/// `unbooked` and open again, or a new one keyed by the loss's dispute reference.
+fn unbooked_review(
+    snapshot: &DisputeSnapshot,
+    request: &DisputeCorrectionRequest,
+    unbooked: u64,
+) -> Result<RowChange, DisputeRefusal> {
+    let existing = snapshot.reviews.iter().find(|row| {
+        row.processor == request.processor && row.refund_ref == request.dispute_ref
+    });
+    Ok(match existing {
+        Some(review) => RowChange::update(
+            ChangeKind::AccountReviewUpdate,
+            Row::new()
+                .text("processor", &review.processor)
+                .text("refund_ref", &review.refund_ref)
+                .uint(
+                    "shortfall_micro_dollars",
+                    review
+                        .shortfall_micro_dollars
+                        .checked_add(unbooked)
+                        .ok_or(DisputeRefusal::Arithmetic)?,
+                )
+                .text("status", ReviewStatus::Open.label())
+                .opt_int("resolved_at_ms", None),
+            review.revision,
+        ),
+        None => RowChange::insert(
+            ChangeKind::AccountReviewInsert,
+            Row::new()
+                .text("processor", &request.processor)
+                .text("refund_ref", &request.dispute_ref)
+                .bytes("payer_account_id", snapshot.payer.as_bytes())
+                .bytes("lot_id", snapshot.lot.lot.as_bytes())
+                .text("reason", ReviewReason::DisputeCorrectionUnbooked.label())
+                .uint("shortfall_micro_dollars", unbooked)
+                .int("raised_at_ms", request.now_ms),
+        ),
+    })
 }

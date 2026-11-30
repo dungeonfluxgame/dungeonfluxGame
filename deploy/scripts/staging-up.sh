@@ -19,7 +19,21 @@ compose=(docker compose
 # The staging edge serves the RENDERED, allowlisted site (never raw docs/). `up` builds it with build-site.sh into
 # DF_STAGING_SITE_DIR and records a stamp of everything it was built from; it refuses to start on an empty or
 # stale tree.
-site_dir=$(cd "$root/deploy/compose" && realpath -m "$(sed -n 's/^DF_STAGING_SITE_DIR=//p' staging.env)")
+# One source for the site path: DF_STAGING_SITE_DIR (the environment, else staging.env), resolved once to an
+# absolute path that the build, the stamp check and compose all use.
+configured_site_dir=${DF_STAGING_SITE_DIR:-$(sed -n 's/^DF_STAGING_SITE_DIR=//p' "$root/deploy/compose/staging.env")}
+site_dir=$(cd "$root/deploy/compose" && realpath -m "$configured_site_dir")
+export DF_STAGING_SITE_DIR="$site_dir"
+# The edge's CSP style and font origins, derived from the font entry of the site assets file.
+site_origins() {
+  perl -MJSON::PP -e '
+    local $/; open my $h, "<", $ARGV[0] or die; my $fonts = decode_json(<$h>)->{fonts};
+    sub origin { $_[0] =~ m{^(https?://[^/]+)} ? $1 : "" }
+    my $style = origin($fonts->{stylesheet} // "");
+    my %seen; my @font = grep { $_ ne "" && $_ ne $style && !$seen{$_}++ } map { origin($_->{href}) } @{ $fonts->{preconnect} // [] };
+    print "DF_SITE_STYLE_ORIGINS=$style\nDF_SITE_FONT_ORIGINS=", join(" ", @font), "\n";' "$root/content/site-assets.json"
+}
+while IFS='=' read -r name value; do export "$name=$value"; done < <(site_origins)
 site_source_stamp() {
   (cd "$root" && {
     find docs content/customer-prices.json content/site-assets.json deploy/demo/site-release.env \

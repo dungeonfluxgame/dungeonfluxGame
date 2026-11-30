@@ -20,6 +20,8 @@ pub struct AppApiState<S, M, P> {
 const MAXIMUM_TABLE_ACTIONS: usize = 256;
 /// The most projections (the QR code and the serialization of a reply) running at once.
 const MAXIMUM_PROJECTIONS: usize = 1_024;
+/// How long shutdown waits for cancelled work to be joined.
+const CANCELLED_JOIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Work a request dispatches, owned by a tracked task.
 pub type DispatchedWork = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
@@ -104,8 +106,12 @@ impl TableTasks {
         })
     }
 
-    /// Ends the work at shutdown: no new task is admitted, running ones get `grace` to finish,
-    /// and what is left is cancelled (an action records that it was abandoned) and joined.
+    /// Ends the work at shutdown: no new task is admitted, running ones get `grace` to finish
+    /// (none with a zero `grace`), and what is left is cancelled (an action records that it was
+    /// abandoned, whether or not it had started) and joined for at most `CANCELLED_JOIN_LIMIT`.
+    /// A projection already running on a blocking thread cannot be cancelled; one that outlasts
+    /// that join is let go when the set is dropped. It is a QR code and a serialization, and
+    /// records nothing.
     pub async fn shutdown(&self, grace: std::time::Duration) {
         let mut set = {
             let mut running = self
@@ -115,11 +121,16 @@ impl TableTasks {
             running.is_closed = true;
             std::mem::take(&mut running.set)
         };
-        let ended =
-            tokio::time::timeout(grace, async { while set.join_next().await.is_some() {} }).await;
-        if ended.is_err() {
+        let is_ended = !grace.is_zero()
+            && tokio::time::timeout(grace, async { while set.join_next().await.is_some() {} })
+                .await
+                .is_ok();
+        if !is_ended {
             set.abort_all();
-            while set.join_next().await.is_some() {}
+            let _ = tokio::time::timeout(CANCELLED_JOIN_LIMIT, async {
+                while set.join_next().await.is_some() {}
+            })
+            .await;
         }
     }
 

@@ -301,6 +301,11 @@ services:
       # The static site the edge serves by default: the RENDERED, allowlisted build, never raw docs/
       # (build it first: deploy/scripts/build-site.sh docs artifacts/tmp/staging/site deploy/demo/site-release.env).
       - ${DF_STAGING_SITE_DIR}:/srv/docs:ro
+    environment:
+      # The CSP style and font origins come from the site assets file's font entry (staging-up.sh derives them),
+      # so swapping the font host is a change to that file only.
+      DF_SITE_STYLE_ORIGINS: ${DF_SITE_STYLE_ORIGINS-}
+      DF_SITE_FONT_ORIGINS: ${DF_SITE_FONT_ORIGINS-}
     tmpfs:
       - /data:uid=10010,gid=10010
       - /config:uid=10010,gid=10010

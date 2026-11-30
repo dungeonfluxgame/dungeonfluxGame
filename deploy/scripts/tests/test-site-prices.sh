@@ -14,11 +14,12 @@ renderer=$root/deploy/scripts/render-site.sh
 
 die() { printf 'site price test: %s\n' "$1" >&2; exit 1; }
 
-catalog() {
-  printf '{"price_version_id":"v%s","effective_date":"2026-10-25","prices":[{"name":"Story","micro_dollars_per_hour":%s},{"name":"Immersive","micro_dollars_per_hour":9000000},{"name":"Cinematic","micro_dollars_per_hour":20000000}]}\n' "$1" "$2"
+version_id() { printf 'c05720261025000100000000000000%02d' "$1"; }
+catalog() {   # catalog <version-number> <story micro-dollars> [approved: true|false] [effective date]
+  printf '{"price_version_id":"%s","effective_date":"%s","approved":%s,"prices":[{"name":"Story","micro_dollars_per_hour":%s},{"name":"Immersive","micro_dollars_per_hour":9000000},{"name":"Cinematic","micro_dollars_per_hour":20000000}]}\n' "$(version_id "$1")" "${4:-2026-10-25}" "${3:-false}" "$2"
 }
 assets_json() {
-  printf '{"origin":"https://example.test","approved_price_version":"%s","assets":{"hero":"/assets/hero.webp","icon-192":"/assets/icon-192.png","icon-512":"/assets/icon-512.png"%s},"fonts":{"stylesheet":"","preconnect":[]}}\n' "$1" "$2"
+  printf '{"origin":"https://example.test","assets":{"hero":"/assets/hero.webp","icon-192":"/assets/icon-192.png","icon-512":"/assets/icon-512.png"%s},"fonts":{"stylesheet":"","preconnect":[]}}\n' "$1"
 }
 
 make_docs() {
@@ -45,10 +46,11 @@ HTML
   printf '<p data-df-money="Story" class="sum-big">3 USD</p>\n<span data-df-money="Immersive*3">24 USD</span>\n' > "$docs/de/pricing/index.html"
 }
 
-catalog 1 3500000 > "$work/catalog.json"
-assets_json '' '' > "$work/assets.json"
-assets_json v1 '' > "$work/assets-approved.json"
-assets_json '' ',"missing":"/assets/missing.png"' > "$work/assets-missing.json"
+catalog 1 3500000 true > "$work/catalog.json"
+catalog 1 3500000 false > "$work/catalog-unapproved.json"
+catalog 1 3500000 true 2999-01-01 > "$work/catalog-future.json"
+assets_json '' > "$work/assets.json"
+assets_json ',"missing":"/assets/missing.png"' > "$work/assets-missing.json"
 make_docs "$work/docs"
 
 build() {   # build <docs> <out> [VAR=value...] with the catalog and assets chosen by CATALOG and ASSETS
@@ -83,15 +85,16 @@ ASSETS=$work/assets-missing.json refuses 'a manifest path without a file' build 
 missing_output=$(ASSETS=$work/assets-missing.json build "$work/docs" "$work/o3b" 2>&1 || true)
 grep -q 'missing file: /assets/missing.png' <<< "$missing_output" || die 'the missing-file check was not reached'
 refuses 'purchases open with accounts closed' build "$work/docs" "$work/o4" DF_PURCHASES_OPEN=true
-refuses 'purchases open without an approved price version' build "$work/docs" "$work/o5" DF_ACCOUNTS_OPEN=true DF_PURCHASES_OPEN=true
-catalog 2 3500000 > "$work/catalog-v2.json"
-CATALOG=$work/catalog-v2.json ASSETS=$work/assets-approved.json refuses 'purchases open on a different price version than the approved one' build "$work/docs" "$work/o6" DF_ACCOUNTS_OPEN=true DF_PURCHASES_OPEN=true
+CATALOG=$work/catalog-unapproved.json refuses 'purchases open on an unapproved price version' build "$work/docs" "$work/o5" DF_ACCOUNTS_OPEN=true DF_PURCHASES_OPEN=true
+CATALOG=$work/catalog-future.json refuses 'purchases open before the price version is effective' build "$work/docs" "$work/o6" DF_ACCOUNTS_OPEN=true DF_PURCHASES_OPEN=true
+CATALOG=$work/catalog.json build "$work/docs" "$work/o7" DF_ACCOUNTS_OPEN=true DF_PURCHASES_OPEN=true > /dev/null || die 'an approved, effective price version could not open purchases'
+
+catalog 2 3500000 true > "$work/catalog-v2.json"
 
 # 3. The real pages: the actual copy states, closed and open (open needs an approved, effective version).
-sed 's/"approved_price_version": ""/"approved_price_version": "v1"/' "$root/content/site-assets.json" > "$work/assets-real-approved.json"
-grep -q '"approved_price_version": "v1"' "$work/assets-real-approved.json" || die 'could not prepare the approved assets file'
-CATALOG=$work/catalog.json ASSETS=$work/assets-real-approved.json build "$root/docs" "$work/real-closed" > /dev/null
-CATALOG=$work/catalog.json ASSETS=$work/assets-real-approved.json build "$root/docs" "$work/real-open" DF_ACCOUNTS_OPEN=true DF_PURCHASES_OPEN=true > /dev/null
+if grep -q approved "$root/content/site-assets.json"; then die 'the approval must live in the price catalog, not the assets file'; fi
+CATALOG=$work/catalog.json ASSETS=$root/content/site-assets.json build "$root/docs" "$work/real-closed" > /dev/null
+CATALOG=$work/catalog.json ASSETS=$root/content/site-assets.json build "$root/docs" "$work/real-open" DF_ACCOUNTS_OPEN=true DF_PURCHASES_OPEN=true > /dev/null
 closed=$work/real-closed/pricing/index.html
 open=$work/real-open/pricing/index.html
 grep -Fq '<p class="sum-big">$3.50</p>' "$closed" || die 'real page: Story amount'
@@ -104,11 +107,15 @@ grep -Fq 'Proposed pilot pricing' "$closed" || die 'closed copy: provisional pil
 grep -Fq 'Pilot draft. No numbered version' "$closed" || die 'closed copy: draft version'
 grep -Fq 'You can add credit from your account page.' "$open" || die 'open copy: purchase sentence'
 if grep -Eq 'You cannot buy credit yet|have not been approved|Proposed pilot pricing|Pilot draft|counsel have not yet approved|None yet' "$open"; then die 'open page still carries the not-approved copy'; fi
-grep -Fq '<dd>v1</dd>' "$open" && grep -Fq '<dd>2026-10-25</dd>' "$open" || die 'open copy: the approved version and date are not shown'
+grep -Fq "<dd>$(version_id 1)</dd>" "$open" && grep -Fq '<dd>2026-10-25</dd>' "$open" || die 'open copy: the approved version and date are not shown'
 if grep -Eq 'noch nicht genehmigt|nicht gekauft' "$work/real-open/de/pricing/index.html"; then die 'open German page still carries the not-approved copy'; fi
 if grep -Eq 'aún no se han aprobado|Todavía no' "$work/real-open/es/pricing/index.html"; then die 'open Spanish page still carries the not-approved copy'; fi
 if grep -Eq 'pas été approuvés|pas encore disponible' "$work/real-open/fr/pricing/index.html"; then die 'open French page still carries the not-approved copy'; fi
 grep -Fq 'noch nicht genehmigt' "$work/real-closed/de/pricing/index.html" || die 'closed German copy is missing'
+grep -Fq '<title>DungeonFlux pricing: proposed pilot rates by table-hour</title>' "$closed" || die 'closed title'
+grep -Fq '<title>DungeonFlux pricing: rates by table-hour</title>' "$open" || die 'open title'
+if grep -Eq '<title>[^<]*proposed|og:title" content="[^"]*proposed|"name": "[^"]*proposed|name="description" content="[^"]*proposed|name="robots"' "$open"; then die 'open head metadata still says proposed or noindex'; fi
+grep -Fq 'name="robots" content="noindex"' "$closed" || die 'closed page lost its noindex'
 grep -Fq 'Rythme' "$work/real-closed/fr/pricing/index.html" || die 'French phone labels are not translated'
 if grep -Fq 'Most you can be charged' "$work/real-closed/fr/pricing/index.html"; then die 'French phone labels are still English'; fi
 grep -Fq 'Seite <a' "$work/real-closed/de/pricing/index.html" || die 'German page wording'
@@ -116,43 +123,57 @@ if grep -Fq '</a> Seite.' "$work/real-closed/de/pricing/index.html"; then die 'G
 grep -Fq 'roll results to everyone, except secret checks' "$work/real-closed/rules/index.html" || die 'the rules page omits the secret-roll exception'
 grep -Fq '"logo": "https://dungeonfluxdnd.com/assets/icon-512.png"' "$work/real-closed/index.html" || die 'the real structured-data logo is missing'
 
-# 4. The remote comparison against a sandboxed portal: its unit, demo.env, portal.env and forced account setting.
+# Every rendered page ends with the footer, the legal links and the SRD attribution (nothing is truncated).
+for tree in "$work/real-closed" "$work/real-open"; do
+  while IFS= read -r html; do
+    case "$html" in */app/*|*/404.html) continue ;; esac
+    for needle in 'class="foot"' 'legal/terms/' 'SRD 5.2.1'; do
+      grep -Fq "$needle" "$html" || die "a rendered page lacks $needle: $html"
+    done
+    [[ $(tail -c 30 "$html" | tr -d '[:space:]') == *'</html>' ]] || die "a rendered page does not end with </html>: $html"
+    [[ $(grep -c '</footer>' "$html") -eq 1 ]] || die "a rendered page has no closing footer: $html"
+  done < <(find "$tree" -name '*.html')
+done
+
+# 4. The comparison with the portal's own answer (`df-portal-hosted --check-config`), from sandboxed readiness JSON.
+readiness() {   # readiness <accounts> <purchases> <catalog-file> <published version or ""> <published proposed or "">
+  local version=null proposed=null
+  [[ -z $4 ]] || version=\"$4\"
+  [[ -z $5 ]] || proposed=$5
+  printf '{"profile":"demo","accounts_open":%s,"purchases_open":%s,"prices_approved":true,"price_version_id":"%s","price_catalog":"%s","published_price_version_id":%s,"published_proposed_pilot":%s}\n' "$1" "$2" "$(version_id 1)" "$3" "$version" "$proposed"
+}
 sandbox=$work/portal
-mkdir -p "$sandbox/etc/systemd/system" "$sandbox/etc/dungeonflux" "$sandbox/opt/dungeonflux/app/content" "$sandbox/srv"
-cp "$root/deploy/demo/df-portal-hosted.service" "$sandbox/etc/systemd/system/df-portal-hosted.service"
-cp "$work/catalog.json" "$sandbox/opt/dungeonflux/app/content/customer-prices.json"
-: > "$sandbox/etc/dungeonflux/demo.env"
-printf 'DF_ACCOUNTS_OPEN=true\n' > "$sandbox/etc/dungeonflux/portal.env"
-unit=/etc/systemd/system/df-portal-hosted.service
-check() { DF_PORTAL_ROOT=$sandbox bash "$renderer" --check-portal "$1" "$sandbox$unit" "${2:-$work/catalog.json}"; }
+mkdir -p "$sandbox/opt/portal"
+cp "$work/catalog.json" "$sandbox/opt/portal/customer-prices.json"
+catalog_path=/opt/portal/customer-prices.json
+check() { DF_PORTAL_ROOT=$sandbox bash "$renderer" --check-portal "$1" "$2" "${3:-$work/catalog.json}"; }
 printf 'DF_ACCOUNTS_OPEN=false\n' > "$work/business-closed.env"
 printf '  DF_ACCOUNTS_OPEN = true  \n' > "$work/business-indented.env"
-check "$work/business-closed.env" | grep -Fxq 'DF_PURCHASES_OPEN=false' || die 'the closed demo portal was refused (its unit forces accounts closed over portal.env)'
-refuses 'an indented open flag against the forced closed setting' check "$work/business-indented.env"
-[[ $(bash "$renderer" --get "$work/business-indented.env" DF_ACCOUNTS_OPEN) == true ]] || die 'the shared parser did not trim whitespace'
-printf 'DF_STRIPE_LIVE=true\nDF_STRIPE_SECRET_KEY=sk\nDF_STRIPE_WEBHOOK_SECRET=wh\n' > "$sandbox/etc/dungeonflux/portal.env"
-refuses 'credentials the portal rejects' check "$work/business-closed.env"
-printf 'DF_STRIPE_SECRET_KEY=sk_test_abc\nDF_STRIPE_WEBHOOK_SECRET=whsec_abc\n' > "$sandbox/etc/dungeonflux/demo.env"
-printf '' > "$sandbox/etc/dungeonflux/portal.env"
-check "$work/business-closed.env" | grep -Fxq 'DF_PURCHASES_OPEN=false' || die 'test-mode checkout (read from demo.env) must not open purchases'
-printf 'DF_STRIPE_LIVE=true\nDF_STRIPE_SECRET_KEY=sk_live_abc\nDF_STRIPE_WEBHOOK_SECRET=whsec_abc\n' > "$sandbox/etc/dungeonflux/demo.env"
-refuses 'live checkout while the unit forces accounts closed' check "$work/business-closed.env"
-sed 's/DF_ACCOUNTS_OPEN=false/DF_ACCOUNTS_OPEN=true/' "$root/deploy/demo/df-portal-hosted.service" > "$sandbox$unit"
 printf 'DF_ACCOUNTS_OPEN=true\n' > "$work/business-open.env"
-check "$work/business-open.env" | grep -Fxq 'DF_PURCHASES_OPEN=true' || die 'valid live checkout did not report purchases open'
 printf 'DF_ACCOUNTS_OPEN=true\nDF_PURCHASES_OPEN=false\n' > "$work/business-conflict.env"
-refuses 'a purchase flag that disagrees with the portal' check "$work/business-conflict.env"
-printf '' > "$sandbox/etc/dungeonflux/demo.env"
-catalog 2 3500000 > "$sandbox/opt/dungeonflux/app/content/customer-prices.json"
-refuses 'a different price version' check "$work/business-open.env"
-catalog 1 4000000 > "$sandbox/opt/dungeonflux/app/content/customer-prices.json"
-refuses 'a different amount' check "$work/business-open.env"
-catalog 1 3500000 > "$sandbox/opt/dungeonflux/app/content/customer-prices.json"
-printf 'DF_CUSTOMER_PRICES=/srv/other.json\n' > "$sandbox/etc/dungeonflux/portal.env"
-catalog 3 3500000 > "$sandbox/srv/other.json"
-refuses 'the catalog the portal resolves through DF_CUSTOMER_PRICES' check "$work/business-open.env"
-: > "$sandbox/etc/dungeonflux/portal.env"
-check "$work/business-open.env" | grep -Fxq 'DF_PURCHASES_OPEN=false' || die 'the matching portal was refused'
+readiness false false "$catalog_path" "$(version_id 1)" false > "$work/ready-closed.json"
+readiness true true "$catalog_path" "$(version_id 1)" false > "$work/ready-open.json"
+check "$work/business-closed.env" "$work/ready-closed.json" | grep -Fxq 'DF_PURCHASES_OPEN=false' || die 'the matching closed portal was refused'
+check "$work/business-open.env" "$work/ready-open.json" | grep -Fxq 'DF_PURCHASES_OPEN=true' || die 'the portal answer purchases_open=true was not carried'
+refuses 'an indented open flag against a closed portal' check "$work/business-indented.env" "$work/ready-closed.json"
+[[ $(bash "$renderer" --get "$work/business-indented.env" DF_ACCOUNTS_OPEN) == true ]] || die 'the shared parser did not trim whitespace'
+refuses 'a purchase flag that disagrees with the portal' check "$work/business-conflict.env" "$work/ready-open.json"
+catalog 2 3500000 true > "$sandbox/opt/portal/customer-prices.json"
+refuses 'a different price version in the portal file' check "$work/business-closed.env" "$work/ready-closed.json"
+catalog 1 4000000 true > "$sandbox/opt/portal/customer-prices.json"
+refuses 'a different amount in the portal file' check "$work/business-closed.env" "$work/ready-closed.json"
+catalog 1 3500000 false > "$sandbox/opt/portal/customer-prices.json"
+refuses 'a different approval in the portal file' check "$work/business-closed.env" "$work/ready-closed.json"
+cp "$work/catalog.json" "$sandbox/opt/portal/customer-prices.json"
+readiness false false "$catalog_path" "$(version_id 2)" false > "$work/ready-newer.json"
+refuses 'a later published price version in the database' check "$work/business-closed.env" "$work/ready-newer.json"
+readiness false false "$catalog_path" "" "" > "$work/ready-none.json"
+refuses 'no published price version in the database' check "$work/business-closed.env" "$work/ready-none.json"
+readiness false false "$catalog_path" "$(version_id 1)" true > "$work/ready-proposed.json"
+refuses 'a database version still published as proposed while the catalog is approved' check "$work/business-closed.env" "$work/ready-proposed.json"
+printf 'not json\n' > "$work/ready-bad.json"
+refuses 'a portal answer that is not JSON' check "$work/business-closed.env" "$work/ready-bad.json"
+grep -Fq -- '--check-config' "$root/deploy/demo/deploy.sh" || die 'the remote deploy does not ask the portal for its configuration'
 
 # 5. The remote render step (extracted from deploy.sh) in the sandbox; the lock comes first.
 body=$work/remote-body.sh
@@ -162,6 +183,7 @@ render_line=$(grep -n '^\[\[ "\$mode" != deploy \]\] || render_public_site' "$bo
 [[ -n $lock_line && -n $render_line && $lock_line -lt $render_line ]] || die 'the site is rendered before the portal-deploy lock is taken'
 function_text=$(awk '/^render_public_site\(\) \{/ {capture = 1} capture {print} /^\}/ {if (capture) exit}' "$body")
 [[ -n $function_text ]] || die 'render_public_site was not found in the remote body'
+grep -q 'RuntimeMaxSec' "$body" || die 'the transient portal check is not time-limited'
 stage() {   # stage <catalog-for-site> -> a fresh staging directory with an unrendered allowlisted tree
   local dir=$1 site_catalog=$2
   rm -rf "$dir"
@@ -174,25 +196,26 @@ stage() {   # stage <catalog-for-site> -> a fresh staging directory with an unre
   rm -rf "$dir/render-config"
   cp "$root/deploy/demo/site-release.env" "$dir/business.env"
 }
-remote_render() {   # remote_render <staging-dir>
+remote_render() {   # remote_render <staging-dir> <readiness-json>
   (
     set -Eeuo pipefail
     export DF_PORTAL_ROOT=$sandbox
     staging=$1
+    readiness_file=$2
     incoming_render_config=$1/incoming/render-config.tar.gz
     incoming_renderer=$renderer
     business_env=$1/business.env
-    portal_unit=$sandbox/etc/systemd/system/df-portal-hosted.service
+    portal_unit=/nonexistent
+    portal_readiness() { cat "$readiness_file"; }
     eval "$function_text"
     render_public_site
   )
 }
-sed 's/DF_ACCOUNTS_OPEN=true/DF_ACCOUNTS_OPEN=false/' "$sandbox$unit" > "$sandbox/unit.tmp" && mv "$sandbox/unit.tmp" "$sandbox$unit"
 stage "$work/stage-ok" "$work/catalog.json"
-remote_render "$work/stage-ok" > "$work/remote-ok.log" 2>&1 || die "the remote render refused a matching portal: $(cat "$work/remote-ok.log")"
+remote_render "$work/stage-ok" "$work/ready-closed.json" > "$work/remote-ok.log" 2>&1 || die "the remote render refused a matching portal: $(cat "$work/remote-ok.log")"
 grep -Fq '<p class="sum-big">$3.50</p>' "$work/stage-ok/site.next/pricing/index.html" || die 'the remote render did not publish the catalog amounts'
 stage "$work/stage-bad" "$work/catalog-v2.json"
-if remote_render "$work/stage-bad" > "$work/remote-bad.log" 2>&1; then die 'the remote render accepted a site catalog that differs from the portal'; fi
+if remote_render "$work/stage-bad" "$work/ready-closed.json" > "$work/remote-bad.log" 2>&1; then die 'the remote render accepted a site catalog that differs from the portal'; fi
 grep -Fq 'data-df-money' "$work/stage-bad/site.next/pricing/index.html" || die 'the remote render changed the site before refusing'
 
 # 6. The deploy entry point, in a scratch repository with fake ssh and scp.

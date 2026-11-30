@@ -9,8 +9,14 @@
 //! `commit_event`). Held-back credit leaves in two ways: an operator resolves the review with
 //! [`plan_review_resolution`], which releases it to the wallet, or a dispute loss extinguishes it
 //! (`dispute::plan_dispute_close`); a corrected loss gives it back to held-back
-//! (`dispute_correction`). The database accepts a resolution only through
+//! (`dispute_correction`). The database accepts an operator's resolution only through
 //! `finance.resolve_account_review`, which only the operator role may call (equation HB9).
+//!
+//! The database keeps one balance per lot (equation HB13, migration 0080): the open part of the
+//! lot's external-refund reviews equals its held-back credit plus what it still owes. So a dispute
+//! loss that extinguishes held-back credit settles that much of the open reviews in the same
+//! posting, as the system with reason `dispute_lost` ([`settle_reviews_for_loss`]), and a
+//! correction that gives held-back credit back reopens as much ([`reopen_reviews_for_correction`]).
 
 use crate::digest::business_key;
 use crate::dispute::{DisputeRefusal, DisputeSnapshot};
@@ -50,14 +56,49 @@ impl ReviewStatus {
     }
 }
 
-/// One `finance.account_review` row: an external refund the available credit could not cover.
+/// Why a review row was raised.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewReason {
+    /// An external refund larger than the available credit: the company absorbed the shortfall,
+    /// which is held back from credit the lot later frees.
+    ExternalRefundOverAvailable,
+    /// A corrected dispute gave back cash its booked losses do not account for; the cash was
+    /// booked as a recovered loss and an operator reviews it. Nothing is owed or held back for it.
+    DisputeCorrectionUnbooked,
+}
+
+impl ReviewReason {
+    /// The code stored in `finance.account_review.reason`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ExternalRefundOverAvailable => "external_refund_over_available",
+            Self::DisputeCorrectionUnbooked => "dispute_correction_unbooked",
+        }
+    }
+
+    /// The reason a stored code names, `None` for any other text.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "external_refund_over_available" => Some(Self::ExternalRefundOverAvailable),
+            "dispute_correction_unbooked" => Some(Self::DisputeCorrectionUnbooked),
+            _ => None,
+        }
+    }
+}
+
+/// One `finance.account_review` row: an external refund the available credit could not cover, or
+/// a dispute correction an operator reviews.
 #[derive(Clone, Debug)]
 pub struct AccountReviewRow {
     /// The processor that paid the refund.
     pub processor: String,
-    /// The processor refund, as `<payment>:<refund id>`; one row per processor refund. Rows an
-    /// upgrade raised for an older build's bookings are `legacy:<entry id>`.
+    /// The processor refund, as `<payment>:<refund id>`; one row per processor refund. The row an
+    /// upgrade or an older build's posting raised for a payment's earlier bookings, which the
+    /// journal cannot attribute to a refund id, is `legacy:<payment>`. A correction review is keyed
+    /// by the loss's dispute reference.
     pub refund_ref: String,
+    /// Why the row was raised.
+    pub reason: ReviewReason,
     /// The payer whose credit the refund drew on.
     pub payer: PayerId,
     /// The purchased lot the refund was paid against.
@@ -114,8 +155,10 @@ pub struct ReviewResolutionRequest {
 /// Resolves part or all of a review: releases `release_micro_dollars` of the lot's held-back credit
 /// to available, lowers the lot's owed hold-back by the covered amount the release did not return,
 /// moves the review row and records the operator's decision (actor, case, amounts, operation).
-/// A release of nothing posts no entry. `Ok(None)` for a review that is already resolved. All
-/// arithmetic is checked: a malformed row is refused, never wrapped.
+/// A release of nothing posts no entry. A correction review (`DisputeCorrectionUnbooked`) holds
+/// nothing back: it resolves without a release and leaves the owed amount alone. `Ok(None)` for a
+/// review that is already resolved. All arithmetic is checked: a malformed row is refused, never
+/// wrapped.
 pub fn plan_review_resolution(
     snapshot: &DisputeSnapshot,
     request: &ReviewResolutionRequest,
@@ -134,10 +177,18 @@ pub fn plan_review_resolution(
     let open = review
         .open_micro_dollars()
         .ok_or(DisputeRefusal::ResolutionOutOfRange)?;
-    let owed_drop = request
-        .covered_micro_dollars
-        .checked_sub(request.release_micro_dollars)
-        .ok_or(DisputeRefusal::ResolutionOutOfRange)?;
+    let holds_back = review.reason == ReviewReason::ExternalRefundOverAvailable;
+    if !holds_back && request.release_micro_dollars > 0 {
+        return Err(DisputeRefusal::ResolutionOutOfRange);
+    }
+    let owed_drop = if holds_back {
+        request
+            .covered_micro_dollars
+            .checked_sub(request.release_micro_dollars)
+            .ok_or(DisputeRefusal::ResolutionOutOfRange)?
+    } else {
+        0
+    };
     if request.covered_micro_dollars == 0
         || request.covered_micro_dollars > open
         || request.release_micro_dollars > snapshot.held_back_micro_dollars
@@ -162,13 +213,15 @@ pub fn plan_review_resolution(
         EventKind::AccountReviewResolved
     };
     let mut plan = FinancePlan::new(request.event_id, event_kind);
-    plan.changes.push(RowChange::update(
-        ChangeKind::FundingLotRefundUpdate,
-        Row::new()
-            .bytes("lot_id", snapshot.lot.lot.as_bytes())
-            .uint("held_back_owed_micro_dollars", owed),
-        snapshot.lot.revision,
-    ));
+    if holds_back {
+        plan.changes.push(RowChange::update(
+            ChangeKind::FundingLotRefundUpdate,
+            Row::new()
+                .bytes("lot_id", snapshot.lot.lot.as_bytes())
+                .uint("held_back_owed_micro_dollars", owed),
+            snapshot.lot.revision,
+        ));
+    }
     let status = if done {
         ReviewStatus::Resolved
     } else {
@@ -193,6 +246,8 @@ pub fn plan_review_resolution(
             .bytes("operation_id", request.operation_id.as_bytes())
             .text("processor", &review.processor)
             .text("refund_ref", &review.refund_ref)
+            .text("actor_kind", "operator")
+            .text("reason", "operator_decision")
             .bytes("actor_id", &request.actor_id)
             .text("case_ref", &request.case_ref)
             .opt_bytes(
@@ -239,6 +294,127 @@ pub fn plan_review_resolution(
     }
     plan.check().map_err(DisputeRefusal::Plan)?;
     Ok(Some(plan))
+}
+
+/// Which way the system moves the open part of a lot's reviews.
+#[derive(Clone, Copy)]
+enum SystemMove {
+    /// A dispute loss extinguished held-back credit: settle as much of the open shortfall.
+    Settle,
+    /// A correction gave held-back credit back: reopen as much of what was resolved.
+    Reopen,
+}
+
+/// The review changes of a dispute loss that extinguished `amount` of the lot's held-back credit:
+/// that much of the open external-refund reviews is settled, newest key first, each with a
+/// resolution row of the system (reason `dispute_lost`, nothing released). The database's balance
+/// (HB13) then still holds: open reviews = held-back + owed.
+pub fn settle_reviews_for_loss(
+    snapshot: &DisputeSnapshot,
+    event_id: EventId,
+    amount: u64,
+    now_ms: i64,
+) -> Result<Vec<RowChange>, DisputeRefusal> {
+    system_review_changes(snapshot, event_id, amount, now_ms, SystemMove::Settle)
+}
+
+/// The review changes of a correction that gave `amount` of held-back credit back: that much of
+/// what the lot's external-refund reviews had resolved is reopened, newest key first, each with a
+/// resolution row of the system (reason `dispute_corrected`).
+pub fn reopen_reviews_for_correction(
+    snapshot: &DisputeSnapshot,
+    event_id: EventId,
+    amount: u64,
+    now_ms: i64,
+) -> Result<Vec<RowChange>, DisputeRefusal> {
+    system_review_changes(snapshot, event_id, amount, now_ms, SystemMove::Reopen)
+}
+
+fn system_review_changes(
+    snapshot: &DisputeSnapshot,
+    event_id: EventId,
+    amount: u64,
+    now_ms: i64,
+    direction: SystemMove,
+) -> Result<Vec<RowChange>, DisputeRefusal> {
+    let mut remaining = amount;
+    let mut changes = Vec::new();
+    for review in snapshot.reviews.iter().rev() {
+        if remaining == 0 {
+            break;
+        }
+        if review.reason != ReviewReason::ExternalRefundOverAvailable {
+            continue;
+        }
+        let room = match direction {
+            SystemMove::Settle => review
+                .open_micro_dollars()
+                .ok_or(DisputeRefusal::Arithmetic)?,
+            SystemMove::Reopen => review.resolved_micro_dollars,
+        };
+        let take = remaining.min(room);
+        if take == 0 {
+            continue;
+        }
+        remaining -= take;
+        let (resolved, reason) = match direction {
+            SystemMove::Settle => (
+                review
+                    .resolved_micro_dollars
+                    .checked_add(take)
+                    .ok_or(DisputeRefusal::Arithmetic)?,
+                "dispute_lost",
+            ),
+            SystemMove::Reopen => (review.resolved_micro_dollars - take, "dispute_corrected"),
+        };
+        let done = resolved == review.shortfall_micro_dollars;
+        changes.push(RowChange::update(
+            ChangeKind::AccountReviewUpdate,
+            Row::new()
+                .text("processor", &review.processor)
+                .text("refund_ref", &review.refund_ref)
+                .uint("resolved_micro_dollars", resolved)
+                .text(
+                    "status",
+                    if done {
+                        ReviewStatus::Resolved
+                    } else {
+                        ReviewStatus::Open
+                    }
+                    .label(),
+                )
+                .opt_int("resolved_at_ms", done.then_some(now_ms)),
+            review.revision,
+        ));
+        let operation = business_key(
+            "review_system_resolution",
+            &[
+                event_id.as_bytes(),
+                review.processor.as_bytes(),
+                review.refund_ref.as_bytes(),
+            ],
+        );
+        changes.push(RowChange::insert(
+            ChangeKind::AccountReviewResolutionInsert,
+            Row::new()
+                .bytes("operation_id", &operation[..16])
+                .text("processor", &review.processor)
+                .text("refund_ref", &review.refund_ref)
+                .text("actor_kind", "system")
+                .text("reason", reason)
+                .opt_bytes("actor_id", None)
+                .opt_text("case_ref", None)
+                .opt_bytes("approver_id", None)
+                .uint("covered_micro_dollars", take)
+                .uint("released_micro_dollars", 0)
+                .int("resolved_at_ms", now_ms),
+        ));
+    }
+    if remaining > 0 {
+        // The reviews no longer balance the lot's held-back credit: the database would refuse.
+        return Err(DisputeRefusal::Arithmetic);
+    }
+    Ok(changes)
 }
 
 #[cfg(test)]
@@ -295,6 +471,7 @@ mod tests {
             refund_ref: "pay_1:re_1".to_owned(),
             payer: PayerId::from_array([2; 16]),
             lot: LotId::from_array([1; 16]),
+            reason: ReviewReason::ExternalRefundOverAvailable,
             shortfall_micro_dollars: shortfall,
             resolved_micro_dollars: resolved,
             status: ReviewStatus::Open,

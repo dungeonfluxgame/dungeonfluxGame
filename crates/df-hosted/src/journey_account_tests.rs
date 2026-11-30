@@ -165,13 +165,10 @@ async fn every_account_page_answers_an_ordinary_customer_from_the_real_services(
         assert_eq!(table["ceiling_cents_per_hour"], 300);
         assert_eq!(table["can_choose_pace"], true);
         let operation = browser.operation().await;
-        let (status, changed) = post(
-            &mut browser,
-            "/app/api/funding/pace",
-            json!({"campaign_id": campaign, "preset": "cinematic",
-                "custom_ceiling_cents_per_hour": null, "operation": operation}),
-        )
-        .await;
+        let first_pace = json!({"campaign_id": campaign, "preset": "cinematic",
+            "custom_ceiling_cents_per_hour": null, "operation": operation});
+        let (status, changed) =
+            post(&mut browser, "/app/api/funding/pace", first_pace.clone()).await;
         assert_eq!(status, StatusCode::OK, "{changed}");
         assert_eq!(changed["campaigns"][0]["preset"], "cinematic");
         assert_eq!(changed["campaigns"][0]["ceiling_cents_per_hour"], 2_000);
@@ -186,6 +183,17 @@ async fn every_account_page_answers_an_ordinary_customer_from_the_real_services(
         assert_eq!(status, StatusCode::OK, "{custom}");
         assert_eq!(custom["campaigns"][0]["preset"], "custom");
         assert_eq!(custom["campaigns"][0]["ceiling_cents_per_hour"], 1_234);
+        // A retry of the first change, after a later one, answers and applies nothing: the later
+        // choice stays. The same operation for another pace is a conflict.
+        let (status, retried) =
+            post(&mut browser, "/app/api/funding/pace", first_pace.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{retried}");
+        assert_eq!(retried["campaigns"][0]["preset"], "custom");
+        assert_eq!(retried["campaigns"][0]["ceiling_cents_per_hour"], 1_234);
+        let mut other_pace = first_pace.clone();
+        other_pace["preset"] = json!("story");
+        let (status, reused) = post(&mut browser, "/app/api/funding/pace", other_pace).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{reused}");
         let row = db(fixture)
             .await
             .client
@@ -342,10 +350,12 @@ async fn every_account_page_answers_an_ordinary_customer_from_the_real_services(
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{exported}");
-        assert_eq!(exported["status"], "ready");
+        // The account has played, and nothing audience-scoped can be taken from its campaigns here:
+        // the copy is requested, not ready.
+        assert_eq!(exported["status"], "requested");
         assert_eq!(
             get(&mut browser, "/app/api/settings").await["export_status"],
-            "ready"
+            "requested"
         );
 
         // Another customer sees none of it.
@@ -486,7 +496,8 @@ async fn a_funded_table_shows_its_pot_and_takes_more_credit() {
             added["campaigns"][0]["session"]["pot_available_micro_dollars"],
             pot_before + 1_000_000
         );
-        let (status, repeated) = post(&mut browser, "/app/api/funding/allocate", body).await;
+        let (status, repeated) =
+            post(&mut browser, "/app/api/funding/allocate", body.clone()).await;
         assert_eq!(status, StatusCode::OK, "{repeated}");
         assert_eq!(
             repeated["campaigns"][0]["session"]["pot_available_micro_dollars"],
@@ -529,6 +540,16 @@ async fn a_funded_table_shows_its_pot_and_takes_more_credit() {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+        // The table is no longer one this member can add to, yet a retry of the request that did
+        // add credit still gets its original answer; a changed request does not.
+        let (status, replayed) =
+            post(&mut browser, "/app/api/funding/allocate", body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{replayed}");
+        let mut changed_amount = body.clone();
+        changed_amount["amount_cents"] = json!(300);
+        let (status, different) =
+            post(&mut browser, "/app/api/funding/allocate", changed_amount).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{different}");
         drop(browser);
         hosted.shutdown().await;
     })
@@ -858,7 +879,8 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
             get(&mut browser, "/app/api/settings").await["export_status"],
             "ready"
         );
-        // A job that is not prepared is not ready; reading its status prepares it.
+        // A job that is not prepared is not ready, and reading its status does not prepare it;
+        // asking again (the job exists, nothing is spent) prepares it.
         connection
             .client
             .execute(
@@ -867,6 +889,25 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
             )
             .await
             .unwrap();
+        assert_eq!(
+            get(&mut browser, "/app/api/settings").await["export_status"],
+            "requested"
+        );
+        // Asking again answers the job as it is and spends nothing; the preparer, which runs
+        // regularly in the service, prepares it.
+        let operation = browser.operation().await;
+        let (status, again) = post(
+            &mut browser,
+            "/app/api/settings/export",
+            json!({"password": PASSWORD, "operation": operation}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["status"], "requested");
+        assert_eq!(count("data_action").await, 1, "asking again spends nothing");
+        let preparer = crate::account_records::Extras::new(db(fixture).await);
+        assert_eq!(preparer.prepare_waiting().await.unwrap(), 1);
+        assert_eq!(preparer.prepare_waiting().await.unwrap(), 0);
         assert_eq!(
             get(&mut browser, "/app/api/settings").await["export_status"],
             "ready"
@@ -898,6 +939,11 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
         let statements = document["usage_statements"].as_array().unwrap();
         assert!(statements.len() >= 2, "{statements:?}");
         assert_eq!(document["uploads"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            document["generated_media"].as_array().unwrap().len(),
+            117,
+            "uploads and generated media are kept apart"
+        );
 
         // The allowance runs out: a further download is refused, and a job asked for after the
         // allowance is used up is neither recorded nor charged.
@@ -1135,6 +1181,11 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
         ));
         assert!(extras.admit_export_download(account, quota).await.unwrap());
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
+        // A download slot given back frees it; giving back again, with none left, changes nothing.
+        extras.release_export_download(account).await.unwrap();
+        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 2);
+        extras.release_export_download(account).await.unwrap();
+        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 2);
         extras
             .save_preferences(
                 account,
@@ -1151,10 +1202,12 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
         let assets = crate::account_records::Assets::new(open().await);
         assert_eq!(
             assets.list(account, None, None, None).await.unwrap().total,
-            1
+            0,
+            "an upload is not generated media"
         );
 
-        let client = open().await.client;
+        let ledger = open().await;
+        let (client, _driver) = (ledger.client, ledger.driver);
         let mut service = FinanceService::new(
             client,
             FakeFence::new(FenceVerdict::Current),

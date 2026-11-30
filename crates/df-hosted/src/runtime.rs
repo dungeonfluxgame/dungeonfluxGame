@@ -89,6 +89,7 @@ pub struct Hosted {
     table_tasks: Arc<df_portal::app_api::TableTasks>,
     support_worker: Option<(crate::support_ingest::WorkerHandle, crate::database::Driver)>,
     _trial_worker: crate::finance::TrialWorker,
+    _export_preparer: crate::account_records::ExportPreparer,
     _sweep_worker: crate::checkout::SweepWorker,
     telemetry: Arc<crate::telemetry::HostedTelemetry>,
 }
@@ -235,13 +236,29 @@ impl Hosted {
             }));
         let trial_worker = finance.spawn_trial_worker(std::time::Duration::from_secs(30));
         let tunables = portal_tunables(&config.portal_config).await;
+        // Payment is offered only for an approved price version: without the approval no processor is
+        // composed, so no method is offered and no checkout can be created.
+        let prices_approved = crate::finance::customer_prices_summary(&config.customer_prices)
+            .is_ok_and(|summary| summary.approved);
+        if !prices_approved && config.profile != Profile::Development {
+            df_observe::record_audit_line(
+                "hosted.payments_withheld",
+                "SPEND payments_withheld reason=prices_not_approved".to_owned(),
+            );
+        }
+        let offers_payment = prices_approved || config.profile == Profile::Development;
+        let (stripe_settings, paypal_settings) = if offers_payment {
+            (config.stripe, config.paypal)
+        } else {
+            (None, None)
+        };
         let checkout = crate::checkout::Checkout::configured(
             config.profile,
             Connection::open(&config.database, &config.transport)
                 .await
                 .map_err(|_| OpenError::Database)?,
             finance.clone(),
-            config.stripe,
+            stripe_settings,
             &config.origin,
             tunables.policy(df_customer::ThrottleScope::CheckoutPerAccount),
         )
@@ -251,7 +268,7 @@ impl Hosted {
             Connection::open(&config.database, &config.transport)
                 .await
                 .map_err(|_| OpenError::Database)?,
-            config.paypal,
+            paypal_settings,
             &config.origin,
         )
         .map_err(|_| OpenError::Port)?;
@@ -333,6 +350,12 @@ impl Hosted {
                 .map_err(|_| OpenError::TableOrigin)?,
             None => df_portal::app_api::TableOrigin::none(),
         };
+        let extras = crate::account_records::Extras::new(
+            Connection::open(&config.database, &config.transport)
+                .await
+                .map_err(|_| OpenError::Database)?,
+        );
+        let export_preparer = extras.spawn_preparer(std::time::Duration::from_secs(30));
         finance.connect_campaigns(&campaigns);
         campaigns.connect_finance(finance.clone());
         let ports = Arc::new(HostedPorts {
@@ -345,11 +368,7 @@ impl Hosted {
                     .await
                     .map_err(|_| OpenError::Database)?,
             ),
-            extras: crate::account_records::Extras::new(
-                Connection::open(&config.database, &config.transport)
-                    .await
-                    .map_err(|_| OpenError::Database)?,
-            ),
+            extras,
             unavailable: crate::ports::Refusing,
         });
         let payments = crate::checkout::router(ports.checkout.clone());
@@ -429,6 +448,7 @@ impl Hosted {
             table_tasks,
             support_worker,
             _trial_worker: trial_worker,
+            _export_preparer: export_preparer,
             _sweep_worker: sweep_worker,
             telemetry,
         })

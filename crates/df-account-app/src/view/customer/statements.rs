@@ -2,8 +2,8 @@
 
 use super::inline_problem;
 use crate::view::{
-    ButtonKind, InputKind, TextField, button, credit_tabs, page_wide, remote,
-    text_field, toggle_button,
+    ButtonKind, InputKind, TextField, button, credit_tabs, page_wide, remote, text_field,
+    toggle_button,
 };
 use crate::{
     copy, money,
@@ -93,11 +93,10 @@ fn summaries(screen: &StatementsScreen) -> Node {
     // The server computed these over exactly the instants of the chosen local days, so they are
     // the period's own totals, and the period is named.
     if is_dated {
-        content = content.child(
-            el("h2")
-                .class("period")
-                .text(money::period(screen.applied_from_day, screen.applied_to_day)),
-        );
+        content = content.child(el("h2").class("period").text(money::period(
+            screen.applied_from_day,
+            screen.applied_to_day,
+        )));
     }
     if let Some(totals) = screen.totals {
         content = content.child(

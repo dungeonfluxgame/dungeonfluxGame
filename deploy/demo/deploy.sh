@@ -197,18 +197,34 @@ fi
 business_env=/etc/dungeonflux/business.env
 portal_unit=/etc/systemd/system/df-portal-hosted.service
 
+# The portal's own answer about its configuration: the JSON `df-portal-hosted --check-config` prints (its
+# environment validated by the portal, the checkout it would offer, the catalog file it resolves and the
+# effective published price version in the database). It runs in a transient unit that copies the service's
+# Environment=, EnvironmentFile= and forced `/usr/bin/env` assignments, so it sees what the service sees.
+portal_readiness() {
+  local line forced
+  local -a properties=()
+  while IFS= read -r line; do properties+=(-p "$line"); done < <(grep -E '^(Environment|EnvironmentFile)=' "$portal_unit")
+  forced=$(sed -n 's|^ExecStart=/usr/bin/env \(.*\) /opt/dungeonflux/bin/df-portal-hosted$|\1|p' "$portal_unit")
+  timeout 60 systemd-run --quiet --pipe --wait --collect -p User=dungeonflux -p WorkingDirectory=/opt/dungeonflux -p RuntimeMaxSec=45 \
+    "${properties[@]}" /usr/bin/env $forced /opt/dungeonflux/bin/df-portal-hosted --check-config
+}
+
 # Renders the uploaded site against the live configuration. It runs after the portal-deploy lock is held,
 # so the portal's bundle and catalog cannot change between the comparison and the render. The site must
-# agree with the running portal, using the renderer's own parser: the portal's effective environment (its
-# unit, demo.env, portal.env and the forced account setting), live checkout as the portal's settings
-# validation sees it, and the price catalog the portal resolves.
+# agree with the portal's own answer (`--check-portal`); a portal binary without `--check-config`, or an
+# answer that is not JSON, refuses the deploy.
 render_public_site() {
   mkdir "$staging/render-config"
   tar -xzf "$incoming_render_config" -C "$staging/render-config"
   local portal_state
+  portal_readiness > "$staging/portal-readiness.json" || {
+    echo 'Refusing to render the site: the portal could not report its configuration (--check-config).' >&2
+    exit 1
+  }
   portal_state=$(env -u DF_ACCOUNTS_OPEN -u DF_PILOT_OPEN -u DF_PURCHASES_OPEN bash "$incoming_renderer" --check-portal \
-    "$business_env" "$portal_unit" "$staging/render-config/customer-prices.json") || {
-    echo 'Refusing to render the site: it disagrees with the running portal.' >&2
+    "$business_env" "$staging/portal-readiness.json" "$staging/render-config/customer-prices.json") || {
+    echo 'Refusing to render the site: it disagrees with the portal.' >&2
     exit 1
   }
   env -u DF_ACCOUNTS_OPEN -u DF_PILOT_OPEN DF_PURCHASES_OPEN="${portal_state#DF_PURCHASES_OPEN=}" \
