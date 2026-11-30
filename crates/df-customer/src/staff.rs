@@ -72,7 +72,7 @@ fn fixed_reason(text: &str) -> Result<OperatorReason, OperatorError> {
 }
 
 impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
-    fn sealer(&self) -> Result<&dyn SecretSealer, OperatorError> {
+    pub(crate) fn sealer(&self) -> Result<&dyn SecretSealer, OperatorError> {
         self.sealer.as_deref().ok_or(OperatorError::Unavailable)
     }
 
@@ -113,7 +113,10 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
 
     /// Refuses with `Locked` or `Throttled` when the account's refused codes say so.
     /// Holds the account's staff check lock until the guard drops.
-    async fn account_lock(&self, account: AccountId) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn account_lock(
+        &self,
+        account: AccountId,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut locks = self
                 .staff_locks
@@ -126,7 +129,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
 
     /// Where refusals start counting: the account's latest enrolment, so a reset and a new
     /// enrolment start clean.
-    async fn refusal_floor(&self, account: AccountId) -> Result<u64, OperatorError> {
+    pub(crate) async fn refusal_floor(&self, account: AccountId) -> Result<u64, OperatorError> {
         Ok(self
             .store
             .staff_mfa(account)
@@ -135,7 +138,11 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             .map_or(0, |mfa| mfa.record.created_at_ms.saturating_add(1)))
     }
 
-    async fn check_refusals(&self, account: AccountId, floor_ms: u64) -> Result<(), OperatorError> {
+    pub(crate) async fn check_refusals(
+        &self,
+        account: AccountId,
+        floor_ms: u64,
+    ) -> Result<(), OperatorError> {
         let now_ms = self.clock.now_ms();
         let day = self
             .store
@@ -164,7 +171,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
 
     /// Records a refused code; at the daily limit the authenticator is reset (only `staff reset`
     /// and a new enrolment recover).
-    async fn refuse_code(&self, account: AccountId, floor_ms: u64) -> OperatorError {
+    pub(crate) async fn refuse_code(&self, account: AccountId, floor_ms: u64) -> OperatorError {
         let recorded = async {
             let event = self.event(
                 OperatorAuditAction::VerifyMfa,
@@ -395,6 +402,15 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         code: &str,
     ) -> Result<OperatorSessionBasis, OperatorError> {
         let _check = self.account_lock(caller.account).await;
+        if self
+            .accounts
+            .account(caller.account)
+            .await
+            .map_err(|_| OperatorError::Unavailable)?
+            .is_none_or(|record| record.is_suspended)
+        {
+            return Err(OperatorError::AccountNotVerified);
+        }
         let floor = self.refusal_floor(caller.account).await?;
         self.check_refusals(caller.account, floor).await?;
         let sealer = self.sealer()?;

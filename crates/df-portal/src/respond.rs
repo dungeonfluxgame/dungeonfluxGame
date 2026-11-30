@@ -70,6 +70,7 @@ pub fn service_failed(error: ServiceError) -> Response {
         | ServiceError::RandomUnavailable => {
             "Something went wrong on our side and nothing was changed. Try again in a few minutes."
         }
+        ServiceError::Suspended => "This account is suspended. Contact support.",
     };
     html(
         StatusCode::SERVICE_UNAVAILABLE,

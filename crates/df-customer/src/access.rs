@@ -427,16 +427,26 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         let Some(email) = caller.account.email.as_ref() else {
             return Ok(ResendOutcome::AlreadyVerified);
         };
+        self.send_verification(&caller.account, email).await?;
+        Ok(ResendOutcome::Sent)
+    }
+
+    /// Issues a fresh verification link for `account` (earlier ones stop working) and queues it.
+    pub(crate) async fn send_verification(
+        &self,
+        account: &AccountRecord,
+        email: &crate::EmailAddress,
+    ) -> Result<(), ServiceError> {
         let permit = self.reserve_mail()?;
         let token = SecretToken::generate()?;
         let now_ms = self.now_ms();
         write(self.shared.store.issue_token(NewToken {
             id: new_record_id()?,
             digest: token.digest(),
-            account: caller.account.id,
+            account: account.id,
             purpose: TokenPurpose::VerifyEmail,
             email_change: None,
-            credential_generation: caller.account.credential_generation,
+            credential_generation: account.credential_generation,
             created_at_ms: now_ms,
             expires_at_ms: now_ms + VERIFICATION_TOKEN_LIFETIME_MS,
             attempt_limit: VERIFICATION_ATTEMPT_LIMIT,
@@ -445,7 +455,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         permit.send(MailJob::Deliver(
             self.shared.messages.verify_email(email.display(), &token),
         ));
-        Ok(ResendOutcome::Sent)
+        Ok(())
     }
 
     /// Signs in with an email address and a password (through the configured identity provider
@@ -594,6 +604,13 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
 
     /// Reopens a closing account whose window has not passed; `false` when nothing changed.
     pub(crate) async fn reopen(&self, account: df_types::AccountId) -> Result<bool, ServiceError> {
+        // A suspended account stays closing: suspension is checked before it is reopened.
+        if read(self.shared.store.account(account))
+            .await?
+            .is_some_and(|record| record.is_suspended)
+        {
+            return Err(self.refuse_suspended(account));
+        }
         let reopened = write(self.shared.store.reopen_account(account, self.now_ms())).await?;
         if reopened {
             audit(
@@ -604,13 +621,29 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         Ok(reopened)
     }
 
-    /// Inserts a new session for `account` at its current generation.
+    /// The refusal of a suspended account, logged.
+    fn refuse_suspended(&self, account: df_types::AccountId) -> ServiceError {
+        audit(
+            "account.suspended_refused",
+            format!(
+                "ACCOUNT suspended_refused account={}",
+                account_label(account)
+            ),
+        );
+        ServiceError::Suspended
+    }
+
+    /// Inserts a new session for `account` at its current generation; refused while the account
+    /// is suspended (every authenticated request checks it again).
     pub(crate) async fn issue_session(
         &self,
         account: &AccountRecord,
         client: Client,
         event: Option<EventKind>,
     ) -> Result<IssuedSession, ServiceError> {
+        if account.is_suspended {
+            return Err(self.refuse_suspended(account.id));
+        }
         let (session, token) =
             self.new_session(account.id, account.credential_generation, client)?;
         let event = event.map(|kind| AccountEvent {
@@ -662,7 +695,8 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         else {
             return Ok(None);
         };
-        if account.status != AccountStatus::Active {
+        // A suspended account's sessions end at once, whenever they were issued.
+        if account.status != AccountStatus::Active || account.is_suspended {
             return Ok(None);
         }
         let now_ms = self.now_ms();

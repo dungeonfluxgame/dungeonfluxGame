@@ -37,6 +37,8 @@ mod retention;
 pub mod seal;
 mod service;
 pub mod staff;
+pub mod staff_actions;
+mod staff_effects;
 mod throttle;
 mod tokens;
 pub mod totp;
@@ -115,12 +117,13 @@ pub use records::{
     IdentityDeletion, LinkOutcome, NewAccount, NewIdentityAccount, NewSession, NewToken,
     OperationClaim, OperationKey, OperationNamespace, PasswordChange, PasswordChangeOutcome,
     PurgeCounts, ReceiptOutcome, RecentAccount, ResetOutcome, ResetSnapshot, RetentionCutoffs,
-    RevokeReason, RevokeScope, SessionRecord, SessionSummary, TokenPurpose, VerificationTarget,
-    VerifyOutcome,
+    RevokeReason, RevokeScope, SessionRecord, SessionSummary, SuspendOutcome, Suspension,
+    TokenPurpose, UnsuspendOutcome, VerificationTarget, VerifyOutcome,
 };
 pub use service::{
     Client, CustomerConfig, CustomerService, ServiceError, ServiceTasks, StartError,
 };
+pub use staff_effects::{StaffLink, StaffResend};
 pub use throttle::ThrottleScope;
 pub use tokens::{CsrfSecret, EmailGrantKey, PasswordHash, SecretToken, TokenDigest};
 pub use tunables::{PORTAL_SCHEMA, Tunables};

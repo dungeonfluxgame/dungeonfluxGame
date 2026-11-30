@@ -116,13 +116,16 @@ impl From<ApiError> for ApiFailure {
 
 impl From<ServiceError> for ApiFailure {
     fn from(error: ServiceError) -> Self {
-        Self::of(match error {
-            ServiceError::Unknown => ErrorCode::UnknownOutcome,
-            ServiceError::Busy => ErrorCode::Busy,
+        match error {
+            ServiceError::Suspended => Self::new(ApiError::refused(
+                df_account_app::wire::Refusal::AccountSuspended,
+            )),
+            ServiceError::Unknown => Self::of(ErrorCode::UnknownOutcome),
+            ServiceError::Busy => Self::of(ErrorCode::Busy),
             ServiceError::Unavailable
             | ServiceError::InvalidRecord
-            | ServiceError::RandomUnavailable => ErrorCode::Unavailable,
-        })
+            | ServiceError::RandomUnavailable => Self::of(ErrorCode::Unavailable),
+        }
     }
 }
 

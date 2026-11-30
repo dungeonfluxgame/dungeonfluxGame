@@ -148,6 +148,7 @@ impl GoogleStore for MemoryAccountStore {
                         password_hash: None,
                         created_at_ms: request.now_ms,
                         delete_after_ms: None,
+                        is_suspended: false,
                     };
                     let email = account
                         .email

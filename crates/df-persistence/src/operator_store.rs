@@ -505,8 +505,106 @@ impl OperatorStore for PostgresOperatorStore {
         .await
         .map_err(|_| OperatorError::Unavailable)?
     }
+
+    async fn record_action_proof(
+        &self,
+        proof: NewActionProof,
+        now_ms: u64,
+    ) -> Result<(), OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let mut slot = self.0.checkout().await?;
+            let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
+            let transaction = client.transaction().await.map_err(storage_error)?;
+            actions::record_action_proof(&transaction, &proof, now_ms).await?;
+            transaction.commit().await.map_err(commit_error)
+        })
+        .await
+        .map_err(|_| OperatorError::Unknown)?
+    }
+
+    async fn action_proof(
+        &self,
+        operation: OperationId,
+    ) -> Result<Option<OperatorActionProof>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            actions::action_proof(client, operation).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn finish_action(
+        &self,
+        finish: FinishAction,
+        now_ms: u64,
+    ) -> Result<OperatorAuditRecord, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let mut slot = self.0.checkout().await?;
+            let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
+            let transaction = client.transaction().await.map_err(storage_error)?;
+            let done = actions::finish_action(&transaction, &finish, now_ms).await?;
+            transaction.commit().await.map_err(commit_error)?;
+            Ok::<OperatorAuditRecord, OperatorError>(done)
+        })
+        .await
+        .map_err(|_| OperatorError::Unknown)?
+    }
+
+    async fn audit_for_operation(
+        &self,
+        operation: OperationId,
+    ) -> Result<Option<OperatorAuditRecord>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            actions::audit_for_operation(client, operation).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn action_proofs_since(
+        &self,
+        account: AccountId,
+        actions: &[OperatorAuditAction],
+        since_ms: u64,
+    ) -> Result<u32, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            actions::action_proofs_since(client, account, actions, since_ms).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn recent_audit(
+        &self,
+        limit: OperatorPageSize,
+    ) -> Result<Vec<(AccountId, OperatorAuditRecord)>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            actions::recent_audit(client, limit).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn reason(&self, operation: OperationId) -> Result<Option<StoredReason>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            actions::reason(client, operation).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
 }
 
+mod actions;
 mod staff;
 
 async fn read_receipt(

@@ -566,6 +566,12 @@ pub enum OperatorError {
     Locked,
     /// Staff two-step: five refused codes in 15 minutes; try again later.
     Throttled,
+    /// Staff action: the target is the operator's own account.
+    SelfTarget,
+    /// Staff action: the target holds a staff grant (staff change only by the server command).
+    StaffTarget,
+    /// Staff action: more destructive actions in the last hour than the cap allows.
+    HourlyLimit,
 }
 
 /// A validated keyset page size; zero and unbounded requests are refused.
@@ -706,3 +712,45 @@ pub const STAFF_ENROLMENT_TICKET_MS: u64 = 15 * 60 * 1_000;
 pub const STAFF_RECENT_SIGN_IN_MS: u64 = 10 * 60 * 1_000;
 /// Refused codes in 24 hours that lock the account's staff steps until `staff reset`.
 pub const STAFF_LOCK_REFUSALS: u32 = 20;
+
+/// How long a staff action's accepted code stays usable for its effect
+/// (`planning/admin-controls.md` section 3).
+pub const STAFF_ACTION_PROOF_MS: u64 = 5 * 60 * 1_000;
+/// Destructive actions (suspend, sign out everywhere, delete, child delete) one operator may start
+/// in an hour.
+pub const STAFF_DESTRUCTIVE_PER_HOUR: u32 = 10;
+/// The audit row's reason for an action whose reason is in the reason store.
+pub const REASON_IN_STORE: &str = "recorded in the reason store";
+
+/// A staff action's accepted code: under the authenticator row's lock the code's step must be
+/// later than the last one used (`CodeRefused` otherwise); it becomes the last used step and the
+/// proof is stored, unconsumed, until `expires_at_ms`.
+#[derive(Clone, Debug)]
+pub struct NewActionProof {
+    pub proof: OperationId,
+    pub basis: OperatorSessionBasis,
+    pub operation: OperationId,
+    pub action: OperatorAuditAction,
+    pub target: OperatorAuditTarget,
+    pub fingerprint: OperatorFingerprint,
+    pub step: u64,
+    pub expires_at_ms: u64,
+}
+
+/// The end of a staff action, in one transaction: its proof (if any) consumed, its audit row
+/// appended under the operator's account and its reason kept in the reason store under the
+/// operation id. A repeat returns the first row.
+#[derive(Clone, Debug)]
+pub struct FinishAction {
+    pub operator: AccountId,
+    pub target_account: AccountId,
+    pub reason: OperatorReason,
+    pub audit: NewOperatorAudit,
+}
+
+/// A reason from the reason store; after the target's deletion its text is a fixed placeholder.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredReason {
+    pub text: String,
+    pub is_redacted: bool,
+}

@@ -244,6 +244,17 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
         Refusal::StaffRolesUnavailable => {
             "The staff roles file is unavailable, so staff features are off. Ask the site owner."
         }
+        Refusal::AccountSuspended => "This account is suspended. Contact support.",
+        Refusal::StaffActionOnSelf => "Staff actions cannot be used on your own account.",
+        Refusal::StaffActionOnStaff => {
+            "This is a staff account. Staff access is changed only on the server."
+        }
+        Refusal::StaffHourlyLimit => {
+            "You have reached 10 suspensions, sign-outs and deletions this hour. Try again later."
+        }
+        Refusal::SuspensionChanged => {
+            "The suspension has changed since you opened this page. Reload it and check again."
+        }
     }
 }
 
@@ -289,7 +300,12 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::StaffThrottled
         | Refusal::StaffLocked
         | Refusal::StaffLinkInvalid
-        | Refusal::StaffRolesUnavailable => return None,
+        | Refusal::StaffRolesUnavailable
+        | Refusal::AccountSuspended
+        | Refusal::StaffActionOnSelf
+        | Refusal::StaffActionOnStaff
+        | Refusal::StaffHourlyLimit
+        | Refusal::SuspensionChanged => return None,
     })
 }
 

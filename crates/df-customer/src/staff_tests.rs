@@ -588,3 +588,247 @@ fn the_roles_file_is_checked() {
         Err(StaffRolesError::Malformed)
     );
 }
+
+// ---- Staff actions (`planning/admin-controls.md` section 3).
+
+mod actions {
+    use df_types::OperationId;
+
+    use super::*;
+    use crate::operator_contract::{
+        OperatorAuditAction, OperatorAuditOutcome, STAFF_DESTRUCTIVE_PER_HOUR,
+    };
+    use crate::staff_actions::{ActionStart, ActionTicket, StaffActionRequest};
+
+    fn operation(byte: u8) -> OperationId {
+        OperationId::from_bytes(&[byte; 16]).expect("operation")
+    }
+
+    fn suspend(target: AccountId, operation: OperationId, why: &str) -> StaffActionRequest {
+        StaffActionRequest {
+            action: OperatorAuditAction::RestrictAccount,
+            capability: OperatorCapability::AccountRestriction,
+            target,
+            operation,
+            reason: reason(why),
+            inputs: Vec::new(),
+        }
+    }
+
+    /// An admin with a live second step, and the secret for later codes.
+    async fn admin(fixture: &Fixture) -> (StaffCaller, TotpSecret) {
+        let account = fixture.account(1).await;
+        let secret = fixture.enrol(account).await;
+        fixture
+            .service
+            .grant_capabilities(account, role("admin"), 30, reason("admin hire"))
+            .await
+            .expect("granted");
+        let caller = fixture.caller(account, 1).await;
+        fixture
+            .service
+            .prove_session(caller, &secret.code_at(fixture.clock_now()))
+            .await
+            .expect("proved");
+        fixture.clock.advance_ms(STEP_MS);
+        (caller, secret)
+    }
+
+    fn ready(start: ActionStart) -> ActionTicket {
+        match start {
+            ActionStart::Ready(ticket) => ticket,
+            ActionStart::Replayed(record) => panic!("replayed: {record:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_action_needs_a_fresh_code_and_a_retry_returns_the_first_outcome() {
+        let fixture = Fixture::new();
+        let (caller, secret) = admin(&fixture).await;
+        let target = fixture.account(2).await;
+        let request = suspend(target, operation(9), "abuse report 41");
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(caller, request.clone(), Some("000000"))
+                .await
+                .err(),
+            Some(OperatorError::CodeRefused)
+        );
+        let code = secret.code_at(fixture.clock_now());
+        let ticket = ready(
+            fixture
+                .service
+                .begin_action(caller, request.clone(), Some(&code))
+                .await
+                .expect("admitted"),
+        );
+        let first = fixture
+            .service
+            .finish_action(ticket, OperatorAuditOutcome::Applied)
+            .await
+            .expect("finished");
+        // The retry needs no code and returns the first row.
+        match fixture
+            .service
+            .begin_action(caller, request.clone(), None)
+            .await
+            .expect("replayed")
+        {
+            ActionStart::Replayed(record) => assert_eq!(record.id, first.id),
+            ActionStart::Ready(_) => panic!("ran twice"),
+        }
+        // The same id with another reason is another request.
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(caller, suspend(target, operation(9), "changed"), None)
+                .await
+                .err(),
+            Some(OperatorError::PayloadConflict)
+        );
+        // The code is used up: the next action needs the next one.
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(caller, suspend(target, operation(10), "again"), Some(&code))
+                .await
+                .err(),
+            Some(OperatorError::CodeRefused)
+        );
+        let kept = fixture
+            .store
+            .reason(operation(9))
+            .await
+            .expect("read")
+            .expect("reason kept");
+        assert_eq!(kept.text, "abuse report 41");
+        assert!(first.event.reason.as_str().contains("reason store"));
+    }
+
+    #[tokio::test]
+    async fn an_action_admitted_but_not_finished_finishes_on_retry_without_a_code() {
+        let fixture = Fixture::new();
+        let (caller, secret) = admin(&fixture).await;
+        let target = fixture.account(2).await;
+        let request = suspend(target, operation(9), "abuse report 41");
+        ready(
+            fixture
+                .service
+                .begin_action(
+                    caller,
+                    request.clone(),
+                    Some(&secret.code_at(fixture.clock_now())),
+                )
+                .await
+                .expect("admitted"),
+        );
+        // Crash before the audit: the retry is ready again, without a new code.
+        let ticket = ready(
+            fixture
+                .service
+                .begin_action(caller, request, None)
+                .await
+                .expect("ready again"),
+        );
+        fixture
+            .service
+            .finish_action(ticket, OperatorAuditOutcome::Applied)
+            .await
+            .expect("finished");
+        let proof = fixture
+            .store
+            .action_proof(operation(9))
+            .await
+            .expect("read")
+            .expect("proof");
+        assert!(proof.consumed_at_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn self_staff_and_missing_capability_targets_are_refused_before_the_code() {
+        let fixture = Fixture::new();
+        let (caller, _) = admin(&fixture).await;
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(caller, suspend(caller.account, operation(1), "me"), None)
+                .await
+                .err(),
+            Some(OperatorError::SelfTarget)
+        );
+        let colleague = fixture.account(3).await;
+        fixture.enrol(colleague).await;
+        fixture
+            .service
+            .grant_capabilities(colleague, role("support"), 30, reason("hire"))
+            .await
+            .expect("granted");
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(caller, suspend(colleague, operation(2), "staff"), None)
+                .await
+                .err(),
+            Some(OperatorError::StaffTarget)
+        );
+        // Support may not suspend.
+        let support = fixture.account(4).await;
+        let secret = fixture.enrol(support).await;
+        fixture
+            .service
+            .grant_capabilities(support, role("support"), 30, reason("hire"))
+            .await
+            .expect("granted");
+        let support_caller = fixture.caller(support, 4).await;
+        fixture
+            .service
+            .prove_session(support_caller, &secret.code_at(fixture.clock_now()))
+            .await
+            .expect("proved");
+        let target = fixture.account(5).await;
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(support_caller, suspend(target, operation(3), "no"), None)
+                .await
+                .err(),
+            Some(OperatorError::ConfirmedMfaRequired)
+        );
+    }
+
+    #[tokio::test]
+    async fn destructive_actions_stop_at_the_hourly_cap() {
+        let fixture = Fixture::new();
+        let (caller, secret) = admin(&fixture).await;
+        for index in 0..STAFF_DESTRUCTIVE_PER_HOUR {
+            let byte = u8::try_from(index).expect("small");
+            let target = fixture.account(10 + byte).await;
+            ready(
+                fixture
+                    .service
+                    .begin_action(
+                        caller,
+                        suspend(target, operation(100 + byte), "spam wave"),
+                        Some(&secret.code_at(fixture.clock_now())),
+                    )
+                    .await
+                    .expect("admitted"),
+            );
+            fixture.clock.advance_ms(STEP_MS);
+        }
+        let target = fixture.account(60).await;
+        assert_eq!(
+            fixture
+                .service
+                .begin_action(
+                    caller,
+                    suspend(target, operation(200), "one more"),
+                    Some(&secret.code_at(fixture.clock_now())),
+                )
+                .await
+                .err(),
+            Some(OperatorError::HourlyLimit)
+        );
+    }
+}

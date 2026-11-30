@@ -1,0 +1,279 @@
+//! Staff actions on customer accounts (`planning/admin-controls.md` section 3): one model for
+//! every action. `begin_action` replays a known operation first, then refuses (capability, self
+//! or staff target, the hourly cap), then checks a fresh code, which it uses up, and records an
+//! action proof. The caller applies the effect through its owner, idempotent by the operation id,
+//! and `finish_action` consumes the proof and appends the audit row and the reason together.
+
+use sha2::{Digest, Sha256};
+
+use df_types::{AccountId, OperationId};
+
+use crate::AccountStore;
+use crate::operator_contract::{
+    FinishAction, NewActionProof, NewOperatorAudit, OperatorAuditAction, OperatorAuditBasis,
+    OperatorAuditOutcome, OperatorAuditRecord, OperatorAuditTarget, OperatorCapability,
+    OperatorError, OperatorFingerprint, OperatorMfaState, OperatorPageSize, OperatorReason,
+    OperatorSessionBasis, STAFF_ACTION_PROOF_MS, STAFF_DESTRUCTIVE_PER_HOUR,
+};
+use crate::operator_ports::OperatorStore;
+use crate::operators::OperatorService;
+use crate::staff::StaffCaller;
+use crate::tokens::new_operation_id;
+use crate::totp::{TotpCode, accepted_step};
+
+const HOUR_MS: u64 = 60 * 60 * 1_000;
+
+/// The actions the hourly cap counts.
+const DESTRUCTIVE: [OperatorAuditAction; 4] = [
+    OperatorAuditAction::RestrictAccount,
+    OperatorAuditAction::SignOutEverywhere,
+    OperatorAuditAction::CloseAccount,
+    OperatorAuditAction::DeleteChildAccount,
+];
+
+/// One staff action as asked: what, on whom, under which operation id and why. `inputs` are the
+/// request's other fields in a fixed encoding (the same request gives the same bytes); with the
+/// action and target they make the fingerprint a replay must match.
+#[derive(Clone, Debug)]
+pub struct StaffActionRequest {
+    pub action: OperatorAuditAction,
+    pub capability: OperatorCapability,
+    pub target: AccountId,
+    pub operation: OperationId,
+    pub reason: OperatorReason,
+    pub inputs: Vec<u8>,
+}
+
+impl StaffActionRequest {
+    fn fingerprint(&self) -> OperatorFingerprint {
+        let mut hash = Sha256::new();
+        hash.update(b"dungeonflux.staff-action/1");
+        hash.update((self.action as i16).to_be_bytes());
+        hash.update(self.target.as_bytes());
+        hash.update((self.inputs.len() as u64).to_be_bytes());
+        hash.update(&self.inputs);
+        hash.update(self.reason.as_str().as_bytes());
+        OperatorFingerprint(hash.finalize().into())
+    }
+
+    /// Re-send links needs no code (`planning/admin-controls.md` section 3).
+    fn needs_code(&self) -> bool {
+        self.action != OperatorAuditAction::ResendLink
+    }
+}
+
+/// Where an action stands after `begin_action`.
+#[derive(Debug)]
+pub enum ActionStart {
+    /// This operation finished before; its audit row, outcome included. No effect runs again.
+    Replayed(OperatorAuditRecord),
+    /// Apply the effect, then `finish_action`.
+    Ready(ActionTicket),
+}
+
+/// An admitted action, from `begin_action` to `finish_action`.
+#[derive(Debug)]
+pub struct ActionTicket {
+    request: StaffActionRequest,
+    basis: OperatorSessionBasis,
+    fingerprint: OperatorFingerprint,
+}
+
+impl ActionTicket {
+    pub fn target(&self) -> AccountId {
+        self.request.target
+    }
+
+    pub fn operation(&self) -> OperationId {
+        self.request.operation
+    }
+
+    /// Who acts (the staff account).
+    pub fn operator(&self) -> AccountId {
+        self.basis.account
+    }
+}
+
+impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
+    /// Admits one staff action (`planning/admin-controls.md` section 3, steps 1 to 3).
+    pub async fn begin_action(
+        &self,
+        caller: StaffCaller,
+        request: StaffActionRequest,
+        code: Option<&str>,
+    ) -> Result<ActionStart, OperatorError> {
+        let (grant, basis) = self
+            .session_grant(caller)
+            .await?
+            .ok_or(OperatorError::ConfirmedMfaRequired)?;
+        if !grant.capabilities.contains(request.capability) {
+            return Err(OperatorError::ConfirmedMfaRequired);
+        }
+        let fingerprint = request.fingerprint();
+        // 1. Replay first.
+        if let Some(start) = self.replay(&request, basis, fingerprint).await? {
+            return Ok(start);
+        }
+        // 2. Refusals before the code.
+        if request.target == caller.account {
+            return Err(OperatorError::SelfTarget);
+        }
+        if self.holds_grant(request.target).await? {
+            return Err(OperatorError::StaffTarget);
+        }
+        let ticket = ActionTicket {
+            request,
+            basis,
+            fingerprint,
+        };
+        if !ticket.request.needs_code() {
+            return Ok(ActionStart::Ready(ticket));
+        }
+        // 3. The code, under the account's staff lock (the cap is counted inside it too, from the
+        // proofs it records, so parallel actions cannot both pass the limit).
+        let _check = self.account_lock(caller.account).await;
+        let now_ms = self.clock.now_ms();
+        if DESTRUCTIVE.contains(&ticket.request.action)
+            && self
+                .store
+                .action_proofs_since(caller.account, &DESTRUCTIVE, now_ms.saturating_sub(HOUR_MS))
+                .await?
+                >= STAFF_DESTRUCTIVE_PER_HOUR
+        {
+            return Err(OperatorError::HourlyLimit);
+        }
+        let floor = self.refusal_floor(caller.account).await?;
+        self.check_refusals(caller.account, floor).await?;
+        let sealer = self.sealer()?;
+        let mfa = self
+            .store
+            .staff_mfa(caller.account)
+            .await?
+            .filter(|mfa| {
+                mfa.record.state == OperatorMfaState::Active
+                    && mfa.record.generation == basis.enrolment_generation
+            })
+            .ok_or(OperatorError::ConfirmedMfaRequired)?;
+        let secret = sealer
+            .open(caller.account, mfa.record.generation, &mfa.record.sealed)
+            .map_err(|_| OperatorError::Unavailable)?;
+        let Some(step) = code
+            .and_then(TotpCode::parse)
+            .and_then(|code| accepted_step(&secret, code, now_ms, mfa.record.last_used_step))
+        else {
+            return Err(self.refuse_code(caller.account, floor).await);
+        };
+        let recorded = self
+            .store
+            .record_action_proof(
+                NewActionProof {
+                    proof: new_operation_id(now_ms).map_err(|_| OperatorError::Unavailable)?,
+                    basis,
+                    operation: ticket.request.operation,
+                    action: ticket.request.action,
+                    target: OperatorAuditTarget::Account(ticket.request.target),
+                    fingerprint,
+                    step,
+                    expires_at_ms: now_ms + STAFF_ACTION_PROOF_MS,
+                },
+                now_ms,
+            )
+            .await;
+        match recorded {
+            Ok(()) => Ok(ActionStart::Ready(ticket)),
+            Err(OperatorError::CodeRefused) => Err(self.refuse_code(caller.account, floor).await),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Step 5: the proof consumed, the audit row and the reason written together. Repeating it
+    /// for the same operation returns the first row's id.
+    pub async fn finish_action(
+        &self,
+        ticket: ActionTicket,
+        outcome: OperatorAuditOutcome,
+    ) -> Result<OperatorAuditRecord, OperatorError> {
+        let now_ms = self.clock.now_ms();
+        let audit = NewOperatorAudit {
+            basis: OperatorAuditBasis::Session(ticket.basis),
+            action: ticket.request.action,
+            target: OperatorAuditTarget::Account(ticket.request.target),
+            reason: OperatorReason::parse(crate::operator_contract::REASON_IN_STORE)?,
+            operation: ticket.request.operation,
+            fingerprint: ticket.fingerprint,
+            outcome,
+            correlation: ticket.request.operation,
+            at_ms: now_ms,
+        };
+        let record = self
+            .store
+            .finish_action(
+                FinishAction {
+                    operator: ticket.basis.account,
+                    target_account: ticket.request.target,
+                    reason: ticket.request.reason,
+                    audit,
+                },
+                now_ms,
+            )
+            .await?;
+        df_observe::record_audit_line(
+            "staff.action",
+            format!(
+                "STAFF action={:?} operator_hash={} target_hash={} operation_hash={} outcome={:?}",
+                record.event.action,
+                df_observe::operation_hash(ticket.basis.account.as_bytes()),
+                df_observe::operation_hash(ticket.request.target.as_bytes()),
+                df_observe::operation_hash(ticket.request.operation.as_bytes()),
+                record.event.outcome
+            ),
+        );
+        Ok(record)
+    }
+
+    /// An earlier attempt of this operation: finished (its row), admitted but not finished (ready
+    /// again without a code), or another request under the same id (`PayloadConflict`).
+    async fn replay(
+        &self,
+        request: &StaffActionRequest,
+        basis: OperatorSessionBasis,
+        fingerprint: OperatorFingerprint,
+    ) -> Result<Option<ActionStart>, OperatorError> {
+        if let Some(record) = self.store.audit_for_operation(request.operation).await? {
+            let same = record.event.fingerprint == fingerprint
+                && matches!(record.event.basis, OperatorAuditBasis::Session(first)
+                    if first.account == basis.account);
+            return if same {
+                Ok(Some(ActionStart::Replayed(record)))
+            } else {
+                Err(OperatorError::PayloadConflict)
+            };
+        }
+        let Some(proof) = self.store.action_proof(request.operation).await? else {
+            return Ok(None);
+        };
+        if proof.fingerprint != fingerprint || proof.basis.account != basis.account {
+            return Err(OperatorError::PayloadConflict);
+        }
+        Ok(Some(ActionStart::Ready(ActionTicket {
+            request: request.clone(),
+            basis: proof.basis,
+            fingerprint,
+        })))
+    }
+
+    /// Whether the account holds any current grant (staff are changed only by the server command).
+    async fn holds_grant(&self, account: AccountId) -> Result<bool, OperatorError> {
+        let now_ms = self.clock.now_ms();
+        for grant in self
+            .store
+            .grants(account, None, OperatorPageSize::new(100)?)
+            .await?
+        {
+            if grant.revoked_at_ms.is_none() && grant.expires_at_ms > now_ms {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}

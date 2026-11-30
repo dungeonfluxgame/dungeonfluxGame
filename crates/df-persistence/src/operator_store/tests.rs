@@ -915,3 +915,118 @@ fn staff_enrol_grant_and_second_step_hold_their_rules_in_postgres() {
         })
     });
 }
+
+#[test]
+fn staff_actions_keep_their_proof_reason_and_audit_in_postgres() {
+    use df_customer::operator_contract::{
+        OperatorAuditAction, OperatorAuditOutcome, OperatorCapability, StaffRoles,
+    };
+    use df_customer::seal::SealKeys;
+    use df_customer::staff::StaffCaller;
+    use df_customer::staff_actions::{ActionStart, StaffActionRequest};
+    use df_customer::totp::{TOTP_STEP_SECONDS, TotpSecret};
+    run(|fixture| {
+        Box::pin(async move {
+            let roles =
+                StaffRoles::parse(include_str!("../../../../content/staff-roles.json")).unwrap();
+            let service = fixture
+                .service()
+                .with_sealer(Arc::new(SealKeys::for_tests()));
+            let admin = fixture.account(1, true).await;
+            let target = fixture.account(2, true).await;
+            let caller = StaffCaller {
+                account: admin,
+                session: WebSessionId::from_bytes(&[1; 16]).unwrap(),
+                signed_in_at_ms: fixture.clock.now_ms(),
+                credential_generation: 1,
+            };
+            let token = service
+                .begin_enrolment(admin, reason("admin hire"))
+                .await
+                .unwrap();
+            let shown = service
+                .reveal_enrolment(&token, caller, "label")
+                .await
+                .unwrap();
+            let secret = TotpSecret::from_base32(&shown.base32).unwrap();
+            service
+                .confirm_enrolment(&token, caller, &secret.code_at(fixture.clock.now_ms()))
+                .await
+                .unwrap();
+            service
+                .grant_capabilities(
+                    admin,
+                    roles.capabilities("admin").unwrap().clone(),
+                    30,
+                    reason("admin hire"),
+                )
+                .await
+                .unwrap();
+            let step = TOTP_STEP_SECONDS * 1_000;
+            fixture.clock.advance_ms(step);
+            service
+                .prove_session(caller, &secret.code_at(fixture.clock.now_ms()))
+                .await
+                .unwrap();
+            fixture.clock.advance_ms(step);
+            let operation = OperationId::from_bytes(&[0x77; 16]).unwrap();
+            let request = StaffActionRequest {
+                action: OperatorAuditAction::RestrictAccount,
+                capability: OperatorCapability::AccountRestriction,
+                target,
+                operation,
+                reason: reason("abuse report 41"),
+                inputs: Vec::new(),
+            };
+            let ActionStart::Ready(ticket) = service
+                .begin_action(
+                    caller,
+                    request.clone(),
+                    Some(&secret.code_at(fixture.clock.now_ms())),
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("not admitted");
+            };
+            let first = service
+                .finish_action(ticket, OperatorAuditOutcome::Applied)
+                .await
+                .unwrap();
+            // A retry returns the first row, without a code.
+            let ActionStart::Replayed(again) =
+                service.begin_action(caller, request, None).await.unwrap()
+            else {
+                panic!("ran twice");
+            };
+            assert_eq!(again.id, first.id);
+            let store = fixture.store();
+            assert_eq!(
+                store.reason(operation).await.unwrap().unwrap().text,
+                "abuse report 41"
+            );
+            assert!(
+                store
+                    .action_proof(operation)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .consumed_at_ms
+                    .is_some()
+            );
+            assert_eq!(
+                store
+                    .action_proofs_since(admin, &[OperatorAuditAction::RestrictAccount], 0)
+                    .await
+                    .unwrap(),
+                1
+            );
+            let recent = store
+                .recent_audit(OperatorPageSize::new(5).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(recent[0].0, admin);
+            assert_eq!(recent[0].1.id, first.id);
+        })
+    });
+}

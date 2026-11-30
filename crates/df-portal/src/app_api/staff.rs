@@ -139,6 +139,9 @@ pub fn staff_port_error(error: OperatorError) -> PortError {
         | OperatorError::ConfirmedMfaRequired
         | OperatorError::NoSingleGrant => PortError::Forbidden,
         OperatorError::Unknown => PortError::UnknownOutcome,
+        OperatorError::SelfTarget => PortError::Refused(Refusal::StaffActionOnSelf),
+        OperatorError::StaffTarget => PortError::Refused(Refusal::StaffActionOnStaff),
+        OperatorError::HourlyLimit => PortError::Refused(Refusal::StaffHourlyLimit),
         OperatorError::InvalidReason
         | OperatorError::InvalidCapabilities
         | OperatorError::InvalidExpiry

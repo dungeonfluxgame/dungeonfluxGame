@@ -6,10 +6,11 @@ use std::future::Future;
 use df_types::{AccountId, WebSessionId};
 
 use crate::operator_contract::{
-    BeginEnrolment, ConfirmEnrolment, NewOperatorAudit, NewSessionProof, OperatorAuditAction,
-    OperatorAuditId, OperatorAuditRecord, OperatorCommand, OperatorError, OperatorGrant,
-    OperatorGrantId, OperatorPageSize, OperatorReceipt, OperatorSessionBasis, SessionGrant,
-    StaffMember, StaffMfa, TicketWithRow,
+    BeginEnrolment, ConfirmEnrolment, FinishAction, NewActionProof, NewOperatorAudit,
+    NewSessionProof, OperatorActionProof, OperatorAuditAction, OperatorAuditId,
+    OperatorAuditRecord, OperatorCommand, OperatorError, OperatorGrant, OperatorGrantId,
+    OperatorPageSize, OperatorReceipt, OperatorSessionBasis, SessionGrant, StaffMember, StaffMfa,
+    StoredReason, TicketWithRow,
 };
 
 pub trait OperatorStore: Clone + Send + Sync + 'static {
@@ -131,4 +132,53 @@ pub trait OperatorStore: Clone + Send + Sync + 'static {
         since_ms: u64,
         limit: OperatorPageSize,
     ) -> impl Future<Output = Result<Vec<StaffMember>, OperatorError>> + Send;
+
+    // ---- Staff actions (`planning/admin-controls.md` section 3).
+
+    /// Uses up the code's step and stores the unconsumed proof (see `NewActionProof`);
+    /// `PayloadConflict` if the operation already has a proof.
+    fn record_action_proof(
+        &self,
+        proof: NewActionProof,
+        now_ms: u64,
+    ) -> impl Future<Output = Result<(), OperatorError>> + Send;
+
+    /// The operation's action proof, consumed or not, with the session basis it rests on.
+    fn action_proof(
+        &self,
+        operation: df_types::OperationId,
+    ) -> impl Future<Output = Result<Option<OperatorActionProof>, OperatorError>> + Send;
+
+    /// See `FinishAction`.
+    fn finish_action(
+        &self,
+        finish: FinishAction,
+        now_ms: u64,
+    ) -> impl Future<Output = Result<OperatorAuditRecord, OperatorError>> + Send;
+
+    /// The audit row of an operation, if any (an action's replay).
+    fn audit_for_operation(
+        &self,
+        operation: df_types::OperationId,
+    ) -> impl Future<Output = Result<Option<OperatorAuditRecord>, OperatorError>> + Send;
+
+    /// Action proofs of `actions` this account recorded since `since_ms` (the hourly cap).
+    fn action_proofs_since(
+        &self,
+        account: AccountId,
+        actions: &[OperatorAuditAction],
+        since_ms: u64,
+    ) -> impl Future<Output = Result<u32, OperatorError>> + Send;
+
+    /// The newest audit rows across all accounts, newest first, with the acting account.
+    fn recent_audit(
+        &self,
+        limit: OperatorPageSize,
+    ) -> impl Future<Output = Result<Vec<(AccountId, OperatorAuditRecord)>, OperatorError>> + Send;
+
+    /// The reason kept for an operation.
+    fn reason(
+        &self,
+        operation: df_types::OperationId,
+    ) -> impl Future<Output = Result<Option<StoredReason>, OperatorError>> + Send;
 }

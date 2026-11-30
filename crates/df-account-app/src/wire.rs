@@ -115,6 +115,16 @@ pub enum Refusal {
     StaffLinkInvalid,
     /// The staff roles file is missing or broken (`planning/admin-controls.md` section 1).
     StaffRolesUnavailable,
+    /// Staff suspended this account; sign-in is refused (`planning/admin-controls.md` section 4).
+    AccountSuspended,
+    /// Staff action: not on your own account.
+    StaffActionOnSelf,
+    /// Staff action: not on a staff account (the server command changes staff).
+    StaffActionOnStaff,
+    /// Staff action: too many destructive actions in the last hour.
+    StaffHourlyLimit,
+    /// Staff action: the account is already suspended, or the suspension shown has ended.
+    SuspensionChanged,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

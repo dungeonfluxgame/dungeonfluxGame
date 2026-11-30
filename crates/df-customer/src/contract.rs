@@ -496,6 +496,98 @@ pub async fn one_account_cannot_revoke_or_see_another_accounts_sessions<S: Accou
     );
 }
 
+/// Staff suspension (`planning/admin-controls.md` section 4): every session ends at once, sign-in
+/// is refused as suspended (only after the right password), retries are idempotent, unsuspend is
+/// bound to the open row, and revoked sessions do not come back.
+pub async fn a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspended<
+    S: AccountStore + Clone,
+>(
+    store: S,
+) {
+    let harness = Harness::start(store).await;
+    let (staff, _) = harness.verified_account("staff@example.test").await;
+    let (robin, cookie) = harness.verified_account("robin@example.test").await;
+    let suspend = OperationId::from_bytes(&[0x51; 16]).unwrap();
+    let outcome = harness
+        .service
+        .staff_suspend(robin.account.id, suspend, staff.account.id)
+        .await
+        .unwrap();
+    assert_eq!(outcome, crate::SuspendOutcome::Suspended { revoked: 1 });
+    assert!(!harness.is_signed_in(&cookie).await);
+    // A retry of the same operation changes nothing; another suspension is refused.
+    assert_eq!(
+        harness
+            .service
+            .staff_suspend(robin.account.id, suspend, staff.account.id)
+            .await
+            .unwrap(),
+        crate::SuspendOutcome::Replayed
+    );
+    let other = OperationId::from_bytes(&[0x52; 16]).unwrap();
+    assert_eq!(
+        harness
+            .service
+            .staff_suspend(robin.account.id, other, staff.account.id)
+            .await
+            .unwrap(),
+        crate::SuspendOutcome::AlreadySuspended
+    );
+    let open = harness
+        .service
+        .staff_suspension(robin.account.id)
+        .await
+        .unwrap()
+        .expect("open suspension");
+    assert_eq!(open.operation, suspend);
+    assert_eq!(open.suspended_by, staff.account.id);
+    // The right password is told the account is suspended; a wrong one learns nothing.
+    assert_eq!(
+        harness
+            .service
+            .login("robin@example.test", PASSWORD, client(3))
+            .await
+            .err(),
+        Some(crate::ServiceError::Suspended)
+    );
+    assert!(matches!(
+        harness
+            .service
+            .login("robin@example.test", "not the password at all", client(3))
+            .await
+            .unwrap(),
+        LoginOutcome::Refused
+    ));
+    // Unsuspend names the open row; another id changes nothing.
+    let end = OperationId::from_bytes(&[0x53; 16]).unwrap();
+    assert_eq!(
+        harness
+            .service
+            .staff_unsuspend(robin.account.id, other, end, staff.account.id)
+            .await
+            .unwrap(),
+        crate::UnsuspendOutcome::NotOpen
+    );
+    assert_eq!(
+        harness
+            .service
+            .staff_unsuspend(robin.account.id, suspend, end, staff.account.id)
+            .await
+            .unwrap(),
+        crate::UnsuspendOutcome::Unsuspended
+    );
+    assert_eq!(
+        harness
+            .service
+            .staff_unsuspend(robin.account.id, suspend, end, staff.account.id)
+            .await
+            .unwrap(),
+        crate::UnsuspendOutcome::Replayed
+    );
+    assert!(!harness.is_signed_in(&cookie).await);
+    harness.log_in("robin@example.test", PASSWORD).await;
+}
+
 pub async fn closing_an_account_signs_out_and_logging_in_within_the_window_reopens_it<
     S: AccountStore + Clone,
 >(
@@ -1800,6 +1892,7 @@ macro_rules! store_contract_tests {
             signing_out_other_devices_keeps_this_one,
             one_account_cannot_revoke_or_see_another_accounts_sessions,
             closing_an_account_signs_out_and_logging_in_within_the_window_reopens_it,
+            a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspended,
             retention_deletes_a_closed_accounts_personal_data_after_the_window,
             a_provider_identity_links_once_per_account_and_provider_even_when_linked_at_once,
             an_export_holds_the_account_and_its_security_history_and_no_secrets,

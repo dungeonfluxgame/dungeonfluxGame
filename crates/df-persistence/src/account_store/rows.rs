@@ -37,7 +37,8 @@ pub(super) async fn commit(transaction: Transaction<'_>) -> StoreResult<()> {
 
 pub(super) const ACCOUNT_COLUMNS: &str = "a.account_id, a.email_normalized, a.email_display, \
     a.email_verified_at_ms, a.display_name, a.status, a.credential_generation, a.created_at_ms, \
-    a.delete_after_ms, p.phc_hash";
+    a.delete_after_ms, p.phc_hash, EXISTS (SELECT 1 FROM account_suspension x \
+    WHERE x.account_id = a.account_id AND x.ended_at_ms IS NULL)";
 
 pub(super) fn account_from_row(row: &Row, first: usize) -> StoreResult<AccountRecord> {
     let get_text = |index: usize| -> StoreResult<Option<String>> {
@@ -64,6 +65,7 @@ pub(super) fn account_from_row(row: &Row, first: usize) -> StoreResult<AccountRe
         password_hash: get_text(9)?.map(PasswordHash::from_phc),
         created_at_ms: to_u64(created)?,
         delete_after_ms: delete_after.map(to_u64).transpose()?,
+        is_suspended: row.try_get(first + 10).map_err(unavailable)?,
     })
 }
 

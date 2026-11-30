@@ -20,6 +20,7 @@ mod oauth;
 mod pool;
 mod resets;
 mod rows;
+mod suspension;
 
 pub use pool::{
     AccountStoreOpenError, PostgresAccountStore, TrialStanding, account_migrations,
@@ -1423,13 +1424,13 @@ impl AccountStore for PostgresAccountStore {
                 .map_err(unavailable)?;
             for row in rows {
                 let account = account_from_row(&row, 0)?;
-                let kind: Option<String> = row.try_get(11).map_err(unavailable)?;
+                let kind: Option<String> = row.try_get(12).map_err(unavailable)?;
                 let last_event = match kind {
                     Some(kind) => {
-                        let label: String = row.try_get(13).map_err(unavailable)?;
+                        let label: String = row.try_get(14).map_err(unavailable)?;
                         Some(AccountEvent {
                             kind: EventKind::parse(&kind).ok_or(StoreError::InvalidRecord)?,
-                            at_ms: to_u64(row.try_get(12).map_err(unavailable)?)?,
+                            at_ms: to_u64(row.try_get(13).map_err(unavailable)?)?,
                             device: device(&label)?,
                         })
                     }
@@ -1440,12 +1441,50 @@ impl AccountStore for PostgresAccountStore {
                     email: account.email,
                     status: account.status,
                     is_verified: account.is_verified,
-                    active_sessions: to_u64(row.try_get(10).map_err(unavailable)?)?,
+                    is_suspended: account.is_suspended,
+                    active_sessions: to_u64(row.try_get(11).map_err(unavailable)?)?,
                     last_event,
                 });
             }
             Ok(summary)
         })
+    }
+
+    async fn suspend_account(
+        &self,
+        account: AccountId,
+        operation: df_types::OperationId,
+        by: AccountId,
+        now_ms: u64,
+    ) -> StoreResult<df_customer::SuspendOutcome> {
+        with_client!(self, client => {
+            let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            let outcome = suspension::suspend(&transaction, account, operation, by, now_ms).await?;
+            commit(transaction).await?;
+            Ok(outcome)
+        })
+    }
+
+    async fn unsuspend_account(
+        &self,
+        account: AccountId,
+        suspended: df_types::OperationId,
+        operation: df_types::OperationId,
+        by: AccountId,
+        now_ms: u64,
+    ) -> StoreResult<df_customer::UnsuspendOutcome> {
+        with_client!(self, client => {
+            let transaction = begin_transaction(client).await.map_err(unavailable)?;
+            let outcome =
+                suspension::unsuspend(&transaction, account, suspended, operation, by, now_ms)
+                    .await?;
+            commit(transaction).await?;
+            Ok(outcome)
+        })
+    }
+
+    async fn suspension(&self, account: AccountId) -> StoreResult<Option<df_customer::Suspension>> {
+        with_client!(self, client => suspension::open_suspension(&*client, account).await)
     }
 }
 

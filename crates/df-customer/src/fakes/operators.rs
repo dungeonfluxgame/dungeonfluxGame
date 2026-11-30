@@ -9,11 +9,12 @@ use df_types::{AccountId, OperationId, WebSessionId};
 
 use super::MemoryAccountStore;
 use crate::operator_contract::{
-    BeginEnrolment, ConfirmEnrolment, MAXIMUM_OPERATOR_GRANT_MS, NewOperatorAudit, NewSessionProof,
-    OperatorAuditAction, OperatorAuditId, OperatorAuditOutcome, OperatorAuditRecord,
-    OperatorAuditTarget, OperatorCommand, OperatorEnrolmentTicket, OperatorError, OperatorGrant,
-    OperatorGrantId, OperatorMfaRecord, OperatorMfaState, OperatorPageSize, OperatorReceipt,
-    OperatorScope, OperatorSessionBasis, STAFF_PROOF_IDLE_MS, StaffMember, StaffMfa,
+    BeginEnrolment, ConfirmEnrolment, FinishAction, MAXIMUM_OPERATOR_GRANT_MS, NewActionProof,
+    NewOperatorAudit, NewSessionProof, OperatorActionProof, OperatorAuditAction, OperatorAuditId,
+    OperatorAuditOutcome, OperatorAuditRecord, OperatorAuditTarget, OperatorCommand,
+    OperatorEnrolmentTicket, OperatorError, OperatorGrant, OperatorGrantId, OperatorMfaRecord,
+    OperatorMfaState, OperatorPageSize, OperatorReceipt, OperatorScope, OperatorSessionBasis,
+    STAFF_ACTION_PROOF_MS, STAFF_PROOF_IDLE_MS, StaffMember, StaffMfa, StoredReason,
 };
 use crate::operator_ports::OperatorStore;
 use crate::ports::AccountStore;
@@ -35,6 +36,10 @@ struct State {
     proofs: Vec<Proof>,
     audit: Vec<(AccountId, OperatorAuditRecord)>,
     receipts: HashMap<OperationId, ([u8; 32], OperatorReceipt)>,
+    /// Staff action proofs, with the step each used up.
+    action_proofs: Vec<OperatorActionProof>,
+    /// The reason store: operation, target account and reason.
+    reasons: HashMap<OperationId, (AccountId, StoredReason)>,
 }
 
 impl State {
@@ -577,5 +582,140 @@ impl OperatorStore for MemoryOperatorStore {
             });
         }
         Ok(members)
+    }
+
+    async fn record_action_proof(
+        &self,
+        proof: NewActionProof,
+        now_ms: u64,
+    ) -> Result<(), OperatorError> {
+        let mut state = self.lock();
+        if state
+            .action_proofs
+            .iter()
+            .any(|known| known.operation == proof.operation)
+        {
+            return Err(OperatorError::PayloadConflict);
+        }
+        let Some(mfa) = state.mfa.get_mut(&proof.basis.account) else {
+            return Err(OperatorError::CodeRefused);
+        };
+        if mfa.state != OperatorMfaState::Active
+            || mfa.generation != proof.basis.enrolment_generation
+            || mfa.last_used_step.is_some_and(|used| proof.step <= used)
+        {
+            return Err(OperatorError::CodeRefused);
+        }
+        mfa.last_used_step = Some(proof.step);
+        state.action_proofs.push(OperatorActionProof {
+            id: proof.proof,
+            basis: proof.basis,
+            operation: proof.operation,
+            action: proof.action,
+            target: proof.target,
+            fingerprint: proof.fingerprint,
+            expires_at_ms: proof.expires_at_ms.max(now_ms),
+            consumed_at_ms: None,
+        });
+        Ok(())
+    }
+
+    async fn action_proof(
+        &self,
+        operation: OperationId,
+    ) -> Result<Option<OperatorActionProof>, OperatorError> {
+        Ok(self
+            .lock()
+            .action_proofs
+            .iter()
+            .find(|proof| proof.operation == operation)
+            .cloned())
+    }
+
+    async fn finish_action(
+        &self,
+        finish: FinishAction,
+        now_ms: u64,
+    ) -> Result<OperatorAuditRecord, OperatorError> {
+        let mut state = self.lock();
+        let operation = finish.audit.operation;
+        if let Some((_, record)) = state
+            .audit
+            .iter()
+            .find(|(_, record)| record.event.operation == operation)
+        {
+            return Ok(record.clone());
+        }
+        if let Some(proof) = state
+            .action_proofs
+            .iter_mut()
+            .find(|proof| proof.operation == operation)
+        {
+            proof.consumed_at_ms.get_or_insert(now_ms);
+        }
+        state.reasons.entry(operation).or_insert((
+            finish.target_account,
+            StoredReason {
+                text: finish.reason.as_str().to_owned(),
+                is_redacted: false,
+            },
+        ));
+        let id = state.append(finish.operator, finish.audit.clone());
+        Ok(OperatorAuditRecord {
+            id,
+            event: finish.audit,
+        })
+    }
+
+    async fn audit_for_operation(
+        &self,
+        operation: OperationId,
+    ) -> Result<Option<OperatorAuditRecord>, OperatorError> {
+        Ok(self
+            .lock()
+            .audit
+            .iter()
+            .find(|(_, record)| record.event.operation == operation)
+            .map(|(_, record)| record.clone()))
+    }
+
+    async fn action_proofs_since(
+        &self,
+        account: AccountId,
+        actions: &[OperatorAuditAction],
+        since_ms: u64,
+    ) -> Result<u32, OperatorError> {
+        Ok(self
+            .lock()
+            .action_proofs
+            .iter()
+            .filter(|proof| {
+                proof.basis.account == account
+                    && actions.contains(&proof.action)
+                    && proof.expires_at_ms.saturating_sub(STAFF_ACTION_PROOF_MS) >= since_ms
+            })
+            .count() as u32)
+    }
+
+    async fn recent_audit(
+        &self,
+        limit: OperatorPageSize,
+    ) -> Result<Vec<(AccountId, OperatorAuditRecord)>, OperatorError> {
+        Ok(self
+            .lock()
+            .audit
+            .iter()
+            .rev()
+            .take(usize::from(limit.get()))
+            .cloned()
+            .collect())
+    }
+
+    async fn reason(&self, operation: OperationId) -> Result<Option<StoredReason>, OperatorError> {
+        Ok(self
+            .lock()
+            .reasons
+            .get(&operation)
+            .map(|(_, reason)| reason.clone()))
     }
 }

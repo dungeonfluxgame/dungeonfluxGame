@@ -160,6 +160,9 @@ pub struct AccountRecord {
     pub password_hash: Option<PasswordHash>,
     pub created_at_ms: u64,
     pub delete_after_ms: Option<u64>,
+    /// Staff suspended the account (`planning/admin-controls.md` section 4): no session is
+    /// issued or honoured while it is.
+    pub is_suspended: bool,
 }
 
 /// A coarse device class from the request's user agent, shown on the sessions page.
@@ -614,6 +617,40 @@ pub struct RecentAccount {
     pub is_verified: bool,
     pub active_sessions: u64,
     pub last_event: Option<AccountEvent>,
+    pub is_suspended: bool,
+}
+
+/// An account's open staff suspension (`planning/admin-controls.md` section 4); its reason is in
+/// the operator reason store under `operation`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Suspension {
+    pub operation: df_types::OperationId,
+    pub suspended_at_ms: u64,
+    pub suspended_by: AccountId,
+}
+
+/// What `suspend_account` did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SuspendOutcome {
+    /// Suspended now, with this many sessions revoked.
+    Suspended {
+        revoked: u64,
+    },
+    /// This operation suspended it before (a retry).
+    Replayed,
+    /// Another suspension is already open.
+    AlreadySuspended,
+    NoAccount,
+}
+
+/// What `unsuspend_account` did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnsuspendOutcome {
+    Unsuspended,
+    /// This operation ended it before (a retry).
+    Replayed,
+    /// The named suspension is not the open one (ended, or a newer one is open).
+    NotOpen,
 }
 
 #[cfg(test)]

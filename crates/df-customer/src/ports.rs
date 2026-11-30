@@ -370,6 +370,33 @@ pub trait AccountStore: Send + Sync + 'static {
     ) -> impl Future<Output = StoreResult<PurgeCounts>> + Send;
 
     fn summary(&self, recent: u32) -> impl Future<Output = StoreResult<AccountsSummary>> + Send;
+
+    /// Staff suspension (`planning/admin-controls.md` section 4): under the account row lock,
+    /// opens a suspension row keyed by `operation` and revokes every session, in one transaction.
+    fn suspend_account(
+        &self,
+        account: AccountId,
+        operation: df_types::OperationId,
+        by: AccountId,
+        now_ms: u64,
+    ) -> impl Future<Output = StoreResult<crate::SuspendOutcome>> + Send;
+
+    /// Ends the open suspension `suspension` (its operation id), recording `operation` and `by`.
+    /// Revoked sessions do not come back.
+    fn unsuspend_account(
+        &self,
+        account: AccountId,
+        suspension: df_types::OperationId,
+        operation: df_types::OperationId,
+        by: AccountId,
+        now_ms: u64,
+    ) -> impl Future<Output = StoreResult<crate::UnsuspendOutcome>> + Send;
+
+    /// The account's open suspension, if any.
+    fn suspension(
+        &self,
+        account: AccountId,
+    ) -> impl Future<Output = StoreResult<Option<crate::Suspension>>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

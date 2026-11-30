@@ -87,6 +87,10 @@ pub enum ServiceError {
     InvalidRecord,
     /// The random source failed; nothing was issued.
     RandomUnavailable,
+    /// Staff suspended the account (`planning/admin-controls.md` section 4): no session is
+    /// issued and a closing account is not reopened. Only told to someone who proved who they
+    /// are (right password or the identity provider).
+    Suspended,
 }
 
 impl From<StoreError> for ServiceError {
@@ -122,6 +126,7 @@ impl ServiceError {
             Self::Busy => "busy",
             Self::InvalidRecord => "invalid_record",
             Self::RandomUnavailable => "random_unavailable",
+            Self::Suspended => "suspended",
         }
     }
 }

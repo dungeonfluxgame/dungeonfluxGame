@@ -102,6 +102,16 @@ struct State {
     receipts: HashMap<(&'static str, [u8; 32], [u8; 16]), ReceiptRow>,
     campaigns: Vec<SeededCampaign>,
     proposals: Vec<SeededProposal>,
+    suspensions: Vec<SuspensionRow>,
+}
+
+/// One staff suspension row (`planning/admin-controls.md` section 4).
+#[derive(Clone)]
+struct SuspensionRow {
+    account: AccountId,
+    open: crate::Suspension,
+    /// When it ended: the ending operation.
+    ended_by: Option<df_types::OperationId>,
 }
 
 /// A campaign the memory store's closure model knows (what the campaign owner's participant
@@ -420,6 +430,7 @@ impl AccountStore for MemoryAccountStore {
                 password_hash: Some(account.password_hash),
                 created_at_ms: account.created_at_ms,
                 delete_after_ms: None,
+                is_suspended: false,
             },
         );
         state.tokens.insert(
@@ -482,6 +493,7 @@ impl AccountStore for MemoryAccountStore {
                 password_hash: None,
                 created_at_ms: account.created_at_ms,
                 delete_after_ms: None,
+                is_suspended: false,
             },
         );
         state.event(
@@ -1391,6 +1403,7 @@ impl AccountStore for MemoryAccountStore {
                 email: account.email.clone(),
                 status: account.status,
                 is_verified: account.is_verified,
+                is_suspended: account.is_suspended,
                 active_sessions: state
                     .sessions
                     .values()
@@ -1403,6 +1416,84 @@ impl AccountStore for MemoryAccountStore {
             })
             .collect();
         Ok(summary)
+    }
+
+    async fn suspend_account(
+        &self,
+        account: AccountId,
+        operation: df_types::OperationId,
+        by: AccountId,
+        now_ms: u64,
+    ) -> StoreResult<crate::SuspendOutcome> {
+        let mut state = self.state();
+        if !state.accounts.contains_key(&account) {
+            return Ok(crate::SuspendOutcome::NoAccount);
+        }
+        if state
+            .suspensions
+            .iter()
+            .any(|row| row.open.operation == operation)
+        {
+            return Ok(crate::SuspendOutcome::Replayed);
+        }
+        if state
+            .suspensions
+            .iter()
+            .any(|row| row.account == account && row.ended_by.is_none())
+        {
+            return Ok(crate::SuspendOutcome::AlreadySuspended);
+        }
+        state.suspensions.push(SuspensionRow {
+            account,
+            open: crate::Suspension {
+                operation,
+                suspended_at_ms: now_ms,
+                suspended_by: by,
+            },
+            ended_by: None,
+        });
+        if let Some(record) = state.accounts.get_mut(&account) {
+            record.is_suspended = true;
+        }
+        let revoked = state.revoke(account, RevokeScope::All, now_ms);
+        Ok(crate::SuspendOutcome::Suspended { revoked })
+    }
+
+    async fn unsuspend_account(
+        &self,
+        account: AccountId,
+        suspension: df_types::OperationId,
+        operation: df_types::OperationId,
+        _by: AccountId,
+        _now_ms: u64,
+    ) -> StoreResult<crate::UnsuspendOutcome> {
+        let mut state = self.state();
+        if state
+            .suspensions
+            .iter()
+            .any(|row| row.ended_by == Some(operation))
+        {
+            return Ok(crate::UnsuspendOutcome::Replayed);
+        }
+        let Some(row) = state.suspensions.iter_mut().find(|row| {
+            row.account == account && row.open.operation == suspension && row.ended_by.is_none()
+        }) else {
+            return Ok(crate::UnsuspendOutcome::NotOpen);
+        };
+        row.ended_by = Some(operation);
+        if let Some(record) = state.accounts.get_mut(&account) {
+            record.is_suspended = false;
+        }
+        Ok(crate::UnsuspendOutcome::Unsuspended)
+    }
+
+    async fn suspension(&self, account: AccountId) -> StoreResult<Option<crate::Suspension>> {
+        Ok(self
+            .state()
+            .suspensions
+            .iter()
+            .find(|row| row.account == account && row.ended_by.is_none())
+            .map(|row| row.open))
     }
 }
 
