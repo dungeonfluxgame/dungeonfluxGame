@@ -125,6 +125,25 @@ pub const PLAY_CREATION_REOPEN: &str = "/play/creation/reopen";
 /// not in an address, not in a log.
 pub const SEAT_KEY_HEADER: &str = "x-df-seat-key";
 
+/// The TV page (GET): the playground page in its TV role (`role::PageRole::Tv`), only the shared
+/// screen. A placed host opens it from the portal's link `TV?k=<display boot token>`.
+pub const TV: &str = "/tv";
+/// The TV's frame long poll (GET, with the query of `FRAME`): the shared screen's frame, given
+/// only with the display credential (`DISPLAY_HEADER`) on a placed host.
+pub const DISPLAY_FRAME: &str = "/tv/frame";
+/// The header that carries the TV's display credential on every request it makes, and in which
+/// a placed host hands back the credential renewed (a sliding lifetime). Never in an address.
+pub const DISPLAY_HEADER: &str = "x-df-display";
+/// The `name` of the `<meta>` a placed host's `TV` page carries the display credential in, once,
+/// when it redeemed the boot token of the address.
+pub const DISPLAY_META: &str = "df-display";
+/// The header that carries the link a phone was opened with (a join token or a seat grant, the
+/// `LINK_QUERY_KEY` of its address) on the entry routes (`PLAY_ROOM`, `PLAY_HELLO`, `PLAY_JOIN`,
+/// `PLAY_JOIN_CODE`, `PLAY_JOIN_STATUS`). Never in an address after the page read it.
+pub const LINK_HEADER: &str = "x-df-link";
+/// The query key of the token in a link the portal hands out (`/tv?k=`, `/play?k=&code=`).
+pub const LINK_QUERY_KEY: &str = "k";
+
 /// The query parameter of `FRAME` that names the last frame already seen.
 pub const FRAME_AFTER_PARAMETER: &str = "after";
 /// The query parameter of `FRAME` that names the run of the host the last frame came from.

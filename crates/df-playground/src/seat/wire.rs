@@ -559,6 +559,21 @@ pub enum SeatAction {
 }
 
 impl SeatAction {
+    /// Whether the action spends or gives up something (a purchase, using or dropping a thing):
+    /// the phone must be able to keep its `said` before it sends one, or a lost answer and a
+    /// reload could do it twice.
+    pub fn spends(&self) -> bool {
+        use crate::pages::wire::BagAct;
+        matches!(
+            self,
+            Self::Buy { .. }
+                | Self::Bag {
+                    bag: BagAct::Use { .. } | BagAct::Drop { .. },
+                    ..
+                }
+        )
+    }
+
     /// The phone's id for the action.
     pub fn said(&self) -> u64 {
         match self {

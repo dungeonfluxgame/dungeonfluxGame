@@ -24,8 +24,15 @@ use crate::database::{Connection, DatabaseError};
 
 /// Where the directory lives: a PostgreSQL connection string (`host=... port=... user=...
 /// dbname=...`). Our own type, so callers never name the database library's.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct DirectoryTarget(String);
+
+impl std::fmt::Debug for DirectoryTarget {
+    /// The connection string can carry a password: it is never printed.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DirectoryTarget(redacted)")
+    }
+}
 
 impl DirectoryTarget {
     /// Wraps a connection string; it is parsed when the directory opens.
@@ -366,6 +373,8 @@ pub struct PlacementRecord {
     pub desired_seq: i64,
     /// The standing intent.
     pub intent: Option<Intent>,
+    /// The id of the standing intent (the host's `ended` and a retry name it).
+    pub intent_id: Option<OperationId>,
     /// A restart waits for the host to be gone.
     pub restart_pending: bool,
     /// The claimed owner fence `(recovery_epoch, claim_seq)`, once claimed.
@@ -632,6 +641,9 @@ pub struct TableView {
     pub funding: Option<FundingState>,
     /// The newest Start decision's state.
     pub decision: Option<DecisionState>,
+    /// The queue entry cannot ask for its lobby reservation (its funding command list is full)
+    /// and is skipped by promotion until the list has room.
+    pub queue_blocked: bool,
     /// Why that decision was aborted.
     pub decision_reason: Option<AbortReason>,
 }
@@ -1223,6 +1235,11 @@ impl TablePlacementDirectory {
                         "none" => None,
                         key => Some(Intent::try_from(key)?),
                     },
+                    intent_id: get::<Option<Vec<u8>>>(row, "out_intent_id")?
+                        .map(|bytes| {
+                            OperationId::from_bytes(&bytes).map_err(|_| DirectoryError::Unexpected)
+                        })
+                        .transpose()?,
                     restart_pending: get(row, "out_restart_pending")?,
                     fence: match fence {
                         (Some(recovery_epoch), Some(claim_seq)) => {
@@ -1655,6 +1672,7 @@ impl TablePlacementDirectory {
                 .as_deref()
                 .map(AbortReason::try_from)
                 .transpose()?,
+            queue_blocked: get(&row, "out_queue_blocked")?,
         }))
     }
 }

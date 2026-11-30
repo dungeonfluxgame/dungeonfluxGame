@@ -568,12 +568,14 @@ pub enum PagesErrorKind {
     StoreUnconfirmed,
     /// The table once did this and no longer keeps its answer (the tap is too old to repeat).
     OperationExpired,
+    /// The phone could not keep a purchase's id safe (its storage failed), so it was not sent.
+    NotKept,
     Seat(SeatErrorKind),
 }
 
 impl PagesErrorKind {
     /// The pages routes' own kinds (a seat refusal is `SeatErrorKind`'s).
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Memory,
         Self::UnknownLine,
         Self::NothingShown,
@@ -598,6 +600,7 @@ impl PagesErrorKind {
         Self::StoreUnavailable,
         Self::StoreUnconfirmed,
         Self::OperationExpired,
+        Self::NotKept,
     ];
 
     pub fn key(self) -> &'static str {
@@ -626,6 +629,7 @@ impl PagesErrorKind {
             Self::StoreUnavailable => "store_unavailable",
             Self::StoreUnconfirmed => "store_unconfirmed",
             Self::OperationExpired => "operation_expired",
+            Self::NotKept => "not_kept",
             Self::Seat(kind) => kind.key(),
         }
     }
@@ -659,6 +663,7 @@ impl PagesErrorKind {
             Self::StoreUnavailable => "The table couldn't save that just now. Nothing changed: try again in a moment.",
             Self::StoreUnconfirmed => "We couldn't confirm that went through. Check your bag before you try again.",
             Self::OperationExpired => "That tap is too old to repeat. Check your bag, then try again.",
+            Self::NotKept => "Your device can't keep this purchase safe. Try again.",
             Self::Seat(kind) => kind.player_words(),
         }
     }

@@ -306,6 +306,10 @@ pub(crate) struct WorldDocument {
     pub(crate) operations: Arc<BTreeMap<String, AppliedOperation>>,
     /// The ids the window forgot (digest, and the place in the order the receipt had).
     pub(crate) forgotten: Arc<BTreeMap<String, u64>>,
+    /// What scopes the names of this campaign's gallery pictures in the media library (made when
+    /// its first sheet is kept), so two campaigns that share a media root never share a picture
+    /// file, and one never removes the other's.
+    pub(crate) gallery_scope: String,
     /// The highest order of the keys whose receipts were dropped: a key issued at or below it is
     /// older than something the world forgot, so it is never applied (the low-water mark).
     pub(crate) evicted_through: u64,
@@ -400,6 +404,9 @@ enum Write {
     Name {
         name: String,
     },
+    GalleryScope {
+        put: String,
+    },
     Operation {
         id: String,
         request: String,
@@ -439,6 +446,14 @@ impl WorldDelta {
             name: name.to_owned(),
             expect: expect.map(Box::new),
             put: Box::new(put),
+        })
+    }
+
+    /// Names the campaign's gallery pictures (`WorldDocument::gallery_scope`): set once, a repeat of
+    /// the same scope is nothing and another is a conflict.
+    pub(crate) fn gallery_scope(scope: &str) -> Self {
+        Self::of(Write::GalleryScope {
+            put: scope.to_owned(),
         })
     }
 
@@ -548,6 +563,16 @@ impl WorldDocument {
                     return Ok(());
                 }
                 Arc::make_mut(&mut self.memory).insert(owner.clone(), (**put).clone());
+                self.changed(MEMORY);
+            }
+            Write::GalleryScope { put } => {
+                if self.gallery_scope == *put {
+                    return Ok(());
+                }
+                if !self.gallery_scope.is_empty() || put.is_empty() {
+                    return conflict(WorldPart::Galleries);
+                }
+                self.gallery_scope.clone_from(put);
                 self.changed(MEMORY);
             }
             Write::Sidecar { name, expect, put } => {
@@ -743,6 +768,8 @@ struct MemoryWire {
     books: BTreeMap<String, MemoryBook>,
     index: Vec<MemorySummary>,
     galleries: BTreeMap<String, GallerySidecar>,
+    #[serde(default)]
+    gallery_scope: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -805,6 +832,7 @@ impl WorldDocument {
                 books: (*self.memory).clone(),
                 index: self.memory.values().map(MemoryBook::summary).collect(),
                 galleries: (*self.galleries).clone(),
+                gallery_scope: self.gallery_scope.clone(),
             }),
             NAMES => encoded(&NamesWire {
                 schema: DOCUMENT_SCHEMA,
@@ -919,6 +947,7 @@ impl WorldDocument {
             inventories: Arc::new(inventories.owners),
             memory: Arc::new(memory.books),
             galleries: Arc::new(memory.galleries),
+            gallery_scope: memory.gallery_scope,
             operations: Arc::new(inventories.operations),
             forgotten: Arc::new(inventories.forgotten),
             evicted_through: inventories.evicted_through,

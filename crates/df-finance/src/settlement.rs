@@ -906,9 +906,11 @@ impl<F: FencePort, M: MediaPort, S: MemberPort> FinanceService<F, M, S> {
 /// Attributes cash already in the journal that no refund's own chain books to the refunds whose
 /// still unbooked cash is `needs` (in `ids` order): a refund this ledger paid (`paid`, by
 /// processor refund id) to that id; then each earlier amount (`earlier`, oldest first) to the one
-/// refund it can only be: the one whose unbooked cash equals it, else the one whose unbooked cash
-/// exceeds it. An amount that matches no refund, or two, is unattributed. Returns which refunds an
-/// older build booked and the unattributed cash; `needs` falls by what is attributed.
+/// refund it can only be: the only one whose unbooked cash is at least that amount. An amount is
+/// never an identity: when two refunds could hold it (one grown since, another of the same size),
+/// or none can, it is unattributed, and the settlement books what is unbooked on the legacy
+/// review instead of guessing. Returns which refunds an older build booked and the unattributed
+/// cash; `needs` falls by what is attributed.
 fn attribute_earlier_cash(
     ids: &[&str],
     needs: &mut [u64],
@@ -930,22 +932,16 @@ fn attribute_earlier_cash(
     amounts.extend_from_slice(earlier);
     let mut older_booked = vec![false; needs.len()];
     for amount in amounts {
-        let exact: Vec<usize> = (0..needs.len())
-            .filter(|index| needs[*index] == amount)
+        let could_be: Vec<usize> = (0..needs.len())
+            .filter(|index| needs[*index] >= amount)
             .collect();
-        let larger: Vec<usize> = (0..needs.len())
-            .filter(|index| needs[*index] > amount)
-            .collect();
-        let only = match (exact.as_slice(), larger.as_slice()) {
-            ([index], _) | ([], [index]) => Some(*index),
-            _ => None,
-        };
-        match only {
-            Some(index) => {
+        match could_be.as_slice() {
+            [index] => {
+                let index = *index;
                 needs[index] -= amount;
                 older_booked[index] = true;
             }
-            None => unattributed = unattributed.saturating_add(amount),
+            _ => unattributed = unattributed.saturating_add(amount),
         }
     }
     (older_booked, unattributed)
@@ -977,6 +973,18 @@ mod attribution_tests {
         let mut needs = [3, 4];
         let (_, unattributed) = attribute_earlier_cash(&["re_a", "re_b"], &mut needs, &[], &[7]);
         assert_eq!((needs, unattributed), ([3, 4], 7));
+    }
+
+    #[test]
+    fn an_equal_amount_is_no_identity_when_the_older_refund_has_grown_since() {
+        // re_z was booked at $12 and has grown to $14; re_a arrives at $12: either could hold it.
+        let mut needs = [12, 14];
+        let (older, unattributed) =
+            attribute_earlier_cash(&["re_a", "re_z"], &mut needs, &[], &[12]);
+        assert_eq!(
+            (needs, older, unattributed),
+            ([12, 14], vec![false, false], 12)
+        );
     }
 
     #[test]

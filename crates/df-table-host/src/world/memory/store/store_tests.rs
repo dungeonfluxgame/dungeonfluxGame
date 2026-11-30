@@ -42,7 +42,7 @@ fn a_sheet_is_kept_with_its_counter_in_one_change_after_its_picture_is_stored() 
         Some(1),
         None,
         sidecar("gallery-danny-1.png"),
-        None,
+        (None, None),
     )
     .expect("kept");
 
@@ -60,7 +60,7 @@ fn a_number_taken_meanwhile_or_a_sidecar_replaced_meanwhile_keeps_nothing() {
         Some(1),
         None,
         sidecar("gallery-danny-1.png"),
-        None,
+        (None, None),
     )
     .expect("kept");
     let before = book.snapshot();
@@ -72,7 +72,7 @@ fn a_number_taken_meanwhile_or_a_sidecar_replaced_meanwhile_keeps_nothing() {
         Some(1),
         None,
         sidecar("other.png"),
-        None,
+        (None, None),
     );
     // A sheet named by its maker, planned when the name was free, kept after another took it.
     let stale_name = keep_gallery(
@@ -81,7 +81,7 @@ fn a_number_taken_meanwhile_or_a_sidecar_replaced_meanwhile_keeps_nothing() {
         None,
         None,
         sidecar("other.png"),
-        None,
+        (None, None),
     );
 
     assert_eq!(same_number, Err(conflict()));

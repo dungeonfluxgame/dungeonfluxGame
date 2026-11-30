@@ -1636,3 +1636,24 @@ async fn two_identical_composes_at_once_make_one_sheet_and_both_answer_it() {
     assert_eq!(world.galleries.len(), 1, "one sheet was made");
     assert_eq!(world.memory["danny"].galleries, 1, "one number was taken");
 }
+
+#[tokio::test]
+async fn two_identical_captures_at_once_keep_one_memory_and_log_one_creation() {
+    let host = host().await;
+    picture_in(&host, "a.png", [1, 1, 1]);
+    let body = json!({"owner": "danny", "kind": "scene", "picture": "a.png", "title": "the bridge",
+        "operation": "capture-race"});
+
+    let (first, second) = tokio::join!(
+        post::<_, Put>(&host, path::MEMORY_CAPTURE, body.clone()),
+        post::<_, Put>(&host, path::MEMORY_CAPTURE, body.clone()),
+    );
+
+    assert_eq!(done(first), done(second), "both answer the first result");
+    assert_eq!(listing(&host, "danny", "").await.memories.len(), 1);
+    let created = lines(&host)
+        .iter()
+        .filter(|line| line.starts_with("WORLD memory_put"))
+        .count();
+    assert_eq!(created, 1, "one creation is logged");
+}

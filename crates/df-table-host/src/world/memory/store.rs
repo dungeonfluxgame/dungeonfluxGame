@@ -71,19 +71,21 @@ pub(super) fn transact<T>(
 /// `transact` for a change the caller may send again: `operation` names it. An id the world has
 /// applied (for this request) answers its first result and changes nothing; another request under
 /// the same id is `OperationReused`; a new one is recorded in the same committed change as what it
-/// did.
+/// did. Answers whether the change was a repeat (answered from its receipt, so nothing changed now).
 pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
     book: &WorldBook,
     operation: &OperationKey,
     owner: &str,
     change: impl FnOnce(Option<MemoryBook>) -> Result<(MemoryBook, T), MemoryError>,
-) -> Result<T, MemoryError> {
+) -> Result<(T, bool), MemoryError> {
     let _writing = MEMORY_WRITES.lock();
     match book.snapshot().replay(operation) {
         Replay::Done(result) => {
-            return serde_json::from_value(result.clone()).map_err(|_| MemoryError::NotSaved {
-                cause: WorldCommitError::Rejected,
-            });
+            return serde_json::from_value(result.clone())
+                .map(|value| (value, true))
+                .map_err(|_| MemoryError::NotSaved {
+                    cause: WorldCommitError::Rejected,
+                });
         }
         Replay::Reused => return Err(MemoryError::OperationReused),
         Replay::Expired => return Err(MemoryError::OperationExpired),
@@ -98,7 +100,7 @@ pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
         .then(WorldDelta::operation(operation, result));
     book.commit(delta)
         .map_err(|cause| MemoryError::NotSaved { cause })?;
-    Ok(value)
+    Ok((value, false))
 }
 
 /// What the world answered the request named `key` when it applied it, none when it has not (and
@@ -131,10 +133,13 @@ pub(super) fn keep_gallery(
     auto_number: Option<u64>,
     sidecar_before: Option<GallerySidecar>,
     sidecar: GallerySidecar,
-    operation: Option<(&OperationKey, serde_json::Value)>,
+    (operation, scope): (Option<(&OperationKey, serde_json::Value)>, Option<&str>),
 ) -> Result<(), MemoryError> {
     let _writing = MEMORY_WRITES.lock();
     let mut delta = WorldDelta::sidecar(name, sidecar_before, sidecar);
+    if let Some(scope) = scope {
+        delta = delta.then(WorldDelta::gallery_scope(scope));
+    }
     if let Some((key, result)) = operation {
         delta = delta.then(WorldDelta::operation(key, result));
     }

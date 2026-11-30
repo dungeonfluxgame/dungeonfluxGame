@@ -20,6 +20,10 @@ use self::wire::{
     SeatErrorKind, SeatIntentReply, SeatView,
 };
 
+/// The phone could not keep a spending action's id where a reload finds it, so it was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotKept;
+
 /// The seat actions sent whose fate is not known yet: on their way, or sent again until the host
 /// answers (a phone whose link is down keeps them). The same action tapped again goes with the
 /// `said` id it already has, so the host does it once (its answer to a repeat is the first one's).
@@ -43,6 +47,29 @@ impl Unsettled {
         let sent = action.with_said(fresh);
         self.actions.push(sent.clone());
         sent
+    }
+
+    /// [`Unsettled::take_up`] for an action that spends something: it is sent only when `keep`
+    /// (which writes the unsettled actions, as JSON, where a reload finds them) says they are kept.
+    /// When they cannot be, nothing is sent and nothing is left waiting, so a purchase never goes
+    /// out with no record of it that survives a lost answer.
+    pub fn take_up_kept(
+        &mut self,
+        action: &SeatAction,
+        fresh: u64,
+        keep: impl FnOnce(&str) -> bool,
+    ) -> Result<SeatAction, NotKept> {
+        if !action.spends() {
+            return Ok(self.take_up(action, fresh));
+        }
+        let before = self.clone();
+        let sent = self.take_up(action, fresh);
+        if keep(&self.to_json()) {
+            Ok(sent)
+        } else {
+            *self = before;
+            Err(NotKept)
+        }
     }
 
     /// The unsettled actions as the phone keeps them in its session storage, so a reload sends the

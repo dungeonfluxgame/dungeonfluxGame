@@ -154,7 +154,7 @@ pub(super) fn capture(
     paths: &Paths,
     operation: &OperationKey,
     request: CaptureRequest,
-) -> Result<Put, MemoryError> {
+) -> Result<(Put, bool), MemoryError> {
     check_owner(&request.owner)?;
     check_kind(&request.kind)?;
     check_picture_name(&request.picture)?;
@@ -248,6 +248,13 @@ pub(super) fn references(
     Ok(references_for(&chosen, request.budget))
 }
 
+/// The file a sheet's picture is stored in: its name, and a digest of the campaign's scope and the
+/// picture's bytes. Two campaigns sharing a media root never name one file, whatever they compose.
+pub(super) fn gallery_picture_name(scope: &str, name: &str, png: &[u8]) -> String {
+    let digest = crate::engine::commit::Digest::of(&[scope.as_bytes(), png].concat()).to_string();
+    format!("{name}-{}.png", &digest[..16])
+}
+
 /// A gallery sheet made but not yet in the media library.
 pub(super) struct Prepared {
     pub owner: String,
@@ -267,6 +274,8 @@ pub(super) struct Prepared {
     pub sidecar_before: Option<GallerySidecar>,
     /// What names the compose to the world, kept in the same change as the sheet.
     pub operation: Option<OperationKey>,
+    /// The campaign's gallery scope when this sheet is its first (kept in the same change).
+    pub new_scope: Option<String>,
 }
 
 impl Prepared {
@@ -353,8 +362,16 @@ pub(super) fn prepare_compose(
         }
     };
     let sidecar_before = paths.memory.snapshot().galleries.get(&name).cloned();
-    let digest = crate::engine::commit::Digest::of(&gallery.png).to_string();
-    let picture = format!("{name}-{}.png", &digest[..16]);
+    // The picture's file is named by the campaign's own scope and the sheet's bytes: no other
+    // campaign sharing the media root can name, replace or remove it.
+    let snapshot = paths.memory.snapshot();
+    let (scope, new_scope) = if snapshot.gallery_scope.is_empty() {
+        let made = format!("{:032x}", crate::engine::fresh_id::random_u128());
+        (made.clone(), Some(made))
+    } else {
+        (snapshot.gallery_scope.clone(), None)
+    };
+    let picture = gallery_picture_name(&scope, &name, &gallery.png);
     Ok(Prepared {
         owner: request.owner.clone(),
         name,
@@ -370,6 +387,7 @@ pub(super) fn prepare_compose(
         auto_number,
         sidecar_before,
         operation,
+        new_scope,
     })
 }
 
@@ -389,10 +407,14 @@ fn keep_members(book: &WorldBook, prepared: &Prepared) -> Result<(), MemoryError
             columns: prepared.columns,
             rows: prepared.rows,
         },
-        prepared
-            .operation
-            .as_ref()
-            .and_then(|key| serde_json::to_value(prepared.composed()).ok().map(|value| (key, value))),
+        (
+            prepared.operation.as_ref().and_then(|key| {
+                serde_json::to_value(prepared.composed())
+                    .ok()
+                    .map(|value| (key, value))
+            }),
+            prepared.new_scope.as_deref(),
+        ),
     )
 }
 

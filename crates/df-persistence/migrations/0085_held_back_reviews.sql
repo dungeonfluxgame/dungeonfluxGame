@@ -7,6 +7,8 @@
 --     dispute's settlement (HB11);
 --   * cash a correction cannot account for is booked in its own `dispute_recovery` entry, and the
 --     unbooked review it raises is no more than that entry's recovered loss (HB12);
+--   * a round-4 correction that reopened a review its dispute never settled is moved to the review
+--     that dispute did settle (by `dispute_ref` and the settlement rows, never by order);
 --   * every lot whose reviews do not balance (held-back credit a 0077-era build consumed in dispute
 --     losses without settling a review) is repaired by one journaled `held_back_reviews_repaired`
 --     event: several losses on one review fold into one update of it, with one system resolution
@@ -393,6 +395,114 @@ BEGIN
         'event_id', encode(substr(sha256(convert_to('df.review.merge.event', 'UTF8') || p_lot), 1, 16), 'hex'),
         'event_kind', 'held_back_reviews_repaired', 'payload_schema', 1, 'entries', '[]'::jsonb,
         'changes', v_changes));
+    DELETE FROM finance.authority_mark WHERE txid = txid_current() AND authority = 'upgrade_0085';
+END $$;
+
+-- A round-4 correction reopened whichever resolved review it met first, so its reopening may sit
+-- on a review its own dispute never settled (what the dispute settled there, after the names above,
+-- is below zero) while the review that dispute did settle stays resolved. Each such reopening is
+-- moved to the reviews its dispute still holds settlements on, never by key order alone: the review
+-- it sat on is settled again for the dispute (`dispute_lost`) and the dispute's own review is
+-- reopened (`dispute_corrected`), in one journaled `held_back_reviews_repaired` event per lot, one
+-- update per review. The lot's balance does not change. A reopening no settlement of its dispute
+-- stands for stays where it is: it is open money either way.
+CREATE OR REPLACE FUNCTION finance.rebind_round_4_corrections(p_cause bytea, p_lot bytea) RETURNS void
+LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, finance, pg_temp AS $$
+DECLARE
+    d record;
+    neg record;
+    pos record;
+    v_state jsonb := '{}'::jsonb;
+    v_used jsonb := '{}'::jsonb;
+    v_rows jsonb := '[]'::jsonb;
+    v_changes jsonb := '[]'::jsonb;
+    v_left bigint;
+    v_take bigint;
+    v_neg_key text;
+    v_pos_key text;
+    v_neg_short bigint;
+    v_neg_resolved bigint;
+    v_pos_short bigint;
+    v_pos_resolved bigint;
+    v_pos_used bigint;
+    v_review finance.account_review%ROWTYPE;
+    m record;
+    v_now bigint := finance.now_ms();
+BEGIN
+    FOR d IN SELECT DISTINCT r.dispute_ref FROM finance.account_review_resolution r
+               JOIN finance.account_review rv ON rv.processor = r.processor AND rv.refund_ref = r.refund_ref
+              WHERE rv.lot_id = p_lot AND r.dispute_ref IS NOT NULL ORDER BY 1 LOOP
+        FOR neg IN SELECT rv.processor, rv.refund_ref, rv.shortfall_micro_dollars, rv.resolved_micro_dollars,
+                          -finance.review_settled_by(rv.processor, rv.refund_ref, d.dispute_ref) AS over
+                     FROM finance.account_review rv
+                    WHERE rv.lot_id = p_lot AND rv.reason = 'external_refund_over_available'
+                      AND finance.review_settled_by(rv.processor, rv.refund_ref, d.dispute_ref) < 0
+                    ORDER BY rv.processor, rv.refund_ref LOOP
+            v_left := neg.over;
+            v_neg_key := neg.processor || '|' || neg.refund_ref;
+            FOR pos IN SELECT rv.processor, rv.refund_ref, rv.shortfall_micro_dollars, rv.resolved_micro_dollars,
+                              finance.review_settled_by(rv.processor, rv.refund_ref, d.dispute_ref) AS held
+                         FROM finance.account_review rv
+                        WHERE rv.lot_id = p_lot AND rv.reason = 'external_refund_over_available'
+                          AND finance.review_settled_by(rv.processor, rv.refund_ref, d.dispute_ref) > 0
+                        ORDER BY rv.processor, rv.refund_ref LOOP
+                EXIT WHEN v_left = 0;
+                v_pos_key := pos.processor || '|' || pos.refund_ref;
+                v_neg_short := coalesce((v_state -> v_neg_key ->> 'shortfall')::bigint, neg.shortfall_micro_dollars);
+                v_neg_resolved := coalesce((v_state -> v_neg_key ->> 'resolved')::bigint, neg.resolved_micro_dollars);
+                v_pos_short := coalesce((v_state -> v_pos_key ->> 'shortfall')::bigint, pos.shortfall_micro_dollars);
+                v_pos_resolved := coalesce((v_state -> v_pos_key ->> 'resolved')::bigint, pos.resolved_micro_dollars);
+                v_pos_used := coalesce((v_used ->> (d.dispute_ref || '|' || v_pos_key))::bigint, 0);
+                v_take := least(v_left, pos.held - v_pos_used, v_pos_resolved, v_neg_short - v_neg_resolved);
+                CONTINUE WHEN v_take <= 0;
+                v_left := v_left - v_take;
+                v_used := v_used || jsonb_build_object(d.dispute_ref || '|' || v_pos_key, v_pos_used + v_take);
+                v_state := v_state
+                    || jsonb_build_object(v_neg_key, jsonb_build_object('processor', neg.processor,
+                           'refund_ref', neg.refund_ref, 'shortfall', v_neg_short, 'resolved', v_neg_resolved + v_take))
+                    || jsonb_build_object(v_pos_key, jsonb_build_object('processor', pos.processor,
+                           'refund_ref', pos.refund_ref, 'shortfall', v_pos_short, 'resolved', v_pos_resolved - v_take));
+                v_rows := v_rows || jsonb_build_array(
+                    jsonb_build_object('kind', 'account_review_resolution_insert', 'row', jsonb_build_object(
+                        'operation_id', '\x' || encode(substr(sha256(convert_to('df.review.rebind.lost|' || d.dispute_ref
+                            || '|' || v_neg_key || '|' || v_pos_key, 'UTF8') || p_cause), 1, 16), 'hex'),
+                        'processor', neg.processor, 'refund_ref', neg.refund_ref, 'actor_kind', 'system',
+                        'reason', 'dispute_lost', 'dispute_ref', d.dispute_ref, 'actor_id', NULL, 'case_ref', NULL,
+                        'approver_id', NULL, 'covered_micro_dollars', v_take, 'released_micro_dollars', 0,
+                        'resolved_at_ms', v_now)),
+                    jsonb_build_object('kind', 'account_review_resolution_insert', 'row', jsonb_build_object(
+                        'operation_id', '\x' || encode(substr(sha256(convert_to('df.review.rebind.corrected|' || d.dispute_ref
+                            || '|' || v_neg_key || '|' || v_pos_key, 'UTF8') || p_cause), 1, 16), 'hex'),
+                        'processor', pos.processor, 'refund_ref', pos.refund_ref, 'actor_kind', 'system',
+                        'reason', 'dispute_corrected', 'dispute_ref', d.dispute_ref, 'actor_id', NULL, 'case_ref', NULL,
+                        'approver_id', NULL, 'covered_micro_dollars', v_take, 'released_micro_dollars', 0,
+                        'resolved_at_ms', v_now)));
+            END LOOP;
+        END LOOP;
+    END LOOP;
+    IF v_rows = '[]'::jsonb THEN
+        RETURN;
+    END IF;
+    FOR m IN SELECT value FROM jsonb_each(v_state) ORDER BY key LOOP
+        SELECT * INTO v_review FROM finance.account_review
+         WHERE processor = m.value ->> 'processor' AND refund_ref = m.value ->> 'refund_ref';
+        PERFORM finance.note_locks('account_review', ARRAY[v_review.processor || '|' || v_review.refund_ref]);
+        v_changes := v_changes || jsonb_build_array(jsonb_build_object('kind', 'account_review_update',
+            'expected_revision', v_review.revision,
+            'row', jsonb_build_object('processor', v_review.processor, 'refund_ref', v_review.refund_ref,
+                'shortfall_micro_dollars', (m.value ->> 'shortfall')::bigint,
+                'resolved_micro_dollars', (m.value ->> 'resolved')::bigint,
+                'status', CASE WHEN (m.value ->> 'resolved')::bigint = (m.value ->> 'shortfall')::bigint
+                               THEN 'resolved' ELSE 'open' END,
+                'resolved_at_ms', CASE WHEN (m.value ->> 'resolved')::bigint = (m.value ->> 'shortfall')::bigint
+                                       THEN v_now END)));
+    END LOOP;
+    INSERT INTO finance.authority_mark (txid, authority) VALUES (txid_current(), 'upgrade_0085')
+        ON CONFLICT DO NOTHING;
+    PERFORM finance.commit_event(jsonb_build_object(
+        'event_id', encode(substr(sha256(convert_to('df.review.rebind.event', 'UTF8') || p_cause || p_lot), 1, 16), 'hex'),
+        'event_kind', 'held_back_reviews_repaired', 'payload_schema', 1, 'entries', '[]'::jsonb,
+        'changes', v_changes || v_rows));
     DELETE FROM finance.authority_mark WHERE txid = txid_current() AND authority = 'upgrade_0085';
 END $$;
 
@@ -837,6 +947,7 @@ END $$;
 REVOKE EXECUTE ON FUNCTION finance.review_settled_by(text, text, text),
     finance.review_moves(bytea, bytea, text, bigint, text, jsonb),
     finance.repair_review_balance(bytea, bytea, text, text), finance.merge_legacy_reviews(bytea),
+    finance.rebind_round_4_corrections(bytea, bytea),
     finance.repair_legacy_dispute(bytea, jsonb, jsonb), finance.adapt_older_dispute_event(jsonb)
     FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION finance.review_settled_by(text, text, text),
@@ -845,8 +956,9 @@ GRANT EXECUTE ON FUNCTION finance.review_settled_by(text, text, text),
     finance.adapt_older_dispute_event(jsonb)
     TO df_finance_definer;
 
--- The upgrade: repair every lot whose reviews do not balance (each its own journaled event), then
--- merge the per-booking legacy rows into the payment's one review. HB13 holds after each event.
+-- The upgrade: move each round-4 correction to the review its own dispute settled, repair every lot
+-- whose reviews do not balance (each its own journaled event), then merge the per-booking legacy
+-- rows into the payment's one review. HB13 holds after each event.
 DO $$
 DECLARE
     v_lot bytea;
@@ -856,6 +968,8 @@ BEGIN
                      OR EXISTS (SELECT 1 FROM finance.account_review rv WHERE rv.lot_id = l.lot_id)
                      OR EXISTS (SELECT 1 FROM finance.account_key k WHERE k.lot_id = l.lot_id AND k.code = 2160)
                   ORDER BY l.lot_id FOR UPDATE LOOP
+        PERFORM finance.rebind_round_4_corrections(substr(sha256(convert_to('df.upgrade.0085', 'UTF8')), 1, 16),
+                                                   v_lot);
         PERFORM finance.repair_review_balance(substr(sha256(convert_to('df.upgrade.0085', 'UTF8')), 1, 16),
                                               v_lot, NULL, 'upgrade_0085');
     END LOOP;

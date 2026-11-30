@@ -152,17 +152,9 @@ async fn snap(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
             .map_err(|_| MemoryError::OperationRequired)?;
         let paths = paths(&app);
         // A repeat of a capture the world kept answers its first answer (the picture may be gone
-        // since) and is recorded no more than once.
-        let seen = paths.memory.clone();
-        let asked = key.clone();
-        if let Some(put) =
-            run_blocking(move || recorded::<Put>(&seen, &asked), MemoryError::Stopped).await?
-        {
-            return Ok((put, true));
-        }
-        run_blocking(move || capture(&paths, &key, request), MemoryError::Stopped)
-            .await
-            .map(|put| (put, false))
+        // since), and is recorded no more than once: the store says which it was, under its lock,
+        // so two requests at once log one creation.
+        run_blocking(move || capture(&paths, &key, request), MemoryError::Stopped).await
     }
     .await;
     if let Ok((put, false)) = &result {
@@ -206,8 +198,11 @@ async fn attach(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 static COMPOSING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
-    let mut replayed = false;
-    let result = async {
+    // The sheet is made on a task of its own, so a request that goes away (its client closed, its
+    // future dropped) cannot release the compose lock while the picture is still being kept.
+    let worker = Arc::clone(&app);
+    let made = tokio::spawn(async move {
+        let app = worker;
         let request: ComposeRequest = parse_body(&bytes)?;
         let identity = ComposeRequest {
             operation: None,
@@ -236,8 +231,7 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
         )
         .await?
         {
-            replayed = true;
-            return Ok(done);
+            return Ok((done, true));
         }
         let prepared = run_blocking(
             move || prepare_compose(&paths, &identity, Some(key)),
@@ -258,10 +252,11 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
             MemoryError::Stopped,
         )
         .await
-        .map(|prepared| prepared.composed())
-    }
-    .await;
-    if let (Ok(composed), false) = (&result, replayed) {
+        .map(|prepared| (prepared.composed(), false))
+    })
+    .await
+    .unwrap_or(Err(MemoryError::Stopped));
+    if let Ok((composed, false)) = &made {
         app.record_line(format!(
             "WORLD memory_composed owner={} picture={} members={} columns={} rows={}",
             composed.owner,
@@ -271,7 +266,7 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
             composed.rows
         ));
     }
-    answer(&app, "compose", result)
+    answer(&app, "compose", made.map(|(composed, _)| composed))
 }
 
 async fn looked_at(

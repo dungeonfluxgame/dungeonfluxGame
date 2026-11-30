@@ -60,6 +60,11 @@ struct World {
 
 impl World {
     async fn new(cutover: bool) -> Self {
+        Self::open(cutover, false).await
+    }
+
+    /// `before_round_two` leaves migration 0086 out, as a database that ran only 0084 would be.
+    async fn open(cutover: bool, before_round_two: bool) -> Self {
         let mut config: Config = "host=127.0.0.1 port=55911 user=postgres dbname=postgres"
             .parse()
             .unwrap();
@@ -86,7 +91,16 @@ impl World {
         .unwrap();
         drop(accounts);
         let mut admin = Connection::open(&config, &TRANSPORT).await.unwrap();
-        crate::database::migrate(&mut admin).await.unwrap();
+        if before_round_two {
+            let earlier: Vec<(i32, &str)> = crate::database::MIGRATIONS
+                .iter()
+                .copied()
+                .filter(|(number, _)| *number != 86)
+                .collect();
+            crate::database::apply(&mut admin, &earlier).await.unwrap();
+        } else {
+            crate::database::migrate(&mut admin).await.unwrap();
+        }
         let directory = TablePlacementDirectory::open(
             &DirectoryTarget::new(format!(
                 "host=127.0.0.1 port=55911 user=postgres dbname={database}"
@@ -3338,4 +3352,418 @@ async fn the_placer_role_may_execute_exactly_the_listed_functions() {
     expected.sort();
     assert_eq!(granted, expected);
     world.finish().await;
+}
+
+// ---- Round 3 (Sol round 2, `artifacts/tmp/prod/D0/code2-verdict.md`) ----
+
+#[tokio::test]
+async fn the_legacy_placement_waits_for_a_first_hosted_entry_even_with_no_owner_row() {
+    let world = World::new(true).await;
+    let table = world.campaign(1, None).await;
+    let worker = id(0xc0, 1).to_vec();
+    world
+        .sql(
+            "SELECT df_runtime.worker_heartbeat($1, 'legacy-runner', 4)",
+            &[&worker],
+        )
+        .await;
+    assert_eq!(
+        world
+            .count("SELECT count(*) FROM df_runtime.campaign_owners", &[])
+            .await,
+        0,
+        "no owner row exists yet"
+    );
+    let entering = world.placer_connection().await;
+    entering.client.batch_execute("BEGIN").await.unwrap();
+    entering
+        .client
+        .query(
+            "SELECT * FROM df_runtime.table_queue_enter($1, $2, $3, $4, 16, 600, 86400)",
+            &[
+                &world.epoch.get(),
+                &table.session.as_bytes().as_slice(),
+                &operation(1, 1).as_bytes().as_slice(),
+                &table.host_member.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .unwrap();
+    let legacy = Connection::open(&world.config, &TRANSPORT).await.unwrap();
+    let (tenant, campaign, digest) = (
+        table.tenant.clone(),
+        table.campaign.clone(),
+        Sha256::digest([0xc0_u8; 32]).to_vec(),
+    );
+    let placing = tokio::spawn(async move {
+        legacy
+            .client
+            .query(
+                "SELECT * FROM df_runtime.place($1, $2, $3, $4, $5, 120)",
+                &[&tenant, &campaign, &id(0xc0, 2).to_vec(), &worker, &digest],
+            )
+            .await
+            .map(|rows| rows.len())
+    });
+    world.wait_for_lock_waiters(1).await;
+    entering.client.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(placing.await.unwrap().unwrap(), 0);
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn reopening_a_table_cannot_deadlock_with_a_start_that_holds_the_owner() {
+    let world = World::new(true).await;
+    let (table, placed, _) = world.lobby(1).await;
+    // A Start holds the owner share lock and will ask for the session next.
+    let start = Connection::open(&world.config, &TRANSPORT).await.unwrap();
+    start.client.batch_execute("BEGIN").await.unwrap();
+    start
+        .client
+        .query(
+            "SELECT 1 FROM df_runtime.campaign_owners WHERE campaign_id = $1 FOR SHARE",
+            &[&table.campaign],
+        )
+        .await
+        .unwrap();
+    let reopening = world.second_directory().await;
+    let (epoch, session, manager) = (world.epoch, table.session, table.host_member);
+    let reopened = tokio::spawn(async move {
+        reopening
+            .enter(epoch, session, operation(1, 9), manager, limits())
+            .await
+    });
+    world.wait_for_lock_waiters(1).await;
+    // The reopen waits on the owner without holding the session, so the Start gets it.
+    start
+        .client
+        .query(
+            "SELECT 1 FROM df_runtime.table_sessions WHERE session_id = $1 FOR UPDATE",
+            &[&table.session.as_bytes().as_slice()],
+        )
+        .await
+        .unwrap();
+    start.client.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(
+        reopened.await.unwrap().unwrap(),
+        Entry::Placed(placed.placement)
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn upgrading_from_0084_maps_legacy_abort_reasons_before_the_check() {
+    let world = World::open(true, true).await;
+    for (attempt, reason) in [
+        (1_i32, "host_cancelled"),
+        (2, "aborted"),
+        (3, "member_left"),
+    ] {
+        let tag = u8::try_from(attempt).unwrap();
+        world
+            .sql(
+                "INSERT INTO df_runtime.table_start_decisions (session_id, attempt, bound_placement, outbox_id, prepared_digest, grant_id, roster, party_digest, state, reason, created_at) \
+                 VALUES ($1, $2, $3, $3, decode(repeat('ab', 32), 'hex'), $4, ARRAY[$3::bytea], decode(repeat('cd', 32), 'hex'), 'aborted', $5, clock_timestamp())",
+                &[
+                    &id(1, 0x40).to_vec(),
+                    &attempt,
+                    &id(9, tag).to_vec(),
+                    &id(8, tag).to_vec(),
+                    &reason,
+                ],
+            )
+            .await;
+    }
+    let mut admin = Connection::open(&world.config, &TRANSPORT).await.unwrap();
+    crate::database::apply(&mut admin, crate::database::MIGRATIONS)
+        .await
+        .unwrap();
+    let rows = world
+        .admin
+        .client
+        .query(
+            "SELECT reason FROM df_runtime.table_start_decisions ORDER BY attempt",
+            &[],
+        )
+        .await
+        .unwrap();
+    let reasons: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    assert_eq!(reasons, ["host_aborted", "host_aborted", "member_left"]);
+    assert!(
+        world
+            .admin
+            .client
+            .query_one(
+                "SELECT convalidated FROM pg_constraint WHERE conname = 'table_start_decisions_reason_closed'",
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn a_lobby_with_a_full_command_list_is_skipped_and_marked_not_blocking_the_rest() {
+    let world = World::new(true).await;
+    let (stuck, other) = (world.campaign(1, None).await, world.campaign(2, None).await);
+    assert!(matches!(world.enter(&stuck, 1).await, Entry::Queued { .. }));
+    world.fund(stuck.session).await;
+    assert!(matches!(world.enter(&other, 1).await, Entry::Queued { .. }));
+    world.fund(other.session).await;
+    world
+        .sql(
+            "INSERT INTO df_runtime.table_funding_commands (session_id, seq, op, state, created_at, resolved_at) \
+             SELECT $1, n, 'open_lobby_reservation', 'applied', clock_timestamp(), clock_timestamp() FROM generate_series(100, 290) AS n",
+            &[&stuck.session.as_bytes().as_slice()],
+        )
+        .await;
+    world
+        .sql(
+            "UPDATE df_runtime.table_session_funding SET reservation_expires_at = clock_timestamp() - interval '1 second' WHERE session_id = $1",
+            &[&stuck.session.as_bytes().as_slice()],
+        )
+        .await;
+    let placed = world
+        .directory
+        .place(world.epoch, &world.request(1))
+        .await
+        .unwrap()
+        .expect("the entry behind the stuck lobby is placed");
+    assert_eq!(placed.session, other.session);
+    let view = world.view(stuck.session).await;
+    assert!(view.queue_blocked);
+    assert_eq!(view.queue_position, 1);
+    assert!(!world.view(other.session).await.queue_blocked);
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn a_heartbeat_in_flight_wins_over_an_abandon_and_the_window_must_be_positive() {
+    let world = World::new(true).await;
+    let table = world.campaign(1, None).await;
+    assert!(matches!(world.enter(&table, 1).await, Entry::Queued { .. }));
+    world
+        .directory
+        .cancel_queued(world.epoch, table.session)
+        .await
+        .unwrap();
+    world
+        .back_date(
+            "UPDATE df_runtime.table_session_presence SET opened_at = clock_timestamp() - interval '13 hours' WHERE session_id = $1",
+            &table.session,
+        )
+        .await;
+    assert_eq!(
+        world
+            .directory
+            .end_session(
+                world.epoch,
+                table.session,
+                SessionEnd::Abandoned,
+                None,
+                Some(Duration::ZERO)
+            )
+            .await,
+        Err(DirectoryError::Invalid)
+    );
+    let heartbeat = world.placer_connection().await;
+    heartbeat.client.batch_execute("BEGIN").await.unwrap();
+    heartbeat
+        .client
+        .query(
+            "SELECT df_runtime.table_presence($1, $2, true)",
+            &[&world.epoch.get(), &table.session.as_bytes().as_slice()],
+        )
+        .await
+        .unwrap();
+    let ender = world.second_directory().await;
+    let (epoch, session) = (world.epoch, table.session);
+    let abandon = tokio::spawn(async move {
+        ender
+            .end_session(
+                epoch,
+                session,
+                SessionEnd::Abandoned,
+                None,
+                Some(Duration::from_secs(43_200)),
+            )
+            .await
+    });
+    world.wait_for_lock_waiters(1).await;
+    heartbeat.client.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(
+        abandon.await.unwrap().unwrap(),
+        EndAnswer::Refused(EndRefusal::PresenceFresh)
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn a_reservation_with_half_its_life_left_is_renewed_by_a_phone_or_by_ready() {
+    let world = World::new(true).await;
+    let (table, placed, _) = world.lobby(1).await;
+    let session = table.session;
+    // Fresh: nothing to renew.
+    world
+        .directory
+        .presence(world.epoch, session, true)
+        .await
+        .unwrap();
+    assert!(
+        world
+            .directory
+            .next_funding(world.epoch, session)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let soon = "UPDATE df_runtime.table_session_funding SET reservation_expires_at = clock_timestamp() + interval '1 hour' WHERE session_id = $1";
+    world.back_date(soon, &session).await;
+    world
+        .directory
+        .presence(world.epoch, session, false)
+        .await
+        .unwrap();
+    assert!(
+        world
+            .directory
+            .next_funding(world.epoch, session)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    world
+        .directory
+        .presence(world.epoch, session, true)
+        .await
+        .unwrap();
+    world
+        .directory
+        .presence(world.epoch, session, true)
+        .await
+        .unwrap();
+    let command = world.next(session).await;
+    assert_eq!(
+        (command.op, command.ttl_seconds),
+        (FundingOp::OpenLobbyReservation, Some(86_400))
+    );
+    assert_eq!(
+        world
+            .count(
+                "SELECT count(*) FROM df_runtime.table_funding_commands WHERE session_id = $1 AND state = 'pending'",
+                &[&session.as_bytes().as_slice()]
+            )
+            .await,
+        1,
+        "one renewal at a time"
+    );
+    // The directory's expiry moves only when commerce answers.
+    assert_eq!(
+        world
+            .count(
+                "SELECT (reservation_expires_at < clock_timestamp() + interval '2 hours')::int::bigint FROM df_runtime.table_session_funding WHERE session_id = $1",
+                &[&session.as_bytes().as_slice()]
+            )
+            .await,
+        1
+    );
+    world.fund(session).await;
+    assert_eq!(
+        world
+            .count(
+                "SELECT (reservation_expires_at > clock_timestamp() + interval '23 hours')::int::bigint FROM df_runtime.table_session_funding WHERE session_id = $1",
+                &[&session.as_bytes().as_slice()]
+            )
+            .await,
+        1
+    );
+    // `ready` asks too.
+    world.back_date(soon, &session).await;
+    for state in [TableState::Draining, TableState::Ready] {
+        world
+            .directory
+            .advance(world.epoch, placed.placement, state)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        world.next(session).await.op,
+        FundingOp::OpenLobbyReservation
+    );
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn a_takeover_keeps_the_id_of_an_in_flight_drain_and_a_lapsed_placer_cannot_write() {
+    let world = World::new(true).await;
+    let (table, placed, _) = world.lobby(1).await;
+    world
+        .directory
+        .begin_intent(
+            world.epoch,
+            placed.placement,
+            Intent::Restart,
+            operation(1, 5),
+        )
+        .await
+        .unwrap();
+    let (second, _) = world
+        .directory
+        .takeover("placer-a", Duration::from_secs(300))
+        .await
+        .unwrap()
+        .unwrap();
+    let live = world.directory.live(second).await.unwrap();
+    assert_eq!(
+        (live[0].intent, live[0].intent_id, live[0].restart_pending),
+        (Some(Intent::Restart), Some(operation(1, 5)), true)
+    );
+    assert!(
+        world
+            .directory
+            .clear_intent(second, placed.placement, operation(1, 5))
+            .await
+            .unwrap()
+    );
+    // A lease that has lapsed is no authority, and is not renewed.
+    world
+        .sql(
+            "UPDATE df_runtime.table_placer_lease SET lease_until = clock_timestamp() - interval '1 second'",
+            &[],
+        )
+        .await;
+    assert_eq!(
+        world.directory.presence(second, table.session, true).await,
+        Err(DirectoryError::StalePlacer)
+    );
+    assert!(
+        !world
+            .directory
+            .renew_placer(second, Duration::from_secs(300))
+            .await
+            .unwrap()
+    );
+    let (third, _) = world
+        .directory
+        .takeover("placer-a", Duration::from_secs(300))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        world
+            .directory
+            .presence(third, table.session, true)
+            .await
+            .is_ok()
+    );
+    world.finish().await;
+}
+
+#[test]
+fn a_directory_target_never_prints_its_connection_string() {
+    let target = DirectoryTarget::new("host=db user=portal password=hunter2 dbname=x");
+    assert!(!format!("{target:?}").contains("hunter2"));
+    assert!(!format!("{target:#?}").contains("portal"));
 }

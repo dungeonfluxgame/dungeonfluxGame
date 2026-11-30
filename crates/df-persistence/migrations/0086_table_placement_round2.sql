@@ -17,11 +17,32 @@ BEGIN
 END $$;
 
 -- Abort reasons are a closed set (the Rust client decodes every one).
+-- 0084 stored whatever short text the caller gave (and `aborted` for none). Map every value outside
+-- the closed set to `host_aborted`, then add the check unvalidated and validate it.
+UPDATE df_runtime.table_start_decisions
+   SET reason = 'host_aborted'
+ WHERE reason IS NOT NULL
+   AND reason NOT IN ('not_funded', 'party_changed', 'table_closing', 'host_aborted', 'member_left');
 ALTER TABLE df_runtime.table_start_decisions
     ADD CONSTRAINT table_start_decisions_reason_closed CHECK (reason IN ('not_funded',
-        'party_changed', 'table_closing', 'host_aborted', 'member_left'));
+        'party_changed', 'table_closing', 'host_aborted', 'member_left')) NOT VALID;
+ALTER TABLE df_runtime.table_start_decisions VALIDATE CONSTRAINT table_start_decisions_reason_closed;
 
--- 1. The epoch check locks the lease row it validates, until the caller's transaction ends:
+-- A queue entry whose lobby cannot be asked to reserve again (its command list is full) is skipped
+-- by the promotion pass and marked here, so it never stops the entries behind it.
+ALTER TABLE df_runtime.table_placement_queue
+    ADD COLUMN blocked_reason text CHECK (blocked_reason IN ('funding_list_full'));
+
+-- One lock per campaign, taken first by the hosted entry and by the legacy placement and request,
+-- so they serialize even when no owner row exists yet.
+CREATE FUNCTION df_runtime.table_campaign_lock(p_tenant_id bytea, p_campaign_id bytea) RETURNS void
+LANGUAGE sql VOLATILE
+SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT pg_advisory_xact_lock(hashtextextended(encode(p_tenant_id || p_campaign_id, 'hex'), 86))
+$$;
+
+-- 1, 8. The epoch check (an unexpired lease of this epoch) locks the lease row it validates, until the caller's transaction ends:
 -- `table_takeover` (FOR UPDATE on the same row) waits for every writer that passed the check, and a
 -- writer that waits behind a takeover re-reads the row and fails. A stale placer cannot commit.
 CREATE OR REPLACE FUNCTION df_runtime.table_check_epoch(p_epoch bigint) RETURNS void
@@ -29,7 +50,8 @@ LANGUAGE plpgsql VOLATILE
 SET search_path = pg_catalog, df_runtime, pg_temp
 AS $$
 BEGIN
-    PERFORM 1 FROM df_runtime.table_placer_lease l WHERE l.epoch = p_epoch FOR SHARE;
+    PERFORM 1 FROM df_runtime.table_placer_lease l
+     WHERE l.epoch = p_epoch AND l.lease_until > clock_timestamp() FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'stale placer epoch' USING ERRCODE = 'DF010';
     END IF;
@@ -57,8 +79,9 @@ BEGIN
     RETURN v_seq;
 END $$;
 
--- 2. The legacy `place` takes the owner row lock BEFORE it reads the hosted marker, as the hosted
--- entry takes it before it writes the marker: one of them is first, the other sees its commit.
+-- 2. The legacy `place` takes the campaign lock BEFORE it reads the hosted marker, as the hosted
+-- entry takes it before it writes the marker: one of them is first, the other sees its commit,
+-- whether or not an owner row exists. `request_placement` does the same.
 CREATE OR REPLACE FUNCTION df_runtime.place(
     p_tenant_id bytea, p_campaign_id bytea, p_placement_id bytea, p_worker_id bytea,
     p_token_digest bytea, p_placing_lease_seconds integer)
@@ -68,8 +91,7 @@ SET search_path = pg_catalog, df_runtime, df_meta, pg_temp
 AS $$
 BEGIN
     PERFORM df_runtime.require_service();
-    PERFORM 1 FROM df_runtime.campaign_owners o
-     WHERE o.tenant_id = p_tenant_id AND o.campaign_id = p_campaign_id FOR UPDATE;
+    PERFORM df_runtime.table_campaign_lock(p_tenant_id, p_campaign_id);
     IF EXISTS (SELECT 1 FROM df_runtime.table_campaigns t
                 WHERE t.tenant_id = p_tenant_id AND t.campaign_id = p_campaign_id) THEN
         RETURN;
@@ -77,6 +99,28 @@ BEGIN
     RETURN QUERY SELECT * FROM df_runtime.place_table(
         p_tenant_id, p_campaign_id, p_placement_id, p_worker_id, p_token_digest,
         p_placing_lease_seconds);
+END $$;
+
+CREATE OR REPLACE FUNCTION df_runtime.request_placement(p_tenant_id bytea, p_campaign_id bytea)
+RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, df_runtime, df_meta, pg_temp
+AS $$
+BEGIN
+    PERFORM df_runtime.require_service();
+    PERFORM df_runtime.table_campaign_lock(p_tenant_id, p_campaign_id);
+    IF EXISTS (SELECT 1 FROM df_runtime.table_campaigns t
+                WHERE t.tenant_id = p_tenant_id AND t.campaign_id = p_campaign_id) THEN
+        RETURN;
+    END IF;
+    INSERT INTO df_runtime.campaign_owners
+        (tenant_id, campaign_id, recovery_epoch, claim_seq, state, lease_until)
+    VALUES (p_tenant_id, p_campaign_id, df_runtime.current_recovery_epoch(), 0, 'released',
+            '-infinity')
+    ON CONFLICT DO NOTHING;
+    INSERT INTO df_runtime.placement_requests (tenant_id, campaign_id, requested_at)
+    VALUES (p_tenant_id, p_campaign_id, clock_timestamp())
+    ON CONFLICT DO NOTHING;
 END $$;
 
 -- 5. Capacity is decided before the reservation command is appended.
@@ -119,10 +163,22 @@ BEGIN
         RETURN QUERY SELECT 'refused'::text, 'cancelled'::text, 0, NULL::bytea;
         RETURN;
     END IF;
+    PERFORM df_runtime.table_campaign_lock(v_session.tenant_id, v_session.campaign_id);
     PERFORM 1 FROM campaigns.campaign c
      WHERE c.campaign_id = v_session.campaign_id AND c.tenant_id = v_session.tenant_id
        AND c.status = 'active' FOR SHARE;
     v_refusal := CASE WHEN NOT FOUND THEN 'cancelled' END;
+    -- The one lock order: owner, then session, then the rest.
+    IF v_refusal IS NULL THEN
+        INSERT INTO df_runtime.campaign_owners
+            (tenant_id, campaign_id, recovery_epoch, claim_seq, state, lease_until)
+        VALUES (v_session.tenant_id, v_session.campaign_id,
+                df_runtime.current_recovery_epoch(), 0, 'released', '-infinity')
+        ON CONFLICT DO NOTHING;
+        SELECT * INTO v_owner FROM df_runtime.campaign_owners o
+         WHERE o.tenant_id = v_session.tenant_id AND o.campaign_id = v_session.campaign_id
+           FOR UPDATE;
+    END IF;
     SELECT t.phase INTO v_phase FROM df_runtime.table_sessions t
      WHERE t.session_id = p_session_id AND t.tenant_id = v_session.tenant_id FOR UPDATE;
     IF v_refusal IS NULL AND v_phase NOT IN ('lobby', 'preparing', 'active') THEN
@@ -145,14 +201,6 @@ BEGIN
         END IF;
     END IF;
     IF v_refusal IS NULL THEN
-        INSERT INTO df_runtime.campaign_owners
-            (tenant_id, campaign_id, recovery_epoch, claim_seq, state, lease_until)
-        VALUES (v_session.tenant_id, v_session.campaign_id,
-                df_runtime.current_recovery_epoch(), 0, 'released', '-infinity')
-        ON CONFLICT DO NOTHING;
-        SELECT * INTO v_owner FROM df_runtime.campaign_owners o
-         WHERE o.tenant_id = v_session.tenant_id AND o.campaign_id = v_session.campaign_id
-           FOR UPDATE;
         -- The table already placed for this session: opening it again is not a new placement.
         SELECT h.placement_id INTO v_live_row FROM df_runtime.table_host_placements h
          WHERE h.session_id = p_session_id AND h.state <> 'released';
@@ -283,6 +331,8 @@ BEGIN
         IF NOT FOUND THEN
             v_stale := 'cancelled';
         END IF;
+        PERFORM 1 FROM df_runtime.campaign_owners o
+         WHERE o.tenant_id = v_q.tenant_id AND o.campaign_id = v_q.campaign_id FOR UPDATE;
         SELECT t.phase INTO v_phase FROM df_runtime.table_sessions t
          WHERE t.session_id = v_q.session_id AND t.tenant_id = v_q.tenant_id FOR UPDATE;
         IF v_stale IS NULL AND (v_phase IS NULL OR v_phase NOT IN ('lobby', 'preparing', 'active'))
@@ -310,9 +360,18 @@ BEGIN
                                 false) THEN
                     v_wait := true;
                     IF NOT df_runtime.table_funding_pending(v_q.session_id) THEN
-                        PERFORM df_runtime.table_append_command(
-                            v_q.session_id, 'open_lobby_reservation', NULL,
-                            p_reservation_ttl_seconds);
+                        BEGIN
+                            PERFORM df_runtime.table_append_command(
+                                v_q.session_id, 'open_lobby_reservation', NULL,
+                                p_reservation_ttl_seconds);
+                            UPDATE df_runtime.table_placement_queue q
+                               SET blocked_reason = NULL
+                             WHERE q.session_id = v_q.session_id;
+                        EXCEPTION WHEN SQLSTATE 'DF011' THEN
+                            UPDATE df_runtime.table_placement_queue q
+                               SET blocked_reason = 'funding_list_full'
+                             WHERE q.session_id = v_q.session_id;
+                        END;
                     END IF;
                 ELSIF df_runtime.table_funding_pending(v_q.session_id) THEN
                     v_wait := true;
@@ -568,8 +627,14 @@ BEGIN
         RETURN QUERY SELECT 'refused'::text, 'unknown'::text;
         RETURN;
     END IF;
+    IF p_abandon_after_seconds IS NOT NULL AND p_abandon_after_seconds < 1 THEN
+        RAISE EXCEPTION 'abandon window' USING ERRCODE = '22023';
+    END IF;
     PERFORM pg_advisory_xact_lock(7283410201);
     PERFORM 1 FROM campaigns.campaign c WHERE c.campaign_id = v_session.campaign_id FOR SHARE;
+    -- The one lock order: owner, then session, then the rest.
+    PERFORM 1 FROM df_runtime.campaign_owners o
+     WHERE o.tenant_id = v_session.tenant_id AND o.campaign_id = v_session.campaign_id FOR SHARE;
     SELECT t.phase INTO v_phase FROM df_runtime.table_sessions t
      WHERE t.session_id = p_session_id AND t.tenant_id = v_session.tenant_id FOR UPDATE;
     IF v_phase = 'ended' THEN
@@ -592,11 +657,14 @@ BEGIN
             RETURN QUERY SELECT 'refused'::text, 'wake_queued'::text;
             RETURN;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM df_runtime.table_session_presence p
-                        WHERE p.session_id = p_session_id
-                          AND GREATEST(COALESCE(p.last_phone_seen_at, '-infinity'), p.opened_at)
-                              <= clock_timestamp()
-                                 - make_interval(secs => p_abandon_after_seconds)) THEN
+        -- The presence row is locked until commit: a heartbeat in flight waits for this End, or
+        -- this End sees its write.
+        PERFORM 1 FROM df_runtime.table_session_presence p
+         WHERE p.session_id = p_session_id
+           AND GREATEST(COALESCE(p.last_phone_seen_at, '-infinity'), p.opened_at)
+               <= clock_timestamp() - make_interval(secs => p_abandon_after_seconds)
+           FOR UPDATE;
+        IF NOT FOUND THEN
             RETURN QUERY SELECT 'refused'::text, 'presence_fresh'::text;
             RETURN;
         END IF;
@@ -667,7 +735,7 @@ RETURNS TABLE (out_placement_id bytea, out_session_id bytea, out_tenant_id bytea
                out_campaign_id bytea, out_account_id bytea, out_slot integer, out_port integer,
                out_control_port integer, out_generation bigint, out_revision text,
                out_root_id text, out_state text, out_desired_process text, out_desired_seq bigint,
-               out_intent text, out_restart_pending boolean, out_claimed_recovery_epoch bigint,
+               out_intent text, out_intent_id bytea, out_restart_pending boolean, out_claimed_recovery_epoch bigint,
                out_claimed_claim_seq bigint, out_invocation_id text)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, df_runtime, df_meta, pg_temp
@@ -678,11 +746,239 @@ BEGIN
     RETURN QUERY
     SELECT h.placement_id, h.session_id, h.tenant_id, h.campaign_id, h.account_id, h.slot, h.port,
            h.control_port, h.generation, h.revision, h.root_id, h.state, h.desired_process,
-           h.desired_seq, h.intent, h.restart_pending, h.claimed_recovery_epoch,
+           h.desired_seq, h.intent, h.intent_id, h.restart_pending, h.claimed_recovery_epoch,
            h.claimed_claim_seq, h.invocation_id
       FROM df_runtime.table_host_placements h
      WHERE h.state <> 'released'
      ORDER BY h.requested_at;
+END $$;
+
+
+-- 8. A lapsed placer lease is not renewed; another holder takes it over.
+CREATE OR REPLACE FUNCTION df_runtime.table_placer_renew(p_epoch bigint, p_lease_seconds integer)
+RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, df_runtime, df_meta, pg_temp
+AS $$
+DECLARE
+    v_updated bigint;
+BEGIN
+    PERFORM df_runtime.require_service();
+    PERFORM df_runtime.require_seconds(p_lease_seconds, 'placer lease');
+    UPDATE df_runtime.table_placer_lease
+       SET lease_until = clock_timestamp() + make_interval(secs => p_lease_seconds)
+     WHERE epoch = p_epoch AND lease_until > clock_timestamp();
+    GET DIAGNOSTICS v_updated = ROW_COUNT;
+    RETURN v_updated = 1;
+END $$;
+
+-- 6. Lobby reservation renewal. A reservation with less than half its life left is renewed by a
+-- phone seen (`table_presence`) or by `ready` (`table_advance`) as one more `open_lobby_reservation`
+-- command, which commerce applies like the first (extending the reservation). The directory's own
+-- expiry moves only when commerce answers `applied`, so it never outlives the ledger's.
+CREATE FUNCTION df_runtime.table_renew_reservation(p_session_id bytea) RETURNS void
+LANGUAGE plpgsql VOLATILE
+SET search_path = pg_catalog, df_runtime, pg_temp
+AS $$
+DECLARE
+    v_funding df_runtime.table_session_funding%ROWTYPE;
+BEGIN
+    SELECT * INTO v_funding FROM df_runtime.table_session_funding f WHERE f.session_id = p_session_id;
+    IF NOT FOUND OR v_funding.state <> 'reserved' OR v_funding.reservation_ttl_seconds IS NULL
+       OR v_funding.reservation_expires_at >= clock_timestamp()
+              + make_interval(secs => v_funding.reservation_ttl_seconds / 2) THEN
+        RETURN;
+    END IF;
+    PERFORM 1 FROM df_runtime.table_sessions t
+     WHERE t.session_id = p_session_id AND t.phase = 'lobby' FOR UPDATE;
+    IF NOT FOUND OR df_runtime.table_funding_pending(p_session_id) THEN
+        RETURN;
+    END IF;
+    BEGIN
+        PERFORM df_runtime.table_append_command(
+            p_session_id, 'open_lobby_reservation', NULL, v_funding.reservation_ttl_seconds);
+    EXCEPTION WHEN SQLSTATE 'DF011' THEN
+        NULL;
+    END;
+END $$;
+
+CREATE OR REPLACE FUNCTION df_runtime.table_presence(
+    p_epoch bigint, p_session_id bytea, p_phones boolean)
+RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, df_runtime, df_meta, pg_temp
+AS $$
+BEGIN
+    PERFORM df_runtime.require_service();
+    PERFORM df_runtime.table_check_epoch(p_epoch);
+    -- The session lock first, as an End takes it before the presence row.
+    PERFORM 1 FROM df_runtime.table_sessions t WHERE t.session_id = p_session_id FOR UPDATE;
+    INSERT INTO df_runtime.table_session_presence (session_id, opened_at, last_phone_seen_at)
+    VALUES (p_session_id, clock_timestamp(), CASE WHEN p_phones THEN clock_timestamp() END)
+    ON CONFLICT (session_id) DO UPDATE
+       SET last_phone_seen_at = clock_timestamp()
+     WHERE p_phones AND (df_runtime.table_session_presence.last_phone_seen_at IS NULL
+        OR df_runtime.table_session_presence.last_phone_seen_at
+           < clock_timestamp() - interval '1 minute');
+    IF p_phones THEN
+        PERFORM df_runtime.table_renew_reservation(p_session_id);
+    END IF;
+END $$;
+
+-- 6. `ready` asks for a renewal; it no longer moves the local expiry by itself.
+CREATE OR REPLACE FUNCTION df_runtime.table_advance(p_epoch bigint, p_placement_id bytea, p_to text)
+RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, df_runtime, df_meta, pg_temp
+AS $$
+DECLARE
+    v_row df_runtime.table_host_placements%ROWTYPE;
+BEGIN
+    PERFORM df_runtime.require_service();
+    PERFORM df_runtime.table_check_epoch(p_epoch);
+    SELECT * INTO v_row FROM df_runtime.table_host_placements h
+     WHERE h.placement_id = p_placement_id FOR UPDATE;
+    IF NOT FOUND OR v_row.state = 'released' OR p_to NOT IN ('routing', 'ready', 'draining',
+                                                             'releasing') THEN
+        RETURN NULL;
+    END IF;
+    IF v_row.state = p_to THEN
+        RETURN p_to;
+    END IF;
+    IF NOT ((v_row.state = 'placing' AND p_to IN ('routing', 'releasing'))
+         OR (v_row.state = 'routing' AND p_to IN ('ready', 'draining', 'releasing'))
+         OR (v_row.state = 'ready' AND p_to IN ('draining', 'releasing'))
+         OR (v_row.state = 'draining' AND p_to IN ('ready', 'releasing'))) THEN
+        RETURN NULL;
+    END IF;
+    IF p_to IN ('routing', 'ready') AND v_row.claimed_claim_seq IS NULL THEN
+        RETURN NULL;
+    END IF;
+    UPDATE df_runtime.table_host_placements
+       SET state = p_to, ready_at = CASE WHEN p_to = 'ready' THEN COALESCE(ready_at,
+               clock_timestamp()) ELSE ready_at END
+     WHERE placement_id = p_placement_id;
+    IF p_to = 'ready' THEN
+        PERFORM df_runtime.table_renew_reservation(v_row.session_id);
+    END IF;
+    RETURN p_to;
+END $$;
+
+-- 6. An applied reservation (a renewal included) never moves a running or closed funding back.
+CREATE OR REPLACE FUNCTION df_runtime.table_funding_result(
+    p_epoch bigint, p_session_id bytea, p_seq bigint, p_result text, p_refusal text) RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+SET search_path = pg_catalog, df_runtime, df_meta, pg_temp
+AS $$
+DECLARE
+    v_session record;
+    v_command df_runtime.table_funding_commands%ROWTYPE;
+BEGIN
+    PERFORM df_runtime.require_service();
+    PERFORM df_runtime.table_check_epoch(p_epoch);
+    IF p_result NOT IN ('applied', 'refused') THEN
+        RAISE EXCEPTION 'funding result' USING ERRCODE = '22023';
+    END IF;
+    PERFORM pg_advisory_xact_lock(7283410201);
+    SELECT t.tenant_id, t.campaign_id INTO v_session
+      FROM df_runtime.table_sessions t WHERE t.session_id = p_session_id;
+    IF NOT FOUND THEN
+        RETURN 'unknown';
+    END IF;
+    PERFORM 1 FROM campaigns.campaign c WHERE c.campaign_id = v_session.campaign_id FOR SHARE;
+    PERFORM 1 FROM df_runtime.table_sessions t
+     WHERE t.session_id = p_session_id AND t.tenant_id = v_session.tenant_id FOR UPDATE;
+    SELECT * INTO v_command FROM df_runtime.table_funding_commands c
+     WHERE c.session_id = p_session_id AND c.seq = p_seq FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'unknown';
+    END IF;
+    IF v_command.state <> 'pending' THEN
+        RETURN CASE WHEN v_command.state = p_result THEN 'replayed' ELSE 'conflict' END;
+    END IF;
+    IF EXISTS (SELECT 1 FROM df_runtime.table_funding_commands c
+                WHERE c.session_id = p_session_id AND c.state = 'pending' AND c.seq < p_seq) THEN
+        RETURN 'out_of_order';
+    END IF;
+    IF p_result = 'refused' AND v_command.op IN ('revert_run_funding', 'close_session_funding')
+    THEN
+        UPDATE df_runtime.table_funding_commands c
+           SET attempts = c.attempts + 1, refusal = left(p_refusal, 64)
+         WHERE c.session_id = p_session_id AND c.seq = p_seq;
+        RETURN 'retry';
+    END IF;
+    UPDATE df_runtime.table_funding_commands c
+       SET state = p_result, resolved_at = clock_timestamp(), attempts = c.attempts + 1,
+           refusal = CASE WHEN p_result = 'refused' THEN left(p_refusal, 64) END
+     WHERE c.session_id = p_session_id AND c.seq = p_seq;
+    IF p_result = 'applied' THEN
+        IF v_command.op = 'open_lobby_reservation' THEN
+            UPDATE df_runtime.table_session_funding f
+               SET state = 'reserved', reservation_ttl_seconds = v_command.ttl_seconds,
+                   reservation_expires_at = clock_timestamp()
+                       + make_interval(secs => v_command.ttl_seconds)
+             WHERE f.session_id = p_session_id
+               AND f.state IN ('none', 'reserved');
+        ELSIF v_command.op = 'open_run_funding' THEN
+            UPDATE df_runtime.table_session_funding f SET state = 'running'
+             WHERE f.session_id = p_session_id;
+            UPDATE df_runtime.table_start_decisions d SET state = 'granted'
+             WHERE d.session_id = p_session_id AND d.grant_id = v_command.grant_id
+               AND d.state = 'granting';
+        ELSIF v_command.op = 'revert_run_funding' THEN
+            UPDATE df_runtime.table_session_funding f
+               SET state = 'reserved',
+                   reservation_ttl_seconds = COALESCE(f.reservation_ttl_seconds, 86400),
+                   reservation_expires_at = clock_timestamp()
+                       + make_interval(secs => COALESCE(f.reservation_ttl_seconds, 86400))
+             WHERE f.session_id = p_session_id;
+        ELSE
+            UPDATE df_runtime.table_session_funding f SET state = 'closed'
+             WHERE f.session_id = p_session_id;
+        END IF;
+    ELSIF v_command.op = 'open_lobby_reservation' THEN
+        PERFORM df_runtime.table_resolve_queue(p_session_id, 'not_funded');
+    ELSE
+        PERFORM df_runtime.table_abort_internal(p_session_id, v_command.grant_id, 'not_funded',
+                                                false);
+    END IF;
+    RETURN p_result;
+END $$;
+
+-- 4. The view says whether the queue entry is blocked behind a full command list.
+DROP FUNCTION df_runtime.table_view(bytea);
+CREATE FUNCTION df_runtime.table_view(p_session_id bytea)
+RETURNS TABLE (out_placement_id bytea, out_generation bigint, out_state text, out_intent text,
+               out_desired_process text, out_restart_pending boolean, out_release_cause text,
+               out_ended_outcome text, out_requested_at timestamptz, out_ready_at timestamptz,
+               out_released_at timestamptz, out_last_heartbeat_at timestamptz,
+               out_last_observed_at timestamptz, out_queue_position integer,
+               out_session_phase text, out_funding_state text, out_decision_state text,
+               out_decision_reason text, out_last_phone_seen_at timestamptz,
+               out_queue_blocked boolean)
+LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, df_runtime, df_meta, pg_temp
+AS $$
+BEGIN
+    PERFORM df_runtime.require_service();
+    RETURN QUERY
+    SELECT h.placement_id, h.generation, h.state, h.intent, h.desired_process,
+           h.restart_pending, h.release_cause, h.ended_outcome, h.requested_at, h.ready_at,
+           h.released_at, h.last_heartbeat_at, h.last_observed_at,
+           df_runtime.table_queue_position(t.session_id), t.phase, f.state, d.state, d.reason,
+           p.last_phone_seen_at,
+           EXISTS (SELECT 1 FROM df_runtime.table_placement_queue qb
+                    WHERE qb.session_id = t.session_id AND qb.blocked_reason IS NOT NULL)
+      FROM df_runtime.table_sessions t
+      LEFT JOIN LATERAL (SELECT * FROM df_runtime.table_host_placements h2
+                          WHERE h2.session_id = t.session_id
+                          ORDER BY h2.generation DESC LIMIT 1) h ON true
+      LEFT JOIN df_runtime.table_session_funding f ON f.session_id = t.session_id
+      LEFT JOIN LATERAL (SELECT * FROM df_runtime.table_start_decisions d2
+                          WHERE d2.session_id = t.session_id
+                          ORDER BY d2.attempt DESC LIMIT 1) d ON true
+      LEFT JOIN df_runtime.table_session_presence p ON p.session_id = t.session_id
+     WHERE t.session_id = p_session_id;
 END $$;
 
 -- Ownership and grants. The placer role gets an explicit allowlist; whatever it held before is

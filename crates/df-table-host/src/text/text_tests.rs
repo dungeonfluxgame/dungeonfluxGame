@@ -124,13 +124,13 @@ fn an_unconfigured_choice_names_the_variables_the_host_reads() {
     let responses = TextRuntime::new(BackendChoice::Responses(None), silent());
     let codex = TextRuntime::new(BackendChoice::Codex(None), silent());
 
-    assert_eq!(
-        responses.missing(),
-        Some(
-            "no OpenAI key in the host's environment: \
-             set OPENAI_API_KEY (or DF_OPENAI_API_KEY), or DF_TEXT_BACKEND=codex"
-        )
-    );
+    // The production host has no environment to name: its key is the descriptor's.
+    #[cfg(not(feature = "dev-surfaces"))]
+    let missing_key = "the start descriptor carried no text key";
+    #[cfg(feature = "dev-surfaces")]
+    let missing_key = "no OpenAI key in the host's environment: \
+                       set OPENAI_API_KEY (or DF_OPENAI_API_KEY), or DF_TEXT_BACKEND=codex";
+    assert_eq!(responses.missing(), Some(missing_key));
     assert_eq!(
         codex.missing(),
         Some(
@@ -151,7 +151,7 @@ async fn an_unconfigured_runtime_settles_unavailable_without_a_send_and_logs_one
     assert!(
         runtime
             .missing()
-            .is_some_and(|text| text.contains("OPENAI_API_KEY"))
+            .is_some_and(|text| text.contains("no OpenAI key") || text.contains("no text key"))
     );
     assert_eq!(runtime.identity_profile().as_str(), "responses:gpt-6-luna");
     let key = TextRuntime::key("locate", "identify:test").unwrap();

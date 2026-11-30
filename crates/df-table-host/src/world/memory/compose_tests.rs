@@ -1,7 +1,7 @@
 //! A gallery sheet's picture is renamed into place only after its sidecar is committed (F2): a
 //! compose that loses a race never replaces the winner's picture.
 
-use super::operations::{Prepared, publish_sheet};
+use super::operations::{Prepared, gallery_picture_name, publish_sheet};
 use crate::world::book::{WorldBook, WorldCommitError};
 use crate::world::document::WorldPart;
 use crate::world::memory::MemoryError;
@@ -19,6 +19,7 @@ fn prepared(name: &str, picture: &str) -> Prepared {
         auto_number: None,
         sidecar_before: None,
         operation: None,
+        new_scope: None,
     }
 }
 
@@ -126,4 +127,30 @@ async fn a_sheet_whose_save_was_not_confirmed_keeps_its_picture_and_the_head_nam
     let kept = &restarted.handle.world().snapshot().galleries["sheet"];
     assert_eq!(kept.picture, "sheet-aaaa.png");
     assert!(media.path().join(&kept.picture).is_file());
+}
+
+#[test]
+fn two_campaigns_sharing_a_media_root_never_name_one_picture_so_a_refusal_removes_only_its_own() {
+    let media = tempfile::tempdir().expect("a shared library");
+    // The same sheet of the same name and bytes, composed by two campaigns.
+    let (first, second) = (
+        gallery_picture_name("campaign-a", "sheet", b"same bytes"),
+        gallery_picture_name("campaign-b", "sheet", b"same bytes"),
+    );
+    assert_ne!(first, second, "the picture of one campaign is not the other's");
+    assert_eq!(first, gallery_picture_name("campaign-a", "sheet", b"same bytes"));
+
+    // The first keeps its sheet; the second's save is refused for good (a sidecar of the name
+    // moved on) and takes away its own file only.
+    let (book_a, book_b) = (WorldBook::in_memory(), WorldBook::in_memory());
+    std::fs::write(media.path().join(&first), b"a").unwrap();
+    std::fs::write(media.path().join(&second), b"b").unwrap();
+    publish_sheet(media.path(), &book_a, prepared("sheet", &first)).expect("kept");
+    let mut stale = prepared("sheet", &second);
+    stale.sidecar_before = book_a.snapshot().galleries.get("sheet").cloned();
+    let lost = publish_sheet(media.path(), &book_b, stale);
+
+    assert!(lost.is_err());
+    assert!(media.path().join(&first).is_file(), "the other campaign's picture stays");
+    assert!(!media.path().join(&second).exists(), "only its own file went");
 }

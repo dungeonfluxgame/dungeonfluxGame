@@ -689,16 +689,18 @@ async fn open_stores(
 }
 
 fn database_error(error: crate::database::DatabaseError) -> OpenError {
-    let (number, code) = match &error {
-        crate::database::DatabaseError::Migration { number, cause } => (*number, cause.code()),
-        crate::database::DatabaseError::Query(cause) => (0, cause.code()),
+    let (number, cause) = match &error {
+        crate::database::DatabaseError::Migration { number, cause } => (*number, Some(cause)),
+        crate::database::DatabaseError::Query(cause) => (0, Some(cause)),
         crate::database::DatabaseError::Connect => (0, None),
     };
+    let database = cause.and_then(|cause| cause.as_db_error());
     df_observe::record_audit_line(
         "hosted.database_failed",
-        format!(
-            "HOSTED database_failed migration={number} sqlstate={}",
-            code.map_or("connection", |code| code.code())
+        database_failed_line(
+            number,
+            database.map(|db| db.code().code()),
+            database.map(|db| db.message()),
         ),
     );
     if number == 0 {
@@ -706,6 +708,24 @@ fn database_error(error: crate::database::DatabaseError) -> OpenError {
     } else {
         OpenError::Migration(number)
     }
+}
+
+/// The startup line of a database failure: the migration and SQLSTATE, and for a finance
+/// diagnostic a migration raises itself (SQLSTATE class `FN`, e.g. 0085's unattributed settlement
+/// rows with the first operation id) its message too. Other server messages may quote row data and
+/// are left out.
+fn database_failed_line(number: i32, sqlstate: Option<&str>, message: Option<&str>) -> String {
+    let mut line = format!(
+        "HOSTED database_failed migration={number} sqlstate={}",
+        sqlstate.unwrap_or("connection")
+    );
+    if let (Some(code), Some(message)) = (sqlstate, message)
+        && code.starts_with("FN")
+    {
+        line.push_str(" detail=");
+        line.push_str(message);
+    }
+    line
 }
 
 pub(crate) async fn private_headers(
@@ -740,5 +760,31 @@ pub(crate) fn write_adventure_pictures(bundle: &std::path::Path) {
             df_campaign::catalog::PLACEHOLDER_WEBP,
         )
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod database_failed_tests {
+    use super::database_failed_line;
+
+    #[test]
+    fn a_finance_diagnostic_keeps_its_message_and_others_keep_only_the_sqlstate() {
+        assert_eq!(
+            database_failed_line(
+                85,
+                Some("FN003"),
+                Some("0085: 1 system resolution row(s) ... (first operation ab12)")
+            ),
+            "HOSTED database_failed migration=85 sqlstate=FN003 detail=0085: 1 system \
+             resolution row(s) ... (first operation ab12)"
+        );
+        assert_eq!(
+            database_failed_line(12, Some("23505"), Some("duplicate key value (email)=(a@b)")),
+            "HOSTED database_failed migration=12 sqlstate=23505"
+        );
+        assert_eq!(
+            database_failed_line(0, None, None),
+            "HOSTED database_failed migration=0 sqlstate=connection"
+        );
     }
 }
