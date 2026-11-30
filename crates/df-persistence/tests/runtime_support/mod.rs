@@ -55,7 +55,7 @@ macro_rules! migration {
 /// The whole hosted migration set in order (0004 needs pgvector and 0002 is local-only), so the
 /// catalog walk sees every owner's grants. `every_hosted_migration_file_is_in_the_harness`
 /// fails when a file is added to the directory and not listed here.
-pub const MIGRATIONS: [Migration; 33] = [
+pub const MIGRATIONS: [Migration; 50] = [
     migration!("0001", "0001_game_decisions.sql"),
     migration!("0003", "0003_story_memory.sql"),
     migration!("0005", "0005_accounts.sql", in "accounts"),
@@ -89,6 +89,23 @@ pub const MIGRATIONS: [Migration; 33] = [
     migration!("0036", "0036_campaign_settings.sql"),
     migration!("0037", "0037_campaign_preferences_owner_boundary.sql"),
     migration!("0038", "0038_imagery_operations.sql"),
+    migration!("0039", "0039_imagery_admission_bindings.sql"),
+    migration!("0040", "0040_imagery_execution.sql"),
+    migration!("0041", "0041_imagery_identity.sql"),
+    migration!("0042", "0042_imagery_publication.sql"),
+    migration!("0043", "0043_imagery_draft_funding.sql"),
+    migration!("0044", "0044_imagery_usage.sql"),
+    migration!("0045", "0045_imagery_compatible.sql"),
+    migration!("0046", "0046_imagery_analysis.sql"),
+    migration!("0047", "0047_imagery_execution_outcomes.sql"),
+    migration!("0048", "0048_imagery_artifact_reuse.sql"),
+    migration!("0049", "0049_imagery_compatible_key_version.sql"),
+    migration!("0050", "0050_imagery_campaign_release_guard.sql"),
+    migration!("0051", "0051_imagery_source_denial.sql"),
+    migration!("0052", "0052_imagery_authority_evidence.sql"),
+    migration!("0053", "0053_imagery_source_facts.sql"),
+    migration!("0055", "0055_imagery_submit_decline.sql"),
+    migration!("0064", "0064_hosted_authority_demo_guard.sql"),
 ];
 
 /// Migration files that are deliberately not applied to the hosted database.

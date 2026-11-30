@@ -28,6 +28,12 @@ pub(super) const MIGRATIONS: [(i32, &str); 5] = [
         include_str!("../../migrations/0032_integration_tokens.sql"),
     ),
 ];
+
+/// The account store's ordered `(number, sql)` migrations, exported so the hosting stack's tests
+/// can check which migration files this ledger owns.
+pub fn account_migrations() -> &'static [(i32, &'static str)] {
+    &MIGRATIONS
+}
 pub(super) const CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 /// The account tables live in schema `accounts` of the shared hosted database (coordinator
 /// launch decision 7: one database, a schema per owner).

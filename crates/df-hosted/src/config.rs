@@ -40,6 +40,9 @@ pub struct Config {
     pub(crate) trial_email_key: [u8; 32],
     pub(crate) campaign_keys: df_campaign::service::ServiceKeys,
     pub(crate) stripe: Option<crate::checkout::Settings>,
+    /// The customer price file (`DF_CUSTOMER_PRICES`, default `customer-prices.json` beside the
+    /// portal config).
+    pub(crate) customer_prices: PathBuf,
     pub(crate) drafts: crate::draft_composition::Settings,
 }
 
@@ -218,6 +221,18 @@ impl Config {
             proxies,
             telemetry_dir,
             stripe,
+            // The price catalog is chosen on its own; unset, it is the file beside the portal
+            // config.
+            customer_prices: present(&get, "DF_CUSTOMER_PRICES").map_or_else(
+                || {
+                    PathBuf::from(
+                        present(&get, "DF_PORTAL_CONFIG")
+                            .unwrap_or_else(|| "content/portal.json".to_owned()),
+                    )
+                    .with_file_name("customer-prices.json")
+                },
+                PathBuf::from,
+            ),
             drafts,
         })
     }

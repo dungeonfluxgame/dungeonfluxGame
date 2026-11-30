@@ -1,6 +1,7 @@
 //! Real canonical account/member/session schemas, current credential checks,
 //! restricted admission authority and deterministic two-connection races.
-//! REQUIRE_SCRATCH_PG=1 makes an unavailable owned server fail the run.
+//! REQUIRE_SCRATCH_PG=1 (or DUNGEONFLUX_REQUIRE_SCRATCH_PG) makes an unavailable owned server fail
+//! the run.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,7 +75,8 @@ impl Scratch {
             .dbname("postgres");
         if connect(&admin).await.is_none() {
             assert!(
-                std::env::var_os("REQUIRE_SCRATCH_PG").is_none(),
+                std::env::var_os("REQUIRE_SCRATCH_PG").is_none()
+                    && std::env::var_os("DUNGEONFLUX_REQUIRE_SCRATCH_PG").is_none(),
                 "required scratch PostgreSQL unavailable on 127.0.0.1:{port}"
             );
             return None;
@@ -86,8 +88,10 @@ impl Scratch {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let serial = NEXT.fetch_add(1, Ordering::SeqCst);
         let database = format!("df_identity_{nanos}_{}_{serial}", std::process::id());
+        // The server answered above: a failure from here on is a failure, never a skip.
         connect(&admin)
-            .await?
+            .await
+            .expect("scratch PostgreSQL stopped answering")
             .batch_execute(&format!("CREATE DATABASE {database}"))
             .await
             .expect("create test database");

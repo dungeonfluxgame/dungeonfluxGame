@@ -132,6 +132,51 @@ fn hosted_evidence_uses_read_lock_definer_without_caller_mutation_and_serializes
     });
 }
 #[test]
+fn hosted_evidence_without_the_demo_grants_table_is_unproven_not_an_error() {
+    runtime().block_on(async {
+        let Some(scratch) = Scratch::open().await else {
+            return;
+        };
+        bound(&scratch).await;
+        let admin = scratch.connect().await;
+        let mut authority = scratch.connect().await;
+        authority
+            .batch_execute("SET ROLE df_imagery_admission")
+            .await
+            .unwrap();
+        let tx = authority.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::lock_hosted_authority_evidence(&tx, &hosted_check())
+                .await
+                .unwrap(),
+            AuthorityEvidence::Current,
+            "the fixture reaches the grants query while the table exists"
+        );
+        tx.commit().await.unwrap();
+        // A hosted database has no local demo and the hosted ledger applies 0064 after 0052: the
+        // same call must not reach the missing table.
+        admin
+            .batch_execute("ALTER TABLE df_local_demo.grants RENAME TO grants_not_installed")
+            .await
+            .unwrap();
+        admin
+            .batch_execute(include_str!(
+                "../../migrations/0064_hosted_authority_demo_guard.sql"
+            ))
+            .await
+            .unwrap();
+        let tx = authority.transaction().await.unwrap();
+        assert_eq!(
+            imagery_identity::lock_hosted_authority_evidence(&tx, &hosted_check())
+                .await
+                .unwrap(),
+            AuthorityEvidence::Unproven
+        );
+        tx.commit().await.unwrap();
+        scratch.finish().await;
+    });
+}
+#[test]
 fn local_run_existing_negative_locks_restore_while_missing_rows_remain_unproven() {
     runtime().block_on(async {
         let Some(scratch) = Scratch::open_local().await else {

@@ -72,7 +72,7 @@ impl Fixture {
         );
         admin
             .client
-            .batch_execute(&format!("CREATE DATABASE {database}"))
+            .batch_execute(&format!("CREATE DATABASE {database} TEMPLATE template0"))
             .await
             .unwrap();
         db.dbname(&database);

@@ -151,7 +151,7 @@ impl Fixture {
         let database = format!("draftimg_{nanos}_{}", std::process::id());
         admin
             .client
-            .batch_execute(&format!("CREATE DATABASE {database}"))
+            .batch_execute(&format!("CREATE DATABASE {database} TEMPLATE template0"))
             .await
             .unwrap();
         db.dbname(&database);

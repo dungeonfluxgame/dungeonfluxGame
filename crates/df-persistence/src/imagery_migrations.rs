@@ -62,6 +62,12 @@ const IMAGERY: [(i32, &str); 17] = [
     ),
 ];
 
+/// The imagery ledger's ordered `(number, sql)` migrations, exported so the hosting stack's tests
+/// can check which migration files that ledger owns.
+pub fn imagery_ledger_migrations() -> &'static [(i32, &'static str)] {
+    &IMAGERY
+}
+
 const FINANCE: [(i32, &str); 6] = [
     (20, include_str!("../migrations/0020_finance_journal.sql")),
     (21, include_str!("../migrations/0021_finance_funding.sql")),

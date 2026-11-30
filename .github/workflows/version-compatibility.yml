@@ -16,6 +16,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      - name: Test the migration gate
+        shell: bash
+        run: bash development/scripts/test-check-version-compatibility.sh
       - name: Check published migration files
         shell: bash
         env:

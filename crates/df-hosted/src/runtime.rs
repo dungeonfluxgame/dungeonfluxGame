@@ -87,15 +87,18 @@ impl Hosted {
         let mut finance_connection = Connection::open(&config.database, &config.transport)
             .await
             .map_err(|_| OpenError::Database)?;
-        crate::finance::publish_customer_prices(&mut finance_connection.client)
-            .await
-            .map_err(|_| {
-                df_observe::record_audit_line(
-                    "hosted.customer_prices_failed",
-                    "SPEND customer_prices_failed".to_owned(),
-                );
-                OpenError::Port
-            })?;
+        crate::finance::publish_customer_prices(
+            &mut finance_connection.client,
+            &config.customer_prices,
+        )
+        .await
+        .map_err(|_| {
+            df_observe::record_audit_line(
+                "hosted.customer_prices_failed",
+                "SPEND customer_prices_failed".to_owned(),
+            );
+            OpenError::Port
+        })?;
         let finance = crate::finance::Finance::new(
             finance_connection,
             accounts.clone(),
@@ -415,7 +418,7 @@ async fn open_stores(
         let mut connection = Connection::open(migrator, &config.transport)
             .await
             .map_err(|_| OpenError::Database)?;
-        crate::database::migrate(&mut connection)
+        crate::database::migrate_with_prices(&mut connection, &config.customer_prices)
             .await
             .map_err(database_error)?;
     }

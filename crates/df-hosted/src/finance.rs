@@ -84,8 +84,23 @@ impl CustomerPrices {
     }
 }
 
-pub(crate) async fn publish_customer_prices(client: &mut tokio_postgres::Client) -> PortResult<()> {
-    let bytes = tokio::task::spawn_blocking(|| std::fs::read("content/customer-prices.json"))
+/// Where the customer price file is read from when no configuration says otherwise.
+#[cfg(test)]
+pub(crate) const DEFAULT_CUSTOMER_PRICES: &str = "content/customer-prices.json";
+
+/// Publishes the customer price version in the file at `path` (found by configuration, beside the
+/// portal config, never by a path written in the code that deploys it).
+///
+/// `path` is the caller's: this reads the file (on a blocking thread) and never chooses a location.
+/// Callers pass `Config::customer_prices`: hosted startup (`runtime.rs`) and
+/// `database::migrate_with_prices`. An unreadable file is `PortError::Unavailable`; a parse or
+/// publish failure returns that step's port error.
+pub(crate) async fn publish_customer_prices(
+    client: &mut tokio_postgres::Client,
+    path: &std::path::Path,
+) -> PortResult<()> {
+    let path = path.to_owned();
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
         .await
         .map_err(|_| PortError::Unavailable)?
         .map_err(|_| PortError::Unavailable)?;

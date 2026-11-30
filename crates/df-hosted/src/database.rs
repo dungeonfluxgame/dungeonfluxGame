@@ -95,9 +95,27 @@ impl crate::campaign_store::Connect for Connector {
 /// This process serializes its startup; the database lock also protects concurrent instances.
 static MIGRATION_LOCK: Mutex<()> = Mutex::const_new(());
 
+/// Test builds only (`#[cfg(test)]`; production startup calls `migrate_with_prices` with the
+/// configured catalog): applies the hosted migrations and publishes the customer prices read from
+/// `finance::DEFAULT_CUSTOMER_PRICES`, a path relative to the working directory.
+#[cfg(test)]
 pub(crate) async fn migrate(connection: &mut Connection) -> Result<(), DatabaseError> {
+    migrate_with_prices(
+        connection,
+        std::path::Path::new(crate::finance::DEFAULT_CUSTOMER_PRICES),
+    )
+    .await
+}
+
+/// Applies the hosted migrations, then publishes the customer prices read from `prices` (found by
+/// configuration, `Config::customer_prices`). Any price failure is audited and returned as
+/// `DatabaseError::Connect`; production startup and the tests' fixtures call this.
+pub(crate) async fn migrate_with_prices(
+    connection: &mut Connection,
+    prices: &std::path::Path,
+) -> Result<(), DatabaseError> {
     apply(connection, MIGRATIONS).await?;
-    crate::finance::publish_customer_prices(&mut connection.client)
+    crate::finance::publish_customer_prices(&mut connection.client, prices)
         .await
         .map_err(|_| {
             df_observe::record_audit_line(
@@ -179,7 +197,10 @@ pub(crate) async fn apply(
     transaction.commit().await.map_err(DatabaseError::Query)
 }
 
-const MIGRATIONS: &[(i32, &str)] = &[
+/// Ordered hosted migration list of `(number, sql)`. `apply` runs these in order. Numbers 10 to 14
+/// are delegated to the media catalog installer and 38 to 53 plus 55 to the imagery installer, each
+/// with its own ledger; every other number is recorded in `hosted.migration`.
+pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
     (
         1,
         include_str!("../../df-persistence/migrations/0001_game_decisions.sql"),
@@ -272,4 +293,8 @@ const MIGRATIONS: &[(i32, &str)] = &[
     ),
     (100, include_str!("../migrations/0100_stripe_checkout.sql")),
     (101, include_str!("../migrations/0101_paypal_checkout.sql")),
+    (
+        64,
+        include_str!("../../df-persistence/migrations/0064_hosted_authority_demo_guard.sql"),
+    ),
 ];

@@ -230,7 +230,7 @@ mod fundingwire_tests {
         let database = format!("fundingwire_{}", &token.text()[..16]);
         admin
             .client
-            .batch_execute(&format!("CREATE DATABASE {database}"))
+            .batch_execute(&format!("CREATE DATABASE {database} TEMPLATE template0"))
             .await
             .unwrap();
         let mut config = config;

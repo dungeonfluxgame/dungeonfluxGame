@@ -55,7 +55,7 @@ impl Database {
             id
         );
         admin
-            .batch_execute(&format!("CREATE DATABASE {name}"))
+            .batch_execute(&format!("CREATE DATABASE {name} TEMPLATE template0"))
             .await
             .expect("create scratch database");
         let mut config = Config::new();

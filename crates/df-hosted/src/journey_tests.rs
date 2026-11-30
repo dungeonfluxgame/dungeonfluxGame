@@ -41,7 +41,7 @@ impl Fixture {
         let database = format!("fundingwire_{suffix}");
         admin
             .client
-            .batch_execute(&format!("CREATE DATABASE {database}"))
+            .batch_execute(&format!("CREATE DATABASE {database} TEMPLATE template0"))
             .await
             .unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

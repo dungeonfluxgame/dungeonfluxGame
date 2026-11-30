@@ -121,6 +121,11 @@ pub async fn lock_local_run_authority_evidence(
 }
 
 /// Locks every required existing hosted row; unknown durable rows never justify terminal denial.
+///
+/// The gameplay credential is proven by a row of the local demo's `df_local_demo.grants`. When that
+/// table is absent (a hosted database), or the function's definer lacks `USAGE` on the schema,
+/// `SELECT` on the table or `UPDATE` on its `active` column (the row lock needs it), the evidence
+/// is `AuthorityEvidence::Unproven`, not an error (migration 0064).
 pub async fn lock_hosted_authority_evidence(
     transaction: &Transaction<'_>,
     check: &HostedAuthorityCheck,

@@ -194,6 +194,8 @@ state. Expand/contract and rollback compatibility follow section 12.6 of the mas
 launch plan. Destructive or irreversible data operations require backup/restore
 rehearsal and an explicit downtime/rollback plan.
 
+Exception (#1952): migration 0052 was edited in place, and `development/scripts/check-version-compatibility.sh` records that one edit by path, base blob, destination blob and file mode (any other change fails the check). Before the edit 0052 could complete only on a database where it returned early (neither `campaigns.campaign` nor `df_runtime.table_sessions` exists, as on local-demo databases, so nothing was granted) or where `df_local_demo.grants` already existed. On the first kind the edited SQL still returns early; on the second it makes the same grants. A hosted database without `df_local_demo` failed at 0052 and recorded nothing. Release and deployment records of any other database that recorded 0052 are not verified.
+
 ### 5.5 Content, rules, and prices
 
 Content packs have content-owned schema/pack versions, such as the current rules
@@ -243,8 +245,16 @@ version, and advances the number within the current beta/rc stage. Moving betwee
 alpha, beta, rc, and stable is an owner-reviewed edit to the workspace version.
 
 The CI compatibility workflow checks that every migration file already present in
-the target/base commit is unchanged in the proposed commit; new numbered files are
-allowed. This is cheap and reliable with Git tree comparison. The existing
+the target/base commit (every `.sql` file below any `migrations/` directory, such
+as `df-persistence` and `df-hosted`) is unchanged in the proposed commit; new
+numbered files are allowed. Every path under a `migrations` component, in the base and
+the head tree, must match `^([a-z0-9_.-]+/)*migrations/[0-9]{4}_[a-z0-9_]+\.sql$` (ASCII
+in every component) and have git mode 100644; the gate fails on anything else (a
+non-ASCII, uppercase or space name, an invalid parent directory, a symlink), printing
+the escaped path and the commit, before any path is passed to another git command. The one recorded exception is the #1952 edit to
+migration 0052 described in section 5.4: the gate accepts only that exact path,
+base blob, destination blob and mode. Any git failure fails the gate, and
+`development/scripts/test-check-version-compatibility.sh` runs in the same workflow. This is cheap and reliable with Git tree comparison. The existing
 protobuf schema has no pinned descriptor baseline or parser-based breaking-change
 tool, so text matching field declarations would be unsafe and can miss reuse,
 renames, nested messages or syntax changes. Add a descriptor-aware check (for

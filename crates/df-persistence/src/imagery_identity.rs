@@ -24,6 +24,12 @@ pub use authority_evidence::{
 };
 /// Closure-only authority evidence installation; ordinary delivery resolution remains unchanged.
 pub const IMAGERY_AUTHORITY_EVIDENCE_MIGRATION_VERSION: i32 = 52;
+/// Migration 0052 SQL. It returns early, granting nothing, when both `campaigns.campaign` and
+/// `df_runtime.table_sessions` are absent (local demo databases), and fails when only one exists
+/// or a required role is missing. Otherwise it grants on the hosted tables to `df_runtime_definer`,
+/// and grants `USAGE` on `df_local_demo` plus `SELECT, UPDATE(active)` on `df_local_demo.grants`
+/// only when `df_local_demo.grants` exists, so a fresh hosted database migrates without the demo
+/// schema.
 pub const IMAGERY_AUTHORITY_EVIDENCE_MIGRATION_SQL: &str =
     include_str!("../migrations/0052_imagery_authority_evidence.sql");
 

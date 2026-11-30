@@ -21,7 +21,7 @@ mod pool;
 mod resets;
 mod rows;
 
-pub use pool::{AccountStoreOpenError, PostgresAccountStore};
+pub use pool::{AccountStoreOpenError, PostgresAccountStore, account_migrations};
 use pool::{UNIQUE_VIOLATION, begin_transaction, with_client};
 use rows::*;
 

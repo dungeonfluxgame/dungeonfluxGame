@@ -29,6 +29,12 @@ const MIGRATIONS: [(i32, &str); 5] = [
     (14, include_str!("../migrations/0014_media_sweep.sql")),
 ];
 
+/// The media ledger's ordered `(number, sql)` migrations, exported so the hosting stack's tests
+/// can check which migration files that ledger owns.
+pub fn media_ledger_migrations() -> &'static [(i32, &'static str)] {
+    &MIGRATIONS
+}
+
 /// Opening the catalog failed; nothing was served.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaCatalogOpenError {

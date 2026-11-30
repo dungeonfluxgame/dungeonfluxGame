@@ -249,7 +249,7 @@ impl Fixture {
         );
         admin
             .client
-            .batch_execute(&format!("CREATE DATABASE {name}"))
+            .batch_execute(&format!("CREATE DATABASE {name} TEMPLATE template0"))
             .await
             .unwrap();
         let config = format!("host=127.0.0.1 port=55911 user=postgres dbname={name}")

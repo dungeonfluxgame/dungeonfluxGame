@@ -107,13 +107,17 @@ DO $$ BEGIN
   RAISE EXCEPTION 'imagery authority evidence hosted prerequisites are incomplete';
  END IF;
  -- Internal NOLOGIN definer only: UPDATE of one column permits FOR SHARE; no mutation API is exposed.
- GRANT USAGE ON SCHEMA accounts,df_local_demo TO df_runtime_definer;
+ GRANT USAGE ON SCHEMA accounts TO df_runtime_definer;
  GRANT SELECT,UPDATE(credential_generation) ON accounts.account TO df_runtime_definer;
  GRANT SELECT,UPDATE(revoked_at_ms) ON accounts.web_session TO df_runtime_definer;
  GRANT SELECT,UPDATE(status) ON campaigns.campaign_member TO df_runtime_definer;
  GRANT SELECT,UPDATE(active) ON imagery.image_host_seat_binding TO df_runtime_definer;
  GRANT SELECT,UPDATE(owner_fence) ON imagery.image_host_run_binding TO df_runtime_definer;
- GRANT SELECT,UPDATE(active) ON df_local_demo.grants TO df_runtime_definer;
+ -- Only the local demo creates df_local_demo; a fresh hosted database has no such schema (#1952).
+ IF to_regclass('df_local_demo.grants') IS NOT NULL THEN
+  GRANT USAGE ON SCHEMA df_local_demo TO df_runtime_definer;
+  GRANT SELECT,UPDATE(active) ON df_local_demo.grants TO df_runtime_definer;
+ END IF;
  ALTER FUNCTION imagery.lock_run_authority_evidence(bytea,bytea,bytea,bytea,bytea,bytea,bytea)
   OWNER TO df_runtime_definer;
  ALTER FUNCTION imagery.lock_hosted_authority_evidence(bytea,bytea,bytea,bytea,bytea,bytea,bytea)
