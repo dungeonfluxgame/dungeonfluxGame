@@ -138,7 +138,7 @@ pub fn assets_digest(entries: &[ReleaseEntry]) -> String {
         hasher.update(entry.path.as_bytes());
         hasher.update([0]);
         hasher.update(entry.sha256.as_bytes());
-        hasher.update([b'\n']);
+        hasher.update(b"\n");
     }
     hasher
         .finalize()
