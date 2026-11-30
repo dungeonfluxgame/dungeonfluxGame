@@ -14,6 +14,15 @@ commit into the next block: keep the recorded ending revision as the next
 baseline and capture baseline..HEAD, which includes the bookkeeping commit.
 Do not invent a self-hash or silently discard metadata commits.
 
+## 2026-11-29T16:45:51-05:00 to 2026-11-30T01:22:16-05:00
+
+Range: 0076ed6a..69a42951 (the bookkeeping commit ab6317ca is carried here)
+
+- ab6317ca - CHANGELOG: record the phone and explore free-roam commits
+- 9320b188 - planning: pre-combat play decisions and the owner's five principles
+- a963730c - docs: plans follow the hosted launch decision (#1823) and the pre-combat decisions (#1917, in progress)
+- 69a42951 - persistence: a fresh hosted database migrates to head without the local demo (#1952)
+
 ## 2026-11-17T18:30:04-05:00 to 2026-11-18T00:30:04-05:00
 
 Range: ef6f88cbe159e152e789c05dd8439d167be91410..0076ed6a
