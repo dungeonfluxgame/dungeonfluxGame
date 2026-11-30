@@ -10,9 +10,12 @@ use crate::{AccountStatus, AccountStore, Clock, StoreError};
 
 /// Admission service for trusted host composition. AF02 supplies separate MFA mechanics.
 pub struct OperatorService<A, S> {
-    accounts: A,
-    store: S,
-    clock: Arc<dyn Clock>,
+    pub(crate) accounts: A,
+    pub(crate) store: S,
+    pub(crate) clock: Arc<dyn Clock>,
+    /// Seals staff authenticator secrets; without it every staff two-step answers `Unavailable`
+    /// (`DF_PORTAL_OPERATOR_SEAL_KEYS` absent).
+    pub(crate) sealer: Option<Arc<dyn crate::seal::SecretSealer>>,
 }
 
 impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
@@ -21,7 +24,15 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             accounts,
             store,
             clock,
+            sealer: None,
         }
+    }
+
+    /// Turns on staff two-step (`planning/staff-access.md`) with this sealer.
+    #[must_use]
+    pub fn with_sealer(mut self, sealer: Arc<dyn crate::seal::SecretSealer>) -> Self {
+        self.sealer = Some(sealer);
+        self
     }
 
     /// An approved replay returns its immutable receipt even after account or grant expiry.

@@ -80,15 +80,15 @@ and `open(account, generation, &SealedOperatorSecret) -> Result<TotpSecret, Seal
 | `session_grant(account, session, now)` | refused if the account has more than one current grant; the proof of this session is live only if: the `web_session` is unrevoked, unexpired and at the account's credential generation; the proof is unexpired, unrevoked and seen within 15 minutes; the MFA row is `active` with the proof's generations; the grant is current with the proof's `grant_version`. Returns the grant's capabilities and touches `last_seen_at_ms` (at most every minute). |
 | `grant(account, role, days, reason)` (command) | revokes any current grant first (one current grant per account), then `Grant`; needs a confirmed enrolment (store rule). A new grant ends earlier proofs through `grant_version`. |
 | `revoke(account, reason)` (command) | one `RevokeOperator` per current grant with its expected version. |
-| `staff(now)` | accounts with a grant issued in the last 90 days: masked email, role (matching preset or "custom"), expiry, revoked, MFA state; at most 200 rows. |
+| `staff(now)` | accounts with a grant issued in the last 90 days: masked email, role (matching preset or "custom"), expiry, revoked, MFA state; at most 100 rows (the store's page limit). |
 
 `OperatorStore` gains the matching storage methods over `0035_operator_access.sql` (no migration): the MFA
 row is one per account, so a new enrolment is an UPDATE that raises `generation`. Postgres adapter in
 `df-persistence::operator_store`; in-memory fake in `df_customer::fakes` (`test-fakes`). The 90-day TOTP
 retirement of 10.1 is deferred and tracked.
 
-Throttle: 5 failed codes per account per 15 minutes in memory (`ThrottleScope::StaffCodePerAccount`).
-The lock is durable: failed codes are counted on the MFA row's audit (`VerifyMfa` refusals in
+Throttle (built durable, not in memory): 5 refused codes per account in 15 minutes answer `Throttled`.
+The lock is durable too: failed codes are counted on the MFA row's audit (`VerifyMfa` refusals in
 `operator_audit` over the last 24 hours); at the 20th the service calls `reset_enrolment` itself, which
 ends grants and proofs, and only `staff reset` plus `staff enrol` recovers. Reveal and confirm attempts
 count too.

@@ -792,3 +792,119 @@ fn operator_grant_rechecks_account_after_concurrent_closure() {
         })
     });
 }
+
+fn reason(text: &str) -> OperatorReason {
+    OperatorReason::parse(text).unwrap()
+}
+
+#[test]
+fn staff_enrol_grant_and_second_step_hold_their_rules_in_postgres() {
+    use df_customer::operator_contract::StaffRole;
+    use df_customer::seal::SealKeys;
+    use df_customer::staff::StaffCaller;
+    use df_customer::totp::{TOTP_STEP_SECONDS, TotpSecret};
+    run(|fixture| {
+        Box::pin(async move {
+            let service = fixture
+                .service()
+                .with_sealer(Arc::new(SealKeys::for_tests()));
+            let account = fixture.account(1, true).await;
+            let caller = |session: u8, generation: u64| StaffCaller {
+                account,
+                session: WebSessionId::from_bytes(&[session; 16]).unwrap(),
+                signed_in_at_ms: fixture.clock.now_ms(),
+                credential_generation: generation,
+            };
+            // An older link never reveals the newer secret.
+            let first = service
+                .begin_enrolment(account, reason("hire"))
+                .await
+                .unwrap();
+            let token = service
+                .begin_enrolment(account, reason("resent"))
+                .await
+                .unwrap();
+            assert_eq!(
+                service
+                    .reveal_enrolment(&first, caller(1, 1), "label")
+                    .await
+                    .err(),
+                Some(OperatorError::NotFound)
+            );
+            let shown = service
+                .reveal_enrolment(&token, caller(1, 1), "label")
+                .await
+                .unwrap();
+            let secret = TotpSecret::from_base32(&shown.base32).unwrap();
+            service
+                .confirm_enrolment(
+                    &token,
+                    caller(1, 1),
+                    &secret.code_at(fixture.clock.now_ms()),
+                )
+                .await
+                .unwrap();
+            // The link is single use.
+            assert_eq!(
+                service
+                    .reveal_enrolment(&token, caller(1, 1), "label")
+                    .await
+                    .err(),
+                Some(OperatorError::NotFound)
+            );
+            service
+                .grant_role(account, StaffRole::Support, 30, reason("hire"))
+                .await
+                .unwrap();
+            fixture.clock.advance_ms(TOTP_STEP_SECONDS * 1_000);
+            let code = secret.code_at(fixture.clock.now_ms());
+            assert!(service.session_grant(caller(1, 1)).await.unwrap().is_none());
+            service.prove_session(caller(1, 1), &code).await.unwrap();
+            let (grant, basis) = service.session_grant(caller(1, 1)).await.unwrap().unwrap();
+            assert_eq!(basis.grant, grant.id);
+            // A used code is refused, and another session needs its own step.
+            assert_eq!(
+                service.prove_session(caller(2, 1), &code).await.err(),
+                Some(OperatorError::CodeRefused)
+            );
+            assert!(service.session_grant(caller(2, 1)).await.unwrap().is_none());
+            // The staff list masks the email and names the role.
+            let staff = service.staff().await.unwrap();
+            assert_eq!(staff.len(), 1);
+            assert_eq!(staff[0].email, "a***@e***.test");
+            assert_eq!(
+                StaffRole::matching(&staff[0].grant.capabilities),
+                Some(StaffRole::Support)
+            );
+            // A credential change ends the session's access.
+            fixture
+                .owner
+                .client
+                .execute(
+                    "UPDATE accounts.account SET credential_generation = 2 WHERE account_id = $1",
+                    &[&&account.as_bytes()[..]],
+                )
+                .await
+                .unwrap();
+            assert!(service.session_grant(caller(1, 2)).await.unwrap().is_none());
+            // Reset ends grants; a new enrolment and grant are needed.
+            service
+                .reset_enrolment(account, reason("password changed"))
+                .await
+                .unwrap();
+            assert_eq!(fixture.count("operator_session_proof").await, 1);
+            let rows: i64 = fixture
+                .owner
+                .client
+                .query_one(
+                    "SELECT count(*) FROM accounts.operator_audit WHERE account_id = $1",
+                    &[&&account.as_bytes()[..]],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            // begin x2, confirm, grant, second step, refused code, reset.
+            assert_eq!(rows, 7);
+        })
+    });
+}

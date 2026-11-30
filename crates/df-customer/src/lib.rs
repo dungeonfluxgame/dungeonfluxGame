@@ -34,10 +34,11 @@ mod provider_flows;
 mod records;
 mod reset_authority;
 mod retention;
+pub mod seal;
 mod service;
+pub mod staff;
 mod throttle;
 mod tokens;
-pub mod seal;
 pub mod totp;
 mod tunables;
 
@@ -46,6 +47,9 @@ pub mod fakes;
 
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod contract;
+
+#[cfg(test)]
+mod staff_tests;
 
 #[cfg(any(test, feature = "test-fakes"))]
 pub mod oauth_contract;

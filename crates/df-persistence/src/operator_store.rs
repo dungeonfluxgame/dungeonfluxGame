@@ -331,7 +331,175 @@ impl OperatorStore for PostgresOperatorStore {
         .await
         .map_err(|_| OperatorError::Unavailable)?
     }
+
+    async fn staff_mfa(&self, account: AccountId) -> Result<Option<StaffMfa>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            staff::staff_mfa(client, account).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn begin_enrolment(
+        &self,
+        enrolment: BeginEnrolment,
+        now_ms: u64,
+    ) -> Result<(), OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let mut slot = self.0.checkout().await?;
+            let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
+            let transaction = client.transaction().await.map_err(storage_error)?;
+            staff::begin_enrolment(&transaction, &enrolment, now_ms).await?;
+            transaction.commit().await.map_err(commit_error)
+        })
+        .await
+        .map_err(|_| OperatorError::Unknown)?
+    }
+
+    async fn reset_enrolment(
+        &self,
+        account: AccountId,
+        audit: NewOperatorAudit,
+        _now_ms: u64,
+    ) -> Result<u64, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let mut slot = self.0.checkout().await?;
+            let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
+            let transaction = client.transaction().await.map_err(storage_error)?;
+            let generation = staff::reset_enrolment(&transaction, account, &audit).await?;
+            transaction.commit().await.map_err(commit_error)?;
+            Ok(generation)
+        })
+        .await
+        .map_err(|_| OperatorError::Unknown)?
+    }
+
+    async fn enrolment_ticket(
+        &self,
+        ticket: df_customer::TokenDigest,
+    ) -> Result<Option<(OperatorEnrolmentTicket, StaffMfa)>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            staff::enrolment_ticket(client, ticket).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn confirm_enrolment(
+        &self,
+        confirm: ConfirmEnrolment,
+        now_ms: u64,
+    ) -> Result<(), OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let mut slot = self.0.checkout().await?;
+            let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
+            let transaction = client.transaction().await.map_err(storage_error)?;
+            staff::confirm_enrolment(&transaction, &confirm, now_ms).await?;
+            transaction.commit().await.map_err(commit_error)
+        })
+        .await
+        .map_err(|_| OperatorError::Unknown)?
+    }
+
+    async fn prove_session(
+        &self,
+        proof: NewSessionProof,
+        now_ms: u64,
+    ) -> Result<OperatorSessionBasis, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let mut slot = self.0.checkout().await?;
+            let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
+            let transaction = client.transaction().await.map_err(storage_error)?;
+            let basis = staff::prove_session(&transaction, &proof, now_ms).await?;
+            transaction.commit().await.map_err(commit_error)?;
+            Ok(basis)
+        })
+        .await
+        .map_err(|_| OperatorError::Unknown)?
+    }
+
+    async fn session_grant(
+        &self,
+        account: AccountId,
+        session: WebSessionId,
+        credential_generation: u64,
+        now_ms: u64,
+    ) -> Result<Option<(OperatorGrant, OperatorSessionBasis)>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let mut slot = self.0.checkout().await?;
+            let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
+            let transaction = client.transaction().await.map_err(storage_error)?;
+            let found = staff::session_grant(
+                &transaction,
+                account,
+                session,
+                credential_generation,
+                now_ms,
+            )
+            .await?;
+            // A read that could not record the touch is not an answer: no access then.
+            transaction
+                .commit()
+                .await
+                .map_err(|_| OperatorError::Unavailable)?;
+            Ok(found)
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn record_audit(
+        &self,
+        account: AccountId,
+        audit: NewOperatorAudit,
+    ) -> Result<OperatorAuditId, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let mut slot = self.0.checkout().await?;
+            let client = &mut slot.as_mut().ok_or(OperatorError::Unavailable)?.client;
+            let transaction = client.transaction().await.map_err(storage_error)?;
+            let id = append_operator_audit(&transaction, account, &audit).await?;
+            transaction.commit().await.map_err(commit_error)?;
+            Ok(id)
+        })
+        .await
+        .map_err(|_| OperatorError::Unknown)?
+    }
+
+    async fn refusals_since(
+        &self,
+        account: AccountId,
+        action: OperatorAuditAction,
+        since_ms: u64,
+    ) -> Result<u32, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            staff::refusals_since(client, account, action, since_ms).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn staff(
+        &self,
+        since_ms: u64,
+        limit: OperatorPageSize,
+    ) -> Result<Vec<StaffMember>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            staff::staff(client, since_ms, limit).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
 }
+
+mod staff;
 
 async fn read_receipt(
     client: &(impl tokio_postgres::GenericClient + Sync),

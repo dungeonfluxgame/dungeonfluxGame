@@ -47,6 +47,12 @@ impl TotpSecret {
         &self.0
     }
 
+    /// The six-digit code an authenticator app shows at `now_ms` (the local preview's code helper
+    /// and tests; the server only ever checks codes with `accepted_step`).
+    pub fn code_at(&self, now_ms: u64) -> String {
+        format!("{:06}", code_at(self, step_at(now_ms)))
+    }
+
     /// RFC 4648 base32 without padding, as authenticator apps take it typed in.
     pub fn base32(&self) -> String {
         const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -65,6 +71,27 @@ impl TotpSecret {
             out.push(char::from(ALPHABET[((buffer << (5 - bits)) & 31) as usize]));
         }
         out
+    }
+
+    /// The secret from its base32 text (as `base32` writes it; case and spaces ignored).
+    pub fn from_base32(text: &str) -> Option<Self> {
+        let mut bytes = Vec::with_capacity(TOTP_SECRET_BYTES);
+        let mut buffer: u32 = 0;
+        let mut bits = 0;
+        for character in text.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
+            let value = match character.to_ascii_uppercase() {
+                letter @ b'A'..=b'Z' => letter - b'A',
+                digit @ b'2'..=b'7' => digit - b'2' + 26,
+                _ => return None,
+            };
+            buffer = (buffer << 5) | u32::from(value);
+            bits += 5;
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push((buffer >> bits) as u8);
+            }
+        }
+        Self::from_bytes(&bytes)
     }
 
     /// The `otpauth://` address an authenticator app scans: `issuer` and the account `label`.
@@ -220,6 +247,11 @@ mod tests {
     #[test]
     fn the_secret_is_base32_and_the_address_names_the_issuer() {
         assert_eq!(secret().base32(), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        assert_eq!(
+            TotpSecret::from_base32("gezd gnbv gy3t qojq gezd gnbv gy3t qojq"),
+            Some(secret())
+        );
+        assert_eq!(TotpSecret::from_base32("GEZD"), None);
         let uri = secret().otpauth_uri("DungeonFlux", "a***@e***.test");
         assert!(uri.starts_with("otpauth://totp/DungeonFlux:a%2A%2A%2A%40e%2A%2A%2A.test?"));
         assert!(uri.contains("secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"));

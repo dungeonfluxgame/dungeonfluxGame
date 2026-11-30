@@ -1,0 +1,461 @@
+//! Staff two-step and role grants over the in-memory fakes (`planning/staff-access.md` section 10).
+
+use std::sync::Arc;
+
+use df_types::{AccountId, WebSessionId};
+
+use crate::fakes::{MemoryAccountStore, MemoryOperatorStore};
+use crate::operator_contract::{
+    OperatorCapability, OperatorError, OperatorMfaState, OperatorReason, STAFF_PROOF_IDLE_MS,
+    STAFF_RECENT_SIGN_IN_MS, StaffRole,
+};
+use crate::operator_ports::OperatorStore;
+use crate::seal::SealKeys;
+use crate::staff::StaffCaller;
+use crate::totp::{TOTP_STEP_SECONDS, TotpSecret};
+use crate::{
+    AccountStore, CreateOutcome, EmailAddress, FakeClock, IdentityProviderKind, NewIdentityAccount,
+    OperatorService, SecretToken,
+};
+
+const NOW_MS: u64 = 1_790_000_000_000;
+const STEP_MS: u64 = TOTP_STEP_SECONDS * 1_000;
+
+struct Fixture {
+    accounts: MemoryAccountStore,
+    store: MemoryOperatorStore,
+    clock: FakeClock,
+    service: OperatorService<MemoryAccountStore, MemoryOperatorStore>,
+}
+
+fn reason(text: &str) -> OperatorReason {
+    OperatorReason::parse(text).expect("reason")
+}
+
+fn session(byte: u8) -> WebSessionId {
+    WebSessionId::from_bytes(&[byte; 16]).expect("session")
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let accounts = MemoryAccountStore::default();
+        let store = MemoryOperatorStore::new(accounts.clone());
+        let clock = FakeClock::at(NOW_MS);
+        let service =
+            OperatorService::new(accounts.clone(), store.clone(), Arc::new(clock.clone()))
+                .with_sealer(Arc::new(SealKeys::for_tests()));
+        Self {
+            accounts,
+            store,
+            clock,
+            service,
+        }
+    }
+
+    async fn account(&self, byte: u8) -> AccountId {
+        let id = AccountId::from_bytes(&[byte; 16]).expect("account");
+        let created = self
+            .accounts
+            .create_identity_account(NewIdentityAccount {
+                id,
+                email: EmailAddress::parse(&format!("staff{byte}@example.test")).expect("email"),
+                is_verified: true,
+                provider: IdentityProviderKind::Fake,
+                subject: format!("staff-{byte}"),
+                created_at_ms: NOW_MS,
+                adult_attested_at: Some(NOW_MS),
+                terms_version: Some("test".to_owned()),
+                terms_accepted_at: Some(NOW_MS),
+                verification: None,
+            })
+            .await
+            .expect("created");
+        assert_eq!(created, CreateOutcome::Created);
+        id
+    }
+
+    async fn generation(&self, account: AccountId) -> u64 {
+        self.accounts
+            .account(account)
+            .await
+            .expect("read")
+            .expect("account")
+            .credential_generation
+    }
+
+    async fn caller(&self, account: AccountId, session_byte: u8) -> StaffCaller {
+        StaffCaller {
+            account,
+            session: session(session_byte),
+            signed_in_at_ms: self.clock_now(),
+            credential_generation: self.generation(account).await,
+        }
+    }
+
+    fn clock_now(&self) -> u64 {
+        use crate::Clock;
+        self.clock.now_ms()
+    }
+
+    /// Enrols `account` through the link and returns its secret.
+    async fn enrol(&self, account: AccountId) -> TotpSecret {
+        let token = self
+            .service
+            .begin_enrolment(account, reason("new support hire"))
+            .await
+            .expect("begun");
+        let caller = self.caller(account, 1).await;
+        let shown = self
+            .service
+            .reveal_enrolment(&token, caller, "s***@e***.test")
+            .await
+            .expect("revealed");
+        let secret = TotpSecret::from_base32(&shown.base32).expect("base32");
+        self.service
+            .confirm_enrolment(&token, caller, &secret.code_at(self.clock_now()))
+            .await
+            .expect("confirmed");
+        // The confirming code used up this step: the next code is a step later.
+        self.clock.advance_ms(STEP_MS);
+        secret
+    }
+}
+
+#[tokio::test]
+async fn a_staff_member_enrols_is_granted_a_role_and_proves_each_session() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    // A grant needs a confirmed authenticator first.
+    assert_eq!(
+        fixture
+            .service
+            .grant_role(account, StaffRole::Support, 30, reason("hire"))
+            .await
+            .err(),
+        Some(OperatorError::ConfirmedMfaRequired)
+    );
+    let secret = fixture.enrol(account).await;
+    fixture
+        .service
+        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .await
+        .expect("granted");
+    let caller = fixture.caller(account, 1).await;
+    // No proof yet: the session can do nothing.
+    assert!(
+        fixture
+            .service
+            .session_grant(caller)
+            .await
+            .expect("read")
+            .is_none()
+    );
+    let code = secret.code_at(fixture.clock_now());
+    fixture
+        .service
+        .prove_session(caller, &code)
+        .await
+        .expect("proved");
+    let (grant, _) = fixture
+        .service
+        .session_grant(caller)
+        .await
+        .expect("read")
+        .expect("live");
+    assert!(
+        grant
+            .capabilities
+            .contains(OperatorCapability::GoodwillCredit)
+    );
+    assert!(!grant.capabilities.contains(OperatorCapability::Refund));
+    // The same code is never accepted twice, even for another session.
+    let other = fixture.caller(account, 2).await;
+    assert_eq!(
+        fixture.service.prove_session(other, &code).await.err(),
+        Some(OperatorError::CodeRefused)
+    );
+    // Another session needs its own second step.
+    assert!(
+        fixture
+            .service
+            .session_grant(other)
+            .await
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_older_link_never_reveals_a_newer_secret_and_needs_a_recent_sign_in() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    let first = fixture
+        .service
+        .begin_enrolment(account, reason("hire"))
+        .await
+        .expect("begun");
+    let second = fixture
+        .service
+        .begin_enrolment(account, reason("lost the first email"))
+        .await
+        .expect("begun again");
+    let caller = fixture.caller(account, 1).await;
+    assert_eq!(
+        fixture
+            .service
+            .reveal_enrolment(&first, caller, "label")
+            .await
+            .err(),
+        Some(OperatorError::NotFound)
+    );
+    assert!(
+        fixture
+            .service
+            .reveal_enrolment(&second, caller, "label")
+            .await
+            .is_ok()
+    );
+    // Shown again until confirmed (a reload), but only to a recent sign-in.
+    assert!(
+        fixture
+            .service
+            .reveal_enrolment(&second, caller, "label")
+            .await
+            .is_ok()
+    );
+    let stale = StaffCaller {
+        signed_in_at_ms: fixture.clock_now() - STAFF_RECENT_SIGN_IN_MS - 1,
+        ..caller
+    };
+    assert_eq!(
+        fixture
+            .service
+            .reveal_enrolment(&second, stale, "label")
+            .await
+            .err(),
+        Some(OperatorError::SignInTooOld)
+    );
+    // Another account's session cannot use the link.
+    let stranger = fixture.account(2).await;
+    let stranger = fixture.caller(stranger, 3).await;
+    assert_eq!(
+        fixture
+            .service
+            .reveal_enrolment(&second, stranger, "label")
+            .await
+            .err(),
+        Some(OperatorError::NotFound)
+    );
+    // An unknown token is the same answer.
+    let unknown = SecretToken::generate().expect("token");
+    assert_eq!(
+        fixture
+            .service
+            .reveal_enrolment(&unknown, caller, "label")
+            .await
+            .err(),
+        Some(OperatorError::NotFound)
+    );
+}
+
+#[tokio::test]
+async fn a_password_change_ends_staff_access_until_reset_and_re_enrolment() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    let secret = fixture.enrol(account).await;
+    fixture
+        .service
+        .grant_role(account, StaffRole::Billing, 30, reason("finance hire"))
+        .await
+        .expect("granted");
+    let caller = fixture.caller(account, 1).await;
+    fixture
+        .service
+        .prove_session(caller, &secret.code_at(fixture.clock_now()))
+        .await
+        .expect("proved");
+    fixture.accounts.bump_credential_generation(account);
+    let after = fixture.caller(account, 1).await;
+    assert!(
+        fixture
+            .service
+            .session_grant(after)
+            .await
+            .expect("read")
+            .is_none()
+    );
+    fixture.clock.advance_ms(STEP_MS);
+    assert_eq!(
+        fixture
+            .service
+            .prove_session(after, &secret.code_at(fixture.clock_now()))
+            .await
+            .err(),
+        Some(OperatorError::ConfirmedMfaRequired)
+    );
+    // A stale active row does not block a new enrolment; reset first ends the old grants too.
+    fixture
+        .service
+        .reset_enrolment(account, reason("password changed"))
+        .await
+        .expect("reset");
+    let renewed = fixture.enrol(account).await;
+    // The old grant belonged to the old authenticator: a new grant is needed.
+    assert_eq!(
+        fixture
+            .service
+            .prove_session(after, &renewed.code_at(fixture.clock_now()))
+            .await
+            .err(),
+        Some(OperatorError::NoSingleGrant)
+    );
+}
+
+async fn prove(
+    fixture: &Fixture,
+    secret: &TotpSecret,
+    caller: StaffCaller,
+) -> Result<crate::operator_contract::OperatorSessionBasis, OperatorError> {
+    let code = secret.code_at(fixture.clock_now());
+    fixture.service.prove_session(caller, &code).await
+}
+
+#[tokio::test]
+async fn a_new_grant_revoke_or_idle_time_ends_the_second_step() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    let secret = fixture.enrol(account).await;
+    fixture
+        .service
+        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .await
+        .expect("granted");
+    let caller = fixture.caller(account, 1).await;
+    prove(&fixture, &secret, caller).await.expect("proved");
+    // A new grant (one current grant per person) needs a new second step.
+    fixture
+        .service
+        .grant_role(account, StaffRole::Billing, 30, reason("moved to billing"))
+        .await
+        .expect("granted");
+    assert!(
+        fixture
+            .service
+            .session_grant(caller)
+            .await
+            .expect("read")
+            .is_none()
+    );
+    fixture.clock.advance_ms(STEP_MS);
+    prove(&fixture, &secret, caller)
+        .await
+        .expect("proved again");
+    // Idle past 15 minutes ends it.
+    fixture.clock.advance_ms(STAFF_PROOF_IDLE_MS);
+    assert!(
+        fixture
+            .service
+            .session_grant(caller)
+            .await
+            .expect("read")
+            .is_none()
+    );
+    fixture.clock.advance_ms(STEP_MS);
+    prove(&fixture, &secret, caller)
+        .await
+        .expect("proved after idle");
+    // Revoking every grant ends it.
+    assert_eq!(
+        fixture.service.revoke_all(account, reason("left")).await,
+        Ok(1)
+    );
+    assert!(
+        fixture
+            .service
+            .session_grant(caller)
+            .await
+            .expect("read")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn refused_codes_wait_after_five_and_lock_after_twenty_in_a_day() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    fixture.enrol(account).await;
+    fixture
+        .service
+        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .await
+        .expect("granted");
+    let caller = fixture.caller(account, 1).await;
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        let answer = fixture.service.prove_session(caller, "000000").await.err();
+        seen.push(answer);
+        if answer == Some(OperatorError::Throttled) {
+            // Wait out the short window and keep failing.
+            fixture.clock.advance_ms(16 * 60 * 1_000);
+        }
+    }
+    assert!(seen.contains(&Some(OperatorError::Throttled)));
+    let mut answer = None;
+    for _ in 0..10 {
+        answer = fixture.service.prove_session(caller, "000000").await.err();
+        if answer == Some(OperatorError::Locked) {
+            break;
+        }
+        if answer == Some(OperatorError::Throttled) {
+            fixture.clock.advance_ms(16 * 60 * 1_000);
+        }
+    }
+    assert_eq!(answer, Some(OperatorError::Locked));
+    // Locked means reset: the authenticator is revoked and the grant no longer counts.
+    let mfa = fixture
+        .store
+        .staff_mfa(account)
+        .await
+        .expect("read")
+        .expect("row");
+    assert_eq!(mfa.record.state, OperatorMfaState::Revoked);
+}
+
+#[tokio::test]
+async fn the_staff_list_masks_emails_and_names_the_role() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    fixture.enrol(account).await;
+    fixture
+        .service
+        .grant_role(account, StaffRole::Billing, 30, reason("finance hire"))
+        .await
+        .expect("granted");
+    let staff = fixture.service.staff().await.expect("list");
+    let [member] = staff.as_slice() else {
+        panic!("one member: {staff:?}");
+    };
+    assert_eq!(member.email, "s***@e***.test");
+    assert_eq!(
+        StaffRole::matching(&member.grant.capabilities),
+        Some(StaffRole::Billing)
+    );
+    assert_eq!(member.mfa, Some(OperatorMfaState::Active));
+}
+
+#[tokio::test]
+async fn without_seal_keys_staff_steps_are_unavailable() {
+    let fixture = Fixture::new();
+    let account = fixture.account(1).await;
+    let off = OperatorService::new(
+        fixture.accounts.clone(),
+        fixture.store.clone(),
+        Arc::new(fixture.clock.clone()),
+    );
+    assert_eq!(
+        off.begin_enrolment(account, reason("hire")).await.err(),
+        Some(OperatorError::Unavailable)
+    );
+    let caller = fixture.caller(account, 1).await;
+    assert!(off.session_grant(caller).await.expect("read").is_none());
+}

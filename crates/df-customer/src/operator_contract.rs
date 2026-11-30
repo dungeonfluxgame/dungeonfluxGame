@@ -404,6 +404,18 @@ pub enum OperatorError {
     Unavailable,
     Unknown,
     InvalidRecord,
+    /// Staff two-step: the account already has an active authenticator (use `staff reset`).
+    AlreadyEnrolled,
+    /// Staff two-step: the code is wrong, used, or outside the one-step window.
+    CodeRefused,
+    /// Staff two-step: the account has no single current grant to prove a session for.
+    NoSingleGrant,
+    /// Staff two-step: the sign-in is older than the recent-authentication window.
+    SignInTooOld,
+    /// Staff two-step: too many refused codes; locked until `staff reset`.
+    Locked,
+    /// Staff two-step: five refused codes in 15 minutes; try again later.
+    Throttled,
 }
 
 /// A validated keyset page size; zero and unbounded requests are refused.
@@ -471,3 +483,76 @@ pub struct OperatorActionProof {
     pub expires_at_ms: u64,
     pub consumed_at_ms: Option<u64>,
 }
+
+/// One account's staff two-step row read with the account's current credential generation.
+#[derive(Clone)]
+pub struct StaffMfa {
+    pub record: OperatorMfaRecord,
+    pub account_credential_generation: u64,
+}
+
+/// Replace the account's two-step row with a pending one and issue its enrolment ticket
+/// (`planning/staff-access.md` section 4). Applied only while the row is still at
+/// `expected_generation` (`None`: no row yet).
+#[derive(Clone)]
+pub struct BeginEnrolment {
+    pub account: AccountId,
+    pub expected_generation: Option<u64>,
+    pub generation: u64,
+    pub credential_generation: u64,
+    pub sealed: SealedOperatorSecret,
+    pub ticket: crate::TokenDigest,
+    pub ticket_expires_at_ms: u64,
+    pub audit: NewOperatorAudit,
+}
+
+/// Activate a pending row with its ticket and the step of the first accepted code.
+#[derive(Clone)]
+pub struct ConfirmEnrolment {
+    pub ticket: crate::TokenDigest,
+    pub account: AccountId,
+    pub generation: u64,
+    pub credential_generation: u64,
+    pub step: u64,
+    pub audit: NewOperatorAudit,
+}
+
+/// Record a second step for one sign-in session, under the account's single current grant.
+#[derive(Clone)]
+pub struct NewSessionProof {
+    pub proof: OperationId,
+    pub account: AccountId,
+    pub session: WebSessionId,
+    pub generation: u64,
+    pub credential_generation: u64,
+    pub step: u64,
+    /// The secret sealed again under the current key, when it was under an older one.
+    pub resealed: Option<SealedOperatorSecret>,
+    pub expires_at_ms: u64,
+    pub audit: NewOperatorAudit,
+}
+
+/// One row of the Staff page. The store returns the full email; the service masks it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StaffMember {
+    pub account: AccountId,
+    pub email: String,
+    /// The latest grant issued in the window, current or not.
+    pub grant: OperatorGrant,
+    pub mfa: Option<OperatorMfaState>,
+}
+
+/// An enrolment ticket read with its account's two-step row.
+pub type TicketWithRow = (OperatorEnrolmentTicket, StaffMfa);
+/// A session's live grant and the second step it rests on.
+pub type SessionGrant = (OperatorGrant, OperatorSessionBasis);
+
+/// How long a staff session's second step lasts, and how long it may sit idle (research 7.2).
+pub const STAFF_PROOF_ABSOLUTE_MS: u64 = 8 * 60 * 60 * 1_000;
+pub const STAFF_PROOF_IDLE_MS: u64 = 15 * 60 * 1_000;
+/// How long an enrolment link works.
+pub const STAFF_ENROLMENT_TICKET_MS: u64 = 15 * 60 * 1_000;
+/// A sign-in counts as recent for revealing the enrolment secret for this long.
+pub const STAFF_RECENT_SIGN_IN_MS: u64 = 10 * 60 * 1_000;
+/// Refused codes in 24 hours that lock the account's staff steps until `staff reset`.
+pub const STAFF_LOCK_REFUSALS: u32 = 20;

@@ -42,6 +42,8 @@ use crate::{
 };
 
 mod oauth;
+mod operators;
+pub use operators::MemoryOperatorStore;
 
 struct TokenRow {
     token: NewToken,
@@ -378,6 +380,13 @@ impl MemoryAccountStore {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Raises the account's credential generation, as a password or email change does.
+    pub fn bump_credential_generation(&self, account: AccountId) {
+        if let Some(record) = self.state().accounts.get_mut(&account) {
+            record.credential_generation += 1;
+        }
     }
 
     /// Every stored session token digest, so tests can show no raw token is kept.
