@@ -402,7 +402,8 @@ fn credit_section(overview: &Remote<OverviewView>) -> Node {
         .into()
 }
 
-fn overview_content(overview: &OverviewView) -> Node {
+/// The credit that can be spent now, as the server counts it (shared with the Credit page).
+pub(super) fn overview_content(overview: &OverviewView) -> Node {
     let balance = &overview.balance;
     let item = |label: &str, amount: String| {
         el("div")

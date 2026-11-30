@@ -51,10 +51,13 @@
       ]
     ],
     "notice": null,
-    "sights": [],
+    "sights": [
+      "A busy gate.",
+      "A lane of shuttered shops."
+    ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 19782,
+    "timing_ms": 29334,
     "picture": null
   },
   {
@@ -112,7 +115,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 25279,
+    "timing_ms": 25035,
     "picture": null
   },
   {
@@ -170,7 +173,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 27003,
+    "timing_ms": 30899,
     "picture": null
   },
   {
@@ -225,10 +228,13 @@
       ]
     ],
     "notice": null,
-    "sights": [],
+    "sights": [
+      "A busy gate.",
+      "A lane of shuttered shops."
+    ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 19930,
+    "timing_ms": 33035,
     "picture": null
   },
   {
@@ -286,7 +292,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 28691,
+    "timing_ms": 26557,
     "picture": null
   },
   {
@@ -344,7 +350,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 34110,
+    "timing_ms": 27225,
     "picture": null
   },
   {
@@ -402,7 +408,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 20672,
+    "timing_ms": 18931,
     "picture": null
   },
   {
@@ -460,7 +466,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 24632,
+    "timing_ms": 24985,
     "picture": null
   },
   {
@@ -518,7 +524,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 23647,
+    "timing_ms": 25005,
     "picture": null
   },
   {
@@ -570,7 +576,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 11712,
+    "timing_ms": 11887,
     "picture": null
   }
 ]

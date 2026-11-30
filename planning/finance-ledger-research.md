@@ -1235,13 +1235,20 @@ The database keeps one balance per lot (HB13, migration 0080): the open part of 
 external-refund reviews equals its held-back credit plus what it still owes. So the loss that
 extinguishes held-back credit settles as much of the open reviews in the same posting (a resolution
 row of the system, reason `dispute_lost`), and its correction reopens as much (reason
-`dispute_corrected`): no review stays open with nothing behind it. A correction never blocks the
-payment's settlement: cash the loss's own parts cannot account for is booked as a recovered loss
-and raises a `dispute_correction_unbooked` review, which an operator resolves without a release. An
-absorbed refund's review row is the refund its entry's booking key names (HB8). An absorbed refund
-posted in an older build's format (no owed amount, no review row) is accepted during a rollback
-window, and the database raises the owed amount and the payment's `legacy:<payment>` review row in
-the same transaction.
+`dispute_corrected`): no review stays open with nothing behind it. The system's rows name their
+dispute, and a correction reopens only what the same dispute settled on the same review, never an
+operator's resolution or another dispute's settlement; what it cannot reopen there it raises as a
+`<dispute>:held_back` review. A correction never blocks the payment's settlement: cash the loss's
+own parts cannot account for is booked as a recovered loss in its own `dispute_recovery` entry
+(clearing to the chargeback-loss expense, the lot's charged-back amount unchanged) and raises a
+`dispute_correction_unbooked` review, which an operator resolves without a release. An absorbed
+refund's review row is the refund its entry's booking key names (HB8). A payment an older build
+booked has one review, `legacy:<payment>`, and an absorbed refund posted in an older build's format
+(no owed amount, no review row) is accepted during a rollback window: the database raises the owed
+amount and that review row in the same transaction, and an older build's dispute posting that moves
+held-back credit without moving reviews is repaired the same way. Before HB13 is installed, the
+migration merges per-booking legacy reviews into that one row and repairs every lot that does not
+balance with a journaled `held_back_reviews_repaired` event.
 
 ### 14.5 Account closure (plan 9.9, B's closure path)
 

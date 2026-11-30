@@ -2,8 +2,8 @@
 //! itself and a line a library writes through df-observe both land in `telemetry.sqlite3`. Its own
 //! test binary, because the libraries' audit sink is one per process. It compiles only without
 //! the `dev-surfaces` feature:
-//! `cargo test -p df-table-host --no-default-features --test production_telemetry`.
-#![cfg(not(feature = "dev-surfaces"))]
+//! `cargo test -p df-table-host --no-default-features --features unowned-world --test production_telemetry`.
+#![cfg(all(not(feature = "dev-surfaces"), feature = "unowned-world"))]
 
 #[path = "support/host.rs"]
 mod host;

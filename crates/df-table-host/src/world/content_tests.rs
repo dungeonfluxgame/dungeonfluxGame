@@ -46,9 +46,7 @@ fn a_saved_world_at_a_bible_place_needs_the_content_that_supplies_it() {
     // No manifest: the bible is empty and cannot supply the place.
     assert_eq!(
         check(&files(&assets_with(None, None)), &at_market),
-        Err(ContentError::PlaceMissing {
-            place: "market".to_owned()
-        })
+        Err(ContentError::ManifestMissing)
     );
     // A manifest that names a bible that is not there.
     assert_eq!(
@@ -82,13 +80,41 @@ fn a_saved_world_at_a_bible_place_needs_the_content_that_supplies_it() {
 }
 
 #[test]
-fn a_world_that_names_nothing_of_the_bible_stands_on_an_empty_bible() {
+fn a_world_with_no_place_state_stands_on_an_empty_bible() {
     assert_eq!(
         check(&files(&assets_with(None, None)), &WorldDocument::default()),
         Ok(())
     );
+}
+
+#[test]
+fn a_world_at_a_designed_place_needs_a_bible_too() {
+    use df_content::world_bible::Place;
+    let mut world = WorldDocument::default();
+    let state = WorldState {
+        designed: Some(Place {
+            id: "stall-yard".to_owned(),
+            name: "Stall yard".to_owned(),
+            description: String::new(),
+            stalls: Vec::new(),
+            things: Vec::new(),
+        }),
+        ..WorldState::default()
+    };
+    world
+        .apply(&WorldDelta::place(WorldState::default(), state))
+        .expect("placed");
+
+    // Its items and prices are the bible's: with no manifest, or a manifest whose bible is gone, it
+    // does not start.
     assert_eq!(
-        check(&files(&assets_with(None, None)), &world_at(None)),
-        Ok(())
+        check(&files(&assets_with(None, None)), &world),
+        Err(ContentError::ManifestMissing)
     );
+    assert_eq!(
+        check(&files(&assets_with(Some(MANIFEST), None)), &world),
+        Err(ContentError::BibleMissing)
+    );
+    let whole = assets_with(Some(MANIFEST), Some(bible_with_market()));
+    assert_eq!(check(&files(&whole), &world), Ok(()));
 }

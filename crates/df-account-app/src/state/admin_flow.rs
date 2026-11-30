@@ -460,7 +460,7 @@ impl Model {
                 };
                 let submit = match slot {
                     OperationSlot::Primary => &mut screen.refund.submit,
-                    OperationSlot::Secondary => &mut screen.credit.submit,
+                    OperationSlot::Secondary | OperationSlot::Export => &mut screen.credit.submit,
                 };
                 match result {
                     Ok(view) => {
@@ -473,7 +473,7 @@ impl Model {
                                 screen.refund.lot_id = None;
                                 screen.refund.operation = Remote::Loading;
                             }
-                            OperationSlot::Secondary => {
+                            OperationSlot::Secondary | OperationSlot::Export => {
                                 screen.credit.amount.clear();
                                 screen.credit.reason.clear();
                                 screen.credit.support_case.clear();

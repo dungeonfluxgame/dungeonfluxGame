@@ -118,10 +118,13 @@ DO $$ BEGIN
   GRANT USAGE ON SCHEMA df_local_demo TO df_runtime_definer;
   GRANT SELECT,UPDATE(active) ON df_local_demo.grants TO df_runtime_definer;
  END IF;
+ -- A new owner needs CREATE on the schema unless the migrator is a superuser (#1974 round 5).
+ GRANT CREATE ON SCHEMA imagery TO df_runtime_definer;
  ALTER FUNCTION imagery.lock_run_authority_evidence(bytea,bytea,bytea,bytea,bytea,bytea,bytea)
   OWNER TO df_runtime_definer;
  ALTER FUNCTION imagery.lock_hosted_authority_evidence(bytea,bytea,bytea,bytea,bytea,bytea,bytea)
   OWNER TO df_runtime_definer;
+ REVOKE CREATE ON SCHEMA imagery FROM df_runtime_definer;
  GRANT EXECUTE ON FUNCTION imagery.lock_hosted_authority_evidence(bytea,bytea,bytea,bytea,bytea,bytea,bytea)
   TO df_imagery_admission;
  GRANT EXECUTE ON FUNCTION imagery.lock_run_authority_evidence(bytea,bytea,bytea,bytea,bytea,bytea,bytea)

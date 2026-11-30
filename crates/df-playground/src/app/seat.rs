@@ -37,6 +37,7 @@ use super::page::{redraw_part, render};
 use super::state::{ROOT_ID, log_error, with_app, with_app_mut};
 use crate::backoff::retry_delay_ms;
 use crate::dev_reply::ErrorTag;
+use crate::pages::wire::PagesErrorKind;
 use crate::dev_reply::Rejection;
 use crate::dom::{append, clear, element, js_message, text_element};
 use crate::draw_plan::Part;
@@ -649,7 +650,13 @@ fn settles(answer: &Result<SeatOutcome, CallError<SeatActionErrorKind>>) -> bool
     match answer {
         Ok(_) => true,
         Err(CallError::Refused(rejection)) => {
-            rejection.kind != Some(SeatActionErrorKind::Seat(SeatErrorKind::Engine))
+            // `store_unconfirmed`: the purchase may have landed, so the next tap of the same
+            // action keeps its `said` id and the host answers it from its receipt.
+            !matches!(
+                rejection.kind,
+                Some(SeatActionErrorKind::Seat(SeatErrorKind::Engine))
+                    | Some(SeatActionErrorKind::Pages(PagesErrorKind::StoreUnconfirmed))
+            )
         }
         _ => false,
     }

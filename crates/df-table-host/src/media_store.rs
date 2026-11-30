@@ -111,13 +111,29 @@ pub(crate) fn ingest_upload(
         },
     ))?;
     check_content(&mut file, upload, limits).map_err(AddError::Ingest)?;
+    // The bytes are on disk before the name is: a checkpoint that names this file (a gallery
+    // sidecar) can then never outlive it.
+    file.sync_all().map_err(|error| AddError::File(error.into()))?;
     drop(file);
     publish(directory, &staged.path, &envelope.name, limits)?;
+    sync_directory(directory);
     staged.published = true;
     Ok(Added {
         name: envelope.name,
         file_bytes: envelope.file_bytes,
     })
+}
+
+/// Flushes the library's folder entry for a file just renamed into it, where the platform allows
+/// opening a folder (elsewhere the rename's own journalling is all there is).
+fn sync_directory(directory: &Path) {
+    #[cfg(unix)]
+    if let Ok(folder) = File::open(directory) {
+        // A folder that cannot be flushed leaves the file as durable as the platform makes it.
+        let _ = folder.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = directory;
 }
 
 /// Renames the staged file to `name` if the library has room, under the write lock.

@@ -66,7 +66,7 @@ async fn a_hero_who_joined_after_their_capacity_was_asked_is_asked_for_and_then_
     let Staged::Done(done) = commit_completion(&host.state, "tomb", &known).expect("a plan") else {
         panic!("both are known now");
     };
-    let (_, heroes, shares, items) = *done;
+    let (_, heroes, shares, items, _) = *done;
     assert_eq!((heroes.len(), shares), (2, vec![5, 5]));
     assert_eq!(items.len(), 2, "every hero of the split is paid: {items:?}");
     let world = host.state.world_book().snapshot();

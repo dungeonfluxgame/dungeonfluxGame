@@ -31,7 +31,6 @@ use crate::{
         Client, CustomerService, MailJob, PROVIDER_DEADLINE, ProviderDeletion, ServiceError,
         account_label, audit, delete_provider_user, provider_call, read, write,
     },
-    throttle::{Subject, ThrottleScope},
     tokens::{SecretToken, TokenDigest, new_account_id, new_record_id, tagged_digest},
 };
 
@@ -289,16 +288,17 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         password: &str,
         client: Client,
         started: Instant,
+        attempt: &mut Option<crate::throttle::AttemptToken>,
     ) -> Result<LoginOutcome, ServiceError> {
         let caller = CallerContext { ip: client.ip };
-        let failures = Subject::Email(email.normalized());
         let user = match self
             .provider_check_password(provider, email, password, caller)
             .await?
         {
             PasswordCheck::Verified(user) => user,
             PasswordCheck::Invalid => {
-                self.count_failure(ThrottleScope::LoginFailuresPerEmail, failures);
+                // The reservation stays counted as this failure.
+                attempt.take();
                 let known = read(self.shared.store.account_by_email(email.normalized())).await?;
                 self.queue_login_refusal(
                     email.normalized(),
@@ -325,7 +325,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             .account_for_provider_user(provider.kind(), user)
             .await?
         else {
-            self.count_failure(ThrottleScope::LoginFailuresPerEmail, failures);
+            attempt.take();
             return Ok(LoginOutcome::Refused);
         };
         if account.status == AccountStatus::Closing && !self.reopen(account.id).await? {

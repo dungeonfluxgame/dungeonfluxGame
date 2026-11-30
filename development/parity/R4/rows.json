@@ -52,11 +52,12 @@
     ],
     "notice": null,
     "sights": [
+      "A busy gate.",
       "A lane of shuttered shops."
     ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 27336,
+    "timing_ms": 29621,
     "picture": null
   },
   {
@@ -114,7 +115,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 21063,
+    "timing_ms": 19512,
     "picture": null
   },
   {
@@ -172,7 +173,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 24962,
+    "timing_ms": 25723,
     "picture": null
   },
   {
@@ -227,16 +228,140 @@
       ]
     ],
     "notice": null,
-    "sights": [],
+    "sights": [
+      "A busy gate."
+    ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 20783,
+    "timing_ms": 23661,
     "picture": null
   },
   {
     "n": 5,
     "seat": 1,
     "input": "I go back to the market.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "move",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": {
+        "$fact": "/context/visited/2/id"
+      },
+      "sets": null,
+      "spoken": null,
+      "target": null,
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "move",
+    "place": "#2",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 15581,
+    "picture": null
+  },
+  {
+    "n": 6,
+    "seat": 1,
+    "input": "Show me what rope you sell.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "trade",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": "Show me what rope you sell.",
+      "target": "#5",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "trade",
+    "place": "#2",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "Mara: Show me what rope you sell.",
+      "The A rope seller: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 25203,
+    "picture": null
+  },
+  {
+    "n": 7,
+    "seat": 1,
+    "input": "I go back to the first square I saw.",
     "intent": {
       "addressees": [],
       "affects": null,
@@ -290,119 +415,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 17743,
-    "picture": null
-  },
-  {
-    "n": 6,
-    "seat": 1,
-    "input": "Show me what rope you sell.",
-    "intent": {
-      "addressees": [],
-      "affects": null,
-      "away": false,
-      "because": "the fixture's reading",
-      "candidates": [],
-      "committed": true,
-      "continue": false,
-      "depends": false,
-      "direction": null,
-      "distance": null,
-      "enter": null,
-      "intent": "trade",
-      "into": false,
-      "meaningful": true,
-      "named": null,
-      "named_id": null,
-      "noun": null,
-      "pace": null,
-      "pose": null,
-      "question": null,
-      "reads": false,
-      "renamed": null,
-      "revisit": null,
-      "sets": null,
-      "spoken": "Show me what rope you sell.",
-      "target": "#5",
-      "target_is_named": false,
-      "then": [],
-      "toward": null,
-      "way": null,
-      "words": null
-    },
-    "handler": "none",
-    "place": "#1",
-    "inventory_delta": {},
-    "coin_delta": 0,
-    "thing_state_delta": {},
-    "roll": [],
-    "speech": [],
-    "visibility": [],
-    "notice": null,
-    "sights": [],
-    "stub": null,
-    "receipt": null,
-    "timing_ms": 9359,
-    "picture": null
-  },
-  {
-    "n": 7,
-    "seat": 1,
-    "input": "I go back to the first square I saw.",
-    "intent": {
-      "addressees": [],
-      "affects": null,
-      "away": false,
-      "because": "the fixture's reading",
-      "candidates": [],
-      "committed": true,
-      "continue": false,
-      "depends": false,
-      "direction": null,
-      "distance": null,
-      "enter": null,
-      "intent": "move",
-      "into": false,
-      "meaningful": true,
-      "named": null,
-      "named_id": null,
-      "noun": null,
-      "pace": null,
-      "pose": null,
-      "question": null,
-      "reads": false,
-      "renamed": null,
-      "revisit": {
-        "$fact": "/context/visited/0/id"
-      },
-      "sets": null,
-      "spoken": null,
-      "target": null,
-      "target_is_named": false,
-      "then": [],
-      "toward": null,
-      "way": null,
-      "words": null
-    },
-    "handler": "move",
-    "place": "#6",
-    "inventory_delta": {},
-    "coin_delta": 0,
-    "thing_state_delta": {},
-    "roll": [],
-    "speech": [
-      "narrator: fixture"
-    ],
-    "visibility": [
-      [
-        1
-      ]
-    ],
-    "notice": null,
-    "sights": [],
-    "stub": null,
-    "receipt": null,
-    "timing_ms": 13383,
+    "timing_ms": 27396,
     "picture": null
   },
   {
@@ -443,7 +456,7 @@
       "words": null
     },
     "handler": "ask",
-    "place": "#6",
+    "place": "#1",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
@@ -460,7 +473,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 12610,
+    "timing_ms": 15998,
     "picture": null
   },
   {
@@ -501,7 +514,7 @@
       "words": null
     },
     "handler": "move",
-    "place": "#6",
+    "place": "#1",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
@@ -512,7 +525,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 13292,
+    "timing_ms": 16906,
     "picture": null
   },
   {
@@ -543,7 +556,7 @@
       "reads": false,
       "renamed": null,
       "revisit": {
-        "$fact": "/context/visited/0/id"
+        "$fact": "/context/visited/1/id"
       },
       "sets": null,
       "spoken": null,
@@ -555,7 +568,7 @@
       "words": null
     },
     "handler": "move",
-    "place": "#1",
+    "place": "#2",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
@@ -572,7 +585,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 15456,
+    "timing_ms": 15343,
     "picture": null
   },
   {
@@ -613,7 +626,7 @@
       "words": null
     },
     "handler": "done",
-    "place": "#1",
+    "place": "#2",
     "inventory_delta": {},
     "coin_delta": 0,
     "thing_state_delta": {},
@@ -624,7 +637,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 12737,
+    "timing_ms": 11651,
     "picture": null
   }
 ]

@@ -161,6 +161,7 @@ impl Throttles {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    #[cfg(test)]
     /// Whether an attempt may proceed now, without counting it.
     pub fn check(
         &self,
@@ -173,6 +174,7 @@ impl Throttles {
         decide(policy, self.windows().get(&key).copied(), now_ms)
     }
 
+    #[cfg(test)]
     /// Counts one attempt.
     pub fn count(
         &self,

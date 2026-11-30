@@ -151,7 +151,7 @@
 .adventure-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
-  gap: var(--sp-7) var(--sp-5);
+  gap: var(--sp-6) var(--sp-5);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -160,7 +160,7 @@
 .adventure-card {
   display: grid;
   grid-template-rows: auto 1fr auto;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
   min-width: 0;
 }
 
@@ -171,7 +171,7 @@
 
 .adventure-picture {
   width: 100%;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 16 / 10;
   object-fit: cover;
   background: var(--black);
   border-radius: var(--radius);
@@ -234,6 +234,21 @@
 }
 
 /* ---------------------------------------------------------------- credit: activity */
+
+/* What can be spent now leads the page, its figures the largest on it; the activity follows. */
+.balance > h2 {
+  margin-bottom: var(--sp-4);
+  font-size: var(--fs-h4);
+}
+
+.balance .ledger dd {
+  font-size: clamp(36px, 4.4vw, 60px);
+  color: var(--lantern);
+}
+
+.balance > .actions {
+  margin-top: var(--sp-5);
+}
 
 /* What the list shows, and from which day to which: the filters on the left, the dates on the right
    of the same line on a wide screen. */
@@ -604,7 +619,7 @@
 
 /* ---------------------------------------------------------------- play history */
 
-.page > .rows .row-title {
+.history-rows .row-title {
   font-size: clamp(20px, 1.8vw, 24px);
 }
 
@@ -660,10 +675,11 @@
   margin-bottom: var(--sp-4);
 }
 
+/* One continuous rule: two across on a 375 px phone, more as the page widens, never fewer. */
 .asset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
-  gap: var(--sp-6) var(--sp-5);
+  grid-template-columns: repeat(auto-fill, minmax(min(42%, 13rem), 1fr));
+  gap: var(--sp-6) var(--sp-4);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -698,11 +714,6 @@
 
 @media (max-width: 420px) {
   /* Two to a row on a phone: the pictures still lead, the words stay readable. */
-  .asset-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: var(--sp-5) var(--sp-3);
-  }
-
   .asset-title {
     font-size: 18px;
   }

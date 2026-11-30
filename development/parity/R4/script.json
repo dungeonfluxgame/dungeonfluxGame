@@ -456,7 +456,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann1"
               }
             ],
             "elements": [
@@ -480,7 +480,7 @@
                 "depth": "middle",
                 "display_name": "Brann",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann1",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -798,7 +798,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "Show me what rope you sell.",
-            "target": "vendor_brann",
+            "target": "vendor_brann1",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -945,7 +945,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Brann",
+            "display_name": "Orric",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -1069,7 +1069,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann3"
               }
             ],
             "elements": [
@@ -1091,9 +1091,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Brann",
+                "display_name": "Orric",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann3",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",

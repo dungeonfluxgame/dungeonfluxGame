@@ -332,6 +332,12 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         &self.shared.current_terms_version
     }
 
+    /// Holds the next password verification at a gate the test controls (tests only).
+    #[cfg(any(test, feature = "test-fakes"))]
+    pub fn hold_next_verification(&self) -> std::sync::Arc<crate::VerifierGate> {
+        self.shared.hasher.hold_next_verification()
+    }
+
     /// Verifications run so far: a test statistic for the equal-timing tests.
     pub fn verification_count(&self) -> u64 {
         self.shared.hasher.verification_count()
@@ -344,16 +350,6 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             .shared
             .throttles
             .admit(scope, subject, policy, self.now_ms());
-        self.record_throttle(scope, decision)
-    }
-
-    /// Whether an attempt may proceed, without counting it (for failure-only limits).
-    pub(crate) fn allowed(&self, scope: ThrottleScope, subject: Subject<'_>) -> bool {
-        let policy = self.shared.tunables.policy(scope);
-        let decision = self
-            .shared
-            .throttles
-            .check(scope, subject, policy, self.now_ms());
         self.record_throttle(scope, decision)
     }
 
@@ -384,13 +380,6 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
     /// Gives back the attempt `reserve_attempt` counted (see `Throttles::refund`).
     pub(crate) fn refund_attempt(&self, token: AttemptToken) {
         self.shared.throttles.refund(token);
-    }
-
-    pub(crate) fn count_failure(&self, scope: ThrottleScope, subject: Subject<'_>) {
-        let policy = self.shared.tunables.policy(scope);
-        self.shared
-            .throttles
-            .count(scope, subject, policy, self.now_ms());
     }
 
     fn record_throttle(&self, scope: ThrottleScope, decision: ThrottleDecision) -> bool {

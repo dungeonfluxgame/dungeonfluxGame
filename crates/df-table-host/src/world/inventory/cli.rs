@@ -45,6 +45,8 @@ pub enum InventoryCommand {
         owner: String,
         kind: OwnerKind,
         file: PathBuf,
+        /// The operation id a repeat of this command keeps (`operation=<id>`), else one made now.
+        operation: String,
     },
     Add(AddRequest),
     /// An item without a price gets one.
@@ -55,6 +57,8 @@ pub enum InventoryCommand {
     Batch {
         owner: String,
         file: PathBuf,
+        /// The operation id a repeat of this command keeps (`operation=<id>`), else one made now.
+        operation: String,
     },
     Transfer(TransferRequest),
     /// Coins worth `amount_cp` from one owner to another, with exact change.
@@ -139,11 +143,15 @@ pub fn parse(words: &[String]) -> Result<InventoryCommand, CommandError> {
         ("get", [owner]) => Ok(InventoryCommand::Get {
             owner: owner.clone(),
         }),
-        ("set", [owner, kind, file]) => Ok(InventoryCommand::Set {
-            owner: owner.clone(),
-            kind: kind_word(kind)?,
-            file: PathBuf::from(file),
-        }),
+        ("set", [owner, kind, file, tail @ ..]) => {
+            let taken = pairs(tail, &["operation"])?;
+            Ok(InventoryCommand::Set {
+                owner: owner.clone(),
+                kind: kind_word(kind)?,
+                file: PathBuf::from(file),
+                operation: operation_of(&taken),
+            })
+        }
         ("add", [owner, item, count, tail @ ..]) => {
             let taken = pairs(tail, &["name", "look", "use", "price", "why", "operation"])?;
             Ok(InventoryCommand::Add(AddRequest {
@@ -187,10 +195,14 @@ pub fn parse(words: &[String]) -> Result<InventoryCommand, CommandError> {
                 InventoryCommand::Consume(request)
             })
         }
-        ("batch", [owner, file]) => Ok(InventoryCommand::Batch {
-            owner: owner.clone(),
-            file: PathBuf::from(file),
-        }),
+        ("batch", [owner, file, tail @ ..]) => {
+            let taken = pairs(tail, &["operation"])?;
+            Ok(InventoryCommand::Batch {
+                owner: owner.clone(),
+                file: PathBuf::from(file),
+                operation: operation_of(&taken),
+            })
+        }
         ("transfer", [from, to, item, count, tail @ ..]) => {
             let taken = pairs(tail, &["why", "operation"])?;
             Ok(InventoryCommand::Transfer(TransferRequest {
@@ -340,9 +352,19 @@ pub async fn run(port: u16, command: InventoryCommand) -> Result<String, DevErro
             let view: InventoryView = value(get_json(port, &address).await?)?;
             Ok(format_inventory(&view.inventory))
         }
-        InventoryCommand::Set { owner, kind, file } => {
+        InventoryCommand::Set {
+            owner,
+            kind,
+            file,
+            operation,
+        } => {
             let items: Vec<InventoryItem> = file_json(&file).await?;
-            let request = SetRequest { owner, kind, items };
+            let request = SetRequest {
+                owner,
+                kind,
+                items,
+                operation: Some(operation),
+            };
             let changed: Changed = value(post_json(port, path::INVENTORY_SET, &request).await?)?;
             Ok(format_changed(&changed))
         }
@@ -359,7 +381,11 @@ pub async fn run(port: u16, command: InventoryCommand) -> Result<String, DevErro
         }
         InventoryCommand::Remove(request) => post(port, path::INVENTORY_REMOVE, &request).await,
         InventoryCommand::Consume(request) => post(port, path::INVENTORY_CONSUME, &request).await,
-        InventoryCommand::Batch { owner, file } => {
+        InventoryCommand::Batch {
+            owner,
+            file,
+            operation,
+        } => {
             let changes: Vec<InventoryChange> = file_json(&file).await?;
             post(
                 port,
@@ -367,7 +393,7 @@ pub async fn run(port: u16, command: InventoryCommand) -> Result<String, DevErro
                 &BatchRequest {
                     owner,
                     changes,
-                    operation: Some(fresh_operation()),
+                    operation: Some(operation),
                 },
             )
             .await

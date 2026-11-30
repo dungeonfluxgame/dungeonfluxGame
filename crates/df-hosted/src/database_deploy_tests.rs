@@ -41,7 +41,10 @@ async fn every_migration_applies_as_the_unprivileged_migrator_after_the_role_boo
         .await
         .expect("role")
         .get(0);
-    assert!(!privileged, "the migrator holds no role or superuser privilege");
+    assert!(
+        !privileged,
+        "the migrator holds no role or superuser privilege"
+    );
     migrate_with_prices(
         &mut connection,
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

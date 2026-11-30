@@ -2,12 +2,12 @@
 //! dev routes, no phone-link page, no dev-only options, and it serves only a release client
 //! package. Its own test binary, because `run_serve` makes its log the process's audit sink. It
 //! compiles only without the `dev-surfaces` feature:
-//! `cargo test -p df-table-host --no-default-features --test production_surface`.
+//! `cargo test -p df-table-host --no-default-features --features unowned-world --test production_surface`.
 //!
 //! The client package here is a fixture (a manifest and stand-in script files): the release WASM
 //! needs `wasm-bindgen`, which these tests do not run. They check what the host serves of a
 //! package, not the compiled client's contents.
-#![cfg(not(feature = "dev-surfaces"))]
+#![cfg(all(not(feature = "dev-surfaces"), feature = "unowned-world"))]
 
 #[path = "support/host.rs"]
 mod host;

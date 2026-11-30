@@ -36,45 +36,47 @@ fn sessions_content(screen: &PlaySessionsScreen, rows: &[PlaySessionRow], offset
             ))
             .into();
     }
-    let list = el("ul").class("rows").children(rows.iter().map(|row| {
-        let started = money::date_time(row.started_at_ms, offset);
-        let when = if row.ended_at_ms.is_some() {
-            started.clone()
-        } else {
-            format!("{started}, still playing")
-        };
-        let mut item = el("li").child(
-            el("div")
-                .class("row-main")
-                .child(
-                    el("span")
-                        .class("row-title")
-                        .text(row.campaign_name.clone()),
-                )
-                .child(el("span").class("row-meta").text(format!(
-                    "{when}. {} played. {}. {} spent.",
-                    money::duration(row.duration_seconds),
-                    plural(row.players, "player"),
-                    money::charge(row.spent_micro_dollars)
-                ))),
-        );
-        if row.ended_at_ms.is_some() {
-            item = item.child(
-                el("div").class("row-actions").child(
-                    el("a")
-                        .class("btn btn-outline btn-small")
-                        .attr("href", share_route(row).path())
-                        .attr(
-                            "aria-label",
-                            format!("Share session: {}, {started}", row.campaign_name),
-                        )
-                        .on_click(Intent::Go(share_route(row)))
-                        .text("Share session"),
-                ),
+    let list = el("ul")
+        .class("rows history-rows")
+        .children(rows.iter().map(|row| {
+            let started = money::date_time(row.started_at_ms, offset);
+            let when = if row.ended_at_ms.is_some() {
+                started.clone()
+            } else {
+                format!("{started}, still playing")
+            };
+            let mut item = el("li").child(
+                el("div")
+                    .class("row-main")
+                    .child(
+                        el("span")
+                            .class("row-title")
+                            .text(row.campaign_name.clone()),
+                    )
+                    .child(el("span").class("row-meta").text(format!(
+                        "{when}. {} played. {}. {} spent.",
+                        money::duration(row.duration_seconds),
+                        plural(row.players, "player"),
+                        money::charge(row.spent_micro_dollars)
+                    ))),
             );
-        }
-        item.into()
-    }));
+            if row.ended_at_ms.is_some() {
+                item = item.child(
+                    el("div").class("row-actions").child(
+                        el("a")
+                            .class("btn btn-outline btn-small")
+                            .attr("href", share_route(row).path())
+                            .attr(
+                                "aria-label",
+                                format!("Share session: {}, {started}", row.campaign_name),
+                            )
+                            .on_click(Intent::Go(share_route(row)))
+                            .text("Share session"),
+                    ),
+                );
+            }
+            item.into()
+        }));
     let mut content = el("div").child(list);
     if let Submit::Refused(error) = screen.more {
         content = content.child(inline_problem(error));

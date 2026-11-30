@@ -37,23 +37,12 @@
   border-top: 1px solid var(--ash);
 }
 
-/* What the table is doing: the page's one lit surface, with the TV link and the phone join in it. */
-.table-status > .panel {
-  padding: clamp(20px, 3vw, 36px);
-  background:
-    radial-gradient(120% 160% at 0% 0%, var(--lit-glow), transparent 60%),
-    var(--lit);
-  border: 1px solid var(--ash);
-  border-radius: var(--radius-large);
-}
-
-.table-status + .panel,
-.table-status + .stack,
+/* What the table is doing is a lit panel, with the TV link and the phone join in it. */
 .page > .panel + .panel {
   margin-top: clamp(36px, 4.4vw, 56px);
 }
 
-.table-status .actions > .btn-gilt {
+.page > .panel-lit .actions > .btn-gilt {
   min-height: 52px;
   font-size: 19px;
 }

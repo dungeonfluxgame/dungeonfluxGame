@@ -2,7 +2,7 @@
 //! the phone QR code (`planning/placement-slices/P0-session-page.md` section 6). The server
 //! decides every state, link and offered action; this only draws them.
 
-use super::{actions, panel, qr::qr_svg_data_url};
+use super::{actions, lit_panel, panel, qr::qr_svg_data_url};
 use crate::{
     copy,
     node::{Element, Node, el},
@@ -67,7 +67,7 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
         );
     }
     let body = if screen.polling_timed_out {
-        panel("We couldn't start your table")
+        lit_panel("We couldn't start your table")
             .child(el("p").text("Try again to check whether your table is ready."))
             .child(actions(vec![button(
                 "Try again",
@@ -78,8 +78,8 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
     } else {
         table_panel(screen, view)
     };
-    // What the table is doing is the page's one lit surface.
-    page = page.child(el("div").class("table-status").child(body));
+    // What the table is doing is the page's one lit surface (every status panel is lit).
+    page = page.child(body);
     if let TableSync::Unconfirmed(_) = screen.sync {
         let mut unconfirmed = panel("We couldn't confirm that.");
         if let Some(block) = screen.replay_block {
@@ -116,22 +116,22 @@ fn table_panel(screen: &PlayScreen, view: &GameLaunchView) -> Element {
     match &view.table {
         PlacementView::NotOpened => not_opened(screen, view, is_busy),
         PlacementView::Queued { position } => {
-            panel("Waiting for a free table").child(el("p").class("hint").text(format!(
+            lit_panel("Waiting for a free table").child(el("p").class("hint").text(format!(
                 "You are number {position} in line. This page updates by itself."
             )))
         }
         PlacementView::Starting { stage, .. } => {
-            let mut starting =
-                panel("Getting your table ready").child(el("p").text(copy::start_stage(*stage)));
+            let mut starting = lit_panel("Getting your table ready")
+                .child(el("p").text(copy::start_stage(*stage)));
             if screen.waiting_polls >= SLOW_START_POLLS {
                 starting = starting.child(el("p").class("hint").text("Taking longer than usual"));
             }
             starting.child(el("p").class("hint").text("This page updates by itself."))
         }
-        PlacementView::Ready => links_panel(screen, view, panel("Your table is ready")),
+        PlacementView::Ready => links_panel(screen, view, lit_panel("Your table is ready")),
         PlacementView::Unresponsive { .. } => {
             let mut unresponsive =
-                panel("Your table is not answering").child(el("p").text(if view.can_manage {
+                lit_panel("Your table is not answering").child(el("p").text(if view.can_manage {
                     "Give it a moment, or restart it."
                 } else {
                     "The host can restart it."
@@ -140,8 +140,8 @@ fn table_panel(screen: &PlayScreen, view: &GameLaunchView) -> Element {
             with_action(unresponsive, view, is_busy)
         }
         PlacementView::Failed { cause, .. } => {
-            let mut failure =
-                panel("Your table did not start").child(el("p").text(copy::table_failure(*cause)));
+            let mut failure = lit_panel("Your table did not start")
+                .child(el("p").text(copy::table_failure(*cause)));
             if *cause == PlacementFailureKey::NotFunded && view.funding_needed {
                 failure = failure.child(actions(vec![link(
                     "Set up funding",
@@ -154,7 +154,7 @@ fn table_panel(screen: &PlayScreen, view: &GameLaunchView) -> Element {
             with_action(failure, view, is_busy)
         }
         PlacementView::Asleep { .. } => {
-            let asleep = panel("Your table is asleep").child(el("p").text(concat!(
+            let asleep = lit_panel("Your table is asleep").child(el("p").text(concat!(
                 "All phones have been away for a while, so the table was put away. ",
                 "Your game is saved."
             )));
@@ -171,10 +171,10 @@ fn table_panel(screen: &PlayScreen, view: &GameLaunchView) -> Element {
 
 fn not_opened(screen: &PlayScreen, view: &GameLaunchView, is_busy: bool) -> Element {
     if view.offered_action == Some(PlacementAction::OpenTable) {
-        return with_action(panel("This table is not open yet"), view, is_busy);
+        return with_action(lit_panel("This table is not open yet"), view, is_busy);
     }
     if view.can_manage && view.funding_needed {
-        return panel("Set up funding first").child(actions(vec![link(
+        return lit_panel("Set up funding first").child(actions(vec![link(
             "Set up funding",
             Route::Lobby {
                 session_id: screen.session_id.clone(),
@@ -189,17 +189,17 @@ fn not_opened(screen: &PlayScreen, view: &GameLaunchView, is_busy: bool) -> Elem
     } else {
         "Tables are not open for play yet."
     };
-    panel("This table is not open yet").child(el("p").class("hint").text(sentence))
+    lit_panel("This table is not open yet").child(el("p").class("hint").text(sentence))
 }
 
 fn stopped(reason: StopReason, view: &GameLaunchView, is_busy: bool) -> Element {
     match reason {
-        StopReason::Ended => panel("This game has ended").child(back_to_games()),
-        StopReason::Abandoned => panel("This game was put away after a long time")
+        StopReason::Ended => lit_panel("This game has ended").child(back_to_games()),
+        StopReason::Abandoned => lit_panel("This game was put away after a long time")
             .child(el("p").text("Find it under your games."))
             .child(back_to_games()),
         StopReason::Crashed => with_action(
-            panel("Your table stopped unexpectedly").child(el("p").class("hint").text(
+            lit_panel("Your table stopped unexpectedly").child(el("p").class("hint").text(
                 if view.can_manage {
                     "Your game is saved."
                 } else {
@@ -210,7 +210,7 @@ fn stopped(reason: StopReason, view: &GameLaunchView, is_busy: bool) -> Element 
             is_busy,
         ),
         StopReason::Superseded => {
-            panel("This table was replaced by a newer one").child(back_to_games())
+            lit_panel("This table was replaced by a newer one").child(back_to_games())
         }
     }
 }
@@ -243,8 +243,9 @@ fn links_panel(screen: &PlayScreen, view: &GameLaunchView, panel: Element) -> El
     if screen.links_stale {
         return panel
             .child(match &view.display_url {
+                // Unavailable while reconnecting: drawn as an unavailable control, not a lit one.
                 Some(_) => el("span")
-                    .class("btn btn-gilt")
+                    .class("btn btn-outline")
                     .attr("aria-disabled", "true")
                     .text("Open on your TV"),
                 None => el("span"),

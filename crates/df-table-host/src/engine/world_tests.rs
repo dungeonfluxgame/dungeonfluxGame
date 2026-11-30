@@ -388,21 +388,16 @@ async fn a_commit_whose_answer_was_lost_is_unconfirmed_and_the_same_operation_re
         WorldCommitError::Unconfirmed.status(),
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
+    // The owner has ended (and let go of the store) when `stop` answers: nothing is waited for by
+    // the clock.
+    let stopped = rig.handle.stop(Duration::from_secs(10)).await;
+    assert!(
+        matches!(stopped, crate::engine::handle::Stopped::Faulted(_)),
+        "the owner ended on the lost answer: {stopped:?}"
+    );
     let store = Arc::clone(&rig.store);
     drop(rig);
-    let mut restarted = None;
-    for _ in 0..500 {
-        match super::fixtures::story_rig_on(Arc::clone(&store)) {
-            Err(super::setup::EngineStartError::Store(super::commit::RestoreError::Locked)) => {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            other => {
-                restarted = Some(other.expect("the store opens over the head that moved"));
-                break;
-            }
-        }
-    }
-    let restarted = restarted.expect("the lock was released");
+    let restarted = super::fixtures::story_rig_on(store).expect("the store opens over the head that moved");
 
     let world = restarted.handle.world().snapshot();
     assert!(world.names.contains("Mara"), "the change was in the head");
@@ -414,5 +409,71 @@ async fn a_commit_whose_answer_was_lost_is_unconfirmed_and_the_same_operation_re
     assert!(
         matches!(world.replay(&other), Replay::Reused),
         "the same id for another request is never the old answer"
+    );
+}
+
+#[test]
+fn a_receipt_the_window_dropped_is_expired_never_new_and_the_counter_stops_below_the_ceiling() {
+    use crate::world::document::{
+        MAXIMUM_OPERATIONS, OperationKey, Replay, WorldDelta, WorldDocument, WorldRefusal,
+    };
+    let mut world = WorldDocument::default();
+    let key = |id: &str| OperationKey::new(id, "name", &"http", &id).expect("a key");
+    for number in 0..=MAXIMUM_OPERATIONS {
+        let key = key(&format!("op-{number}"));
+        world
+            .apply(&WorldDelta::operation(
+                key.id(),
+                key.request(),
+                serde_json::json!(number),
+            ))
+            .expect("applied");
+    }
+
+    // The oldest was dropped from the window: a repeat of it is expired, and cannot be applied.
+    assert!(matches!(world.replay(&key("op-0")), Replay::Expired));
+    assert!(matches!(world.replay(&key("op-1")), Replay::Done(_)));
+    assert!(matches!(world.replay(&key("fresh")), Replay::New));
+    let again = key("op-0");
+    assert!(
+        world
+            .apply(&WorldDelta::operation(
+                again.id(),
+                again.request(),
+                serde_json::json!(0)
+            ))
+            .is_err(),
+        "an expired key is never recorded again"
+    );
+    // The forgotten ids survive the checkpoint and a restart.
+    let mut segments = crate::engine::commit::Segments::default();
+    for (name, bytes) in world.segments().expect("segments") {
+        segments.insert(name, bytes.to_vec());
+    }
+    let reread = WorldDocument::from_segments(&segments).expect("read back");
+    assert!(matches!(reread.replay(&key("op-0")), Replay::Expired));
+
+    // The writer never emits the place the decoder refuses: with the newest receipt one below the
+    // ceiling, the next is a full part, and the head stays one the decoder reads.
+    let mut edge = WorldDocument::default();
+    std::sync::Arc::make_mut(&mut edge.operations).insert(
+        "near".to_owned(),
+        crate::world::document::AppliedOperation {
+            seq: u64::MAX - 1,
+            request: String::new(),
+            result: serde_json::json!(0),
+        },
+    );
+    let last = key("last");
+    let refused = edge.apply(&WorldDelta::operation(
+        last.id(),
+        last.request(),
+        serde_json::json!(0),
+    ));
+    assert_eq!(
+        refused,
+        Err(WorldRefusal::Full {
+            part: crate::world::document::WorldPart::Operations
+        })
     );
 }

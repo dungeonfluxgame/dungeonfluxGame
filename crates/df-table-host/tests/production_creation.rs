@@ -1,8 +1,8 @@
 //! The production host (`--no-default-features`) opens hero creation: its player listener serves
 //! the look studio's start form and the seat's build routes, so a phone on the shipped host can
 //! make a hero. It compiles only without the `dev-surfaces` feature:
-//! `cargo test -p df-table-host --no-default-features --test production_creation`.
-#![cfg(not(feature = "dev-surfaces"))]
+//! `cargo test -p df-table-host --no-default-features --features unowned-world --test production_creation`.
+#![cfg(all(not(feature = "dev-surfaces"), feature = "unowned-world"))]
 
 #[path = "support/host.rs"]
 mod host;

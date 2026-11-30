@@ -71,10 +71,10 @@ pub use dev_outbox::{DevOutbox, MAXIMUM_OUTBOX_MESSAGES, OutboxEntry};
 pub use df_auth::password_policy::PasswordRefusal;
 pub use email::{LinkStyle, MailPurpose, Message, utc_date};
 pub use export::{
-    DataProofResult, DataQuota, ExportBudget, ExportCampaignExcerpt, ExportCharacter, ExportPage,
-    ExportDirection, ExportExcerptEntry, ExportGeneratedMedia, ExportQuantity, ExportSections,
-    ExportUpload, ExportUsageLine, MAXIMUM_RECORD_TEXT_BYTES, MAXIMUM_SECTION_RECORDS,
-    SectionError, VerifiedDataProof,
+    DataProofResult, DataQuota, ExportBudget, ExportCampaignExcerpt, ExportCharacter,
+    ExportDirection, ExportExcerptEntry, ExportGeneratedMedia, ExportJson, ExportPage,
+    ExportPageRequest, ExportQuantity, ExportSections, ExportUpload, ExportUsageLine,
+    MAXIMUM_RECORD_TEXT_BYTES, MAXIMUM_SECTION_RECORDS, SectionError, VerifiedDataProof,
 };
 pub use hosts::{
     HOSTS_SCHEMA, HexId, HostConfig, HostsRefusal, MailIdentity, OriginRefusal, PublicOrigin,
@@ -95,6 +95,8 @@ pub use oauth_store::{
 pub use operator_ports::OperatorStore;
 pub use operators::OperatorService;
 pub use password_hashing::HashingParameters;
+#[cfg(any(test, feature = "test-fakes"))]
+pub use password_hashing::VerifierGate;
 pub use ports::{AccountStore, EmailError, EmailSender, ResetPolicy, StoreError, StoreResult};
 pub use provider::{
     Authentication, CallerContext, CreateUser, IdentityFailure, IdentityProvider,

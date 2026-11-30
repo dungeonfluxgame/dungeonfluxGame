@@ -427,7 +427,7 @@ pub(crate) fn goods_and_coins(
 /// What an agreed deal paid in coins ([`deal_transfers`]): who paid the copper the coins named
 /// came to, net; the coins handed over and the change back, in copper; and the payer's coins
 /// before.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(super) struct DealPaid {
     pub(super) payer: String,
     pub(super) cp: u64,
@@ -749,7 +749,14 @@ pub(super) async fn pay_coins(
     amount_cp: u64,
     why: &str,
     operation: &OperationKey,
-) -> Result<super::request::Changed, InventoryError> {
+) -> Result<(super::request::Changed, bool), InventoryError> {
+    // A repeat of a payment the world applied is answered from its receipt first, whatever the
+    // payer's sheet is now.
+    if let Some((changed, _)) =
+        store::recorded::<(super::request::Changed, Paid)>(app.world_book(), operation)?
+    {
+        return Ok((changed, true));
+    }
     let result = async {
         let capacity = match capacity_of(app, payer).await {
             Ok(capacity) => Some(capacity),
@@ -780,7 +787,7 @@ pub(super) async fn pay_coins(
         Ok(store::Once {
             value: (changed, _),
             replayed: true,
-        }) => Ok(changed),
+        }) => Ok((changed, true)),
         Ok(store::Once {
             value: (changed, paid),
             ..
@@ -795,7 +802,7 @@ pub(super) async fn pay_coins(
                 paid.coins_after_cp,
                 why_id(why)
             ));
-            Ok(changed)
+            Ok((changed, false))
         }
         Err(error) => {
             app.record_line(format!(
@@ -1165,6 +1172,13 @@ pub(crate) async fn buy(
     item: &str,
     qty: u32,
 ) -> Result<Bought, InventoryError> {
+    // A repeat of a purchase the world applied is answered from its receipt first, whatever the
+    // buyer's sheet or the shop is now.
+    if let Some(key) = &operation
+        && let Some((_, bought)) = store::recorded::<(super::request::Changed, Bought)>(app.world_book(), key)?
+    {
+        return Ok(bought);
+    }
     let result = async {
         let capacity = capacity_of(app, buyer).await?;
         let book = store::inventory_book_claimed(app, claim);
@@ -1220,6 +1234,19 @@ pub(crate) async fn buy(
             Err(error)
         }
     }
+}
+
+/// What the world answered a purchase named `key` when it applied it, none when it has not (and
+/// `OperationReused` when the id was used for another request): read from its receipt, so a repeat
+/// is answered whatever the shop or the buyer are now.
+pub(crate) fn recorded_buy(
+    app: &AppState,
+    key: &OperationKey,
+) -> Result<Option<Bought>, InventoryError> {
+    Ok(
+        store::recorded::<(super::request::Changed, Bought)>(app.world_book(), key)?
+            .map(|(_, bought)| bought),
+    )
 }
 
 /// A weight for a log line: pounds with their fraction, no unit.

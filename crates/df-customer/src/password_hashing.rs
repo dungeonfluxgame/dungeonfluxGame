@@ -66,6 +66,39 @@ pub struct PasswordHasher {
     permit_wait: Duration,
     dummy: PasswordHash,
     verifications: AtomicU64,
+    #[cfg(any(test, feature = "test-fakes"))]
+    gate: std::sync::Mutex<Option<Arc<VerifierGate>>>,
+}
+
+/// A test hold on the next verification: the verifier stops before it runs until the test lets it
+/// go, so a test can fix the order of two checks without relying on timing.
+#[cfg(any(test, feature = "test-fakes"))]
+#[derive(Debug)]
+pub struct VerifierGate {
+    entered: Semaphore,
+    released: Semaphore,
+}
+
+#[cfg(any(test, feature = "test-fakes"))]
+impl VerifierGate {
+    fn new() -> Self {
+        Self {
+            entered: Semaphore::new(0),
+            released: Semaphore::new(0),
+        }
+    }
+
+    /// Waits until the held verification has reached the gate.
+    pub async fn wait_until_held(&self) {
+        if let Ok(permit) = self.entered.acquire().await {
+            permit.forget();
+        }
+    }
+
+    /// Lets the held verification run.
+    pub fn release(&self) {
+        self.released.add_permits(1);
+    }
 }
 
 impl PasswordHasher {
@@ -81,6 +114,8 @@ impl PasswordHasher {
             permit_wait,
             dummy: PasswordHash::from_phc(String::new()),
             verifications: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-fakes"))]
+            gate: std::sync::Mutex::new(None),
         };
         let dummy_password =
             crate::tokens::hex(&random_bytes::<16>().map_err(|_| HashError::Failed)?);
@@ -131,6 +166,17 @@ impl PasswordHasher {
         .await
     }
 
+    /// Holds the next verification at the gate until `VerifierGate::release` (tests only).
+    #[cfg(any(test, feature = "test-fakes"))]
+    pub fn hold_next_verification(&self) -> Arc<VerifierGate> {
+        let gate = Arc::new(VerifierGate::new());
+        *self
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&gate));
+        gate
+    }
+
     /// Verifies in constant time (inside Argon2). An unparsable stored hash is a non-match.
     pub async fn verify(
         &self,
@@ -138,6 +184,20 @@ impl PasswordHasher {
         stored: &PasswordHash,
     ) -> Result<Verification, HashError> {
         self.verifications.fetch_add(1, Ordering::Relaxed);
+        #[cfg(any(test, feature = "test-fakes"))]
+        {
+            let held = self
+                .gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(gate) = held {
+                gate.entered.add_permits(1);
+                if let Ok(permit) = gate.released.acquire().await {
+                    permit.forget();
+                }
+            }
+        }
         let parameters = self.parameters;
         let password = password.to_owned();
         let stored = stored.phc().to_owned();

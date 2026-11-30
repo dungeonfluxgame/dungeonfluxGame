@@ -25,7 +25,7 @@ use super::request::{
     CaptureRequest, ComposeRequest, Composed, DeleteRequest, GetQuery, HistoryQuery, InspectQuery,
     ListQuery, MemoryError, ReferencesRequest,
 };
-use super::store::memory_book;
+use super::store::{memory_book, recorded};
 use super::{MemoryDraft, Put};
 use crate::blocking::run_blocking;
 use crate::dev_http::{parse_body, read_query, reply};
@@ -78,7 +78,7 @@ pub(super) fn paths(app: &AppState) -> Paths {
     }
 }
 
-pub(super) fn record_put(app: &AppState, put: &Put) {
+pub(crate) fn record_put(app: &AppState, put: &Put) {
     let memory = &put.memory;
     app.record_line(format!(
         "WORLD memory_put owner={} id={} kind={} place={} seq={} pictures={} created={}",
@@ -192,12 +192,36 @@ async fn attach(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
 }
 
 async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
+    let mut replayed = false;
     let result = async {
         let request: ComposeRequest = parse_body(&bytes)?;
+        let identity = ComposeRequest {
+            operation: None,
+            ..request.clone()
+        };
+        let id = request
+            .operation
+            .as_deref()
+            .ok_or(MemoryError::OperationRequired)?;
+        let key = OperationKey::new(id, "compose", &"http", &identity)
+            .map_err(|_| MemoryError::OperationRequired)?;
         let paths = paths(&app);
         let (media, book) = (paths.media.clone(), paths.memory.clone());
+        // A repeat of a compose the world kept answers the same sheet, whatever the library or
+        // the memories are now, and makes no other.
+        let seen = book.clone();
+        let asked = key.clone();
+        if let Some(done) = run_blocking(
+            move || recorded::<Composed>(&seen, &asked),
+            MemoryError::Stopped,
+        )
+        .await?
+        {
+            replayed = true;
+            return Ok(done);
+        }
         let prepared = run_blocking(
-            move || prepare_compose(&paths, &request),
+            move || prepare_compose(&paths, &identity, Some(key)),
             MemoryError::Stopped,
         )
         .await?;
@@ -215,17 +239,10 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
             MemoryError::Stopped,
         )
         .await
-        .map(|prepared| Composed {
-            picture: prepared.picture,
-            owner: prepared.owner,
-            members: prepared.members,
-            pictures: prepared.pictures,
-            columns: prepared.columns,
-            rows: prepared.rows,
-        })
+        .map(|prepared| prepared.composed())
     }
     .await;
-    if let Ok(composed) = &result {
+    if let (Ok(composed), false) = (&result, replayed) {
         app.record_line(format!(
             "WORLD memory_composed owner={} picture={} members={} columns={} rows={}",
             composed.owner,

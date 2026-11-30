@@ -108,13 +108,42 @@ pub struct ExportSections {
     pub generated_media: Vec<ExportGeneratedMedia>,
 }
 
-/// One page of a section, read from a port that bounds what it returns: at most the `limit` the
-/// caller asked for, and a cursor for the next page when there is more.
+/// What one page of a section may hold. A port returns records in a stable order from `cursor`
+/// and stops at the first of two bounds: `limit` records, or the record that takes the page's
+/// estimated bytes (`estimated_bytes` of each, summed) to `max_bytes` or past it. It always returns
+/// at least one record when any is left, so a single oversized record is seen by the caller and
+/// refused there rather than skipped. A port must stop reading at the bound, never read a whole
+/// section and cut it afterwards.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExportPageRequest<'a> {
+    /// Where the previous page ended (`ExportPage::next_cursor`); `None` for the first page.
+    pub cursor: Option<&'a str>,
+    /// The most records the page may hold.
+    pub limit: usize,
+    /// The estimated bytes at which the page stops: the room the copy has left.
+    pub max_bytes: usize,
+}
+
+/// One page of a section, read from a port that bounds what it returns (see `ExportPageRequest`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExportPage<T> {
+    /// The records of this page, in the section's stable order. Never more than the request's
+    /// `limit`.
     pub records: Vec<T>,
     /// The cursor to pass for the next page; `None` on the last page.
     pub next_cursor: Option<String>,
+}
+
+/// A record as it is written in the copy: compact JSON text. Our own type, so no JSON library's
+/// type crosses the crate boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExportJson(String);
+
+impl ExportJson {
+    /// The record's compact JSON text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Why a set of sections was refused.
@@ -156,8 +185,8 @@ fn serialized_bytes(value: &Value) -> usize {
 }
 
 impl ExportCharacter {
-    /// The record as it appears in the copy.
-    pub fn to_json(&self) -> Value {
+    /// The record as it appears in the copy, as a value.
+    pub(crate) fn value(&self) -> Value {
         json!({
             "template_id": self.template_id,
             "name": self.name,
@@ -166,15 +195,20 @@ impl ExportCharacter {
         })
     }
 
+    /// The record as it is written in the copy.
+    pub fn to_json(&self) -> ExportJson {
+        ExportJson(self.value().to_string())
+    }
+
     /// The bytes this record takes in the compact copy: its real serialized size, with every
     /// escape (a newline or quote in a text takes two bytes) and separator counted.
     pub fn estimated_bytes(&self) -> usize {
-        serialized_bytes(&self.to_json())
+        serialized_bytes(&self.value())
     }
 }
 
 impl ExportExcerptEntry {
-    fn to_json(&self) -> Value {
+    fn value(&self) -> Value {
         json!({
             "entry_id": self.entry_id,
             "at_ms": self.at_ms,
@@ -184,26 +218,31 @@ impl ExportExcerptEntry {
 }
 
 impl ExportCampaignExcerpt {
-    /// The record as it appears in the copy.
-    pub fn to_json(&self) -> Value {
+    /// The record as it appears in the copy, as a value.
+    pub(crate) fn value(&self) -> Value {
         json!({
             "campaign_id": self.campaign_id,
             "campaign_name": self.campaign_name,
             "role": self.role,
-            "entries": self.entries.iter().map(ExportExcerptEntry::to_json).collect::<Vec<_>>(),
+            "entries": self.entries.iter().map(ExportExcerptEntry::value).collect::<Vec<_>>(),
         })
+    }
+
+    /// The record as it is written in the copy.
+    pub fn to_json(&self) -> ExportJson {
+        ExportJson(self.value().to_string())
     }
 
     /// The bytes this record takes in the compact copy, entries included (see
     /// `ExportCharacter::estimated_bytes`).
     pub fn estimated_bytes(&self) -> usize {
-        serialized_bytes(&self.to_json())
+        serialized_bytes(&self.value())
     }
 }
 
 impl ExportUsageLine {
-    /// The record as it appears in the copy.
-    pub fn to_json(&self) -> Value {
+    /// The record as it appears in the copy, as a value.
+    pub(crate) fn value(&self) -> Value {
         json!({
             "reference": self.reference,
             "at_ms": self.at_ms,
@@ -223,15 +262,20 @@ impl ExportUsageLine {
         })
     }
 
+    /// The record as it is written in the copy.
+    pub fn to_json(&self) -> ExportJson {
+        ExportJson(self.value().to_string())
+    }
+
     /// The bytes this record takes in the compact copy (see `ExportCharacter::estimated_bytes`).
     pub fn estimated_bytes(&self) -> usize {
-        serialized_bytes(&self.to_json())
+        serialized_bytes(&self.value())
     }
 }
 
 impl ExportUpload {
-    /// The record as it appears in the copy.
-    pub fn to_json(&self) -> Value {
+    /// The record as it appears in the copy, as a value.
+    pub(crate) fn value(&self) -> Value {
         json!({
             "upload_id": self.upload_id,
             "kind": self.kind,
@@ -240,15 +284,20 @@ impl ExportUpload {
         })
     }
 
+    /// The record as it is written in the copy.
+    pub fn to_json(&self) -> ExportJson {
+        ExportJson(self.value().to_string())
+    }
+
     /// The bytes this record takes in the compact copy (see `ExportCharacter::estimated_bytes`).
     pub fn estimated_bytes(&self) -> usize {
-        serialized_bytes(&self.to_json())
+        serialized_bytes(&self.value())
     }
 }
 
 impl ExportGeneratedMedia {
-    /// The record as it appears in the copy.
-    pub fn to_json(&self) -> Value {
+    /// The record as it appears in the copy, as a value.
+    pub(crate) fn value(&self) -> Value {
         json!({
             "asset_id": self.asset_id,
             "kind": self.kind,
@@ -258,9 +307,14 @@ impl ExportGeneratedMedia {
         })
     }
 
+    /// The record as it is written in the copy.
+    pub fn to_json(&self) -> ExportJson {
+        ExportJson(self.value().to_string())
+    }
+
     /// The bytes this record takes in the compact copy (see `ExportCharacter::estimated_bytes`).
     pub fn estimated_bytes(&self) -> usize {
-        serialized_bytes(&self.to_json())
+        serialized_bytes(&self.value())
     }
 }
 
@@ -273,6 +327,11 @@ pub struct ExportBudget {
 }
 
 impl ExportBudget {
+    /// The room left, in estimated bytes.
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
+
     /// A budget of the whole copy: `MAXIMUM_EXPORT_BYTES`, less room for the account's own record.
     pub fn new() -> Self {
         Self {
@@ -379,32 +438,32 @@ impl ExportSections {
                 "character_templates",
                 self.character_templates
                     .iter()
-                    .map(ExportCharacter::to_json)
+                    .map(ExportCharacter::value)
                     .collect(),
             ),
             (
                 "campaign_excerpts",
                 self.campaign_excerpts
                     .iter()
-                    .map(ExportCampaignExcerpt::to_json)
+                    .map(ExportCampaignExcerpt::value)
                     .collect(),
             ),
             (
                 "usage_statements",
                 self.usage_statements
                     .iter()
-                    .map(ExportUsageLine::to_json)
+                    .map(ExportUsageLine::value)
                     .collect(),
             ),
             (
                 "uploads",
-                self.uploads.iter().map(ExportUpload::to_json).collect(),
+                self.uploads.iter().map(ExportUpload::value).collect(),
             ),
             (
                 "generated_media",
                 self.generated_media
                     .iter()
-                    .map(ExportGeneratedMedia::to_json)
+                    .map(ExportGeneratedMedia::value)
                     .collect(),
             ),
         ]
@@ -546,7 +605,7 @@ mod tests {
         assert_eq!(escaped.estimated_bytes(), plain.estimated_bytes() + 1_000);
         assert_eq!(
             escaped.estimated_bytes(),
-            serde_json::to_string(&escaped.to_json()).unwrap().len() + 1
+            escaped.to_json().as_str().len() + 1
         );
     }
 

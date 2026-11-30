@@ -146,13 +146,23 @@ if grep -rIl 'fonts.googleapis.com\|fonts.gstatic.com' "$work/real-closed" "$wor
 for tree in "$work/real-closed" "$work/real-open"; do
   while IFS= read -r html; do
     case "$html" in */app/*|*/404.html) continue ;; esac
-    for needle in 'class="foot"' 'legal/terms/' 'SRD 5.2.1'; do
+    for needle in 'class="foot"' 'legal/terms/' 'legal/privacy/' 'legal/refunds/' 'legal/credits/' 'legal/content/' 'SRD 5.2.1'; do
       grep -Fq "$needle" "$html" || die "a rendered page lacks $needle: $html"
     done
     [[ $(tail -c 30 "$html" | tr -d '[:space:]') == *'</html>' ]] || die "a rendered page does not end with </html>: $html"
     [[ $(grep -c '</footer>' "$html") -eq 1 ]] || die "a rendered page has no closing footer: $html"
   done < <(find "$tree" -name '*.html')
 done
+
+# The localized open purchase copy, and one refund rule on every refund page.
+grep -Fq 'Du kannst Guthaben auf deiner Kontoseite aufladen.' "$work/real-open/de/pricing/index.html" || die 'open German purchase copy is missing'
+grep -Fq 'Puedes añadir crédito desde la página de tu cuenta.' "$work/real-open/es/pricing/index.html" || die 'open Spanish purchase copy is missing'
+grep -Fq 'Vous pouvez ajouter du crédit depuis la page de votre compte.' "$work/real-open/fr/pricing/index.html" || die 'open French purchase copy is missing'
+grep -Fq 'Used service is not refunded, except where' "$work/real-closed/legal/refunds/index.html" || die 'refund rule (English)'
+grep -Fq 'werden nicht erstattet, außer' "$work/real-closed/de/legal/refunds/index.html" || die 'refund rule (German)'
+grep -Fq 'no se reembolsa, salvo' "$work/real-closed/es/legal/refunds/index.html" || die 'refund rule (Spanish)'
+grep -Fq 'n’est pas remboursé, sauf' "$work/real-closed/fr/legal/refunds/index.html" || die 'refund rule (French)'
+if grep -Eqi 'documented (service )?defect|dokumentierten|defecto documentado|défaut (de service )?documenté|credited, not charged|15 minutes proposed|15 Minuten' "$work"/real-closed/legal/refunds/index.html "$work"/real-closed/*/legal/refunds/index.html; then die 'a refund page still promises the old rule'; fi
 
 # 4. The comparison with the portal's own answer (`df-portal-hosted --check-config`), from sandboxed readiness JSON.
 readiness() {   # readiness <accounts> <purchases> <catalog-file> <published version or ""> <published proposed or "">

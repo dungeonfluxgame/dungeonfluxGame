@@ -52,11 +52,11 @@
     ],
     "notice": null,
     "sights": [
-      "A lane of shuttered shops."
+      "A busy gate."
     ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 25729,
+    "timing_ms": 24571,
     "picture": null
   },
   {
@@ -118,7 +118,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 25661,
+    "timing_ms": 23259,
     "picture": null
   },
   {
@@ -189,7 +189,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 39187,
+    "timing_ms": 39277,
     "picture": null
   },
   {
@@ -251,7 +251,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 14356,
+    "timing_ms": 14059,
     "picture": null
   },
   {
@@ -330,7 +330,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 79109,
+    "timing_ms": 59819,
     "picture": null
   },
   {
@@ -388,7 +388,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 41582,
+    "timing_ms": 29079,
     "picture": null
   },
   {
@@ -450,7 +450,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 25211,
+    "timing_ms": 25605,
     "picture": null
   },
   {
@@ -521,7 +521,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 39274,
+    "timing_ms": 41120,
     "picture": null
   },
   {
@@ -582,7 +582,7 @@
     ],
     "stub": null,
     "receipt": null,
-    "timing_ms": 30206,
+    "timing_ms": 31394,
     "picture": null
   },
   {
@@ -644,7 +644,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 23575,
+    "timing_ms": 24648,
     "picture": null
   },
   {
@@ -719,7 +719,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 45553,
+    "timing_ms": 42513,
     "picture": null
   },
   {
@@ -790,7 +790,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 41315,
+    "timing_ms": 46740,
     "picture": null
   },
   {
@@ -848,7 +848,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 17030,
+    "timing_ms": 23610,
     "picture": null
   },
   {
@@ -900,7 +900,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 12695,
+    "timing_ms": 14127,
     "picture": null
   }
 ]

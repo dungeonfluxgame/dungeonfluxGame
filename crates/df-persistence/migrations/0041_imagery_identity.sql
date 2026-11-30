@@ -197,8 +197,12 @@ BEGIN
     END IF;
     GRANT USAGE ON SCHEMA imagery, campaigns TO df_runtime_definer;
     GRANT SELECT, UPDATE (revision) ON campaigns.campaign TO df_runtime_definer;
+    -- A new owner needs CREATE on the schema unless the migrator is a superuser, as a production
+    -- migrator is not (#1974 round 5): held for this transfer only.
+    GRANT CREATE ON SCHEMA imagery TO df_runtime_definer;
     ALTER FUNCTION imagery.current_run(bytea,bytea,bytea,bytea,bytea,bytea,bytea)
         OWNER TO df_runtime_definer;
+    REVOKE CREATE ON SCHEMA imagery FROM df_runtime_definer;
     GRANT USAGE ON SCHEMA imagery TO df_imagery_admission;
     GRANT SELECT ON imagery.image_host_run_binding, imagery.image_host_seat_binding,
         imagery.image_local_guest TO df_imagery_admission;

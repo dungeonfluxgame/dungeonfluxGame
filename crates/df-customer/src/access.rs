@@ -22,7 +22,7 @@ use crate::{
         OperationNamespace, ReceiptOutcome, RevokeReason, RevokeScope, TokenPurpose, VerifyOutcome,
     },
     service::{Client, CustomerService, MailJob, ServiceError, account_label, audit, read, write},
-    throttle::{Subject, ThrottleScope},
+    throttle::{AttemptToken, Subject, ThrottleScope},
     tokens::{
         CsrfSecret, SecretToken, new_account_id, new_record_id, new_session_id,
         operation_issued_at_ms, tagged_digest,
@@ -466,18 +466,45 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             self.pad_sign_in_failure(started).await;
             return Ok(LoginOutcome::Refused);
         };
+        // The attempt is reserved atomically BEFORE the password is checked (one lock decides the
+        // check and the count, the same mechanism as the data proof), so two sign-ins racing for
+        // the last attempt before the ceiling cannot both run. A wrong password keeps the
+        // reservation as its failure; every other end gives it back.
         let failures = Subject::Email(email.normalized());
-        if !self.allowed(ThrottleScope::LoginFailuresPerEmail, failures) {
-            return Ok(LoginOutcome::Throttled);
-        }
-        // Failures are counted when a check ends; this keeps a burst of parallel guesses from
-        // all running before the first of them is counted.
-        let Some(_slot) = self.shared.throttles.enter_sign_in(email.normalized()) else {
+        let Some(token) = self.reserve_attempt(ThrottleScope::LoginFailuresPerEmail, failures)
+        else {
             return Ok(LoginOutcome::Throttled);
         };
+        // A bounded number of checks per address run at once.
+        let Some(_slot) = self.shared.throttles.enter_sign_in(email.normalized()) else {
+            self.refund_attempt(token);
+            return Ok(LoginOutcome::Throttled);
+        };
+        let mut attempt = Some(token);
+        let result = self
+            .login_checked(provider, &email, password, client, started, &mut attempt)
+            .await;
+        if let Some(token) = attempt.take() {
+            self.refund_attempt(token);
+        }
+        result
+    }
+
+    /// The sign-in after its attempt was reserved. A credential failure takes `attempt` (the
+    /// reservation stays counted as the failure); whatever leaves it in place is given back by the
+    /// caller. A check dropped before it ends keeps the attempt counted.
+    async fn login_checked(
+        &self,
+        provider: Option<std::sync::Arc<dyn crate::provider::ErasedProvider>>,
+        email: &EmailAddress,
+        password: &str,
+        client: Client,
+        started: Instant,
+        attempt: &mut Option<AttemptToken>,
+    ) -> Result<LoginOutcome, ServiceError> {
         if let Some(provider) = provider {
             return self
-                .provider_login(provider.as_ref(), &email, password, client, started)
+                .provider_login(provider.as_ref(), email, password, client, started, attempt)
                 .await;
         }
         let account = read(self.shared.store.account_by_email(email.normalized())).await?;
@@ -486,7 +513,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             Some((account, hash))
         }) else {
             self.shared.hasher.verify_dummy(password).await?;
-            self.count_failure(ThrottleScope::LoginFailuresPerEmail, failures);
+            attempt.take();
             self.queue_login_refusal(
                 email.normalized(),
                 AccountEvent {
@@ -507,7 +534,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         };
         let verification = self.shared.hasher.verify(password, &hash).await?;
         if !verification.is_match {
-            self.count_failure(ThrottleScope::LoginFailuresPerEmail, failures);
+            attempt.take();
             self.queue_login_refusal(
                 email.normalized(),
                 AccountEvent {

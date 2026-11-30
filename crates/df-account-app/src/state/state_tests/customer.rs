@@ -677,6 +677,7 @@ fn settings_model() -> Model {
     );
     issue(&mut model, OperationSlot::Primary, "op-profile");
     issue(&mut model, OperationSlot::Secondary, "op-close");
+    issue(&mut model, OperationSlot::Export, "op-export");
     model
 }
 
@@ -1721,23 +1722,33 @@ fn an_export_goes_from_asked_to_ready_to_a_download_the_browser_was_asked_for_wi
         screen.export_password.is_empty(),
         "the password is not kept"
     );
-    // The copy used up this operation id (a lost answer is asked for again under it); the next
-    // deliberate download is a new action and gets a new one.
-    assert!(screen.export_operation.ready().is_none());
+    // Until the browser reports the link was clicked, the copy's operation id is kept: a lost or
+    // refused handoff is asked for again under it and spends no further slot.
+    assert!(screen.export_operation.ready().is_some());
     assert!(
-        effects
+        !effects
             .iter()
             .any(|effect| matches!(effect, Effect::IssueOperation { .. }))
     );
-    // The browser was asked and did not refuse: the page says it should start, not that it did.
-    model.update(Msg::FileSaveAttempted { is_started: true });
+    // The browser was asked and did not refuse: the page says it should start, not that it did,
+    // and only now is the operation id used up and a new one asked for.
+    let effects = model.update(Msg::FileSaveAttempted { is_started: true });
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::IssueOperation {
+            slot: OperationSlot::Export,
+            ..
+        }
+    )));
     let Screen::Settings(screen) = &model.screen else {
         panic!("settings");
     };
+    assert!(screen.export_operation.ready().is_none());
     assert_eq!(
         screen.export_download,
         crate::state::ExportDownload::Triggered
     );
+    issue(&mut model, OperationSlot::Export, "op-export-2");
     // A browser that refuses is reported, and a new attempt clears the old result.
     type_into(
         &mut model,
@@ -1746,10 +1757,18 @@ fn an_export_goes_from_asked_to_ready_to_a_download_the_browser_was_asked_for_wi
     );
     submit(&mut model, Form::ExportDownload);
     deliver(&mut model, Reply::ExportDownloaded(Ok(file)));
-    model.update(Msg::FileSaveAttempted { is_started: false });
+    let effects = model.update(Msg::FileSaveAttempted { is_started: false });
+    assert!(
+        effects.is_empty(),
+        "a refused handoff keeps its operation id"
+    );
     let Screen::Settings(screen) = &model.screen else {
         panic!("settings");
     };
+    assert_eq!(
+        screen.export_operation.ready().map(String::as_str),
+        Some("op-export-2")
+    );
     assert_eq!(
         screen.export_download,
         crate::state::ExportDownload::Refused

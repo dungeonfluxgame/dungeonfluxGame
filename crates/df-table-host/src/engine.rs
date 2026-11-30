@@ -84,7 +84,7 @@ mod cli_tests;
 #[cfg(test)]
 mod fence_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
-mod fixtures;
+pub(crate) mod fixtures;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod machine_io_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]

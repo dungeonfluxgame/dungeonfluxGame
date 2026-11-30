@@ -22,6 +22,11 @@
 -- `held_back_reviews_repaired` event; after it, an older build's dispute posting that moves 2160
 -- without moving reviews is repaired the same way in its own transaction.
 
+-- The same standing grant a fresh database gets in 0020 (round 5): a database that applied 0020
+-- before that line had a superuser migrator, and from here on it matches a fresh one, so a later
+-- non-superuser migrator may give the definer its functions on either.
+GRANT CREATE ON SCHEMA finance TO df_finance_definer;
+
 ALTER TABLE finance.account_review DROP CONSTRAINT account_review_reason_check;
 ALTER TABLE finance.account_review ADD CONSTRAINT account_review_reason_check
     CHECK (reason IN ('external_refund_over_available', 'dispute_correction_unbooked'));

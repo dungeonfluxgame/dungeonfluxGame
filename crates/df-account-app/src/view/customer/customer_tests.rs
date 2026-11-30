@@ -304,6 +304,7 @@ fn statements_screen(lines: Vec<StatementLine>, next_cursor: Option<&str>) -> St
         totals: None,
         monthly: Vec::new(),
         per_campaign: Vec::new(),
+        overview: Remote::Ready(overview(active_trial())),
     }
 }
 

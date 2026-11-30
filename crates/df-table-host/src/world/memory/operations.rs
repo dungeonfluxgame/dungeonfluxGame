@@ -11,7 +11,7 @@ use df_playground::kit::ledger::{Ledger, LedgerItem, LedgerKind};
 use super::limits::{DEFAULT_PAGE, MAXIMUM_PAGE};
 use super::request::MemoryError;
 use super::request::{
-    CaptureRequest, ComposeRequest, Deleted, GetQuery, History, HistoryEntry, HistoryQuery,
+    CaptureRequest, ComposeRequest, Composed, Deleted, GetQuery, History, HistoryEntry, HistoryQuery,
     InspectQuery, Inspected, ListQuery, MemoryPage, OwnerList, ReferencesRequest,
 };
 use super::store::{keep_gallery, read_book, read_index, transact, transact_once};
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::event_log::EventLog;
 use crate::io_cause::IoCause;
-use crate::world::book::WorldBook;
+use crate::world::book::{WorldBook, WorldCommitError};
 use crate::world::document::{GallerySidecar, OperationKey};
 
 /// Where the memories and the pictures they name live.
@@ -158,9 +158,11 @@ pub(super) fn capture(
     check_owner(&request.owner)?;
     check_kind(&request.kind)?;
     check_picture_name(&request.picture)?;
-    check_in_library(&paths.media, std::slice::from_ref(&request.picture))?;
     let owner = request.owner.clone();
     transact_once(&paths.memory, operation, &owner, |stored| {
+        // Looked at only for a request the world has not answered: a repeat of one it has is
+        // answered from its receipt, whatever became of the picture since.
+        check_in_library(&paths.media, std::slice::from_ref(&request.picture))?;
         let mut book = match stored {
             Some(book) => book,
             None => MemoryBook::new(&request.owner)?,
@@ -263,6 +265,22 @@ pub(super) struct Prepared {
     pub auto_number: Option<u64>,
     /// The sidecar that held the name when the sheet was planned: the one a keep replaces.
     pub sidecar_before: Option<GallerySidecar>,
+    /// What names the compose to the world, kept in the same change as the sheet.
+    pub operation: Option<OperationKey>,
+}
+
+impl Prepared {
+    /// What the compose answers, as the receipt keeps it.
+    pub(super) fn composed(&self) -> Composed {
+        Composed {
+            picture: self.picture.clone(),
+            owner: self.owner.clone(),
+            members: self.members.clone(),
+            pictures: self.pictures.clone(),
+            columns: self.columns,
+            rows: self.rows,
+        }
+    }
 }
 
 /// The layout a compose asks for: tiles in the shape of the pictures unless both sides of a tile
@@ -295,6 +313,7 @@ fn spec_of(request: &ComposeRequest) -> Result<GallerySpec, MemoryError> {
 pub(super) fn prepare_compose(
     paths: &Paths,
     request: &ComposeRequest,
+    operation: Option<OperationKey>,
 ) -> Result<Prepared, MemoryError> {
     check_owner(&request.owner)?;
     if let Some(name) = &request.name
@@ -350,6 +369,7 @@ pub(super) fn prepare_compose(
         sheet: gallery.png,
         auto_number,
         sidecar_before,
+        operation,
     })
 }
 
@@ -369,6 +389,10 @@ fn keep_members(book: &WorldBook, prepared: &Prepared) -> Result<(), MemoryError
             columns: prepared.columns,
             rows: prepared.rows,
         },
+        prepared
+            .operation
+            .as_ref()
+            .and_then(|key| serde_json::to_value(prepared.composed()).ok().map(|value| (key, value))),
     )
 }
 
@@ -384,7 +408,16 @@ pub(super) fn publish_sheet(
     prepared: Prepared,
 ) -> Result<Prepared, MemoryError> {
     if let Err(error) = keep_members(book, &prepared) {
-        let named = book
+        // A save the table could not confirm may be in the head: the picture stays, because a
+        // sidecar that landed names it. Only a change known not to have landed removes it.
+        let unknown = matches!(
+            error,
+            MemoryError::NotSaved {
+                cause: WorldCommitError::Unconfirmed
+            }
+        );
+        let named = unknown
+            || book
             .snapshot()
             .galleries
             .values()

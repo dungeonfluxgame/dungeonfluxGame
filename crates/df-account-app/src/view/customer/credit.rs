@@ -2,7 +2,7 @@
 
 use super::submit_control;
 use crate::view::{
-    ButtonKind, InputKind, TextField, button, credit_tabs, error_summary, failed, form, link, page,
+    ButtonKind, InputKind, TextField, button, credit_tabs, error_summary, failed, form, link,
     remote, tabbed_page, text_field,
 };
 use crate::{
@@ -126,7 +126,7 @@ fn credit_form(screen: &CreditForm, offers: &CreditOffers) -> Node {
                     // checkout page shows them.
                     .child(el("p").class("fine").text("Tax, if any, is shown at checkout."))
                     .child(el("p").class("fine").text(
-                        "Credit is for your own use and cannot be transferred to another person. Eligible unused credit can be refunded to the card you paid with.",
+                        "Credit is for your own use and cannot be transferred to another person. Eligible unused credit can be refunded to the payment method you used.",
                     ))
                     .child(submit_control(
                         ButtonKind::Primary,
@@ -262,7 +262,10 @@ pub(in crate::view) fn credit_return(screen: &CreditReturn) -> Node {
             Remote::Ready(view) => payment_live(payment_result(view, screen.has_stopped_waiting())),
         }
     };
-    page("Payment status", None).child(body).into()
+    // The payment return stays inside Credit: its tabs lead straight on to Activity.
+    tabbed_page(credit_tabs(&Route::AddCredit), "Payment status", None)
+        .child(body)
+        .into()
 }
 
 /// The persistent polite live region: a change of payment state is announced, not shouted.

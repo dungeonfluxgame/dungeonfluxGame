@@ -687,7 +687,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Ines",
+            "display_name": "Brann",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -811,7 +811,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_ines"
+                "id": "vendor_ines1"
               }
             ],
             "elements": [
@@ -833,9 +833,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Ines",
+                "display_name": "Brann",
                 "doing": "tending the stall",
-                "id": "vendor_ines",
+                "id": "vendor_ines1",
                 "job": "A fruit seller",
                 "look": "A fruit seller of the place",
                 "side": "left",
@@ -975,7 +975,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "Have you seen anything strange?",
-            "target": "vendor_ines",
+            "target": "vendor_ines1",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -1243,7 +1243,7 @@
             "revisit": null,
             "sets": null,
             "spoken": null,
-            "target": "vendor_ines",
+            "target": "vendor_ines1",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -1387,7 +1387,7 @@
             "revisit": null,
             "sets": null,
             "spoken": null,
-            "target": "vendor_ines",
+            "target": "vendor_ines1",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -1428,7 +1428,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Ines",
+            "display_name": "Maud",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -1552,7 +1552,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_ines"
+                "id": "vendor_ines2"
               }
             ],
             "elements": [
@@ -1574,9 +1574,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Ines",
+                "display_name": "Maud",
                 "doing": "tending the stall",
-                "id": "vendor_ines",
+                "id": "vendor_ines2",
                 "job": "A fruit seller",
                 "look": "A fruit seller of the place",
                 "side": "left",
@@ -1788,7 +1788,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "I will buy one.",
-            "target": "vendor_ines",
+            "target": "vendor_ines2",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -1984,7 +1984,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "What is the news?",
-            "target": "vendor_ines",
+            "target": "vendor_ines2",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -2149,7 +2149,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Ines",
+            "display_name": "Orric",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -2273,7 +2273,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_ines"
+                "id": "vendor_ines3"
               }
             ],
             "elements": [
@@ -2295,9 +2295,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Ines",
+                "display_name": "Orric",
                 "doing": "tending the stall",
-                "id": "vendor_ines",
+                "id": "vendor_ines3",
                 "job": "A fruit seller",
                 "look": "A fruit seller of the place",
                 "side": "left",
@@ -3697,7 +3697,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Brann",
+            "display_name": "Tobin",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -3821,7 +3821,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann5"
               }
             ],
             "elements": [
@@ -3843,9 +3843,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Brann",
+                "display_name": "Tobin",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann5",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -3953,7 +3953,7 @@
             "revisit": null,
             "sets": null,
             "spoken": null,
-            "target": "vendor_brann",
+            "target": "vendor_brann5",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -4005,7 +4005,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "Tell me about this place.",
-            "target": "vendor_brann",
+            "target": "vendor_brann5",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -4046,7 +4046,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Brann",
+            "display_name": "Ilsa",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -4170,7 +4170,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann6"
               }
             ],
             "elements": [
@@ -4192,9 +4192,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Brann",
+                "display_name": "Ilsa",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann6",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -4282,7 +4282,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "I will buy one.",
-            "target": "vendor_brann",
+            "target": "vendor_brann6",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -4375,7 +4375,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Brann",
+            "display_name": "Wystan",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -4499,7 +4499,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann7"
               }
             ],
             "elements": [
@@ -4521,9 +4521,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Brann",
+                "display_name": "Wystan",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann7",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -4683,7 +4683,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "Good day to you.",
-            "target": "vendor_brann",
+            "target": "vendor_brann7",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -4787,7 +4787,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "Have you seen anything strange?",
-            "target": "vendor_brann",
+            "target": "vendor_brann7",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -4983,7 +4983,7 @@
             "revisit": null,
             "sets": null,
             "spoken": null,
-            "target": "vendor_brann",
+            "target": "vendor_brann7",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -5214,7 +5214,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "I will buy one.",
-            "target": "vendor_brann",
+            "target": "vendor_brann7",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -5399,7 +5399,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Brann",
+            "display_name": "Greta",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -5523,7 +5523,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann8"
               }
             ],
             "elements": [
@@ -5545,9 +5545,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Brann",
+                "display_name": "Greta",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann8",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -5779,7 +5779,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "Have you seen anything strange?",
-            "target": "vendor_brann",
+            "target": "vendor_brann8",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -5872,7 +5872,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Brann",
+            "display_name": "Corwin",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -5996,7 +5996,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann9"
               }
             ],
             "elements": [
@@ -6018,9 +6018,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Brann",
+                "display_name": "Corwin",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann9",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -6380,7 +6380,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Brann",
+            "display_name": "Hild",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -6504,7 +6504,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann10"
               }
             ],
             "elements": [
@@ -6526,9 +6526,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Brann",
+                "display_name": "Hild",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann10",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -6908,7 +6908,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Brann",
+            "display_name": "Anselm",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -7032,7 +7032,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann11"
               }
             ],
             "elements": [
@@ -7054,9 +7054,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Brann",
+                "display_name": "Anselm",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann11",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -7216,7 +7216,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "What is the news?",
-            "target": "vendor_brann",
+            "target": "vendor_brann11",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -7329,7 +7329,7 @@
               "Will not harm the innocent."
             ],
             "default_behavior": "calm",
-            "display_name": "Ines",
+            "display_name": "Mirela",
             "emotional_triggers": [],
             "expertise": [],
             "fears": [
@@ -7453,7 +7453,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_ines"
+                "id": "vendor_ines12"
               }
             ],
             "elements": [
@@ -7475,9 +7475,9 @@
               {
                 "coin": null,
                 "depth": "middle",
-                "display_name": "Ines",
+                "display_name": "Mirela",
                 "doing": "tending the stall",
-                "id": "vendor_ines",
+                "id": "vendor_ines12",
                 "job": "A fruit seller",
                 "look": "A fruit seller of the place",
                 "side": "left",
@@ -7637,7 +7637,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "What would you take for two?",
-            "target": "vendor_ines",
+            "target": "vendor_ines12",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -7689,7 +7689,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "What is the news?",
-            "target": "vendor_ines",
+            "target": "vendor_ines12",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -7741,7 +7741,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "Good day to you.",
-            "target": "vendor_ines",
+            "target": "vendor_ines12",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -7793,7 +7793,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "Have you seen anything strange?",
-            "target": "vendor_ines",
+            "target": "vendor_ines12",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -7845,7 +7845,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "What would you take for two?",
-            "target": "vendor_ines",
+            "target": "vendor_ines12",
             "target_is_named": false,
             "then": [],
             "toward": null,
@@ -7897,7 +7897,7 @@
             "revisit": null,
             "sets": null,
             "spoken": "What would you take for two?",
-            "target": "vendor_ines",
+            "target": "vendor_ines12",
             "target_is_named": false,
             "then": [],
             "toward": null,

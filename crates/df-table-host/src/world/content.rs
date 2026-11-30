@@ -1,10 +1,11 @@
 //! The content a saved world stands on, checked when a host starts over it (F2).
 //!
-//! A saved world names things the content supplies: the active place of the bible (`WorldState`
-//! `place`, with no place designed in play to hold it whole). A host that starts over a saved world
-//! whose content cannot supply them would quietly change the world (the place stops resolving, the
-//! authored stalls and their prices are gone), so it does not start: it refuses, typed, before it
-//! listens. An empty bible is acceptable only to a world that names nothing of it.
+//! A saved world stands on the content: its place (a place of the bible, or one designed in play
+//! over the bible's items and prices), the quests and the region it has been to. A host that
+//! starts over a saved world whose content cannot supply them would quietly change the world (the
+//! place stops resolving, the authored stalls and their prices are gone), so it does not start: it
+//! refuses, typed, before it listens. An empty bible is acceptable only to a world that has no
+//! place state at all.
 
 use std::fmt;
 
@@ -16,6 +17,8 @@ use crate::playground::PlaygroundFiles;
 /// Why the content cannot stand under a saved world.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentError {
+    /// The saved world has place state and there is no content manifest naming a bible.
+    ManifestMissing,
     /// The content manifest of the assets could not be read or is not one.
     ManifestInvalid { kind: std::io::ErrorKind },
     /// The manifest names a bible file and there is none.
@@ -31,6 +34,8 @@ pub enum ContentError {
 impl fmt::Display for ContentError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ManifestMissing => formatter
+                .write_str("the saved world has a place and the content names no world bible"),
             Self::ManifestInvalid { kind } => {
                 write!(formatter, "the content manifest cannot be used: {kind}")
             }
@@ -52,19 +57,27 @@ impl fmt::Display for ContentError {
 impl std::error::Error for ContentError {}
 
 /// Whether the content `files` name can stand under the saved `world`.
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, reason = "the production host has no saved world to start over yet")
+)]
 pub(crate) fn check(files: &PlaygroundFiles, world: &WorldDocument) -> Result<(), ContentError> {
     let state = &world.place;
     let wants = match (&state.place, &state.designed) {
         (Some(place), None) => Some(place.clone()),
         _ => None,
     };
+    // A world with any place state (a bible place, a designed one, a region, quests) stands on
+    // the content, even when it names no bible place of its own.
+    let relies = **state != super::document::WorldState::default();
     let file = files
         .world_bible()
         .map_err(|kind| ContentError::ManifestInvalid { kind })?;
     let Some(file) = file else {
-        return match wants {
-            Some(place) => Err(ContentError::PlaceMissing { place }),
-            None => Ok(()),
+        return if relies {
+            Err(ContentError::ManifestMissing)
+        } else {
+            Ok(())
         };
     };
     let text = std::fs::read_to_string(file).map_err(|error| match error.kind() {

@@ -700,7 +700,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann1"
               }
             ],
             "elements": [
@@ -724,7 +724,7 @@
                 "depth": "middle",
                 "display_name": "Brann",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann1",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",
@@ -853,7 +853,7 @@
               },
               {
                 "distance": "within_reach",
-                "id": "vendor_brann"
+                "id": "vendor_brann1"
               }
             ],
             "elements": [
@@ -877,7 +877,7 @@
                 "depth": "middle",
                 "display_name": "Brann",
                 "doing": "tending the stall",
-                "id": "vendor_brann",
+                "id": "vendor_brann1",
                 "job": "A rope seller",
                 "look": "A rope seller of the place",
                 "side": "left",

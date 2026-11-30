@@ -9,7 +9,8 @@ use df_account_app::wire::{
     ActionOutcome, AssetHoldState, AssetKind, AssetRow, AssetsView, EmailPreferences, ExportStatus,
 };
 use df_customer::{
-    DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportExcerptEntry, ExportPage, ExportUpload,
+    DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportExcerptEntry, ExportPage,
+    ExportPageRequest, ExportUpload,
 };
 use df_portal::app_api::ports::*;
 use df_types::{AccountId, CampaignId, OperationId};
@@ -314,12 +315,70 @@ impl AccountExtrasPort for Extras {
             .client
             .execute(
                 "DELETE FROM hosted.data_action \
-                  WHERE action_id = $2 AND account_id = $1 AND kind = 'download'",
+                  WHERE action_id = $2 AND account_id = $1 AND kind = 'download' \
+                    AND confirmed_at_ms IS NULL",
                 &[&account.as_bytes().as_slice(), &action],
             )
             .await
             .map_err(|error| write_failed(&error))?;
         Ok(())
+    }
+
+    /// Marks the reservation delivered, so its slot is spent for good and its operation id can be
+    /// served again without spending. Confirming twice changes nothing.
+    async fn confirm_export_download(
+        &self,
+        account: AccountId,
+        reservation: &ExportReservation,
+    ) -> PortResult<()> {
+        let action = reservation
+            .id
+            .parse::<i64>()
+            .map_err(|_| PortError::Unavailable)?;
+        let confirmed = self
+            .0
+            .lock()
+            .await
+            .client
+            .execute(
+                "UPDATE hosted.data_action \
+                    SET confirmed_at_ms = coalesce(confirmed_at_ms, \
+                        (extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
+                  WHERE action_id = $2 AND account_id = $1 AND kind = 'download'",
+                &[&account.as_bytes().as_slice(), &action],
+            )
+            .await
+            .map_err(|error| write_failed(&error))?;
+        // A reservation given back (or never made) cannot be confirmed: nothing was delivered.
+        if confirmed == 1 {
+            Ok(())
+        } else {
+            Err(PortError::Unavailable)
+        }
+    }
+
+    /// Whether a copy was delivered under this operation id.
+    async fn export_download_delivered(
+        &self,
+        account: AccountId,
+        operation: df_types::OperationId,
+    ) -> PortResult<bool> {
+        Ok(self
+            .0
+            .lock()
+            .await
+            .client
+            .query_opt(
+                "SELECT 1 FROM hosted.data_action WHERE account_id = $1 AND operation_id = $2 \
+                    AND confirmed_at_ms IS NOT NULL",
+                &[
+                    &account.as_bytes().as_slice(),
+                    &operation.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|error| read_failed(&error))?
+            .is_some())
     }
 
     /// Reserves one data action for a download under its operation id, in one transaction under the
@@ -342,9 +401,22 @@ impl AccountExtrasPort for Extras {
             .await
             .map_err(|error| write_failed(&error))?;
         let operation_id = operation.as_bytes().as_slice();
+        // Reservations never confirmed within the build deadline were abandoned: give them back.
+        transaction
+            .execute(
+                "DELETE FROM hosted.data_action \
+                  WHERE account_id = $1 AND kind = 'download' AND confirmed_at_ms IS NULL \
+                    AND at_ms < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $2",
+                &[
+                    &account.as_bytes().as_slice(),
+                    &i64::try_from(EXPORT_BUILD_DEADLINE_MS).unwrap_or(i64::MAX),
+                ],
+            )
+            .await
+            .map_err(|error| write_failed(&error))?;
         let held = transaction
             .query_opt(
-                "SELECT action_id, replays FROM hosted.data_action \
+                "SELECT action_id, replays, confirmed_at_ms IS NOT NULL FROM hosted.data_action \
                   WHERE account_id = $1 AND operation_id = $2",
                 &[&account.as_bytes().as_slice(), &operation_id],
             )
@@ -353,7 +425,10 @@ impl AccountExtrasPort for Extras {
         let answer = if let Some(row) = held {
             let action: i64 = row.try_get(0).map_err(|error| read_failed(&error))?;
             let replays: i32 = row.try_get(1).map_err(|error| read_failed(&error))?;
-            if u32::try_from(replays).unwrap_or(u32::MAX) >= MAXIMUM_DOWNLOAD_REPLAYS {
+            let delivered: bool = row.try_get(2).map_err(|error| read_failed(&error))?;
+            if !delivered {
+                DownloadAdmission::InProgress
+            } else if u32::try_from(replays).unwrap_or(u32::MAX) >= MAXIMUM_DOWNLOAD_REPLAYS {
                 DownloadAdmission::QuotaExhausted
             } else {
                 transaction
@@ -405,10 +480,10 @@ impl AccountExtrasPort for Extras {
     async fn character_templates(
         &self,
         account: AccountId,
-        cursor: Option<&str>,
-        limit: usize,
+        request: ExportPageRequest<'_>,
     ) -> PortResult<ExportPage<ExportCharacter>> {
-        let (offset, fetch) = page_window(cursor, limit)?;
+        let limit = request.limit;
+        let (offset, fetch) = page_window(request.cursor, limit)?;
         let rows = self
             .0
             .lock()
@@ -461,7 +536,13 @@ impl AccountExtrasPort for Extras {
                 })
             })
             .collect::<PortResult<Vec<_>>>()?;
-        Ok(next_page(records, rows.len() > limit, offset, limit))
+        Ok(next_page(
+            records,
+            rows.len() > limit,
+            offset,
+            request.max_bytes,
+            ExportCharacter::estimated_bytes,
+        ))
     }
 
     /// What the account may take from each campaign it belongs to or belonged to, as entries:
@@ -479,8 +560,7 @@ impl AccountExtrasPort for Extras {
     async fn campaign_excerpts(
         &self,
         account: AccountId,
-        cursor: Option<&str>,
-        limit: usize,
+        request: ExportPageRequest<'_>,
     ) -> PortResult<ExportPage<ExportCampaignExcerpt>> {
         let connection = self.0.lock().await;
         let account_id = account.as_bytes().as_slice();
@@ -501,8 +581,10 @@ impl AccountExtrasPort for Extras {
             .query(
                 "SELECT e.campaign_id, e.event_seq, e.at_ms, e.kind \
                    FROM campaigns.campaign_member m \
+                   JOIN campaigns.campaign c ON c.campaign_id = m.campaign_id \
                    JOIN campaigns.campaign_event e ON e.campaign_id = m.campaign_id \
-                  WHERE m.account_id = $1 AND e.at_ms >= m.joined_at_ms \
+                  WHERE m.account_id = $1 AND c.status IN ('active', 'archived') \
+                    AND e.at_ms >= m.joined_at_ms \
                     AND (m.ended_at_ms IS NULL OR e.at_ms <= m.ended_at_ms) \
                     AND (e.scope = 'campaign' \
                          OR (e.scope = 'member' AND e.member_id = m.member_id)) \
@@ -595,9 +677,28 @@ impl AccountExtrasPort for Extras {
                     .map(|entry| (excerpt.clone(), Some(entry))),
             );
         }
-        let (start, _) = page_window(cursor, limit)?;
+        let limit = request.limit;
+        let (start, _) = page_window(request.cursor, limit)?;
         let start = usize::try_from(start).map_err(|_| PortError::Unavailable)?;
-        let end = start.saturating_add(limit).min(rows.len());
+        let mut end = start.saturating_add(limit).min(rows.len());
+        // Stop at the row that takes the page's estimated bytes to the bound (at least one row).
+        let mut bytes = 0_usize;
+        for (index, (header, entry)) in rows
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(end - start.min(end))
+        {
+            let one = ExportCampaignExcerpt {
+                entries: entry.iter().cloned().collect(),
+                ..header.clone()
+            };
+            bytes = bytes.saturating_add(one.estimated_bytes());
+            if bytes >= request.max_bytes {
+                end = index + 1;
+                break;
+            }
+        }
         let more = end < rows.len();
         let mut joined: Vec<ExportCampaignExcerpt> = Vec::new();
         for (header, entry) in rows.into_iter().skip(start).take(end.saturating_sub(start)) {
@@ -620,10 +721,10 @@ impl AccountExtrasPort for Extras {
     async fn owned_uploads(
         &self,
         account: AccountId,
-        cursor: Option<&str>,
-        limit: usize,
+        request: ExportPageRequest<'_>,
     ) -> PortResult<ExportPage<ExportUpload>> {
-        let (offset, fetch) = page_window(cursor, limit)?;
+        let limit = request.limit;
+        let (offset, fetch) = page_window(request.cursor, limit)?;
         let rows = self
             .0
             .lock()
@@ -654,7 +755,13 @@ impl AccountExtrasPort for Extras {
                 })
             })
             .collect::<PortResult<Vec<_>>>()?;
-        Ok(next_page(records, rows.len() > limit, offset, limit))
+        Ok(next_page(
+            records,
+            rows.len() > limit,
+            offset,
+            request.max_bytes,
+            ExportUpload::estimated_bytes,
+        ))
     }
 }
 
@@ -737,6 +844,13 @@ impl Extras {
     async fn sections_pages_readable(&self, account: AccountId) -> bool {
         use df_portal::app_api::ports::AccountExtrasPort;
         const PAGE: usize = 500;
+        fn page_request(cursor: Option<&str>) -> ExportPageRequest<'_> {
+            ExportPageRequest {
+                cursor,
+                limit: PAGE,
+                max_bytes: usize::MAX,
+            }
+        }
         macro_rules! walk {
             ($call:expr) => {{
                 let mut cursor: Option<String> = None;
@@ -755,13 +869,14 @@ impl Extras {
             }};
         }
         walk!(|cursor: Option<String>| async move {
-            self.character_templates(account, cursor.as_deref(), PAGE)
+            self.character_templates(account, page_request(cursor.as_deref()))
                 .await
         }) && walk!(|cursor: Option<String>| async move {
-            self.campaign_excerpts(account, cursor.as_deref(), PAGE)
+            self.campaign_excerpts(account, page_request(cursor.as_deref()))
                 .await
         }) && walk!(|cursor: Option<String>| async move {
-            self.owned_uploads(account, cursor.as_deref(), PAGE).await
+            self.owned_uploads(account, page_request(cursor.as_deref()))
+                .await
         })
     }
 
@@ -877,11 +992,30 @@ fn page_window(cursor: Option<&str>, limit: usize) -> PortResult<(i64, i64)> {
     Ok((offset.max(0), fetch))
 }
 
-fn next_page<T>(records: Vec<T>, more: bool, offset: i64, limit: usize) -> ExportPage<T> {
-    let next = offset.saturating_add(i64::try_from(limit).unwrap_or(i64::MAX));
+/// The page of `records` (already at most the limit) that stops at the first record taking the
+/// page's estimated bytes to `max_bytes` or past it (always at least one record), with the cursor
+/// of the record after it.
+fn next_page<T>(
+    mut records: Vec<T>,
+    more: bool,
+    offset: i64,
+    max_bytes: usize,
+    size: fn(&T) -> usize,
+) -> ExportPage<T> {
+    let mut bytes = 0_usize;
+    let keep = records
+        .iter()
+        .position(|record| {
+            bytes = bytes.saturating_add(size(record));
+            bytes >= max_bytes
+        })
+        .map_or(records.len(), |index| index + 1);
+    let cut = keep < records.len();
+    records.truncate(keep);
+    let next = offset.saturating_add(i64::try_from(keep).unwrap_or(i64::MAX));
     ExportPage {
         records,
-        next_cursor: more.then(|| next.to_string()),
+        next_cursor: (more || cut).then(|| next.to_string()),
     }
 }
 
@@ -943,8 +1077,12 @@ async fn spent_in_window(
     let spent: i64 = client
         .query_one(
             "SELECT count(*) FROM hosted.data_action WHERE account_id = $1 \
-                AND at_ms > (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $2",
-            &[&account.as_bytes().as_slice(), &window],
+                AND at_ms > (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $2                 AND NOT (kind = 'download' AND confirmed_at_ms IS NULL                          AND at_ms < (extract(epoch FROM clock_timestamp()) * 1000)::bigint - $3)",
+            &[
+                &account.as_bytes().as_slice(),
+                &window,
+                &i64::try_from(EXPORT_BUILD_DEADLINE_MS).unwrap_or(i64::MAX),
+            ],
         )
         .await?
         .try_get(0)?;

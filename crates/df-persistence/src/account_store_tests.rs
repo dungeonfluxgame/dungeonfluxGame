@@ -203,6 +203,7 @@ postgres_contract!(
     closing_needs_a_fresh_proof_within_five_minutes,
     two_sign_ins_for_an_address_run_at_once_and_a_third_waits,
     a_data_check_holding_the_last_password_attempt_keeps_it_until_it_ends,
+    a_sign_in_holding_the_last_password_attempt_keeps_it_until_it_ends,
     a_pass_closes_out_a_bounded_batch_and_the_next_pass_continues,
     a_provider_failure_keeps_one_account_and_the_pass_goes_on,
     provider_sign_up_takes_the_same_time_for_a_new_and_a_registered_address,

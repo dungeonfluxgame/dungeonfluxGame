@@ -51,12 +51,10 @@
       ]
     ],
     "notice": null,
-    "sights": [
-      "A lane of shuttered shops."
-    ],
+    "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 27574,
+    "timing_ms": 24466,
     "picture": null
   },
   {
@@ -114,7 +112,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 28303,
+    "timing_ms": 28771,
     "picture": null
   },
   {
@@ -176,7 +174,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 19554,
+    "timing_ms": 14518,
     "picture": null
   },
   {
@@ -234,7 +232,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 19229,
+    "timing_ms": 21449,
     "picture": null
   },
   {
@@ -292,7 +290,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 32400,
+    "timing_ms": 35314,
     "picture": null
   },
   {
@@ -347,7 +345,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 14370,
+    "timing_ms": 13465,
     "picture": null
   },
   {
@@ -405,7 +403,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 27832,
+    "timing_ms": 26803,
     "picture": null
   },
   {
@@ -467,7 +465,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 16785,
+    "timing_ms": 15562,
     "picture": null
   },
   {
@@ -525,7 +523,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 16431,
+    "timing_ms": 16645,
     "picture": null
   },
   {
@@ -583,11 +581,484 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 28793,
+    "timing_ms": 26715,
     "picture": null
   },
   {
     "n": 11,
+    "seat": 1,
+    "input": "Do you know a place to rest?",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "talk",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": "Do you know a place to rest?",
+      "target": "#3",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "talk",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "Mara: Do you know a place to rest?",
+      "The A fruit seller: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 14747,
+    "picture": null
+  },
+  {
+    "n": 12,
+    "seat": 1,
+    "input": "Who lives around here?",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "ask",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": null,
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "ask",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 15411,
+    "picture": null
+  },
+  {
+    "n": 13,
+    "seat": 1,
+    "input": "And where does the road go?",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "talk",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": "And where does the road go?",
+      "target": "#3",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "talk",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "Mara: And where does the road go?",
+      "The A fruit seller: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 15259,
+    "picture": null
+  },
+  {
+    "n": 14,
+    "seat": 1,
+    "input": "I look over the notice board once more.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "look",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#4",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "look",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 19916,
+    "picture": null
+  },
+  {
+    "n": 15,
+    "seat": 1,
+    "input": "Show me the other one.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [
+        "#2",
+        "#4"
+      ],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "clarify",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": "The well or the notice board?",
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": null,
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "clarify",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [],
+    "visibility": [],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 12429,
+    "picture": null
+  },
+  {
+    "n": 16,
+    "seat": 1,
+    "input": "The well.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "look",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": "#2",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "look",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 41282,
+    "picture": null
+  },
+  {
+    "n": 17,
+    "seat": 1,
+    "input": "I have been on the road a long while.",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "talk",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": "I have been on the road a long while.",
+      "target": "#3",
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "talk",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "Mara: I have been on the road a long while.",
+      "The A fruit seller: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ],
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 14384,
+    "picture": null
+  },
+  {
+    "n": 18,
+    "seat": 1,
+    "input": "What time of day is it?",
+    "intent": {
+      "addressees": [],
+      "affects": null,
+      "away": false,
+      "because": "the fixture's reading",
+      "candidates": [],
+      "committed": true,
+      "continue": false,
+      "depends": false,
+      "direction": null,
+      "distance": null,
+      "enter": null,
+      "intent": "ask",
+      "into": false,
+      "meaningful": true,
+      "named": null,
+      "named_id": null,
+      "noun": null,
+      "pace": null,
+      "pose": null,
+      "question": null,
+      "reads": false,
+      "renamed": null,
+      "revisit": null,
+      "sets": null,
+      "spoken": null,
+      "target": null,
+      "target_is_named": false,
+      "then": [],
+      "toward": null,
+      "way": null,
+      "words": null
+    },
+    "handler": "ask",
+    "place": "#1",
+    "inventory_delta": {},
+    "coin_delta": 0,
+    "thing_state_delta": {},
+    "roll": [],
+    "speech": [
+      "narrator: fixture"
+    ],
+    "visibility": [
+      [
+        1
+      ]
+    ],
+    "notice": null,
+    "sights": [],
+    "stub": null,
+    "receipt": null,
+    "timing_ms": 15653,
+    "picture": null
+  },
+  {
+    "n": 19,
     "seat": 1,
     "input": "Have a good day.",
     "intent": {
@@ -645,11 +1116,11 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 16410,
+    "timing_ms": 14064,
     "picture": null
   },
   {
-    "n": 12,
+    "n": 20,
     "seat": 1,
     "input": "I am done for today.",
     "intent": {
@@ -697,7 +1168,7 @@
     "sights": [],
     "stub": null,
     "receipt": null,
-    "timing_ms": 13564,
+    "timing_ms": 14206,
     "picture": null
   }
 ]

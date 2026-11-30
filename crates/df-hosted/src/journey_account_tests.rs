@@ -13,6 +13,15 @@ async fn post(browser: &mut Browser, path: &str, body: Value) -> (StatusCode, Va
     browser.request("POST", path, body).await
 }
 
+/// The first page of up to `limit` records, with room for any size.
+fn page(limit: usize) -> df_customer::ExportPageRequest<'static> {
+    df_customer::ExportPageRequest {
+        cursor: None,
+        limit,
+        max_bytes: usize::MAX,
+    }
+}
+
 /// An export preparer wired to the same readers the running service gives it: the ledger's
 /// statements and the generated media.
 async fn preparer_with_readers(fixture: &Fixture) -> crate::account_records::Extras {
@@ -778,6 +787,36 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
             "the session the account played in: {entries:?}"
         );
 
+        // A campaign whose deletion is pending leaves the copy entirely (its header and its
+        // events alike) and never makes the copy unreadable.
+        let connection = db(fixture).await;
+        connection
+            .client
+            .execute(
+                "UPDATE campaigns.campaign SET status = 'deleting' WHERE campaign_id = $1",
+                &[&campaign_id.as_bytes().as_slice()],
+            )
+            .await
+            .unwrap();
+        let account: Vec<u8> = connection
+            .client
+            .query_one(
+                "SELECT account_id FROM accounts.account WHERE email_normalized = $1",
+                &[&"played@example.test"],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let account = df_types::AccountId::from_bytes(&account).unwrap();
+        use df_portal::app_api::ports::AccountExtrasPort as _;
+        let preparer = preparer_with_readers(fixture).await;
+        let after_deletion = preparer
+            .campaign_excerpts(account, page(10))
+            .await
+            .expect("a pending deletion does not poison the copy");
+        assert!(after_deletion.records.is_empty(), "{after_deletion:?}");
+        assert!(preparer.prepare_waiting().await.is_ok());
+
         // A customer with no campaign: every section can be read, and the copy is complete.
         let mut browser = Browser::new(hosted.router());
         browser.verified_as(fixture, "solo@example.test").await;
@@ -1214,13 +1253,13 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
         assert!(campaigns[0].is_host && campaigns[0].live_session.is_none());
 
         let extras = crate::account_records::Extras::new(open().await);
-        let templates = extras.character_templates(account, None, 10).await.unwrap();
+        let templates = extras.character_templates(account, page(10)).await.unwrap();
         assert_eq!(templates.records.len(), 1, "the library is readable");
         assert_eq!(templates.records[0].name, "Brindle");
         assert_eq!(templates.next_cursor, None);
-        let uploads = extras.owned_uploads(account, None, 10).await.unwrap();
+        let uploads = extras.owned_uploads(account, page(10)).await.unwrap();
         assert_eq!(uploads.records.len(), 1);
-        let excerpts = extras.campaign_excerpts(account, None, 10).await.unwrap();
+        let excerpts = extras.campaign_excerpts(account, page(10)).await.unwrap();
         assert_eq!(excerpts.records.len(), 1, "the campaign the account hosts");
         let quota = df_customer::DataQuota {
             limit: 3,
@@ -1244,6 +1283,24 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
             panic!("the allowance had room");
         };
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
+        // While the first request is still preparing its copy, a repeat is told so.
+        assert_eq!(
+            extras
+                .admit_export_download(account, download, quota)
+                .await
+                .unwrap(),
+            DownloadAdmission::InProgress
+        );
+        extras
+            .confirm_export_download(account, &reservation)
+            .await
+            .unwrap();
+        assert!(
+            extras
+                .export_download_delivered(account, download)
+                .await
+                .unwrap()
+        );
         // A repeat of the operation is served again without spending, at most twice.
         for _ in 0..MAXIMUM_DOWNLOAD_REPLAYS {
             assert_eq!(
@@ -1262,8 +1319,23 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
             DownloadAdmission::QuotaExhausted
         );
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
-        // The slot a reservation took is given back by that reservation only: once, and never
-        // another's.
+        // A delivered reservation is never given back.
+        extras
+            .release_export_download(account, &reservation)
+            .await
+            .unwrap();
+        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
+        // The slot an unconfirmed reservation took is given back by that reservation only: once,
+        // and never another's.
+        let second = df_types::OperationId::from_bytes(&[0x84; 16]).unwrap();
+        let DownloadAdmission::Reserved(pending) = extras
+            .admit_export_download(account, second, quota)
+            .await
+            .unwrap()
+        else {
+            panic!("the allowance had room");
+        };
+        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 0);
         let other = df_portal::app_api::ports::ExportReservation {
             id: "999999".to_owned(),
         };
@@ -1271,17 +1343,17 @@ async fn the_account_reads_work_for_the_provisioned_runtime_login() {
             .release_export_download(account, &other)
             .await
             .unwrap();
+        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 0);
+        extras
+            .release_export_download(account, &pending)
+            .await
+            .unwrap();
         assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
         extras
-            .release_export_download(account, &reservation)
+            .release_export_download(account, &pending)
             .await
             .unwrap();
-        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 2);
-        extras
-            .release_export_download(account, &reservation)
-            .await
-            .unwrap();
-        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 2);
+        assert_eq!(extras.export_allowance(account, quota).await.unwrap(), 1);
         extras
             .save_preferences(
                 account,

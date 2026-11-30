@@ -3,8 +3,8 @@
 //! sockets this process listens on, so a bind the host did not announce is found too; the options
 //! the test names are the only way to ask the host for another listener, and it names every one
 //! of them so a port option cannot appear unnoticed. It compiles only without the `dev-surfaces`
-//! feature: `cargo test -p df-table-host --no-default-features --test production_listeners`.
-#![cfg(not(feature = "dev-surfaces"))]
+//! feature: `cargo test -p df-table-host --no-default-features --features unowned-world --test production_listeners`.
+#![cfg(all(not(feature = "dev-surfaces"), feature = "unowned-world"))]
 
 mod support;
 

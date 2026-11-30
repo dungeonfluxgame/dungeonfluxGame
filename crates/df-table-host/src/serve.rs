@@ -124,6 +124,10 @@ pub enum ServeError {
     /// The package carries a different SRD ruleset than the one this process already holds.
     #[cfg(not(feature = "dev-surfaces"))]
     RulesetConflict,
+    /// The production host has no durable world owner to compose yet: a host that cannot save the
+    /// world's changes must not serve play, so it does not start (exit 66).
+    #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
+    NoWorldOwner,
     /// The engine would not start over the store it was given, so nothing was served.
     Engine(EngineRefusal),
     /// The store holds a saved world that the content cannot stand under (the manifest or the
@@ -169,6 +173,8 @@ impl ServeError {
                 Some(RestoreError::NotRetained { .. }) | None => 66,
             },
             Self::Content(_) => 66,
+            #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
+            Self::NoWorldOwner => 66,
             _ => 1,
         }
     }
@@ -198,6 +204,11 @@ impl fmt::Display for ServeError {
             Self::TeardownIncomplete => write!(
                 formatter,
                 "the host could not confirm that every connection and seat action ended"
+            ),
+            #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
+            Self::NoWorldOwner => write!(
+                formatter,
+                "this host has no durable world owner yet, so it does not start: it could not keep                  the world's changes"
             ),
             #[cfg(not(feature = "dev-surfaces"))]
             Self::TelemetryRequired => write!(
@@ -280,6 +291,12 @@ pub async fn run_serve_until(
     announce: impl Fn(&str),
     interrupt: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> Result<(), ServeError> {
+    // A production host with no durable world owner does not start: it would listen and refuse
+    // every change of the world, which hosted play cannot be admitted on.
+    #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
+    if !cfg!(any(feature = "dev-surfaces", feature = "unowned-world")) {
+        return Err(ServeError::NoWorldOwner);
+    }
     // The fixture host the environment asks for is set up before any provider is composed.
     #[cfg(feature = "dev-surfaces")]
     crate::fixture_host::install().map_err(ServeError::Fixture)?;
@@ -401,11 +418,10 @@ pub async fn run_serve_until(
         }
     });
     state.record_line(shared_path_audit);
-    // The production host composes no world owner yet (the runner's S1 owner and the placement's
-    // composition do: `planning/in-host-runner.md` A18, `planning/runner-slices/F2-world-truth.md`
-    // section 6). Say so at start, so a host that cannot keep the world is never silent about it:
-    // every change of the world is refused `unavailable` until an owner is composed.
-    #[cfg(not(feature = "dev-surfaces"))]
+    // A production host built for its own tests only (`unowned-world`) has no world owner; the
+    // release build refuses to start without one (above). Say so, so such a host is never silent
+    // about it: every change of the world is refused `unavailable`.
+    #[cfg(all(not(feature = "dev-surfaces"), feature = "unowned-world"))]
     state.record_line(
         "WORLD owner none world_changes=refused reason=no_production_owner".to_owned(),
     );

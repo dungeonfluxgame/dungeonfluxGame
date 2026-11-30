@@ -1204,6 +1204,21 @@ async fn buy(
     qty: u32,
 ) -> Result<BuyDone, SeatActionError> {
     let buyer = caller.character()?;
+    // The seat's `said` names this purchase to the world: a repeat of it (the phone sends it again
+    // after an answer was lost or a restart) is answered from the first purchase and moves
+    // nothing twice.
+    let seat = caller.seat();
+    let operation = OperationKey::new(
+        &format!("seat-{seat}-said-{said}"),
+        "buy",
+        &caller.record.key,
+        &(shop, item, qty),
+    )
+    .map_err(|_| InventoryError::InvalidOperation)?;
+    // What the world answered the first time is answered again, whoever is here now.
+    if let Some(bought) = crate::world::recorded_buy(state, &operation)? {
+        return Ok(buy_done(bought));
+    }
     if !crate::seat_pages::listener_ids(state)
         .await
         .iter()
@@ -1217,16 +1232,6 @@ async fn buy(
     // The seat's claim is made now, before the awaits of the purchase, and checked again where
     // the purchase is committed: a hold, a revocation or a pause that lands in between refuses
     // it there, with nothing moved.
-    let seat = caller.seat();
-    // The seat's `said` names this purchase to the world: a repeat of it after a restart (the
-    // phone sends it again) is answered from the first purchase and moves nothing twice.
-    let operation = OperationKey::new(
-        &format!("seat-{seat}-said-{said}"),
-        "buy",
-        &caller.record.key,
-        &(shop, item, qty),
-    )
-    .map_err(|_| InventoryError::InvalidOperation)?;
     let claim = match state.engine() {
         Ok(engine) => Some(engine.seat_claim(seat).await.map_err(SeatError::from)?),
         Err(_) => None,
@@ -1246,13 +1251,18 @@ async fn buy(
             }
             Err(error) => return Err(error.into()),
         };
-    Ok(BuyDone {
+    Ok(buy_done(bought))
+}
+
+/// What the phone is told of a purchase.
+fn buy_done(bought: crate::world::inventory::Bought) -> BuyDone {
+    BuyDone {
         item: bought.item,
         qty: bought.qty,
         price: crate::seat_pages::price_words(bought.price.copper()),
         weight: bought.weight.to_string(),
         capacity: bought.capacity.to_string(),
-    })
+    }
 }
 
 /// The clue board and the clue shown to the table, as the shared screen draws them now.

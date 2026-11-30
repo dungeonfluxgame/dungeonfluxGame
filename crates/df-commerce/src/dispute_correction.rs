@@ -72,9 +72,12 @@ pub fn plan_dispute_correction(
     // they cannot account for (beyond what the lot counts as extinguished or charged back, or
     // `unbooked_micro_dollars`) is booked apart as a recovered loss and reviewed, and leaves the
     // lot's counters to the losses that took it.
-    let loss = request
-        .restore_loss_micro_dollars
-        .min(snapshot.lot.charged_back_micro_dollars.saturating_sub(restored));
+    let loss = request.restore_loss_micro_dollars.min(
+        snapshot
+            .lot
+            .charged_back_micro_dollars
+            .saturating_sub(restored),
+    );
     let explained = restored
         .checked_add(loss)
         .ok_or(DisputeRefusal::Arithmetic)?;

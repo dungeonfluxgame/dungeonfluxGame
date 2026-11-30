@@ -129,7 +129,8 @@ async fn host_with_two_heroes() -> Running {
         let made: InventoryReply<Changed> = post_json(
             running.port,
             path::INVENTORY_SET,
-            &json!({"owner": owner, "kind": "character", "items": []}),
+            &json!({"owner": owner, "kind": "character", "items": [],
+                "operation": format!("seed-{owner}")}),
         )
         .await
         .expect("answers");

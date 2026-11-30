@@ -22,13 +22,16 @@ BEGIN
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
             EXECUTE format('CREATE ROLE %I NOLOGIN', v_role);
         END IF;
-        IF v_superuser THEN
+        -- Only when it would change something (a role the bootstrap made already has these).
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role AND (rolsuper OR rolcreatedb
+                OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
             EXECUTE format('ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS',
                 v_role);
-            -- The definer owns every directory object and bypasses nothing: it never logs in.
-            IF v_role = 'df_runtime_definer' THEN
-                EXECUTE format('ALTER ROLE %I NOLOGIN', v_role);
-            END IF;
+        END IF;
+        -- The definer owns every directory object and bypasses nothing: it never logs in.
+        IF v_role = 'df_runtime_definer'
+           AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role AND rolcanlogin) THEN
+            EXECUTE format('ALTER ROLE %I NOLOGIN', v_role);
         END IF;
     END LOOP;
     -- Needed for the ownership transfers below when the migrator is not a superuser; revoked

@@ -80,7 +80,7 @@ pub use self::bag::{
     standard_coin_of,
 };
 pub(crate) use self::bag::{
-    bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins,
+    recorded_buy, bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins,
     gain_starting_coins, purse_of, receive, shop_view, shop_view_in,
 };
 pub(crate) use self::bag::{capacity_of, coin_of};
@@ -1460,6 +1460,16 @@ pub(crate) fn change_own(
     }
 }
 
+/// What the world answered the change named `key` when it applied it: the changes it made, none
+/// when it has not applied it. A repeat is answered from this, whatever the bag holds now.
+pub(crate) fn recorded_change(
+    app: &AppState,
+    key: &OperationKey,
+) -> Result<Option<Vec<InventoryApplied>>, InventoryError> {
+    Ok(store::recorded::<request::Changed>(app.world_book(), key)?
+        .map(|changed| changed.applied))
+}
+
 /// `count` of `item` that `owner`'s own hands put down (a seat's Bag: dropping it), onto the ground
 /// of the place they are at, as a line that leaves it there does: it lies there to be picked back
 /// up. With no active place it is only gone from the bag. Taken or refused whole, as
@@ -1626,6 +1636,9 @@ pub fn without_deal(deltas: Vec<InventoryDelta>) -> (Vec<InventoryDelta>, Vec<St
 /// (an offer or a counter-offer), until a line accepts or turns them down or the party leaves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenDeal {
+    /// Names this offer to the world: settling it is one operation, so a settlement whose answer
+    /// was lost is answered from its receipt when it is accepted again, never made twice.
+    pub id: String,
     pub proposer: String,
     pub other: String,
     pub gives: Vec<ItemCount>,
@@ -2268,6 +2281,7 @@ pub fn settle_deal(
                 logged_counts(&deal.gets)
             ));
             app.deals().put(OpenDeal {
+                id: format!("{:032x}", crate::engine::fresh_id::random_u128()),
                 proposer: owner.to_owned(),
                 other: deal.with.clone(),
                 gives: deal.gives.clone(),
@@ -2308,13 +2322,30 @@ pub fn settle_deal(
             };
             // The terms are worked out first (`settle_preview`: a shop's wares never for nothing),
             // then written in one transaction.
-            let settled = settle_preview(app, &open).and_then(|_| {
-                operations::settle(
+            let operation = OperationKey::new(
+                &format!("deal-{}", open.id),
+                "deal",
+                &(&open.proposer, &open.other),
+                &(&open.gives, &open.gets),
+            )
+            .map_err(|_| InventoryError::InvalidOperation);
+            let settled = operation.and_then(|operation| {
+                // A settlement the world already holds is answered from its receipt, not
+                // previewed against stock that has moved since.
+                if let Some(done) = store::recorded::<(request::Changed, Option<bag::DealPaid>)>(&book, &operation)? {
+                    return Ok((done, true));
+                }
+                settle_preview(app, &open)?;
+                let once = operations::settle(
                     &book,
-                    side(&open.proposer, &open.gives),
-                    side(&open.other, &open.gets),
+                    Some(&operation),
+                    (
+                        side(&open.proposer, &open.gives),
+                        side(&open.other, &open.gets),
+                    ),
                     &why,
-                )
+                )?;
+                Ok((once.value, once.replayed))
             });
             // Only a committed trade consumes the offer: whatever kept the change from being saved
             // (busy, not committed, withheld, a stale plan, a checkpoint the store refused or that
@@ -2335,7 +2366,7 @@ pub fn settle_deal(
             let (gives_wares, gives_coins) = worth_cp(app, owner, gives);
             let (gets_wares, gets_coins) = worth_cp(app, open.other_side(owner), gets);
             match settled {
-                Ok((changed, paid)) => {
+                Ok(((changed, paid), replayed)) => {
                     app.record_line(format!(
                         "WORLD deal_settled owner={owner} with={} gives={} gets={} \
                          wares_cp={} coins_cp={}",
@@ -2345,8 +2376,11 @@ pub fn settle_deal(
                         gives_wares + gets_wares,
                         gives_coins.saturating_add(gets_coins)
                     ));
-                    record_changed(app, &changed);
-                    record_deal_paid(app, &changed, paid.as_ref());
+                    // A settlement answered from its receipt was recorded when it was made.
+                    if !replayed {
+                        record_changed(app, &changed);
+                        record_deal_paid(app, &changed, paid.as_ref());
+                    }
                     app.deals()
                         .settled()
                         .insert(pair(&open.proposer, &open.other), open.clone());
@@ -2412,10 +2446,11 @@ fn give(app: &AppState, owner: &str, deal: &DealRecord) -> Vec<InventoryApplied>
     };
     let settled = operations::settle(
         &store::inventory_book(app),
-        side(owner, &deal.gives),
-        side(&deal.with, &[]),
+        None,
+        (side(owner, &deal.gives), side(&deal.with, &[])),
         &format!("gift from {owner} to {}", deal.with),
-    );
+    )
+    .map(|once| once.value);
     match settled {
         Ok((changed, paid)) => {
             app.record_line(format!(
@@ -2606,8 +2641,9 @@ fn stock_wares(app: &AppState, shop: ShopStock) -> bool {
                     owner: shop.owner.clone(),
                     kind: OwnerKind::Shop,
                     items,
+                    operation: None,
                 };
-                return match operations::set(&book, request) {
+                return match operations::set(&book, None, request) {
                     Ok(_) => {
                         if count > 0 {
                             app.record_line(format!(
@@ -2645,9 +2681,10 @@ fn stock_wares(app: &AppState, shop: ShopStock) -> bool {
         owner: shop.owner,
         kind: OwnerKind::Shop,
         items,
+        operation: None,
     };
     let owner = request.owner.clone();
-    match operations::set(&book, request) {
+    match operations::set(&book, None, request) {
         Ok(_) => {
             app.record_line(format!(
                 "WORLD shop_stocked owner={} items={stocked} coins={coins}",

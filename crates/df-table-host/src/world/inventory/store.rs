@@ -106,20 +106,11 @@ pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
         });
     };
     let _writing = INVENTORY_WRITES.lock();
-    match book.snapshot().replay(key) {
-        Replay::Done(result) => {
-            let value = serde_json::from_value(result.clone()).map_err(|_| {
-                InventoryError::NotSaved {
-                    cause: WorldCommitError::Rejected,
-                }
-            })?;
-            return Ok(Once {
-                value,
-                replayed: true,
-            });
-        }
-        Replay::Reused => return Err(InventoryError::OperationReused),
-        Replay::New => {}
+    if let Some(value) = recorded(book, key)? {
+        return Ok(Once {
+            value,
+            replayed: true,
+        });
     }
     let value = transact_locked(book, owners, change, |value: &T| {
         serde_json::to_value(value)
@@ -132,6 +123,25 @@ pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
         value,
         replayed: false,
     })
+}
+
+/// What the world recorded `key` as answering, whole as it was answered then and without looking at
+/// anything now (a depleted item, a keeper who left): none when the world has not applied it,
+/// `OperationReused` when the id was used for another request.
+pub(crate) fn recorded<T: DeserializeOwned>(
+    book: &WorldBook,
+    key: &OperationKey,
+) -> Result<Option<T>, InventoryError> {
+    match book.snapshot().replay(key) {
+        Replay::Done(result) => serde_json::from_value(result.clone())
+            .map(Some)
+            .map_err(|_| InventoryError::NotSaved {
+                cause: WorldCommitError::Rejected,
+            }),
+        Replay::Reused => Err(InventoryError::OperationReused),
+        Replay::Expired => Err(InventoryError::OperationExpired),
+        Replay::New => Ok(None),
+    }
 }
 
 fn transact_locked<T>(

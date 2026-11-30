@@ -488,6 +488,12 @@ li::marker {
     top: 100%;
     left: 0;
     right: 0;
+    /* The sheet never runs past the screen: on a short (landscape) phone it scrolls, so every link
+       and Sign out stay reachable. 66px is the phone bar's height (14px + 44px + 8px). */
+    max-height: calc(100vh - 66px);
+    max-height: calc(100dvh - 66px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--sp-2) var(--gutter) var(--sp-5);
     background: var(--black);
     border-bottom: 1px solid var(--ash);
@@ -695,7 +701,8 @@ h1:last-child {
 }
 
 .btn:disabled,
-.btn[aria-busy="true"] {
+.btn[aria-busy="true"],
+.btn[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }
@@ -1797,14 +1804,13 @@ input[type="radio"] {
   margin-bottom: 24px;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .hero-art {
-    animation: frame-up 2.2s cubic-bezier(0.2, 0.6, 0.2, 1) both;
-  }
+/* Owner rule: the page never answers the reduced-motion preference; its few animations always run. */
+.hero-art {
+  animation: frame-up 2.2s cubic-bezier(0.2, 0.6, 0.2, 1) both;
+}
 
-  .hero-inner {
-    animation: line-in 1s 0.6s ease-out both;
-  }
+.hero-inner {
+  animation: line-in 1s 0.6s ease-out both;
 }
 
 @keyframes frame-up {
@@ -1828,15 +1834,5 @@ input[type="radio"] {
   to {
     opacity: 1;
     transform: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important; /* the user asked for none; this must beat every rule */
-    transition: none !important;
-    scroll-behavior: auto !important;
   }
 }

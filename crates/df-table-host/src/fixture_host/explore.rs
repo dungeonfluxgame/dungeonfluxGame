@@ -71,10 +71,39 @@ fn preparation() -> BTreeMap<String, Vec<Value>> {
 
 /// One person of a place who sells one ware.
 struct Seller {
-    id: &'static str,
-    name: &'static str,
+    /// The id of the first seller of the kind; one designed later is numbered, since a person the
+    /// host already has is never made again.
+    base: &'static str,
     job: &'static str,
     ware: (&'static str, &'static str, u32),
+}
+
+/// The names the people of the places are given, one for each place designed.
+const NAMES: [&str; 24] = [
+    "Ines", "Brann", "Maud", "Orric", "Petra", "Tobin", "Ilsa", "Wystan", "Greta", "Corwin",
+    "Hild", "Anselm", "Mirela", "Dunstan", "Odile", "Piers", "Rowena", "Bartol", "Edda", "Lucan",
+    "Sabra", "Tamsin", "Ulric", "Vesna",
+];
+
+impl Seller {
+    /// The id of the seller of place number `made` designed in the script, from 0.
+    fn id_for(&self, made: usize) -> String {
+        match made {
+            0 => self.base.to_owned(),
+            _ => format!("{}{made}", self.base),
+        }
+    }
+
+    fn name_for(&self, made: usize) -> &'static str {
+        NAMES[made % NAMES.len()]
+    }
+}
+
+/// Where the hero stands: a place, and which of the places designed in the script it is.
+#[derive(Clone, Copy)]
+struct Standing {
+    place: &'static Place,
+    made: usize,
 }
 
 /// The sights a move shows on the way, in order.
@@ -108,8 +137,7 @@ const PLACES: [Place; 3] = [
             ("notice-board", "the notice board"),
         ],
         seller: Some(Seller {
-            id: "vendor_ines",
-            name: "Ines",
+            base: "vendor_ines",
             job: "A fruit seller",
             ware: ("apple", "Apple", 2),
         }),
@@ -125,8 +153,7 @@ const PLACES: [Place; 3] = [
             ("crates", "the stacked crates"),
         ],
         seller: Some(Seller {
-            id: "vendor_brann",
-            name: "Brann",
+            base: "vendor_brann",
             job: "A rope seller",
             ware: ("rope", "Hempen rope", 100),
         }),
@@ -151,13 +178,14 @@ impl Place {
     }
 
     /// The design the judge answers a move here with.
-    fn design(&self) -> Value {
+    fn design(&self, made: usize) -> Value {
         let residents: Vec<Value> = self
             .seller
             .iter()
             .map(|seller| {
                 json!({
-                    "id": seller.id, "display_name": seller.name, "job": seller.job,
+                    "id": seller.id_for(made), "display_name": seller.name_for(made),
+                    "job": seller.job,
                     "look": format!("{} of the place", seller.job),
                     "depth": "middle", "side": "left", "doing": "tending the stall",
                     "wares": [{
@@ -184,7 +212,7 @@ impl Place {
         distances.extend(
             self.seller
                 .iter()
-                .map(|seller| json!({"id": seller.id, "distance": "within_reach"})),
+                .map(|seller| json!({"id": seller.id_for(made), "distance": "within_reach"})),
         );
         let mut design = json!({
             "place": self.name, "mood": "busy", "feature": self.feature,
@@ -209,8 +237,8 @@ impl Place {
 
     /// The design the judge answers a step toward the thing `target` with: the place as it was
     /// designed, nothing walked on the way, and the thing within reach.
-    fn approach_design(&self, target: &str) -> Value {
-        let mut design = self.design();
+    fn approach_design(&self, target: &str, made: usize) -> Value {
+        let mut design = self.design(made);
         if let Some(object) = design.as_object_mut() {
             object.remove("stages");
             object.remove("town_look");
@@ -232,7 +260,7 @@ impl Place {
 /// A reading of one line: every field of a step, the ones given set.
 struct Reading {
     kind: &'static str,
-    target: Option<&'static str>,
+    target: Option<String>,
     way: Option<&'static str>,
     revisit: Option<Value>,
     words: Option<String>,
@@ -296,9 +324,9 @@ struct Builder {
     id: &'static str,
     seed: u64,
     actions: Vec<Action>,
-    at: Option<&'static Place>,
+    at: Option<Standing>,
     /// The places gone to, oldest first, as the host keeps them for a way back.
-    visited: Vec<&'static Place>,
+    visited: Vec<Standing>,
 }
 
 impl Builder {
@@ -347,31 +375,43 @@ impl Builder {
         let mut reading = Reading::of("move");
         reading.way = Some(way);
         let mut judges = BTreeMap::new();
-        judges.insert("scene_design".to_owned(), vec![place.design()]);
+        let made = self.visited.len();
+        judges.insert("scene_design".to_owned(), vec![place.design(made)]);
         judges.insert(
             "scan".to_owned(),
             vec![json!({"regions": place.people()}); SCANS_PER_MOVE],
         );
         if let Some(seller) = &place.seller {
-            judges.insert("persona".to_owned(), vec![persona(seller.name, seller.job)]);
+            judges.insert(
+                "persona".to_owned(),
+                vec![persona(seller.name_for(made), seller.job)],
+            );
         }
         // The sights on the way are shown or, when late, skipped by bash: AD-4 reports them.
         self.push(text, &reading, Handler::Move, judges)
             .ads
             .push(Ad::Ad4);
-        self.at = Some(place);
-        self.visited.push(place);
+        let standing = Standing { place, made };
+        self.at = Some(standing);
+        self.visited.push(standing);
     }
 
     /// Walks up to the thing `index` of the place: one step, which reaches it, as the place's own
     /// design puts it across the square.
     fn walk_to(&mut self, text: &str, index: usize) {
-        let place = self.at.unwrap_or(&PLACES[0]);
+        let at = self.at.unwrap_or(Standing {
+            place: &PLACES[0],
+            made: 0,
+        });
+        let place = at.place;
         let (id, _) = self.thing(index);
         let mut reading = Reading::of("move");
-        reading.target = Some(id);
+        reading.target = Some(id.to_owned());
         let mut judges = BTreeMap::new();
-        judges.insert("scene_design".to_owned(), vec![place.approach_design(id)]);
+        judges.insert(
+            "scene_design".to_owned(),
+            vec![place.approach_design(id, at.made)],
+        );
         judges.insert(
             "scan".to_owned(),
             vec![json!({"regions": place.people()}); SCANS_PER_MOVE],
@@ -390,15 +430,28 @@ impl Builder {
         self.at = self.visited.get(index).copied().or(self.at);
     }
 
+    /// The id of the seller of the place the hero stands in, or none.
+    fn seller_id(&self) -> String {
+        self.at
+            .and_then(|at| {
+                at.place
+                    .seller
+                    .as_ref()
+                    .map(|seller| seller.id_for(at.made))
+            })
+            .unwrap_or_default()
+    }
+
     /// The thing `index` of the place the hero stands in.
     fn thing(&self, index: usize) -> (&'static str, &'static str) {
-        self.at
-            .map_or(("", ""), |place| place.things[index % place.things.len()])
+        self.at.map_or(("", ""), |at| {
+            at.place.things[index % at.place.things.len()]
+        })
     }
 
     fn look(&mut self, text: &str, index: usize) {
         let mut reading = Reading::of("look");
-        reading.target = Some(self.thing(index).0);
+        reading.target = Some(self.thing(index).0.to_owned());
         self.push(text, &reading, Handler::Look, BTreeMap::new());
     }
 
@@ -415,10 +468,7 @@ impl Builder {
 
     /// Words to the seller of the place; `deal` makes them a trade.
     fn say(&mut self, text: &str, deal: bool) {
-        let seller = self
-            .at
-            .and_then(|place| place.seller.as_ref())
-            .map_or("", |seller| seller.id);
+        let seller = self.seller_id();
         let mut reading = Reading::of(if deal { "trade" } else { "talk" });
         reading.target = Some(seller);
         reading.spoken = Some(text.to_owned());
@@ -429,7 +479,7 @@ impl Builder {
     /// A deed on a thing of the place that the rules call a check for; the player rolls it.
     fn act(&mut self, text: &str, index: usize, skill: &str, ability: &str) {
         let mut reading = Reading::of("act");
-        reading.target = Some(self.thing(index).0);
+        reading.target = Some(self.thing(index).0.to_owned());
         reading.words = Some(text.to_owned());
         let mut judges = BTreeMap::new();
         judges.insert("check".to_owned(), vec![check(skill, ability)]);
@@ -441,10 +491,7 @@ impl Builder {
     /// rolls it (and the damage when it hits), and on the host it ends at the combat stub (AD-10),
     /// which the script's next step ends before any other action.
     fn strike(&mut self, text: &str) {
-        let seller = self
-            .at
-            .and_then(|place| place.seller.as_ref())
-            .map_or("", |seller| seller.id);
+        let seller = self.seller_id();
         let mut reading = Reading::of("act");
         reading.target = Some(seller);
         reading.words = Some(text.to_owned());
@@ -608,7 +655,7 @@ fn j3(seed: u64) -> Script {
     let mut script = Builder::new("J3", seed);
     script.go("I head into town.", "town");
     while script.actions.len() < SEEDED - 1 {
-        let in_company = script.at.is_some_and(|place| place.seller.is_some());
+        let in_company = script.at.is_some_and(|at| at.place.seller.is_some());
         match rng.below(100) {
             0..=9 => {
                 let way = PLACES[rng.below(PLACES.len())].way;

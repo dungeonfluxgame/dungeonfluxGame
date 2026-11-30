@@ -139,7 +139,7 @@ impl PagesError {
             Self::NoExactCoin { .. } => PagesErrorKind::NoExactCoin,
             Self::OfferOpen { .. } => PagesErrorKind::OfferOpen,
             Self::OfferRefused { .. } => PagesErrorKind::OfferRefused,
-            Self::Inventory { .. } => PagesErrorKind::Inventory,
+            Self::Inventory { cause } => cause.pages_kind(),
             Self::Seat(cause) => PagesErrorKind::Seat(cause.kind()),
         }
     }
@@ -833,6 +833,31 @@ pub(crate) async fn bag_act(
 ) -> Result<BagDone, PagesError> {
     let result = async {
         let (seat, hero) = (caller.seat(), caller.character()?.to_owned());
+        // The seat's `said` names a use or a drop to the world, with who holds it and what it
+        // asks: a repeat (after a lost answer or a restart) is answered from the first and moves
+        // nothing, even when the thing is no longer carried.
+        let operation = match &act {
+            BagAct::Use { item } | BagAct::Drop { item } => Some(
+                crate::world::document::OperationKey::new(
+                    &format!("seat-{seat}-said-{said}"),
+                    "bag",
+                    &caller.record.key,
+                    &(bag_word(&act), item),
+                )
+                .map_err(|_| InventoryError::InvalidOperation)
+                .map_err(|cause| PagesError::Inventory { cause })?,
+            ),
+            BagAct::Give { .. } | BagAct::Sell { .. } => None,
+        };
+        if let Some(operation) = &operation
+            && let Some(applied) = crate::world::recorded_change(state, operation)
+                .map_err(|cause| PagesError::Inventory { cause })?
+        {
+            return Ok(BagDone {
+                count: applied.first().map_or(0, |applied| applied.after),
+                offered: false,
+            });
+        }
         let (reader, owner) = (Arc::clone(state), hero.clone());
         let held = run_blocking(
             move || Ok::<_, ()>(crate::world::inventory_of(&reader, &owner)),
@@ -869,16 +894,7 @@ pub(crate) async fn bag_act(
                     Ok(engine) => Some(engine.seat_claim(seat).await.map_err(SeatError::from)?),
                     Err(_) => None,
                 };
-                // The seat's `said` names this change to the world, with who holds it and what it
-                // asks: a repeat after a restart is answered from the first and moves nothing.
-                let operation = crate::world::document::OperationKey::new(
-                    &format!("seat-{seat}-said-{said}"),
-                    "bag",
-                    &caller.record.key,
-                    &(bag_word(&act), &item.id),
-                )
-                .map_err(|_| InventoryError::InvalidOperation)
-                .map_err(|cause| PagesError::Inventory { cause })?;
+                let operation = operation.ok_or(PagesError::NothingShown)?;
                 let (writer, owner, item_id) = (Arc::clone(state), hero.clone(), item.id.clone());
                 let applied = match (using, item.usage == crate::world::ItemUse::Kept) {
                     (true, true) => None,

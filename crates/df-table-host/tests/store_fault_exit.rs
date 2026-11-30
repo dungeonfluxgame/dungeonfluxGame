@@ -294,7 +294,7 @@ fn a_restart_over_a_saved_head_serves_the_world_and_never_repeats_a_transfer_it_
         assert_eq!((status, body.contains("Mara")), (200, true), "{body}");
         for (owner, count) in [("hero", 2), ("stash", 0)] {
             let seed = format!(
-                r#"{{"owner":"{owner}","kind":"character","items":[{{"id":"rope","name":"rope",
+                r#"{{"owner":"{owner}","kind":"character","operation":"seed-{owner}","items":[{{"id":"rope","name":"rope",
                 "look":"a rope","count":{count}}}]}}"#
             );
             let (status, body) =

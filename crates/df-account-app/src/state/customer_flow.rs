@@ -184,6 +184,8 @@ pub struct StatementsScreen {
     pub totals: Option<crate::wire::StatementTotals>,
     pub monthly: Vec<crate::wire::MonthlySummary>,
     pub per_campaign: Vec<crate::wire::CampaignSpend>,
+    /// What can be spent now (the same server balance the dashboard shows), apart from the period.
+    pub overview: Remote<OverviewView>,
 }
 
 /// The prepared copy of the account's data, from the server toward the person's disk. A page cannot
@@ -577,16 +579,23 @@ impl Model {
 
 impl Model {
     /// The browser's answer to a request to save a file: the account page says "started" only now.
-    pub(super) fn file_save_attempted(&mut self, is_started: bool) {
+    ///
+    /// Only a started save uses up the export's operation id and asks for a new one. A refused one
+    /// keeps it, so trying again asks the server for the same copy under the same operation id and
+    /// spends no further slot.
+    pub(super) fn file_save_attempted(&mut self, is_started: bool) -> Vec<Effect> {
         if let Screen::Settings(screen) = &mut self.screen
             && screen.export_download == ExportDownload::Waiting
         {
-            screen.export_download = if is_started {
-                ExportDownload::Triggered
-            } else {
-                ExportDownload::Refused
-            };
+            if !is_started {
+                screen.export_download = ExportDownload::Refused;
+                return Vec::new();
+            }
+            screen.export_download = ExportDownload::Triggered;
+            screen.export_operation = Remote::Loading;
+            return vec![self.issue_operation(OperationSlot::Export)];
         }
+        Vec::new()
     }
 }
 
@@ -771,12 +780,16 @@ impl Model {
                     totals: None,
                     monthly: Vec::new(),
                     per_campaign: Vec::new(),
+                    overview: Remote::Loading,
                 });
-                vec![self.api(ApiCall::Statements {
-                    cursor: None,
-                    filter: StatementFilter::All,
-                    ranges: None,
-                })]
+                vec![
+                    self.api(ApiCall::Overview),
+                    self.api(ApiCall::Statements {
+                        cursor: None,
+                        filter: StatementFilter::All,
+                        ranges: None,
+                    }),
+                ]
             }
             Route::PlaySessions => {
                 self.screen = Screen::PlaySessions(PlaySessionsScreen {
@@ -845,6 +858,7 @@ impl Model {
                     self.api(ApiCall::AccountStats),
                     self.issue_operation(OperationSlot::Primary),
                     self.issue_operation(OperationSlot::Secondary),
+                    self.issue_operation(OperationSlot::Export),
                 ]
             }
             Route::Campaign { .. }
@@ -1428,6 +1442,10 @@ impl Model {
     pub(super) fn customer_reply(&mut self, reply: Reply) -> Vec<Effect> {
         let generation = self.generation;
         match (reply, &mut self.screen) {
+            (Reply::Overview(result), Screen::Statements(screen)) => {
+                screen.overview = Remote::from_result(result);
+                Vec::new()
+            }
             (Reply::Overview(result), Screen::Dashboard(screen)) => {
                 // A failed read keeps the overview already shown (and the polling it called for)
                 // instead of replacing a balance with an error.
@@ -1795,16 +1813,13 @@ impl Model {
                     screen.export = Submit::Idle;
                     screen.export_download = ExportDownload::Waiting;
                     screen.export_password.clear();
-                    // The operation id is spent on this copy: a lost answer would be asked for
-                    // again under it, but the next deliberate download is a new action.
-                    screen.export_operation = Remote::Loading;
-                    vec![
-                        Effect::DownloadFile {
-                            filename: document.filename,
-                            content: document.document,
-                        },
-                        self.issue_operation(OperationSlot::Primary),
-                    ]
+                    // The operation id stays until the browser reports the link was created and
+                    // clicked (`file_save_attempted`): if it cannot, trying again asks for this
+                    // same copy under it and spends nothing.
+                    vec![Effect::DownloadFile {
+                        filename: document.filename,
+                        content: document.document,
+                    }]
                 }
                 Err(error) => {
                     screen.export = Submit::Refused(error);

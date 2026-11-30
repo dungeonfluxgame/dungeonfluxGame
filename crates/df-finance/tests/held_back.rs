@@ -1231,8 +1231,18 @@ fn a_correction_reopens_only_what_its_own_dispute_settled_never_an_operator_reso
         assert_eq!(
             world.reviews().await,
             vec![
-                ("pay_1:re_a".to_owned(), 1_000_000, 1_000_000, "resolved".to_owned()),
-                ("pay_1:re_b".to_owned(), 4_000_000, 4_000_000, "resolved".to_owned()),
+                (
+                    "pay_1:re_a".to_owned(),
+                    1_000_000,
+                    1_000_000,
+                    "resolved".to_owned()
+                ),
+                (
+                    "pay_1:re_b".to_owned(),
+                    4_000_000,
+                    4_000_000,
+                    "resolved".to_owned()
+                ),
             ]
         );
         // The correction gives the $1 back to held-back and reopens A; the operator's B stays.
@@ -1246,12 +1256,21 @@ fn a_correction_reopens_only_what_its_own_dispute_settled_never_an_operator_reso
             world.reviews().await,
             vec![
                 ("pay_1:re_a".to_owned(), 1_000_000, 0, "open".to_owned()),
-                ("pay_1:re_b".to_owned(), 4_000_000, 4_000_000, "resolved".to_owned()),
+                (
+                    "pay_1:re_b".to_owned(),
+                    4_000_000,
+                    4_000_000,
+                    "resolved".to_owned()
+                ),
             ]
         );
         assert_eq!(
             world.resolutions("pay_1:re_b").await,
-            vec![("operator".to_owned(), "operator_decision".to_owned(), 4_000_000)]
+            vec![(
+                "operator".to_owned(),
+                "operator_decision".to_owned(),
+                4_000_000
+            )]
         );
         world.finish().await;
     });
@@ -1415,13 +1434,25 @@ fn the_upgrade_merges_per_booking_legacy_reviews_into_the_payment_s_one_review()
         assert_eq!(
             world.reviews().await,
             vec![
-                ("legacy:".to_owned() + &"ab".repeat(16), 3_000_000, 3_000_000, "resolved".to_owned()),
-                ("legacy:".to_owned() + &"cd".repeat(16), 4_000_000, 4_000_000, "resolved".to_owned()),
+                (
+                    "legacy:".to_owned() + &"ab".repeat(16),
+                    3_000_000,
+                    3_000_000,
+                    "resolved".to_owned()
+                ),
+                (
+                    "legacy:".to_owned() + &"cd".repeat(16),
+                    4_000_000,
+                    4_000_000,
+                    "resolved".to_owned()
+                ),
                 ("legacy:pay_1".to_owned(), 7_000_000, 0, "open".to_owned()),
             ]
         );
         assert_eq!(
-            world.resolutions(&("legacy:".to_owned() + &"ab".repeat(16))).await,
+            world
+                .resolutions(&("legacy:".to_owned() + &"ab".repeat(16)))
+                .await,
             vec![("system".to_owned(), "review_merged".to_owned(), 3_000_000)]
         );
         assert_eq!(world.events_of("held_back_reviews_repaired").await, 1);

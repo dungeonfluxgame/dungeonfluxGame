@@ -86,6 +86,7 @@ pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
             });
         }
         Replay::Reused => return Err(MemoryError::OperationReused),
+        Replay::Expired => return Err(MemoryError::OperationExpired),
         Replay::New => {}
     }
     let stored = read_optional(book, owner)?;
@@ -103,6 +104,25 @@ pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
     Ok(value)
 }
 
+/// What the world answered the request named `key` when it applied it, none when it has not (and
+/// `OperationReused` for an id used for another request): read from its receipt, whatever else
+/// has changed since.
+pub(super) fn recorded<T: DeserializeOwned>(
+    book: &WorldBook,
+    key: &OperationKey,
+) -> Result<Option<T>, MemoryError> {
+    match book.snapshot().replay(key) {
+        Replay::Done(result) => serde_json::from_value(result.clone())
+            .map(Some)
+            .map_err(|_| MemoryError::NotSaved {
+                cause: WorldCommitError::Rejected,
+            }),
+        Replay::Reused => Err(MemoryError::OperationReused),
+        Replay::Expired => Err(MemoryError::OperationExpired),
+        Replay::New => Ok(None),
+    }
+}
+
 /// Keeps the gallery sheet `name` of `owner` once its picture is stored: the sidecar, and (for a
 /// sheet named by its number) the owner's counter, as ONE change. The sidecar replaces
 /// `sidecar_before`, the one that held the name when the sheet was planned, and the number must
@@ -114,9 +134,13 @@ pub(super) fn keep_gallery(
     auto_number: Option<u64>,
     sidecar_before: Option<GallerySidecar>,
     sidecar: GallerySidecar,
+    operation: Option<(&OperationKey, serde_json::Value)>,
 ) -> Result<(), MemoryError> {
     let _writing = MEMORY_WRITES.lock();
     let mut delta = WorldDelta::sidecar(name, sidecar_before, sidecar);
+    if let Some((key, result)) = operation {
+        delta = delta.then(WorldDelta::operation(key.id(), key.request(), result));
+    }
     if let Some(number) = auto_number {
         let current = read_book(book, owner)?;
         if current.galleries.saturating_add(1) != number {

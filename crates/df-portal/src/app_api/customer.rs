@@ -758,7 +758,14 @@ async fn count_character_templates<S: AccountStore, M: EmailSender, P: Ports>(
         let page = state
             .ports
             .extras()
-            .character_templates(account, cursor.as_deref(), EXPORT_PAGE_RECORDS)
+            .character_templates(
+                account,
+                df_customer::ExportPageRequest {
+                    cursor: cursor.as_deref(),
+                    limit: EXPORT_PAGE_RECORDS,
+                    max_bytes: COUNT_PAGE_BYTES,
+                },
+            )
             .await?;
         counted += page.records.len() as u64;
         cursor = page.next_cursor;
@@ -769,17 +776,22 @@ async fn count_character_templates<S: AccountStore, M: EmailSender, P: Ports>(
     Err(ApiFailure::of(ErrorCode::Unavailable))
 }
 
+/// The bytes one page may hold when records are only counted, not kept.
+const COUNT_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
 /// The most records or entries one page of an extras section may hold.
 const EXPORT_PAGE_RECORDS: usize = 500;
 
 /// Reads one section page by page. Each page holds at most `EXPORT_PAGE_RECORDS` (a port that
-/// returns more is refused), and every record takes its real serialized size from the budget as
-/// it arrives, so a section that cannot fit stops after the page that crossed the line: the rest
-/// of it, and the sections after it, are never read.
+/// returns more is refused) and a page also stops at the room the copy has left (the port is told
+/// it as `max_bytes`), so a page holds at most that room plus the one record that crossed it. Every
+/// record takes its real serialized size from the budget as it arrives, so a section that cannot
+/// fit stops at the first record past the line: the rest of it, and the sections after it, are
+/// never read.
 async fn collect_pages<T, Fut>(
     budget: &mut df_customer::ExportBudget,
     size: fn(&T) -> usize,
-    mut fetch: impl FnMut(Option<String>) -> Fut,
+    mut fetch: impl FnMut(Option<String>, usize) -> Fut,
 ) -> Result<Vec<T>, ApiFailure>
 where
     Fut: std::future::Future<Output = PortResult<df_customer::ExportPage<T>>>,
@@ -788,7 +800,7 @@ where
     let mut records = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..most_pages {
-        let page = fetch(cursor.take()).await?;
+        let page = fetch(cursor.take(), budget.remaining()).await?;
         if page.records.len() > EXPORT_PAGE_RECORDS {
             return Err(ApiFailure::of(ErrorCode::Unavailable));
         }
@@ -845,9 +857,16 @@ async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
     let character_templates = collect_pages(
         &mut budget,
         df_customer::ExportCharacter::estimated_bytes,
-        |cursor| async move {
+        |cursor, max_bytes| async move {
             extras
-                .character_templates(account, cursor.as_deref(), EXPORT_PAGE_RECORDS)
+                .character_templates(
+                    account,
+                    df_customer::ExportPageRequest {
+                        cursor: cursor.as_deref(),
+                        limit: EXPORT_PAGE_RECORDS,
+                        max_bytes,
+                    },
+                )
                 .await
         },
     )
@@ -856,9 +875,16 @@ async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
         collect_pages(
             &mut budget,
             df_customer::ExportCampaignExcerpt::estimated_bytes,
-            |cursor| async move {
+            |cursor, max_bytes| async move {
                 extras
-                    .campaign_excerpts(account, cursor.as_deref(), EXPORT_PAGE_RECORDS)
+                    .campaign_excerpts(
+                        account,
+                        df_customer::ExportPageRequest {
+                            cursor: cursor.as_deref(),
+                            limit: EXPORT_PAGE_RECORDS,
+                            max_bytes,
+                        },
+                    )
                     .await
             },
         )
@@ -867,9 +893,16 @@ async fn export_sections<S: AccountStore, M: EmailSender, P: Ports>(
     let uploads = collect_pages(
         &mut budget,
         df_customer::ExportUpload::estimated_bytes,
-        |cursor| async move {
+        |cursor, max_bytes| async move {
             extras
-                .owned_uploads(account, cursor.as_deref(), EXPORT_PAGE_RECORDS)
+                .owned_uploads(
+                    account,
+                    df_customer::ExportPageRequest {
+                        cursor: cursor.as_deref(),
+                        limit: EXPORT_PAGE_RECORDS,
+                        max_bytes,
+                    },
+                )
                 .await
         },
     )
@@ -963,13 +996,22 @@ struct DownloadReservation<P: Ports> {
 }
 
 impl<P: Ports> DownloadReservation<P> {
-    /// The copy was prepared: the slot is spent. The response may still be lost on its way; the
-    /// customer asks again under the same operation id and is served from the same reservation.
-    fn confirm(mut self) {
+    /// The reservation this request spent, if it spent one (a repeat of a delivered download
+    /// spent nothing).
+    fn reservation(&self) -> Option<&ExportReservation> {
+        self.reservation.as_ref()
+    }
+
+    /// The copy was delivered (the port has confirmed it): the slot is spent for good. The
+    /// response may still be lost on its way; the customer asks again under the same operation id
+    /// and is served again without spending, even with no allowance left.
+    fn disarm(mut self) {
         self.reservation = None;
     }
 
-    /// The copy could not be prepared: give the slot back now, and say so if that fails.
+    /// The copy could not be prepared: give the slot back now. If that fails the reservation stays
+    /// unconfirmed at the port, which gives the slot back itself once it is past
+    /// `EXPORT_BUILD_DEADLINE_MS` (the next admission for the account); the audit line says so.
     async fn release(mut self) {
         let Some(reservation) = self.reservation.as_ref() else {
             return;
@@ -993,6 +1035,8 @@ impl<P: Ports> Drop for DownloadReservation<P> {
             return;
         };
         let (ports, account) = (self.ports.clone(), self.account);
+        // If the owned task cannot be admitted, the reservation stays unconfirmed at the port and
+        // is given back there once it is past `EXPORT_BUILD_DEADLINE_MS`.
         let given_back = self.tasks.spawn(async move {
             if ports
                 .extras()
@@ -1034,7 +1078,10 @@ pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
         return Err(ApiFailure::of(ErrorCode::NotFound));
     }
     let quota = state.service.data_quota();
-    if extras.export_allowance(account, quota).await? == 0 {
+    // A repeat of a delivered download costs nothing, so it works with no allowance left.
+    if extras.export_allowance(account, quota).await? == 0
+        && !extras.export_download_delivered(account, operation).await?
+    {
         return Err(ApiFailure::of(ErrorCode::Throttled));
     }
     let token = prove_for_data(&state, &caller, &body.password).await?;
@@ -1044,6 +1091,9 @@ pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
     {
         DownloadAdmission::Reserved(reservation) => Some(reservation),
         DownloadAdmission::Replayed(_) => None,
+        // The first request for this operation is still preparing its copy: this one builds
+        // nothing, so there is never a second copy whose slot the first could give back.
+        DownloadAdmission::InProgress => return Err(ApiFailure::of(ErrorCode::Busy)),
         DownloadAdmission::QuotaExhausted => return Err(ApiFailure::of(ErrorCode::Throttled)),
     };
     let guard = DownloadReservation {
@@ -1067,7 +1117,18 @@ pub(super) async fn download_export<S: AccountStore, M: EmailSender, P: Ports>(
     .await;
     match built {
         Ok(document) => {
-            guard.confirm();
+            // Deliver only what the port has recorded as delivered: if that cannot be recorded
+            // nothing was delivered, and the guard gives the slot back.
+            if let Some(reservation) = guard.reservation()
+                && extras
+                    .confirm_export_download(account, reservation)
+                    .await
+                    .is_err()
+            {
+                guard.release().await;
+                return Err(ApiFailure::of(ErrorCode::Unavailable));
+            }
+            guard.disarm();
             audit_customer("export_downloaded", account);
             reply(ExportDocumentView {
                 filename: "dungeonflux-account-data.json".to_owned(),

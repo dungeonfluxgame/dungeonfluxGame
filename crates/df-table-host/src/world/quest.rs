@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use super::book::WorldCommitError;
 use super::document::{WorldDelta, WorldPart};
-use super::memory::{MemoryDraft, keep_next};
+use super::memory::MemoryDraft;
 use super::request::WorldError;
 use super::routes::path;
 use super::store::{read_quests, world_directory, write_quests};
@@ -344,10 +344,25 @@ pub(super) fn share_of(reward_gp: u64, heroes: usize, position: usize) -> u64 {
     reward_gp / count + if position == 0 { reward_gp % count } else { 0 }
 }
 
-/// Keeps `quest` in `hero`'s notebook as a note: taken, or `done` (beside the one made when it was
-/// taken); answers the memory's id. One `QUEST noted id= hero= memory=` line (`done=yes` for a
-/// finished one), or `QUEST note_refused`.
-async fn note(app: &AppState, quest: &Quest, hero: &str, done: bool) -> Option<String> {
+/// The notes a quest's heroes keep, planned with the change that earns them: the notes kept and
+/// the heroes whose note was refused (with why).
+#[derive(Debug, Default)]
+struct Notes {
+    kept: Vec<(String, super::memory::Put)>,
+    refused: Vec<(String, String)>,
+}
+
+/// Plans `quest` as a note in each of `heroes` notebooks: taken, or `done` (beside the one made
+/// when it was taken). The notebooks change in the same committed change as the quest itself
+/// (`delta` takes their writes), so a kill never keeps the quest without its note or the note
+/// without the quest. A notebook that cannot take the note is left as it is, and said so.
+fn plan_notes(
+    snapshot: &super::document::WorldDocument,
+    quest: &Quest,
+    heroes: &[String],
+    done: bool,
+    mut delta: WorldDelta,
+) -> (WorldDelta, Notes) {
     let kind = KeptKind::Note.key();
     let (title, description) = if done {
         (
@@ -367,40 +382,62 @@ async fn note(app: &AppState, quest: &Quest, hero: &str, done: bool) -> Option<S
             ),
         )
     };
-    let owner = hero.to_owned();
-    let place = Some(quest.id.clone());
-    let kept = keep_next(app, hero, kind, move |id| MemoryDraft {
-        id,
-        owner,
-        kind: kind.to_owned(),
-        title,
-        description,
-        place,
-        pictures: Vec::new(),
-        links: Vec::new(),
-        tags: Vec::new(),
-        created_by: Some(NOTED_BY.to_owned()),
-    })
-    .await;
-    match kept {
-        Ok(put) => {
+    let mut notes = Notes::default();
+    for hero in heroes {
+        let before = snapshot.memory.get(hero).cloned();
+        let planned = match before.clone() {
+            Some(book) => Ok(book),
+            None => super::memory::MemoryBook::new(hero),
+        }
+        .and_then(|mut book| {
+            let draft = MemoryDraft {
+                id: super::memory::derived_id(kind, book.next_seq),
+                owner: hero.clone(),
+                kind: kind.to_owned(),
+                title: title.clone(),
+                description: description.clone(),
+                place: Some(quest.id.clone()),
+                pictures: Vec::new(),
+                links: Vec::new(),
+                tags: Vec::new(),
+                created_by: Some(NOTED_BY.to_owned()),
+            };
+            super::memory::put_into(&mut book, draft).map(|put| (book, put))
+        });
+        match planned {
+            Ok((book, put)) => {
+                delta = delta.then(WorldDelta::memory(hero, before, book));
+                notes.kept.push((hero.clone(), put));
+            }
+            Err(error) => notes.refused.push((hero.clone(), error.key().to_owned())),
+        }
+    }
+    (delta, notes)
+}
+
+/// Records the notes a committed change kept: one `QUEST noted id= hero= memory=` line for each
+/// (`done=yes` for a finished one), or `QUEST note_refused`; answers `(hero, memory id)` for each.
+fn record_notes(app: &AppState, quest: &Quest, notes: &Notes, done: bool) -> Vec<(String, String)> {
+    for (hero, error) in &notes.refused {
+        app.record_line(format!(
+            "QUEST note_refused id={} hero={hero} error={error}",
+            quest.id
+        ));
+    }
+    notes
+        .kept
+        .iter()
+        .map(|(hero, put)| {
+            super::memory::routes::record_put(app, put);
             app.record_line(format!(
                 "QUEST noted id={} hero={hero} memory={}{}",
                 quest.id,
                 put.memory.id,
                 if done { " done=yes" } else { "" }
             ));
-            Some(put.memory.id)
-        }
-        Err(error) => {
-            app.record_line(format!(
-                "QUEST note_refused id={} hero={hero} error={}",
-                quest.id,
-                error.key()
-            ));
-            None
-        }
-    }
+            (hero.clone(), put.memory.id.clone())
+        })
+        .collect()
 }
 
 /// Puts the quest's mark on the shared screen: its title and, once the party is on its way, the
@@ -475,7 +512,8 @@ async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
     let result = async {
         let request: QuestAccept = parse_body(&bytes)?;
         let heroes = request.heroes.clone();
-        let (quest, newly, items) = accept_and_pay(&app, &request.quest, &request.heroes).await?;
+        let (quest, newly, items, notes) =
+            accept_and_pay(&app, &request.quest, &request.heroes).await?;
         let already: Vec<String> = heroes
             .iter()
             .filter(|hero| !newly.contains(hero))
@@ -498,7 +536,6 @@ async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
             ));
         }
         let mut paid = Vec::new();
-        let mut noted = Vec::new();
         for hero in &newly {
             if quest.advance_gp > 0 {
                 let item = items.get(hero).cloned().unwrap_or_default();
@@ -512,11 +549,13 @@ async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
                     count: quest.advance_gp,
                 });
             }
-            if let Some(memory) = note(&app, &quest, hero, false).await {
-                noted.push((hero.clone(), memory));
-            }
         }
-        show(&app, &quest, None).await;
+        let noted = record_notes(&app, &quest, &notes, false);
+        // A repeat (every hero held the quest already) redraws nothing: the mark on the screen
+        // is the quest's standing now, which a repeat must not put back to its first.
+        if !newly.is_empty() {
+            show(&app, &quest, None).await;
+        }
         Ok::<_, WorldError>(QuestAccepted {
             quest,
             already,
@@ -530,7 +569,7 @@ async fn post_accept(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response
 
 /// What accepting a quest came to: the quest, the heroes who took it now and the item each was
 /// paid the advance into.
-type Accepted = (Quest, Vec<String>, BTreeMap<String, String>);
+type Accepted = (Quest, Vec<String>, BTreeMap<String, String>, Notes);
 
 /// What one try at accepting a quest came to.
 enum StagedAcceptance {
@@ -637,16 +676,22 @@ fn commit_acceptance(
     };
     let (expect, puts, items) = plan_payouts(&snapshot, &payouts, known, &why)?;
     if state == before {
-        return Ok(StagedAcceptance::Done(Box::new((quest, newly, items))));
+        return Ok(StagedAcceptance::Done(Box::new((
+            quest,
+            newly,
+            items,
+            Notes::default(),
+        ))));
     }
     let mut delta = WorldDelta::place(before, state);
     if !puts.is_empty() {
         delta = delta.then(WorldDelta::inventories(expect, puts));
     }
+    let (delta, notes) = plan_notes(&snapshot, &quest, &newly, false, delta);
     app.world_book()
         .commit(delta)
         .map_err(|cause| WorldError::NotSaved { cause })?;
-    Ok(StagedAcceptance::Done(Box::new((quest, newly, items))))
+    Ok(StagedAcceptance::Done(Box::new((quest, newly, items, notes))))
 }
 
 /// What paying each of `payouts` (hero, gold pieces) does to the inventories of `snapshot`: the
@@ -741,7 +786,13 @@ async fn complete_and_pay(app: &Arc<AppState>, id: &str) -> Result<Completed, Wo
 const COMPLETION_ROUNDS: usize = 4;
 
 /// A quest completed: the quest, its heroes, each one's share and the item each was paid into.
-type Completed = (Quest, Vec<String>, Vec<u64>, BTreeMap<String, String>);
+type Completed = (
+    Quest,
+    Vec<String>,
+    Vec<u64>,
+    BTreeMap<String, String>,
+    Notes,
+);
 
 /// What one try at completing a quest came to.
 enum Staged {
@@ -787,16 +838,18 @@ fn commit_completion(
     if !puts.is_empty() {
         delta = delta.then(WorldDelta::inventories(expect, puts));
     }
+    let (delta, notes) = plan_notes(&snapshot, &quest, &heroes, true, delta);
     app.world_book()
         .commit(delta)
         .map_err(|cause| WorldError::NotSaved { cause })?;
-    Ok(Staged::Done(Box::new((quest, heroes, shares, items))))
+    Ok(Staged::Done(Box::new((quest, heroes, shares, items, notes))))
 }
 
 async fn post_complete(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: QuestComplete = parse_body(&bytes)?;
-        let (quest, heroes, shares, payouts) = complete_and_pay(&app, &request.quest).await?;
+        let (quest, heroes, shares, payouts, notes) =
+            complete_and_pay(&app, &request.quest).await?;
         // Each hero's share past the first, who also takes what is left over.
         app.record_line(format!(
             "QUEST completed id={} by={} reward_gp={} each_gp={} remainder_to={}",
@@ -807,7 +860,6 @@ async fn post_complete(State(app): State<Arc<AppState>>, bytes: Bytes) -> Respon
             heroes.first().map_or("-", String::as_str)
         ));
         let mut paid = Vec::new();
-        let mut noted = Vec::new();
         for (hero, gp) in heroes.iter().zip(shares) {
             app.record_line(format!(
                 "QUEST paid id={} hero={hero} gp={gp} item={} count={gp}",
@@ -819,10 +871,8 @@ async fn post_complete(State(app): State<Arc<AppState>>, bytes: Bytes) -> Respon
                 item: payouts.get(hero).cloned().unwrap_or_default(),
                 count: gp,
             });
-            if let Some(memory) = note(&app, &quest, hero, true).await {
-                noted.push((hero.clone(), memory));
-            }
         }
+        let noted = record_notes(&app, &quest, &notes, true);
         let progress = Progress {
             index: 1,
             total: 1,

@@ -18,6 +18,7 @@ fn prepared(name: &str, picture: &str) -> Prepared {
         picture: picture.to_owned(),
         auto_number: None,
         sidecar_before: None,
+        operation: None,
     }
 }
 
@@ -81,4 +82,48 @@ fn a_sheet_that_was_not_saved_leaves_no_picture_at_all() {
 
     assert!(refused.is_err());
     assert!(!media.path().join("gallery-danny-1-cccc.png").exists());
+}
+
+/// A sheet whose save the table could not confirm may be in the head: its picture stays, and the
+/// head that did take it names a file that is there.
+#[cfg(feature = "dev-surfaces")]
+#[tokio::test]
+async fn a_sheet_whose_save_was_not_confirmed_keeps_its_picture_and_the_head_names_a_file_that_is_there()
+{
+    use crate::engine::commit::ScriptedCommit;
+    use crate::engine::fixtures::{RigOptions, rig_with, story_rig_on};
+    use std::time::Duration;
+
+    let rig = rig_with(RigOptions {
+        script: vec![ScriptedCommit::Lands],
+        ..RigOptions::default()
+    });
+    let book = rig.handle.world().clone();
+    let media = tempfile::tempdir().expect("a library");
+    std::fs::write(media.path().join("sheet-aaaa.png"), b"picture").unwrap();
+    let (directory, owned) = (media.path().to_path_buf(), book.clone());
+
+    let answered = tokio::task::spawn_blocking(move || {
+        publish_sheet(&directory, &owned, prepared("sheet", "sheet-aaaa.png"))
+    })
+    .await
+    .expect("the task ran");
+
+    assert_eq!(
+        answered.err(),
+        Some(MemoryError::NotSaved {
+            cause: WorldCommitError::Unconfirmed
+        })
+    );
+    assert!(
+        media.path().join("sheet-aaaa.png").is_file(),
+        "an unconfirmed save never removes the picture a landed sidecar names"
+    );
+    rig.handle.stop(Duration::from_secs(10)).await;
+    let store = std::sync::Arc::clone(&rig.store);
+    drop(rig);
+    let restarted = story_rig_on(store).expect("the store opens over the head that moved");
+    let kept = &restarted.handle.world().snapshot().galleries["sheet"];
+    assert_eq!(kept.picture, "sheet-aaaa.png");
+    assert!(media.path().join(&kept.picture).is_file());
 }

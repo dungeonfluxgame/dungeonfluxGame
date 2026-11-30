@@ -287,8 +287,9 @@ fn a_line_that_loads_a_hero_past_their_capacity_changes_nothing() {
         owner: "hero-1".to_owned(),
         kind: OwnerKind::Character,
         items: vec![ware("chain-mail", 1)],
+        operation: None,
     };
-    set(&book, request).expect("set");
+    set(&book, None, request).expect("set");
     let plate = InventoryChange::Add {
         item: "plate-armor".to_owned(),
         count: 1,
@@ -669,20 +670,24 @@ fn eight_seats_buying_the_last_plate_armor_at_once_leave_exactly_one_buyer() {
     let book = crate::world::book::WorldBook::in_memory();
     set(
         &book,
+        None,
         SetRequest {
             owner: "outfitter".to_owned(),
             kind: OwnerKind::Shop,
             items: outfitter().items,
+            operation: None,
         },
     )
     .expect("the shop");
     for seat in 0..8 {
         set(
             &book,
+            None,
             SetRequest {
                 owner: format!("hero-{seat}"),
                 kind: OwnerKind::Character,
                 items: vec![coin("gold", Denomination::Gp, 2_000)],
+                operation: None,
             },
         )
         .expect("a hero");

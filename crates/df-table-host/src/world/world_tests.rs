@@ -701,7 +701,7 @@ async fn a_thing_dropped_from_the_bag_lies_in_sight_at_that_place_only() {
     let _: Value = post_json(
         host.port,
         super::inventory::routes::path::INVENTORY_SET,
-        &json!({"owner": "hero-11", "kind": "character", "items": [
+        &json!({"owner": "hero-11", "kind": "character", "operation": "seed-hero-11", "items": [
             {"id": "dagger", "name": "Dagger", "look": "a plain dagger", "use": "kept",
              "count": 2}
         ]}),

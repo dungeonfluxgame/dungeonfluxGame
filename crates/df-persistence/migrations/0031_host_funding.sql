@@ -285,7 +285,11 @@ BEGIN
         WHERE session_id = p_session AND tenant_id = v_tenant;
     RETURN true;
 END $$;
+-- A new owner needs CREATE on the function's schema unless the migrator is a superuser, as a
+-- production migrator is not (#1974 round 5): held for this one transfer only.
+GRANT CREATE ON SCHEMA df_runtime TO df_finance_definer;
 ALTER FUNCTION df_runtime.cancel_host_lobby(bytea,bytea) OWNER TO df_finance_definer;
+REVOKE CREATE ON SCHEMA df_runtime FROM df_finance_definer;
 REVOKE ALL ON FUNCTION df_runtime.cancel_host_lobby(bytea,bytea) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION df_runtime.cancel_host_lobby(bytea,bytea) TO df_finance;
 

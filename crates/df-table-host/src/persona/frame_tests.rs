@@ -1371,6 +1371,7 @@ async fn a_new_item_a_line_brought_in_has_its_sheet_asked_for_once() {
         owner: "danny".to_owned(),
         kind: OwnerKind::Character,
         items,
+        operation: Some("test-set-danny".to_owned()),
     };
     let _: serde_json::Value =
         crate::dev_client::post_json(running.port, path::INVENTORY_SET, &request)

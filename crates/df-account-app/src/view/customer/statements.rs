@@ -1,8 +1,8 @@
 //! The customer credit activity screen: filters, totals, months and every charge and credit.
 
-use super::inline_problem;
+use super::{inline_problem, overview_content};
 use crate::view::{
-    ButtonKind, InputKind, TextField, button, credit_tabs, remote, tabbed_page, text_field,
+    ButtonKind, InputKind, TextField, button, credit_tabs, link, remote, tabbed_page, text_field,
     toggle_button,
 };
 use crate::{
@@ -14,16 +14,40 @@ use crate::{
 };
 
 pub(in crate::view) fn statements(screen: &StatementsScreen, offset_east_minutes: i32) -> Node {
-    tabbed_page(
-        credit_tabs(&Route::Statements),
-        "Credit",
-        Some(copy::CREDIT_LEDE),
-    )
-    .child(filters(screen))
-    .child(remote(&screen.lines, "Loading your activity", |lines| {
-        statement_content(screen, lines, offset_east_minutes)
-    }))
-    .into()
+    tabbed_page(credit_tabs(&Route::Statements), "Credit", None)
+        // What can be spent now comes first, apart from the activity and whatever period it shows.
+        .child(
+            el("section")
+                .class("balance")
+                .attr("aria-labelledby", "balance-title")
+                .child(
+                    el("h2")
+                        .attr("id", "balance-title")
+                        .text("Available to spend"),
+                )
+                .child(remote(
+                    &screen.overview,
+                    "Loading your credit",
+                    overview_content,
+                ))
+                .child(el("div").class("actions").child(link(
+                    "Add credit",
+                    Route::AddCredit,
+                    "btn btn-gilt",
+                ))),
+        )
+        .child(
+            el("section")
+                .class("section activity")
+                .attr("aria-labelledby", "activity-title")
+                .child(el("h2").attr("id", "activity-title").text("Activity"))
+                .child(el("p").class("section-lede").text(copy::CREDIT_LEDE))
+                .child(filters(screen))
+                .child(remote(&screen.lines, "Loading your activity", |lines| {
+                    statement_content(screen, lines, offset_east_minutes)
+                })),
+        )
+        .into()
 }
 
 /// What kind of lines, and from which date to which. Nothing is asked for until a button is

@@ -26,7 +26,9 @@ use df_account_app::{
         PolicyDenial, Reason, StartView,
     },
 };
-use df_customer::{DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportPage, ExportUpload};
+use df_customer::{
+    DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportPage, ExportPageRequest, ExportUpload,
+};
 use df_types::{AccountId, CampaignId, CheckoutId, OperationId, SessionId};
 
 /// Why a port call did not produce its value. Maps one to one onto the API envelope.
@@ -359,7 +361,8 @@ pub trait FinancePort: Send + Sync + 'static {
 /// operation id returns the stored checkout.
 pub trait CheckoutPort: Send + Sync + 'static {
     /// The amounts offered and whether checkouts run in the processor's test mode; the amount
-    /// bounds are what `create` accepts.
+    /// bounds are what `create` accepts. While the effective published price version is a proposed
+    /// pilot (not approved), `methods` is empty: checkout is unavailable and the account app says so.
     fn offers(&self) -> CreditOffers;
 
     /// Starts the checkout `operation` names for `amount_cents` with the offered `method` the
@@ -370,7 +373,9 @@ pub trait CheckoutPort: Send + Sync + 'static {
     /// at the account's creation limit, `Refused(CheckoutEnded)` when the attempt is over (its page
     /// expired, was closed or paid, or was never issued and its window passed; start again with a
     /// fresh operation) and `UnknownOutcome` when the processor's answer is unknown (retry replays
-    /// it).
+    /// it). A request with no receipt yet is `Forbidden` while the effective published price version is
+    /// a proposed pilot; a request that already has a receipt, even one whose payment page was never
+    /// stored, is still replayed or recovered.
     fn create(
         &self,
         account: AccountId,
@@ -857,23 +862,33 @@ pub struct ExportReservation {
     pub id: String,
 }
 
-/// The most times one operation id may be served again after its first download: a response
+/// The most times one operation id may be served again after its copy was delivered: a response
 /// that was lost on the way can be fetched again under the same operation id without spending
 /// another slot, but a file cannot be fetched for free without limit.
 pub const MAXIMUM_DOWNLOAD_REPLAYS: u32 = 2;
 
+/// How long a reservation may stay unconfirmed, in milliseconds. A request that was cancelled or
+/// whose give-back failed leaves its reservation unconfirmed; past this deadline the port treats
+/// it as abandoned and gives its slot back itself, the next time it admits a download for the
+/// account. So a failed or refused cleanup never strands quota.
+pub const EXPORT_BUILD_DEADLINE_MS: u64 = 120_000;
+
 /// The answer to asking, atomically, for one download.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DownloadAdmission {
-    /// A data action was spent for this operation id and the reservation names it. If the copy
-    /// cannot be prepared the caller gives it back with `release_export_download`.
+    /// A data action was spent for this operation id and the reservation names it. The caller
+    /// confirms it with `confirm_export_download` once the copy is ready, or gives it back with
+    /// `release_export_download` if the copy cannot be prepared.
     Reserved(ExportReservation),
-    /// This operation id already holds a reservation (a repeat after a lost or cancelled
-    /// response): nothing was spent, and nothing is ever released for it, because the slot was
-    /// spent for the first answer.
+    /// A copy was already delivered under this operation id (`confirm_export_download` ran): this
+    /// is a repeat after a lost response. Nothing was spent, and nothing is ever released for it.
     Replayed(ExportReservation),
-    /// The quota is used up, or the operation id has been served `MAXIMUM_DOWNLOAD_REPLAYS`
-    /// times already: nothing was spent.
+    /// Another request for this operation id is still preparing its copy (its reservation is
+    /// unconfirmed and not past `EXPORT_BUILD_DEADLINE_MS`). Nothing was spent; the caller builds
+    /// nothing and answers "in progress, try again".
+    InProgress,
+    /// The quota is used up, or the delivered operation id has been served
+    /// `MAXIMUM_DOWNLOAD_REPLAYS` times already: nothing was spent.
     QuotaExhausted,
 }
 
@@ -914,6 +929,8 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
     ) -> impl Future<Output = PortResult<(ExportStatus, Option<u64>)>> + Send;
 
     /// How many data actions (requests and downloads) the account has left in the quota's window.
+    /// A reservation left unconfirmed past `EXPORT_BUILD_DEADLINE_MS` does not count: it is
+    /// abandoned, and the next admission gives it back.
     /// A read for refusing early, before a password is checked or a record is read; it spends
     /// nothing and is not the authority (`admit_export_request` and `admit_export_download` are).
     fn export_allowance(
@@ -938,12 +955,25 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         async { Err(PortError::Unavailable) }
     }
 
+    /// Whether a copy was already delivered under this operation id (`confirm_export_download`
+    /// ran for it). A read: the handler asks it when the allowance is used up, because a repeat of
+    /// a delivered download costs nothing and must work at zero allowance.
+    fn export_download_delivered(
+        &self,
+        _account: AccountId,
+        _operation: OperationId,
+    ) -> impl Future<Output = PortResult<bool>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
+
     /// Reserves one data action for a download, atomically, keyed by the download's operation id.
-    /// A new operation id with room in the quota spends one and returns `Reserved`; an operation
-    /// id that already holds a reservation returns `Replayed` with the same reservation and spends
-    /// nothing (at most `MAXIMUM_DOWNLOAD_REPLAYS` times); a used-up quota is `QuotaExhausted`.
-    /// A reservation that was released frees its operation id to reserve again. The reservation
-    /// names exactly the row that spent the slot.
+    /// First it gives back, in the same step, every reservation of the account that is still
+    /// unconfirmed past `EXPORT_BUILD_DEADLINE_MS` (abandoned by a cancelled request or a failed
+    /// cleanup). Then, for this operation id: a delivered one answers `Replayed` with its
+    /// reservation and spends nothing (at most `MAXIMUM_DOWNLOAD_REPLAYS` times, then
+    /// `QuotaExhausted`); one still being prepared answers `InProgress`; a new one with room in
+    /// the quota spends one slot and answers `Reserved`; otherwise `QuotaExhausted`. The
+    /// reservation names exactly the row that spent the slot.
     fn admit_export_download(
         &self,
         _account: AccountId,
@@ -953,10 +983,22 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
         async { Err(PortError::Unavailable) }
     }
 
+    /// Marks the reservation delivered: its copy was prepared, so its slot is spent for good and
+    /// its operation id can be served again without spending. After this, `release_export_download`
+    /// no longer returns the slot. Confirming twice changes nothing.
+    fn confirm_export_download(
+        &self,
+        _account: AccountId,
+        _reservation: &ExportReservation,
+    ) -> impl Future<Output = PortResult<()>> + Send {
+        async { Err(PortError::Unavailable) }
+    }
+
     /// Gives back the data action that one reservation took, atomically, because the copy could not
     /// be prepared after the slot was taken: the customer never loses a slot without receiving a
     /// file. It deletes that reservation and no other (a late failure cannot return someone else's
-    /// slot), and a reservation already released or never made changes nothing.
+    /// slot), only while it is unconfirmed (a delivered copy keeps its slot), and a reservation
+    /// already released or never made changes nothing.
     fn release_export_download(
         &self,
         _account: AccountId,
@@ -966,14 +1008,13 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
     }
 
     /// One page of the character templates the account owns, as their stored data (not labels
-    /// made from ids), in a stable order. At most `limit` records come back, with the cursor for
-    /// the next page, so a caller bounds what it holds before it checks the copy's size. An
-    /// adapter that cannot supply real template data must refuse.
+    /// made from ids), in a stable order, bounded by `request` (a record count and a byte
+    /// budget: see `ExportPageRequest`; stop reading at the bound). An adapter that cannot supply
+    /// real template data must refuse.
     fn character_templates(
         &self,
         _account: AccountId,
-        _cursor: Option<&str>,
-        _limit: usize,
+        _request: ExportPageRequest<'_>,
     ) -> impl Future<Output = PortResult<ExportPage<ExportCharacter>>> + Send {
         async { Err(PortError::Unavailable) }
     }
@@ -981,25 +1022,23 @@ pub trait AccountExtrasPort: Send + Sync + 'static {
     /// One page of the campaigns the account belongs to, each with the entries of its record that
     /// the account's own audience may read: never other people's private notes, hidden
     /// game-master state or anything operator-only. Ordered by campaign, then entry; `limit`
-    /// counts entries (a campaign with none counts one), so a campaign with many entries spans
+    /// counts entries (a campaign with none counts one), and `request.max_bytes` bounds the estimated bytes of the entries read, so a campaign with many entries spans
     /// pages, appearing again on the next page with the following entries, and the caller joins
     /// them. An adapter that cannot filter by audience must refuse.
     fn campaign_excerpts(
         &self,
         _account: AccountId,
-        _cursor: Option<&str>,
-        _limit: usize,
+        _request: ExportPageRequest<'_>,
     ) -> impl Future<Output = PortResult<ExportPage<ExportCampaignExcerpt>>> + Send {
         async { Err(PortError::Unavailable) }
     }
 
-    /// One page (at most `limit`) of the files the account uploaded, in a stable order. Generated
+    /// One page of the files the account uploaded, in a stable order, bounded by `request` (see `ExportPageRequest`). Generated
     /// media is not an upload (see `AssetsPort`).
     fn owned_uploads(
         &self,
         _account: AccountId,
-        _cursor: Option<&str>,
-        _limit: usize,
+        _request: ExportPageRequest<'_>,
     ) -> impl Future<Output = PortResult<ExportPage<ExportUpload>>> + Send {
         async { Err(PortError::Unavailable) }
     }

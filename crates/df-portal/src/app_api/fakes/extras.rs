@@ -16,14 +16,14 @@ use std::{
 use df_account_app::wire::{EmailPreferences, ExportStatus};
 use df_customer::{
     Clock, DataQuota, ExportCampaignExcerpt, ExportCharacter, ExportExcerptEntry, ExportPage,
-    ExportUpload,
+    ExportPageRequest, ExportUpload,
 };
 use df_types::{AccountId, OperationId};
 
 use super::lock;
 use crate::app_api::ports::{
-    AccountExtrasPort, DownloadAdmission, ExportAdmission, ExportJob, ExportReservation,
-    MAXIMUM_DOWNLOAD_REPLAYS, PortError, PortResult,
+    AccountExtrasPort, DownloadAdmission, EXPORT_BUILD_DEADLINE_MS, ExportAdmission, ExportJob,
+    ExportReservation, MAXIMUM_DOWNLOAD_REPLAYS, PortError, PortResult,
 };
 
 /// Who may read one entry of a campaign's record.
@@ -65,6 +65,8 @@ struct Spend {
     /// The operation id of a download's reservation, and how many times it was served again.
     operation: Option<OperationId>,
     replays: u32,
+    /// A download's copy was prepared: its slot is spent for good.
+    confirmed: bool,
 }
 
 #[derive(Default)]
@@ -87,6 +89,8 @@ pub struct FakeExtras {
     excerpt_reads: std::sync::atomic::AtomicUsize,
     upload_reads: std::sync::atomic::AtomicUsize,
     fail_writes: AtomicBool,
+    fail_releases: AtomicBool,
+    block_character_reads: AtomicBool,
 }
 
 impl FakeExtras {
@@ -95,6 +99,8 @@ impl FakeExtras {
             clock,
             state: Mutex::new(ExtrasState::default()),
             fail_writes: AtomicBool::new(false),
+            fail_releases: AtomicBool::new(false),
+            block_character_reads: AtomicBool::new(false),
             reads: std::sync::atomic::AtomicUsize::new(0),
             excerpt_reads: std::sync::atomic::AtomicUsize::new(0),
             upload_reads: std::sync::atomic::AtomicUsize::new(0),
@@ -122,6 +128,18 @@ impl FakeExtras {
         self.fail_writes.store(fail, Ordering::SeqCst);
     }
 
+    /// Makes releases fail, as a database that went away between the reservation and the
+    /// give-back would.
+    pub fn fail_releases(&self, fail: bool) {
+        self.fail_releases.store(fail, Ordering::SeqCst);
+    }
+
+    /// Makes reading the character templates wait forever, so a test can cancel a request in the
+    /// middle of collecting.
+    pub fn block_character_reads(&self, block: bool) {
+        self.block_character_reads.store(block, Ordering::SeqCst);
+    }
+
     /// How many times the character-template source has been read (the first read of an export).
     pub fn section_reads(&self) -> usize {
         self.reads.load(Ordering::SeqCst)
@@ -147,6 +165,9 @@ fn in_window(spends: &[Spend], now_ms: u64, quota: DataQuota) -> usize {
     spends
         .iter()
         .filter(|spend| now_ms.saturating_sub(spend.at_ms) < quota.window_ms)
+        .filter(|spend| {
+            spend.confirmed || now_ms.saturating_sub(spend.at_ms) < EXPORT_BUILD_DEADLINE_MS
+        })
         .count()
 }
 
@@ -234,6 +255,7 @@ impl AccountExtrasPort for FakeExtras {
             reservation: None,
             operation: None,
             replays: 0,
+            confirmed: true,
         });
         let job = (ExportStatus::Requested, Some(now));
         state.exports.insert(account, job);
@@ -241,6 +263,21 @@ impl AccountExtrasPort for FakeExtras {
             status: job.0,
             requested_at_ms: job.1,
         }))
+    }
+
+    async fn export_download_delivered(
+        &self,
+        account: AccountId,
+        operation: OperationId,
+    ) -> PortResult<bool> {
+        Ok(lock(&self.state)
+            .spends
+            .get(&account)
+            .is_some_and(|spends| {
+                spends
+                    .iter()
+                    .any(|spend| spend.operation == Some(operation) && spend.confirmed)
+            }))
     }
 
     async fn admit_export_download(
@@ -256,12 +293,18 @@ impl AccountExtrasPort for FakeExtras {
         let mut state = lock(&self.state);
         let spends = state.spends.entry(account).or_default();
         spends.retain(|spend| now.saturating_sub(spend.at_ms) < quota.window_ms);
-        // The same operation id again: the same reservation, nothing spent, a bounded number of
-        // times.
+        // An unconfirmed reservation past its deadline was abandoned (a cancelled request, a
+        // failed cleanup): its slot is given back here, in the same step.
+        spends.retain(|spend| {
+            spend.confirmed || now.saturating_sub(spend.at_ms) < EXPORT_BUILD_DEADLINE_MS
+        });
         if let Some(spend) = spends
             .iter_mut()
             .find(|spend| spend.operation == Some(operation))
         {
+            if !spend.confirmed {
+                return Ok(DownloadAdmission::InProgress);
+            }
             if spend.replays >= MAXIMUM_DOWNLOAD_REPLAYS {
                 return Ok(DownloadAdmission::QuotaExhausted);
             }
@@ -281,24 +324,50 @@ impl AccountExtrasPort for FakeExtras {
             reservation: Some(id),
             operation: Some(operation),
             replays: 0,
+            confirmed: false,
         });
         Ok(DownloadAdmission::Reserved(ExportReservation {
             id: id.to_string(),
         }))
     }
 
-    /// Deletes the one reservation named, and nothing else: another request's slot is never
-    /// returned by a late failure.
+    async fn confirm_export_download(
+        &self,
+        account: AccountId,
+        reservation: &ExportReservation,
+    ) -> PortResult<()> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(PortError::Unavailable);
+        }
+        let Ok(id) = reservation.id.parse::<u64>() else {
+            return Ok(());
+        };
+        if let Some(spends) = lock(&self.state).spends.get_mut(&account) {
+            for spend in spends
+                .iter_mut()
+                .filter(|spend| spend.reservation == Some(id))
+            {
+                spend.confirmed = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes the one unconfirmed reservation named, and nothing else: another request's slot is
+    /// never returned by a late failure, and a delivered copy keeps its slot.
     async fn release_export_download(
         &self,
         account: AccountId,
         reservation: &ExportReservation,
     ) -> PortResult<()> {
+        if self.fail_releases.load(Ordering::SeqCst) {
+            return Err(PortError::Unavailable);
+        }
         let Ok(id) = reservation.id.parse::<u64>() else {
             return Ok(());
         };
         if let Some(spends) = lock(&self.state).spends.get_mut(&account) {
-            spends.retain(|spend| spend.reservation != Some(id));
+            spends.retain(|spend| spend.reservation != Some(id) || spend.confirmed);
         }
         Ok(())
     }
@@ -306,16 +375,18 @@ impl AccountExtrasPort for FakeExtras {
     async fn character_templates(
         &self,
         account: AccountId,
-        cursor: Option<&str>,
-        limit: usize,
+        request: ExportPageRequest<'_>,
     ) -> PortResult<ExportPage<ExportCharacter>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        let all = lock(&self.state)
+        if self.block_character_reads.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let state = lock(&self.state);
+        let all = state
             .characters
             .get(&account)
-            .cloned()
-            .unwrap_or_default();
-        page_of(all, cursor, limit)
+            .map_or(&[][..], Vec::as_slice);
+        page_of(all, request, ExportCharacter::estimated_bytes)
     }
 
     /// Only what the account's own audience may read: everyone's entries, the account's own
@@ -324,70 +395,57 @@ impl AccountExtrasPort for FakeExtras {
     async fn campaign_excerpts(
         &self,
         account: AccountId,
-        cursor: Option<&str>,
-        limit: usize,
+        request: ExportPageRequest<'_>,
     ) -> PortResult<ExportPage<ExportCampaignExcerpt>> {
         self.excerpt_reads.fetch_add(1, Ordering::SeqCst);
-        // One row per readable entry; a campaign with none is one row with no entry.
-        let rows: Vec<(ExportCampaignExcerpt, Option<ExportExcerptEntry>)> = {
-            let state = lock(&self.state);
-            state
-                .campaigns
+        let state = lock(&self.state);
+        // One cheap row of references per readable entry; a campaign with none is one row with no
+        // entry. Only the rows of the page are cloned.
+        let mut rows: Vec<(&SeededCampaign, &str, Option<&SeededEntry>)> = Vec::new();
+        for campaign in &state.campaigns {
+            let Some((_, role)) = campaign
+                .members
                 .iter()
-                .filter_map(|campaign| {
-                    let (_, role) = campaign
-                        .members
-                        .iter()
-                        .find(|(member, _)| *member == account)?;
-                    let is_host = role == "Host";
-                    let header = ExportCampaignExcerpt {
-                        campaign_id: campaign.campaign_id.clone(),
-                        campaign_name: campaign.name.clone(),
-                        role: role.clone(),
-                        entries: Vec::new(),
-                    };
-                    let entries: Vec<ExportExcerptEntry> = campaign
-                        .entries
-                        .iter()
-                        .filter(|entry| match entry.audience {
-                            EntryAudience::Everyone => true,
-                            EntryAudience::Private(owner) => owner == account,
-                            EntryAudience::GameMasterOnly => is_host,
-                            EntryAudience::Hidden => false,
-                        })
-                        .map(|entry| ExportExcerptEntry {
-                            entry_id: entry.entry_id.clone(),
-                            at_ms: entry.at_ms,
-                            text: entry.text.clone(),
-                        })
-                        .collect();
-                    Some(if entries.is_empty() {
-                        vec![(header, None)]
-                    } else {
-                        entries
-                            .into_iter()
-                            .map(|entry| (header.clone(), Some(entry)))
-                            .collect()
+                .find(|(member, _)| *member == account)
+            else {
+                continue;
+            };
+            let is_host = role == "Host";
+            let before = rows.len();
+            rows.extend(
+                campaign
+                    .entries
+                    .iter()
+                    .filter(|entry| match entry.audience {
+                        EntryAudience::Everyone => true,
+                        EntryAudience::Private(owner) => owner == account,
+                        EntryAudience::GameMasterOnly => is_host,
+                        EntryAudience::Hidden => false,
                     })
-                })
-                .flatten()
-                .collect()
-        };
-        let page = page_of(rows, cursor, limit)?;
-        let mut excerpts: Vec<ExportCampaignExcerpt> = Vec::new();
-        for (header, entry) in page.records {
-            match excerpts.last_mut() {
-                Some(last) if last.campaign_id == header.campaign_id => {
-                    last.entries.extend(entry);
-                }
-                _ => excerpts.push(ExportCampaignExcerpt {
-                    entries: entry.into_iter().collect(),
-                    ..header
-                }),
+                    .map(|entry| (campaign, role.as_str(), Some(entry))),
+            );
+            if rows.len() == before {
+                rows.push((campaign, role.as_str(), None));
             }
         }
+        let piece = |(campaign, role, entry): &(&SeededCampaign, &str, Option<&SeededEntry>)| {
+            ExportCampaignExcerpt {
+                campaign_id: campaign.campaign_id.clone(),
+                campaign_name: campaign.name.clone(),
+                role: (*role).to_owned(),
+                entries: entry
+                    .iter()
+                    .map(|entry| ExportExcerptEntry {
+                        entry_id: entry.entry_id.clone(),
+                        at_ms: entry.at_ms,
+                        text: entry.text.clone(),
+                    })
+                    .collect(),
+            }
+        };
+        let page = page_of(&rows, request, |row| piece(row).estimated_bytes())?;
         Ok(ExportPage {
-            records: excerpts,
+            records: page.records.iter().map(piece).collect(),
             next_cursor: page.next_cursor,
         })
     }
@@ -395,33 +453,37 @@ impl AccountExtrasPort for FakeExtras {
     async fn owned_uploads(
         &self,
         account: AccountId,
-        cursor: Option<&str>,
-        limit: usize,
+        request: ExportPageRequest<'_>,
     ) -> PortResult<ExportPage<ExportUpload>> {
         self.upload_reads.fetch_add(1, Ordering::SeqCst);
-        let all = lock(&self.state)
-            .uploads
-            .get(&account)
-            .cloned()
-            .unwrap_or_default();
-        page_of(all, cursor, limit)
+        let state = lock(&self.state);
+        let all = state.uploads.get(&account).map_or(&[][..], Vec::as_slice);
+        page_of(all, request, ExportUpload::estimated_bytes)
     }
 }
 
-/// `limit` items of `all` from the position the cursor names (an index), and the cursor after.
-fn page_of<T>(all: Vec<T>, cursor: Option<&str>, limit: usize) -> PortResult<ExportPage<T>> {
-    let start = match cursor {
+/// The page `request` asks for from `all`: records from the cursor (an index) until `limit`
+/// records, or until the estimated bytes reach `max_bytes` (the record that crosses is kept, so an
+/// oversized record is seen), cloning only what it returns.
+fn page_of<T: Clone>(
+    all: &[T],
+    request: ExportPageRequest<'_>,
+    size: impl Fn(&T) -> usize,
+) -> PortResult<ExportPage<T>> {
+    let start = match request.cursor {
         None => 0,
         Some(text) => text.parse::<usize>().map_err(|_| PortError::Unavailable)?,
     };
-    let end = start.saturating_add(limit).min(all.len());
-    let next_cursor = (end < all.len()).then(|| end.to_string());
+    let mut records = Vec::new();
+    let mut bytes = 0_usize;
+    let mut end = start;
+    while end < all.len() && records.len() < request.limit && bytes < request.max_bytes {
+        bytes = bytes.saturating_add(size(&all[end]));
+        records.push(all[end].clone());
+        end += 1;
+    }
     Ok(ExportPage {
-        records: all
-            .into_iter()
-            .skip(start)
-            .take(end.saturating_sub(start))
-            .collect(),
-        next_cursor,
+        records,
+        next_cursor: (end < all.len()).then(|| end.to_string()),
     })
 }

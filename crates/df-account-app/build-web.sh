@@ -72,7 +72,13 @@ cat $APP/web/css/base.css $APP/web/css/customer.css $APP/web/css/campaign.css \
 printf 'import init from "/app/assets/account_app.js";\ninit({ module_or_path: "/app/assets/account_app_bg.wasm" });\n' \
   > "$stage/assets/boot.js"
 
-cp $APP/web/index.html "$stage/index.html"
+# The font stylesheet is found through the site's asset manifest, never a path written here.
+fonts=$(sed -n 's/^ *"stylesheet": *"\([^"]*\)".*/\1/p' content/site-assets.json)
+if [ -z "$fonts" ]; then
+  echo "build-web: content/site-assets.json names no fonts.stylesheet" >&2
+  exit 1
+fi
+sed "s|%FONTS_STYLESHEET%|$fonts|" $APP/web/index.html > "$stage/index.html"
 cp $APP/web/google-g.svg "$stage/assets/google-g.svg"
 cp docs/assets/establishing-harbor-canal-rowboat-bridge.webp "$stage/assets/landing.webp"
 

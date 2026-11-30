@@ -47,7 +47,8 @@ pub(super) fn world_directory(app: &AppState) -> WorldHome {
     }
 }
 
-/// The bible in the home's file, read now. A missing file is an empty bible.
+/// The bible in the home's file, read now. No configured file is an empty bible; a configured
+/// file that cannot be read (a missing one included) is an error.
 pub(super) fn read_bible(home: &WorldHome) -> Result<WorldBible, WorldError> {
     let unreadable = |kind| WorldError::BibleUnreadable {
         cause: IoCause::from_kind(kind),
@@ -57,9 +58,8 @@ pub(super) fn read_bible(home: &WorldHome) -> Result<WorldBible, WorldError> {
     };
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(WorldBible::default());
-        }
+        // A bible the content names and that is gone is a failure to read it, never an empty
+        // bible: the stalls and prices it holds must not vanish quietly while the host runs.
         Err(error) => {
             return Err(WorldError::BibleUnreadable {
                 cause: IoCause::from_kind(error.kind()),

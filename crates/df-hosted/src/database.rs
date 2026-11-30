@@ -344,6 +344,10 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
     (112, include_str!("../migrations/0112_dispute_replaced.sql")),
     (113, include_str!("../migrations/0113_account_records.sql")),
     (
+        114,
+        include_str!("../migrations/0114_account_records_round4.sql"),
+    ),
+    (
         58,
         include_str!("../../df-persistence/migrations/0058_portal_runtime_media_read.sql"),
     ),

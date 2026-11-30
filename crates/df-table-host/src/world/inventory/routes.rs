@@ -133,13 +133,22 @@ async fn owner(
 async fn seed(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let result = async {
         let request: SetRequest = parse_body(&bytes)?;
+        let identity = SetRequest {
+            operation: None,
+            ..request.clone()
+        };
+        let key = key_of("set", request.operation.as_deref(), &identity)?;
         let book = inventory_book(&app);
-        run_blocking(move || set(&book, request), InventoryError::Stopped).await
+        run_blocking(move || set(&book, Some(&key), request), InventoryError::Stopped).await
     }
     .await;
-    if let Ok(changed) = &result {
-        record_set(&app, changed).await;
+    // A repeat answered from the receipt changed nothing now, so nothing is recorded or redrawn.
+    if let Ok(once) = &result
+        && !once.replayed
+    {
+        record_set(&app, &once.value).await;
     }
+    let result = result.map(|once| once.value);
     answer(&app, "set", result)
 }
 
@@ -175,6 +184,7 @@ pub(crate) async fn reset_owner(
         owner: owner.to_owned(),
         kind,
         items: Vec::new(),
+        operation: None,
     };
     let reset = run_blocking(
         move || {
@@ -186,7 +196,7 @@ pub(crate) async fn reset_owner(
             if !may_reset(&held) {
                 return Ok(None);
             }
-            set(&book, request).map(|changed| Some((held.len(), changed)))
+            set(&book, None, request).map(|once| Some((held.len(), once.value)))
         },
         InventoryError::Stopped,
     )
@@ -395,10 +405,12 @@ async fn pay(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
         .await
     }
     .await;
-    if let Ok(changed) = &result {
+    // A repeat answered from the receipt shows nothing: the panel already follows the world as it
+    // is now, and the first answer's inventories are old.
+    if let Ok((changed, false)) = &result {
         follow_changed(&app, changed).await;
     }
-    answer(&app, "pay", result)
+    answer(&app, "pay", result.map(|(changed, _)| changed))
 }
 
 async fn till(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {

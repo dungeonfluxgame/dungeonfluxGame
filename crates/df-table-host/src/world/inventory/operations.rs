@@ -59,9 +59,13 @@ pub(super) fn get(book: &WorldBook, owner: &str) -> Result<InventoryView, Invent
 }
 
 /// Makes `request.items` the whole inventory of `request.owner`, which is made when it is new.
-pub(super) fn set(book: &WorldBook, request: SetRequest) -> Result<Changed, InventoryError> {
+pub(super) fn set(
+    book: &WorldBook,
+    operation: Option<&OperationKey>,
+    request: SetRequest,
+) -> Result<Once<Changed>, InventoryError> {
     let inventory = Inventory::new(&request.owner, request.kind, request.items)?;
-    transact(book, &[request.owner.as_str()], |_| {
+    transact_once(book, operation, &[request.owner.as_str()], |_| {
         Ok((
             vec![inventory.clone()],
             Changed {
@@ -303,10 +307,10 @@ pub(super) struct DealSide<'a> {
 /// inventories of `a` and `b` after it, in that order) and the payment, when coins moved.
 pub(super) fn settle(
     book: &WorldBook,
-    a: DealSide<'_>,
-    b: DealSide<'_>,
+    operation: Option<&OperationKey>,
+    (a, b): (DealSide<'_>, DealSide<'_>),
     why: &str,
-) -> Result<(Changed, Option<DealPaid>), InventoryError> {
+) -> Result<Once<(Changed, Option<DealPaid>)>, InventoryError> {
     check_owner(a.owner)?;
     check_owner(b.owner)?;
     if a.owner == b.owner {
@@ -314,7 +318,7 @@ pub(super) fn settle(
             owner: a.owner.to_owned(),
         });
     }
-    transact(book, &[a.owner, b.owner], |stored| {
+    transact_once(book, operation, &[a.owner, b.owner], |stored| {
         let (first, second) = both(stored, a.owner, b.owner)?;
         let (first, second, applied, paid) = settled((&first, a), (&second, b), why)?;
         Ok((

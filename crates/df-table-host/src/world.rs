@@ -70,7 +70,9 @@ mod walk_note;
 pub use self::cli::{WorldCommand, parse};
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) use self::cli::{WorldCommand, parse};
-pub(crate) use self::inventory::{change_own, drop_own, logged_id};
+pub(crate) use self::inventory::{
+    change_own, drop_own, logged_id, recorded_buy, recorded_change,
+};
 pub use self::inventory::{
     CoinPrice, DealRecord, DealState, GainSource, Inventory, InventoryApplied, InventoryChange,
     InventoryDelta, InventoryError, InventoryItem, InventoryMiss, InventoryReason, ItemCount,
@@ -430,7 +432,14 @@ pub fn check_quote(
     qty: u32,
     proposed_total_cp: u32,
 ) -> Option<QuoteCheck> {
-    let bible = store::read_bible(&store::world_directory(app)).ok()?;
+    let bible = match store::read_bible(&store::world_directory(app)) {
+        Ok(bible) => bible,
+        Err(error) => {
+            // A bible that cannot be read is said, never taken for a stall that is not there.
+            app.record_line(format!("WORLD quote_unavailable error={}", error.key()));
+            return None;
+        }
+    };
     let quote = bible.quote_for_keeper(keeper, item, qty)?;
     let narrow = |cp: u64| u32::try_from(cp).unwrap_or(u32::MAX);
     Some(QuoteCheck {

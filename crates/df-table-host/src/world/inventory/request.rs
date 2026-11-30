@@ -32,6 +32,10 @@ pub struct SetRequest {
     pub owner: String,
     pub kind: OwnerKind,
     pub items: Vec<InventoryItem>,
+    /// Names this set to the world: a repeat of it answers the first and never overwrites what
+    /// changed since. Required by the route.
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 /// `POST /dev/world/inventory/add`: `count` more of `item` for `owner`; `name`, `look` and `use`
@@ -289,6 +293,9 @@ pub enum InventoryError {
     OperationRequired,
     /// The operation id was applied for another request (another body or another holder).
     OperationReused,
+    /// The operation id was applied once and the world has forgotten its answer: it is not run
+    /// again, and what it did is read from the world.
+    OperationExpired,
     /// The change was not saved with the table (nothing was changed); `cause` says whether to try
     /// again.
     NotSaved {
@@ -377,6 +384,7 @@ impl InventoryError {
             Self::InvalidOperation => "invalid_operation",
             Self::OperationRequired => "operation_required",
             Self::OperationReused => "operation_reused",
+            Self::OperationExpired => "operation_expired",
             Self::Stopped => "stopped",
             Self::CoinMismatch { .. } => "coin_mismatch",
             Self::NotInCatalog { .. } => "not_in_catalog",
@@ -517,6 +525,8 @@ impl fmt::Display for InventoryError {
             Self::OperationReused => {
                 formatter.write_str("that operation id was used for another request")
             }
+            Self::OperationExpired => formatter
+                .write_str("that operation id was applied before and its answer is no longer kept"),
             Self::Stopped => formatter.write_str("the host stopped before the work finished"),
             Self::CoinMismatch { owner, item } => {
                 write!(
@@ -602,7 +612,7 @@ impl RouteError for InventoryError {
             | Self::NoCarryingCapacity { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotSaved { cause } => cause.status(),
             Self::InvalidOperation | Self::OperationRequired => StatusCode::BAD_REQUEST,
-            Self::OperationReused => StatusCode::CONFLICT,
+            Self::OperationReused | Self::OperationExpired => StatusCode::CONFLICT,
             Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

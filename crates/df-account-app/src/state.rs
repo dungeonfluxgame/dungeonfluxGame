@@ -345,6 +345,9 @@ impl Field {
 pub enum OperationSlot {
     Primary,
     Secondary,
+    /// The account page's data export, apart from the other forms: a copy that was delivered is
+    /// asked for again under the same operation id, so saving the profile must not replace it.
+    Export,
 }
 
 // One message per user or network event, moved once into `Model::update`; see `Reply`.
@@ -684,10 +687,7 @@ impl Model {
                 ]
             }
             Msg::LeaveRefused => self.credit_leave_refused(),
-            Msg::FileSaveAttempted { is_started } => {
-                self.file_save_attempted(is_started);
-                Vec::new()
-            }
+            Msg::FileSaveAttempted { is_started } => self.file_save_attempted(is_started),
             Msg::Replied { .. } | Msg::OperationIssued { .. } | Msg::TimerFired { .. } => {
                 Vec::new()
             }
@@ -847,7 +847,9 @@ impl Model {
             (Screen::Settings(screen), OperationSlot::Primary) => {
                 screen.profile_operation = operation.clone();
                 screen.email_operation = operation.clone();
-                screen.preferences_operation = operation.clone();
+                screen.preferences_operation = operation;
+            }
+            (Screen::Settings(screen), OperationSlot::Export) => {
                 screen.export_operation = operation;
             }
             (Screen::Settings(screen), OperationSlot::Secondary) => {

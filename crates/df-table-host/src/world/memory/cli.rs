@@ -228,6 +228,7 @@ pub fn parse(words: &[String]) -> Result<MemoryCommand, CommandError> {
                     "tile",
                     "gap",
                     "background",
+                    "operation",
                 ],
             )?;
             let tile = single(&taken, "tile")?.map(tile_of).transpose()?;
@@ -246,6 +247,9 @@ pub fn parse(words: &[String]) -> Result<MemoryCommand, CommandError> {
                 background: single(&taken, "background")?
                     .map(background_of)
                     .transpose()?,
+                operation: Some(text_of(&taken, "operation")?.unwrap_or_else(|| {
+                    format!("cli-{:032x}", crate::engine::fresh_id::random_u128())
+                })),
             }))
         }
         ("inspect", [picture]) => Ok(MemoryCommand::Inspect {

@@ -108,10 +108,12 @@ fn every_interactive_control_keeps_a_visible_keyboard_focus_ring() {
     assert!(!BASE.contains("outline: none;\n}\n\nbutton"));
 }
 
+/// Owner rule: the page never honours prefers-reduced-motion, so no stylesheet asks for it.
 #[test]
-fn reduced_motion_removes_every_animation() {
-    assert!(BASE.contains("@media (prefers-reduced-motion: reduce)"));
-    assert!(BASE.contains("animation: none !important; /* "));
+fn no_stylesheet_answers_a_reduced_motion_preference() {
+    for (file, css) in std::iter::once(("base.css", BASE)).chain(PARTIALS) {
+        assert!(!css.contains("prefers-reduced-motion"), "{file}");
+    }
 }
 
 #[test]

@@ -130,6 +130,10 @@ pub struct ComposeRequest {
     /// The colour behind and between the tiles: `[red, green, blue]`.
     #[serde(default)]
     pub background: Option<[u8; 3]>,
+    /// Names this compose to the world: a repeat of it answers the same sheet and makes no other.
+    /// Required by the route.
+    #[serde(default)]
+    pub operation: Option<String>,
 }
 
 /// The query of `GET /dev/world/memory/history`: the memory lines of one owner (all owners when
@@ -351,6 +355,9 @@ pub enum MemoryError {
     OperationRequired,
     /// The operation id was applied for another request.
     OperationReused,
+    /// The operation id was applied once and the world has forgotten its answer: it is not run
+    /// again, and what it did is read from the world.
+    OperationExpired,
     /// The change was not saved with the table (nothing was changed); `cause` says whether to try
     /// again.
     NotSaved {
@@ -397,6 +404,7 @@ impl MemoryError {
             Self::NotSaved { .. } => "not_saved",
             Self::OperationRequired => "operation_required",
             Self::OperationReused => "operation_reused",
+            Self::OperationExpired => "operation_expired",
             Self::Stopped => "stopped",
         }
     }
@@ -508,6 +516,8 @@ impl fmt::Display for MemoryError {
             Self::OperationReused => {
                 formatter.write_str("that operation id was used for another request")
             }
+            Self::OperationExpired => formatter
+                .write_str("that operation id was applied before and its answer is no longer kept"),
             Self::Stopped => formatter.write_str("the host stopped before the work finished"),
         }
     }
@@ -553,7 +563,7 @@ impl RouteError for MemoryError {
             | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
             Self::NotSaved { cause } => cause.status(),
             Self::OperationRequired => StatusCode::BAD_REQUEST,
-            Self::OperationReused => StatusCode::CONFLICT,
+            Self::OperationReused | Self::OperationExpired => StatusCode::CONFLICT,
         }
     }
 }

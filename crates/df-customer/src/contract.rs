@@ -1288,19 +1288,15 @@ pub async fn two_sign_ins_for_an_address_run_at_once_and_a_third_waits<S: Accoun
     ));
 }
 
-/// With one password attempt left, a check that is already running holds it: a second check is
-/// refused while the first is still verifying, and the first still completes. The first check is
-/// polled once by hand and left suspended, so the order is fixed and no scheduler decides it.
+/// With one password attempt left, a check that is already running holds it: a second check, of
+/// either kind (an export proof or a sign-in), is refused while the first is held at the verifier
+/// gate, and the first still completes. The gate fixes the order, so no scheduler decides it.
 pub async fn a_data_check_holding_the_last_password_attempt_keeps_it_until_it_ends<
     S: AccountStore + Clone,
 >(
     store: S,
 ) {
     use crate::DataProofResult;
-    use std::{
-        future::Future,
-        task::{Context, Waker},
-    };
     let harness = Harness::start(store).await;
     let (caller, _) = harness.verified_account("robin@example.test").await;
     // Four wrong passwords: one attempt left before the ceiling of five.
@@ -1315,24 +1311,28 @@ pub async fn a_data_check_holding_the_last_password_attempt_keeps_it_until_it_en
             .unwrap();
         assert!(matches!(result, DataProofResult::NotReauthenticated));
     }
-    let mut first = Box::pin(
-        harness
-            .service
-            .verify_data_proof(&caller, crate::Reauthentication::Password(PASSWORD)),
-    );
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(
-        first.as_mut().poll(&mut context).is_pending(),
-        "the check is suspended while the password is hashed"
-    );
-    let second = harness
+    let gate = harness.service.hold_next_verification();
+    let first = harness
         .service
-        .verify_data_proof(&caller, crate::Reauthentication::Password(PASSWORD))
-        .await
-        .unwrap();
-    assert!(matches!(second, DataProofResult::Throttled));
-    let first = first.await.unwrap();
-    assert!(matches!(first, DataProofResult::Verified(_)));
+        .verify_data_proof(&caller, crate::Reauthentication::Password(PASSWORD));
+    let others = async {
+        gate.wait_until_held().await;
+        let second = harness
+            .service
+            .verify_data_proof(&caller, crate::Reauthentication::Password(PASSWORD))
+            .await
+            .unwrap();
+        assert!(matches!(second, DataProofResult::Throttled));
+        let sign_in = harness
+            .service
+            .login("robin@example.test", PASSWORD, client(8))
+            .await
+            .unwrap();
+        assert!(matches!(sign_in, LoginOutcome::Throttled));
+        gate.release();
+    };
+    let (first, ()) = tokio::join!(first, others);
+    assert!(matches!(first.unwrap(), DataProofResult::Verified(_)));
     // The right password gave its attempt back: another check may run.
     let third = harness
         .service
@@ -1340,6 +1340,49 @@ pub async fn a_data_check_holding_the_last_password_attempt_keeps_it_until_it_en
         .await
         .unwrap();
     assert!(matches!(third, DataProofResult::Verified(_)));
+}
+
+/// The same for sign-in: with one attempt left, a sign-in held at the verifier gate keeps it, so a
+/// second sign-in and an export proof against the same address are both refused, and the first
+/// still signs in.
+pub async fn a_sign_in_holding_the_last_password_attempt_keeps_it_until_it_ends<
+    S: AccountStore + Clone,
+>(
+    store: S,
+) {
+    use crate::DataProofResult;
+    let harness = Harness::start(store).await;
+    let (caller, _) = harness.verified_account("robin@example.test").await;
+    for _ in 0..4 {
+        let wrong = harness
+            .service
+            .login("robin@example.test", "wrong words here!", client(8))
+            .await
+            .unwrap();
+        assert!(matches!(wrong, LoginOutcome::Refused));
+    }
+    let gate = harness.service.hold_next_verification();
+    let first = harness
+        .service
+        .login("robin@example.test", PASSWORD, client(8));
+    let others = async {
+        gate.wait_until_held().await;
+        let second = harness
+            .service
+            .login("robin@example.test", PASSWORD, client(9))
+            .await
+            .unwrap();
+        assert!(matches!(second, LoginOutcome::Throttled));
+        let proof = harness
+            .service
+            .verify_data_proof(&caller, crate::Reauthentication::Password(PASSWORD))
+            .await
+            .unwrap();
+        assert!(matches!(proof, DataProofResult::Throttled));
+        gate.release();
+    };
+    let (first, ()) = tokio::join!(first, others);
+    assert!(matches!(first.unwrap(), LoginOutcome::SignedIn(_)));
 }
 
 pub async fn a_pass_closes_out_a_bounded_batch_and_the_next_pass_continues<
@@ -1779,6 +1822,7 @@ macro_rules! store_contract_tests {
             closing_needs_a_fresh_proof_within_five_minutes,
             two_sign_ins_for_an_address_run_at_once_and_a_third_waits,
             a_data_check_holding_the_last_password_attempt_keeps_it_until_it_ends,
+            a_sign_in_holding_the_last_password_attempt_keeps_it_until_it_ends,
             a_pass_closes_out_a_bounded_batch_and_the_next_pass_continues,
             a_provider_failure_keeps_one_account_and_the_pass_goes_on,
             provider_sign_up_takes_the_same_time_for_a_new_and_a_registered_address,

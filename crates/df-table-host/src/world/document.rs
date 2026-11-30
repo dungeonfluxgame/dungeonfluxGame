@@ -84,6 +84,9 @@ pub(crate) const MAXIMUM_GALLERIES: usize = 10_000;
 /// How many applied operations the world remembers: a repeat of one of the newest this many is
 /// answered with its first result and never applied again; an older one is forgotten (the window).
 pub(crate) const MAXIMUM_OPERATIONS: usize = 4_096;
+/// How many ids of receipts the window has forgotten the world remembers (as short digests): a
+/// repeat of one is refused `operation_expired`, never applied again.
+pub(crate) const MAXIMUM_FORGOTTEN: usize = 65_536;
 /// The longest operation id.
 pub(crate) const MAXIMUM_OPERATION_ID_CHARS: usize = 128;
 
@@ -142,11 +145,23 @@ pub(crate) struct GallerySidecar {
 /// Whether the place in the order of each operation is below the counter's end and none is twice:
 /// a decoded head with `u64::MAX` (which the next write could not follow) or a repeated place is
 /// corrupt.
-fn operation_orders_are_whole(operations: &BTreeMap<String, AppliedOperation>) -> bool {
+fn operation_orders_are_whole(
+    operations: &BTreeMap<String, AppliedOperation>,
+    forgotten: &BTreeMap<String, u64>,
+) -> bool {
     let mut seen = BTreeSet::new();
     operations
         .values()
-        .all(|applied| applied.seq < u64::MAX && seen.insert(applied.seq))
+        .map(|applied| applied.seq)
+        .chain(forgotten.values().copied())
+        .all(|seq| seq < u64::MAX && seen.insert(seq))
+}
+
+/// The short digest the world keeps of an operation id it has forgotten.
+fn forgotten_digest(id: &str) -> String {
+    let mut digest = crate::engine::commit::Digest::of(id.as_bytes()).to_string();
+    digest.truncate(16);
+    digest
 }
 
 /// A segment's name and its encoded bytes.
@@ -227,6 +242,8 @@ pub(crate) enum Replay<'a> {
     New,
     /// Applied, for this request: what it answered.
     Done(&'a serde_json::Value),
+    /// Applied once, and since forgotten by the window: it is never applied again.
+    Expired,
     /// The id was applied for another request.
     Reused,
 }
@@ -235,6 +252,7 @@ impl WorldDocument {
     /// Whether `key` was applied, and what it answered.
     pub(crate) fn replay(&self, key: &OperationKey) -> Replay<'_> {
         match self.operations.get(key.id()) {
+            None if self.forgotten.contains_key(&forgotten_digest(key.id())) => Replay::Expired,
             None => Replay::New,
             Some(applied) if applied.request == key.request() => Replay::Done(&applied.result),
             Some(_) => Replay::Reused,
@@ -246,6 +264,8 @@ impl WorldDocument {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WorldDocument {
     pub(crate) operations: Arc<BTreeMap<String, AppliedOperation>>,
+    /// The ids the window forgot (digest, and the place in the order the receipt had).
+    pub(crate) forgotten: Arc<BTreeMap<String, u64>>,
     pub(crate) place: Arc<WorldState>,
     pub(crate) inventories: Arc<BTreeMap<String, Inventory>>,
     pub(crate) memory: Arc<BTreeMap<String, MemoryBook>>,
@@ -533,7 +553,9 @@ impl WorldDocument {
                 request,
                 result,
             } => {
-                if self.operations.contains_key(id) {
+                if self.operations.contains_key(id)
+                    || self.forgotten.contains_key(&forgotten_digest(id))
+                {
                     return conflict(WorldPart::Operations);
                 }
                 // The next place in the order: a counter that has run out is a full part, never a
@@ -544,6 +566,8 @@ impl WorldDocument {
                     .map(|applied| applied.seq)
                     .max()
                     .map_or(Some(0), |seq| seq.checked_add(1))
+                    // The place `u64::MAX` is one the decoder refuses, so the writer never emits it.
+                    .filter(|next| *next < u64::MAX)
                 else {
                     return Err(WorldRefusal::Full {
                         part: WorldPart::Operations,
@@ -556,7 +580,18 @@ impl WorldDocument {
                         .min_by_key(|(_, applied)| applied.seq)
                         .map(|(id, _)| id.clone())
                 {
-                    held.remove(&oldest);
+                    if let Some(gone) = held.remove(&oldest) {
+                        let forgotten = Arc::make_mut(&mut self.forgotten);
+                        forgotten.insert(forgotten_digest(&oldest), gone.seq);
+                        if forgotten.len() > MAXIMUM_FORGOTTEN
+                            && let Some(first) = forgotten
+                                .iter()
+                                .min_by_key(|(_, seq)| **seq)
+                                .map(|(digest, _)| digest.clone())
+                        {
+                            forgotten.remove(&first);
+                        }
+                    }
                 }
                 held.insert(
                     id.clone(),
@@ -643,6 +678,9 @@ struct InventoryWire {
     /// The operations applied, newest window (a store from before they were kept has none).
     #[serde(default)]
     operations: BTreeMap<String, AppliedOperation>,
+    /// The ids of the receipts the window has dropped (digest and place in the order).
+    #[serde(default)]
+    forgotten: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -706,6 +744,7 @@ impl WorldDocument {
                 owners: (*self.inventories).clone(),
                 index: self.inventories.values().map(Inventory::summary).collect(),
                 operations: (*self.operations).clone(),
+                forgotten: (*self.forgotten).clone(),
             }),
             MEMORY => encoded(&MemoryWire {
                 schema: DOCUMENT_SCHEMA,
@@ -789,7 +828,11 @@ impl WorldDocument {
                 .operations
                 .keys()
                 .any(|id| id.is_empty() || id.chars().count() > MAXIMUM_OPERATION_ID_CHARS)
-            || !operation_orders_are_whole(&inventories.operations)
+            || inventories.forgotten.len() > MAXIMUM_FORGOTTEN
+            || inventories.forgotten.keys().any(|digest| {
+                digest.len() != 16 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            || !operation_orders_are_whole(&inventories.operations, &inventories.forgotten)
         {
             return Err(invalid(SEGMENT_INVENTORY));
         }
@@ -823,6 +866,7 @@ impl WorldDocument {
             memory: Arc::new(memory.books),
             galleries: Arc::new(memory.galleries),
             operations: Arc::new(inventories.operations),
+            forgotten: Arc::new(inventories.forgotten),
             personas: Arc::new(personas.states),
             names: Arc::new(names.names),
             encoded: Default::default(),
