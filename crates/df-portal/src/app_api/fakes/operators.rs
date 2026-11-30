@@ -43,6 +43,8 @@ pub struct FakeOperators {
             df_customer::fakes::MemoryAccountStore,
         )>,
     >,
+    /// The roles file the Staff page names roles from; `None`: unavailable (staff features off).
+    roles: Mutex<Option<df_customer::operator_contract::StaffRoles>>,
 }
 
 impl FakeOperators {
@@ -51,11 +53,18 @@ impl FakeOperators {
             clock,
             state: Mutex::new(DirectoryState::default()),
             staff: Mutex::new(None),
+            roles: Mutex::new(None),
         }
     }
 
-    /// Turns staff two-step on over the portal's account store, with the fixed test seal key.
-    pub fn enable_staff(&self, accounts: df_customer::fakes::MemoryAccountStore) {
+    /// Turns staff two-step on over the portal's account store, with the fixed test seal key and
+    /// `roles` (`None`: the roles file is unavailable).
+    pub fn enable_staff(
+        &self,
+        accounts: df_customer::fakes::MemoryAccountStore,
+        roles: Option<df_customer::operator_contract::StaffRoles>,
+    ) {
+        *lock(&self.roles) = roles;
         let store = df_customer::fakes::MemoryOperatorStore::new(accounts.clone());
         let service = df_customer::OperatorService::new(
             accounts.clone(),
@@ -248,11 +257,12 @@ impl OperatorDirectory for FakeOperators {
     }
 
     async fn staff(&self) -> PortResult<df_account_app::wire::StaffView> {
-        self.staff_service()?
+        let members = self
+            .staff_service()?
             .staff()
             .await
-            .map(super::super::staff::staff_view)
-            .map_err(super::super::staff::staff_port_error)
+            .map_err(super::super::staff::staff_port_error)?;
+        super::super::staff::staff_view(members, lock(&self.roles).as_ref())
     }
 
     async fn append_audit(&self, entry: AuditEntry) -> PortResult<String> {

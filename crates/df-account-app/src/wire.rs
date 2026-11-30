@@ -113,6 +113,8 @@ pub enum Refusal {
     StaffLocked,
     /// Staff two-step: the set-up link is not valid (used, expired, replaced or someone else's).
     StaffLinkInvalid,
+    /// The staff roles file is missing or broken (`planning/admin-controls.md` section 1).
+    StaffRolesUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1223,14 +1225,6 @@ pub struct StaffCodeRequest {
     pub code: String,
 }
 
-/// A staff role preset, when a grant is exactly one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StaffRoleView {
-    Support,
-    Billing,
-}
-
 /// Where a staff member's authenticator stands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1247,8 +1241,8 @@ pub enum StaffTwoStep {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StaffMemberView {
     pub email: String,
-    /// `None`: a custom set of capabilities.
-    pub role: Option<StaffRoleView>,
+    /// The roles file's name for these capabilities; `None`: a custom set.
+    pub role: Option<String>,
     pub capabilities: Vec<OperatorCapability>,
     pub expires_at_ms: u64,
     pub is_revoked: bool,

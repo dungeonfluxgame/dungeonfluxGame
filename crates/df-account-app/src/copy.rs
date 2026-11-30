@@ -241,6 +241,9 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
         Refusal::StaffLinkInvalid => {
             "This set-up link has been used, has expired or was replaced. Ask for a new one."
         }
+        Refusal::StaffRolesUnavailable => {
+            "The staff roles file is unavailable, so staff features are off. Ask the site owner."
+        }
     }
 }
 
@@ -285,7 +288,8 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::StaffSignInAgain
         | Refusal::StaffThrottled
         | Refusal::StaffLocked
-        | Refusal::StaffLinkInvalid => return None,
+        | Refusal::StaffLinkInvalid
+        | Refusal::StaffRolesUnavailable => return None,
     })
 }
 

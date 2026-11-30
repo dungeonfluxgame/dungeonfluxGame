@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The migrations this store owns, in order (`planning/account-service-research.md` 5.1).
-pub(super) const MIGRATIONS: [(i32, &str); 16] = [
+pub(super) const MIGRATIONS: [(i32, &str); 17] = [
     (5, include_str!("../../migrations/0005_accounts.sql")),
     (6, include_str!("../../migrations/0006_account_closure.sql")),
     (29, include_str!("../../migrations/0029_google_oauth.sql")),
@@ -29,7 +29,10 @@ pub(super) const MIGRATIONS: [(i32, &str); 16] = [
         include_str!("../../migrations/0032_integration_tokens.sql"),
     ),
     // The operator grants and their MFA enrolment, which the hosted operator console reads (#1974).
-    (35, include_str!("../../migrations/0035_operator_access.sql")),
+    (
+        35,
+        include_str!("../../migrations/0035_operator_access.sql"),
+    ),
     (
         56,
         include_str!("../../migrations/0056_email_tombstone_and_trial_claim.sql"),
@@ -70,6 +73,8 @@ pub(super) const MIGRATIONS: [(i32, &str); 16] = [
         76,
         include_str!("../../migrations/0076_closure_completion_started.sql"),
     ),
+    // Admin controls: capability and audit codes, suspensions, the reason store.
+    (87, include_str!("../../migrations/0087_admin_controls.sql")),
 ];
 
 /// The account store's ordered `(number, sql)` migrations, exported so the hosting stack's tests

@@ -7,12 +7,12 @@
 use axum::extract::State;
 use df_account_app::wire::{
     Accepted, ErrorCode, OperatorCapability as ConsoleCapability, Refusal, StaffCodeRequest,
-    StaffConfirmRequest, StaffEnrolmentRequest, StaffEnrolmentView, StaffMemberView, StaffRoleView,
-    StaffTwoStep, StaffView,
+    StaffConfirmRequest, StaffEnrolmentRequest, StaffEnrolmentView, StaffMemberView, StaffTwoStep,
+    StaffView,
 };
 use df_customer::operator_contract::{
     OperatorCapabilities, OperatorCapability, OperatorError, OperatorMfaState, StaffMember,
-    StaffRole,
+    StaffRoles,
 };
 use df_customer::staff::StaffCaller;
 use df_customer::{AccountStore, Authenticated, EmailSender};
@@ -114,7 +114,13 @@ pub fn console_capabilities(capabilities: &OperatorCapabilities) -> Vec<ConsoleC
             | OperatorCapability::SessionInspect
             | OperatorCapability::SessionTerminate
             | OperatorCapability::SupportTriage
-            | OperatorCapability::SupportContent => None,
+            | OperatorCapability::SupportContent
+            | OperatorCapability::ProfileReset
+            | OperatorCapability::AccountDeletion
+            | OperatorCapability::AccountRestore
+            | OperatorCapability::ActionReverse
+            | OperatorCapability::LinkResend
+            | OperatorCapability::ChildDeletion => None,
         })
         .collect()
 }
@@ -179,17 +185,21 @@ pub async fn session_operator_grant<
     }))
 }
 
-/// The Staff page from the service's (masked) rows.
-pub fn staff_view(members: Vec<StaffMember>) -> StaffView {
-    StaffView {
+/// The Staff page from the service's (masked) rows, its roles named by the roles file; refused
+/// while the roles file is unavailable (staff features are off).
+pub fn staff_view(
+    members: Vec<StaffMember>,
+    roles: Option<&StaffRoles>,
+) -> Result<StaffView, PortError> {
+    let roles = roles.ok_or(PortError::Refused(Refusal::StaffRolesUnavailable))?;
+    Ok(StaffView {
         members: members
             .into_iter()
             .map(|member| StaffMemberView {
                 email: member.email,
-                role: StaffRole::matching(&member.grant.capabilities).map(|role| match role {
-                    StaffRole::Support => StaffRoleView::Support,
-                    StaffRole::Billing => StaffRoleView::Billing,
-                }),
+                role: roles
+                    .matching(&member.grant.capabilities)
+                    .map(str::to_owned),
                 capabilities: console_capabilities(&member.grant.capabilities),
                 expires_at_ms: member.grant.expires_at_ms,
                 is_revoked: member.grant.revoked_at_ms.is_some(),
@@ -201,7 +211,7 @@ pub fn staff_view(members: Vec<StaffMember>) -> StaffView {
                 },
             })
             .collect(),
-    }
+    })
 }
 
 /// The set-up page's secret, from the service's, with the address as a QR grid.

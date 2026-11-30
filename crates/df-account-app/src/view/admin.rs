@@ -383,7 +383,7 @@ fn staff_screen(view: &Remote<crate::wire::StaffView>, offset_east_minutes: i32)
 }
 
 fn staff_body(view: &crate::wire::StaffView, offset_east_minutes: i32) -> Node {
-    use crate::wire::{StaffRoleView, StaffTwoStep};
+    use crate::wire::StaffTwoStep;
     if view.members.is_empty() {
         return empty("No one has staff access.");
     }
@@ -398,11 +398,7 @@ fn staff_body(view: &crate::wire::StaffView, offset_east_minutes: i32) -> Node {
         .members
         .iter()
         .map(|member| {
-            let role = match member.role {
-                Some(StaffRoleView::Support) => "Support",
-                Some(StaffRoleView::Billing) => "Billing",
-                None => "Custom",
-            };
+            let role = member.role.as_deref().unwrap_or("custom");
             let allows: Vec<&str> = member
                 .capabilities
                 .iter()

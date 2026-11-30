@@ -365,6 +365,7 @@ impl Hosted {
                 .await
                 .map_err(|_| OpenError::AccountStore)?,
                 config.operator_seal_keys.clone(),
+                crate::operators::load_staff_roles(&config.staff_roles),
             ),
             unavailable: crate::ports::Refusing,
         });

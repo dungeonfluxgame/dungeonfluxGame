@@ -799,12 +799,14 @@ fn reason(text: &str) -> OperatorReason {
 
 #[test]
 fn staff_enrol_grant_and_second_step_hold_their_rules_in_postgres() {
-    use df_customer::operator_contract::StaffRole;
+    use df_customer::operator_contract::StaffRoles;
     use df_customer::seal::SealKeys;
     use df_customer::staff::StaffCaller;
     use df_customer::totp::{TOTP_STEP_SECONDS, TotpSecret};
     run(|fixture| {
         Box::pin(async move {
+            let roles =
+                StaffRoles::parse(include_str!("../../../../content/staff-roles.json")).unwrap();
             let service = fixture
                 .service()
                 .with_sealer(Arc::new(SealKeys::for_tests()));
@@ -853,7 +855,12 @@ fn staff_enrol_grant_and_second_step_hold_their_rules_in_postgres() {
                 Some(OperatorError::NotFound)
             );
             service
-                .grant_role(account, StaffRole::Support, 30, reason("hire"))
+                .grant_capabilities(
+                    account,
+                    roles.capabilities("support").expect("role").clone(),
+                    30,
+                    reason("hire"),
+                )
                 .await
                 .unwrap();
             fixture.clock.advance_ms(TOTP_STEP_SECONDS * 1_000);
@@ -873,8 +880,8 @@ fn staff_enrol_grant_and_second_step_hold_their_rules_in_postgres() {
             assert_eq!(staff.len(), 1);
             assert_eq!(staff[0].email, "a***@e***.test");
             assert_eq!(
-                StaffRole::matching(&staff[0].grant.capabilities),
-                Some(StaffRole::Support)
+                roles.matching(&staff[0].grant.capabilities),
+                Some("support")
             );
             // A credential change ends the session's access.
             fixture

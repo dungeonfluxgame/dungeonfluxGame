@@ -60,6 +60,9 @@ pub struct Config {
     /// Staff authenticator seal keys (`DF_PORTAL_OPERATOR_SEAL_KEYS`, `id:hex64,...`, current
     /// first). Absent: staff two-step is off and every staff route answers unavailable.
     pub(crate) operator_seal_keys: Option<std::sync::Arc<df_customer::seal::SealKeys>>,
+    /// The staff roles file (`DF_STAFF_ROLES`, default `content/staff-roles.json`;
+    /// `planning/admin-controls.md` section 1). Missing or broken: staff features are off.
+    pub(crate) staff_roles: PathBuf,
 }
 
 /// Configuration failures identify names only; they never retain an environment value.
@@ -349,6 +352,8 @@ impl Config {
                         .map_err(|_| ConfigError::Invalid("DF_PORTAL_OPERATOR_SEAL_KEYS"))
                 })
                 .transpose()?,
+            staff_roles: present(&get, "DF_STAFF_ROLES")
+                .map_or_else(|| PathBuf::from("content/staff-roles.json"), PathBuf::from),
         })
     }
 }

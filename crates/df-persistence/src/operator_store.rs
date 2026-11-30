@@ -122,26 +122,34 @@ pub async fn migrate_operator_access(client: &mut Client) -> Result<(), Operator
             )
             .await
             .map_err(storage_error)?;
-        if transaction
-            .query_opt(
-                "SELECT 1 FROM accounts.schema_migration WHERE version = 35",
-                &[],
-            )
-            .await
-            .map_err(storage_error)?
-            .is_none()
-        {
-            transaction
-                .batch_execute(include_str!("../migrations/0035_operator_access.sql"))
-                .await
-                .map_err(storage_error)?;
-            transaction
-                .execute(
-                    "INSERT INTO accounts.schema_migration(version) VALUES (35)",
-                    &[],
+        for (version, sql) in [
+            (
+                35_i32,
+                include_str!("../migrations/0035_operator_access.sql"),
+            ),
+            (87, include_str!("../migrations/0087_admin_controls.sql")),
+        ] {
+            if transaction
+                .query_opt(
+                    "SELECT 1 FROM accounts.schema_migration WHERE version = $1",
+                    &[&version],
                 )
                 .await
-                .map_err(storage_error)?;
+                .map_err(storage_error)?
+                .is_none()
+            {
+                transaction
+                    .batch_execute(sql)
+                    .await
+                    .map_err(storage_error)?;
+                transaction
+                    .execute(
+                        "INSERT INTO accounts.schema_migration(version) VALUES ($1)",
+                        &[&version],
+                    )
+                    .await
+                    .map_err(storage_error)?;
+            }
         }
         transaction.commit().await.map_err(commit_error)
     })

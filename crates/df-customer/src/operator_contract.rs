@@ -24,9 +24,66 @@ pub enum OperatorCapability {
     SupportContent,
     ContentReview,
     AuditInspect,
+    /// Admin controls (`planning/admin-controls.md` section 2).
+    ProfileReset,
+    AccountDeletion,
+    AccountRestore,
+    ActionReverse,
+    LinkResend,
+    /// The admin-only immediate deletion of a child's account.
+    ChildDeletion,
 }
 
 impl OperatorCapability {
+    pub const ALL: [Self; 17] = [
+        Self::SupportInspect,
+        Self::EmailReveal,
+        Self::AccountRestriction,
+        Self::SessionInspect,
+        Self::SessionTerminate,
+        Self::Refund,
+        Self::GoodwillCredit,
+        Self::SupportTriage,
+        Self::SupportContent,
+        Self::ContentReview,
+        Self::AuditInspect,
+        Self::ProfileReset,
+        Self::AccountDeletion,
+        Self::AccountRestore,
+        Self::ActionReverse,
+        Self::LinkResend,
+        Self::ChildDeletion,
+    ];
+
+    /// The name the roles file uses.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SupportInspect => "support_inspect",
+            Self::EmailReveal => "email_reveal",
+            Self::AccountRestriction => "account_restriction",
+            Self::SessionInspect => "session_inspect",
+            Self::SessionTerminate => "session_terminate",
+            Self::Refund => "refund",
+            Self::GoodwillCredit => "goodwill_credit",
+            Self::SupportTriage => "support_triage",
+            Self::SupportContent => "support_content",
+            Self::ContentReview => "content_review",
+            Self::AuditInspect => "audit_inspect",
+            Self::ProfileReset => "profile_reset",
+            Self::AccountDeletion => "account_deletion",
+            Self::AccountRestore => "account_restore",
+            Self::ActionReverse => "action_reverse",
+            Self::LinkResend => "link_resend",
+            Self::ChildDeletion => "child_deletion",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|capability| capability.name() == name)
+    }
+
     pub fn from_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::SupportInspect),
@@ -40,54 +97,115 @@ impl OperatorCapability {
             9 => Some(Self::SupportContent),
             10 => Some(Self::ContentReview),
             11 => Some(Self::AuditInspect),
+            12 => Some(Self::ProfileReset),
+            13 => Some(Self::AccountDeletion),
+            14 => Some(Self::AccountRestore),
+            15 => Some(Self::ActionReverse),
+            16 => Some(Self::LinkResend),
+            17 => Some(Self::ChildDeletion),
             _ => None,
         }
     }
 }
 
-/// A staff role preset (`planning/staff-access.md` section 1): the server command expands it into
-/// capabilities and the grant stores the capabilities: changing a preset never rewrites a grant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StaffRole {
-    /// Look up accounts and tables, goodwill credit, support triage.
-    Support,
-    /// Look up accounts, refunds, the staff audit log.
-    Billing,
+/// The roles file (`content/staff-roles.json`, named by `DF_STAFF_ROLES`;
+/// `planning/admin-controls.md` section 1): role names and the capabilities each expands to. It
+/// only expands `staff grant --role` and labels the Staff page; the grant row's capabilities are
+/// the live authority, so editing a role never changes a grant.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StaffRoles(Vec<(String, OperatorCapabilities)>);
+
+/// Why a roles file was refused; staff features stay off until it is fixed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StaffRolesError {
+    /// Not the expected JSON shape.
+    Malformed,
+    /// A `schema` other than 1.
+    UnsupportedSchema,
+    /// No roles at all.
+    Empty,
+    /// A role name outside `[a-z][a-z0-9-]{0,31}`.
+    BadName(String),
+    /// A capability the store does not know.
+    UnknownCapability(String),
+    /// A role with no capabilities.
+    EmptyRole(String),
 }
 
-impl StaffRole {
-    pub const ALL: [Self; 2] = [Self::Support, Self::Billing];
-
-    pub fn capabilities(self) -> OperatorCapabilities {
-        let list = match self {
-            Self::Support => vec![
-                OperatorCapability::SupportInspect,
-                OperatorCapability::GoodwillCredit,
-                OperatorCapability::SessionInspect,
-                OperatorCapability::SupportTriage,
-            ],
-            Self::Billing => vec![
-                OperatorCapability::SupportInspect,
-                OperatorCapability::Refund,
-                OperatorCapability::AuditInspect,
-            ],
-        };
-        OperatorCapabilities::new(list).expect("a preset is a nonempty catalog set")
-    }
-
-    /// The command-line and page name.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Support => "support",
-            Self::Billing => "billing",
+impl StaffRoles {
+    pub fn parse(json: &str) -> Result<Self, StaffRolesError> {
+        let file: serde_json::Value =
+            serde_json::from_str(json).map_err(|_| StaffRolesError::Malformed)?;
+        let file = file.as_object().ok_or(StaffRolesError::Malformed)?;
+        if file.keys().any(|key| key != "schema" && key != "roles") {
+            return Err(StaffRolesError::Malformed);
         }
+        if file.get("schema").and_then(serde_json::Value::as_u64) != Some(1) {
+            return Err(StaffRolesError::UnsupportedSchema);
+        }
+        let listed = file
+            .get("roles")
+            .and_then(serde_json::Value::as_object)
+            .ok_or(StaffRolesError::Malformed)?;
+        if listed.is_empty() {
+            return Err(StaffRolesError::Empty);
+        }
+        let mut sorted: Vec<(&String, &serde_json::Value)> = listed.iter().collect();
+        sorted.sort_by(|left, right| left.0.cmp(right.0));
+        let mut roles = Vec::with_capacity(sorted.len());
+        for (name, capability_names) in sorted {
+            let name = name.clone();
+            let capability_names = capability_names
+                .as_array()
+                .ok_or(StaffRolesError::Malformed)?
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+                .ok_or(StaffRolesError::Malformed)?;
+            let valid_name = name.len() <= 32
+                && name
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_lowercase())
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+            if !valid_name {
+                return Err(StaffRolesError::BadName(name));
+            }
+            let mut capabilities = Vec::with_capacity(capability_names.len());
+            for capability in &capability_names {
+                capabilities.push(
+                    OperatorCapability::from_name(capability)
+                        .ok_or_else(|| StaffRolesError::UnknownCapability(capability.clone()))?,
+                );
+            }
+            let capabilities = OperatorCapabilities::new(capabilities)
+                .map_err(|_| StaffRolesError::EmptyRole(name.clone()))?;
+            roles.push((name, capabilities));
+        }
+        Ok(Self(roles))
     }
 
-    /// The preset these capabilities are exactly, if any.
-    pub fn matching(capabilities: &OperatorCapabilities) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|role| &role.capabilities() == capabilities)
+    /// The capabilities a role expands to.
+    pub fn capabilities(&self, name: &str) -> Option<&OperatorCapabilities> {
+        self.0
+            .iter()
+            .find(|(role, _)| role == name)
+            .map(|(_, capabilities)| capabilities)
+    }
+
+    /// The first role (by name) these capabilities are exactly, if any.
+    pub fn matching(&self, capabilities: &OperatorCapabilities) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(_, role)| role == capabilities)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The role names, in order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(name, _)| name.as_str())
     }
 }
 
@@ -97,7 +215,7 @@ pub struct OperatorCapabilities(Vec<OperatorCapability>);
 
 impl OperatorCapabilities {
     pub fn new(mut capabilities: Vec<OperatorCapability>) -> Result<Self, OperatorError> {
-        if capabilities.is_empty() || capabilities.len() > 11 {
+        if capabilities.is_empty() || capabilities.len() > OperatorCapability::ALL.len() {
             return Err(OperatorError::InvalidCapabilities);
         }
         capabilities.sort_unstable();
@@ -202,6 +320,23 @@ pub enum OperatorAuditAction {
     ReadSupport,
     ReviewContent,
     InspectAudit,
+    /// Admin controls (`planning/admin-controls.md` section 2).
+    Unsuspend,
+    SignOutEverywhere,
+    ResetProfile,
+    CloseAccount,
+    RestoreAccount,
+    ReverseAction,
+    ResendLink,
+    DeleteChildAccount,
+    /// The console's earlier actions, so the hosted audit can record them.
+    DisputeEvidence,
+    ProviderPaused,
+    ProviderResumed,
+    ReviewApproved,
+    ReviewRejected,
+    AssetHeld,
+    AssetReleased,
 }
 
 impl OperatorAuditAction {
@@ -224,6 +359,21 @@ impl OperatorAuditAction {
             15 => Some(Self::ReadSupport),
             16 => Some(Self::ReviewContent),
             17 => Some(Self::InspectAudit),
+            18 => Some(Self::Unsuspend),
+            19 => Some(Self::SignOutEverywhere),
+            20 => Some(Self::ResetProfile),
+            21 => Some(Self::CloseAccount),
+            22 => Some(Self::RestoreAccount),
+            23 => Some(Self::ReverseAction),
+            24 => Some(Self::ResendLink),
+            25 => Some(Self::DeleteChildAccount),
+            26 => Some(Self::DisputeEvidence),
+            27 => Some(Self::ProviderPaused),
+            28 => Some(Self::ProviderResumed),
+            29 => Some(Self::ReviewApproved),
+            30 => Some(Self::ReviewRejected),
+            31 => Some(Self::AssetHeld),
+            32 => Some(Self::AssetReleased),
             _ => None,
         }
     }

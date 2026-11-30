@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use df_account_app::wire::{ActionOutcome, AuditRow, StaffEnrolmentView, StaffView};
 use df_customer::SystemClock;
+use df_customer::operator_contract::StaffRoles;
 use df_customer::staff::StaffCaller;
 use df_persistence::account_store::PostgresAccountStore;
 use df_persistence::operator_store::PostgresOperatorStore;
@@ -25,6 +26,29 @@ use df_types::AccountId;
 #[derive(Clone)]
 pub(crate) struct HostedOperators {
     service: Arc<df_customer::OperatorService<PostgresAccountStore, PostgresOperatorStore>>,
+    /// The roles file; `None` while it is missing or broken (staff features off).
+    roles: Option<Arc<StaffRoles>>,
+}
+
+/// Reads the roles file; a missing or broken file is logged and turns staff features off
+/// (`planning/admin-controls.md` section 1). Customers are unaffected.
+pub(crate) fn load_staff_roles(path: &std::path::Path) -> Option<Arc<StaffRoles>> {
+    let loaded = std::fs::read_to_string(path)
+        .map_err(|_| None)
+        .and_then(|text| StaffRoles::parse(&text).map_err(Some));
+    match loaded {
+        Ok(roles) => Some(Arc::new(roles)),
+        Err(error) => {
+            df_observe::record_audit_line(
+                "staff.roles_unavailable",
+                format!(
+                    "STAFF roles_unavailable reason={}",
+                    error.map_or_else(|| "unreadable".to_owned(), |error| format!("{error:?}"))
+                ),
+            );
+            None
+        }
+    }
 }
 
 impl HostedOperators {
@@ -32,6 +56,7 @@ impl HostedOperators {
         accounts: PostgresAccountStore,
         store: PostgresOperatorStore,
         seal_keys: Option<Arc<df_customer::seal::SealKeys>>,
+        roles: Option<Arc<StaffRoles>>,
     ) -> Self {
         let service = df_customer::OperatorService::new(accounts, store, Arc::new(SystemClock));
         let service = match seal_keys {
@@ -40,7 +65,13 @@ impl HostedOperators {
         };
         Self {
             service: Arc::new(service),
+            roles,
         }
+    }
+
+    /// The roles file, for the server command; `None` while it is unavailable.
+    pub(crate) fn roles(&self) -> Option<&StaffRoles> {
+        self.roles.as_deref()
     }
 
     /// The staff service, for the server command (`df-portal-hosted staff ...`).
@@ -92,11 +123,8 @@ impl OperatorDirectory for HostedOperators {
     }
 
     async fn staff(&self) -> PortResult<StaffView> {
-        self.service
-            .staff()
-            .await
-            .map(staff_view)
-            .map_err(staff_port_error)
+        let members = self.service.staff().await.map_err(staff_port_error)?;
+        staff_view(members, self.roles.as_deref())
     }
 
     async fn append_audit(&self, _entry: AuditEntry) -> PortResult<String> {

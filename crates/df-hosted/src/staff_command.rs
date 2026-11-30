@@ -3,7 +3,7 @@
 //! service's own environment and opens only the account and operator stores and the mail sender;
 //! it starts nothing. Every change needs `--reason`.
 
-use df_customer::operator_contract::{OperatorError, OperatorReason, StaffRole};
+use df_customer::operator_contract::{OperatorError, OperatorReason};
 use df_customer::{AccountStore, EmailAddress, EmailSender, MessageBuilder};
 use df_persistence::account_closure::TimeoutPolicy;
 use df_persistence::account_store::PostgresAccountStore;
@@ -13,12 +13,12 @@ use crate::config::{Config, Profile};
 
 const USAGE: &str = "usage: df-portal-hosted staff \
     <enrol|reset|revoke> --email <address> --reason <text> | \
-    grant --email <address> --role support|billing --days <1-30> --reason <text> | list";
+    grant --email <address> --role <name from the roles file> --days <1-30> --reason <text> | list";
 
 struct Arguments {
     verb: String,
     email: Option<String>,
-    role: Option<StaffRole>,
+    role: Option<String>,
     days: Option<u64>,
     reason: Option<String>,
 }
@@ -37,14 +37,7 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
         let value = iter.next().ok_or(USAGE)?;
         match flag.as_str() {
             "--email" => parsed.email = Some(value.clone()),
-            "--role" => {
-                parsed.role = Some(
-                    StaffRole::ALL
-                        .into_iter()
-                        .find(|role| role.name() == value)
-                        .ok_or("--role is support or billing")?,
-                );
-            }
+            "--role" => parsed.role = Some(value.clone()),
             "--days" => {
                 let days: u64 = value.parse().map_err(|_| "--days is 1 to 30")?;
                 if !(1..=30).contains(&days) {
@@ -87,7 +80,12 @@ pub async fn run(arguments: &[String]) -> Result<String, String> {
         accounts.clone(),
         store,
         config.operator_seal_keys.clone(),
+        crate::operators::load_staff_roles(&config.staff_roles),
     );
+    // Staff features are off while the roles file is unavailable (`planning/admin-controls.md`).
+    let roles = operators
+        .roles()
+        .ok_or("refused: the staff roles file (DF_STAFF_ROLES) is missing or broken")?;
     let service = operators.service();
     if arguments.verb == "list" {
         let rows = service.staff().await.map_err(refused)?;
@@ -97,8 +95,9 @@ pub async fn run(arguments: &[String]) -> Result<String, String> {
                 format!(
                     "{} role={} expires_at_ms={} revoked={} two_step={:?}",
                     member.email,
-                    StaffRole::matching(&member.grant.capabilities)
-                        .map_or("custom", StaffRole::name),
+                    roles
+                        .matching(&member.grant.capabilities)
+                        .unwrap_or("custom"),
                     member.grant.expires_at_ms,
                     member.grant.revoked_at_ms.is_some(),
                     member.mfa
@@ -148,14 +147,19 @@ pub async fn run(arguments: &[String]) -> Result<String, String> {
         }
         "grant" => {
             let role = arguments.role.ok_or(USAGE)?;
+            let capabilities = roles.capabilities(&role).ok_or_else(|| {
+                format!(
+                    "--role is one of: {}",
+                    roles.names().collect::<Vec<_>>().join(", ")
+                )
+            })?;
             let days = arguments.days.ok_or(USAGE)?;
             let receipt = service
-                .grant_role(account.id, role, days, reason)
+                .grant_capabilities(account.id, capabilities.clone(), days, reason)
                 .await
                 .map_err(refused)?;
             Ok(format!(
-                "granted {} to {} for {days} days (operation {})",
-                role.name(),
+                "granted {role} to {} for {days} days (operation {})",
                 email.masked(),
                 receipt
                     .operation

@@ -7,7 +7,7 @@ use df_types::{AccountId, WebSessionId};
 use crate::fakes::{MemoryAccountStore, MemoryOperatorStore};
 use crate::operator_contract::{
     OperatorCapability, OperatorError, OperatorMfaState, OperatorReason, STAFF_PROOF_IDLE_MS,
-    STAFF_RECENT_SIGN_IN_MS, StaffRole,
+    STAFF_RECENT_SIGN_IN_MS, StaffRoles, StaffRolesError,
 };
 use crate::operator_ports::OperatorStore;
 use crate::seal::SealKeys;
@@ -26,6 +26,15 @@ struct Fixture {
     store: MemoryOperatorStore,
     clock: FakeClock,
     service: OperatorService<MemoryAccountStore, MemoryOperatorStore>,
+}
+
+/// The shipped roles file.
+fn roles() -> StaffRoles {
+    StaffRoles::parse(include_str!("../../../content/staff-roles.json")).expect("roles file")
+}
+
+fn role(name: &str) -> crate::operator_contract::OperatorCapabilities {
+    roles().capabilities(name).expect("role").clone()
 }
 
 fn reason(text: &str) -> OperatorReason {
@@ -129,7 +138,7 @@ async fn a_staff_member_enrols_is_granted_a_role_and_proves_each_session() {
     assert_eq!(
         fixture
             .service
-            .grant_role(account, StaffRole::Support, 30, reason("hire"))
+            .grant_capabilities(account, role("support"), 30, reason("hire"))
             .await
             .err(),
         Some(OperatorError::ConfirmedMfaRequired)
@@ -137,7 +146,7 @@ async fn a_staff_member_enrols_is_granted_a_role_and_proves_each_session() {
     let secret = fixture.enrol(account).await;
     fixture
         .service
-        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .grant_capabilities(account, role("support"), 30, reason("hire"))
         .await
         .expect("granted");
     let caller = fixture.caller(account, 1).await;
@@ -265,7 +274,7 @@ async fn a_password_change_ends_staff_access_until_reset_and_re_enrolment() {
     let secret = fixture.enrol(account).await;
     fixture
         .service
-        .grant_role(account, StaffRole::Billing, 30, reason("finance hire"))
+        .grant_capabilities(account, role("billing"), 30, reason("finance hire"))
         .await
         .expect("granted");
     let caller = fixture.caller(account, 1).await;
@@ -327,7 +336,7 @@ async fn a_new_grant_revoke_or_idle_time_ends_the_second_step() {
     let secret = fixture.enrol(account).await;
     fixture
         .service
-        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .grant_capabilities(account, role("support"), 30, reason("hire"))
         .await
         .expect("granted");
     let caller = fixture.caller(account, 1).await;
@@ -335,7 +344,7 @@ async fn a_new_grant_revoke_or_idle_time_ends_the_second_step() {
     // A new grant (one current grant per person) needs a new second step.
     fixture
         .service
-        .grant_role(account, StaffRole::Billing, 30, reason("moved to billing"))
+        .grant_capabilities(account, role("billing"), 30, reason("moved to billing"))
         .await
         .expect("granted");
     assert!(
@@ -386,7 +395,7 @@ async fn refused_codes_wait_after_five_and_lock_after_twenty_in_a_day() {
     fixture.enrol(account).await;
     fixture
         .service
-        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .grant_capabilities(account, role("support"), 30, reason("hire"))
         .await
         .expect("granted");
     let caller = fixture.caller(account, 1).await;
@@ -428,7 +437,7 @@ async fn the_staff_list_masks_emails_and_names_the_role() {
     fixture.enrol(account).await;
     fixture
         .service
-        .grant_role(account, StaffRole::Billing, 30, reason("finance hire"))
+        .grant_capabilities(account, role("billing"), 30, reason("finance hire"))
         .await
         .expect("granted");
     let staff = fixture.service.staff().await.expect("list");
@@ -437,8 +446,8 @@ async fn the_staff_list_masks_emails_and_names_the_role() {
     };
     assert_eq!(member.email, "s***@e***.test");
     assert_eq!(
-        StaffRole::matching(&member.grant.capabilities),
-        Some(StaffRole::Billing)
+        roles().matching(&member.grant.capabilities),
+        Some("billing")
     );
     assert_eq!(member.mfa, Some(OperatorMfaState::Active));
 }
@@ -467,7 +476,7 @@ async fn parallel_wrong_codes_are_checked_one_at_a_time_so_the_wait_holds() {
     fixture.enrol(account).await;
     fixture
         .service
-        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .grant_capabilities(account, role("support"), 30, reason("hire"))
         .await
         .expect("granted");
     let caller = fixture.caller(account, 1).await;
@@ -503,7 +512,7 @@ async fn a_locked_account_recovers_after_reset_and_a_new_enrolment() {
     fixture.enrol(account).await;
     fixture
         .service
-        .grant_role(account, StaffRole::Support, 30, reason("hire"))
+        .grant_capabilities(account, role("support"), 30, reason("hire"))
         .await
         .expect("granted");
     let caller = fixture.caller(account, 1).await;
@@ -526,7 +535,7 @@ async fn a_locked_account_recovers_after_reset_and_a_new_enrolment() {
     let secret = fixture.enrol(account).await;
     fixture
         .service
-        .grant_role(account, StaffRole::Support, 30, reason("restored"))
+        .grant_capabilities(account, role("support"), 30, reason("restored"))
         .await
         .expect("granted again");
     let caller = fixture.caller(account, 1).await;
@@ -535,4 +544,47 @@ async fn a_locked_account_recovers_after_reset_and_a_new_enrolment() {
         .prove_session(caller, &secret.code_at(fixture.clock_now()))
         .await
         .expect("proved after recovery");
+}
+
+#[test]
+fn the_roles_file_is_checked() {
+    let shipped = roles();
+    assert_eq!(
+        shipped.names().collect::<Vec<_>>(),
+        ["admin", "billing", "support"]
+    );
+    assert_eq!(
+        role("admin").as_slice().len(),
+        OperatorCapability::ALL.len()
+    );
+    assert_eq!(
+        StaffRoles::parse("not json"),
+        Err(StaffRolesError::Malformed)
+    );
+    assert_eq!(
+        StaffRoles::parse(r#"{"schema":2,"roles":{"a":["refund"]}}"#),
+        Err(StaffRolesError::UnsupportedSchema)
+    );
+    assert_eq!(
+        StaffRoles::parse(r#"{"schema":1,"roles":{}}"#),
+        Err(StaffRolesError::Empty)
+    );
+    assert_eq!(
+        StaffRoles::parse(r#"{"schema":1,"roles":{"Admin":["refund"]}}"#),
+        Err(StaffRolesError::BadName("Admin".to_owned()))
+    );
+    assert_eq!(
+        StaffRoles::parse(r#"{"schema":1,"roles":{"a":["ban_everyone"]}}"#),
+        Err(StaffRolesError::UnknownCapability(
+            "ban_everyone".to_owned()
+        ))
+    );
+    assert_eq!(
+        StaffRoles::parse(r#"{"schema":1,"roles":{"a":[]}}"#),
+        Err(StaffRolesError::EmptyRole("a".to_owned()))
+    );
+    assert_eq!(
+        StaffRoles::parse(r#"{"schema":1,"roles":{"a":["refund"]},"extra":1}"#),
+        Err(StaffRolesError::Malformed)
+    );
 }

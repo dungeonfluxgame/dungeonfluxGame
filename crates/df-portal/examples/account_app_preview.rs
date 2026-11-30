@@ -162,7 +162,14 @@ async fn main() -> std::io::Result<()> {
         Arc::new(SystemClock),
         TableOrigin::preview(&table_domain, local_port),
     ));
-    ports.operators.enable_staff(staff_accounts.clone());
+    // The staff roles file (`DF_STAFF_ROLES`, default `content/staff-roles.json`); missing or
+    // broken turns the Staff page's roles off, as hosted.
+    let roles_path =
+        std::env::var("DF_STAFF_ROLES").unwrap_or_else(|_| "content/staff-roles.json".to_owned());
+    let roles = std::fs::read_to_string(roles_path)
+        .ok()
+        .and_then(|text| df_customer::operator_contract::StaffRoles::parse(&text).ok());
+    ports.operators.enable_staff(staff_accounts.clone(), roles);
     let seeded = seed::seed(&service, &outbox, &ports, TEST_PASSWORD).await?;
     if dev_accounts_enabled {
         seed::seed_dev_accounts(&service, &outbox, &ports, TEST_PASSWORD).await?;

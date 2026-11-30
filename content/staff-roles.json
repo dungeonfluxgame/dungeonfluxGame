@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "roles": {
+    "admin": [
+      "support_inspect",
+      "email_reveal",
+      "account_restriction",
+      "session_inspect",
+      "session_terminate",
+      "refund",
+      "goodwill_credit",
+      "support_triage",
+      "support_content",
+      "content_review",
+      "audit_inspect",
+      "profile_reset",
+      "account_deletion",
+      "account_restore",
+      "action_reverse",
+      "link_resend",
+      "child_deletion"
+    ],
+    "billing": [
+      "support_inspect",
+      "refund",
+      "audit_inspect"
+    ],
+    "support": [
+      "support_inspect",
+      "goodwill_credit",
+      "session_inspect",
+      "support_triage",
+      "link_resend"
+    ]
+  }
+}

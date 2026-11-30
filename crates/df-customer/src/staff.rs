@@ -1,6 +1,6 @@
 //! Staff two-step sign-in and role grants (`planning/staff-access.md` sections 4 and 5): the
 //! service checks codes and seals secrets; the `OperatorStore` keeps the rows and audit. Commands
-//! (`begin_enrolment`, `reset_enrolment`, `grant_role`, `revoke_all`, `staff`) are for the server
+//! (`begin_enrolment`, `reset_enrolment`, `grant_capabilities`, `revoke_all`, `staff`) are for the server
 //! command only; the web calls `reveal_enrolment`, `confirm_enrolment`, `prove_session` and
 //! `session_grant`.
 
@@ -14,7 +14,7 @@ use crate::operator_contract::{
     OperatorCommand, OperatorError, OperatorFingerprint, OperatorGrant, OperatorMfaState,
     OperatorPageSize, OperatorReason, OperatorReceipt, OperatorScope, OperatorSessionBasis,
     RevokeOperator, STAFF_ENROLMENT_TICKET_MS, STAFF_LOCK_REFUSALS, STAFF_PROOF_ABSOLUTE_MS,
-    STAFF_RECENT_SIGN_IN_MS, StaffMember, StaffRole,
+    STAFF_RECENT_SIGN_IN_MS, StaffMember,
 };
 use crate::operator_ports::OperatorStore;
 use crate::operators::OperatorService;
@@ -507,20 +507,8 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
         })
     }
 
-    /// Server command: one current grant of `role` for `days` (earlier grants are revoked first).
-    pub async fn grant_role(
-        &self,
-        account: AccountId,
-        role: StaffRole,
-        days: u64,
-        reason: OperatorReason,
-    ) -> Result<OperatorReceipt, OperatorError> {
-        self.grant_capabilities(account, role.capabilities(), days, reason)
-            .await
-    }
-
-    /// One current grant of exactly `capabilities` for `days` (earlier grants are revoked first);
-    /// `grant_role` with a preset, or a custom set (the preview's operator).
+    /// Server command: one current grant of exactly `capabilities` for `days` (earlier grants are
+    /// revoked first): a role from the roles file, or a custom set (the preview's operator).
     pub async fn grant_capabilities(
         &self,
         account: AccountId,

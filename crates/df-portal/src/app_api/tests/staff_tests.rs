@@ -3,7 +3,7 @@
 
 use axum::http::StatusCode;
 use df_customer::Clock;
-use df_customer::operator_contract::StaffRole;
+use df_customer::operator_contract::StaffRoles;
 use df_customer::totp::{TOTP_STEP_SECONDS, TotpSecret};
 use serde_json::json;
 
@@ -11,20 +11,24 @@ use super::fixtures::Harness;
 
 const STEP_MS: u64 = TOTP_STEP_SECONDS * 1_000;
 
+fn roles() -> StaffRoles {
+    StaffRoles::parse(include_str!("../../../../../content/staff-roles.json")).unwrap()
+}
+
 #[tokio::test]
 async fn a_staff_session_needs_its_own_second_step_before_any_console_route() {
     let harness = Harness::new().await;
     harness
         .ports
         .operators
-        .enable_staff(harness.accounts.clone());
+        .enable_staff(harness.accounts.clone(), Some(roles()));
     let mut staff = harness.browser();
     staff.sign_up_verified("staff@example.test").await;
     let account = staff.account_id().await;
     harness
         .ports
         .operators
-        .seed_staff(account, StaffRole::Billing.capabilities())
+        .seed_staff(account, roles().capabilities("billing").unwrap().clone())
         .await
         .unwrap();
     harness.clock.advance_ms(STEP_MS);
@@ -90,7 +94,7 @@ async fn a_new_staff_member_sets_up_the_authenticator_from_the_emailed_link() {
     harness
         .ports
         .operators
-        .enable_staff(harness.accounts.clone());
+        .enable_staff(harness.accounts.clone(), Some(roles()));
     let mut staff = harness.browser();
     staff.sign_up_verified("newstaff@example.test").await;
     let account = staff.account_id().await;
