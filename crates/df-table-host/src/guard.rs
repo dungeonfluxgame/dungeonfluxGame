@@ -194,9 +194,31 @@ pub enum Audience {
     /// The player listener: one of `addresses` (this machine's addresses on the network) or a
     /// loopback name, on `port` only.
     Players { addresses: Vec<IpAddr>, port: u16 },
+    /// A placed host's player listener, behind the edge: only requests for the table's own
+    /// origin, whatever address they arrive on. `authorities` holds the origin's authority as
+    /// the edge may write it (with and without the scheme's default port).
+    Table { authorities: Vec<String> },
 }
 
 impl Audience {
+    /// The audience of the table at `public_origin` (`https://<host>[:port]`, as the descriptor
+    /// carries it): the `Host` header and an `Origin` must name that host.
+    pub fn table(public_origin: &str) -> Self {
+        let (scheme, authority) = public_origin
+            .split_once("://")
+            .unwrap_or(("https", public_origin));
+        let default_port = if scheme == "http" { 80 } else { 443 };
+        let mut authorities = vec![authority.to_ascii_lowercase()];
+        match authority.rsplit_once(':') {
+            Some((name, port)) if port.parse() == Ok(default_port) => {
+                authorities.push(name.to_ascii_lowercase());
+            }
+            Some(_) => {}
+            None => authorities.push(format!("{}:{default_port}", authority.to_ascii_lowercase())),
+        }
+        Self::Table { authorities }
+    }
+
     /// Whether a request for `authority` (a `Host` header, or an origin's authority) is for this
     /// listener.
     fn accepts(&self, authority: &str) -> bool {
@@ -210,6 +232,9 @@ impl Audience {
                         .is_ok_and(|address| addresses.contains(&address));
                 ours && port_of(authority) == Some(*port)
             }
+            Self::Table { authorities } => authorities
+                .iter()
+                .any(|ours| ours.eq_ignore_ascii_case(authority)),
         }
     }
 }
@@ -236,7 +261,7 @@ pub fn check_for(
         return Err(GuardError::ForeignHost);
     }
     // Acting as a seat by its number is the developer's (the `dev` command line), never a phone's.
-    if matches!(audience, Audience::Players { .. })
+    if !matches!(audience, Audience::Developer)
         && headers.keys().any(|name| {
             name.as_str()
                 .starts_with(crate::seat::key::DEV_HEADER_PREFIX)

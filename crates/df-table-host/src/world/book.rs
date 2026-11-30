@@ -79,7 +79,7 @@ impl std::fmt::Display for WorldCommitError {
             Self::Busy => "the table is busy saving; try again",
             Self::NotCommitted => "the store did not take the change",
             Self::Rejected => "the store will never take the change",
-            Self::Unavailable => "the table is not taking changes",
+            Self::Unavailable => "the table isn't ready: it is not taking changes",
         })
     }
 }
@@ -235,3 +235,7 @@ impl WorldBook {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "book_tests.rs"]
+mod book_tests;

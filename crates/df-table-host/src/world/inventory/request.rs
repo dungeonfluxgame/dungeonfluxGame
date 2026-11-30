@@ -426,6 +426,7 @@ impl InventoryError {
             Self::NotSaved {
                 cause: WorldCommitError::Unconfirmed,
             } => PagesErrorKind::StoreUnconfirmed,
+            Self::OperationExpired => PagesErrorKind::OperationExpired,
             _ => PagesErrorKind::Inventory,
         }
     }

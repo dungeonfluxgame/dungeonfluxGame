@@ -370,8 +370,23 @@ async fn town(State(app): State<Arc<AppState>>) -> Response {
 }
 
 async fn names_given(State(app): State<Arc<AppState>>) -> Response {
-    let book = app.world_book().clone();
-    let result = run_blocking(move || Ok(given(&book)), WorldError::Stopped).await;
+    // The names this campaign has taken: the ones it gave and those of the characters it has state
+    // for (`world_persona`), never every character the assets library holds.
+    let reading = Arc::clone(&app);
+    let result = run_blocking(
+        move || {
+            let snapshot = reading.world_book().snapshot();
+            let mut names = given(reading.world_book());
+            names
+                .names
+                .extend(crate::persona::campaign_names(&reading, snapshot.personas.keys()));
+            names.names.sort();
+            names.names.dedup();
+            Ok(names)
+        },
+        WorldError::Stopped,
+    )
+    .await;
     answer(&app, "names", result)
 }
 

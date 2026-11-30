@@ -10,6 +10,7 @@ const SCRIPT: &str = "df_playground.js";
 const MODULE: &str = "df_playground_bg.wasm";
 const INDEX: &str = "index.html";
 const THEME: &str = "theme.css";
+const BOOT: &str = "boot.js";
 const LOBBY: &str = "painters_day.json";
 
 fn digest(bytes: &[u8]) -> String {
@@ -23,10 +24,10 @@ fn digest(bytes: &[u8]) -> String {
 fn roles(page: &str, theme: &str) -> String {
     format!(
         concat!(
-            r#"{{"page":"{}","theme":"{}","script":"{}","module":"{}","#,
+            r#"{{"page":"{}","theme":"{}","script":"{}","module":"{}","boot":"{}","#,
             r#""srd":"srd-manifest.json","lobby":"{}"}}"#
         ),
-        page, theme, SCRIPT, MODULE, LOBBY
+        page, theme, SCRIPT, MODULE, BOOT, LOBBY
     )
 }
 
@@ -62,6 +63,20 @@ fn lobby_fixture() -> Vec<u8> {
     .expect("the lobby fixture of the repository")
 }
 
+/// The page: one external module script and no inline script.
+const PAGE: &str = r#"<script type="module" src="/playground/boot.js"></script>"#;
+
+/// The boot module that imports the loader `script` and runs it.
+fn boot_running(script: &str) -> String {
+    format!(
+        concat!(
+            r#"const {{ default: init }} = await import("/playground/pkg/{}"); "#,
+            r#"await init();"#
+        ),
+        script
+    )
+}
+
 /// A package directory holding a working release package, and the means to spoil it.
 struct Package {
     /// The container: its `current` file names `VERSION`.
@@ -83,17 +98,8 @@ impl Package {
         for (name, bytes) in srd_files() {
             package.write(&name, &bytes);
         }
-        package.write(
-            INDEX,
-            format!(
-                concat!(
-                    r#"<script type="module">const {{ default: init }} = "#,
-                    r#"await import("/playground/pkg/{}"); await init();</script>"#
-                ),
-                SCRIPT
-            )
-            .as_bytes(),
-        );
+        package.write(INDEX, PAGE.as_bytes());
+        package.write(BOOT, boot_running(SCRIPT).as_bytes());
         package.write(THEME, b"body {}");
         for name in package.dice() {
             package.write(&name, &wasm::minimal_png(2, 2));
@@ -164,7 +170,7 @@ impl Package {
     }
 
     fn manifest(&self, profile: &str) {
-        self.manifest_of(profile, &[SCRIPT, MODULE], &[INDEX, THEME], &[LOBBY]);
+        self.manifest_of(profile, &[SCRIPT, MODULE, BOOT], &[INDEX, THEME], &[LOBBY]);
     }
 
     fn load(&self) -> Result<VerifiedPackage, PackageError> {
@@ -193,7 +199,7 @@ fn the_page_and_the_stylesheet_are_found_by_the_roles_the_manifest_names() {
     package.write("look.css", b"body {}");
     package.manifest_of(
         "release",
-        &[SCRIPT, MODULE],
+        &[SCRIPT, MODULE, BOOT],
         &["start.html", "look.css"],
         &[LOBBY],
     );
@@ -357,7 +363,7 @@ fn a_package_without_every_die_picture_is_refused() {
             r#""dice":{},"fixtures":{},"srd":{}}}"#
         ),
         roles(INDEX, THEME),
-        package.list(&[SCRIPT, MODULE]),
+        package.list(&[SCRIPT, MODULE, BOOT]),
         package.list(&[INDEX, THEME]),
         package.list(&kept),
         package.list(&[LOBBY]),
@@ -373,7 +379,7 @@ fn a_package_without_every_die_picture_is_refused() {
 #[test]
 fn a_package_without_the_lobby_fixture_or_with_a_fixture_that_does_not_parse_is_refused() {
     let package = Package::new();
-    package.manifest_of("release", &[SCRIPT, MODULE], &[INDEX, THEME], &[]);
+    package.manifest_of("release", &[SCRIPT, MODULE, BOOT], &[INDEX, THEME], &[]);
     assert!(matches!(
         package.load(),
         Err(PackageError::Unloadable { file }) if file.contains(LOBBY)
@@ -392,7 +398,7 @@ fn a_client_with_a_file_the_page_does_not_load_is_refused() {
     package.write("extra.js", b"export {}");
     package.manifest_of(
         "release",
-        &[SCRIPT, MODULE, "extra.js"],
+        &[SCRIPT, MODULE, BOOT, "extra.js"],
         &[INDEX, THEME],
         &[LOBBY],
     );
@@ -421,7 +427,7 @@ fn a_package_over_the_total_budget_is_refused() {
             r#""dice":[{}],"fixtures":{},"srd":{}}}"#
         ),
         roles(INDEX, THEME),
-        package.list(&[SCRIPT, MODULE]),
+        package.list(&[SCRIPT, MODULE, BOOT]),
         package.list(&[INDEX, THEME]),
         dice.join(","),
         package.list(&[LOBBY]),
@@ -517,7 +523,7 @@ fn a_page_and_a_stylesheet_that_swap_media_types_are_refused() {
     package.write("look.html", b"body {}");
     package.manifest_of(
         "release",
-        &[SCRIPT, MODULE],
+        &[SCRIPT, MODULE, BOOT],
         &["start.css", "look.html"],
         &[LOBBY],
     );
@@ -530,7 +536,7 @@ fn a_fixture_that_is_not_on_the_release_list_is_refused_though_it_parses() {
     package.write("tavern_talk.json", &lobby_fixture());
     package.manifest_of(
         "release",
-        &[SCRIPT, MODULE],
+        &[SCRIPT, MODULE, BOOT],
         &[INDEX, THEME],
         &[LOBBY, "tavern_talk.json"],
     );
@@ -552,35 +558,57 @@ fn srd_files_that_do_not_make_a_ruleset_are_refused() {
 }
 
 #[test]
-fn a_page_must_import_the_loader_in_a_module_script_and_run_it() {
+fn the_boot_module_must_import_the_loader_and_run_it() {
     let loader = format!("/playground/pkg/{SCRIPT}");
     let refused = [
-        // The path only in a comment, in a string, in a script that is not a module.
-        format!(r#"<script type="module">// {loader}</script>"#),
-        format!(r#"<script type="module">const where = "{loader}"; await where;</script>"#),
-        format!(
-            concat!(
-                r#"<script>const {{ default: init }} = "#,
-                r#"await import("{}"); await init();</script>"#
-            ),
-            loader
-        ),
+        // The path only in a comment or in a string.
+        format!("// {loader}"),
+        format!(r#"const where = "{loader}"; await where;"#),
         // Imported and never run.
-        format!(
-            concat!(
-                r#"<script type="module">const {{ default: init }} = "#,
-                r#"await import("{}");</script>"#
-            ),
-            loader
-        ),
-        // Loaded by `src`: the file is fetched and nothing runs.
-        format!(r#"<script type="module" src="{loader}"></script>"#),
+        format!(r#"const {{ default: init }} = await import("{loader}");"#),
         // Another loader.
         concat!(
-            r#"<script type="module">const { default: init } = "#,
-            r#"await import("/playground/pkg/other.js"); await init();</script>"#
+            r#"const { default: init } = "#,
+            r#"await import("/playground/pkg/other.js"); await init();"#
         )
         .to_owned(),
+    ];
+    for boot in refused {
+        let package = Package::new();
+        package.write(BOOT, boot.as_bytes());
+        package.manifest("release");
+        assert!(
+            matches!(package.load(), Err(PackageError::Unloadable { .. })),
+            "{boot}"
+        );
+    }
+    // A static import that is run is as good as a dynamic one.
+    let package = Package::new();
+    package.write(
+        BOOT,
+        format!(r#"import init from "{loader}"; await init();"#).as_bytes(),
+    );
+    package.manifest("release");
+    assert!(package.load().is_ok());
+}
+
+#[test]
+fn the_page_must_load_the_boot_module_and_carry_no_script_of_its_own() {
+    let refused = [
+        // An inline module, even one that runs the loader: a strict policy refuses it.
+        format!(
+            r#"<script type="module">const {{ default: init }} = await import("/playground/pkg/{SCRIPT}"); await init();</script>"#
+        ),
+        // The boot module and an inline script beside it.
+        format!(r#"{PAGE}<script>1</script>"#),
+        format!(r#"{PAGE}<script type="module" src="/playground/boot.js"></script>"#),
+        // Not a module, or another file.
+        r#"<script src="/playground/boot.js"></script>"#.to_owned(),
+        r#"<script type="module" src="/playground/other.js"></script>"#.to_owned(),
+        // Never run by a browser: inert, or no script at all.
+        format!(r#"<template>{PAGE}</template>"#),
+        format!(r#"<!-- {PAGE} -->"#),
+        "<p>nothing</p>".to_owned(),
     ];
     for page in refused {
         let package = Package::new();
@@ -591,12 +619,11 @@ fn a_page_must_import_the_loader_in_a_module_script_and_run_it() {
             "{page}"
         );
     }
-    // A static import that is run is as good as a dynamic one.
+    // Markup around the one script is fine.
     let package = Package::new();
     package.write(
         INDEX,
-        format!(r#"<script type="module">import init from "{loader}"; await init();</script>"#)
-            .as_bytes(),
+        format!(r#"<!-- <script>old</script> --><p>x</p>{PAGE}"#).as_bytes(),
     );
     package.manifest("release");
     assert!(package.load().is_ok());
@@ -697,39 +724,31 @@ fn a_picture_with_a_wrong_checksum_or_no_image_data_is_refused() {
 #[test]
 fn what_a_comment_or_an_unreachable_branch_says_does_not_count() {
     let loader = format!("/playground/pkg/{SCRIPT}");
-    let run = format!(r#"const {{ default: init }} = await import("{loader}"); await init();"#);
     let refused = [
-        // The whole script tag in an HTML comment.
-        format!(r#"<!-- <script type="module">{run}</script> -->"#),
-        // The call under a condition, in a function, or after a return.
+        // The call under a condition, or in a function that is never called.
+        format!(r#"const {{ default: init }} = await import("{loader}"); if (false) init();"#),
         format!(
-            concat!(
-                r#"<script type="module">const {{ default: init }} = "#,
-                r#"await import("{}"); if (false) init();</script>"#
-            ),
-            loader
-        ),
-        format!(
-            concat!(
-                r#"<script type="module">const {{ default: init }} = "#,
-                r#"await import("{}"); function later() {{ init(); }}</script>"#
-            ),
-            loader
+            r#"const {{ default: init }} = await import("{loader}"); function later() {{ init(); }}"#
         ),
     ];
-    for page in refused {
+    for boot in refused {
         let package = Package::new();
-        package.write(INDEX, page.as_bytes());
+        package.write(BOOT, boot.as_bytes());
         package.manifest("release");
         assert!(
             matches!(package.load(), Err(PackageError::Unloadable { .. })),
-            "{page}"
+            "{boot}"
         );
     }
-    // A commented-out tag before the real one hides nothing of the real one.
+    // A commented-out line before the real one hides nothing of the real one.
     let package = Package::new();
-    let page = format!(r#"<!-- <script>old</script> --><script type="module">{run}</script>"#);
-    package.write(INDEX, page.as_bytes());
+    package.write(
+        BOOT,
+        format!(
+            "// await old();\nconst {{ default: init }} = await import(\"{loader}\"); await init();"
+        )
+        .as_bytes(),
+    );
     package.manifest("release");
     assert!(package.load().is_ok());
 }
@@ -877,37 +896,19 @@ fn a_client_whose_default_export_never_mounts_the_page_is_refused() {
 }
 
 #[test]
-fn a_page_that_runs_no_live_module_script_or_points_the_loader_elsewhere_is_refused() {
+fn a_boot_module_that_points_the_loader_elsewhere_is_refused() {
     let loader = format!("/playground/pkg/{SCRIPT}");
-    let run = format!(r#"const {{ default: init }} = await import("{loader}"); await init();"#);
-    let refused = [
-        // A template's content is inert: the browser never runs its script.
-        format!(r#"<template><script type="module">{run}</script></template>"#),
-        format!(r#"<noscript><script type="module">{run}</script></noscript>"#),
-        // An argument makes the loader fetch something other than the package's module.
-        format!(
-            concat!(
-                r#"<script type="module">const {{ default: init }} = "#,
-                r#"await import("{}"); await init("/elsewhere.wasm");</script>"#
-            ),
-            loader
-        ),
-    ];
-    for page in refused {
-        let package = Package::new();
-        package.write(INDEX, page.as_bytes());
-        package.manifest("release");
-        assert!(
-            matches!(package.load(), Err(PackageError::Unloadable { .. })),
-            "{page}"
-        );
-    }
-    // A closed template before the live script hides nothing of it.
+    // An argument makes the loader fetch something other than the package's module.
+    let boot = format!(
+        r#"const {{ default: init }} = await import("{loader}"); await init("/elsewhere.wasm");"#
+    );
     let package = Package::new();
-    let page = format!(r#"<template><p>x</p></template><script type="module">{run}</script>"#);
-    package.write(INDEX, page.as_bytes());
+    package.write(BOOT, boot.as_bytes());
     package.manifest("release");
-    assert!(package.load().is_ok());
+    assert!(matches!(
+        package.load(),
+        Err(PackageError::Unloadable { .. })
+    ));
 }
 
 #[test]

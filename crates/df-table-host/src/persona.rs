@@ -231,6 +231,7 @@ pub use self::routes::router_with;
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) use self::routes::router_with;
 pub(crate) use self::state::load_state;
+pub(crate) use self::storage::campaign_names;
 #[cfg(all(test, feature = "dev-surfaces"))]
 pub(crate) use self::storage::write_persona;
 pub(crate) use self::storage::{stored_ids, summaries_of};

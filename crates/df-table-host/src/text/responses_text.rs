@@ -8,6 +8,8 @@
 //! [`TextOutcome`] with the same table as `df-hosted`'s support backends. It never retries or
 //! resends; credentials and content never reach a log.
 
+use std::sync::Arc;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use df_ai::text::{
     TextBackend, TextOutcome, TextReceipt, TextRequest, TextUsage, UnavailableReason,
@@ -15,6 +17,7 @@ use df_ai::text::{
 
 use df_providers::{HttpRequest, NativeHttp, NativeHttpCause, ProviderLimits};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use super::limits::MAXIMUM_RESPONSES_OUTPUT_TOKENS;
 use super::{facts_text, usage_from};
@@ -25,12 +28,35 @@ const RESPONSES_ENDPOINT: &str = "https://api.openai.com/v1/responses";
 /// the exchange's status, cause and supplier request id.
 pub const EXCHANGE_OPERATION: &str = "text_responses";
 
+/// A Responses key: shared by the routes made from one choice, wiped when the last is dropped.
+#[derive(Clone)]
+pub struct RouteKey(Arc<Zeroizing<String>>);
+
+impl RouteKey {
+    /// The key text, for the one call that sends it.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl From<Zeroizing<String>> for RouteKey {
+    fn from(key: Zeroizing<String>) -> Self {
+        Self(Arc::new(key))
+    }
+}
+
+impl From<String> for RouteKey {
+    fn from(key: String) -> Self {
+        Self::from(Zeroizing::new(key))
+    }
+}
+
 /// The model and key a Responses backend sends with.
 #[derive(Clone)]
 pub struct ResponsesRoute {
     pub model: String,
     /// Never logged.
-    pub key: String,
+    pub key: RouteKey,
 }
 
 impl std::fmt::Debug for ResponsesRoute {
@@ -210,7 +236,7 @@ impl TextBackend for ResponsesTextBackend {
         };
         let call = HttpRequest::bearer_native(
             RESPONSES_ENDPOINT,
-            &route.key,
+            route.key.as_str(),
             "application/json".to_owned(),
             bytes,
         )

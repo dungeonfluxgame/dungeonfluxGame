@@ -36,11 +36,14 @@ pub enum StartExit {
     PackInvalid,
     /// The store could not be reached.
     StoreUnavailable,
+    /// The machine cannot keep provider keys out of storage (swap, crash dumps): the custody start
+    /// check refused it before the frame was read. Added after T0's first ten (H1, 74).
+    CustodyRefused,
 }
 
 impl StartExit {
     /// Every exit.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::DescriptorRejected,
         Self::ProviderKeyMissing,
         Self::NoEngine,
@@ -51,9 +54,10 @@ impl StartExit {
         Self::NoAdventure,
         Self::PackInvalid,
         Self::StoreUnavailable,
+        Self::CustodyRefused,
     ];
 
-    /// The process exit code, 64 to 73 (the `sysexits` range the supervisor reads).
+    /// The process exit code, 64 to 74 (the `sysexits` range the supervisor reads).
     pub fn code(self) -> u8 {
         match self {
             Self::DescriptorRejected => 64,
@@ -66,6 +70,7 @@ impl StartExit {
             Self::NoAdventure => 71,
             Self::PackInvalid => 72,
             Self::StoreUnavailable => 73,
+            Self::CustodyRefused => 74,
         }
     }
 
@@ -89,6 +94,7 @@ impl StartExit {
             Self::NoAdventure => "no_adventure",
             Self::PackInvalid => "pack_invalid",
             Self::StoreUnavailable => "store_unavailable",
+            Self::CustodyRefused => "custody_refused",
         }
     }
 

@@ -74,7 +74,7 @@ pub(super) async fn coverage_of(
 ) -> Result<Coverage, PersonaError> {
     let character = own.id().as_str();
     let mut facts = coverage_facts(own, question, guidance);
-    facts["world"] = crate::world::context_for_viewer(app, own.voice_packs(), character).facts;
+    facts["world"] = crate::world::context_for_viewer(app, own.voice_packs(), character)?.facts;
     facts["public_note"] = json!(PUBLIC_NOTE);
     let request = text_request(
         route.profile(),
@@ -147,14 +147,11 @@ async fn refuse_private_detail(
     let after = own
         .edit(edits)
         .map_err(|cause| PersonaError::InvalidEdit { cause })?;
+    let world = crate::world::context_for_viewer(app, after.voice_packs(), after.id().as_str())?;
     let request = text_request(
         route.profile(),
         PRIVACY_INSTRUCTION,
-        compact(privacy_facts(
-            &public,
-            &private_side(&after),
-            &crate::world::context_for_viewer(app, after.voice_packs(), after.id().as_str()).facts,
-        )),
+        compact(privacy_facts(&public, &private_side(&after), &world.facts)),
         PRIVACY_OUTPUT_NAME,
         privacy_schema(),
     );
@@ -242,7 +239,7 @@ async fn backfill(
         // are, with every keeper shown as the character knows them.
         let mut facts = backfill_facts(own, &others, &asked, job.guidance);
         facts["world"] = handles
-            .world_facts(crate::world::context_for_viewer(app, own.voice_packs(), character).facts);
+            .world_facts(crate::world::context_for_viewer(app, own.voice_packs(), character)?.facts);
         facts["public_note"] = json!(PUBLIC_NOTE);
         // A refused answer is asked again with every reason so far until one reads, as the
         // storyteller's judges are (2026-11-08: one story apply stopped on a second refusal).

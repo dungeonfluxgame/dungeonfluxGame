@@ -82,12 +82,18 @@ pub struct PlayerListener {
     addresses: Vec<IpAddr>,
     /// Why no network address was found, when none was.
     missing_address: Option<io::ErrorKind>,
+    /// A placed host's public origin: the listener then answers only requests for that origin
+    /// and its links are built from it.
+    public_origin: Option<String>,
 }
 
 impl PlayerListener {
     /// The phone page's address for each network address, or the loopback address when there is
     /// none (the page then opens on this machine only).
     pub fn links(&self) -> Vec<String> {
+        if let Some(origin) = &self.public_origin {
+            return vec![format!("{origin}{}", df_playground::path::PLAY)];
+        }
         if self.addresses.is_empty() {
             return vec![phone_page_link(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port)];
         }
@@ -95,6 +101,15 @@ impl PlayerListener {
             .iter()
             .map(|address| phone_page_link(*address, self.port))
             .collect()
+    }
+
+    /// This listener as the table at `public_origin` (`https://<session>.<table_domain>`): it
+    /// answers only requests whose `Host` is that origin's, and every link it announces and the
+    /// host writes (the join link and its QR code) is built from the origin, with no path prefix.
+    #[must_use]
+    pub fn with_public_origin(mut self, public_origin: &str) -> Self {
+        self.public_origin = Some(public_origin.to_owned());
+        self
     }
 
     /// The port this listener is bound to (the one asked for, or the free one chosen for port
@@ -105,6 +120,9 @@ impl PlayerListener {
 
     /// Who this listener answers.
     pub fn audience(&self) -> Audience {
+        if let Some(origin) = &self.public_origin {
+            return Audience::table(origin);
+        }
         Audience::Players {
             addresses: self.addresses.clone(),
             port: self.port,
@@ -181,6 +199,7 @@ pub async fn listen_on(address: SocketAddr) -> io::Result<PlayerListener> {
         port,
         addresses,
         missing_address,
+        public_origin: None,
     })
 }
 

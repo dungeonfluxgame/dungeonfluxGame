@@ -59,7 +59,10 @@ fn failure(error: &tokio_postgres::Error) -> DirectoryError {
     let code = error.code().map(tokio_postgres::error::SqlState::code);
     df_observe::record_audit_line(
         "hosted.table_placement_failed",
-        format!("PLACEMENT directory_failed sqlstate={}", code.unwrap_or("connection")),
+        format!(
+            "PLACEMENT directory_failed sqlstate={}",
+            code.unwrap_or("connection")
+        ),
     );
     match code {
         Some("DF010") => DirectoryError::StalePlacer,
@@ -208,7 +211,6 @@ impl ReleaseCause {
             Self::Failed(cause) => cause.key(),
         }
     }
-
 }
 
 impl TryFrom<&str> for ReleaseCause {
@@ -598,10 +600,10 @@ fn entry(row: &Row) -> Result<Entry> {
         ("queued", None, None) => Ok(Entry::Queued {
             position: u32::try_from(position).map_err(|_| DirectoryError::Unexpected)?,
         }),
-        ("placed", None, Some(placement)) => {
-            Ok(Entry::Placed(id16(placement, placement_of)?))
+        ("placed", None, Some(placement)) => Ok(Entry::Placed(id16(placement, placement_of)?)),
+        ("refused", Some(cause), None) => {
+            Ok(Entry::Refused(EnterRefusal::try_from(cause.as_str())?))
         }
-        ("refused", Some(cause), None) => Ok(Entry::Refused(EnterRefusal::try_from(cause.as_str())?)),
         _ => Err(DirectoryError::Unexpected),
     }
 }
@@ -620,14 +622,15 @@ impl TablePlacementDirectory {
         transport: &PostgresTransport,
         role: Option<&str>,
     ) -> std::result::Result<Self, DirectoryError> {
-        let connection = Connection::open(config, transport)
-            .await
-            .map_err(|error| match error {
-                DatabaseError::Query(cause) => failure(&cause),
-                DatabaseError::Connect | DatabaseError::Migration { .. } => {
-                    DirectoryError::Unavailable
-                }
-            })?;
+        let connection =
+            Connection::open(config, transport)
+                .await
+                .map_err(|error| match error {
+                    DatabaseError::Query(cause) => failure(&cause),
+                    DatabaseError::Connect | DatabaseError::Migration { .. } => {
+                        DirectoryError::Unavailable
+                    }
+                })?;
         if let Some(role) = role {
             if !role
                 .bytes()
@@ -655,7 +658,10 @@ impl TablePlacementDirectory {
             .query(sql, params)
             .await
             .map_err(|error| failure(&error))?;
-        transaction.commit().await.map_err(|error| failure(&error))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| failure(&error))?;
         Ok(rows)
     }
 
@@ -672,7 +678,10 @@ impl TablePlacementDirectory {
     ) -> Result<Option<(PlacerEpoch, u32)>> {
         let lease = secs(lease)?;
         let Some(row) = self
-            .one("SELECT * FROM df_runtime.table_takeover($1, $2)", &[&holder, &lease])
+            .one(
+                "SELECT * FROM df_runtime.table_takeover($1, $2)",
+                &[&holder, &lease],
+            )
             .await?
         else {
             return Ok(None);
@@ -688,7 +697,10 @@ impl TablePlacementDirectory {
     pub async fn renew_placer(&self, epoch: PlacerEpoch, lease: Duration) -> Result<bool> {
         let lease = secs(lease)?;
         let row = self
-            .one("SELECT df_runtime.table_placer_renew($1, $2) AS ok", &[&epoch.0, &lease])
+            .one(
+                "SELECT df_runtime.table_placer_renew($1, $2) AS ok",
+                &[&epoch.0, &lease],
+            )
             .await?;
         row.map_or(Ok(false), |row| get(&row, "ok"))
     }
@@ -772,7 +784,10 @@ impl TablePlacementDirectory {
     ) -> Result<Option<Entry>> {
         self.one(
             "SELECT * FROM df_runtime.table_operation($1, $2)",
-            &[&session.as_bytes().as_slice(), &operation.as_bytes().as_slice()],
+            &[
+                &session.as_bytes().as_slice(),
+                &operation.as_bytes().as_slice(),
+            ],
         )
         .await?
         .map(|row| entry(&row))
@@ -780,7 +795,11 @@ impl TablePlacementDirectory {
     }
 
     /// Promotes the first placeable queue entry into the lowest free slot, or `None`.
-    pub async fn place(&self, epoch: PlacerEpoch, request: &PlaceRequest) -> Result<Option<Placed>> {
+    pub async fn place(
+        &self,
+        epoch: PlacerEpoch,
+        request: &PlaceRequest,
+    ) -> Result<Option<Placed>> {
         let max_slots = i32::try_from(request.max_slots).map_err(|_| DirectoryError::Invalid)?;
         let (base, control) = (
             i32::from(request.base_port),
@@ -849,7 +868,13 @@ impl TablePlacementDirectory {
         let Some(row) = self
             .one(
                 "SELECT * FROM df_runtime.table_claim($1, $2, $3, $4, $5)",
-                &[&epoch.0, &placement.as_bytes().as_slice(), &token, &lease, &reconstruction],
+                &[
+                    &epoch.0,
+                    &placement.as_bytes().as_slice(),
+                    &token,
+                    &lease,
+                    &reconstruction,
+                ],
             )
             .await?
         else {
@@ -914,7 +939,12 @@ impl TablePlacementDirectory {
         let row = self
             .one(
                 "SELECT df_runtime.table_observe($1, $2, $3, $4) AS seen",
-                &[&epoch.0, &placement.as_bytes().as_slice(), &invocation, &heartbeat],
+                &[
+                    &epoch.0,
+                    &placement.as_bytes().as_slice(),
+                    &invocation,
+                    &heartbeat,
+                ],
             )
             .await?
             .ok_or(DirectoryError::Unexpected)?;
@@ -1042,6 +1072,24 @@ impl TablePlacementDirectory {
         get(&row, "released")
     }
 
+    /// The runtime's one money move: `reconstructing` to `frozen` for the owner of this placement,
+    /// when the reconstruction deadline passed. False when the owner is not reconstructing.
+    pub async fn freeze_money(
+        &self,
+        epoch: PlacerEpoch,
+        placement: PlacementId,
+        token: &str,
+    ) -> Result<bool> {
+        let row = self
+            .one(
+                "SELECT df_runtime.table_reconstruction_deadline($1, $2, $3) AS frozen",
+                &[&epoch.0, &placement.as_bytes().as_slice(), &token],
+            )
+            .await?
+            .ok_or(DirectoryError::Unexpected)?;
+        get(&row, "frozen")
+    }
+
     /// Rows whose owner lease lapsed while they are not released.
     pub async fn expired(&self, epoch: PlacerEpoch) -> Result<Vec<Expired>> {
         self.rows("SELECT * FROM df_runtime.table_expired($1)", &[&epoch.0])
@@ -1141,7 +1189,13 @@ impl TablePlacementDirectory {
         let row = self
             .one(
                 "SELECT df_runtime.table_funding_result($1, $2, $3, $4, $5) AS result",
-                &[&epoch.0, &session.as_bytes().as_slice(), &seq, &answer, &refusal],
+                &[
+                    &epoch.0,
+                    &session.as_bytes().as_slice(),
+                    &seq,
+                    &answer,
+                    &refusal,
+                ],
             )
             .await?
             .ok_or(DirectoryError::Unexpected)?;
@@ -1201,9 +1255,9 @@ impl TablePlacementDirectory {
                 attempt,
                 roster: members(get::<Vec<Vec<u8>>>(&row, "out_roster")?)?,
             }),
-            ("refused", Some(reason), _) => {
-                Ok(StartAnswer::Refused(StartRefusal::try_from(reason.as_str())?))
-            }
+            ("refused", Some(reason), _) => Ok(StartAnswer::Refused(StartRefusal::try_from(
+                reason.as_str(),
+            )?)),
             _ => Err(DirectoryError::Unexpected),
         }
     }
@@ -1230,7 +1284,10 @@ impl TablePlacementDirectory {
             .await?
             .ok_or(DirectoryError::Unexpected)?;
         let reason: Option<String> = get(&row, "out_reason")?;
-        match (get::<String>(&row, "out_result")?.as_str(), reason.as_deref()) {
+        match (
+            get::<String>(&row, "out_result")?.as_str(),
+            reason.as_deref(),
+        ) {
             ("activated", None) => Ok(Activation::Activated),
             ("replayed", None) => Ok(Activation::Replayed),
             ("refused", Some("not_granted")) => Ok(Activation::NotGranted),
@@ -1262,7 +1319,10 @@ impl TablePlacementDirectory {
             )
             .await?
             .ok_or(DirectoryError::Unexpected)?;
-        Ok(matches!(get::<String>(&row, "result")?.as_str(), "aborted" | "replayed"))
+        Ok(matches!(
+            get::<String>(&row, "result")?.as_str(),
+            "aborted" | "replayed"
+        ))
     }
 
     /// Checks a live Start decision against the party; aborts it when it no longer holds.
@@ -1295,7 +1355,12 @@ impl TablePlacementDirectory {
         let row = self
             .one(
                 "SELECT * FROM df_runtime.table_session_end($1, $2, $3, $4)",
-                &[&epoch.0, &session.as_bytes().as_slice(), &cause.key(), &placement],
+                &[
+                    &epoch.0,
+                    &session.as_bytes().as_slice(),
+                    &cause.key(),
+                    &placement,
+                ],
             )
             .await?
             .ok_or(DirectoryError::Unexpected)?;
@@ -1303,7 +1368,9 @@ impl TablePlacementDirectory {
         match (get::<String>(&row, "out_result")?.as_str(), reason) {
             ("ended", None) => Ok(EndAnswer::Ended),
             ("replayed", None) => Ok(EndAnswer::Replayed),
-            ("refused", Some(reason)) => Ok(EndAnswer::Refused(EndRefusal::try_from(reason.as_str())?)),
+            ("refused", Some(reason)) => {
+                Ok(EndAnswer::Refused(EndRefusal::try_from(reason.as_str())?))
+            }
             _ => Err(DirectoryError::Unexpected),
         }
     }
@@ -1320,12 +1387,22 @@ impl TablePlacementDirectory {
             &[&epoch.0, &session.as_bytes().as_slice(), &kind.key()],
         )
         .await?
-        .map(|row| Ok((get(&row, "out_link_generation")?, get(&row, "out_join_epoch")?)))
+        .map(|row| {
+            Ok((
+                get(&row, "out_link_generation")?,
+                get(&row, "out_join_epoch")?,
+            ))
+        })
         .transpose()
     }
 
     /// What the heartbeat said about phones (coalesced to a minute in the database).
-    pub async fn presence(&self, epoch: PlacerEpoch, session: SessionId, phones: bool) -> Result<()> {
+    pub async fn presence(
+        &self,
+        epoch: PlacerEpoch,
+        session: SessionId,
+        phones: bool,
+    ) -> Result<()> {
         self.rows(
             "SELECT df_runtime.table_presence($1, $2, $3)",
             &[&epoch.0, &session.as_bytes().as_slice(), &phones],
@@ -1353,7 +1430,9 @@ impl TablePlacementDirectory {
             let placement: Option<Vec<u8>> = get(row, "out_placement_id")?;
             Ok(Due {
                 session: id16(get(row, "out_session_id")?, session_of)?,
-                placement: placement.map(|bytes| id16(bytes, placement_of)).transpose()?,
+                placement: placement
+                    .map(|bytes| id16(bytes, placement_of))
+                    .transpose()?,
                 kind: DueKind::try_from(get::<String>(row, "out_kind")?.as_str())?,
             })
         })
@@ -1396,7 +1475,9 @@ impl TablePlacementDirectory {
         let decision: Option<String> = get(&row, "out_decision_state")?;
         let position: i32 = get(&row, "out_queue_position")?;
         Ok(Some(TableView {
-            placement: placement.map(|bytes| id16(bytes, placement_of)).transpose()?,
+            placement: placement
+                .map(|bytes| id16(bytes, placement_of))
+                .transpose()?,
             generation: generation
                 .map(|value| u64::try_from(value).map_err(|_| DirectoryError::Unexpected))
                 .transpose()?,
@@ -1405,14 +1486,20 @@ impl TablePlacementDirectory {
                 None | Some("none") => None,
                 Some(key) => Some(Intent::try_from(key)?),
             },
-            desired: desired.as_deref().map(DesiredProcess::try_from).transpose()?,
+            desired: desired
+                .as_deref()
+                .map(DesiredProcess::try_from)
+                .transpose()?,
             restart_pending: get::<Option<bool>>(&row, "out_restart_pending")?.unwrap_or(false),
             release_cause: cause.as_deref().map(ReleaseCause::try_from).transpose()?,
             ended_outcome: outcome.as_deref().map(EndedOutcome::try_from).transpose()?,
             queue_position: u32::try_from(position).map_err(|_| DirectoryError::Unexpected)?,
             session_phase: get(&row, "out_session_phase")?,
             funding: funding.as_deref().map(FundingState::try_from).transpose()?,
-            decision: decision.as_deref().map(DecisionState::try_from).transpose()?,
+            decision: decision
+                .as_deref()
+                .map(DecisionState::try_from)
+                .transpose()?,
             decision_reason: get(&row, "out_decision_reason")?,
         }))
     }

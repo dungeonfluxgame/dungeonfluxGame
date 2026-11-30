@@ -357,10 +357,11 @@ fn variant_number(error: &PersonaError) -> usize {
         PersonaError::GuidanceUnwritable { .. } => 29,
         PersonaError::NameNotJudged => 30,
         PersonaError::NameTaken => 31,
+        PersonaError::ContentUnavailable { .. } => 32,
     }
 }
 
-const PERSONA_ERROR_VARIANTS: usize = 32;
+const PERSONA_ERROR_VARIANTS: usize = 33;
 
 fn every_persona_error() -> Vec<PersonaError> {
     use crate::io_cause::IoCause;
@@ -424,6 +425,9 @@ fn every_persona_error() -> Vec<PersonaError> {
         PersonaError::InvalidOperationKey,
         PersonaError::NameNotJudged,
         PersonaError::NameTaken,
+        PersonaError::ContentUnavailable {
+            cause: "bible_unreadable".to_owned(),
+        },
         PersonaError::InvalidModel {
             cause: ModelCause::TooManyModels,
         },

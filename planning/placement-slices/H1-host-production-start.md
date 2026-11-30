@@ -38,7 +38,7 @@ asked; that is H2's change, listed under gaps.)
    frame and origin refusals 64 (65 for a missing text key), bind 68, and `ServeError::Placed` returns it. The engine/store exits
    66, 67, 69, 70, 73 already match `StartExit`'s codes (`ServeError::exit_code`); 71 and 72 are runner S5's (catalog, packs).
    The frame refusals never carry any part of the frame (T0's `DescriptorError`).
-3. **Custody refusal has no `StartExit`.** T0 froze ten codes and none is "custody". It exits **1**, which `hosted-placement.md`
+3. **Custody refusal has no `StartExit`.** (Superseded in round 1 below: it is now `StartExit::CustodyRefused`, 74.) T0 froze ten codes and none is "custody". It exits **1**, which `hosted-placement.md`
    2.4 reads as `ExitedEarly` (consumes restart budget; correct, since rebuilding the frame cannot fix the machine), and the
    cause (`swap`, `core_pattern`, `core_limit`, `coredump_storage`, `coredump_process_size`) is in the last stderr line. A distinct
    code is a coordinated T0 change (`StartExit::CustodyRefused`, 74); proposed, not made.
@@ -92,7 +92,7 @@ asked; that is H2's change, listed under gaps.)
 | `ready` waits on runner S5 (typed, not faked) | `control_status::the_host_is_never_ready_until_the_runner_composes_it` (no phase is ready, none terminal; engine false) |
 
 The production-profile tests run with
-`cargo test -p df-table-host --no-default-features --features unowned-world --test placed_start`.
+`cargo test -p df-table-host --no-default-features --test placed_start`.
 
 ## Gaps, for the coordinator
 
@@ -108,3 +108,40 @@ The production-profile tests run with
   three test binaries that each use part of it.
 - **First stdin on Windows**: `tokio::io::stdin` reads on a blocking thread; a timed-out read leaves that thread until the process
   exits (it exits at once with 64).
+
+## Round 1 (Sol: 2 blockers, 7 majors, 1 minor)
+
+- **NoWorldOwner blocker.** Resolved by F2: the startup refusal and the `unowned-world` feature are gone; a production host starts not
+  ready and refuses world writes until S5. The H1 tests no longer need the feature
+  (`cargo test -p df-table-host --no-default-features --test placed_start`).
+- **Custody passed on missing evidence.** The check now fails closed on: an empty `/proc/swaps`; any error listing the coredump
+  drop-in directory or reading a drop-in or the main file (only "not found" is no evidence against, since both are optional); and
+  adds the unit's own `MemorySwapMax=0` (`memory.swap.max` of the `0::` cgroup in `/proc/self/cgroup`, which must be found, not the
+  root group, free of `..`, and read `0`). Tests: `custody_tests::{an_empty_swap_listing_is_no_evidence,
+  the_unit_must_have_a_swap_limit_of_zero_and_the_evidence_must_be_found,
+  a_drop_in_directory_or_file_that_cannot_be_read_refuses, a_missing_main_file_is_fine_when_a_drop_in_says_what_is_needed}`.
+- **The stdin deadline bounded the future, not the process.** Stdin is now read on a thread of its own into wiped 16 KiB chunks
+  (larger than the standard library's stdin buffer, so no unwiped copy is left there), and `main` leaves a failed placed start with
+  `std::process::exit(code)` instead of returning into a runtime that waits for the read. Tests (the real binary, a held-open pipe):
+  `placed_process::{a_pipe_the_placer_holds_open_does_not_hold_the_host_past_the_deadline, a_frame_for_another_placement_ends_the_process_with_its_typed_exit_at_once}`.
+- **Control authentication used an empty body.** The handler reads the real body (at most 4 KiB, within 5 s) before verifying, so
+  the MAC covers the digest of what was sent (`control_status::the_mac_covers_the_body_the_request_carries`; 413 over the bound).
+- **`PlacedOptions` was constructible by anyone.** Its fields are private; `PlacedOptions::new` carries the loopback checks and
+  the accessors read it (`options_tests::placed_options_cannot_be_made_with_addresses_the_command_line_would_refuse`).
+- **A lost control listener was silent.** `serve_players_only` also waits on the control task; if it ends, the players are stopped at
+  once, `PLACEMENT control_lost` is recorded and the host exits 68 (`PlacedError::ControlLost`)
+  (`serve_tests::a_control_listener_that_stops_stops_the_host_with_its_typed_exit`).
+- **The canary test could pass over an unreadable file.** The store scan panics on any unreadable directory or file and asserts the
+  surfaces it inspects were read: the start record and its trace id in the store's records, the announce lines, the status body and
+  a store file with bytes.
+- **Index.** Complete for the H1 members Sol listed, plus H2's.
+- **Startup tracing.** The start span is begun with `df_observe::begin` from the descriptor's `trace_parent` (`descriptor::start_context`)
+  and the start line carries `trace=<trace id>` (`descriptor::trace_id_of`), so the host's records join the portal's trace even
+  before the host installs a tracer bridge.
+- **Custody exit.** `StartExit::CustodyRefused` (74) in `df-campaign` `table_link/status.rs`, with its test and index entry; the
+  CLI usage says 64 to 74.
+- **Marker.** `df-table build-profile` printed `production` for the test-only feature build; that feature is gone.
+
+Not done: Sol's wish for the canary to be proved on a release-eligible child process that exchanges calls with an outbound callback
+fake. The host has no outbound portal client until L1/A1/S5; the child-process tests above cover the stdin and exit behaviour, and
+the in-process canary test covers what the started host writes.

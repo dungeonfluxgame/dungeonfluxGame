@@ -127,7 +127,7 @@ impl WorldContext {
 
 /// The bible's context at keeper level for every stall, for tools: the facts of the active place
 /// and the packs named by `pack_ids`. A pack the bible does not hold is left out.
-pub fn context_for(app: &AppState, pack_ids: &[String]) -> WorldContext {
+pub fn context_for(app: &AppState, pack_ids: &[String]) -> Result<WorldContext, WorldError> {
     context(app, pack_ids, None)
 }
 
@@ -135,11 +135,22 @@ pub fn context_for(app: &AppState, pack_ids: &[String]) -> WorldContext {
 /// all
 /// of it (ask, tiers, floor, haggle room), anyone else only what the stall posts, so a customer is
 /// never told the lowest price.
-pub fn context_for_viewer(app: &AppState, pack_ids: &[String], viewer_id: &str) -> WorldContext {
+pub fn context_for_viewer(
+    app: &AppState,
+    pack_ids: &[String],
+    viewer_id: &str,
+) -> Result<WorldContext, WorldError> {
     context(app, pack_ids, Some(viewer_id))
 }
 
-fn context(app: &AppState, pack_ids: &[String], viewer: Option<&str>) -> WorldContext {
+/// The bible's context for a prompt. A bible the content names that cannot be read or is not a
+/// bible is an error, never an empty context: the call that needed the world's facts does not run
+/// on incomplete ones. Another failure (no active place) leaves the context empty, and says so.
+fn context(
+    app: &AppState,
+    pack_ids: &[String],
+    viewer: Option<&str>,
+) -> Result<WorldContext, WorldError> {
     let home = store::world_directory(app);
     let context = (|| {
         let bible = store::read_bible(&home)?;
@@ -154,10 +165,17 @@ fn context(app: &AppState, pack_ids: &[String], viewer: Option<&str>) -> WorldCo
             .collect();
         Ok::<_, WorldError>(WorldContext { facts, voice_packs })
     })();
-    context.unwrap_or_else(|error| {
-        app.record_line(format!("WORLD context_unavailable error={}", error.key()));
-        WorldContext::empty()
-    })
+    match context {
+        Ok(context) => Ok(context),
+        Err(error @ (WorldError::BibleUnreadable { .. } | WorldError::BibleInvalid { .. })) => {
+            app.record_line(format!("WORLD context_unavailable error={}", error.key()));
+            Err(error)
+        }
+        Err(error) => {
+            app.record_line(format!("WORLD context_unavailable error={}", error.key()));
+            Ok(WorldContext::empty())
+        }
+    }
 }
 
 /// The voice packs the bible offers, for a model to choose a character's communities from: the id

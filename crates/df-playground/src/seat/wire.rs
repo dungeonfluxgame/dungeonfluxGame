@@ -13,6 +13,10 @@ use crate::look::wire::HeroPack;
 
 /// How many hexadecimal digits a seat key has: 256 random bits (REF-046).
 pub const SEAT_KEY_DIGITS: usize = 64;
+/// How far a phone shifts the time (milliseconds since the epoch) it makes an action's `said` at,
+/// above the random bits that keep two actions of one millisecond apart: the host reads the time
+/// back (`said >> SAID_TIME_SHIFT`) to tell an action older than anything it forgot.
+pub const SAID_TIME_SHIFT: u32 = 22;
 
 /// Whether `text` is a seat key as a phone makes one: `SEAT_KEY_DIGITS` lowercase hexadecimal
 /// digits.

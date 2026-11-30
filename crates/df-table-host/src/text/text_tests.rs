@@ -363,7 +363,7 @@ fn building_a_runtime_writes_its_backend_profile_and_the_variable_it_misses() {
     TextRuntime::new(BackendChoice::Codex(None), Arc::clone(&record));
     let route = super::responses_text::ResponsesRoute {
         model: "gpt-6-luna".to_owned(),
-        key: "sk-test-never-logged".to_owned(),
+        key: "sk-test-never-logged".to_owned().into(),
     };
     TextRuntime::new(BackendChoice::Responses(Some(route)), record);
 
@@ -386,7 +386,7 @@ fn the_status_names_the_backend_and_never_its_key() {
     let silent: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_line: String| {});
     let route = super::responses_text::ResponsesRoute {
         model: "gpt-6-luna".to_owned(),
-        key: "sk-test-never-shown".to_owned(),
+        key: "sk-test-never-shown".to_owned().into(),
     };
     let configured = TextRuntime::new(BackendChoice::Responses(Some(route)), Arc::clone(&silent));
     let status = configured.status();
@@ -548,7 +548,7 @@ fn the_responses_exchange_is_named_for_its_provider_line() {
 fn responses_runtime() -> TextRuntime {
     let route = super::responses_text::ResponsesRoute {
         model: "gpt-6-luna".to_owned(),
-        key: "sk-test-never-shown".to_owned(),
+        key: "sk-test-never-shown".to_owned().into(),
     };
     TextRuntime::new(
         BackendChoice::Responses(Some(route)),

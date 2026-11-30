@@ -15,8 +15,14 @@ Max processes             63704                63704                processes\n"
 const CONF_NONE: &str = "[Coredump]\nStorage=none\nProcessSizeMax=0\n";
 
 /// Writes a machine that passes every fact, under `root`.
-fn hardened(root: &Path) -> CustodyPaths {
+pub(crate) fn hardened(root: &Path) -> CustodyPaths {
     let paths = CustodyPaths::under(root);
+    fs::write(&paths.cgroup_membership, "0::/system.slice/df-table.service
+").expect("cgroup");
+    let unit = paths.cgroup_root.join("system.slice/df-table.service");
+    fs::create_dir_all(&unit).expect("the control group");
+    fs::write(unit.join("memory.swap.max"), "0
+").expect("swap limit");
     fs::write(&paths.swaps, SWAPS_EMPTY).expect("swaps");
     fs::write(&paths.core_pattern, "|/bin/false\n").expect("core pattern");
     fs::write(&paths.limits, LIMITS_ZERO).expect("limits");
@@ -154,4 +160,81 @@ fn a_refusal_names_the_fact_and_never_a_value() {
     let text = format!("{error} {error:?}");
     assert!(text.contains("core_pattern"));
     assert!(!text.contains("secret-handler"));
+}
+
+#[test]
+fn an_empty_swap_listing_is_no_evidence() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let paths = hardened(directory.path());
+    for text in ["", "
+
+"] {
+        fs::write(&paths.swaps, text).expect("a listing");
+        assert_eq!(refused(&paths), Some(CustodyCause::Swap), "{text:?}");
+    }
+}
+
+#[test]
+fn the_unit_must_have_a_swap_limit_of_zero_and_the_evidence_must_be_found() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let paths = hardened(directory.path());
+    let limit = paths
+        .cgroup_root
+        .join("system.slice/df-table.service/memory.swap.max");
+    // Another limit.
+    for text in ["max
+", "1048576
+", ""] {
+        fs::write(&limit, text).expect("a limit");
+        assert_eq!(refused(&paths), Some(CustodyCause::SwapLimit), "{text:?}");
+    }
+    // No limit file, no control group line, the root group, or a group that climbs out.
+    fs::remove_file(&limit).expect("removes it");
+    assert_eq!(refused(&paths), Some(CustodyCause::SwapLimit));
+    fs::write(&limit, "0
+").expect("a limit");
+    assert_eq!(refused(&paths), None);
+    for membership in ["", "1:name=systemd:/x
+", "0::/
+", "0::/../../etc
+", "0::
+"] {
+        fs::write(&paths.cgroup_membership, membership).expect("membership");
+        assert_eq!(
+            refused(&paths),
+            Some(CustodyCause::SwapLimit),
+            "{membership:?}"
+        );
+    }
+}
+
+#[test]
+fn a_drop_in_directory_or_file_that_cannot_be_read_refuses() {
+    // The drop-in directory is not a directory: listing it fails, which is not "no drop-ins".
+    let directory = tempfile::tempdir().expect("a directory");
+    let paths = hardened(directory.path());
+    fs::write(&paths.coredump_drop_ins, "not a directory").expect("a file");
+    assert_eq!(refused(&paths), Some(CustodyCause::CoredumpStorage));
+    // A drop-in that is a directory: reading it fails.
+    let directory = tempfile::tempdir().expect("a directory");
+    let paths = hardened(directory.path());
+    fs::create_dir_all(paths.coredump_drop_ins.join("10-unreadable.conf")).expect("a directory");
+    assert_eq!(refused(&paths), Some(CustodyCause::CoredumpStorage));
+    // A main file that is a directory refuses too, though the drop-ins would have supplied both.
+    let directory = tempfile::tempdir().expect("a directory");
+    let paths = hardened(directory.path());
+    fs::remove_file(&paths.coredump_conf).expect("removes it");
+    fs::create_dir(&paths.coredump_conf).expect("a directory in its place");
+    assert_eq!(refused(&paths), Some(CustodyCause::CoredumpStorage));
+}
+
+#[test]
+fn a_missing_main_file_is_fine_when_a_drop_in_says_what_is_needed() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let paths = hardened(directory.path());
+    fs::remove_file(&paths.coredump_conf).expect("removes it");
+    assert_eq!(refused(&paths), Some(CustodyCause::CoredumpStorage));
+    fs::create_dir(&paths.coredump_drop_ins).expect("the directory");
+    fs::write(paths.coredump_drop_ins.join("10-none.conf"), CONF_NONE).expect("a drop-in");
+    assert_eq!(refused(&paths), None);
 }

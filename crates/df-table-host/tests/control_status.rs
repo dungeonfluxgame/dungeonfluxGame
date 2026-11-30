@@ -18,6 +18,7 @@ use df_table_host::custody::{CustodyMode, CustodyPaths};
 use df_table_host::descriptor::PlacedStart;
 use df_table_host::options::PlacedOptions;
 use df_table_host::player::StopSignals;
+use df_table_host::release::ReleaseSeal;
 use tokio::net::TcpListener;
 
 use self::placed_frame::{PortalFake, expected, frame};
@@ -43,17 +44,25 @@ impl Control {
 /// A control listener over a placed start, on clocks the test moves, with a nonce cache of
 /// `capacity`.
 async fn control(capacity: usize) -> Control {
-    let options = PlacedOptions {
-        expected: expected(),
-        bind: "127.0.0.1:0".parse().expect("an address"),
-        control: "127.0.0.1:0".parse().expect("an address"),
-        custody: CustodyMode::Preview,
-    };
+    let options = PlacedOptions::new(
+        expected(),
+        "127.0.0.1:0".parse().expect("an address"),
+        "127.0.0.1:0".parse().expect("an address"),
+        std::path::PathBuf::from("release.json"),
+        CustodyMode::Preview,
+    )
+    .expect("loopback addresses");
     let bytes = frame("http://127.0.0.1:7100");
     let start = PlacedStart::begin(&bytes[..], &options, CustodyPaths::system())
         .await
         .expect("the placed start");
-    let status = Arc::new(PlacedStatus::new(&start, "release-1".to_owned()));
+    let status = Arc::new(PlacedStatus::new(
+        &start,
+        ReleaseSeal {
+            revision: "release-1".to_owned(),
+            assets_digest: "a1".repeat(32),
+        },
+    ));
     let clock = FakeClock::at(NOW_S * 1_000);
     let monotonic = FakeMonotonicClock::new();
     let audit = Arc::new(Mutex::new(Vec::new()));
@@ -138,6 +147,7 @@ async fn every_unauthenticated_request_is_refused_and_recorded_without_its_value
     let other = PortalFake {
         port: portal.port,
         key: ControlKey::from_bytes([9; 32]),
+        host: None,
     };
     let forged = other.sign("GET", STATUS_PATH, NOW_S, 2);
     assert_eq!(portal.send("GET", STATUS_PATH, Some(&forged)).await.0, 401);
@@ -251,4 +261,54 @@ async fn a_full_nonce_cache_refuses_until_the_skew_window_passes_on_the_monotoni
     let third = portal.sign("GET", STATUS_PATH, NOW_S + 31, 3);
     assert_eq!(portal.send("GET", STATUS_PATH, Some(&third)).await.0, 200);
     assert_eq!(control.refusals(), ["CONTROL refused cause=cache_full"]);
+}
+
+#[tokio::test]
+async fn the_mac_covers_the_body_the_request_carries() {
+    let control = control(64).await;
+    let portal = &control.portal;
+    let body = b"{\"intent\":\"end\"}";
+    // Signed for the body that is sent: authenticated (then refused by method, status takes a GET).
+    let signed = portal.sign_body("POST", STATUS_PATH, body, NOW_S, 1);
+    assert_eq!(
+        portal
+            .send_with_body("POST", STATUS_PATH, Some(&signed), body)
+            .await
+            .0,
+        405
+    );
+    // Signed for another body, or for none: refused as a bad MAC.
+    let other = portal.sign_body("POST", STATUS_PATH, b"{}", NOW_S, 2);
+    assert_eq!(
+        portal
+            .send_with_body("POST", STATUS_PATH, Some(&other), body)
+            .await
+            .0,
+        401
+    );
+    let bodiless = portal.sign("GET", STATUS_PATH, NOW_S, 3);
+    assert_eq!(
+        portal
+            .send_with_body("GET", STATUS_PATH, Some(&bodiless), body)
+            .await
+            .0,
+        401
+    );
+    assert_eq!(
+        control.refusals(),
+        [
+            "CONTROL refused cause=bad_mac",
+            "CONTROL refused cause=bad_mac"
+        ]
+    );
+    // A body over the bound is refused without being judged.
+    let big = vec![b'x'; df_table_host::control::MAXIMUM_CONTROL_BODY_BYTES + 1];
+    let signed = portal.sign_body("POST", STATUS_PATH, &big, NOW_S, 4);
+    assert_eq!(
+        portal
+            .send_with_body("POST", STATUS_PATH, Some(&signed), &big)
+            .await
+            .0,
+        413
+    );
 }

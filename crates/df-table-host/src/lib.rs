@@ -60,6 +60,7 @@ pub mod command;
 pub(crate) mod command;
 pub mod control;
 pub mod creation;
+pub mod credentials;
 pub mod custody;
 #[cfg(feature = "dev-surfaces")]
 pub mod dev;
@@ -133,6 +134,7 @@ pub mod player;
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 pub mod playground;
+pub mod release;
 pub mod render;
 #[cfg(feature = "dev-surfaces")]
 pub mod repl;
@@ -186,6 +188,8 @@ mod command_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod contract_tests;
 #[cfg(test)]
+mod credentials_tests;
+#[cfg(test)]
 mod custody_tests;
 #[cfg(test)]
 mod descriptor_tests;
@@ -223,6 +227,8 @@ mod media_upload_tests;
 mod motion_command_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod options_tests;
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod owner_latency_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]

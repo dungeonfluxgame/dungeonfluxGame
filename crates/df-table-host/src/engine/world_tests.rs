@@ -374,11 +374,8 @@ async fn a_commit_whose_answer_was_lost_is_unconfirmed_and_the_same_operation_re
     });
     let book = rig.handle.world().clone();
     let key = OperationKey::new("op-1", "name", &"http", &"Mara").expect("a key");
-    let delta = WorldDelta::name("Mara").then(WorldDelta::operation(
-        key.id(),
-        key.request(),
-        serde_json::json!("done"),
-    ));
+    let delta =
+        WorldDelta::name("Mara").then(WorldDelta::operation(&key, serde_json::json!("done")));
 
     // The head moved and the answer never came: the owner ends, and the change is not "refused".
     let answered = committed(&book, delta).await;
@@ -397,7 +394,8 @@ async fn a_commit_whose_answer_was_lost_is_unconfirmed_and_the_same_operation_re
     );
     let store = Arc::clone(&rig.store);
     drop(rig);
-    let restarted = super::fixtures::story_rig_on(store).expect("the store opens over the head that moved");
+    let restarted =
+        super::fixtures::story_rig_on(store).expect("the store opens over the head that moved");
 
     let world = restarted.handle.world().snapshot();
     assert!(world.names.contains("Mara"), "the change was in the head");
@@ -422,11 +420,7 @@ fn a_receipt_the_window_dropped_is_expired_never_new_and_the_counter_stops_below
     for number in 0..=MAXIMUM_OPERATIONS {
         let key = key(&format!("op-{number}"));
         world
-            .apply(&WorldDelta::operation(
-                key.id(),
-                key.request(),
-                serde_json::json!(number),
-            ))
+            .apply(&WorldDelta::operation(&key, serde_json::json!(number)))
             .expect("applied");
     }
 
@@ -437,11 +431,7 @@ fn a_receipt_the_window_dropped_is_expired_never_new_and_the_counter_stops_below
     let again = key("op-0");
     assert!(
         world
-            .apply(&WorldDelta::operation(
-                again.id(),
-                again.request(),
-                serde_json::json!(0)
-            ))
+            .apply(&WorldDelta::operation(&again, serde_json::json!(0)))
             .is_err(),
         "an expired key is never recorded again"
     );
@@ -461,19 +451,63 @@ fn a_receipt_the_window_dropped_is_expired_never_new_and_the_counter_stops_below
         crate::world::document::AppliedOperation {
             seq: u64::MAX - 1,
             request: String::new(),
+            order: None,
             result: serde_json::json!(0),
         },
     );
     let last = key("last");
-    let refused = edge.apply(&WorldDelta::operation(
-        last.id(),
-        last.request(),
-        serde_json::json!(0),
-    ));
+    let refused = edge.apply(&WorldDelta::operation(&last, serde_json::json!(0)));
     assert_eq!(
         refused,
         Err(WorldRefusal::Full {
             part: crate::world::document::WorldPart::Operations
         })
     );
+}
+
+#[test]
+fn a_key_older_than_everything_the_world_forgot_is_expired_whether_or_not_its_digest_is_kept() {
+    use crate::world::document::{
+        MAXIMUM_OPERATIONS, OperationKey, Replay, WorldDelta, WorldDocument,
+    };
+    let ordered = |id: &str, order: u64| {
+        OperationKey::new(id, "pay", &"http", &id)
+            .expect("a key")
+            .ordered(order)
+    };
+    let mut world = WorldDocument::default();
+    for number in 0..=MAXIMUM_OPERATIONS as u64 {
+        let key = ordered(&format!("seat-1-said-{number}"), number + 10);
+        world
+            .apply(&WorldDelta::operation(&key, serde_json::json!(number)))
+            .expect("applied");
+    }
+    // The first receipt left the window, and the low-water mark stands at its order.
+    assert_eq!(world.evicted_through, 10);
+
+    // A key never seen, issued before it, can never run: no receipt and no digest need exist.
+    assert!(matches!(
+        world.replay(&ordered("seat-2-said-1", 5)),
+        Replay::Expired
+    ));
+    assert!(matches!(
+        world.replay(&ordered("seat-2-said-2", 10)),
+        Replay::Expired
+    ));
+    let older = ordered("seat-2-said-3", 9);
+    assert!(
+        world
+            .apply(&WorldDelta::operation(&older, serde_json::json!(0)))
+            .is_err(),
+        "an old key is not recorded either"
+    );
+    // A key issued after it is new, and a key in the window still answers its receipt.
+    assert!(matches!(
+        world.replay(&ordered("seat-2-said-4", 11)),
+        Replay::New
+    ));
+    assert!(matches!(
+        world.replay(&ordered("seat-1-said-5", 15)),
+        Replay::Done(_)
+    ));
 }

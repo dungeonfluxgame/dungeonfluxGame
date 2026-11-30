@@ -2,12 +2,12 @@
 //! dev routes, no phone-link page, no dev-only options, and it serves only a release client
 //! package. Its own test binary, because `run_serve` makes its log the process's audit sink. It
 //! compiles only without the `dev-surfaces` feature:
-//! `cargo test -p df-table-host --no-default-features --features unowned-world --test production_surface`.
+//! `cargo test -p df-table-host --no-default-features --test production_surface`.
 //!
 //! The client package here is a fixture (a manifest and stand-in script files): the release WASM
 //! needs `wasm-bindgen`, which these tests do not run. They check what the host serves of a
 //! package, not the compiled client's contents.
-#![cfg(all(not(feature = "dev-surfaces"), feature = "unowned-world"))]
+#![cfg(not(feature = "dev-surfaces"))]
 
 #[path = "support/host.rs"]
 mod host;
@@ -479,10 +479,17 @@ async fn the_phone_page_and_the_package_are_served_and_the_manifest_is_not() {
             .0,
         404
     );
-    // The page imports the script the manifest is checked for.
+    // The page's one script is the boot module, which imports the script the manifest is checked
+    // for; the page itself has no inline script.
     assert!(
-        page.contains(&format!("/playground/pkg/{}", PAGE_SCRIPT)),
-        "index.html imports the package's page script"
+        page.contains("src=\"/playground/boot.js\"") && !page.contains("import("),
+        "index.html loads the boot module and carries no script of its own"
+    );
+    let (status, boot) = answer_of(port, "GET", "/playground/boot.js").await;
+    assert_eq!(status, 200);
+    assert!(
+        boot.contains(&format!("/playground/pkg/{}", PAGE_SCRIPT)),
+        "the boot module imports the package's page script"
     );
     // What is served is what was verified at startup, not what is on disk now: the module, the
     // page, the stylesheet and a dice picture are replaced after the host booted.
@@ -674,14 +681,20 @@ async fn the_real_release_package_boots_and_its_files_are_served() {
     );
     let (status, page) = answer_of(port, "GET", "/play").await;
     assert_eq!(status, 200);
-    assert!(page.contains("/playground/pkg/df_playground.js"));
+    assert!(page.contains("/playground/boot.js"));
+    let (status, boot) = answer_of(port, "GET", "/playground/boot.js").await;
+    assert_eq!(status, 200);
+    assert!(boot.contains("/playground/pkg/df_playground.js"));
     for marker in [
         "Rebuild the client",
         "dev_surfaces",
         "development-only",
         "Development:",
     ] {
-        assert!(!page.contains(marker), "the shipped page mentions {marker}");
+        assert!(
+            !page.contains(marker) && !boot.contains(marker),
+            "the shipped page or boot module mentions {marker}"
+        );
     }
     assert!(
         !theme.to_lowercase().contains("toolbar")

@@ -45,6 +45,20 @@ impl Unsettled {
         sent
     }
 
+    /// The unsettled actions as the phone keeps them in its session storage, so a reload sends the
+    /// same `said` again and the host answers from its receipt instead of doing the action twice.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(&self.actions).unwrap_or_else(|_| "[]".to_owned())
+    }
+
+    /// The unsettled actions kept by [`Unsettled::to_json`]; what cannot be read is none (the
+    /// next tap then sends a new action).
+    pub fn from_json(text: &str) -> Self {
+        Self {
+            actions: serde_json::from_str(text).unwrap_or_default(),
+        }
+    }
+
     /// The host answered the action with the id `said` (done or refused): it is settled.
     pub fn settle(&mut self, said: u64) {
         self.actions.retain(|waiting| waiting.said() != said);

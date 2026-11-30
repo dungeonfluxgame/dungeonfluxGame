@@ -1858,6 +1858,8 @@ fn a_new_refund_with_its_own_id_gets_its_own_review_beside_the_payment_s_legacy_
             )),
             |snapshot| {
                 let mut event = absorbed_refund(snapshot, "legacy:pay_1");
+                event["event_id"] = json!(df_commerce::finance_ids::hex(&[0xe1; 16]));
+                event["entries"][0]["entry_id"] = json!(df_commerce::finance_ids::hex(&[0xe2; 16]));
                 event["entries"][0]["business_key"] = json!(df_commerce::finance_ids::hex(
                     &df_commerce::external_refund::booking_key("fake", "pay_1:re_9", 0)
                 ));

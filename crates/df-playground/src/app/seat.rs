@@ -37,13 +37,13 @@ use super::page::{redraw_part, render};
 use super::state::{ROOT_ID, log_error, with_app, with_app_mut};
 use crate::backoff::retry_delay_ms;
 use crate::dev_reply::ErrorTag;
-use crate::pages::wire::PagesErrorKind;
 use crate::dev_reply::Rejection;
 use crate::dom::{append, clear, element, js_message, text_element};
 use crate::draw_plan::Part;
 use crate::limits::{SEAT_POLL_MS, WORK_REQUEST_TIMEOUT_MS};
 use crate::lobby::model::room_code;
 use crate::net::{Call, CallError, NetError, call};
+use crate::pages::wire::PagesErrorKind;
 use crate::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
     PLAY_SEAT_ACTION, PLAY_SEAT_VIEW, query_value,
@@ -55,8 +55,8 @@ use crate::seat::screen::{
 };
 use crate::seat::wire::{
     CodeCheck, CodeTaken, HelloReply, HeroesReply, JoinRequest, JoinStatus, LobbyStep, RoomReply,
-    SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind, SeatErrorKind, SeatOutcome,
-    SeatView, hex_digits, is_seat_key,
+    SAID_TIME_SHIFT, SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind, SeatErrorKind,
+    SeatOutcome, SeatView, hex_digits, is_seat_key,
 };
 use crate::seat::{SeatEvent, SeatMachine, SeatPoll, SeatState, Unsettled};
 use crate::timeline::ErrorSource;
@@ -100,6 +100,52 @@ thread_local! {
     /// down, or answered unreadably): sending the same action again sends it with its `said` id,
     /// so the host does it once.
     static UNSETTLED: RefCell<Unsettled> = RefCell::new(Unsettled::default());
+    /// Whether the unsettled actions kept in the session storage were read yet (once a load).
+    static UNSETTLED_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Where a seat keeps its unsettled actions in the session storage: one entry for each seat, so a
+/// reload of the tab sends an action that was not answered with the `said` it had.
+fn unsettled_storage_key() -> Option<String> {
+    let key = seat_key()?;
+    Some(format!(
+        "df-phone-unsettled-{}",
+        key.chars().take(12).collect::<String>()
+    ))
+}
+
+/// Runs `change` on the unsettled actions, read from the session storage first on the first use
+/// of a load and written back after, so a reload never forgets an action whose answer was lost.
+fn with_unsettled<R>(change: impl FnOnce(&mut Unsettled) -> R) -> R {
+    let stored = unsettled_storage_key().and_then(|name| {
+        let storage = web_sys::window()?.session_storage().ok().flatten()?;
+        Some((name, storage))
+    });
+    UNSETTLED.with(|cell| {
+        let mut unsettled = cell.borrow_mut();
+        if !UNSETTLED_READ.get() {
+            // Only a load that has a seat reads them: until then there is nothing to name them by.
+            if let Some((name, storage)) = &stored {
+                UNSETTLED_READ.set(true);
+                if let Ok(Some(text)) = storage.get_item(name) {
+                    *unsettled = Unsettled::from_json(&text);
+                }
+            }
+        }
+        let result = change(&mut unsettled);
+        if let Some((name, storage)) = &stored
+            && let Err(error) = storage.set_item(name, &unsettled.to_json())
+        {
+            log_error(
+                ErrorSource::Asset,
+                &format!(
+                    "could not keep the unsettled actions in the session storage: {}",
+                    js_message(&error)
+                ),
+            );
+        }
+        result
+    })
 }
 
 /// A new seat key from the browser's cryptographic source.
@@ -622,7 +668,7 @@ pub(super) async fn act(
     action: SeatAction,
     timeout_ms: Option<u64>,
 ) -> Result<SeatOutcome, CallError<SeatActionErrorKind>> {
-    let action = UNSETTLED.with(|unsettled| unsettled.borrow_mut().take_up(&action, new_said_id()));
+    let action = with_unsettled(|unsettled| unsettled.take_up(&action, new_said_id()));
     let mut failures = 0_u32;
     loop {
         let request = Call::post(PLAY_SEAT_ACTION, &action);
@@ -633,7 +679,7 @@ pub(super) async fn act(
         let answer = seat_call::<SeatOutcome, SeatActionErrorKind>(request).await;
         if !answer_lost(&answer) {
             if settles(&answer) {
-                UNSETTLED.with(|unsettled| unsettled.borrow_mut().settle(action.said()));
+                with_unsettled(|unsettled| unsettled.settle(action.said()));
             }
             return answer;
         }
@@ -708,7 +754,11 @@ pub(super) fn outcome<T, K>(
 
 /// A new draft's `said` id: 64 random bits, so two drafts of one seat never share one.
 fn new_said_id() -> u64 {
-    (u64::from(super::random_bits()) << 32) | u64::from(super::random_bits())
+    // The time in the high bits, so the host can tell an old action from a new one; the rest is
+    // random, so two taps in one millisecond are two actions.
+    let now_ms = js_sys::Date::now() as u64;
+    let random = (u64::from(super::random_bits()) << 32) | u64::from(super::random_bits());
+    (now_ms << SAID_TIME_SHIFT) | (random & ((1 << SAID_TIME_SHIFT) - 1))
 }
 
 /// A seat refusal that came through another route (the look studio's): the machine follows it as

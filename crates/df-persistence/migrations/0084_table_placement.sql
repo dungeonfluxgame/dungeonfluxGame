@@ -247,6 +247,21 @@ BEGIN
     END IF;
 END $$;
 
+-- Whether the hosted play-history record (`hosted.session_start`, a hosted migration) exists and
+-- this definer may write it; a database without it (the persistence test harness) skips the record.
+CREATE FUNCTION df_runtime.table_has_start_record() RETURNS boolean
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog, df_runtime, pg_temp
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'hosted' AND c.relname = 'session_start') THEN
+        RETURN false;
+    END IF;
+    RETURN has_schema_privilege('hosted', 'USAGE')
+        AND has_table_privilege('hosted.session_start', 'INSERT');
+END $$;
+
 -- A span in seconds: at least one second and at most a week (the limits of the table config).
 CREATE FUNCTION df_runtime.table_require_span(p_seconds integer, p_label text) RETURNS void
 LANGUAGE plpgsql IMMUTABLE
@@ -1398,7 +1413,7 @@ BEGIN
      WHERE t.session_id = p_session_id AND t.phase = 'preparing';
     UPDATE campaigns.lobby_member l SET frozen_at_ms = NULL
      WHERE l.session_id = p_session_id AND l.member_id = ANY (v_decision.roster);
-    IF to_regclass('hosted.session_start') IS NOT NULL THEN
+    IF df_runtime.table_has_start_record() THEN
         EXECUTE 'DELETE FROM hosted.session_start WHERE session_id = $1' USING p_session_id;
     END IF;
     IF p_revert THEN
@@ -1622,7 +1637,7 @@ BEGIN
     UPDATE df_runtime.table_sessions t SET phase = 'preparing'
      WHERE t.session_id = p_session_id AND t.tenant_id = v_row.tenant_id;
     PERFORM df_runtime.table_append_command(p_session_id, 'open_run_funding', p_grant_id, NULL);
-    IF to_regclass('hosted.session_start') IS NOT NULL THEN
+    IF df_runtime.table_has_start_record() THEN
         SELECT array_agg(m.account_id ORDER BY m.account_id) INTO v_players
           FROM campaigns.campaign_member m WHERE m.member_id = ANY (v_roster);
         EXECUTE 'INSERT INTO hosted.session_start (session_id, campaign_id, started_at_ms, players) '
@@ -1830,13 +1845,13 @@ BEGIN
         RETURN;
     END IF;
     IF p_cause = 'cancel' THEN
-        IF v_phase <> 'lobby' THEN
-            RETURN QUERY SELECT 'refused'::text, 'not_lobby'::text;
-            RETURN;
-        END IF;
         IF EXISTS (SELECT 1 FROM df_runtime.table_start_decisions d
                     WHERE d.session_id = p_session_id AND d.state <> 'aborted') THEN
             RETURN QUERY SELECT 'refused'::text, 'start_in_progress'::text;
+            RETURN;
+        END IF;
+        IF v_phase <> 'lobby' THEN
+            RETURN QUERY SELECT 'refused'::text, 'not_lobby'::text;
             RETURN;
         END IF;
     END IF;
@@ -2084,7 +2099,7 @@ BEGIN
                AND p.proname NOT IN ('table_check_epoch', 'table_worker_id', 'table_can_manage',
                    'table_host_account', 'table_queue_position', 'table_intent_rank',
                    'table_funding_pending', 'table_append_command', 'table_resolve_queue',
-                   'table_fence_ok', 'table_party_valid', 'table_enter', 'table_release_row', 'table_require_span',
+                   'table_fence_ok', 'table_party_valid', 'table_enter', 'table_release_row', 'table_require_span', 'table_has_start_record',
                    'table_abort_internal', 'table_cutover_record')
         LOOP
             EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO df_table_placer', v_function.name);

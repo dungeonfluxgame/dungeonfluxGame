@@ -1,11 +1,11 @@
-"""Writes the release client's page: assets/playground/index.html for the shipped package.
+"""Writes the release client's boot module: assets/playground/boot.js for the shipped package.
 
-The page the development host serves has a block between the lines `// development-only begin`
+The boot module the development host serves has a block between the lines `// development-only begin`
 and `// development-only end` (the build instructions a developer gets when the client fails to
-load); the release page leaves it out. The loader the page imports is named by the build, from the
-file `wasm-bindgen` wrote, so the page ships that name and no other.
+load); the release module leaves it out. The loader the module imports is named by the build, from
+the file `wasm-bindgen` wrote, so the module ships that name and no other.
 
-Usage: py -3 development/release-page.py SOURCE.html OUTPUT.html SCRIPT_FILE_NAME
+Usage: py -3 development/release-page.py SOURCE.js OUTPUT.js SCRIPT_FILE_NAME
 """
 
 import re
@@ -18,7 +18,7 @@ MARKERS = ("development-only", "Rebuild the client", "dev_surfaces", "Developmen
 
 
 def release_page(text, script):
-    """The page without its development-only block and importing `script`."""
+    """The module without its development-only block and importing `script`."""
     lines = text.split("\n")
     kept = []
     skipping = False
@@ -33,14 +33,14 @@ def release_page(text, script):
         if not skipping:
             kept.append(line)
     if skipping:
-        sys.exit("the page has a development-only block that never ends")
+        sys.exit("the module has a development-only block that never ends")
     result = "\n".join(kept)
     if SOURCE_SCRIPT not in result:
-        sys.exit("the page does not import " + SOURCE_SCRIPT)
+        sys.exit("the module does not import " + SOURCE_SCRIPT)
     result = result.replace(SOURCE_SCRIPT, script)
     for marker in MARKERS:
         if marker in result:
-            sys.exit("the release page still mentions " + marker)
+            sys.exit("the release module still mentions " + marker)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+\.js", script):
         sys.exit("the script name is not a plain .js file name")
     return result

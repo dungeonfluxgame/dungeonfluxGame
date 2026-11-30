@@ -116,7 +116,7 @@ pub(crate) fn ingest_upload(
     file.sync_all().map_err(|error| AddError::File(error.into()))?;
     drop(file);
     publish(directory, &staged.path, &envelope.name, limits)?;
-    sync_directory(directory);
+    sync_directory(directory).map_err(|error| AddError::File(error.into()))?;
     staged.published = true;
     Ok(Added {
         name: envelope.name,
@@ -126,14 +126,18 @@ pub(crate) fn ingest_upload(
 
 /// Flushes the library's folder entry for a file just renamed into it, where the platform allows
 /// opening a folder (elsewhere the rename's own journalling is all there is).
-fn sync_directory(directory: &Path) {
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    // A folder that cannot be opened or flushed fails the add: a checkpoint that names the file
+    // must never outlive it.
     #[cfg(unix)]
-    if let Ok(folder) = File::open(directory) {
-        // A folder that cannot be flushed leaves the file as durable as the platform makes it.
-        let _ = folder.sync_all();
+    {
+        File::open(directory)?.sync_all()
     }
     #[cfg(not(unix))]
-    let _ = directory;
+    {
+        let _ = directory;
+        Ok(())
+    }
 }
 
 /// Renames the staged file to `name` if the library has room, under the write lock.

@@ -17,9 +17,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use serde::Serialize;
 
-use super::operations::{
-    change_keyed, get as get_owner, history, list, move_between, price, set,
-};
+use super::operations::{change_keyed, get as get_owner, history, list, move_between, price, set};
 use super::request::{
     AddRequest, BatchRequest, HistoryQuery, OwnerQuery, PayRequest, PriceRequest, TakeRequest,
     TillRequest, TransferRequest,
@@ -27,11 +25,11 @@ use super::request::{
 use super::request::{Changed, InventoryError, SetRequest};
 use super::screen::{self, ShowRequest, follow};
 use super::store::inventory_book;
-use crate::world::document::OperationKey;
 use super::{InventoryChange, InventoryItem, OwnerKind};
 use crate::blocking::run_blocking;
 use crate::dev_http::{parse_body, read_query, reply};
 use crate::state::AppState;
+use crate::world::document::OperationKey;
 
 /// The addresses of the inventory dev API.
 pub mod path {
@@ -139,7 +137,11 @@ async fn seed(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
         };
         let key = key_of("set", request.operation.as_deref(), &identity)?;
         let book = inventory_book(&app);
-        run_blocking(move || set(&book, Some(&key), request), InventoryError::Stopped).await
+        run_blocking(
+            move || set(&book, Some(&key), request),
+            InventoryError::Stopped,
+        )
+        .await
     }
     .await;
     // A repeat answered from the receipt changed nothing now, so nothing is recorded or redrawn.
@@ -324,7 +326,14 @@ async fn remove(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
                 count: request.count,
                 why: request.why,
             };
-            changing(&app, "remove", request.owner, vec![change], request.operation).await
+            changing(
+                &app,
+                "remove",
+                request.owner,
+                vec![change],
+                request.operation,
+            )
+            .await
         }
         Err(error) => answer::<Changed>(&app, "remove", Err(error.into())),
     }
@@ -338,7 +347,14 @@ async fn consume(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
                 count: request.count,
                 why: request.why,
             };
-            changing(&app, "consume", request.owner, vec![change], request.operation).await
+            changing(
+                &app,
+                "consume",
+                request.owner,
+                vec![change],
+                request.operation,
+            )
+            .await
         }
         Err(error) => answer::<Changed>(&app, "consume", Err(error.into())),
     }

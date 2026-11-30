@@ -191,6 +191,9 @@ async fn attach(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     answer(&app, "references", result)
 }
 
+/// Held while a gallery sheet is made (`compose`).
+static COMPOSING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
     let mut replayed = false;
     let result = async {
@@ -207,6 +210,11 @@ async fn compose(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {
             .map_err(|_| MemoryError::OperationRequired)?;
         let paths = paths(&app);
         let (media, book) = (paths.media.clone(), paths.memory.clone());
+        // One sheet is made at a time: the receipt is looked for, the sheet planned, its picture
+        // stored and its sidecar committed under this one lock, so an identical request that
+        // arrives meanwhile finds the winner's receipt and answers it, and a sheet that loses
+        // never takes away a picture another is about to name.
+        let _composing = COMPOSING.lock().await;
         // A repeat of a compose the world kept answers the same sheet, whatever the library or
         // the memories are now, and makes no other.
         let seen = book.clone();

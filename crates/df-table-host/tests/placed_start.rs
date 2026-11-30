@@ -1,11 +1,13 @@
 //! A placed production host, started the way the supervisor starts it: arguments for the
 //! placement, the descriptor on stdin, nothing else. The portal's side is the fake in
 //! `support/placed_frame.rs`. It compiles only without the `dev-surfaces` feature:
-//! `cargo test -p df-table-host --no-default-features --features unowned-world --test placed_start`.
-#![cfg(all(not(feature = "dev-surfaces"), feature = "unowned-world"))]
+//! `cargo test -p df-table-host --no-default-features --test placed_start`.
+#![cfg(not(feature = "dev-surfaces"))]
 
 #[path = "support/placed_frame.rs"]
 mod placed_frame;
+#[path = "support/release_file.rs"]
+mod release_file;
 mod support;
 
 use std::io::Cursor;
@@ -21,10 +23,14 @@ use df_table_host::options::{PlacedOptions, ServeOptions, parse_serve_options};
 use df_table_host::serve::{ServeError, run_placed_until, run_serve_until};
 
 use self::placed_frame::{PortalFake, canaries, expected, frame, frame_with};
-use self::support::{release_package_of, repository_playground};
+use df_campaign::table_link::descriptor::ProviderCapability;
+use self::release_file::release_file_for;
+use self::support::{VERSION, release_package_of, repository_playground};
 
 const WAIT: Duration = Duration::from_secs(30);
 const LOCAL_ORIGIN: &str = "http://127.0.0.1:7100";
+const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
+const TRACE_PARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
 type Announced = Arc<Mutex<Vec<String>>>;
 type Serving = tokio::task::JoinHandle<Result<(), ServeError>>;
@@ -38,15 +44,19 @@ fn options_for(
     let mut options = parse_serve_options(&[]).expect("the defaults parse");
     options.kind_directory = directory.join("no-kinds");
     options.playground_directory = repository_playground();
-    options.package_directory = package;
+    options.package_directory = package.clone();
     options.telemetry_root = Some(directory.join("telemetry"));
     options.echoes_lines = false;
-    options.placement = Some(PlacedOptions {
-        expected: expected(),
-        bind,
-        control,
-        custody: CustodyMode::Preview,
-    });
+    options.placement = Some(
+        PlacedOptions::new(
+            expected(),
+            bind,
+            control,
+            release_file_for(&package.join(VERSION), directory),
+            CustodyMode::Preview,
+        )
+        .expect("loopback addresses"),
+    );
     options
 }
 
@@ -104,23 +114,29 @@ fn now_s() -> u64 {
         .as_secs()
 }
 
-/// Whether any file under `root` holds `needle` in its bytes (the store's database, its journal
-/// and its spool included).
-fn files_hold(root: &Path, needle: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return false;
-    };
-    entries.filter_map(Result::ok).any(|entry| {
-        let path = entry.path();
+/// Every file under `root` with its bytes (the store's database, its journal and its spool
+/// included). A directory that cannot be listed or a file that cannot be read fails the test: a
+/// scan that skipped something proves nothing about it.
+fn files_under(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root).unwrap_or_else(|error| panic!("{root:?}: {error}")) {
+        let path = entry
+            .unwrap_or_else(|error| panic!("an entry of {root:?}: {error}"))
+            .path();
         if path.is_dir() {
-            return files_hold(&path, needle);
+            found.extend(files_under(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            found.push((path, bytes));
         }
-        std::fs::read(&path).is_ok_and(|bytes| {
-            bytes
-                .windows(needle.len())
-                .any(|window| window == needle.as_bytes())
-        })
-    })
+    }
+    found
+}
+
+fn holds(bytes: &[u8], needle: &str) -> bool {
+    bytes
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
 }
 
 /// Whether any committed record of the store under `root` holds `needle`.
@@ -153,7 +169,13 @@ async fn a_placed_host_starts_from_its_frame_reports_not_ready_and_leaks_no_cana
     let package = release_package_of(directory.path(), 8);
     let (stop, interrupt) = tokio::sync::oneshot::channel();
     let options = options_for(directory.path(), package, free(), free());
-    let (announced, serving) = start(options, frame(LOCAL_ORIGIN), interrupt);
+    let mut with_trace: serde_json::Value = serde_json::from_slice(&frame(LOCAL_ORIGIN)).expect("json");
+    with_trace["trace_parent"] = serde_json::json!(TRACE_PARENT);
+    let (announced, serving) = start(
+        options,
+        serde_json::to_vec(&with_trace).expect("json"),
+        interrupt,
+    );
     let player_port = announced_port(&announced, "phone page: http://").await;
     let control_port = announced_port(&announced, "listener role=control port=").await;
 
@@ -167,10 +189,24 @@ async fn a_placed_host_starts_from_its_frame_reports_not_ready_and_leaks_no_cana
     let report: StatusReport = serde_json::from_str(&body).expect("a status report");
     assert_eq!(report.generation, placed_frame::GENERATION);
     assert!(!report.engine, "the host is not ready until runner S5");
-    assert!(!report.revision.is_empty(), "the release the host runs");
+    assert_eq!(report.revision, "release-test-1", "the release.json's name");
+    assert_eq!(report.assets_digest.len(), 64, "the digest of the verified client");
+    // While the host runs it holds the descriptor's key and no other.
+    let text_key = df_table_host::credentials::key(ProviderCapability::Text).expect("the key");
+    assert_eq!(text_key.as_str(), placed_frame::PROVIDER_KEY_CANARY);
     // The player listener answers on the address `--bind` named, and the control port is not it.
-    let players = PortalFake::new(player_port);
+    // A request for the table's own origin is served; one for any other host is not.
+    let table_host = LOCAL_ORIGIN.trim_start_matches("http://");
+    let players = PortalFake::new(player_port).with_host(table_host);
     assert_eq!(players.send("GET", "/play", None).await.0, 200);
+    let elsewhere = PortalFake::new(player_port);
+    assert_ne!(elsewhere.send("GET", "/play", None).await.0, 200);
+    let foreign = PortalFake::new(player_port).with_host("evil.example");
+    assert_ne!(foreign.send("GET", "/play", None).await.0, 200);
+    // The boot module is served beside the page, from the verified package.
+    let (status, boot) = players.send("GET", "/playground/boot.js", None).await;
+    assert_eq!(status, 200);
+    assert!(boot.contains("/playground/pkg/df_playground.js"));
     assert_ne!(player_port, control_port);
     // No `/control` route is on the player listener, and no player route on the control one.
     assert_eq!(players.send("GET", "/control/status", None).await.0, 404);
@@ -187,15 +223,30 @@ async fn a_placed_host_starts_from_its_frame_reports_not_ready_and_leaks_no_cana
     // control listener answered, not the telemetry store (records and files).
     let lines = announced.lock().expect("the lock").join("\n");
     let root = directory.path().join("telemetry");
+    // Positive controls: every surface inspected below was read, and holds what it should.
     assert!(
         store_holds(&root, "PLACEMENT host_started"),
-        "the start is in the record, so the absence below is a real absence"
+        "the start is in the telemetry records"
+    );
+    assert!(
+        store_holds(&root, &format!("trace={TRACE_ID}")),
+        "the start joins the portal's trace"
+    );
+    assert!(lines.contains("listener role=control port="), "the announce lines");
+    assert!(body.contains("\"invocation_id\""), "the status body");
+    let files = files_under(&root);
+    assert!(
+        files.iter().any(|(_, bytes)| !bytes.is_empty()),
+        "the telemetry store has files with bytes: {} files",
+        files.len()
     );
     for canary in canaries() {
         assert!(!lines.contains(&canary), "announced: {canary}");
         assert!(!body.contains(&canary), "status: {canary}");
         assert!(!store_holds(&root, &canary), "store records: {canary}");
-        assert!(!files_hold(&root, &canary), "store files: {canary}");
+        for (path, bytes) in &files {
+            assert!(!holds(bytes, &canary), "{path:?} holds {canary}");
+        }
     }
 }
 
@@ -262,4 +313,86 @@ async fn a_placed_start_is_not_a_plain_start() {
     let options = options_for(directory.path(), package, free(), free());
     let ended = run_serve_until(options, |_| {}, std::future::pending()).await;
     assert_eq!(ended, Err(ServeError::Placed(PlacedError::PlacedEntry)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_is_not_its_release_exits_72_and_listens_nowhere() {
+    use df_table_host::descriptor::PackSource;
+    type Spoil = Box<dyn Fn(&Path, &Path)>;
+    let edit_release = |change: fn(&mut serde_json::Value)| -> Spoil {
+        Box::new(move |_package: &Path, release: &Path| {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(release).expect("release.json")).expect("json");
+            change(&mut value);
+            std::fs::write(release, serde_json::to_vec(&value).expect("json")).expect("written");
+        })
+    };
+    let cases: Vec<(&str, PackSource, Spoil)> = vec![
+        (
+            "no release.json",
+            PackSource::Release,
+            Box::new(|_, release| std::fs::remove_file(release).expect("removes it")),
+        ),
+        (
+            "a digest that is not the boot module's",
+            PackSource::Release,
+            edit_release(|value| value["entries"][0]["sha256"] = serde_json::json!("0".repeat(64))),
+        ),
+        (
+            "an assets digest that is not the entries'",
+            PackSource::Release,
+            edit_release(|value| value["assets_digest"] = serde_json::json!("1".repeat(64))),
+        ),
+        (
+            "an entry for a file nobody serves",
+            PackSource::Release,
+            edit_release(|value| {
+                let extra = value["entries"][0].clone();
+                value["entries"].as_array_mut().expect("entries").push(extra);
+            }),
+        ),
+        (
+            "a release.json that is not one",
+            PackSource::Release,
+            edit_release(|value| *value = serde_json::json!({"entries": "none"})),
+        ),
+        (
+            "a boot module changed after the build",
+            PackSource::Package,
+            Box::new(|package, _| {
+                std::fs::write(package.join("release-test/boot.js"), "changed").expect("changed")
+            }),
+        ),
+        (
+            "no package",
+            PackSource::Package,
+            Box::new(|package, _| {
+                std::fs::remove_file(package.join("release-test/manifest.json")).expect("removes it")
+            }),
+        ),
+    ];
+    for (what, source, spoil) in cases {
+        let directory = tempfile::TempDir::new().expect("a directory");
+        let package = release_package_of(directory.path(), 8);
+        let options = options_for(directory.path(), package.clone(), free(), free());
+        let release = directory.path().join("release.json");
+        spoil(&package, &release);
+        let (_stop, interrupt) = tokio::sync::oneshot::channel();
+        let (announced, serving) = start(options, frame(LOCAL_ORIGIN), interrupt);
+        let error = tokio::time::timeout(WAIT, serving)
+            .await
+            .expect("the host stops")
+            .expect("the task ends")
+            .expect_err(what);
+        assert_eq!(
+            error,
+            ServeError::Placed(PlacedError::PackInvalid(source)),
+            "{what}"
+        );
+        assert_eq!(error.exit_code(), 72, "{what}");
+        let lines = announced.lock().expect("the lock").join("
+");
+        assert!(!lines.contains("listener role="), "{what}: listened: {lines}");
+        assert!(!lines.is_empty(), "{what}: it said why");
+    }
 }

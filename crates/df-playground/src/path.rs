@@ -12,6 +12,9 @@ pub const CANVAS: &str = "/canvas.json";
 pub const REVISION: &str = "/playground/revision";
 /// The page's stylesheet (GET).
 pub const THEME: &str = "/playground/theme.css";
+/// The page's boot module (GET): the one script of the page, which imports the compiled client
+/// and starts it, so the page carries no inline script and loads under `script-src 'self'`.
+pub const BOOT: &str = "/playground/boot.js";
 /// The names of the fixture files (GET).
 pub const FIXTURE_LIST: &str = "/playground/fixtures.json";
 /// One fixture file, `NAME_PLACEHOLDER` standing for its file name (GET). `fixture_file` fills it.

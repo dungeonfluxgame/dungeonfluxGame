@@ -43,6 +43,8 @@ use crate::state::AppState;
 const INDEX_FILE: &str = "index.html";
 #[cfg(feature = "dev-surfaces")]
 const THEME_FILE: &str = "theme.css";
+#[cfg(feature = "dev-surfaces")]
+const BOOT_FILE: &str = "boot.js";
 /// The content manifest of the assets: which file is each piece of content, by id.
 const CONTENT_MANIFEST: &str = "content.json";
 
@@ -60,13 +62,13 @@ const DICE_CACHE_CONTROL: &str = "max-age=600";
 #[cfg(feature = "dev-surfaces")]
 const PACKAGE_EXTENSIONS: [&str; 2] = ["js", "wasm"];
 #[cfg(feature = "dev-surfaces")]
-const ASSET_EXTENSIONS: [&str; 2] = ["html", "css"];
+const ASSET_EXTENSIONS: [&str; 3] = ["html", "css", "js"];
 #[cfg(feature = "dev-surfaces")]
 const LAYOUT_EXTENSIONS: [&str; 1] = ["json"];
 #[cfg(not(feature = "dev-surfaces"))]
 mod served;
 #[cfg(not(feature = "dev-surfaces"))]
-pub(super) use self::served::{dice, fixture, package_file, page, theme};
+pub(super) use self::served::{boot, dice, fixture, package_file, page, theme};
 
 /// Where the playground's files are: the hand-written assets and the compiled package.
 #[derive(Debug, Clone)]
@@ -574,6 +576,11 @@ async fn asset(state: &AppState, kind: ServedFileKind, name: &'static str) -> Re
 #[cfg(feature = "dev-surfaces")]
 pub(super) async fn page(State(state): State<Arc<AppState>>) -> Response {
     asset(&state, ServedFileKind::Asset, INDEX_FILE).await
+}
+
+#[cfg(feature = "dev-surfaces")]
+pub(super) async fn boot(State(state): State<Arc<AppState>>) -> Response {
+    asset(&state, ServedFileKind::Asset, BOOT_FILE).await
 }
 
 #[cfg(feature = "dev-surfaces")]

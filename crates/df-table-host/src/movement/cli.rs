@@ -1075,11 +1075,10 @@ pub(super) async fn arrive(port: u16, plate: &str, design: &SceneDesign) -> Stri
     }
 }
 
-/// The names already given: the stored personas' and the names the campaign keeps
-/// (`world::names`, in the world document), each once; what cannot be read adds none.
+/// The names this campaign has taken (`world::names`: those it gave and those of the characters
+/// it has state for), each once; what cannot be read adds none. The assets library's other
+/// characters are not this campaign's, so their names are not asked for.
 async fn used_names(port: u16) -> Vec<String> {
-    let listed: Result<PersonaReply<Vec<PersonaSummary>>, DevError> =
-        get_json(port, persona_path::PERSONA).await;
     let given: Result<WorldReply<NamesGiven>, DevError> =
         get_json(port, world_path::WORLD_NAMES).await;
     let given = given
@@ -1087,13 +1086,8 @@ async fn used_names(port: u16) -> Vec<String> {
         .and_then(|reply| dev_client::reply_value(reply).ok())
         .map(|given| given.names)
         .unwrap_or_default();
-    let mut names: Vec<String> = listed
-        .ok()
-        .and_then(|reply| dev_client::reply_value(reply).ok())
-        .unwrap_or_default()
+    let mut names: Vec<String> = given
         .into_iter()
-        .map(|summary| summary.display_name)
-        .chain(given)
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .collect();

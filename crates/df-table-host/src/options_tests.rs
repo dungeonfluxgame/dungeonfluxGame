@@ -171,6 +171,8 @@ fn placed(extra: &[&str]) -> Vec<String> {
         "127.0.0.1:7100",
         "--control",
         "127.0.0.1:7101",
+        "--release",
+        "release.json",
     ];
     words.extend_from_slice(extra);
     strings(&words)
@@ -180,13 +182,13 @@ fn placed(extra: &[&str]) -> Vec<String> {
 fn a_placed_start_reads_its_placement_and_both_addresses() {
     let options = parse_serve_options(&placed(&[])).expect("parses");
     let placed = options.placement.expect("a placed start");
-    assert_eq!(placed.expected.generation, 7);
-    assert_eq!(placed.bind, "127.0.0.1:7100".parse().expect("an address"));
+    assert_eq!(placed.expected().generation, 7);
+    assert_eq!(placed.bind(), "127.0.0.1:7100".parse().expect("an address"));
     assert_eq!(
-        placed.control,
+        placed.control(),
         "127.0.0.1:7101".parse().expect("an address")
     );
-    assert_eq!(placed.custody, crate::custody::CustodyMode::Enforced);
+    assert_eq!(placed.custody(), crate::custody::CustodyMode::Enforced);
     assert_eq!(parse_serve_options(&[]).expect("parses").placement, None);
 }
 
@@ -203,6 +205,18 @@ fn a_placed_start_needs_all_three_and_the_stray_ones_are_refused() {
         ),
         (&["--bind", "127.0.0.1:1"][..], "--bind"),
         (&["--control", "127.0.0.1:1"][..], "--control"),
+        (&["--release", "r.json"][..], "--release"),
+        (
+            &[
+                "--expect-placement",
+                PLACEMENT,
+                "--bind",
+                "127.0.0.1:1",
+                "--control",
+                "127.0.0.1:2",
+            ][..],
+            "--release",
+        ),
         (&["--custody-checks", "preview"][..], "--custody-checks"),
     ] {
         assert_eq!(
@@ -227,6 +241,8 @@ fn a_placed_start_refuses_the_player_port_and_a_control_address_off_loopback() {
             "127.0.0.1:7100",
             "--control",
             "0.0.0.0:7101",
+            "--release",
+            "release.json",
         ])),
         Err(OptionError::NotLoopback("--control"))
     );
@@ -236,7 +252,7 @@ fn a_placed_start_refuses_the_player_port_and_a_control_address_off_loopback() {
 fn the_relaxed_custody_mode_is_for_a_loopback_bind_only() {
     let options = parse_serve_options(&placed(&["--custody-checks", "preview"])).expect("parses");
     assert_eq!(
-        options.placement.expect("placed").custody,
+        options.placement.expect("placed").custody(),
         crate::custody::CustodyMode::Preview
     );
     assert_eq!(
@@ -247,6 +263,8 @@ fn the_relaxed_custody_mode_is_for_a_loopback_bind_only() {
             "0.0.0.0:7100",
             "--control",
             "127.0.0.1:7101",
+            "--release",
+            "release.json",
             "--custody-checks",
             "preview",
         ])),
@@ -283,6 +301,7 @@ fn a_malformed_placement_or_address_is_named_and_a_missing_value_is_refused() {
         "--expect-placement",
         "--bind",
         "--control",
+        "--release",
         "--custody-checks",
     ] {
         assert_eq!(
@@ -290,4 +309,39 @@ fn a_malformed_placement_or_address_is_named_and_a_missing_value_is_refused() {
             Err(OptionError::MissingValue(option))
         );
     }
+}
+
+#[test]
+fn placed_options_cannot_be_made_with_addresses_the_command_line_would_refuse() {
+    use crate::custody::CustodyMode;
+    use crate::options::PlacedOptions;
+    let expected = parse_serve_options(&placed(&[]))
+        .expect("parses")
+        .placement
+        .expect("placed")
+        .expected()
+        .to_owned();
+    let address = |text: &str| text.parse().expect("an address");
+    let make = |bind: &str, control: &str, custody| {
+        PlacedOptions::new(
+            expected,
+            address(bind),
+            address(control),
+            PathBuf::from("release.json"),
+            custody,
+        )
+    };
+    assert!(make("127.0.0.1:1", "127.0.0.1:2", CustodyMode::Enforced).is_ok());
+    assert_eq!(
+        make("127.0.0.1:1", "0.0.0.0:2", CustodyMode::Enforced).err(),
+        Some(OptionError::NotLoopback("--control"))
+    );
+    assert!(make("[::1]:1", "[::1]:2", CustodyMode::Preview).is_ok());
+    assert_eq!(
+        make("0.0.0.0:1", "127.0.0.1:2", CustodyMode::Preview).err(),
+        Some(OptionError::NotLoopback(
+            "--bind with --custody-checks preview"
+        ))
+    );
+    assert!(make("0.0.0.0:1", "127.0.0.1:2", CustodyMode::Enforced).is_ok());
 }

@@ -34,7 +34,8 @@ async fn main() -> ExitCode {
                 return fail(&error.to_string());
             }
             // A placed start reads its descriptor from stdin; nothing else carries a key.
-            let served = if options.placement.is_some() {
+            let placed = options.placement.is_some();
+            let served = if placed {
                 run_placed(options, write_terminal_line).await
             } else {
                 run_serve(options, write_terminal_line).await
@@ -44,6 +45,11 @@ async fn main() -> ExitCode {
                 Err(error) => {
                     let code = error.exit_code();
                     fail(&error.to_string());
+                    // A placed start that failed leaves at once: its read of stdin cannot be
+                    // cancelled, and the runtime would wait for it, past the frame's deadline.
+                    if placed {
+                        std::process::exit(i32::from(code));
+                    }
                     ExitCode::from(code)
                 }
             }

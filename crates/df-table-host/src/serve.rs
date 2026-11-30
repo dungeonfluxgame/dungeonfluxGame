@@ -32,6 +32,8 @@ use tokio::sync::Notify;
 use crate::custody::CustodyPaths;
 #[cfg(not(feature = "dev-surfaces"))]
 use crate::descriptor::BindRole;
+#[cfg(not(feature = "dev-surfaces"))]
+use crate::descriptor::PackSource;
 use crate::descriptor::{PlacedError, PlacedStart};
 use crate::engine::commit::RestoreError;
 #[cfg(feature = "dev-surfaces")]
@@ -129,10 +131,6 @@ pub enum ServeError {
     /// The package carries a different SRD ruleset than the one this process already holds.
     #[cfg(not(feature = "dev-surfaces"))]
     RulesetConflict,
-    /// The production host has no durable world owner to compose yet: a host that cannot save the
-    /// world's changes must not serve play, so it does not start (exit 66).
-    #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
-    NoWorldOwner,
     /// A placed start (`--expect-placement`) did not pass its checks or could not bind: its typed
     /// exit is 64 to 73 (`descriptor`).
     Placed(PlacedError),
@@ -182,8 +180,6 @@ impl ServeError {
             },
             Self::Content(_) => 66,
             Self::Placed(error) => error.exit_code(),
-            #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
-            Self::NoWorldOwner => 66,
             _ => 1,
         }
     }
@@ -213,11 +209,6 @@ impl fmt::Display for ServeError {
             Self::TeardownIncomplete => write!(
                 formatter,
                 "the host could not confirm that every connection and seat action ended"
-            ),
-            #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
-            Self::NoWorldOwner => write!(
-                formatter,
-                "this host has no durable world owner yet, so it does not start: it could not keep                  the world's changes"
             ),
             #[cfg(not(feature = "dev-surfaces"))]
             Self::TelemetryRequired => write!(
@@ -312,7 +303,7 @@ pub async fn run_serve_until(
 /// and nothing is listened on before it, the custody check and its own checks have passed.
 /// Serves until interrupted like [`run_serve`].
 pub async fn run_placed(options: ServeOptions, announce: impl Fn(&str)) -> Result<(), ServeError> {
-    run_placed_until(options, tokio::io::stdin(), announce, stop_signal()).await
+    run_placed_until(options, crate::descriptor::stdin_pipe(), announce, stop_signal()).await
 }
 
 /// [`run_placed`] over any reader of the frame and any interrupt, for tests. A host built with the
@@ -351,12 +342,6 @@ async fn serve_started(
     // A development host never has a placed start (`run_placed_until` refuses it first).
     #[cfg(feature = "dev-surfaces")]
     let _ = placed;
-    // A production host with no durable world owner does not start: it would listen and refuse
-    // every change of the world, which hosted play cannot be admitted on.
-    #[cfg(all(not(feature = "dev-surfaces"), not(feature = "unowned-world")))]
-    if !cfg!(any(feature = "dev-surfaces", feature = "unowned-world")) {
-        return Err(ServeError::NoWorldOwner);
-    }
     // The fixture host the environment asks for is set up before any provider is composed.
     #[cfg(feature = "dev-surfaces")]
     crate::fixture_host::install().map_err(ServeError::Fixture)?;
@@ -380,11 +365,35 @@ async fn serve_started(
             .unwrap_or(Err(crate::playground::package::PackageError::Unreadable(
                 ErrorKind::Interrupted,
             )))
-            .map_err(ServeError::Package)?
     };
-    // The release the placed host reports itself as running.
+    // A placed host exits 72 for a package it refuses; any other host reports the package error.
     #[cfg(not(feature = "dev-surfaces"))]
-    let package_revision = verified_package.revision.clone();
+    let verified_package = match verified_package {
+        Ok(package) => package,
+        Err(error) if placed.is_some() => {
+            announce(&error.to_string());
+            return Err(ServeError::Placed(PlacedError::PackInvalid(
+                PackSource::Package,
+            )));
+        }
+        Err(error) => return Err(ServeError::Package(error)),
+    };
+    // A placed host serves the package only when it is the release `release.json` describes: the
+    // boot module, the loader and the module, each by the digest the loader computed.
+    #[cfg(not(feature = "dev-surfaces"))]
+    let release_seal = match (&placed, &options.placement) {
+        (Some(_), Some(placement)) => {
+            Some(sealed_release(placement.release(), &verified_package, &announce).await?)
+        }
+        _ => None,
+    };
+    // The provider keys are the descriptor's and nothing else, from here until the host stops.
+    #[cfg(not(feature = "dev-surfaces"))]
+    let _credentials_held = placed.as_ref().map(|start| {
+        crate::credentials::install(crate::credentials::HostCredentials::from_grant(
+            &start.descriptor.providers,
+        ))
+    });
     // The production host does not run without a durable telemetry store.
     #[cfg(not(feature = "dev-surfaces"))]
     if options.telemetry_root.is_none() {
@@ -481,10 +490,11 @@ async fn serve_started(
         }
     });
     state.record_line(shared_path_audit);
-    // A production host built for its own tests only (`unowned-world`) has no world owner; the
-    // release build refuses to start without one (above). Say so, so such a host is never silent
-    // about it: every change of the world is refused `unavailable`.
-    #[cfg(all(not(feature = "dev-surfaces"), feature = "unowned-world"))]
+    // The production host composes no world owner until the runner does (`planning/in-host-runner.md`
+    // A18, S5): it starts and stays not ready (`Readiness::AwaitingRunner`), so no play is
+    // admitted, and every change of the world is refused `unavailable` and nothing is kept in
+    // memory. Say so, so a host that cannot keep the world is never silent about it.
+    #[cfg(not(feature = "dev-surfaces"))]
     state.record_line(
         "WORLD owner none world_changes=refused reason=no_production_owner".to_owned(),
     );
@@ -523,6 +533,17 @@ async fn serve_started(
             stop_shared_path(shared_path, &announce).await;
             return Err(error);
         }
+    };
+    // A placed host answers, and writes every link, as the table's own origin.
+    #[cfg(not(feature = "dev-surfaces"))]
+    let listened = match &placed {
+        Some(start) => Listened {
+            players: listened
+                .players
+                .with_public_origin(&start.descriptor.public_origin),
+            control: listened.control,
+        },
+        None => listened,
     };
     // Bound: the ruleset is installed now. A process holds one: a package that carries another
     // than is installed is refused, never served under it.
@@ -628,7 +649,7 @@ async fn serve_started(
     let mut control_task = start_control(
         listened.control,
         placed,
-        package_revision,
+        release_seal,
         &state,
         crate::player::StopSignals {
             graceful: graceful_signal.clone(),
@@ -660,7 +681,20 @@ async fn serve_started(
     #[cfg(feature = "dev-surfaces")]
     let ended = serve_dev_listener(listener, state, &announce, interrupt).await;
     #[cfg(not(feature = "dev-surfaces"))]
-    let ended = serve_players_only(player_tasks, &graceful, &cut, &announce, interrupt).await;
+    let ended = serve_players_only(
+        player_tasks,
+        &graceful,
+        &cut,
+        &announce,
+        &mut control_task,
+        interrupt,
+    )
+    .await;
+    // A control listener that stopped under a serving host is on the record.
+    #[cfg(not(feature = "dev-surfaces"))]
+    if matches!(&ended, Err(ServeError::Placed(PlacedError::ControlLost))) {
+        echoing.record_line("PLACEMENT control_lost".to_owned());
+    }
     // Every producer of records stops, and is awaited, before the work and the telemetry are
     // settled: the lobby, the clock, the files watch and, in the dev profile, the player listener
     // (which has no stop signal there).
@@ -814,10 +848,10 @@ async fn listen_all(options: &ServeOptions) -> Result<Listened, ServeError> {
     };
     let bind_failed =
         |role, error: std::io::Error| ServeError::Placed(PlacedError::Bind(role, error.kind()));
-    let players = crate::player::listen_on(placed.bind)
+    let players = crate::player::listen_on(placed.bind())
         .await
         .map_err(|error| bind_failed(BindRole::Players, error))?;
-    let control = tokio::net::TcpListener::bind(placed.control)
+    let control = tokio::net::TcpListener::bind(placed.control())
         .await
         .map_err(|error| bind_failed(BindRole::Control, error))?;
     let port = control
@@ -830,13 +864,32 @@ async fn listen_all(options: &ServeOptions) -> Result<Listened, ServeError> {
     })
 }
 
+/// Reads `release.json` at `path` and checks the verified `package` against it. A refusal is
+/// announced (it names no digest) and is exit 72.
+#[cfg(not(feature = "dev-surfaces"))]
+async fn sealed_release(
+    path: &std::path::Path,
+    package: &crate::playground::package::VerifiedPackage,
+    announce: &impl Fn(&str),
+) -> Result<crate::release::ReleaseSeal, ServeError> {
+    let path = path.to_owned();
+    let read = tokio::task::spawn_blocking(move || crate::release::read(&path))
+        .await
+        .unwrap_or(Err(crate::release::ReleaseError::Unreadable(
+            ErrorKind::Interrupted,
+        )));
+    read.and_then(|release| release.verify(package))
+        .inspect_err(|error| announce(&error.to_string()))
+        .map_err(|_| ServeError::Placed(PlacedError::PackInvalid(PackSource::Release)))
+}
+
 /// Serves a placed host's control listener (`control`), and records that the host started. A plain
 /// host has none.
 #[cfg(not(feature = "dev-surfaces"))]
 fn start_control(
     listener: Option<(tokio::net::TcpListener, u16)>,
     placed: Option<PlacedStart>,
-    revision: String,
+    seal: Option<crate::release::ReleaseSeal>,
     state: &Arc<AppState>,
     stop: crate::player::StopSignals,
 ) -> Option<StopWhenDropped<std::io::Result<()>>> {
@@ -847,11 +900,20 @@ fn start_control(
     use crate::control::{AuditSink, ControlState, PlacedStatus};
 
     let ((listener, _), start) = listener.zip(placed)?;
-    let status = Arc::new(PlacedStatus::new(&start, revision));
+    let status = Arc::new(PlacedStatus::new(&start, seal?));
     let descriptor = &start.descriptor;
+    let mut span = df_observe::begin(
+        &crate::descriptor::start_context(descriptor),
+        crate::descriptor::START_SPAN,
+    );
+    let trace = descriptor
+        .trace_parent
+        .as_deref()
+        .and_then(crate::descriptor::trace_id_of)
+        .unwrap_or("none");
     state.record_line(format!(
         "PLACEMENT host_started placement={} generation={} session={} invocation={} custody={} \
-         readiness=awaiting_runner",
+         trace={trace} readiness=awaiting_runner",
         descriptor.placement_id.0.to_wire(),
         descriptor.generation,
         descriptor.session.0.to_wire(),
@@ -867,6 +929,7 @@ fn start_control(
         ControlNonceCache::default(),
         audit,
     ));
+    span.finish_unmeasured("started");
     Some(StopWhenDropped(tokio::spawn(crate::control::serve(
         listener, control, stop,
     ))))
@@ -906,7 +969,19 @@ async fn serve_dev_listener(
     }
 }
 
-/// Waits until interrupted, or until the player listener stops serving. On an interrupt it sets
+/// Completes when the control task ends, whatever it ends with (it never ends by itself), and
+/// forgets it: it is joined. Never completes for a host that has none.
+#[cfg(not(feature = "dev-surfaces"))]
+async fn control_ended(control: &mut Option<StopWhenDropped<std::io::Result<()>>>) {
+    let Some(task) = control.as_mut() else {
+        return std::future::pending().await;
+    };
+    let _ = (&mut task.0).await;
+    control.take();
+}
+
+/// Waits until interrupted, until the control listener stops, or until the player listener stops
+/// serving. On an interrupt it sets
 /// `graceful`, so the listener stops accepting and the requests in flight finish, and waits up to
 /// `SHUTDOWN_GRACE` for that. Connections still open then are cut (`cut`) and given
 /// `SHUTDOWN_CUT` to end, before the caller drains the telemetry.
@@ -916,6 +991,7 @@ async fn serve_players_only(
     graceful: &tokio::sync::watch::Sender<bool>,
     cut: &tokio::sync::watch::Sender<bool>,
     announce: &impl Fn(&str),
+    control: &mut Option<StopWhenDropped<std::io::Result<()>>>,
     interrupt: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> Result<(), ServeError> {
     // How the listener task ended: its own failure (it records why, `HOST player_listener_stopped`)
@@ -953,6 +1029,14 @@ async fn serve_players_only(
                 }
             }
             }
+        }
+        () = control_ended(control) => {
+            // The portal can no longer ask this host its status: it stops serving, at once.
+            announce("the control listener stopped; the host stops");
+            let _ = graceful.send(true);
+            let _ = cut.send(true);
+            player_tasks.0.stop().await;
+            Err(ServeError::Placed(PlacedError::ControlLost))
         }
         joined = &mut player_tasks.0.0 => match listener_ended(joined) {
             // A listener never ends cleanly unless asked to stop: one that did serves nobody.

@@ -7,6 +7,8 @@ use std::pin::Pin;
 use std::time::Duration;
 
 #[cfg(feature = "dev-surfaces")]
+use df_campaign::table_link::descriptor::ProviderCapability;
+#[cfg(feature = "dev-surfaces")]
 use df_playground::voice_wire::MissingSetting;
 use df_providers::MUSIC_MODEL;
 use df_providers::{
@@ -16,8 +18,6 @@ use df_providers::{
 #[cfg(feature = "dev-surfaces")]
 use super::limits::COMPOSE_DEADLINE;
 use super::request::{MusicError, MusicProviderCause};
-#[cfg(feature = "dev-surfaces")]
-use crate::speech::limits::KEY_VARIABLES;
 
 /// The supplier's name in audit lines.
 pub(super) const ELEVENLABS: &str = "elevenlabs";
@@ -49,7 +49,7 @@ pub(super) struct ElevenLabsComposer {
 impl ElevenLabsComposer {
     #[cfg(feature = "dev-surfaces")]
     pub(super) fn from_environment() -> Self {
-        let provider = match crate::environment::first_text(&KEY_VARIABLES) {
+        let provider = match crate::credentials::key(ProviderCapability::Music) {
             None => Err(MusicError::NotConfigured {
                 missing: MissingSetting::SpeechKey,
             }),

@@ -35,7 +35,9 @@ use df_ai::text_attempts::{
     AttemptOwner, AttemptScope, Basis, DurableTextService, OperationKey, TextAuthority,
 };
 use df_ai::text_fixture::MemoryAttemptStore;
+use df_campaign::table_link::descriptor::ProviderCapability;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use self::codex_text::{CodexRoute, CodexTextBackend};
 use self::responses_text::{ResponsesRoute, ResponsesTextBackend};
@@ -180,16 +182,17 @@ pub enum BackendChoice {
 impl BackendChoice {
     /// The choice this process's environment gives (see the module documentation).
     pub fn from_environment() -> Self {
-        let key = environment::first_text(&KEY_VARIABLES);
+        let key = crate::credentials::key(ProviderCapability::Text);
         let model = environment::text(IDENTITY_MODEL_VARIABLE);
+        #[cfg(feature = "dev-surfaces")]
         let codex = || Self::Codex(CodexRoute::from_environment(model.clone()));
-        let responses = |key: Option<String>| {
+        let responses = |key: Option<Zeroizing<String>>| {
             Self::Responses(key.map(|key| {
                 ResponsesRoute {
                     model: model
                         .clone()
                         .unwrap_or_else(|| DEFAULT_IDENTITY_MODEL.to_owned()),
-                    key,
+                    key: key.into(),
                 }
             }))
         };
@@ -199,6 +202,11 @@ impl BackendChoice {
         {
             return Self::Fixture(host);
         }
+        // The production host talks to the Responses API with the descriptor's key and never to a
+        // local Codex executable (5.1).
+        #[cfg(not(feature = "dev-surfaces"))]
+        return responses(key);
+        #[cfg(feature = "dev-surfaces")]
         match environment::text(BACKEND_VARIABLE).as_deref() {
             Some("codex") => codex(),
             Some("responses") => responses(key),
@@ -303,6 +311,9 @@ impl BackendChoice {
     /// What to set when the choice is not configured, naming the variables this module reads.
     fn missing(&self) -> String {
         match self {
+            #[cfg(not(feature = "dev-surfaces"))]
+            Self::Responses(_) => "the start descriptor carried no text key".to_owned(),
+            #[cfg(feature = "dev-surfaces")]
             Self::Responses(_) => {
                 let [named_key, plain_key] = KEY_VARIABLES;
                 format!(

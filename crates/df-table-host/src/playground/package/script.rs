@@ -668,42 +668,48 @@ fn runs_unconditionally(tokens: &[Token], binding: &str) -> bool {
     false
 }
 
-/// Whether some module script `page` runs loads `specifier` and then runs what it exports as
-/// default, with no argument: `import init from "<specifier>"; await init()` or
-/// `const { default: init } = await import("<specifier>"); await init()`. A `src` attribute alone
-/// loads the file and runs nothing.
-pub(super) fn page_runs(page: &str, specifier: &str) -> bool {
-    script_elements(page)
-        .into_iter()
-        .filter(|element| element.module && element.source.is_none())
-        .any(|element| {
-            let Ok(tokens) = tokenize(&element.text) else {
-                return false;
-            };
-            if !specifiers(&tokens)
-                .iter()
-                .any(|(found, _)| found == specifier)
-            {
-                return false;
-            }
-            let called = |binding: &str| runs_unconditionally(&tokens, binding);
-            // `{ default: init }` or `import init from`: the binding that is then called.
-            let destructured = tokens.windows(3).any(|triple| {
-                triple[0] == Token::Name("default".to_owned())
-                    && triple[1] == Token::Mark(':')
-                    && matches!(&triple[2], Token::Name(binding) if called(binding))
-            });
-            let imported = tokens.windows(3).any(|triple| {
-                triple[0] == Token::Name("import".to_owned())
-                    && matches!(&triple[1], Token::Name(binding) if called(binding))
-                    && triple[2] == Token::Name("from".to_owned())
-            });
-            let member = tokens.windows(4).any(|window| {
-                window[0] == Token::Mark('.')
-                    && window[1] == Token::Name("default".to_owned())
-                    && window[2] == Token::Mark('(')
-                    && window[3] == Token::Mark(')')
-            });
-            destructured || imported || member
-        })
+/// Whether the module `module` (the boot file's text) loads `specifier` and then runs what it
+/// exports as default, with no argument: `import init from "<specifier>"; await init()` or
+/// `const { default: init } = await import("<specifier>"); await init()`.
+pub(super) fn module_runs(module: &str, specifier: &str) -> bool {
+    let Ok(tokens) = tokenize(module) else {
+        return false;
+    };
+    if !specifiers(&tokens)
+        .iter()
+        .any(|(found, _)| found == specifier)
+    {
+        return false;
+    }
+    let called = |binding: &str| runs_unconditionally(&tokens, binding);
+    // `{ default: init }` or `import init from`: the binding that is then called.
+    let destructured = tokens.windows(3).any(|triple| {
+        triple[0] == Token::Name("default".to_owned())
+            && triple[1] == Token::Mark(':')
+            && matches!(&triple[2], Token::Name(binding) if called(binding))
+    });
+    let imported = tokens.windows(3).any(|triple| {
+        triple[0] == Token::Name("import".to_owned())
+            && matches!(&triple[1], Token::Name(binding) if called(binding))
+            && triple[2] == Token::Name("from".to_owned())
+    });
+    let member = tokens.windows(4).any(|window| {
+        window[0] == Token::Mark('.')
+            && window[1] == Token::Name("default".to_owned())
+            && window[2] == Token::Mark('(')
+            && window[3] == Token::Mark(')')
+    });
+    destructured || imported || member
+}
+
+/// Whether `page` boots only through the external module script at `boot`: it has exactly one
+/// script a browser runs, a module loaded by that `src`, and no inline script at all, so a page
+/// served under `script-src 'self'` runs it and nothing else.
+pub(super) fn page_boots(page: &str, boot: &str) -> bool {
+    matches!(
+        script_elements(page).as_slice(),
+        [element] if element.module
+            && element.source.as_deref() == Some(boot)
+            && element.text.trim().is_empty()
+    )
 }

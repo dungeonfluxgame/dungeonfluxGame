@@ -1585,3 +1585,22 @@ async fn a_capture_needs_an_operation_id_and_a_retry_of_it_keeps_nothing_twice()
     let reused = refusal::<Put>(post(&host, path::MEMORY_CAPTURE, &other).await);
     assert_eq!(reused.key(), "operation_reused", "another request under the same id");
 }
+
+#[tokio::test]
+async fn two_identical_composes_at_once_make_one_sheet_and_both_answer_it() {
+    let host = host().await;
+    picture_in(&host, "a.png", [10, 10, 10]);
+    capture(&host, "danny", "scene", "a.png", "first").await;
+    let body = json!({"owner": "danny", "operation": "compose-race"});
+
+    let (first, second) = tokio::join!(
+        post::<_, Composed>(&host, path::MEMORY_COMPOSE, body.clone()),
+        post::<_, Composed>(&host, path::MEMORY_COMPOSE, body.clone()),
+    );
+
+    let (first, second) = (done(first), done(second));
+    assert_eq!(first, second, "the loser is given the winner's result");
+    let world = host.state.world_book().snapshot();
+    assert_eq!(world.galleries.len(), 1, "one sheet was made");
+    assert_eq!(world.memory["danny"].galleries, 1, "one number was taken");
+}

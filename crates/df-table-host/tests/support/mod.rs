@@ -15,13 +15,16 @@ pub const LOBBY_FIXTURE_FILE: &str = "painters_day.json";
 pub const ROLES: &str = concat!(
     r#"{"page":"index.html","theme":"theme.css","#,
     r#""script":"df_playground.js","module":"df_playground_bg.wasm","#,
-    r#""srd":"srd-manifest.json","lobby":"painters_day.json"}"#
+    r#""boot":"boot.js","srd":"srd-manifest.json","lobby":"painters_day.json"}"#
 );
-/// The page of the test package: it imports the script as the release page does.
-pub const PAGE: &str = concat!(
-    "<!doctype html><title>t</title><script type=\"module\">",
+/// The page of the test package: one external module script and no inline script, as the release
+/// page is.
+pub const PAGE: &str =
+    "<!doctype html><title>t</title><script type=\"module\" src=\"/playground/boot.js\"></script>";
+/// The boot module of the test package: it imports the script and runs it, as the release one does.
+pub const BOOT: &str = concat!(
     "const { default: init } = await import(\"/playground/pkg/df_playground.js\");",
-    "await init();</script>"
+    "await init();"
 );
 
 /// The repository's own playground assets.
@@ -79,6 +82,7 @@ pub fn release_package_with(
             wasm::minimal_module(module_bytes),
         ),
         ("index.html".to_owned(), PAGE.as_bytes().to_vec()),
+        ("boot.js".to_owned(), BOOT.as_bytes().to_vec()),
         ("theme.css".to_owned(), b"body { margin: 0; }".to_vec()),
         (
             LOBBY_FIXTURE_FILE.to_owned(),
@@ -129,7 +133,7 @@ pub fn release_package_with(
         package.join("manifest.json"),
         format!(
             r#"{{"profile":"release","roles":{ROLES},"files":[{}],"#,
-            list(&["df_playground.js", "df_playground_bg.wasm"]),
+            list(&["df_playground.js", "df_playground_bg.wasm", "boot.js"]),
         ) + &format!(
             r#""pages":[{}],"dice":[{}],"fixtures":[{}],"srd":[{}]}}"#,
             list(&["index.html", "theme.css"]),

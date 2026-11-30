@@ -117,6 +117,8 @@ pub fn frame(public_origin: &str) -> Vec<u8> {
 pub struct PortalFake {
     pub port: u16,
     pub key: ControlKey,
+    /// The `Host` the requests carry; the address and port connected to when none.
+    pub host: Option<String>,
 }
 
 impl PortalFake {
@@ -124,15 +126,35 @@ impl PortalFake {
         Self {
             port,
             key: control_key(),
+            host: None,
         }
     }
 
-    /// An `Authorization` value for `method target`, signed at `ts_s` with a nonce of `nonce`.
+    /// The same fake sending `host` as the `Host` header, as the edge does.
+    pub fn with_host(mut self, host: &str) -> Self {
+        self.host = Some(host.to_owned());
+        self
+    }
+
+    /// An `Authorization` value for `method target` with no body, signed at `ts_s` with a nonce
+    /// of `nonce`.
     pub fn sign(&self, method: &str, target: &str, ts_s: u64, nonce: u8) -> ControlAuthorization {
+        self.sign_body(method, target, &[], ts_s, nonce)
+    }
+
+    /// An `Authorization` value for a request that carries `body`.
+    pub fn sign_body(
+        &self,
+        method: &str,
+        target: &str,
+        body: &[u8],
+        ts_s: u64,
+        nonce: u8,
+    ) -> ControlAuthorization {
         let request = ControlRequest {
             method,
             path: target,
-            body: &[],
+            body,
         };
         self.key
             .sign_request(&request, ts_s, &TokenNonce::from_bytes([nonce; 16]))
@@ -145,20 +167,46 @@ impl PortalFake {
         target: &str,
         authorization: Option<&ControlAuthorization>,
     ) -> (u16, String) {
+        self.send_with_body(method, target, authorization, &[]).await
+    }
+
+    /// `send` with a request body.
+    pub async fn send_with_body(
+        &self,
+        method: &str,
+        target: &str,
+        authorization: Option<&ControlAuthorization>,
+        body: &[u8],
+    ) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port))
             .await
             .expect("connects to the control listener");
         let header = authorization.map_or_else(String::new, |value| {
-            format!("Authorization: {}\r\n", value.as_header_value())
+            format!("Authorization: {}
+", value.as_header_value())
         });
-        let request = format!(
-            "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{header}Connection: close\r\n\r\n",
-            self.port
+        let length = if body.is_empty() {
+            String::new()
+        } else {
+            format!("Content-Length: {}
+", body.len())
+        };
+        let host = self
+            .host
+            .clone()
+            .unwrap_or_else(|| format!("127.0.0.1:{}", self.port));
+        let head = format!(
+            "{method} {target} HTTP/1.1
+Host: {host}
+{header}{length}Connection: close
+
+"
         );
         stream
-            .write_all(request.as_bytes())
+            .write_all(head.as_bytes())
             .await
             .expect("sends the request");
+        stream.write_all(body).await.expect("sends the body");
         let mut answer = Vec::new();
         stream
             .read_to_end(&mut answer)
@@ -171,7 +219,9 @@ impl PortalFake {
             .and_then(|code| code.parse().ok())
             .unwrap_or_else(|| panic!("no status line in {text:?}"));
         let body = text
-            .split_once("\r\n\r\n")
+            .split_once("
+
+")
             .map(|(_, body)| body.to_owned())
             .unwrap_or_default();
         (status, body)

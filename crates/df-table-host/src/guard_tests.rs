@@ -372,3 +372,67 @@ fn a_developer_header_is_refused_on_the_player_listener_and_taken_on_the_loopbac
         Ok(())
     );
 }
+
+#[test]
+fn a_table_audience_answers_only_requests_for_its_own_origin() {
+    let table = Audience::table("https://abc123.tables.example");
+    let get = |host: &str| check_for(&table, &Method::GET, "/play", &headers(&[("host", host)]));
+    // The origin's host, with or without the scheme's default port, in any case.
+    for host in [
+        "abc123.tables.example",
+        "abc123.tables.example:443",
+        "ABC123.Tables.Example",
+    ] {
+        assert_eq!(get(host), Ok(()), "{host}");
+    }
+    // Nothing else: not another table, not the connected address, not a loopback name, not
+    // another port, and no host at all.
+    for host in [
+        "abc124.tables.example",
+        "abc123.tables.example:8443",
+        "127.0.0.1:7100",
+        "localhost",
+        "abc123.tables.example.evil.test",
+        "evil.test",
+    ] {
+        assert_eq!(get(host), Err(GuardError::ForeignHost), "{host}");
+    }
+    assert_eq!(
+        check_for(&table, &Method::GET, "/play", &HeaderMap::new()),
+        Err(GuardError::ForeignHost)
+    );
+    // A change must come from a page of that origin.
+    let post = |origin: &str| {
+        check_for(
+            &table,
+            &Method::POST,
+            "/play/hello",
+            &headers(&[
+                ("host", "abc123.tables.example"),
+                ("content-type", "application/json"),
+                ("origin", origin),
+            ]),
+        )
+    };
+    assert_eq!(post("https://abc123.tables.example"), Ok(()));
+    assert_eq!(
+        post("https://evil.test"),
+        Err(GuardError::ForeignOrigin)
+    );
+    // A plain-http table's default port is 80.
+    let plain = Audience::table("http://t.test");
+    assert_eq!(
+        check_for(&plain, &Method::GET, "/play", &headers(&[("host", "t.test:80")])),
+        Ok(())
+    );
+    // A port in the origin is the only port.
+    let ported = Audience::table("https://t.test:8443");
+    assert_eq!(
+        check_for(&ported, &Method::GET, "/play", &headers(&[("host", "t.test:8443")])),
+        Ok(())
+    );
+    assert_eq!(
+        check_for(&ported, &Method::GET, "/play", &headers(&[("host", "t.test")])),
+        Err(GuardError::ForeignHost)
+    );
+}

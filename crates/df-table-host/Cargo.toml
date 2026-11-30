@@ -11,12 +11,6 @@ default = ["dev-surfaces"]
 # page and the scenario runner that drives the host through them. The shipped host is built with
 # `--no-default-features`, which leaves only the player listener.
 dev-surfaces = []
-# Lets the production host (`--no-default-features`) start with NO world owner, for its own tests
-# of what it serves (the client package, the listeners, the telemetry): such a host cannot keep the
-# world, so it must never be built with this feature for release. Without it the production host
-# refuses to start (`ServeError::NoWorldOwner`) until the runner's production owner is composed
-# (`planning/in-host-runner.md` A18, `planning/runner-slices/F2-world-truth.md` section 6).
-unowned-world = []
 
 [lib]
 name = "df_table_host"

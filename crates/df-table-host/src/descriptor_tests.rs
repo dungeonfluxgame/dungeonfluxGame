@@ -15,38 +15,23 @@ use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 
 use self::placed_frame::{canaries, expect_argument, expected, frame, frame_with};
 use crate::custody::{CustodyCause, CustodyMode, CustodyPaths};
+use crate::custody_tests::hardened as hardened_paths;
 use crate::descriptor::{
-    BindRole, FRAME_DEADLINE, FrameError, PlacedError, PlacedStart, read_descriptor,
+    BindRole, FRAME_DEADLINE, FrameError, PackSource, PlacedError, PlacedStart, read_descriptor,
 };
 use crate::options::{PlacedOptions, parse_serve_options};
 
 const ORIGIN: &str = "https://abc.tables.example";
 
 fn placed(custody: CustodyMode) -> PlacedOptions {
-    PlacedOptions {
-        expected: expected(),
-        bind: "127.0.0.1:0".parse().expect("an address"),
-        control: "127.0.0.1:0".parse().expect("an address"),
+    PlacedOptions::new(
+        expected(),
+        "127.0.0.1:0".parse().expect("an address"),
+        "127.0.0.1:0".parse().expect("an address"),
+        std::path::PathBuf::from("release.json"),
         custody,
-    }
-}
-
-/// A machine that passes every custody fact.
-fn hardened_paths(root: &std::path::Path) -> CustodyPaths {
-    let paths = CustodyPaths::under(root);
-    fs::write(&paths.swaps, "Filename Type Size Used Priority\n").expect("swaps");
-    fs::write(&paths.core_pattern, "|/bin/false\n").expect("core pattern");
-    fs::write(
-        &paths.limits,
-        "Max core size             0                    0                    bytes\n",
     )
-    .expect("limits");
-    fs::write(
-        &paths.coredump_conf,
-        "[Coredump]\nStorage=none\nProcessSizeMax=0\n",
-    )
-    .expect("coredump.conf");
-    paths
+    .expect("loopback addresses")
 }
 
 /// A reader that says whether it was ever read.
@@ -201,12 +186,16 @@ fn the_exit_of_each_start_failure_is_typed_or_one() {
         Some(StartExit::BindFailed)
     );
     assert_eq!(PlacedError::Bind(BindRole::Control, io).exit_code(), 68);
-    // No typed exit for these: the supervisor reads exit 1 as an early exit.
+    assert_eq!(PlacedError::ControlLost.exit_code(), 68);
+    assert_eq!(PlacedError::PackInvalid(PackSource::Release).exit_code(), 72);
+    assert_eq!(PlacedError::PackInvalid(PackSource::Package).exit_code(), 72);
     let custody = PlacedError::Custody(crate::custody::CustodyRefusal {
         cause: CustodyCause::Swap,
     });
+    assert_eq!(custody.exit(), Some(StartExit::CustodyRefused));
+    assert_eq!(custody.exit_code(), 74);
+    // No typed exit for these: the supervisor reads exit 1 as an early exit.
     for error in [
-        custody,
         PlacedError::Entropy,
         PlacedError::PlacedEntry,
         PlacedError::DevelopmentBuild,
@@ -292,7 +281,9 @@ fn the_expect_argument_names_the_placement_the_frame_must_carry() {
         "127.0.0.1:7100".to_owned(),
         "--control".to_owned(),
         "127.0.0.1:7101".to_owned(),
+        "--release".to_owned(),
+        "release.json".to_owned(),
     ])
     .expect("parses");
-    assert_eq!(options.placement.expect("placed").expected, expected());
+    assert_eq!(options.placement.expect("placed").expected(), &expected());
 }

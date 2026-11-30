@@ -845,7 +845,8 @@ pub(crate) async fn bag_act(
                     &(bag_word(&act), item),
                 )
                 .map_err(|_| InventoryError::InvalidOperation)
-                .map_err(|cause| PagesError::Inventory { cause })?,
+                .map_err(|cause| PagesError::Inventory { cause })?
+                .ordered_by_said(said),
             ),
             BagAct::Give { .. } | BagAct::Sell { .. } => None,
         };

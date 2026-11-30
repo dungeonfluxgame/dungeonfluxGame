@@ -94,6 +94,7 @@ case "$command" in
         py -3 -c "import json,sys; v=json.load(open(sys.argv[1]))[sys.argv[2]]; print(*v if isinstance(v,list) else [v], sep='\n')" "$RELEASE_ASSETS" "$1" | tr -d '\r'
       }
       page=$(asset_of page)
+      boot=$(asset_of boot)
       theme=$(asset_of theme)
       lobby=$(asset_of lobby)
       scripts=("$staging"/*.js)
@@ -102,7 +103,10 @@ case "$command" in
         echo "expected one .js and one .wasm from wasm-bindgen, found ${#scripts[@]} and ${#modules[@]}" >&2
         exit 1
       fi
-      py -3 "$ROOT/development/release-page.py" "$assets/$page" "$staging/$page" \
+      # The page is the shipped file as it is (one external module script, no inline script); the
+      # boot module it loads is the one that names the loader, so that is the file rewritten.
+      cp "$assets/$page" "$staging/$page"
+      py -3 "$ROOT/development/release-page.py" "$assets/$boot" "$staging/$boot" \
         "$(basename "${scripts[0]}")"
       py -3 "$ROOT/development/release-theme.py" "$assets/$theme" "$staging/$theme"
       dice_files=()
@@ -134,7 +138,7 @@ case "$command" in
         fi
       done < <(markers_of everywhere)
       while IFS= read -r marker; do
-        if grep -qaiF -e "$marker" "$staging/$page" "$staging/$theme"; then
+        if grep -qaiF -e "$marker" "$staging/$page" "$staging/$theme" "$staging/$boot"; then
           echo "the release page or stylesheet still contains '$marker'" >&2
           exit 1
         fi
@@ -156,9 +160,9 @@ case "$command" in
       done
       # The manifest names the file that plays each part of the page, so the host fixes no file
       # name: the loader and the module are the one .js and the one .wasm wasm-bindgen wrote.
-      printf '{"profile":"release","roles":{"page":"%s","theme":"%s","script":"%s","module":"%s","srd":"srd-manifest.json","lobby":"%s"},"files":[%s],"pages":[%s],"dice":[%s],"fixtures":[%s],"srd":[%s]}\n' \
-        "$page" "$theme" "$(basename "${scripts[0]}")" "$(basename "${modules[0]}")" "$lobby" \
-        "$(list "${scripts[0]}" "${modules[0]}")" \
+      printf '{"profile":"release","roles":{"page":"%s","theme":"%s","script":"%s","module":"%s","boot":"%s","srd":"srd-manifest.json","lobby":"%s"},"files":[%s],"pages":[%s],"dice":[%s],"fixtures":[%s],"srd":[%s]}\n' \
+        "$page" "$theme" "$(basename "${scripts[0]}")" "$(basename "${modules[0]}")" "$boot" "$lobby" \
+        "$(list "${scripts[0]}" "${modules[0]}" "$staging/$boot")" \
         "$(list "$staging/$page" "$staging/$theme")" \
         "$(list "${dice_files[@]}")" "$(list "${fixtures[@]}")" "$(list "${srd_files[@]}")" \
         > "$staging/manifest.json"

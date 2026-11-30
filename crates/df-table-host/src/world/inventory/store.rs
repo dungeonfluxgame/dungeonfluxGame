@@ -114,7 +114,7 @@ pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
     }
     let value = transact_locked(book, owners, change, |value: &T| {
         serde_json::to_value(value)
-            .map(|result| Some(WorldDelta::operation(key.id(), key.request(), result)))
+            .map(|result| Some(WorldDelta::operation(key, result)))
             .map_err(|_| InventoryError::NotSaved {
                 cause: WorldCommitError::Rejected,
             })

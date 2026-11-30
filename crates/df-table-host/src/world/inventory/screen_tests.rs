@@ -425,9 +425,13 @@ async fn post<T: serde::de::DeserializeOwned>(
     address: &str,
     body: Value,
 ) -> InventoryReply<T> {
-    post_json(host.port, address, &crate::test_support::keyed(address, &body))
-        .await
-        .expect("posts")
+    post_json(
+        host.port,
+        address,
+        &crate::test_support::keyed(address, &body),
+    )
+    .await
+    .expect("posts")
 }
 
 fn done<T: std::fmt::Debug>(reply: InventoryReply<T>) -> T {

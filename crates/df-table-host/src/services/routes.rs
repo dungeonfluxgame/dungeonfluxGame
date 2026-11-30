@@ -11,6 +11,7 @@ use axum::Router;
 use axum::extract::{RawQuery, State};
 use axum::response::Response;
 use axum::routing::get;
+use df_campaign::table_link::descriptor::ProviderCapability;
 use df_imagery::oneshot_segment;
 use df_types::saturating_millis;
 
@@ -21,7 +22,7 @@ use super::request::{
 use crate::dev_http::reply;
 use crate::imagegen::{ImageBackend, ImageGenerator, SwitchedOff};
 use crate::locate::{
-    DEFAULT_MIN_CONFIDENCE_PERMILLE, FAL_KEY_VARIABLES, SCAN_BACKEND_VARIABLE, SCAN_TIMEOUT,
+    DEFAULT_MIN_CONFIDENCE_PERMILLE, SCAN_BACKEND_VARIABLE, SCAN_TIMEOUT,
 };
 use crate::speech::Speech;
 use crate::state::AppState;
@@ -56,7 +57,7 @@ fn locate_report() -> LocateReport {
             _ => (
                 oneshot_segment::DEFAULT_MODEL.to_owned(),
                 oneshot_segment::DEFAULT_ENDPOINT.to_owned(),
-                crate::environment::first_text(&FAL_KEY_VARIABLES).is_some(),
+                crate::credentials::key(ProviderCapability::Image).is_some(),
             ),
         };
     LocateReport {

@@ -1214,7 +1214,8 @@ async fn buy(
         &caller.record.key,
         &(shop, item, qty),
     )
-    .map_err(|_| InventoryError::InvalidOperation)?;
+    .map_err(|_| InventoryError::InvalidOperation)?
+    .ordered_by_said(said);
     // What the world answered the first time is answered again, whoever is here now.
     if let Some(bought) = crate::world::recorded_buy(state, &operation)? {
         return Ok(buy_done(bought));

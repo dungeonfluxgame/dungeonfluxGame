@@ -27,6 +27,7 @@ pub mod path {
     pub const PLAYGROUND: &str = "/playground";
     pub const PLAYGROUND_SLASH: &str = "/playground/";
     pub const PLAYGROUND_THEME: &str = df_playground::path::THEME;
+    pub const PLAYGROUND_BOOT: &str = df_playground::path::BOOT;
     /// Changes when any playground file does: `<assets>.<package>`.
     pub const PLAYGROUND_REVISION: &str = df_playground::path::REVISION;
     pub const PLAYGROUND_FIXTURE_LIST: &str = df_playground::path::FIXTURE_LIST;

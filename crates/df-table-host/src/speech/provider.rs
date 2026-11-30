@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use df_campaign::table_link::descriptor::ProviderCapability;
 use df_model::checkpoint::{Basis, ContentDigest, ExecutionMode, JobId};
 use df_playground::limits::{MAXIMUM_CAPTURE_MS, MAXIMUM_QUESTION_CHARACTERS};
 use df_provider_api::{
@@ -40,12 +41,11 @@ use df_types::{
 };
 
 use super::limits::{
-    KEY_VARIABLES, MAXIMUM_ADMITTED_AUDIO_BYTES, MAXIMUM_ADMITTED_TEXT_BYTES,
+    MAXIMUM_ADMITTED_AUDIO_BYTES, MAXIMUM_ADMITTED_TEXT_BYTES,
     MAXIMUM_PROVIDER_REQUEST_BYTES, MAXIMUM_PROVIDER_RESPONSE_BYTES, SPEECH_DEADLINE,
     VOICE_LIST_DEADLINE,
 };
 use super::request::{MissingSetting, SpeechError, SpeechProviderCause};
-use crate::environment;
 use crate::forge::FORGE_BACKEND;
 
 mod forge;
@@ -191,7 +191,7 @@ impl ElevenLabsPort {
     /// The adapter over the key `DF_ELEVENLABS_API_KEY` or `ELEVENLABS_API_KEY` holds; without
     /// one it reports itself not configured and refuses every call.
     pub fn from_environment() -> Self {
-        let Some(key) = environment::first_text(&KEY_VARIABLES) else {
+        let Some(key) = crate::credentials::key(ProviderCapability::Voice) else {
             return Self {
                 state: PortState::Missing,
             };

@@ -192,6 +192,9 @@ pub(crate) struct AppliedOperation {
     /// another request is a different request, never the old answer.
     #[serde(default)]
     pub(crate) request: String,
+    /// The order its key embeds (`OperationKey::ordered`), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) order: Option<u64>,
     pub(crate) result: serde_json::Value,
 }
 
@@ -203,6 +206,9 @@ pub(crate) struct AppliedOperation {
 pub(crate) struct OperationKey {
     id: String,
     request: String,
+    /// Where the id stands in the order its caller issues them (a time), when the caller says: a
+    /// key at or below the order of every receipt the world has dropped is expired for good.
+    order: Option<u64>,
 }
 
 /// An operation id that is empty or longer than the world keeps.
@@ -224,7 +230,35 @@ impl OperationKey {
         Ok(Self {
             id: id.to_owned(),
             request: crate::engine::commit::Digest::of(&identity).to_string(),
+            order: None,
         })
+    }
+
+    /// The key, issued at `order` (above zero): a time-ordered id the world can tell is older than
+    /// everything it has forgotten.
+    pub(crate) fn ordered(mut self, order: u64) -> Self {
+        self.order = Some(order.max(1));
+        self
+    }
+
+    pub(crate) fn order(&self) -> Option<u64> {
+        self.order
+    }
+
+    /// The key of a phone's action, issued at the time its `said` carries
+    /// (`df_playground::seat::wire::SAID_TIME_SHIFT`). A `said` whose time is zero or lies more
+    /// than a day ahead of the host's clock carries no order (a clock far ahead must not raise the
+    /// low-water mark over every later action).
+    pub(crate) fn ordered_by_said(self, said: u64) -> Self {
+        const DAY_MS: u64 = 86_400_000;
+        let issued = said >> df_playground::seat::wire::SAID_TIME_SHIFT;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
+        if issued == 0 || issued > now.saturating_add(DAY_MS) {
+            return self;
+        }
+        self.ordered(issued)
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -252,7 +286,13 @@ impl WorldDocument {
     /// Whether `key` was applied, and what it answered.
     pub(crate) fn replay(&self, key: &OperationKey) -> Replay<'_> {
         match self.operations.get(key.id()) {
-            None if self.forgotten.contains_key(&forgotten_digest(key.id())) => Replay::Expired,
+            None if self.forgotten.contains_key(&forgotten_digest(key.id()))
+                || key
+                    .order()
+                    .is_some_and(|order| order <= self.evicted_through) =>
+            {
+                Replay::Expired
+            }
             None => Replay::New,
             Some(applied) if applied.request == key.request() => Replay::Done(&applied.result),
             Some(_) => Replay::Reused,
@@ -266,6 +306,9 @@ pub(crate) struct WorldDocument {
     pub(crate) operations: Arc<BTreeMap<String, AppliedOperation>>,
     /// The ids the window forgot (digest, and the place in the order the receipt had).
     pub(crate) forgotten: Arc<BTreeMap<String, u64>>,
+    /// The highest order of the keys whose receipts were dropped: a key issued at or below it is
+    /// older than something the world forgot, so it is never applied (the low-water mark).
+    pub(crate) evicted_through: u64,
     pub(crate) place: Arc<WorldState>,
     pub(crate) inventories: Arc<BTreeMap<String, Inventory>>,
     pub(crate) memory: Arc<BTreeMap<String, MemoryBook>>,
@@ -360,6 +403,7 @@ enum Write {
     Operation {
         id: String,
         request: String,
+        order: Option<u64>,
         result: serde_json::Value,
     },
 }
@@ -430,10 +474,11 @@ impl WorldDelta {
     /// Records the operation `id` as applied, with what it answered (`result`): in the same change
     /// as what it did, so the two are committed together or not at all. An id already recorded is a
     /// conflict.
-    pub(crate) fn operation(id: &str, request: &str, result: serde_json::Value) -> Self {
+    pub(crate) fn operation(key: &OperationKey, result: serde_json::Value) -> Self {
         Self::of(Write::Operation {
-            id: id.to_owned(),
-            request: request.to_owned(),
+            id: key.id().to_owned(),
+            request: key.request().to_owned(),
+            order: key.order(),
             result,
         })
     }
@@ -551,10 +596,12 @@ impl WorldDocument {
             Write::Operation {
                 id,
                 request,
+                order,
                 result,
             } => {
                 if self.operations.contains_key(id)
                     || self.forgotten.contains_key(&forgotten_digest(id))
+                    || order.is_some_and(|order| order <= self.evicted_through)
                 {
                     return conflict(WorldPart::Operations);
                 }
@@ -581,6 +628,9 @@ impl WorldDocument {
                         .map(|(id, _)| id.clone())
                     && let Some(gone) = held.remove(&oldest)
                 {
+                    if let Some(order) = gone.order {
+                        self.evicted_through = self.evicted_through.max(order);
+                    }
                     let forgotten = Arc::make_mut(&mut self.forgotten);
                     forgotten.insert(forgotten_digest(&oldest), gone.seq);
                     if forgotten.len() > MAXIMUM_FORGOTTEN
@@ -597,6 +647,7 @@ impl WorldDocument {
                     AppliedOperation {
                         seq: next,
                         request: request.clone(),
+                        order: *order,
                         result: result.clone(),
                     },
                 );
@@ -680,6 +731,9 @@ struct InventoryWire {
     /// The ids of the receipts the window has dropped (digest and place in the order).
     #[serde(default)]
     forgotten: BTreeMap<String, u64>,
+    /// The low-water mark of the keys that carry an order (`WorldDocument::evicted_through`).
+    #[serde(default)]
+    evicted_through: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -744,6 +798,7 @@ impl WorldDocument {
                 index: self.inventories.values().map(Inventory::summary).collect(),
                 operations: (*self.operations).clone(),
                 forgotten: (*self.forgotten).clone(),
+                evicted_through: self.evicted_through,
             }),
             MEMORY => encoded(&MemoryWire {
                 schema: DOCUMENT_SCHEMA,
@@ -866,6 +921,7 @@ impl WorldDocument {
             galleries: Arc::new(memory.galleries),
             operations: Arc::new(inventories.operations),
             forgotten: Arc::new(inventories.forgotten),
+            evicted_through: inventories.evicted_through,
             personas: Arc::new(personas.states),
             names: Arc::new(names.names),
             encoded: Default::default(),

@@ -799,6 +799,9 @@ pub enum PersonaError {
     /// Every persona written for the character took a name another character has, as the judge
     /// read them: no name is established and the character keeps its placeholder.
     NameTaken,
+    /// The world bible the content names cannot be read, so a call that needs the world's facts
+    /// or prices does not run on incomplete ones; `cause` is the world's own key for why.
+    ContentUnavailable { cause: String },
     /// A line to show or voice has no words (`persona narrate`).
     EmptyLine,
     /// The model name is not usable.
@@ -837,6 +840,16 @@ pub enum PersonaError {
     Stopped,
 }
 
+impl From<crate::world::WorldError> for PersonaError {
+    /// A world that cannot give its content (the bible cannot be read): the persona call that
+    /// needed it does not run.
+    fn from(error: crate::world::WorldError) -> Self {
+        Self::ContentUnavailable {
+            cause: error.key().to_owned(),
+        }
+    }
+}
+
 impl PersonaError {
     /// The error's key for the audit line: its serde tag, or for `Shown` its cause's key.
     pub(crate) fn key(&self) -> &'static str {
@@ -873,6 +886,7 @@ impl PersonaError {
             Self::Stopped => "stopped",
             Self::NameNotJudged => "name_not_judged",
             Self::NameTaken => "name_taken",
+            Self::ContentUnavailable { .. } => "content_unavailable",
         }
     }
 }
@@ -990,6 +1004,10 @@ impl fmt::Display for PersonaError {
             Self::NameNotJudged => formatter.write_str(
                 "the name could not be judged, so none is established and the placeholder stays",
             ),
+            Self::ContentUnavailable { cause } => write!(
+                formatter,
+                "the world content cannot be read ({cause}), so nothing that needs it runs"
+            ),
             Self::NameTaken => formatter
                 .write_str("every name written was another character's, so none is established"),
         }
@@ -1056,6 +1074,7 @@ impl RouteError for PersonaError {
                 StatusCode::BAD_GATEWAY
             }
             Self::NameTaken => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::ContentUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::FolderUnreadable { .. }
             | Self::Unreadable { .. }
             | Self::StoredInvalid { .. }

@@ -80,16 +80,16 @@ pub use self::bag::{
     standard_coin_of,
 };
 pub(crate) use self::bag::{
-    recorded_buy, bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins,
-    gain_starting_coins, purse_of, receive, shop_view, shop_view_in,
+    bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins, gain_starting_coins,
+    purse_of, receive, recorded_buy, shop_view, shop_view_in,
 };
 pub(crate) use self::bag::{capacity_of, coin_of};
 pub use self::request::InventoryError;
 use self::routes::{record_changed, record_refused};
 pub use self::screen::follow_judged;
 use crate::engine::fence::FenceClaim;
-use crate::world::document::OperationKey;
 use crate::state::AppState;
+use crate::world::document::OperationKey;
 
 #[cfg(test)]
 mod bag_tests;
@@ -1466,8 +1466,7 @@ pub(crate) fn recorded_change(
     app: &AppState,
     key: &OperationKey,
 ) -> Result<Option<Vec<InventoryApplied>>, InventoryError> {
-    Ok(store::recorded::<request::Changed>(app.world_book(), key)?
-        .map(|changed| changed.applied))
+    Ok(store::recorded::<request::Changed>(app.world_book(), key)?.map(|changed| changed.applied))
 }
 
 /// `count` of `item` that `owner`'s own hands put down (a seat's Bag: dropping it), onto the ground
@@ -2281,7 +2280,7 @@ pub fn settle_deal(
                 logged_counts(&deal.gets)
             ));
             app.deals().put(OpenDeal {
-                id: format!("{:032x}", crate::engine::fresh_id::random_u128()),
+                id: mint_deal_id(),
                 proposer: owner.to_owned(),
                 other: deal.with.clone(),
                 gives: deal.gives.clone(),
@@ -2328,11 +2327,17 @@ pub fn settle_deal(
                 &(&open.proposer, &open.other),
                 &(&open.gives, &open.gets),
             )
+            .map(|key| match deal_order(&open.id) {
+                Some(order) => key.ordered(order),
+                None => key,
+            })
             .map_err(|_| InventoryError::InvalidOperation);
             let settled = operation.and_then(|operation| {
                 // A settlement the world already holds is answered from its receipt, not
                 // previewed against stock that has moved since.
-                if let Some(done) = store::recorded::<(request::Changed, Option<bag::DealPaid>)>(&book, &operation)? {
+                if let Some(done) =
+                    store::recorded::<(request::Changed, Option<bag::DealPaid>)>(&book, &operation)?
+                {
                     return Ok((done, true));
                 }
                 settle_preview(app, &open)?;
@@ -2397,6 +2402,20 @@ pub fn settle_deal(
             }
         }
     }
+}
+
+/// A new offer's id: the time it was made (milliseconds since the epoch) and random bits, so the
+/// world can tell its settlement is older than anything it forgot.
+fn mint_deal_id() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    format!("{now}-{:032x}", crate::engine::fresh_id::random_u128())
+}
+
+/// The time an offer's id carries, when it has one.
+fn deal_order(id: &str) -> Option<u64> {
+    id.split_once('-')?.0.parse().ok()
 }
 
 /// Why terms between `a` and `b` (each with what it gives) would hand a shop's priced wares over

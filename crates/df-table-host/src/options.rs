@@ -76,16 +76,19 @@ lines when the table asks, and its page's own report.";
 pub const SERVE_USAGE: &str = "\
 df-table serve (--players N | PLACED) [--kinds DIR] [--playground DIR] [--package DIR]
                --telemetry DIR [--moves] [--quiet]
-  PLACED = --expect-placement ID:GENERATION --bind ADDR --control ADDR [--custody-checks MODE]
+  PLACED = --expect-placement ID:GENERATION --bind ADDR --control ADDR --release FILE
+           [--custody-checks MODE]
 
   --players N  listen on port N of every network address (0.0.0.0) for phones: they get only
                the phone page at /play and the player routes (required unless placed)
   --expect-placement ID:GENERATION  a placed start: the 32-digit placement id and the generation
                the frame on stdin must name; the descriptor, its keys included, is read from
-               stdin and from nowhere else (exit 64 to 73 on a refusal)
+               stdin and from nowhere else (a refusal exits 64 to 74)
   --bind ADDR  the placed host's player listener (for the edge), as IP:PORT (placed only)
   --control ADDR  the control listener, `GET /control/status` behind an HMAC, as a loopback
                IP:PORT (placed only)
+  --release FILE  the release's release.json: the client package is served only when it matches
+               (exit 72 otherwise; placed only)
   --custody-checks MODE  `enforced` (default) refuses a machine that could write keys to disk;
                `preview` relaxes that for a loopback --bind (a local run), and says so
   --kinds DIR  directory of kind files (default assets/canvas/kinds, relative to here)
@@ -169,14 +172,65 @@ impl fmt::Display for OptionError {
 /// name, where the host listens and how strictly it checks its machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedOptions {
+    expected: ExpectedPlacement,
+    bind: SocketAddr,
+    control: SocketAddr,
+    release: PathBuf,
+    custody: CustodyMode,
+}
+
+impl PlacedOptions {
+    /// The placed options, checked as a whole: the control listener is on a loopback address, and
+    /// the relaxed custody mode is only for a loopback `--bind`. The command line and every other
+    /// caller get these checks, because there is no other way to make the value.
+    pub fn new(
+        expected: ExpectedPlacement,
+        bind: SocketAddr,
+        control: SocketAddr,
+        release: PathBuf,
+        custody: CustodyMode,
+    ) -> Result<Self, OptionError> {
+        if !control.ip().is_loopback() {
+            return Err(OptionError::NotLoopback("--control"));
+        }
+        if custody == CustodyMode::Preview && !bind.ip().is_loopback() {
+            return Err(OptionError::NotLoopback(
+                "--bind with --custody-checks preview",
+            ));
+        }
+        Ok(Self {
+            expected,
+            bind,
+            control,
+            release,
+            custody,
+        })
+    }
+
     /// The placement and generation the frame must name (`--expect-placement`).
-    pub expected: ExpectedPlacement,
+    pub fn expected(&self) -> &ExpectedPlacement {
+        &self.expected
+    }
+
     /// The player listener's address (`--bind`), behind the edge.
-    pub bind: SocketAddr,
+    pub fn bind(&self) -> SocketAddr {
+        self.bind
+    }
+
     /// The control listener's loopback address (`--control`).
-    pub control: SocketAddr,
+    pub fn control(&self) -> SocketAddr {
+        self.control
+    }
+
+    /// The release's `release.json` (`--release`), which the client package is checked against.
+    pub fn release(&self) -> &std::path::Path {
+        &self.release
+    }
+
     /// Whether the custody checks are enforced or relaxed for a local run (`--custody-checks`).
-    pub custody: CustodyMode,
+    pub fn custody(&self) -> CustodyMode {
+        self.custody
+    }
 }
 
 /// What `df-table serve` was asked to do: where its files are, which listeners it opens and what
@@ -235,6 +289,7 @@ fn placed_options(
     expected: Option<ExpectedPlacement>,
     bind: Option<SocketAddr>,
     control: Option<SocketAddr>,
+    release: Option<PathBuf>,
     custody: Option<CustodyMode>,
     players_port: Option<u16>,
 ) -> Result<Option<PlacedOptions>, OptionError> {
@@ -242,6 +297,7 @@ fn placed_options(
         let stray = [
             (bind.is_some(), "--bind"),
             (control.is_some(), "--control"),
+            (release.is_some(), "--release"),
             (custody.is_some(), "--custody-checks"),
         ];
         return match stray.into_iter().find(|(given, _)| *given) {
@@ -254,21 +310,9 @@ fn placed_options(
     }
     let bind = bind.ok_or(OptionError::PlacedNeeds("--bind"))?;
     let control = control.ok_or(OptionError::PlacedNeeds("--control"))?;
-    if !control.ip().is_loopback() {
-        return Err(OptionError::NotLoopback("--control"));
-    }
+    let release = release.ok_or(OptionError::PlacedNeeds("--release"))?;
     let custody = custody.unwrap_or(CustodyMode::Enforced);
-    if custody == CustodyMode::Preview && !bind.ip().is_loopback() {
-        return Err(OptionError::NotLoopback(
-            "--bind with --custody-checks preview",
-        ));
-    }
-    Ok(Some(PlacedOptions {
-        expected,
-        bind,
-        control,
-        custody,
-    }))
+    PlacedOptions::new(expected, bind, control, release, custody).map(Some)
 }
 
 fn parse_port(text: &str) -> Result<u16, OptionError> {
@@ -297,7 +341,8 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
         records_moves: false,
         echoes_lines: true,
     };
-    let (mut expected, mut bind, mut control, mut custody) = (None, None, None, None);
+    let (mut expected, mut bind, mut control, mut release, mut custody) =
+        (None, None, None, None, None);
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -387,6 +432,12 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
                     .ok_or(OptionError::MissingValue("--control"))?;
                 control = Some(parse_address(value)?);
             }
+            "--release" => {
+                let value = arguments
+                    .next()
+                    .ok_or(OptionError::MissingValue("--release"))?;
+                release = Some(PathBuf::from(value));
+            }
             "--custody-checks" => {
                 let value = arguments
                     .next()
@@ -402,7 +453,7 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
             other => return Err(OptionError::Unknown(other.to_owned())),
         }
     }
-    options.placement = placed_options(expected, bind, control, custody, options.players_port)?;
+    options.placement = placed_options(expected, bind, control, release, custody, options.players_port)?;
     Ok(options)
 }
 

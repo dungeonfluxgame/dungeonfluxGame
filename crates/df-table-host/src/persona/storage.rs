@@ -91,6 +91,21 @@ pub(super) fn persona_directory(app: &AppState) -> PathBuf {
     app.playground().files().assets().join(PERSONA_DIRECTORY)
 }
 
+/// The display names of the personas the campaign has state for (`ids`: the persona states its
+/// checkpoint keeps), so the names a campaign has taken are its own and never the whole library's.
+/// A persona that is not stored or cannot be read adds none.
+pub(crate) fn campaign_names<'a>(
+    app: &AppState,
+    ids: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
+    let directory = persona_directory(app);
+    ids.into_iter()
+        .filter_map(|id| PersonaId::new(id).ok())
+        .filter_map(|id| read_persona(&directory, &id).ok().flatten())
+        .map(|persona| persona.display_name().to_owned())
+        .collect()
+}
+
 /// The stored persona of `id`, or `None` when it has none. A file that does not read, or is not
 /// the persona of `id`, is a typed error naming `id`.
 pub fn read_persona(directory: &Path, id: &PersonaId) -> Result<Option<Persona>, PersonaError> {

@@ -1175,7 +1175,8 @@ pub(crate) async fn buy(
     // A repeat of a purchase the world applied is answered from its receipt first, whatever the
     // buyer's sheet or the shop is now.
     if let Some(key) = &operation
-        && let Some((_, bought)) = store::recorded::<(super::request::Changed, Bought)>(app.world_book(), key)?
+        && let Some((_, bought)) =
+            store::recorded::<(super::request::Changed, Bought)>(app.world_book(), key)?
     {
         return Ok(bought);
     }

@@ -31,6 +31,7 @@ use df_types::{CampaignId, SessionId};
 use tokio::net::TcpListener;
 
 use crate::descriptor::PlacedStart;
+use crate::release::ReleaseSeal;
 use crate::player::StopSignals;
 
 /// The one route the control listener mounts.
@@ -84,17 +85,17 @@ pub struct PlacedStatus {
 }
 
 impl PlacedStatus {
-    /// The status of a host that passed its start checks and runs `revision`. The digests are
-    /// empty until a release file (H2) and a catalog (S5) bind them.
-    pub fn new(start: &PlacedStart, revision: String) -> Self {
+    /// The status of a host that passed its start checks and serves the release `seal` names. The
+    /// catalog digest is empty until a catalog (S5) binds it.
+    pub fn new(start: &PlacedStart, seal: ReleaseSeal) -> Self {
         let descriptor = &start.descriptor;
         Self {
             placement_id: descriptor.placement_id,
             generation: descriptor.generation,
             session: descriptor.session,
             campaign: descriptor.campaign,
-            revision,
-            assets_digest: String::new(),
+            revision: seal.revision,
+            assets_digest: seal.assets_digest,
             catalog_digest: String::new(),
             invocation_id: start.invocation_id.clone(),
             readiness: Readiness::AwaitingRunner,
@@ -190,16 +191,33 @@ pub fn router(state: Arc<ControlState>) -> Router {
     Router::new().fallback(handle).with_state(state)
 }
 
+/// The most bytes of body a control request may carry, and the longest it may take to arrive. The
+/// MAC covers the body's digest, so the body is read (bounded) before the request is judged.
+pub const MAXIMUM_CONTROL_BODY_BYTES: usize = 4 * 1024;
+/// How long the body of a control request may take to arrive.
+pub const CONTROL_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 async fn handle(State(control): State<Arc<ControlState>>, request: Request) -> Response {
-    let method = request.method().clone();
-    let path = request.uri().path().to_owned();
+    let (request, body) = request.into_parts();
+    let body = match tokio::time::timeout(
+        CONTROL_BODY_DEADLINE,
+        axum::body::to_bytes(body, MAXIMUM_CONTROL_BODY_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
+    let method = request.method.clone();
+    let path = request.uri.path().to_owned();
     // The MAC covers the target as sent, so a query string is part of what the caller signed.
     let target = request
-        .uri()
+        .uri
         .path_and_query()
         .map_or_else(|| path.clone(), |target| target.as_str().to_owned());
     let header = request
-        .headers()
+        .headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
     let verdict = match header {
@@ -208,7 +226,7 @@ async fn handle(State(control): State<Arc<ControlState>>, request: Request) -> R
             let signed = ControlRequest {
                 method: method.as_str(),
                 path: &target,
-                body: &[],
+                body: &body,
             };
             let mut nonces = control
                 .nonces

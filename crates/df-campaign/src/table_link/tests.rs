@@ -399,7 +399,7 @@ fn derived_secrets_are_distinct_deterministic_and_bound_to_their_inputs() {
 // ---- start exits and status ------------------------------------------------------------------
 
 #[test]
-fn start_exits_use_codes_64_to_73_in_the_documented_order() {
+fn start_exits_use_codes_64_to_74_in_the_documented_order() {
     let expected = [
         (StartExit::DescriptorRejected, 64),
         (StartExit::ProviderKeyMissing, 65),
@@ -411,6 +411,7 @@ fn start_exits_use_codes_64_to_73_in_the_documented_order() {
         (StartExit::NoAdventure, 71),
         (StartExit::PackInvalid, 72),
         (StartExit::StoreUnavailable, 73),
+        (StartExit::CustodyRefused, 74),
     ];
     assert_eq!(expected.len(), StartExit::ALL.len());
     for (exit, code) in expected {
@@ -419,7 +420,7 @@ fn start_exits_use_codes_64_to_73_in_the_documented_order() {
         assert_eq!(serde_json::to_value(exit).unwrap(), json!(exit.key()));
         assert_eq!(StartExit::from_key(exit.key()), Some(exit));
     }
-    for other in [0, 1, 63, 74, 137, -1] {
+    for other in [0, 1, 63, 75, 137, -1] {
         assert_eq!(StartExit::from_code(other), None);
     }
 }

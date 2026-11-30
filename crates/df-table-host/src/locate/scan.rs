@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use df_campaign::table_link::descriptor::ProviderCapability;
 use df_imagery::oneshot_segment::{
     self, AnalysisMaskSet, SegmentConfig, SegmentError, SegmentPhases, SegmentRequest,
 };
@@ -14,6 +15,7 @@ use df_scene_layout::{
     FULL_PERMILLE, PictureBinding, RegionGeometry, RegionRef, SceneLayout, SceneRegion, region_id,
 };
 use df_types::saturating_millis;
+use zeroize::Zeroizing;
 
 use super::limits::SCAN_TIMEOUT;
 use super::request::{
@@ -203,7 +205,7 @@ pub(super) enum ScanSupplier {
     /// fal at the imagery API's endpoint, with the supplier key (`None`: no key).
     Fal {
         endpoint: String,
-        credential: Option<String>,
+        credential: Option<Zeroizing<String>>,
     },
     /// The owner's Forge studio, or why the host has no client for it.
     Forge(Result<df_providers::ForgeClient, ForgeSetupError>),
@@ -220,7 +222,7 @@ impl ScanSupplier {
         match crate::environment::text(SCAN_BACKEND_VARIABLE).as_deref() {
             None | Some(FAL_BACKEND) => Self::Fal {
                 endpoint: oneshot_segment::DEFAULT_ENDPOINT.to_owned(),
-                credential: crate::environment::first_text(&FAL_KEY_VARIABLES),
+                credential: crate::credentials::key(ProviderCapability::Image),
             },
             Some(FORGE_BACKEND) => Self::Forge(client_from_environment()),
             #[cfg(feature = "dev-surfaces")]
@@ -334,7 +336,10 @@ async fn scan_masks(
             let config = SegmentConfig {
                 endpoint,
                 model: oneshot_segment::DEFAULT_MODEL.to_owned(),
-                credential: credential.ok_or(LocateError::FalKeyMissing)?,
+                credential: credential
+                    .ok_or(LocateError::FalKeyMissing)?
+                    .as_str()
+                    .to_owned(),
                 timeout: SCAN_TIMEOUT,
             };
             oneshot_segment::segment(&config, segment_request).await

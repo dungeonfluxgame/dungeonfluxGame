@@ -214,25 +214,25 @@ impl Host {
         serde_json::from_value(value).map_err(|error| error.to_string())
     }
 
-    /// Every audit line the host holds, oldest first.
-    async fn lines(&self) -> Result<Vec<String>, String> {
-        let (_, body) = http(
-            self.dev,
-            "GET",
-            "/events.json?after=0&limit=1000000",
-            &[],
-            None,
-        )
-        .await?;
-        Ok(body["events"]
-            .as_array()
-            .map(|events| {
+    /// The audit lines the host holds after the one numbered `after`, oldest first, read a page at
+    /// a time (an answer holds at most the host's own bound, and a long day has more lines than
+    /// that); `after` is left at the last one read.
+    async fn lines_after(&self, after: &mut u64) -> Result<Vec<String>, String> {
+        let mut lines = Vec::new();
+        loop {
+            let path = format!("/events.json?after={after}&limit=10000");
+            let (_, body) = http(self.dev, "GET", &path, &[], None).await?;
+            let events = body["events"].as_array().cloned().unwrap_or_default();
+            let Some(last) = events.last().and_then(|event| event["sequence"].as_u64()) else {
+                return Ok(lines);
+            };
+            lines.extend(
                 events
                     .iter()
-                    .filter_map(|event| event["text"].as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default())
+                    .filter_map(|event| event["text"].as_str().map(str::to_owned)),
+            );
+            *after = last;
+        }
     }
 
     /// Stops the host and the runner it started, whole.
@@ -782,13 +782,14 @@ fn notice_of(events: &[BarrierEvent]) -> Option<String> {
 async fn end_of_day(host: &Host, after: &mut u64) -> Result<Vec<BarrierEvent>, String> {
     let started = Instant::now();
     let mut seen = Vec::new();
+    let mut read = 0;
     loop {
         seen.extend(host.barriers(*after, Duration::from_secs(2)).await?);
         if let Some(last) = seen.last() {
             *after = last.seq;
         }
         if host
-            .lines()
+            .lines_after(&mut read)
             .await?
             .iter()
             .any(|line| line.starts_with("SCENARIO ended"))

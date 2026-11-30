@@ -530,3 +530,25 @@ async fn a_public_price_in_the_world_facts_reaches_the_judge_and_the_line_and_is
     assert!(instructions.contains("always states them when asked"));
     assert!(instructions.contains("is never a leak"));
 }
+
+#[tokio::test]
+async fn the_names_a_campaign_has_taken_are_its_own_characters_and_never_the_whole_library() {
+    let host = scripted_host(Vec::new()).await;
+    store_innkeeper(&host);
+    let other = serde_json::from_value(json!({
+        "schema": 1, "id": "ferryman", "display_name": "Orin Pike", "job": "Ferryman",
+        "personality": ["quiet"], "fears": ["deep water"],
+        "backstory": "Poles the ford.", "private_backstory": "He sank a boat once."
+    }))
+    .unwrap();
+    write_persona(&host.directory(), &other).unwrap();
+
+    // Neither has state in this campaign's checkpoint: the library's names are not its names.
+    assert!(crate::persona::campaign_names(&host.running.state, std::iter::empty::<&String>()).is_empty());
+    // The one it has state for is.
+    let ids = [CHARACTER.to_owned()];
+    assert_eq!(
+        crate::persona::campaign_names(&host.running.state, ids.iter()),
+        vec!["Marta Venn".to_owned()]
+    );
+}

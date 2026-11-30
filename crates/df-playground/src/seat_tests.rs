@@ -802,6 +802,30 @@ mod unsettled {
             "the other one still waits"
         );
     }
+
+    #[test]
+    fn a_reload_keeps_the_id_of_a_purchase_whose_answer_was_lost_so_it_is_not_bought_twice() {
+        let buy = SeatAction::Buy {
+            said: 0,
+            shop: "fruit_vendor".to_owned(),
+            item: "apple".to_owned(),
+            qty: 1,
+        };
+        let mut before = Unsettled::default();
+        assert_eq!(before.take_up(&buy, 41).said(), 41);
+
+        // The tab reloads: what the session storage kept is all the page has.
+        let mut after = Unsettled::from_json(&before.to_json());
+        assert_eq!(
+            after.take_up(&buy, 42).said(),
+            41,
+            "the same purchase goes with the id it had, so the host answers from its receipt"
+        );
+        after.settle(41);
+        assert_eq!(Unsettled::from_json(&after.to_json()), Unsettled::default());
+        // Storage that holds something else is no unsettled action.
+        assert_eq!(Unsettled::from_json("not json"), Unsettled::default());
+    }
 }
 
 mod hero_header {

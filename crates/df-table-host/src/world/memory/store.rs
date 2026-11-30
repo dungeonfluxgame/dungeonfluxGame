@@ -94,11 +94,8 @@ pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
     let result = serde_json::to_value(&value).map_err(|_| MemoryError::NotSaved {
         cause: WorldCommitError::Rejected,
     })?;
-    let delta = WorldDelta::memory(owner, stored, updated).then(WorldDelta::operation(
-        operation.id(),
-        operation.request(),
-        result,
-    ));
+    let delta = WorldDelta::memory(owner, stored, updated)
+        .then(WorldDelta::operation(operation, result));
     book.commit(delta)
         .map_err(|cause| MemoryError::NotSaved { cause })?;
     Ok(value)
@@ -139,7 +136,7 @@ pub(super) fn keep_gallery(
     let _writing = MEMORY_WRITES.lock();
     let mut delta = WorldDelta::sidecar(name, sidecar_before, sidecar);
     if let Some((key, result)) = operation {
-        delta = delta.then(WorldDelta::operation(key.id(), key.request(), result));
+        delta = delta.then(WorldDelta::operation(key, result));
     }
     if let Some(number) = auto_number {
         let current = read_book(book, owner)?;

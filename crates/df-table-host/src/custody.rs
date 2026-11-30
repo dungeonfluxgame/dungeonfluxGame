@@ -3,16 +3,17 @@
 //! by a crash dump. It fails closed: a fact that cannot be read is a refusal.
 //!
 //! What it checks, as typed facts read from the files the kernel and systemd publish:
-//! no active swap (`/proc/swaps`), `core_pattern` exactly `|/bin/false`, a core size limit of
-//! zero (`/proc/self/limits`, the unit's `LimitCORE=0`), and `Storage=none` and
-//! `ProcessSizeMax=0` in `coredump.conf` (a drop-in overrides the file; the last assignment
-//! wins). The paths are a value ([`CustodyPaths`]), so tests read fixtures. A relaxed mode
+//! no active swap (`/proc/swaps`: the header and no area), the unit's own swap limit of zero
+//! (`memory.swap.max` of the cgroup `/proc/self/cgroup` names, the unit's `MemorySwapMax=0`),
+//! `core_pattern` exactly `|/bin/false`, a core size limit of zero (`/proc/self/limits`, the
+//! unit's `LimitCORE=0`), and `Storage=none` and `ProcessSizeMax=0` in `coredump.conf` (a
+//! drop-in overrides the file; the last assignment wins). Evidence that is empty, or that cannot
+//! be listed or read (a drop-in directory that fails to list, a file that fails to read),
+//! refuses. The paths are a value ([`CustodyPaths`]), so tests read fixtures. A relaxed mode
 //! ([`CustodyMode::Preview`], the local-development run) skips the reads and says so; it is
 //! chosen by an argument that the options accept only for a loopback `--bind`.
 //!
-//! The refusal is not one of the ten `StartExit` codes (T0 froze them): it exits with a
-//! non-typed code, which the supervisor reads as an early exit, and the cause rides in the
-//! host's last line and in the telemetry record. A distinct code is a coordinated T0 change.
+//! The refusal exits `StartExit::CustodyRefused` (74); the cause rides in the host's last line.
 
 use std::fmt;
 use std::fs;
@@ -52,8 +53,10 @@ impl CustodyOutcome {
 /// The fact that failed, whether it was wrong or could not be read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CustodyCause {
-    /// A swap area is active, or the list could not be read.
+    /// A swap area is active, or the list is empty or could not be read.
     Swap,
+    /// The unit's `memory.swap.max` is not `0`, or could not be found or read.
+    SwapLimit,
     /// `core_pattern` is not `|/bin/false`, or could not be read.
     CorePattern,
     /// The core size limit is not zero, or could not be read.
@@ -69,6 +72,7 @@ impl CustodyCause {
     pub fn key(self) -> &'static str {
         match self {
             Self::Swap => "swap",
+            Self::SwapLimit => "swap_limit",
             Self::CorePattern => "core_pattern",
             Self::CoreLimit => "core_limit",
             Self::CoredumpStorage => "coredump_storage",
@@ -105,6 +109,10 @@ pub struct CustodyPaths {
     pub core_pattern: PathBuf,
     /// `/proc/self/limits`.
     pub limits: PathBuf,
+    /// `/proc/self/cgroup`, which names this process's control group.
+    pub cgroup_membership: PathBuf,
+    /// `/sys/fs/cgroup`, under which the control group's `memory.swap.max` is.
+    pub cgroup_root: PathBuf,
     /// `/etc/systemd/coredump.conf`.
     pub coredump_conf: PathBuf,
     /// `/etc/systemd/coredump.conf.d`, whose `*.conf` files override the main file in name order.
@@ -119,6 +127,8 @@ impl CustodyPaths {
             swaps: root.join("swaps"),
             core_pattern: root.join("core_pattern"),
             limits: root.join("limits"),
+            cgroup_membership: root.join("cgroup"),
+            cgroup_root: root.join("cg"),
             coredump_conf: root.join("coredump.conf"),
             coredump_drop_ins: root.join("coredump.conf.d"),
         }
@@ -130,6 +140,8 @@ impl CustodyPaths {
             swaps: PathBuf::from("/proc/swaps"),
             core_pattern: PathBuf::from("/proc/sys/kernel/core_pattern"),
             limits: PathBuf::from("/proc/self/limits"),
+            cgroup_membership: PathBuf::from("/proc/self/cgroup"),
+            cgroup_root: PathBuf::from("/sys/fs/cgroup"),
             coredump_conf: PathBuf::from("/etc/systemd/coredump.conf"),
             coredump_drop_ins: PathBuf::from("/etc/systemd/coredump.conf.d"),
         }
@@ -141,6 +153,8 @@ impl CustodyPaths {
 pub struct CustodyFacts {
     /// Whether any swap area is active.
     pub swap_active: Option<bool>,
+    /// Whether the unit's `memory.swap.max` is `0`.
+    pub swap_limit_zero: Option<bool>,
     /// The `core_pattern` text.
     pub core_pattern: Option<String>,
     /// Whether the soft and hard core size limits are both zero.
@@ -158,7 +172,8 @@ impl CustodyFacts {
         Self {
             swap_active: fs::read_to_string(&paths.swaps)
                 .ok()
-                .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count() > 1),
+                .and_then(|text| swap_is_active(&text)),
+            swap_limit_zero: swap_limit_is_zero(paths),
             core_pattern: fs::read_to_string(&paths.core_pattern)
                 .ok()
                 .map(|text| text.trim_end_matches(['\n', '\r']).to_owned()),
@@ -169,6 +184,35 @@ impl CustodyFacts {
             coredump_process_size_max: size,
         }
     }
+}
+
+/// Whether the listing of `/proc/swaps` names an area: its header is always there, and an
+/// empty listing is no evidence (`None`).
+fn swap_is_active(text: &str) -> Option<bool> {
+    let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+    (lines > 0).then_some(lines > 1)
+}
+
+/// Whether the cgroup this process is in (cgroup v2, the `0::<path>` line) has `memory.swap.max`
+/// of `0`; `None` when the control group, or its file, cannot be found or read.
+fn swap_limit_is_zero(paths: &CustodyPaths) -> Option<bool> {
+    let membership = fs::read_to_string(&paths.cgroup_membership).ok()?;
+    let group = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))?;
+    let relative = group
+        .trim()
+        .strip_prefix('/')
+        .filter(|path| !path.is_empty())?;
+    if relative
+        .split('/')
+        .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return None;
+    }
+    let limit =
+        fs::read_to_string(paths.cgroup_root.join(relative).join("memory.swap.max")).ok()?;
+    Some(limit.trim() == "0")
 }
 
 /// Whether `Max core size` of a `/proc/<pid>/limits` text has a zero soft and hard limit; `None`
@@ -184,28 +228,42 @@ fn core_limit_is_zero(text: &str) -> Option<bool> {
 
 /// The effective `Storage` and `ProcessSizeMax` of the `[Coredump]` section: the main file, then
 /// each drop-in in name order, the last assignment of a key winning and an empty one resetting it.
+///
+/// A file that does not exist is no evidence against (the main file and the drop-in directory
+/// are optional); any other failure to list or read what exists makes both `None`.
 fn coredump_settings(paths: &CustodyPaths) -> (Option<String>, Option<String>) {
+    coredump_settings_read(paths).unwrap_or((None, None))
+}
+
+fn coredump_settings_read(paths: &CustodyPaths) -> Option<(Option<String>, Option<String>)> {
     let mut files = vec![paths.coredump_conf.clone()];
-    if let Ok(entries) = fs::read_dir(&paths.coredump_drop_ins) {
-        let mut drop_ins: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
+    match fs::read_dir(&paths.coredump_drop_ins) {
+        Ok(entries) => {
+            let mut drop_ins = Vec::new();
+            for entry in entries {
+                let path = entry.ok()?.path();
+                if path
+                    .extension()
                     .is_some_and(|extension| extension == "conf")
-            })
-            .collect();
-        drop_ins.sort();
-        files.extend(drop_ins);
+                {
+                    drop_ins.push(path);
+                }
+            }
+            drop_ins.sort();
+            files.extend(drop_ins);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
     }
     let (mut storage, mut size) = (None, None);
     for file in files {
-        let Ok(text) = fs::read_to_string(&file) else {
-            continue;
-        };
-        apply_coredump_file(&text, &mut storage, &mut size);
+        match fs::read_to_string(&file) {
+            Ok(text) => apply_coredump_file(&text, &mut storage, &mut size),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
     }
-    (storage, size)
+    Some((storage, size))
 }
 
 fn apply_coredump_file(text: &str, storage: &mut Option<String>, size: &mut Option<String>) {
@@ -233,6 +291,9 @@ pub fn check(facts: &CustodyFacts) -> Result<(), CustodyRefusal> {
     let refuse = |cause| Err(CustodyRefusal { cause });
     if facts.swap_active != Some(false) {
         return refuse(CustodyCause::Swap);
+    }
+    if facts.swap_limit_zero != Some(true) {
+        return refuse(CustodyCause::SwapLimit);
     }
     if facts.core_pattern.as_deref() != Some(DISCARD_CORE_PATTERN) {
         return refuse(CustodyCause::CorePattern);

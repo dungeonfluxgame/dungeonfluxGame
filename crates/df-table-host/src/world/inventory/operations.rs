@@ -15,8 +15,8 @@ use super::{
     exchange,
 };
 use crate::event_log::EventLog;
-use crate::world::document::OperationKey;
 use crate::world::book::WorldBook;
+use crate::world::document::OperationKey;
 use df_rules::srd_equipment_prices::Weight;
 
 /// `inventory` with the list panel's rows of it for the page: a loot row for each item the owner
@@ -261,34 +261,29 @@ pub(super) fn move_between(
             owner: request.from.clone(),
         });
     }
-    transact_once(
-        book,
-        operation,
-        &[&request.from, &request.to],
-        |stored| {
-            let mut stored = stored.into_iter();
-            let (from, to) = (stored.next().flatten(), stored.next().flatten());
-            let from = from.ok_or_else(|| InventoryError::UnknownOwner {
-                owner: request.from.clone(),
-            })?;
-            let to = to.ok_or_else(|| InventoryError::UnknownOwner {
-                owner: request.to.clone(),
-            })?;
-            let (from_after, to_after, applied) = transfer(
-                &from,
-                &to,
-                (request.item.as_str(), request.count),
-                &request.why,
-            )?;
-            Ok((
-                vec![from_after.clone(), to_after.clone()],
-                Changed {
-                    applied,
-                    owners: vec![view_of(from_after), view_of(to_after)],
-                },
-            ))
-        },
-    )
+    transact_once(book, operation, &[&request.from, &request.to], |stored| {
+        let mut stored = stored.into_iter();
+        let (from, to) = (stored.next().flatten(), stored.next().flatten());
+        let from = from.ok_or_else(|| InventoryError::UnknownOwner {
+            owner: request.from.clone(),
+        })?;
+        let to = to.ok_or_else(|| InventoryError::UnknownOwner {
+            owner: request.to.clone(),
+        })?;
+        let (from_after, to_after, applied) = transfer(
+            &from,
+            &to,
+            (request.item.as_str(), request.count),
+            &request.why,
+        )?;
+        Ok((
+            vec![from_after.clone(), to_after.clone()],
+            Changed {
+                applied,
+                owners: vec![view_of(from_after), view_of(to_after)],
+            },
+        ))
+    })
 }
 
 /// One side of a deal to settle: whose it is, what they hand over, and their carrying capacity

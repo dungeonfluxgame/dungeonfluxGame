@@ -48,7 +48,7 @@ fn silent() -> Arc<dyn Fn(String) + Send + Sync> {
 fn configured_text() -> TextRuntime {
     let route = ResponsesRoute {
         model: "gpt-6-luna".to_owned(),
-        key: SECRET_KEY.to_owned(),
+        key: SECRET_KEY.to_owned().into(),
     };
     TextRuntime::new(BackendChoice::Responses(Some(route)), silent())
 }

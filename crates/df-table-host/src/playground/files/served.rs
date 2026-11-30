@@ -79,6 +79,16 @@ pub(in crate::playground) async fn page(
     answer(&state, ServedFileKind::Asset, &name, file, &headers)
 }
 
+/// The boot module, the one script of the page: the verified file of the `boot` role.
+pub(in crate::playground) async fn boot(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let name = found_name(&state, |served| served.roles.boot.clone());
+    let file = found(&state, |served| served.client.get(&served.roles.boot).cloned());
+    answer(&state, ServedFileKind::Asset, &name, file, &headers)
+}
+
 pub(in crate::playground) async fn theme(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

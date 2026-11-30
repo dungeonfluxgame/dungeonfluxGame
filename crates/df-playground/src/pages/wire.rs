@@ -566,12 +566,14 @@ pub enum PagesErrorKind {
     /// The table could not confirm whether the change was saved (its store or owner failed while
     /// it was being written): it may have gone through, so the player checks before sending again.
     StoreUnconfirmed,
+    /// The table once did this and no longer keeps its answer (the tap is too old to repeat).
+    OperationExpired,
     Seat(SeatErrorKind),
 }
 
 impl PagesErrorKind {
     /// The pages routes' own kinds (a seat refusal is `SeatErrorKind`'s).
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Memory,
         Self::UnknownLine,
         Self::NothingShown,
@@ -595,6 +597,7 @@ impl PagesErrorKind {
         Self::CoinMismatch,
         Self::StoreUnavailable,
         Self::StoreUnconfirmed,
+        Self::OperationExpired,
     ];
 
     pub fn key(self) -> &'static str {
@@ -622,6 +625,7 @@ impl PagesErrorKind {
             Self::CoinMismatch => "coin_mismatch",
             Self::StoreUnavailable => "store_unavailable",
             Self::StoreUnconfirmed => "store_unconfirmed",
+            Self::OperationExpired => "operation_expired",
             Self::Seat(kind) => kind.key(),
         }
     }
@@ -654,6 +658,7 @@ impl PagesErrorKind {
             Self::CoinMismatch => "Those coins can't be counted together. Ask the table.",
             Self::StoreUnavailable => "The table couldn't save that just now. Nothing changed: try again in a moment.",
             Self::StoreUnconfirmed => "We couldn't confirm that went through. Check your bag before you try again.",
+            Self::OperationExpired => "That tap is too old to repeat. Check your bag, then try again.",
             Self::Seat(kind) => kind.player_words(),
         }
     }

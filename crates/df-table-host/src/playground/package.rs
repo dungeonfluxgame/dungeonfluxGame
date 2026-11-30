@@ -5,7 +5,7 @@
 //! draws, and `manifest.json` listing every one of them with its size and sha256:
 //! `{"profile":"release","roles":{..},"files":[..],"pages":[..],"dice":[..],"fixtures":[..],
 //! "srd":[..]}`, each entry `{"name","bytes","sha256"}`, and `roles` naming the file that plays
-//! each part (`page`, `theme`, `script`, `module`, `srd`), so no file name is fixed in code. The
+//! each part (`page`, `theme`, `script`, `module`, `boot`, `srd`), so no file name is fixed in code. The
 //! package directory (`--package`) is a container: its `current` file names the version directory
 //! that holds the manifest and its files, so a release is installed by one atomic rename of that
 //! pointer (`development/release-install.sh`). The production host reads the pointer once, then the
@@ -21,8 +21,10 @@
 //! `#[wasm_bindgen(start)]` function that mounts the page), and that module, which must pass
 //! WebAssembly validation and be the one the script was generated for: it exports that start
 //! function, every function it imports is defined by the code the default export runs, and every
-//! export the script calls is one the module has. The `page` must import the script in a module
-//! script the browser runs and call its default export with no argument; each role has the media
+//! export the script calls is one the module has. The `page` has exactly one script, a module
+//! loaded from `/playground/boot.js` (no inline script, so a strict content security policy
+//! admits it), and the `boot` role must import the script and call its default export with no
+//! argument; each role has the media
 //! type of its part (page `.html`, theme `.css`, script `.js`,
 //! module `.wasm`), every dice picture the roll card draws must be listed and be a PNG with a
 //! readable header and size, every fixture must parse as one and be on the release allow-list
@@ -67,6 +69,8 @@ const MAXIMUM_PICTURE_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const MAXIMUM_PICTURE_SIDE: u32 = 16_384;
 /// The profile a package must declare for the production host to serve it.
 const RELEASE_PROFILE: &str = "release";
+/// Where the page loads its boot module from (`df_playground::path::BOOT`).
+const BOOT_PATH: &str = df_playground::path::BOOT;
 /// The export `wasm-bindgen` gives the client's `#[wasm_bindgen(start)]` function, which mounts
 /// the page: a module without it, or a loader that never calls it, shows a blank page.
 const CLIENT_START_EXPORT: &str = "__wbindgen_start";
@@ -79,7 +83,7 @@ pub struct PackageManifest {
     pub profile: String,
     /// Which file plays each part of the page.
     pub roles: PackageRoles,
-    /// The client: exactly the `script` and the `module` role.
+    /// The client: exactly the `script`, the `module` and the `boot` role.
     pub files: Vec<PackageFile>,
     /// The page and the stylesheet: exactly the `page` and the `theme` role.
     pub pages: Vec<PackageFile>,
@@ -103,6 +107,9 @@ pub struct PackageRoles {
     pub script: String,
     /// The WebAssembly module the script fetches from its own directory.
     pub module: String,
+    /// The boot module the page loads from `/playground/boot.js` (the one script of the page):
+    /// it imports the loader and runs it.
+    pub boot: String,
     /// The SRD manifest, which names the other SRD files by plain file name beside it.
     pub srd: String,
     /// The fixture the TV shows behind the lobby; it must be one of `fixtures`.
@@ -455,6 +462,7 @@ fn check_loadable(package: &VerifiedPackage) -> Result<(), PackageError> {
         (&roles.theme, ".css"),
         (&roles.script, ".js"),
         (&roles.module, ".wasm"),
+        (&roles.boot, ".js"),
         (&roles.srd, ".json"),
         (&roles.lobby, ".json"),
     ] {
@@ -466,6 +474,7 @@ fn check_loadable(package: &VerifiedPackage) -> Result<(), PackageError> {
         (&roles.srd, &package.srd),
         (&roles.script, &package.client),
         (&roles.module, &package.client),
+        (&roles.boot, &package.client),
         (&roles.page, &package.pages),
         (&roles.theme, &package.pages),
     ] {
@@ -476,7 +485,7 @@ fn check_loadable(package: &VerifiedPackage) -> Result<(), PackageError> {
     if let Some(extra) = package
         .client
         .keys()
-        .find(|name| ![&roles.script, &roles.module].contains(name))
+        .find(|name| ![&roles.script, &roles.module, &roles.boot].contains(name))
     {
         return Err(unloadable(&format!("{extra} is not a file the page loads")));
     }
@@ -526,11 +535,20 @@ fn check_loadable(package: &VerifiedPackage) -> Result<(), PackageError> {
         &script,
         &code,
     )?;
+    // The page runs one external module script and no inline script, so it loads under a
+    // `script-src 'self'` policy; that module imports the loader and runs it.
     let page = String::from_utf8_lossy(&package.pages[&roles.page].bytes);
-    if !script::page_runs(&page, &format!("/playground/pkg/{}", roles.script)) {
+    if !script::page_boots(&page, BOOT_PATH) {
         return Err(unloadable(&format!(
-            "{} has no module script that imports {} and runs its default export",
-            roles.page, roles.script
+            "{} is not exactly one module script loading {BOOT_PATH} and no inline script",
+            roles.page
+        )));
+    }
+    let boot = String::from_utf8_lossy(&package.client[&roles.boot].bytes);
+    if !script::module_runs(&boot, &format!("/playground/pkg/{}", roles.script)) {
+        return Err(unloadable(&format!(
+            "{} does not import {} and run its default export",
+            roles.boot, roles.script
         )));
     }
     for art in DieArt::ALL {
@@ -815,7 +833,10 @@ fn revision_of(manifest: &PackageManifest) -> String {
                 &manifest.srd
             ]
         ),
-        digests(&[&roles.script, &roles.module], &[&manifest.files])
+        digests(
+            &[&roles.script, &roles.module, &roles.boot],
+            &[&manifest.files]
+        )
     )
 }
 
