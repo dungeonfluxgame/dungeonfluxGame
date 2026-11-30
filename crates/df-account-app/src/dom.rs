@@ -192,6 +192,10 @@ impl Dom {
             options.set_prevent_scroll(true);
             return element.focus_with_options(&options);
         }
+        if target == FocusTarget::Dialog {
+            // The confirm step opens above the button that opened it: bring it into view.
+            element.scroll_into_view();
+        }
         element.focus()
     }
 }

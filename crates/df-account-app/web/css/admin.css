@@ -63,6 +63,8 @@
 
 .admin-action > h2 {
   font-size: 22px;
+  /* Brought into view below the sticky top bar when the confirm step opens. */
+  scroll-margin-top: 140px;
 }
 
 .admin .empty {
