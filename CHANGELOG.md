@@ -14,6 +14,14 @@ commit into the next block: keep the recorded ending revision as the next
 baseline and capture baseline..HEAD, which includes the bookkeeping commit.
 Do not invent a self-hash or silently discard metadata commits.
 
+## 2026-11-30T03:49:44-05:00 to 2026-11-30T05:22:21-05:00
+
+Range: 70daf3a0..23e8d337 (the bookkeeping commits 88a9d99f and 999d1bf8 are carried here)
+
+- 88a9d99f - CHANGELOG: record the hosted launch commit
+- 999d1bf8 - CHANGELOG: correct the block end time
+- 23e8d337 - F1 commit protocol (#1856), production build (#1834) and hero creation (#1850/#1851)
+
 ## 2026-11-30T01:22:16-05:00 to 2026-11-30T03:49:44-05:00
 
 Range: 69a42951..70daf3a0 (the bookkeeping commit 1792d2e7 is carried here)
