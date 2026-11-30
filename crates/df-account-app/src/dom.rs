@@ -174,6 +174,7 @@ impl Dom {
             FocusTarget::Heading => "[data-df-focus=\"heading\"]",
             FocusTarget::ErrorSummary => "[data-df-focus=\"error-summary\"]",
             FocusTarget::Notice => "[data-df-focus=\"notice\"]",
+            FocusTarget::Dialog => "[data-df-focus=\"dialog\"]",
         };
         let Some(found) = self.mount.query_selector(selector)? else {
             return Ok(());

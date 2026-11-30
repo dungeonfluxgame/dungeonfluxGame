@@ -405,3 +405,90 @@ fn a_refused_console_action_keeps_the_form_open_with_the_server_answer() {
         Some(ApiError::of(ErrorCode::Forbidden))
     );
 }
+
+#[test]
+fn a_staff_action_needs_a_reason_and_a_six_digit_code_and_closes_when_done() {
+    let mut model = account_model();
+    let effects = click(
+        &mut model,
+        Intent::OpenStaffAction(StaffActionKind::Suspend),
+    );
+    assert!(effects.contains(&Effect::Focus(FocusTarget::Dialog)));
+    issue(&mut model, OperationSlot::StaffAction, "op-suspend");
+    // No reason, then a code that is not six digits: refused here, nothing sent.
+    assert!(calls(&submit(&mut model, Form::StaffAction)).is_empty());
+    type_into(&mut model, Field::StaffActionReason, " Chargeback fraud ");
+    type_into(&mut model, Field::StaffCode, "12a456");
+    assert!(calls(&submit(&mut model, Form::StaffAction)).is_empty());
+    type_into(&mut model, Field::StaffCode, "123456");
+    let sent = submit(&mut model, Form::StaffAction);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::AdminSuspend {
+            account_id: "00ff".to_owned(),
+            request: crate::wire::AdminActionRequest {
+                operation: "op-suspend".to_owned(),
+                reason: "Chargeback fraud".to_owned(),
+                code: "123456".to_owned(),
+                send_reset: false,
+            },
+        })
+    );
+    let done = deliver(
+        &mut model,
+        Reply::AdminAction(Ok(AdminActionView {
+            audit_id: "8".to_owned(),
+            outcome: ActionOutcome::Done,
+        })),
+    );
+    let Screen::Admin(AdminScreen::Account(screen)) = &model.screen else {
+        panic!("account screen");
+    };
+    assert!(screen.staff_action.is_none());
+    assert_eq!(
+        screen.last.as_ref().map(|last| last.audit_id.as_str()),
+        Some("8")
+    );
+    assert!(calls(&done).contains(&&ApiCall::AdminAccount {
+        account_id: "00ff".to_owned()
+    }));
+}
+
+#[test]
+fn a_refused_staff_action_keeps_the_step_open_and_clears_the_used_code() {
+    let mut model = account_model();
+    click(
+        &mut model,
+        Intent::OpenStaffAction(StaffActionKind::SignOutEverywhere),
+    );
+    issue(&mut model, OperationSlot::StaffAction, "op-out");
+    type_into(&mut model, Field::StaffActionReason, "Takeover report");
+    type_into(&mut model, Field::StaffCode, "654321");
+    let sent = submit(&mut model, Form::StaffAction);
+    // Sign out everywhere offers the reset link, on by default.
+    assert!(matches!(
+        first_call(&sent),
+        Some(ApiCall::AdminSignOutEverywhere { request, .. }) if request.send_reset
+    ));
+    deliver(
+        &mut model,
+        Reply::AdminAction(Err(ApiError::refused(Refusal::StaffCodeRefused))),
+    );
+    let Screen::Admin(AdminScreen::Account(screen)) = &model.screen else {
+        panic!("account screen");
+    };
+    let form = screen.staff_action.as_ref().expect("still open");
+    assert!(form.code.is_empty());
+    assert_eq!(form.reason, "Takeover report");
+    // Re-send links needs no code.
+    click(
+        &mut model,
+        Intent::OpenStaffAction(StaffActionKind::ResendReset),
+    );
+    issue(&mut model, OperationSlot::StaffAction, "op-link");
+    type_into(&mut model, Field::StaffActionReason, "Customer asked");
+    assert!(matches!(
+        first_call(&submit(&mut model, Form::StaffAction)),
+        Some(ApiCall::AdminResendLink { .. })
+    ));
+}

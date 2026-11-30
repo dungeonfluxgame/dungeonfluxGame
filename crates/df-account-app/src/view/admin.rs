@@ -5,6 +5,7 @@
 //! presentation: the server checks the capability again on every call.
 
 mod accounts;
+mod actions;
 mod clock;
 mod parts;
 mod queues;

@@ -346,16 +346,12 @@ async fn seed_world(ports: &FakePorts, ids: [AccountId; 3]) -> io::Result<Seeded
         .map_err(|_| failed("trial"))?;
     ports.finance.credit_purchase(cam, 2_000, "seed-purchase");
     seed_statement_lines(ports, cam);
-    // A real staff member: enrolled, one grant with every console capability, and no second
-    // step yet, so the console asks for the code (`/preview/staff-code` gives it).
-    let everything = df_customer::operator_contract::OperatorCapabilities::new(vec![
-        df_customer::operator_contract::OperatorCapability::SupportInspect,
-        df_customer::operator_contract::OperatorCapability::Refund,
-        df_customer::operator_contract::OperatorCapability::GoodwillCredit,
-        df_customer::operator_contract::OperatorCapability::ContentReview,
-        df_customer::operator_contract::OperatorCapability::AuditInspect,
-        df_customer::operator_contract::OperatorCapability::EmailReveal,
-    ])
+    // A real staff member: enrolled, one grant with every store capability (the roles file's
+    // `admin`), and no second step yet, so the console asks for the code (`/preview/staff-code`
+    // gives it).
+    let everything = df_customer::operator_contract::OperatorCapabilities::new(
+        df_customer::operator_contract::OperatorCapability::ALL.to_vec(),
+    )
     .map_err(|_| failed("staff capabilities"))?;
     ports
         .operators

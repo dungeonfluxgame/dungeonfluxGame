@@ -12,10 +12,11 @@ use crate::{
     money::parse_dollars,
     route::AdminRoute,
     wire::{
-        AdminAccountDetail, AdminAccountRow, AdminActionView, AdminSummary, ApiError, AuditRow,
-        DisputeRow, GoodwillCreditRequest, MAXIMUM_REASON_CHARS, ProviderRow, ReasonRequest,
-        ReconciliationView, RefundRequest, Refusal, ReviewDecision, ReviewDecisionRequest,
-        ReviewItem,
+        AdminAccountDetail, AdminAccountRow, AdminActionRequest, AdminActionView,
+        AdminResendRequest, AdminRevokeSessionRequest, AdminSummary, AdminUnsuspendRequest,
+        ApiError, AuditRow, DisputeRow, GoodwillCreditRequest, MAXIMUM_REASON_CHARS, ProviderRow,
+        ReasonRequest, ReconciliationView, RefundRequest, Refusal, ResendLink, ReviewDecision,
+        ReviewDecisionRequest, ReviewItem,
     },
 };
 
@@ -74,6 +75,43 @@ pub struct AccountScreen {
     pub credit: CreditGrantForm,
     pub last: Option<AdminActionView>,
     pub tab: crate::wire::AdminTab,
+    /// The open confirm step of a staff action, if any.
+    pub staff_action: Option<StaffActionForm>,
+}
+
+/// A staff action on one account (`planning/admin-controls.md` sections 5 and 8).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StaffActionKind {
+    Suspend,
+    /// Ends the suspension the page showed (its operation id).
+    Unsuspend {
+        suspension: String,
+    },
+    SignOutEverywhere,
+    RevokeSession {
+        session_id: String,
+    },
+    ResendVerification,
+    ResendReset,
+}
+
+impl StaffActionKind {
+    /// Re-send links needs no code (`planning/admin-controls.md` section 3).
+    pub const fn needs_code(&self) -> bool {
+        !matches!(self, Self::ResendVerification | Self::ResendReset)
+    }
+}
+
+/// The confirm step: what will happen, the reason and a fresh code.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StaffActionForm {
+    pub kind: StaffActionKind,
+    pub reason: String,
+    pub code: String,
+    /// Sign out everywhere only: also send a reset link.
+    pub send_reset: bool,
+    pub operation: Remote<String>,
+    pub submit: Submit,
 }
 
 /// A list with at most one open reason form for one of its rows.
@@ -130,6 +168,11 @@ fn reason_refusal(reason: &str) -> Option<Refusal> {
 impl AdminScreen {
     pub(super) fn operation_issued(&mut self, slot: OperationSlot, operation: Remote<String>) {
         match (self, slot) {
+            (Self::Account(screen), OperationSlot::StaffAction) => {
+                if let Some(form) = screen.staff_action.as_mut() {
+                    form.operation = operation;
+                }
+            }
             (Self::Account(screen), OperationSlot::Primary) => screen.refund.operation = operation,
             (Self::Account(screen), OperationSlot::Secondary) => {
                 screen.credit.operation = operation;
@@ -138,6 +181,15 @@ impl AdminScreen {
             (Self::Providers(screen), _) => set_action_operation(&mut screen.action, operation),
             (Self::Review(screen), _) => set_action_operation(&mut screen.action, operation),
             _ => {}
+        }
+    }
+
+    pub(super) fn toggle_send_reset(&mut self, is_on: bool) {
+        if let Self::Account(screen) = self
+            && let Some(form) = screen.staff_action.as_mut()
+            && !form.submit.is_sending()
+        {
+            form.send_reset = is_on;
         }
     }
 
@@ -196,6 +248,7 @@ impl Model {
                     },
                     last: None,
                     tab: crate::wire::AdminTab::Details,
+                    staff_action: None,
                 }),
                 Some(ApiCall::AdminAccount { account_id }),
             ),
@@ -252,6 +305,24 @@ impl Model {
                 screen.refund.submit = Submit::Idle;
                 Vec::new()
             }
+            (Intent::OpenStaffAction(kind), AdminScreen::Account(screen)) => {
+                screen.staff_action = Some(StaffActionForm {
+                    send_reset: kind == StaffActionKind::SignOutEverywhere,
+                    kind,
+                    reason: String::new(),
+                    code: String::new(),
+                    operation: Remote::Loading,
+                    submit: Submit::Idle,
+                });
+                vec![
+                    self.issue_operation(OperationSlot::StaffAction),
+                    Effect::Focus(FocusTarget::Dialog),
+                ]
+            }
+            (Intent::CancelEdit, AdminScreen::Account(screen)) => {
+                screen.staff_action = None;
+                Vec::new()
+            }
             (Intent::OpenAction(target), screen) => {
                 let action = Some(ReasonAction {
                     target,
@@ -291,6 +362,18 @@ impl Model {
             (AdminScreen::Account(screen), Field::CreditAmount) => &mut screen.credit.amount,
             (AdminScreen::Account(screen), Field::CreditReason) => &mut screen.credit.reason,
             (AdminScreen::Account(screen), Field::SupportCase) => &mut screen.credit.support_case,
+            (AdminScreen::Account(screen), Field::StaffActionReason) => {
+                match screen.staff_action.as_mut() {
+                    Some(form) => &mut form.reason,
+                    None => return,
+                }
+            }
+            (AdminScreen::Account(screen), Field::StaffCode) => {
+                match screen.staff_action.as_mut() {
+                    Some(form) => &mut form.code,
+                    None => return,
+                }
+            }
             (screen, Field::ActionReason) => match screen.action_mut() {
                 Some(action) => &mut action.reason,
                 None => return,
@@ -392,6 +475,81 @@ impl Model {
                     operation,
                 })
             }
+            (AdminScreen::Account(screen), Form::StaffAction) => {
+                let Some(form) = screen.staff_action.as_mut() else {
+                    return Vec::new();
+                };
+                let code = form.code.trim().to_owned();
+                let refusal = reason_refusal(&form.reason).or_else(|| {
+                    (form.kind.needs_code()
+                        && !(code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())))
+                    .then_some(Refusal::StaffCodeRefused)
+                });
+                if let Some(refusal) = refusal {
+                    form.submit = Submit::Refused(ApiError::refused(refusal));
+                    return Vec::new();
+                }
+                let Some(operation) = form.operation.ready().cloned() else {
+                    return Vec::new();
+                };
+                if form.submit.is_sending() {
+                    return Vec::new();
+                }
+                form.submit = Submit::Sending;
+                let account_id = screen.account_id.clone();
+                let reason = form.reason.trim().to_owned();
+                let action = AdminActionRequest {
+                    operation: operation.clone(),
+                    reason: reason.clone(),
+                    code: code.clone(),
+                    send_reset: false,
+                };
+                match form.kind.clone() {
+                    StaffActionKind::Suspend => ApiCall::AdminSuspend {
+                        account_id,
+                        request: action,
+                    },
+                    StaffActionKind::SignOutEverywhere => ApiCall::AdminSignOutEverywhere {
+                        account_id,
+                        request: AdminActionRequest {
+                            send_reset: form.send_reset,
+                            ..action
+                        },
+                    },
+                    StaffActionKind::Unsuspend { suspension } => ApiCall::AdminUnsuspend {
+                        account_id,
+                        request: AdminUnsuspendRequest {
+                            operation,
+                            reason,
+                            code,
+                            suspension,
+                        },
+                    },
+                    StaffActionKind::RevokeSession { session_id } => ApiCall::AdminRevokeSession {
+                        account_id,
+                        request: AdminRevokeSessionRequest {
+                            session_id,
+                            reason,
+                            operation,
+                            code,
+                        },
+                    },
+                    StaffActionKind::ResendVerification | StaffActionKind::ResendReset => {
+                        ApiCall::AdminResendLink {
+                            account_id,
+                            request: AdminResendRequest {
+                                operation,
+                                reason,
+                                link: if form.kind == StaffActionKind::ResendReset {
+                                    ResendLink::PasswordReset
+                                } else {
+                                    ResendLink::Verification
+                                },
+                            },
+                        }
+                    }
+                }
+            }
             (screen, Form::Action) => {
                 let Some(action) = screen.action_mut() else {
                     return Vec::new();
@@ -458,6 +616,35 @@ impl Model {
                 screen.detail = Remote::from_result(result);
                 Vec::new()
             }
+            (Reply::AdminAction(result), AdminScreen::Account(screen))
+                if screen
+                    .staff_action
+                    .as_ref()
+                    .is_some_and(|form| form.submit.is_sending()) =>
+            {
+                match result {
+                    Ok(view) => {
+                        screen.staff_action = None;
+                        screen.last = Some(view);
+                        let account_id = screen.account_id.clone();
+                        vec![
+                            Effect::Api {
+                                generation,
+                                call: ApiCall::AdminAccount { account_id },
+                            },
+                            Effect::Focus(FocusTarget::Heading),
+                        ]
+                    }
+                    Err(error) => {
+                        if let Some(form) = screen.staff_action.as_mut() {
+                            // A used or wrong code: the next attempt needs the next one.
+                            form.code.clear();
+                            form.submit = Submit::Refused(error);
+                        }
+                        vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                    }
+                }
+            }
             (Reply::AdminAction(result), AdminScreen::Account(screen)) => {
                 let slot = if screen.refund.submit.is_sending() {
                     OperationSlot::Primary
@@ -466,7 +653,9 @@ impl Model {
                 };
                 let submit = match slot {
                     OperationSlot::Primary => &mut screen.refund.submit,
-                    OperationSlot::Secondary | OperationSlot::Export => &mut screen.credit.submit,
+                    OperationSlot::Secondary
+                    | OperationSlot::Export
+                    | OperationSlot::StaffAction => &mut screen.credit.submit,
                 };
                 match result {
                     Ok(view) => {
@@ -479,7 +668,9 @@ impl Model {
                                 screen.refund.lot_id = None;
                                 screen.refund.operation = Remote::Loading;
                             }
-                            OperationSlot::Secondary | OperationSlot::Export => {
+                            OperationSlot::Secondary
+                            | OperationSlot::Export
+                            | OperationSlot::StaffAction => {
                                 screen.credit.amount.clear();
                                 screen.credit.reason.clear();
                                 screen.credit.support_case.clear();

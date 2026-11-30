@@ -145,6 +145,27 @@ pub enum ApiCall {
     },
     Refund(RefundRequest),
     GoodwillCredit(GoodwillCreditRequest),
+    /// Staff actions on one account (`planning/admin-controls.md` section 5).
+    AdminSuspend {
+        account_id: String,
+        request: crate::wire::AdminActionRequest,
+    },
+    AdminUnsuspend {
+        account_id: String,
+        request: crate::wire::AdminUnsuspendRequest,
+    },
+    AdminSignOutEverywhere {
+        account_id: String,
+        request: crate::wire::AdminActionRequest,
+    },
+    AdminResendLink {
+        account_id: String,
+        request: crate::wire::AdminResendRequest,
+    },
+    AdminRevokeSession {
+        account_id: String,
+        request: crate::wire::AdminRevokeSessionRequest,
+    },
     Disputes,
     DisputeEvidence {
         dispute_id: String,
@@ -511,6 +532,38 @@ impl ApiCall {
             Self::AdminAccount { account_id } => get(at(&format!("admin/accounts/{account_id}"))),
             Self::Refund(body) => post(at("admin/refunds"), body),
             Self::GoodwillCredit(body) => post(at("admin/credits"), body),
+            Self::AdminSuspend {
+                account_id,
+                request,
+            } => post(at(&format!("admin/accounts/{account_id}/suspend")), request),
+            Self::AdminUnsuspend {
+                account_id,
+                request,
+            } => post(
+                at(&format!("admin/accounts/{account_id}/unsuspend")),
+                request,
+            ),
+            Self::AdminSignOutEverywhere {
+                account_id,
+                request,
+            } => post(
+                at(&format!("admin/accounts/{account_id}/sign-out-everywhere")),
+                request,
+            ),
+            Self::AdminResendLink {
+                account_id,
+                request,
+            } => post(
+                at(&format!("admin/accounts/{account_id}/resend-link")),
+                request,
+            ),
+            Self::AdminRevokeSession {
+                account_id,
+                request,
+            } => post(
+                at(&format!("admin/accounts/{account_id}/sessions/revoke")),
+                request,
+            ),
             Self::Disputes => get(at("admin/disputes")),
             Self::DisputeEvidence {
                 dispute_id,
@@ -708,6 +761,11 @@ impl ApiCall {
             Self::AdminAccount { .. } => Reply::AdminAccount(read!()),
             Self::Refund(_)
             | Self::GoodwillCredit(_)
+            | Self::AdminSuspend { .. }
+            | Self::AdminUnsuspend { .. }
+            | Self::AdminSignOutEverywhere { .. }
+            | Self::AdminResendLink { .. }
+            | Self::AdminRevokeSession { .. }
             | Self::DisputeEvidence { .. }
             | Self::SwitchProvider { .. }
             | Self::DecideReview { .. } => Reply::AdminAction(read!()),

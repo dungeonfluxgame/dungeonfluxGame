@@ -20,7 +20,7 @@ pub use integration_flow::{
 
 pub use admin_flow::{
     AccountScreen, ActionTarget, AdminScreen, CreditGrantForm, ReasonAction, RefundForm,
-    RowsScreen, SearchScreen,
+    RowsScreen, SearchScreen, StaffActionForm, StaffActionKind,
 };
 pub use auth_flow::{ForgotForm, ResetForm, SignInForm, SignUpForm, VerifyConfirm, VerifyPending};
 pub use campaign_flow::{
@@ -149,6 +149,8 @@ pub enum Intent {
         lot_id: String,
     },
     OpenAction(ActionTarget),
+    /// Opens the confirm step of a staff action on the account page.
+    OpenStaffAction(StaffActionKind),
     AcceptPendingInvitation,
     AcceptInvitation,
     /// Remember the invitation on the server (the join cookie), then go to sign in or sign up.
@@ -211,6 +213,8 @@ pub enum Form {
     Refund,
     Goodwill,
     Action,
+    /// The account page's staff action confirm step.
+    StaffAction,
     CampaignSettings,
     CodeLookup,
     /// The staff authenticator's first code.
@@ -243,6 +247,8 @@ pub enum Field {
     CreditReason,
     SupportCase,
     ActionReason,
+    StaffActionReason,
+    StaffActionSendReset,
     CoHostsCanInvite,
     CoHostsCanStart,
     CoHostsCanExport,
@@ -282,7 +288,7 @@ pub enum Field {
     StaffCode,
 }
 
-const FIELDS: [Field; 53] = [
+const FIELDS: [Field; 55] = [
     Field::Email,
     Field::Password,
     Field::Confirmation,
@@ -301,6 +307,8 @@ const FIELDS: [Field; 53] = [
     Field::CreditReason,
     Field::SupportCase,
     Field::ActionReason,
+    Field::StaffActionReason,
+    Field::StaffActionSendReset,
     Field::CoHostsCanInvite,
     Field::CoHostsCanStart,
     Field::CoHostsCanExport,
@@ -359,6 +367,8 @@ impl Field {
             Self::CreditReason => "credit-reason",
             Self::SupportCase => "support-case",
             Self::ActionReason => "action-reason",
+            Self::StaffActionReason => "staff-action-reason",
+            Self::StaffActionSendReset => "staff-action-send-reset",
             Self::CoHostsCanInvite => "co-hosts-can-invite",
             Self::CoHostsCanStart => "co-hosts-can-start",
             Self::CoHostsCanExport => "co-hosts-can-export",
@@ -414,6 +424,8 @@ pub enum OperationSlot {
     /// The account page's data export, apart from the other forms: a copy that was delivered is
     /// asked for again under the same operation id, so saving the profile must not replace it.
     Export,
+    /// The console account page's staff action, apart from its refund and credit forms.
+    StaffAction,
 }
 
 // One message per user or network event, moved once into `Model::update`; see `Reply`.
@@ -492,6 +504,8 @@ pub enum FocusTarget {
     ErrorSummary,
     /// The one-time notice at the top of the page.
     Notice,
+    /// The heading of a confirm step that just opened (a console staff action).
+    Dialog,
 }
 
 /// A checkout attempt the browser keeps while its outcome is unknown: enough to resume the same
@@ -850,6 +864,7 @@ impl Model {
             | Form::Refund
             | Form::Goodwill
             | Form::Action
+            | Form::StaffAction
             | Form::CampaignSettings
             | Form::CodeLookup => self.submit_customer(form),
             Form::LauncherSettings => self.submit_launcher(form),
@@ -892,6 +907,9 @@ impl Model {
             return;
         }
         match (&mut self.screen, field) {
+            (Screen::Admin(screen), Field::StaffActionSendReset) => {
+                screen.toggle_send_reset(is_on);
+            }
             (Screen::SignUp(form), Field::IsAdult) => form.is_adult = is_on,
             (Screen::SignUp(form), Field::AcceptsTerms) => form.accepts_terms = is_on,
             (Screen::Settings(screen), Field::CloseUnderstood) => screen.close_understood = is_on,

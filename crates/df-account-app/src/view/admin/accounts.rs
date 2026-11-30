@@ -117,6 +117,11 @@ pub(super) fn search(screen: &SearchScreen) -> Node {
                 screen.standing == "closing",
             ))
             .child(choice(
+                "Suspended",
+                Intent::SetAdminStanding("suspended".to_owned()),
+                screen.standing == "suspended",
+            ))
+            .child(choice(
                 "Verified",
                 Intent::SetAdminVerified("yes".to_owned()),
                 screen.verified == "yes",
@@ -289,7 +294,14 @@ fn account_body(
             crate::wire::AdminTab::Audit,
             screen.tab,
         ));
-    let mut body = el("div").class("stack").child(tabs);
+    let mut body = el("div").class("stack");
+    if let Some(banner) = super::actions::suspension_banner(detail, operator, offset_east_minutes) {
+        body = body.child(banner);
+    }
+    if let Some(action) = &screen.staff_action {
+        body = body.child(super::actions::confirm_step(action));
+    }
+    body = body.child(tabs);
     body = match screen.tab {
         crate::wire::AdminTab::Details => {
             let mut details = el("div").class("stack").child(facts(vec![
@@ -343,6 +355,9 @@ fn account_body(
                     },
                 ),
             ]));
+            if let Some(actions) = super::actions::actions_panel(detail, operator) {
+                details = details.child(actions);
+            }
             if can(operator, OperatorCapability::Refund) {
                 details =
                     details.child(refund_section(&screen.refund, detail, offset_east_minutes));
@@ -356,19 +371,24 @@ fn account_body(
             if detail.sessions.is_empty() {
                 body.child(empty("No sign-in sessions are recorded for this account."))
             } else {
-                body.child(tab_rows(
-                    detail
-                        .sessions
-                        .iter()
-                        .map(|session| {
-                            format!(
-                                "{} — signed in {}",
-                                copy::device_name(session.device),
-                                money::date_time(session.signed_in_at_ms, offset_east_minutes)
-                            )
-                        })
-                        .collect(),
-                ))
+                body.child(
+                    el("ul")
+                        .class("rows")
+                        .children(detail.sessions.iter().map(|session| {
+                            let device = copy::device_name(session.device);
+                            el("li")
+                                .child(el("span").class("row-title").text(format!(
+                                    "{device} — signed in {}",
+                                    money::date_time(session.signed_in_at_ms, offset_east_minutes)
+                                )))
+                                .children(super::actions::revoke_button(
+                                    &session.session_id,
+                                    device,
+                                    operator,
+                                ))
+                                .into()
+                        })),
+                )
             }
         }
         crate::wire::AdminTab::PlaySessions => {

@@ -212,6 +212,7 @@ fn account_screen(detail: Remote<AdminAccountDetail>) -> AccountScreen {
         },
         last: None,
         tab: crate::wire::AdminTab::Details,
+        staff_action: None,
     }
 }
 
