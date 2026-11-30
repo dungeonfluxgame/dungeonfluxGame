@@ -14,6 +14,13 @@ commit into the next block: keep the recorded ending revision as the next
 baseline and capture baseline..HEAD, which includes the bookkeeping commit.
 Do not invent a self-hash or silently discard metadata commits.
 
+## 2026-11-30T01:22:16-05:00 to 2026-11-30T07:30:00-05:00
+
+Range: 69a42951..70daf3a0 (the bookkeeping commit 1792d2e7 is carried here)
+
+- 1792d2e7 - CHANGELOG: record the #1952 commit
+- 70daf3a0 - hosted launch: credit (#1829), sign-in hardening (#1340/#1358/#1346) and Play now (#1830)
+
 ## 2026-11-29T16:45:51-05:00 to 2026-11-30T01:22:16-05:00
 
 Range: 0076ed6a..69a42951 (the bookkeeping commit ab6317ca is carried here)
