@@ -93,13 +93,19 @@ pub(super) async fn create_invitation<S: AccountStore, M: EmailSender, P: Ports>
 ) -> ApiResult<InvitationCreated> {
     let campaign = ids::campaign(&campaign_id)?;
     let operation = ids::operation(&body.operation)?;
-    reply(
-        state
-            .ports
-            .campaigns()
-            .create_invitation(&actor(&caller), campaign, body.kind, operation)
-            .await?,
-    )
+    let created = state
+        .ports
+        .campaigns()
+        .create_invitation(&actor(&caller), campaign, body.kind, operation)
+        .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_invitation_created",
+        format!(
+            "CAMPAIGN invitation_created campaign={}",
+            ids::hex(campaign.as_bytes())
+        ),
+    );
+    reply(created)
 }
 
 pub(super) async fn revoke_invitation<S: AccountStore, M: EmailSender, P: Ports>(
@@ -110,13 +116,19 @@ pub(super) async fn revoke_invitation<S: AccountStore, M: EmailSender, P: Ports>
 ) -> ApiResult<CampaignOverview> {
     let campaign = ids::campaign(&campaign_id)?;
     ids::operation(&body.operation)?;
-    reply(
-        state
-            .ports
-            .campaigns()
-            .revoke_invitation(&actor(&caller), campaign, &invitation_id)
-            .await?,
-    )
+    let overview = state
+        .ports
+        .campaigns()
+        .revoke_invitation(&actor(&caller), campaign, &invitation_id)
+        .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_invitation_revoked",
+        format!(
+            "CAMPAIGN invitation_revoked campaign={}",
+            ids::hex(campaign.as_bytes())
+        ),
+    );
+    reply(overview)
 }
 
 pub(super) async fn rotate_code<S: AccountStore, M: EmailSender, P: Ports>(
@@ -127,13 +139,19 @@ pub(super) async fn rotate_code<S: AccountStore, M: EmailSender, P: Ports>(
 ) -> ApiResult<CampaignOverview> {
     let campaign = ids::campaign(&campaign_id)?;
     ids::operation(&body.operation)?;
-    reply(
-        state
-            .ports
-            .campaigns()
-            .rotate_code(&actor(&caller), campaign)
-            .await?,
-    )
+    let overview = state
+        .ports
+        .campaigns()
+        .rotate_code(&actor(&caller), campaign)
+        .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_code_rotated",
+        format!(
+            "CAMPAIGN code_rotated campaign={}",
+            ids::hex(campaign.as_bytes())
+        ),
+    );
+    reply(overview)
 }
 
 pub(super) async fn approve_request<S: AccountStore, M: EmailSender, P: Ports>(
@@ -144,18 +162,24 @@ pub(super) async fn approve_request<S: AccountStore, M: EmailSender, P: Ports>(
 ) -> ApiResult<CampaignOverview> {
     let campaign = ids::campaign(&campaign_id)?;
     ids::operation(&body.operation)?;
-    reply(
-        state
-            .ports
-            .campaigns()
-            .decide_join_request(
-                &actor(&caller),
-                campaign,
-                &request_id,
-                RequestDecision::Approve(body.role),
-            )
-            .await?,
-    )
+    let overview = state
+        .ports
+        .campaigns()
+        .decide_join_request(
+            &actor(&caller),
+            campaign,
+            &request_id,
+            RequestDecision::Approve(body.role),
+        )
+        .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_request_approved",
+        format!(
+            "CAMPAIGN request_approved campaign={}",
+            ids::hex(campaign.as_bytes())
+        ),
+    );
+    reply(overview)
 }
 
 pub(super) async fn deny_request<S: AccountStore, M: EmailSender, P: Ports>(
@@ -166,18 +190,24 @@ pub(super) async fn deny_request<S: AccountStore, M: EmailSender, P: Ports>(
 ) -> ApiResult<CampaignOverview> {
     let campaign = ids::campaign(&campaign_id)?;
     ids::operation(&body.operation)?;
-    reply(
-        state
-            .ports
-            .campaigns()
-            .decide_join_request(
-                &actor(&caller),
-                campaign,
-                &request_id,
-                RequestDecision::Deny,
-            )
-            .await?,
-    )
+    let overview = state
+        .ports
+        .campaigns()
+        .decide_join_request(
+            &actor(&caller),
+            campaign,
+            &request_id,
+            RequestDecision::Deny,
+        )
+        .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_request_denied",
+        format!(
+            "CAMPAIGN request_denied campaign={}",
+            ids::hex(campaign.as_bytes())
+        ),
+    );
+    reply(overview)
 }
 
 pub(super) async fn leave<S: AccountStore, M: EmailSender, P: Ports>(
@@ -193,6 +223,10 @@ pub(super) async fn leave<S: AccountStore, M: EmailSender, P: Ports>(
         .campaigns()
         .leave(&actor(&caller), campaign)
         .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_left",
+        format!("CAMPAIGN left campaign={}", ids::hex(campaign.as_bytes())),
+    );
     reply(ACCEPTED)
 }
 
@@ -209,6 +243,14 @@ pub(super) async fn open_lobby<S: AccountStore, M: EmailSender, P: Ports>(
         .campaigns()
         .open_lobby(&actor(&caller), campaign)
         .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_lobby_opened",
+        format!(
+            "CAMPAIGN lobby_opened campaign={} session={}",
+            ids::hex(campaign.as_bytes()),
+            ids::hex(session.as_bytes())
+        ),
+    );
     reply(LobbyOpened {
         session_id: ids::hex(session.as_bytes()),
     })
@@ -392,6 +434,13 @@ pub(super) async fn join_accept<S: AccountStore, M: EmailSender, P: Ports>(
         .campaigns()
         .join_accept(&actor(&caller), &token, operation)
         .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_join_accepted",
+        format!(
+            "CAMPAIGN join_accepted campaign={}",
+            ids::hex(campaign.as_bytes())
+        ),
+    );
     Ok(Reply::new(JoinAccepted {
         campaign_id: ids::hex(campaign.as_bytes()),
     })
@@ -418,13 +467,16 @@ pub(super) async fn code_request<S: AccountStore, M: EmailSender, P: Ports>(
     ApiBody(body): ApiBody<RoomCodeJoinRequest>,
 ) -> ApiResult<JoinRequested> {
     let operation = ids::operation(&body.operation)?;
-    reply(
-        state
-            .ports
-            .campaigns()
-            .code_request(&actor(&caller), &body.code, operation)
-            .await?,
-    )
+    let requested = state
+        .ports
+        .campaigns()
+        .code_request(&actor(&caller), &body.code, operation)
+        .await?;
+    df_observe::record_audit_line(
+        "portal.campaign_join_code_requested",
+        "CAMPAIGN join_code_requested".to_owned(),
+    );
+    reply(requested)
 }
 
 /// The finance operation id of a Play now consent: derived from the request's operation, the

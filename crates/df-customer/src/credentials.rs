@@ -188,6 +188,11 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         permit.send(MailJob::PasswordReset {
             normalized_email: email.normalized().to_owned(),
         });
+        // No address or account in the line: the request must not reveal whether one exists.
+        audit(
+            "account.reset_requested",
+            "ACCOUNT reset_requested outcome=queued".to_owned(),
+        );
         Ok(ResetRequestOutcome::Accepted)
     }
 

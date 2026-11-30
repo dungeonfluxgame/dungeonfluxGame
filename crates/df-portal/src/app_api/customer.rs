@@ -172,6 +172,7 @@ pub(super) async fn set_pace<S: AccountStore, M: EmailSender, P: Ports>(
             operation,
         )
         .await?;
+    audit_customer("pace_changed", caller.account.id);
     let targets = state
         .ports
         .campaigns()

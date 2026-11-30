@@ -428,6 +428,13 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             return Ok(ResendOutcome::AlreadyVerified);
         };
         self.send_verification(&caller.account, email).await?;
+        audit(
+            "account.verification_resent",
+            format!(
+                "ACCOUNT verification_resent account={}",
+                account_label(caller.account.id)
+            ),
+        );
         Ok(ResendOutcome::Sent)
     }
 
