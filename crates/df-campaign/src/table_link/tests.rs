@@ -1016,18 +1016,23 @@ fn a_request_signed_ahead_never_makes_a_fresh_one_stale() {
 }
 
 #[test]
-fn a_wall_clock_step_back_cannot_revive_an_evicted_request() {
+fn a_request_ages_out_of_the_cache_with_monotonic_time() {
     let key = control_key();
     let clock = FakeClock::at(NOW_MS);
     // Capacity one: the second request below is admitted only if the first was evicted.
     let (mut cache, mono) = cache_of(1);
     let original = key.sign_request(&request(), NOW_S, &nonce(1));
-    let check = |cache: &mut ControlNonceCache, clock: &FakeClock| {
-        key.verify_request(original.as_header_value(), &request(), clock, cache)
-    };
-    assert!(check(&mut cache, &clock).is_ok());
+    assert!(
+        key.verify_request(original.as_header_value(), &request(), &clock, &mut cache)
+            .is_ok()
+    );
     assert_eq!(
-        control_failure(check(&mut cache, &clock)),
+        control_failure(key.verify_request(
+            original.as_header_value(),
+            &request(),
+            &clock,
+            &mut cache
+        )),
         ControlAuthCause::Replayed
     );
     // Sixty-one real seconds pass and a later request is admitted: that evicts the original.
@@ -1038,31 +1043,78 @@ fn a_wall_clock_step_back_cannot_revive_an_evicted_request() {
         key.verify_request(later.as_header_value(), &request(), &clock, &mut cache)
             .is_ok()
     );
-    // The wall clock is corrected back to inside the original request's window. Its entry is
-    // gone (the answer is not Replayed), and the monotonic estimate still refuses it.
+}
+
+#[test]
+fn traffic_recovers_within_the_skew_window_after_any_step_back() {
+    let key = control_key();
+    for step_back in [10, 31, 81, 3_600] {
+        let clock = FakeClock::at(NOW_MS);
+        let (mut cache, mono) = cache_of(64);
+        let admit = |cache: &mut ControlNonceCache, seed: u8, ts: u64, clock: &FakeClock| {
+            let header = key.sign_request(&request(), ts, &nonce(seed));
+            key.verify_request(header.as_header_value(), &request(), clock, cache)
+        };
+        assert!(admit(&mut cache, 1, NOW_S, &clock).is_ok());
+        mono.advance_ms(61_000);
+        clock.set_ms((NOW_S + 61) * 1_000);
+        assert!(admit(&mut cache, 2, NOW_S + 61, &clock).is_ok());
+        // The receiver's clock is corrected back, then both clocks advance by the same time.
+        let rolled_back = NOW_S + 61 - step_back;
+        clock.set_ms(rolled_back * 1_000);
+        mono.advance_ms(120_000);
+        clock.set_ms((rolled_back + 120) * 1_000);
+        // Fresh requests, signed at the receiver's time and a little behind it, are accepted.
+        assert!(
+            admit(&mut cache, 3, rolled_back + 120, &clock).is_ok(),
+            "{step_back}"
+        );
+        assert!(
+            admit(&mut cache, 4, rolled_back + 119, &clock).is_ok(),
+            "{step_back}"
+        );
+        assert!(
+            admit(&mut cache, 5, rolled_back + 100, &clock).is_ok(),
+            "{step_back}"
+        );
+    }
+}
+
+#[test]
+fn recovery_after_a_step_back_takes_at_most_the_skew_window() {
+    let key = control_key();
+    let clock = FakeClock::at(NOW_MS);
+    let (mut cache, mono) = cache_of(64);
+    let admit = |cache: &mut ControlNonceCache, seed: u8, ts: u64, clock: &FakeClock| {
+        let header = key.sign_request(&request(), ts, &nonce(seed));
+        key.verify_request(header.as_header_value(), &request(), clock, cache)
+    };
+    assert!(admit(&mut cache, 1, NOW_S, &clock).is_ok());
+    clock.set_ms((NOW_S + 61) * 1_000);
+    mono.advance_ms(61_000);
+    assert!(admit(&mut cache, 2, NOW_S + 61, &clock).is_ok());
+    // Step back by 81 s; a request signed a few seconds before the receiver's present second is
+    // refused right away, and accepted once that many seconds have passed since the last one.
     clock.set_ms((NOW_S - 20) * 1_000);
     assert_eq!(
-        control_failure(check(&mut cache, &clock)),
+        control_failure(admit(&mut cache, 3, NOW_S - 25, &clock)),
         ControlAuthCause::Stale
     );
-    clock.set_ms((NOW_S + 3_600) * 1_000);
-    assert_eq!(
-        control_failure(check(&mut cache, &clock)),
-        ControlAuthCause::Skewed
-    );
-    // Cost of the rule, stated: after a step back of more than the skew, a request signed for
-    // the rolled-back time is refused as Stale until monotonic time catches up.
-    let rolled_back = key.sign_request(&request(), NOW_S - 20, &nonce(9));
-    clock.set_ms((NOW_S - 20) * 1_000);
-    assert_eq!(
-        control_failure(key.verify_request(
-            rolled_back.as_header_value(),
-            &request(),
+    for second in 1..=30_u64 {
+        mono.advance_ms(1_000);
+        clock.set_ms((NOW_S - 20 + second) * 1_000);
+        if admit(
+            &mut cache,
+            100 + second as u8,
+            NOW_S - 20 + second - 1,
             &clock,
-            &mut cache
-        )),
-        ControlAuthCause::Stale
-    );
+        )
+        .is_ok()
+        {
+            return;
+        }
+    }
+    panic!("traffic did not recover within the skew window");
 }
 
 #[test]
@@ -1295,6 +1347,30 @@ fn a_limited_secret_buffer_fails_on_the_write_that_passes_the_limit() {
     assert_eq!(other.len(), 0);
 }
 
+/// A writer that counts what a serializer offers it, and what it offers after a refusal.
+struct CountingWriter {
+    inner: SecretBuffer,
+    writes: usize,
+    refused: bool,
+    writes_after_refusal: usize,
+}
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        if self.refused {
+            self.writes_after_refusal += 1;
+        }
+        let result = self.inner.write(bytes);
+        self.refused |= result.is_err();
+        result
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn encoding_stops_at_the_limit_without_building_the_whole_payload() {
     let mut big = descriptor();
@@ -1309,6 +1385,20 @@ fn encoding_stops_at_the_limit_without_building_the_whole_payload() {
         wide.to_frame().unwrap_err().cause,
         DescriptorCause::TooLarge
     );
+    // Through a counting writer: the payload is about 200 KB, the buffer never holds more than
+    // the limit, and the serializer is not asked for another byte after the refusal.
+    let full = serde_json::to_vec(&wide).unwrap().len();
+    assert!(full > 3 * MAXIMUM_FRAME_BYTES);
+    let mut writer = CountingWriter {
+        inner: SecretBuffer::with_limit(MAXIMUM_FRAME_BYTES),
+        writes: 0,
+        refused: false,
+        writes_after_refusal: 0,
+    };
+    assert!(serde_json::to_writer(&mut writer, &wide).is_err());
+    assert!(writer.refused && writer.inner.overflowed());
+    assert!(writer.inner.len() <= MAXIMUM_FRAME_BYTES);
+    assert_eq!(writer.writes_after_refusal, 0);
 }
 
 #[test]
@@ -1316,36 +1406,53 @@ fn an_inbound_answer_decodes_from_borrowed_hex_only() {
     let key = control_key();
     let sealed = key.seal_answer(&answer(1)).unwrap();
     let wire = serde_json::to_vec(&sealed).unwrap();
-    let text = std::str::from_utf8(&wire).unwrap();
+    let text = std::str::from_utf8(&wire).unwrap().to_owned();
     // The body travels as hex, so the secrets never appear in the wire text as such.
     assert!(!text.contains("join-token-text") && !text.contains("fence"));
-    let read: SealedAnswer = serde_json::from_slice(&wire).unwrap();
+    let read = SealedAnswer::from_slice(&wire).unwrap();
     assert!(key.open_answer(&nonce(1), &read).unwrap() == answer(1));
-    // An escaped digit would force the decoder to unescape into a scratch buffer: refused.
-    let escaped = text.replacen("\"body\":\"", "\"body\":\"\\u0030", 1);
-    assert!(serde_json::from_slice::<SealedAnswer>(escaped.as_bytes()).is_err());
-    // So is any decoder that cannot borrow, upper case, odd length and a non-string.
-    assert!(
-        serde_json::from_value::<SealedAnswer>(serde_json::to_value(&sealed).unwrap()).is_err()
-    );
     let body = text
         .split("\"body\":\"")
         .nth(1)
         .unwrap()
         .split('"')
         .next()
-        .unwrap();
+        .unwrap()
+        .to_owned();
+    let refusal_of = |frame: &str| {
+        let error = SealedAnswer::from_slice(frame.as_bytes()).err().unwrap();
+        // The refusal is typed and says nothing of the input.
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains(&body[..16]), "{shown}");
+        error.cause
+    };
+    // A real escape of an even-length, otherwise valid hex body: the first digit as \u00XX.
+    let first = body.chars().next().unwrap();
+    let escaped_body = format!("\\u{:04x}{}", u32::from(first), &body[1..]);
+    assert_eq!(escaped_body.len() - 5, body.len());
+    let escaped = text.replacen(&body, &escaped_body, 1);
+    assert!(escaped.contains("\\u00"));
+    assert_eq!(refusal_of(&escaped), ControlAuthCause::Malformed);
+    // A backslash anywhere refuses the frame before parsing, even in an unknown field.
+    assert_eq!(
+        refusal_of(&text.replacen('}', ",\"x\":\"\\n\"}", 1)),
+        ControlAuthCause::Malformed
+    );
+    // Upper case, odd length, empty, a non-string and an unknown field are refused too.
     for bad in [
         body.to_uppercase(),
         body[..body.len() - 1].to_owned(),
         String::new(),
     ] {
-        let frame = text.replacen(body, &bad, 1);
-        assert!(
-            serde_json::from_slice::<SealedAnswer>(frame.as_bytes()).is_err(),
-            "{bad}"
+        assert_eq!(
+            refusal_of(&text.replacen(&body, &bad, 1)),
+            ControlAuthCause::Malformed
         );
     }
+    assert_eq!(
+        refusal_of(&text.replacen(&format!("\"{body}\""), "7", 1)),
+        ControlAuthCause::Malformed
+    );
 }
 
 #[test]
@@ -1549,4 +1656,65 @@ fn origin_hosts_are_bounded_per_label_and_in_total() {
         origin(host(&[63, 63, 63, 62])),
         Err(DescriptorCause::InvalidOrigin)
     );
+}
+
+#[test]
+fn the_heartbeat_answer_and_safety_profile_print_counts_not_text() {
+    let mut with_text = answer(1);
+    with_text.safety.lines = vec!["spiders-private-line".into()];
+    for shown in [
+        format!("{with_text:?}"),
+        format!("{with_text:#?}"),
+        format!("{:?}", with_text.safety),
+        format!("{:?}", descriptor().safety),
+    ] {
+        for private in ["spiders", "gore", "private-line", "join-token-text"] {
+            assert!(!shown.contains(private), "{private} in {shown}");
+        }
+    }
+    assert!(format!("{:?}", with_text.safety).contains("1 entries"));
+}
+
+#[test]
+fn hosts_that_end_in_a_number_must_be_exact_dotted_decimal() {
+    // WHATWG URL: a last label of digits, or 0x and hex digits, makes the host an IPv4 address.
+    let check = |origin: &str| {
+        let mut descriptor = descriptor();
+        descriptor.public_origin = origin.into();
+        descriptor
+            .to_frame()
+            .map(|_| ())
+            .map_err(|error| error.cause)
+    };
+    for accepted in [
+        "https://127.0.0.1",
+        "https://example.0xg",
+        "https://example.0a",
+        "https://0x.example",
+        "https://example.x10",
+        "https://0x10.example",
+    ] {
+        assert_eq!(check(accepted), Ok(()), "{accepted}");
+    }
+    for refused in [
+        "https://example.0x10",
+        "https://example.0X10",
+        "https://example.0x",
+        "https://0x7f.1",
+        "https://0x7f.0x0.0x0.0x1",
+        "https://127.0.0.0x1",
+        "https://example.08",
+        "https://example.07",
+        "https://example.1",
+        "https://0x7f000001",
+        "https://017700000001",
+        "https://127.1",
+        "https://127.000.000.001",
+    ] {
+        assert_eq!(
+            check(refused),
+            Err(DescriptorCause::InvalidOrigin),
+            "{refused}"
+        );
+    }
 }

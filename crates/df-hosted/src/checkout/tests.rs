@@ -530,7 +530,7 @@ async fn with_fixture_unmigrated(test: impl for<'a> AsyncFnOnce(&'a Fixture)) {
 /// Files of the migration directories that no hosted-stack ledger owns, by path below `crates/`:
 /// the local demo, story-memory vector search, and stores with their own installers.
 /// A new file must be in a ledger registry or this list, or the fresh-database regression fails.
-const NOT_HOSTED_FILES: [&str; 9] = [
+const NOT_HOSTED_FILES: [&str; 8] = [
     "df-persistence/migrations/0002_local_room_reclaim.sql",
     "df-persistence/migrations/0004_story_memory_vector.sql",
     "df-persistence/migrations/0007_processor_records.sql",
@@ -539,7 +539,6 @@ const NOT_HOSTED_FILES: [&str; 9] = [
     "df-persistence/migrations/0028_save_points.sql",
     "df-persistence/migrations/0033_session_shares.sql",
     "df-persistence/migrations/0034_support_triage.sql",
-    "df-persistence/migrations/0035_operator_access.sql",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1491,6 +1490,40 @@ async fn uncertain_creation_older_than_the_processor_idempotency_window_is_never
     }).await;
 }
 
+/// Publishes a proposed-pilot price version that is in effect now (it supersedes the approved one).
+pub(super) async fn publish_proposed_version(connection: &mut Connection) {
+    let version = df_commerce::price_schedule::PriceVersion {
+        id: df_commerce::finance_ids::PriceVersionId::from_hex("c0572026113000010000000000000002")
+            .unwrap(),
+        label: "proposed-pilot".to_owned(),
+        currency: df_commerce::ledger::CurrencyTag::USD,
+        platform_rate_micro_dollars_per_hour: 0,
+        markup_numerator: 1,
+        markup_denominator: 1,
+        tariff: Vec::new(),
+        proposed_pilot: true,
+    };
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    df_finance::host_funding::publish_host_price_version(
+        &mut connection.client,
+        &version,
+        df_finance::host_funding::HostPrices {
+            story_micro_dollars: 3_000_000,
+            immersive_micro_dollars: 8_000_000,
+            cinematic_micro_dollars: 20_000_000,
+        },
+        now_ms,
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn a_new_purchase_waits_for_an_approved_price_version_but_an_issued_checkout_still_replays() {
     with_fixture(async |fixture, fake| {
@@ -1500,40 +1533,8 @@ async fn a_new_purchase_waits_for_an_approved_price_version_but_an_issued_checko
             .create(account(), 2000, operation, None)
             .await
             .unwrap();
-        // A proposed pilot price version takes effect now.
-        let mut connection = fixture.connection().await;
-        let version = df_commerce::price_schedule::PriceVersion {
-            id: df_commerce::finance_ids::PriceVersionId::from_hex(
-                "c0572026113000010000000000000002",
-            )
-            .unwrap(),
-            label: "proposed-pilot".to_owned(),
-            currency: df_commerce::ledger::CurrencyTag::USD,
-            platform_rate_micro_dollars_per_hour: 0,
-            markup_numerator: 1,
-            markup_denominator: 1,
-            tariff: Vec::new(),
-            proposed_pilot: true,
-        };
-        let now_ms = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis(),
-        )
-        .unwrap();
-        df_finance::host_funding::publish_host_price_version(
-            &mut connection.client,
-            &version,
-            df_finance::host_funding::HostPrices {
-                story_micro_dollars: 3_000_000,
-                immersive_micro_dollars: 8_000_000,
-                cinematic_micro_dollars: 20_000_000,
-            },
-            now_ms,
-        )
-        .await
-        .unwrap();
+        assert!(!checkout.offers().methods.is_empty());
+        publish_proposed_version(&mut fixture.connection().await).await;
         let new_purchase = checkout
             .create(
                 account(),
@@ -1543,13 +1544,73 @@ async fn a_new_purchase_waits_for_an_approved_price_version_but_an_issued_checko
             )
             .await;
         assert!(matches!(new_purchase, Err(PortError::Forbidden)));
-        // The checkout already issued replays, and the processor stays composed for settlement.
+        // Checkout is reported unavailable: no method is offered while the version is unapproved.
+        assert!(checkout.offers().methods.is_empty());
+        // The checkout already issued replays.
         let replay = checkout
             .create(account(), 2000, operation, None)
             .await
             .unwrap();
         assert_eq!(replay.checkout_id, issued.checkout_id);
-        assert!(!checkout.offers().methods.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_interrupted_checkout_is_recovered_after_the_price_version_turns_proposed() {
+    with_fixture(async |fixture, fake| {
+        let checkout = fixture.checkout(fake).await;
+        let operation = OperationId::from_bytes(&[51; 16]).unwrap();
+        let first = checkout
+            .create(account(), 2000, operation, None)
+            .await
+            .unwrap();
+        // The provider's answer was lost: the receipt exists, its page was never stored.
+        let mut connection = fixture.connection().await;
+        connection
+            .client
+            .execute(
+                "UPDATE hosted.stripe_checkout SET stripe_session_id=NULL, redirect_url=NULL",
+                &[],
+            )
+            .await
+            .unwrap();
+        publish_proposed_version(&mut connection).await;
+        let recovered = checkout
+            .create(account(), 2000, operation, None)
+            .await
+            .unwrap();
+        assert_eq!(recovered.checkout_id, first.checkout_id);
+        assert!(!recovered.redirect_url.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_proposed_version_taking_effect_mid_request_admits_no_receipt() {
+    with_fixture(async |fixture, fake| {
+        let checkout = fixture.checkout(fake).await;
+        publish_proposed_version(&mut fixture.connection().await).await;
+        // Straight to the adapter, past the checkout's own read: the receipt transaction refuses.
+        let request = OperationId::from_bytes(&[52; 16]).unwrap();
+        let refused = checkout.processors[0]
+            .create(account(), 2000, request, &checkout.creation_limit)
+            .await;
+        assert_eq!(refused, Err(PortError::Forbidden));
+        let connection = fixture.connection().await;
+        let receipts: i64 = connection
+            .client
+            .query_one("SELECT count(*) FROM hosted.stripe_checkout", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let claims: i64 = connection
+            .client
+            .query_one("SELECT count(*) FROM hosted.checkout_provider", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!((receipts, claims), (0, 0));
     })
     .await;
 }

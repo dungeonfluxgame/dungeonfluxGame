@@ -33,6 +33,9 @@ pub enum Error {
     NotHost,
     RestrictedAccount,
     NotInLobby,
+    /// No usable price: none is published in effect, its rates are invalid, or the effective published
+    /// version is a proposed pilot (not approved), which admits no NEW funding. Funding already open keeps
+    /// the version it was opened with.
     PriceUnavailable,
     StalePriceVersion,
     ConsentRequired,
@@ -96,7 +99,8 @@ impl HostFunding {
         Self { client }
     }
 
-    /// The customer-safe quote of the host's session.
+    /// The customer-safe quote of the host's session. [`Error::PriceUnavailable`] when the effective published
+    /// price version is a proposed pilot and the funding is not yet open.
     pub async fn quote(
         &self,
         session: SessionKey,
@@ -121,7 +125,8 @@ impl HostFunding {
         host(&self.client, campaign).await
     }
 
-    /// Records the host's consent ([`record_consent`]).
+    /// Records the host's consent ([`record_consent`]). Refused with [`Error::PriceUnavailable`] against a
+    /// proposed-pilot price version, writing nothing.
     pub async fn record_consent(
         &mut self,
         command: ConsentCommand,
@@ -130,7 +135,8 @@ impl HostFunding {
         record_consent(&mut self.client, command, now_ms).await
     }
 
-    /// Opens the session's funding and allocates once ([`open`]).
+    /// Opens the session's funding and allocates once ([`open`]). Refused with [`Error::PriceUnavailable`]
+    /// against a proposed-pilot price version, writing nothing.
     pub async fn open(
         &mut self,
         campaign: CampaignKey,

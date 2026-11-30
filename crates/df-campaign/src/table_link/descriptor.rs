@@ -106,8 +106,9 @@ pub enum CreditSignal {
     Spent,
 }
 
-/// The table's safety profile (`in-host-runner.md` A5).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// The table's safety profile (`in-host-runner.md` A5). Lines and veils can carry what players
+/// added privately, so `Debug` prints their counts only.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafetyProfile {
     /// Increases on every change.
@@ -116,6 +117,17 @@ pub struct SafetyProfile {
     pub lines: Vec<String>,
     /// Content the table plays off-screen.
     pub veils: Vec<String>,
+}
+
+impl fmt::Debug for SafetyProfile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SafetyProfile")
+            .field("revision", &self.revision)
+            .field("lines", &format_args!("{} entries", self.lines.len()))
+            .field("veils", &format_args!("{} entries", self.veils.len()))
+            .finish()
+    }
 }
 
 /// A service a provider supplies.
@@ -406,10 +418,16 @@ fn is_origin(text: &str) -> bool {
             && port.parse::<u16>().is_ok()
             && port.bytes().all(|byte| byte.is_ascii_digit())
     });
-    let numeric = host
-        .rsplit('.')
-        .next()
-        .is_some_and(|last| !last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit()));
+    // WHATWG URL "ends in a number": a last label of digits only, or `0x`/`0X` and hex digits
+    // (possibly none), makes the host an IPv4 address to a browser, which rewrites or rejects it.
+    // Only an exact dotted-decimal IPv4 spelling is acceptable then.
+    let numeric = host.rsplit('.').next().is_some_and(|last| {
+        let hex_form = last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        (!last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit())) || hex_form
+    });
     host.len() <= MAXIMUM_HOST_BYTES
         && host.split('.').all(label)
         && (!numeric || host.parse::<std::net::Ipv4Addr>().is_ok())

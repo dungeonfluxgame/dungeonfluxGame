@@ -104,6 +104,14 @@ impl Drop for SweepWorker {
 const SWEEP_BATCH: usize = 10;
 
 impl Checkout {
+    /// Re-reads whether new purchases are open (the effective published price version is approved).
+    async fn refresh_purchases_open(&self) -> bool {
+        let open = self.finance.new_purchases_allowed().await.unwrap_or(false);
+        self.purchases_open
+            .store(open, std::sync::atomic::Ordering::Relaxed);
+        open
+    }
+
     /// Runs [`Self::sweep`] every `interval` until the handle is dropped, so an approved order whose
     /// capture hit a transient error is captured without the customer or a webhook returning.
     pub(crate) fn spawn_sweep(&self, interval: std::time::Duration) -> SweepWorker {
@@ -113,6 +121,7 @@ impl Checkout {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticker.tick().await;
+                checkout.refresh_purchases_open().await;
                 checkout.sweep(SWEEP_BATCH).await;
             }
         }))
@@ -136,6 +145,9 @@ pub(crate) struct Checkout {
     paypal: Option<Arc<paypal::Paypal>>,
     finance: Finance,
     creation_limit: Arc<creation_limit::CreationLimit>,
+    /// Whether new purchases are open (the effective published price version is approved), as last read.
+    /// `offers` reports it; `create` re-reads it for every new request and the sweep refreshes it.
+    purchases_open: Arc<std::sync::atomic::AtomicBool>,
     /// The configured processors behind the owned `CheckoutProcessor` port, in dispatch order.
     processors: Vec<Arc<dyn processor::CheckoutProcessor>>,
 }
@@ -152,6 +164,9 @@ impl Checkout {
         creation_policy: ThrottlePolicy,
     ) -> PortResult<Self> {
         let creation_limit = Arc::new(creation_limit::CreationLimit::new(creation_policy));
+        let purchases_open = Arc::new(std::sync::atomic::AtomicBool::new(
+            finance.new_purchases_allowed().await.unwrap_or(false),
+        ));
         if let Some(settings) = settings {
             let provider = provider::Provider::new(settings, origin).map_err(|error| {
                 error.audit();
@@ -169,6 +184,7 @@ impl Checkout {
                 stripe: Some(stripe),
                 finance,
                 creation_limit,
+                purchases_open,
             });
         }
         let development = if profile == Profile::Development {
@@ -182,6 +198,7 @@ impl Checkout {
             paypal: None,
             finance,
             creation_limit,
+            purchases_open,
             processors: Vec::new(),
         })
     }
@@ -315,6 +332,13 @@ impl CheckoutPort for Checkout {
                 .map(|_| Processor::DEVELOPMENT)
                 .map(Self::method)
                 .collect()
+        } else if !self
+            .purchases_open
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            // No method while the price version is unapproved: the customer sees checkout as unavailable
+            // instead of choosing a method and being refused.
+            Vec::new()
         } else {
             self.processors
                 .iter()
@@ -363,9 +387,13 @@ impl CheckoutPort for Checkout {
                 }
                 return Ok(created);
             }
-            // A new purchase waits for an approved price version that is in effect; the replay above and
-            // the settlement of checkouts already issued (webhooks, returns, the sweep) never do.
-            if !self.finance.new_purchases_allowed().await? {
+            // A new purchase waits for an approved price version that is in effect. A request that already
+            // has a receipt (even one whose provider page was never stored) is a retry the adapter recovers
+            // under its idempotency key, and the settlement of issued checkouts never waits; the adapters
+            // re-check approval inside the receipt transaction for a request that has none.
+            if !processor::receipt_exists(&connection, account, operation).await?
+                && !self.refresh_purchases_open().await
+            {
                 df_observe::record_audit_line(
                     "hosted.checkout_prices_not_approved",
                     "SPEND checkout_prices_not_approved".to_owned(),

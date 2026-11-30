@@ -2030,6 +2030,50 @@ async fn disputes_hold_then_settle_in_any_order_without_diverging_from_the_ledge
 }
 
 #[tokio::test]
+async fn paypal_recovers_an_interrupted_checkout_and_admits_no_receipt_for_a_proposed_version() {
+    with_fixture(async |fixture, fake| {
+        let checkout = fixture.checkout(fake).await;
+        let operation_id = operation(61);
+        let first = checkout
+            .create(account(), 2000, operation_id, None)
+            .await
+            .unwrap();
+        // The provider's answer was lost: the receipt exists, its page was never stored.
+        let mut connection = fixture.connection().await;
+        connection
+            .client
+            .execute(
+                "UPDATE hosted.paypal_checkout SET paypal_order_id=NULL, redirect_url=NULL",
+                &[],
+            )
+            .await
+            .unwrap();
+        super::tests::publish_proposed_version(&mut connection).await;
+        let recovered = checkout
+            .create(account(), 2000, operation_id, None)
+            .await
+            .unwrap();
+        assert_eq!(recovered.checkout_id, first.checkout_id);
+        // A request with no receipt is refused inside the adapter's transaction.
+        let refused = checkout.processors[0]
+            .create(account(), 2000, operation(62), &checkout.creation_limit)
+            .await;
+        assert_eq!(refused, Err(PortError::Forbidden));
+        let receipts: i64 = connection
+            .client
+            .query_one(
+                "SELECT count(*) FROM hosted.paypal_checkout WHERE request_id=$1",
+                &[&&operation(62).as_bytes()[..]],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(receipts, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn an_issued_checkout_replays_after_its_processor_is_no_longer_configured() {
     with_fixture(async |fixture, fake| {
         let both = both_processors(fixture, fake).await;

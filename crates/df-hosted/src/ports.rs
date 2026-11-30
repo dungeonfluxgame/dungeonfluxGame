@@ -1,34 +1,9 @@
 //! Native account API adapters; missing owner contracts refuse without changing state.
 
-use df_account_app::wire::{ActionOutcome, AuditRow, ReviewDecision, ReviewItem};
+use df_account_app::wire::{ActionOutcome, ReviewDecision, ReviewItem};
 use df_portal::app_api::ports::*;
-use df_types::AccountId;
 
 pub(crate) struct Refusing;
-
-// TODO(B): operator capabilities are denied until the PG grant adapter is exported.
-impl OperatorDirectory for Refusing {
-    async fn grant(&self, _account: AccountId) -> PortResult<Option<OperatorGrant>> {
-        Ok(None)
-    }
-
-    async fn append_audit(&self, _entry: AuditEntry) -> PortResult<String> {
-        unavailable("B")
-    }
-
-    async fn audit(&self) -> PortResult<Vec<AuditRow>> {
-        unavailable("B")
-    }
-
-    async fn revoke_account_session(
-        &self,
-        _act: OperatorAct,
-        _account: AccountId,
-        _session_id: &str,
-    ) -> PortResult<ActionOutcome> {
-        unavailable("B")
-    }
-}
 
 // TODO(O2): the review owner must export its PG queue projection.
 impl ReviewQueue for Refusing {
@@ -53,13 +28,14 @@ pub(crate) struct HostedPorts {
     pub(crate) checkout: crate::checkout::Checkout,
     pub(crate) assets: crate::account_records::Assets,
     pub(crate) extras: crate::account_records::Extras,
+    pub(crate) operators: crate::operators::HostedOperators,
     pub(crate) unavailable: Refusing,
 }
 impl Ports for HostedPorts {
     type Finance = crate::finance::Finance;
     type Checkout = crate::checkout::Checkout;
     type Campaigns = crate::campaigns::Campaigns;
-    type Operators = Refusing;
+    type Operators = crate::operators::HostedOperators;
     type Review = Refusing;
     type Assets = crate::account_records::Assets;
     type Extras = crate::account_records::Extras;
@@ -74,7 +50,7 @@ impl Ports for HostedPorts {
         &self.campaigns
     }
     fn operators(&self) -> &Self::Operators {
-        &self.unavailable
+        &self.operators
     }
     fn review(&self) -> &Self::Review {
         &self.unavailable

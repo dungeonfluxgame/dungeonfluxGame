@@ -1146,7 +1146,8 @@ fn a_correction_its_loss_cannot_account_for_is_booked_apart_and_reviewed_never_b
         // dp_1's $15 comes back as credit; the $2 is a recovered loss in its own entry, reviewed.
         assert_eq!(world.natural(2110, None, Some(lot), None).await, 17_000_000);
         assert_eq!(world.line_sum(5500).await, -2_000_000);
-        assert_eq!(world.entries_of("dispute_correction").await, 2);
+        assert_eq!(world.entries_of("dispute_correction").await, 1);
+        assert_eq!(world.entries_of("dispute_recovery").await, 1);
         // dp_2's $3 is still what the lot counts as charged back: the $2 reduced nothing.
         assert_eq!(world.charged_back().await, 3_000_000);
         assert_eq!(
@@ -1317,7 +1318,7 @@ fn an_older_build_s_dispute_loss_that_consumed_held_back_credit_is_repaired_in_i
 }
 
 #[test]
-fn the_upgrade_repairs_a_lot_left_unbalanced_and_merges_per_booking_legacy_reviews() {
+fn the_upgrade_repairs_a_lot_whose_loss_consumed_held_back_credit_without_settling_its_review() {
     support::run(async {
         let Some((world, mut service, lot)) = refunded_world().await else {
             return;
@@ -1342,37 +1343,88 @@ fn the_upgrade_repairs_a_lot_left_unbalanced_and_merges_per_booking_legacy_revie
             .await
             .expect("lost");
         // Put the lot back as a 0077-era build left it: the loss consumed the $7 held back and the
-        // review stayed open, raised per booking (`legacy:<entry>`).
+        // review stayed open.
         world
             .seed(
                 "DELETE FROM finance.account_review_resolution; \
                  UPDATE finance.account_review SET resolved_micro_dollars = 0, status = 'open', \
-                        resolved_at_ms = NULL, refund_ref = 'legacy:' || repeat('ab', 16)",
+                        resolved_at_ms = NULL",
             )
             .await;
         world
             .admin
             .batch_execute(&format!(
-                "SELECT finance.merge_legacy_reviews('\\x{lot}'::bytea); \
-                 SELECT finance.repair_review_balance('\\x{cause}'::bytea, '\\x{lot}'::bytea, NULL, 'upgrade_0080')",
+                "SELECT finance.repair_review_balance('\\x{cause}'::bytea, '\\x{lot}'::bytea, NULL, \
+                        'upgrade_0080')",
                 lot = lot.hex(),
                 cause = "cd".repeat(16),
             ))
             .await
-            .expect("the upgrade's merge and repair");
-        // One review for the payment, settled for the loss that consumed the held-back credit.
+            .expect("the upgrade's repair");
+        // Settled by the loss the journal shows consumed the held-back credit, in a journaled event.
+        assert_eq!(
+            world.reviews().await,
+            vec![(
+                "pay_1:re_1".to_owned(),
+                7_000_000,
+                7_000_000,
+                "resolved".to_owned()
+            )]
+        );
+        let dispute: String = world
+            .admin
+            .query_one(
+                "SELECT dispute_ref FROM finance.account_review_resolution",
+                &[],
+            )
+            .await
+            .expect("resolution")
+            .get(0);
+        assert_eq!(dispute, "dp_1");
+        assert_eq!(world.events_of("held_back_reviews_repaired").await, 1);
+        world.finish().await;
+    });
+}
+
+#[test]
+fn the_upgrade_merges_per_booking_legacy_reviews_into_the_payment_s_one_review() {
+    support::run(async {
+        let Some((world, _service, lot)) = refunded_world().await else {
+            return;
+        };
+        // 0077 as databases first ran it raised one `legacy:<entry>` row per older-build booking.
+        world
+            .seed(&format!(
+                "UPDATE finance.account_review SET refund_ref = 'legacy:' || repeat('ab', 16), \
+                        shortfall_micro_dollars = 3000000; \
+                 INSERT INTO finance.account_review (processor, refund_ref, payer_account_id, lot_id, \
+                        reason, shortfall_micro_dollars, raised_at_ms) \
+                 SELECT processor, 'legacy:' || repeat('cd', 16), payer_account_id, lot_id, reason, \
+                        4000000, raised_at_ms FROM finance.account_review WHERE lot_id = '\\x{}'",
+                lot.hex()
+            ))
+            .await;
+        world
+            .admin
+            .batch_execute(&format!(
+                "SELECT finance.merge_legacy_reviews('\\x{}'::bytea)",
+                lot.hex()
+            ))
+            .await
+            .expect("the upgrade's merge");
         assert_eq!(
             world.reviews().await,
             vec![
-                ("legacy:".to_owned() + &"ab".repeat(16), 7_000_000, 7_000_000, "resolved".to_owned()),
-                ("legacy:pay_1".to_owned(), 7_000_000, 7_000_000, "resolved".to_owned()),
+                ("legacy:".to_owned() + &"ab".repeat(16), 3_000_000, 3_000_000, "resolved".to_owned()),
+                ("legacy:".to_owned() + &"cd".repeat(16), 4_000_000, 4_000_000, "resolved".to_owned()),
+                ("legacy:pay_1".to_owned(), 7_000_000, 0, "open".to_owned()),
             ]
         );
         assert_eq!(
-            world.resolutions("legacy:pay_1").await,
-            vec![("system".to_owned(), "dispute_lost".to_owned(), 7_000_000)]
+            world.resolutions(&("legacy:".to_owned() + &"ab".repeat(16))).await,
+            vec![("system".to_owned(), "review_merged".to_owned(), 3_000_000)]
         );
-        assert_eq!(world.events_of("held_back_reviews_repaired").await, 2);
+        assert_eq!(world.events_of("held_back_reviews_repaired").await, 1);
         world.finish().await;
     });
 }

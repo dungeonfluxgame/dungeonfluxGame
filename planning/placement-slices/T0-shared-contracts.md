@@ -77,3 +77,10 @@ buffers; serde_json's intermediate output buffer when the placer serializes the 
 - **Inbound heartbeat**: the body travels as hex and decodes from the borrowed input straight into a wiped `SecretBuffer`; no unescaped scratch copy exists. The provider keys inside the body are read from that buffer by `serde_json::from_slice`, whose strings are hex or token text without escapes.
 - **Origins**: IPv4-shaped hosts must be valid IPv4; labels at most 63 bytes, host at most 253.
 - **Limits** are enforced by a size-limited writer while serializing (`SecretBuffer::with_limit`).
+
+## Round 4 decisions (Sol round 3)
+
+- **Replay estimate converges.** It is also capped at the receiver's wall time plus what is left of the skew since the last admission (and re-anchored at the capped value), so after a wall-clock step back of any size, traffic recovers within the skew window of the last admission (tested at steps of 10, 31, 81 and 3600 s with 120 s advance on both clocks). Limit, stated: a step back larger than the skew can make a request that has already aged out of the cache look fresh again, because it is then indistinguishable from one signed for the corrected time.
+- **Inbound heartbeat.** `SealedAnswer` is read only by `from_slice`, which refuses any backslash before parsing; the typed refusal carries none of the input; the private wire body type rejects non-borrowed text without echoing it.
+- **Debug.** `HeartbeatAnswer` prints revisions and counts; `SafetyProfile` prints counts.
+- **Origins** follow the WHATWG "ends in a number" rule: a last label of digits or `0x` plus hex digits must be an exact dotted-decimal IPv4.

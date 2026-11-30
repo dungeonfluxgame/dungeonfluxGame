@@ -355,6 +355,14 @@ impl Hosted {
             checkout,
             assets,
             extras,
+            operators: crate::operators::HostedOperators::new(
+                df_persistence::operator_store::PostgresOperatorStore::open(
+                    config.database.clone(),
+                    config.transport.clone(),
+                )
+                .await
+                .map_err(|_| OpenError::AccountStore)?,
+            ),
             unavailable: crate::ports::Refusing,
         });
         let payments = crate::checkout::router(ports.checkout.clone());

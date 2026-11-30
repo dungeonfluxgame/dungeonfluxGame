@@ -1,35 +1,249 @@
-/* Customer screens: dashboard, add credit, payment return, table pace, statements, settings.
-   Only screen rules; base.css owns pages, panels, the ledger, tables, pills, buttons and forms. */
+/* Customer screens: your tables, credit (activity, add credit, payment return, spending limits), play
+   history, assets and the account. Only screen rules; base.css owns pages, panels, the tally, tables,
+   pills, buttons and forms. */
 
-/* ---------------------------------------------------------------- dashboard */
+/* ---------------------------------------------------------------- your tables */
 
 .verify-prompt {
   margin-bottom: clamp(24px, 3vw, 40px);
-  max-width: 44rem;
+  max-width: 48rem;
 }
 
 .invitation {
   margin-top: clamp(24px, 3vw, 40px);
-  max-width: 44rem;
+  max-width: 48rem;
 }
 
+/* An empty list is an invitation to act: a sentence and, where there is one, the button. */
 .empty {
   margin: 0;
-  padding: var(--sp-5);
-  font-family: var(--sans);
+  padding: var(--sp-5) 0;
+  font-family: var(--serif);
   font-size: var(--fs-lg);
-  color: var(--tallow);
-  background: var(--smoke);
-  border: 1px dashed var(--ash);
-  border-radius: var(--radius);
+  line-height: 1.5;
+  color: #ddd2c0;
+  border-top: 1px solid var(--ash);
+  border-bottom: 1px solid var(--ash);
 }
 
-/* ---------------------------------------------------------------- credit activity */
+.empty > p {
+  margin: 0;
+}
 
-.filter-bar {
+.empty > .btn {
+  margin-top: var(--sp-4);
+  margin-right: var(--sp-2);
+}
+
+/* The lit table: the campaign to continue, its name large, its actions under it and what pressing
+   them costs beside them. */
+.play-panel {
   display: grid;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-6);
+  gap: var(--sp-5) var(--sp-7);
+  align-items: start;
+}
+
+@media (min-width: 900px) {
+  .play-panel {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+
+  .play-heading,
+  .play-actions {
+    grid-column: 1;
+  }
+
+  .play-note {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+}
+
+.play-heading > * {
+  margin: 0;
+}
+
+.play-context {
+  margin: 0 0 var(--sp-2);
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  color: var(--tallow);
+}
+
+.play-name {
+  font-size: clamp(34px, 4.4vw, 60px);
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+
+.play-lede {
+  margin-top: var(--sp-3);
+  max-width: 44ch;
+  font-size: var(--fs-lg);
+  line-height: 1.5;
+  color: #ddd2c0;
+}
+
+.play-actions {
+  margin: 0;
+}
+
+.play-actions > .btn {
+  flex: 0 1 auto;
+  min-width: 10rem;
+}
+
+.play-actions > .btn-gilt {
+  min-width: 12rem;
+  min-height: 52px;
+  font-size: 19px;
+}
+
+.play-note {
+  min-width: 0;
+  padding-left: var(--sp-5);
+  border-left: 1px solid var(--ash);
+}
+
+.play-note:empty {
+  display: none;
+}
+
+.play-now-price {
+  max-width: 46ch;
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  color: var(--tallow);
+}
+
+.play-note .hint {
+  margin: 0;
+}
+
+.play-now-repeat {
+  margin: var(--sp-4) 0 var(--sp-3);
+  font-family: var(--sans);
+  color: var(--tallow);
+}
+
+@media (max-width: 899px) {
+  .play-note {
+    padding: var(--sp-4) 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--ash);
+  }
+}
+
+@media (max-width: 599px) {
+  .play-actions > .btn {
+    flex: 1 1 100%;
+  }
+}
+
+/* The adventures: picture-led, no box. The picture is the shape; the name, a line about it and the
+   seats sit under it on the page. */
+.adventure-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: var(--sp-7) var(--sp-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.adventure-card {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--sp-4);
+  min-width: 0;
+}
+
+.adventure-card > .btn {
+  justify-self: start;
+  min-width: 8rem;
+}
+
+.adventure-picture {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  background: var(--black);
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 1px var(--ash), 0 18px 40px -18px rgba(0, 0, 0, 0.85);
+}
+
+@media (max-width: 599px) {
+  /* On a phone the pictures are wide strips, so the list is not all picture. */
+  .adventure-picture {
+    aspect-ratio: 16 / 9;
+  }
+}
+
+.adventure-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.adventure-body > h3,
+.adventure-body > p {
+  margin: 0;
+}
+
+.adventure-body > h3 {
+  font-size: clamp(22px, 1.9vw, 26px);
+}
+
+.adventure-summary {
+  flex: 1;
+  color: #ddd2c0;
+  font-size: var(--fs-md);
+  line-height: 1.55;
+}
+
+.adventure-seats {
+  font-family: var(--sans);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--tallow);
+}
+
+/* Campaigns beside your credit on a wide screen; each keeps its own rule and title. */
+.dashboard-columns {
+  margin-top: clamp(48px, 6vw, 80px);
+  gap: clamp(32px, 4vw, 64px);
+}
+
+.dashboard-columns > .section {
+  margin-top: 0;
+}
+
+/* Your credit sits in the narrower column: three figures still fit on one line. */
+.dashboard-columns .ledger {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+
+.dashboard-columns .ledger dd {
+  font-size: clamp(28px, 2.6vw, 38px);
+}
+
+/* ---------------------------------------------------------------- credit: activity */
+
+/* What the list shows, and from which day to which: the filters on the left, the dates on the right
+   of the same line on a wide screen. */
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-4) var(--sp-6);
+  margin-bottom: clamp(32px, 4vw, 48px);
 }
 
 .filter-bar .chips {
@@ -45,8 +259,14 @@
 }
 
 .filter-dates > .field {
-  flex: 1 1 11rem;
-  max-width: 14rem;
+  flex: 1 1 10rem;
+  max-width: 13rem;
+}
+
+.filter-dates > .field > label {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--tallow);
 }
 
 .filter-dates > .btn {
@@ -54,128 +274,111 @@
 }
 
 .filter-bar > .field-error {
+  flex: 1 1 100%;
   margin: 0;
 }
 
+@media (max-width: 520px) {
+  .filter-dates > .field {
+    flex: 1 1 8rem;
+    max-width: none;
+  }
+
+  .filter-dates > .btn {
+    flex: 1 1 100%;
+  }
+}
+
+/* The period's book: its name, the tally across the page, then the months and the campaigns. */
 .summaries {
   display: grid;
-  gap: var(--sp-5);
-  margin-bottom: var(--sp-5);
+  gap: clamp(32px, 4vw, 48px) clamp(32px, 4vw, 64px);
+  margin-bottom: clamp(40px, 5vw, 64px);
+}
+
+.summaries > .period {
+  margin: 0;
+  font-size: var(--fs-h4);
 }
 
 .summaries > .data-wrap {
   margin: 0;
 }
 
-.empty > .btn {
-  margin-top: var(--sp-3);
+.by-campaign > h3 {
+  margin: 0 0 var(--sp-3);
 }
 
-/* The top of the overview: the one thing to do next, with the other ways in beside it. */
-.play-panel {
-  display: grid;
-  gap: var(--sp-4) var(--sp-6);
-  align-items: start;
-  border-left: 3px solid var(--lantern);
-}
-
-@media (min-width: 900px) {
-  /* The name and actions on the left; what pressing the button costs beside them. */
-  .play-panel {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  }
-
-  .play-heading,
-  .play-actions {
-    grid-column: 1;
-  }
-
-  .play-note {
-    grid-column: 2;
-    grid-row: 1 / span 2;
-  }
-}
-
-.play-heading > * {
-  margin: 0;
-}
-
-.eyebrow {
-  margin: 0 0 var(--sp-1);
-  font-family: var(--sans);
+.by-campaign .row-title {
   font-size: var(--fs-md);
-  font-weight: 600;
-  color: var(--lantern);
 }
 
-.play-name {
-  font-size: var(--fs-h2);
-  line-height: 1.1;
-  overflow-wrap: anywhere;
-}
+@media (min-width: 1000px) {
+  .summaries:has(> .by-campaign) {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
 
-.play-lede {
-  margin-top: var(--sp-2);
-  font-family: var(--sans);
-  font-size: var(--fs-lg);
-  color: var(--tallow);
-}
+  .summaries > .period,
+  .summaries > .ledger {
+    grid-column: 1 / -1;
+  }
 
-.play-actions {
-  margin: 0;
-}
-
-.play-actions > .btn {
-  flex: 0 1 auto;
-  min-width: 11rem;
-}
-
-.play-note {
-  min-width: 0;
-  padding-left: var(--sp-4);
-  border-left: 1px solid var(--ash);
-}
-
-.play-note:empty {
-  display: none;
-}
-
-.play-now-price {
-  max-width: 46rem;
-  margin: 0;
-  font-family: var(--sans);
-  font-size: var(--fs-md);
-  line-height: 1.5;
-  color: var(--tallow);
-}
-
-.play-note .hint {
-  margin: 0;
-}
-
-@media (max-width: 899px) {
-  .play-note {
-    padding-left: 0;
-    border-left: 0;
+  .summaries > .ledger + .by-campaign {
+    grid-column: 1 / -1;
   }
 }
 
-@media (max-width: 599px) {
-  .play-actions > .btn {
-    flex: 1 1 100%;
-  }
+/* The figures of the period read as one tally: a little larger than elsewhere. */
+.summaries > .ledger dd {
+  font-size: clamp(32px, 3.8vw, 52px);
 }
 
-/* ---------------------------------------------------------------- add credit */
+/* ---------------------------------------------------------------- credit: add credit */
 
 .credit-form {
-  max-width: 34rem;
+  max-width: 64rem;
+}
+
+.credit-form > p:first-child {
+  margin-bottom: var(--sp-5);
+}
+
+/* The choice on the left; on the right, lit, what it buys and the button that pays for it. */
+@media (min-width: 900px) {
+  .credit-form > .form:has(> .credit-choose) {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    gap: var(--sp-6) clamp(32px, 4vw, 64px);
+    align-items: start;
+  }
+
+  .credit-total {
+    position: sticky;
+    top: calc(var(--bar-height) + var(--sp-5));
+  }
+}
+
+.credit-choose {
+  display: grid;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+
+.credit-total {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.credit-total > .btn {
+  margin-top: var(--sp-3);
+  min-height: 52px;
+  font-size: 19px;
 }
 
 .amounts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.5rem), 1fr));
+  gap: var(--sp-3);
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -184,167 +387,243 @@
 
 .amounts > legend {
   padding: 0;
-  margin-bottom: 10px;
+  margin-bottom: var(--sp-3);
   font-family: var(--sans);
   font-size: var(--fs-md);
   font-weight: 600;
 }
 
-.amount {
-  min-width: 96px;
+/* Each amount is a figure to pick, set like the tally. The chosen one is lit and says so. */
+.btn.amount {
   flex-direction: column;
   gap: 2px;
+  min-height: 92px;
+  padding: var(--sp-3);
+  font-family: var(--serif);
+  font-size: clamp(28px, 2.6vw, 36px);
+  font-weight: 300;
+  line-height: 1;
+  font-variant-numeric: lining-nums;
+  border-color: var(--edge);
+  border-radius: var(--radius);
 }
 
-.amount.is-selected {
+.btn.amount.is-selected {
+  color: var(--parchment);
   border-color: var(--lantern);
-  color: var(--lantern);
-  background: var(--smoke-2);
+  background:
+    radial-gradient(120% 140% at 0% 0%, var(--lit-glow), transparent 65%),
+    var(--smoke);
+  box-shadow: inset 0 0 0 1px var(--lantern);
 }
 
 .amount-state {
   font-family: var(--sans);
   font-size: var(--fs-sm);
   font-weight: 600;
+  line-height: 1.2;
   color: var(--lantern);
+}
+
+.custom-amount {
+  max-width: 22rem;
 }
 
 .custom-amount.is-chosen input {
   border-color: var(--lantern);
+  box-shadow: inset 0 0 0 1px var(--lantern);
+}
+
+.custom-amount > .amount-state {
+  margin: var(--sp-2) 0 0;
+}
+
+.payment-methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.payment-methods > legend {
+  padding: 0;
+  margin-bottom: var(--sp-3);
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.btn.method.is-selected {
+  color: var(--parchment);
+  border-color: var(--lantern);
+  background: var(--smoke);
+  box-shadow: inset 0 0 0 1px var(--lantern);
 }
 
 .receive {
-  font-family: var(--sans);
-  font-size: clamp(20px, 2.2vw, 24px);
-  font-weight: 600;
-  color: var(--lantern);
+  margin: 0;
+  font-family: var(--serif);
+  font-size: clamp(22px, 2.2vw, 28px);
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--parchment);
+}
+
+.credit-total > .fine {
   margin: 0;
 }
 
-/* ---------------------------------------------------------------- payment return */
+/* ---------------------------------------------------------------- credit: payment return */
 
 .payment-status {
-  max-width: 34rem;
+  max-width: 40rem;
 }
 
 .payment-what {
   font-family: var(--serif);
-  font-size: clamp(20px, 2.2vw, 26px);
-  line-height: 1.35;
+  font-size: clamp(22px, 2.4vw, 30px);
+  line-height: 1.3;
 }
 
-/* ---------------------------------------------------------------- table pace */
+/* ---------------------------------------------------------------- credit: spending limits */
 
-.campaign-pace {
-  max-width: 52rem;
-}
-
-.campaign-pace .form {
-  margin-top: 18px;
-}
-
-.session-funding {
-  margin-top: 24px;
-  padding-top: 18px;
-  border-top: 1px solid var(--ash);
-}
-
-.session-funding > h4 {
-  margin: 0 0 12px;
-  font-family: var(--sans);
-  font-size: var(--fs-lg);
-}
-
-.session-funding > .form,
-.session-funding > .btn {
-  margin-top: 18px;
-}
-
-/* ---------------------------------------------------------------- adventures */
-
-.adventure-cards {
+/* The paces side by side: a rule over each, its name, its hourly maximum, then what it is for. */
+.paces {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
-  gap: var(--sp-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--sp-6) var(--sp-5);
   margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
-.adventure-card {
+.pace {
+  min-width: 0;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--edge);
+}
+
+.pace > dt {
+  font-family: var(--serif);
+  font-size: var(--fs-h4);
+  line-height: 1.2;
+  margin-bottom: var(--sp-2);
+}
+
+.pace > dd {
   display: grid;
-  grid-template-rows: auto 1fr auto;
-  gap: var(--sp-3);
-  padding: var(--sp-3);
-  background: var(--smoke);
-  border: 1px solid var(--ash);
-  border-radius: var(--radius);
-  transition: border-color 0.12s;
-}
-
-.adventure-card:hover {
-  border-color: var(--tallow);
-}
-
-.adventure-card > .btn {
-  width: 100%;
-}
-
-.adventure-picture {
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
-  background: var(--black);
-  border-radius: 4px;
-}
-
-.adventure-body {
-  display: flex;
-  flex-direction: column;
   gap: var(--sp-2);
-  padding: 0 var(--sp-1);
-}
-
-.adventure-body > h3,
-.adventure-body > p {
   margin: 0;
+  font-family: var(--sans);
 }
 
-.adventure-summary {
-  flex: 1;
-  color: #ddd2c0;
-  font-size: var(--fs-body);
+.pace-price {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--parchment);
+}
+
+.pace-detail {
+  font-size: var(--fs-md);
   line-height: 1.5;
+  color: var(--tallow);
 }
 
-.adventure-seats {
+/* A campaign's pace: its name on the left, its pace, the change and its table's funding on the right. */
+.campaign-pace {
+  display: grid;
+  gap: var(--sp-4) clamp(32px, 4vw, 64px);
+}
+
+.campaign-pace > h3 {
+  margin: 0;
+  font-size: clamp(22px, 2vw, 28px);
+}
+
+@media (min-width: 900px) {
+  .campaign-pace {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  }
+}
+
+.campaign-pace-body {
+  display: grid;
+  gap: var(--sp-4);
+  justify-items: start;
+  min-width: 0;
+}
+
+.campaign-pace-body > .facts,
+.campaign-pace-body > .form,
+.campaign-pace-body > .session-funding {
+  justify-self: stretch;
+}
+
+.campaign-pace-body > .facts,
+.session-funding > .facts {
+  border-top: 0;
+}
+
+.pricing-note {
   font-family: var(--sans);
   font-size: var(--fs-md);
   color: var(--tallow);
 }
 
-/* ---------------------------------------------------------------- assets */
-
-.asset-row {
-  justify-content: flex-start;
-  flex-wrap: nowrap;
-  gap: var(--sp-4);
+.pricing-note > .pill {
+  margin-right: var(--sp-2);
 }
 
+.campaign-pace-body > .fine,
+.campaign-pace-body > .success {
+  margin: 0;
+}
+
+.session-funding {
+  display: grid;
+  gap: var(--sp-4);
+  justify-items: start;
+  margin-top: var(--sp-4);
+  padding: clamp(18px, 2.4vw, 28px);
+  background: var(--smoke);
+  border-radius: var(--radius);
+}
+
+.session-funding > h4 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: var(--fs-h4);
+  font-weight: 400;
+}
+
+.session-funding > .facts,
+.session-funding > .form {
+  justify-self: stretch;
+}
+
+/* ---------------------------------------------------------------- play history */
+
+.page > .rows .row-title {
+  font-size: clamp(20px, 1.8vw, 24px);
+}
+
+/* ---------------------------------------------------------------- assets */
+
+/* A gallery: what was made is the picture, so the picture leads. Music and video show their mark. */
 .asset-tile {
   position: relative;
   display: grid;
-  flex: none;
   place-items: center;
-  width: 72px;
-  height: 72px;
+  width: 100%;
+  aspect-ratio: 4 / 3;
   overflow: hidden;
   color: var(--lantern);
-  background: var(--smoke-2);
-  border: 1px solid var(--ash);
+  background: var(--smoke);
   border-radius: var(--radius);
+  box-shadow: 0 0 0 1px var(--ash);
   font-family: var(--sans);
-  font-size: 30px;
+  font-size: 44px;
   line-height: 1;
 }
 
@@ -377,11 +656,67 @@
   object-fit: cover;
 }
 
+.asset-count {
+  margin-bottom: var(--sp-4);
+}
+
+.asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: var(--sp-6) var(--sp-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.asset-item {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.asset-main {
+  min-width: 0;
+  font-family: var(--sans);
+}
+
+.asset-title {
+  display: block;
+  font-family: var(--serif);
+  font-size: 21px;
+  line-height: 1.25;
+}
+
+.asset-meta {
+  display: block;
+  margin-top: var(--sp-1);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  color: var(--tallow);
+}
+
+@media (max-width: 420px) {
+  /* Two to a row on a phone: the pictures still lead, the words stay readable. */
+  .asset-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--sp-5) var(--sp-3);
+  }
+
+  .asset-title {
+    font-size: 18px;
+  }
+
+  .asset-actions > .btn {
+    width: 100%;
+  }
+}
+
 /* ---------------------------------------------------------------- statements */
 
 .line-sub {
   display: block;
-  font-size: var(--fs-md);
+  font-size: var(--fs-sm);
   color: var(--tallow);
 }
 
@@ -393,41 +728,87 @@
 
 /* ---------------------------------------------------------------- account */
 
-/* Two columns on a wide screen (you and your choices; how you sign in), one on a phone. */
-.settings-columns {
-  align-items: start;
-}
-
-.settings-column {
+/* One row per subject: what it is about on the left, what you can do on the right. A rule above each
+   row; no boxes. Forms keep a readable width inside the wider column. */
+.settings-section {
   display: grid;
-  gap: var(--sp-5);
-  min-width: 0;
+  gap: var(--sp-4) clamp(32px, 5vw, 80px);
+  padding: clamp(28px, 3.4vw, 44px) 0;
+  border-top: 1px solid var(--ash);
 }
 
-.settings-section > h2 {
-  margin-bottom: var(--sp-3);
+@media (min-width: 900px) {
+  .settings-section {
+    grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  }
+}
+
+.settings-about > h2 {
+  margin: 0 0 var(--sp-2);
   font-size: var(--fs-h4);
 }
 
-.settings-section .form {
-  margin-top: var(--sp-4);
+.settings-about > p {
+  max-width: 34ch;
+  margin: 0;
+  font-family: var(--sans);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  color: var(--tallow);
 }
 
-.settings-section > p {
+.settings-body {
+  display: grid;
+  gap: var(--sp-4);
+  justify-items: start;
+  min-width: 0;
+}
+
+.settings-body > * {
+  margin: 0;
+}
+
+.settings-body > .facts,
+.settings-body > .rows,
+.settings-body > .ledger,
+.settings-body > div:not([class]) {
+  justify-self: stretch;
+}
+
+.settings-body > .form,
+.settings-body > .reveal > .form {
+  width: min(100%, 34rem);
+}
+
+/* A row's save sits under its fields at its own width, not stretched across the form. */
+.settings-body .form > .btn {
+  justify-self: start;
+  min-width: 12rem;
+}
+
+.settings-body > p {
+  max-width: 62ch;
+  font-family: var(--sans);
+  font-size: var(--fs-md);
   color: #ddd2c0;
 }
 
-.settings > .settings-section,
-.settings > .settings-columns {
-  margin-top: var(--sp-5);
+.settings-body > .actions {
+  margin-top: var(--sp-2);
 }
 
+/* Closing the account is the last row, marked by an ember rule and its title. */
 .settings-close {
   margin-top: clamp(32px, 4vw, 56px);
+  border-top: 2px solid var(--ember-dim);
+}
+
+.settings-close .settings-about > h2 {
+  color: var(--ember);
 }
 
 .plain-list {
-  margin: 0 0 16px;
+  margin: 0;
   padding-left: 1.2em;
   font-family: var(--sans);
   font-size: var(--fs-md);

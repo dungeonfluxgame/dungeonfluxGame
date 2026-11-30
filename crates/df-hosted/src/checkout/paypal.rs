@@ -94,6 +94,7 @@ impl Paypal {
                     }
                     Error::InProgress => PortError::Busy,
                     Error::AtCapacity => PortError::Throttled,
+                    Error::PricesNotApproved => PortError::Forbidden,
                     _ => PortError::UnknownOutcome,
                 }
             })
@@ -138,6 +139,7 @@ impl Paypal {
                     )
                     .await?;
                     super::processor::admit(&transaction, account, request, limit).await?;
+                    super::processor::require_approved_prices(&transaction).await?;
                     transaction.query_one(
                         "INSERT INTO hosted.paypal_checkout(operation_id,account_id,request_id,amount_cents,currency,is_test_mode) VALUES($1,$2,$3,$4,'USD',$5) RETURNING operation_id,amount_cents,redirect_url,is_test_mode,true",
                         &[&id, &&account.as_bytes()[..], &&request.as_bytes()[..], &amount_cents, &self.provider.is_test_mode()]

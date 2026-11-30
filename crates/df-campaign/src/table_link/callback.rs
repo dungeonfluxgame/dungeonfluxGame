@@ -188,8 +188,9 @@ pub struct DrainOrder {
     pub intent: DrainIntent,
 }
 
-/// The heartbeat answer: all the host learns from the portal.
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// The heartbeat answer: all the host learns from the portal. `Debug` prints revisions and counts
+/// only (the link key, the join token and the safety text are private).
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeartbeatAnswer {
     /// The report's nonce, echoed.
@@ -212,6 +213,28 @@ pub struct HeartbeatAnswer {
     pub join_token: Option<SecretText>,
     /// A pending drain.
     pub drain: Option<DrainOrder>,
+}
+
+impl fmt::Debug for HeartbeatAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HeartbeatAnswer")
+            .field("issued_at_ms", &self.issued_at_ms)
+            .field("fence", &self.fence)
+            .field("lease_until_ms", &self.lease_until_ms)
+            .field("credit", &self.credit)
+            .field("members_revision", &self.members.revision)
+            .field(
+                "members",
+                &format_args!("{} entries", self.members.members.len()),
+            )
+            .field("safety", &self.safety)
+            .field("link_generation", &self.links.link_generation)
+            .field("join_epoch", &self.links.join_epoch)
+            .field("has_join_token", &self.join_token.is_some())
+            .field("drain", &self.drain)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HeartbeatAnswer {
@@ -264,14 +287,22 @@ impl Serialize for SealedBody {
     }
 }
 
-impl<'de> Deserialize<'de> for SealedBody {
+/// The wire form of a hex body. Private: [`SealedAnswer::from_slice`] is the only way in.
+struct WireBody(SealedBody);
+
+impl<'de> Deserialize<'de> for WireBody {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = SealedBody;
+            type Value = WireBody;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("lowercase hexadecimal text without escapes")
+            }
+
+            // The default `visit_str` would put the text in the error; this never does.
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom("the body must be borrowed text"))
             }
 
             fn visit_borrowed_str<E: serde::de::Error>(
@@ -294,19 +325,28 @@ impl<'de> Deserialize<'de> for SealedBody {
                         | nibble(pair[1]).ok_or_else(invalid)?;
                     std::io::Write::write_all(&mut bytes, &[value]).map_err(|_| invalid())?;
                 }
-                Ok(SealedBody(bytes))
+                Ok(WireBody(SealedBody(bytes)))
             }
         }
         deserializer.deserialize_str(Visitor)
     }
 }
 
-/// A heartbeat answer on the wire: the JSON bytes and the MAC over them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireAnswer {
+    body: WireBody,
+    mac: String,
+}
+
+/// A heartbeat answer on the wire: the JSON bytes (as hex) and the MAC over them.
 ///
 /// The body carries the link key and the join token, so it is a [`SealedBody`] (wiped, no
-/// `Clone`, decoded without a scratch copy) and `Debug` prints field names only.
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+/// `Clone`) and `Debug` prints field names only. It serializes with serde but is read only with
+/// [`SealedAnswer::from_slice`], which refuses any input containing a backslash before a decoder
+/// can unescape (and so copy) anything, decodes the hex straight from the borrowed input, and
+/// reports a typed cause that never contains any of the input.
+#[derive(Eq, PartialEq, Serialize)]
 pub struct SealedAnswer {
     /// The JSON of a [`HeartbeatAnswer`]; the MAC covers these exact bytes.
     pub body: SealedBody,
@@ -321,6 +361,23 @@ impl SealedAnswer {
             body: SealedBody(SecretBuffer::from_slice(json.as_bytes())),
             mac,
         }
+    }
+
+    /// Reads an answer from the bytes the portal sent. Every legitimate answer is hex and field
+    /// names, so a backslash anywhere refuses it up front, before any parser could build an
+    /// unescaped copy of the credential.
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, ControlAuthError> {
+        let malformed = || ControlAuthError {
+            cause: ControlAuthCause::Malformed,
+        };
+        if bytes.contains(&b'\\') {
+            return Err(malformed());
+        }
+        let wire: WireAnswer = serde_json::from_slice(bytes).map_err(|_| malformed())?;
+        Ok(Self {
+            body: wire.body.0,
+            mac: wire.mac,
+        })
     }
 }
 
@@ -444,15 +501,20 @@ fn mac_bytes(text: &str) -> Option<[u8; 32]> {
 /// seconds: the receiver time (capped at the request's own timestamp) of the latest admission,
 /// advanced by the injected monotonic clock, so a request signed ahead of the receiver never moves
 /// it past the receiver. An entry is dropped only when that estimate says it is older than
-/// [`CONTROL_SKEW_S`]; a request older than the estimate by more than that is `Stale`. Every
-/// request within the skew of an undisturbed receiver clock is therefore admitted exactly once.
-/// If the receiver's wall clock is stepped back by more than the skew, requests signed for the
-/// rolled-back time are refused as `Stale` until monotonic time catches up: a deliberate loss of
-/// availability, so that a correction can never revive a request that was already evicted.
+/// [`CONTROL_SKEW_S`]; a request older than the estimate by more than that is `Stale`.
+///
+/// The estimate is also capped at the receiver's wall time plus whatever is left of
+/// [`CONTROL_SKEW_S`] after the monotonic time since the last admission. After a wall-clock step
+/// back the estimate therefore converges to the wall clock within the skew window of the last
+/// admission, whatever the size of the step, and control traffic recovers; within that window a
+/// request signed before the receiver's present second is refused as `Stale`. The guarantee that
+/// a correction cannot revive an evicted request holds for steps up to the skew; after a larger
+/// step, a request that is again within the skew of the wall clock cannot be told from a fresh
+/// one once its entry has aged out.
 pub struct ControlNonceCache {
     capacity: usize,
     seen: HashMap<[u8; 16], u64>,
-    /// The estimate's anchor: a timestamp and the monotonic reading when it was admitted.
+    /// The estimate's anchor: a timestamp and the monotonic reading when it was set.
     anchor: Option<(u64, u64)>,
     clock: Box<dyn MonotonicClock>,
 }
@@ -478,14 +540,18 @@ impl ControlNonceCache {
         }
     }
 
-    fn estimate_s(&self, mono_ms: u64) -> Option<u64> {
+    /// The estimate of now, capped by the receiver's wall time and what is left of the skew.
+    fn estimate_s(&self, mono_ms: u64, now_s: u64) -> Option<u64> {
         let (ts_s, anchored_ms) = self.anchor?;
-        Some(ts_s.saturating_add(mono_ms.saturating_sub(anchored_ms) / 1_000))
+        let elapsed_ms = mono_ms.saturating_sub(anchored_ms);
+        let estimate = ts_s.saturating_add(elapsed_ms / 1_000);
+        let allowance = CONTROL_SKEW_S.saturating_sub(elapsed_ms / 1_000);
+        Some(estimate.min(now_s.saturating_add(allowance)))
     }
 
     fn admit(&mut self, nonce: &TokenNonce, ts_s: u64, now_s: u64) -> Result<(), ControlAuthCause> {
         let mono_ms = self.clock.elapsed_ms();
-        let estimate = self.estimate_s(mono_ms);
+        let estimate = self.estimate_s(mono_ms, now_s);
         if let Some(estimate) = estimate {
             if ts_s.saturating_add(CONTROL_SKEW_S) < estimate {
                 return Err(ControlAuthCause::Stale);
@@ -500,12 +566,10 @@ impl ControlNonceCache {
             return Err(ControlAuthCause::CacheFull);
         }
         self.seen.insert(*nonce.as_bytes(), ts_s);
-        // The estimate follows the receiver's own time, never a timestamp from the future: a
-        // request signed up to 30 s ahead must not make requests signed for now look stale.
-        let anchored = ts_s.min(now_s);
-        if estimate.is_none_or(|estimate| anchored > estimate) {
-            self.anchor = Some((anchored, mono_ms));
-        }
+        // The estimate follows the receiver's own time, never a timestamp from the future, and
+        // is re-anchored at its capped value so that the cap's allowance keeps shrinking.
+        let anchored = ts_s.min(now_s).max(estimate.unwrap_or(0));
+        self.anchor = Some((anchored, mono_ms));
         Ok(())
     }
 }

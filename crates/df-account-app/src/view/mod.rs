@@ -240,9 +240,10 @@ fn same_section(link: &Route, current: &Route) -> bool {
         (Route::Statements, Route::Funding | Route::AddCredit | Route::CreditReturn { .. }) => true,
         (Route::PlaySessions, Route::Share { .. }) => true,
         (Route::Settings, Route::DeveloperTokens) => true,
-        (Route::Dashboard, Route::Campaign { .. } | Route::Lobby { .. } | Route::Join { .. }) => {
-            true
-        }
+        (
+            Route::Dashboard,
+            Route::Campaign { .. } | Route::Lobby { .. } | Route::Join { .. } | Route::Play { .. },
+        ) => true,
         _ => link == current,
     }
 }

@@ -32,6 +32,7 @@ fn funding_content(screen: &FundingScreen, funding: &FundingView) -> Node {
     if funding.is_proposed_pricing {
         content = content.child(
             el("p")
+                .class("pricing-note")
                 .child(
                     el("span")
                         .class("pill pill-proposed")
@@ -106,14 +107,14 @@ fn campaign_panel(
     let title_id = format!("pace-{}", campaign.campaign_id);
     // The campaign's name on the left; its pace, the change and its table's funding on the right.
     let mut panel = el("div").class("campaign-pace-body").child(facts(vec![
-            fact("Current pace", copy::preset_name(campaign.preset)),
-            fact(
-                "Hourly maximum",
-                format!(
-                    "{} an hour at most",
-                    money::price(campaign.ceiling_cents_per_hour)
-                ),
+        fact("Current pace", copy::preset_name(campaign.preset)),
+        fact(
+            "Hourly maximum",
+            format!(
+                "{} an hour at most",
+                money::price(campaign.ceiling_cents_per_hour)
             ),
+        ),
     ]));
     if screen.saved_campaign.as_deref() == Some(campaign.campaign_id.as_str()) {
         panel = panel.child(status_line(format!(
@@ -193,6 +194,7 @@ fn pace_form(funding: &FundingView, campaign: &CampaignFunding, edit: &PaceEdit)
         el("div")
             .class("actions")
             .child(submit_control(
+                ButtonKind::Primary,
                 &edit.operation,
                 "Save pace",
                 "Saving pace",
@@ -319,6 +321,7 @@ fn allocate_form(campaign: &CampaignFunding, edit: &AllocateEdit) -> Node {
             el("div")
                 .class("actions")
                 .child(submit_control(
+                    ButtonKind::Primary,
                     &edit.operation,
                     "Add to the table",
                     "Adding to the table",

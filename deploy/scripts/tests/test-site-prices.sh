@@ -123,16 +123,21 @@ if grep -Eq 'noch nicht genehmigt|nicht gekauft' "$work/real-open/de/pricing/ind
 if grep -Eq 'aún no se han aprobado|Todavía no' "$work/real-open/es/pricing/index.html"; then die 'open Spanish page still carries the not-approved copy'; fi
 if grep -Eq 'pas été approuvés|pas encore disponible' "$work/real-open/fr/pricing/index.html"; then die 'open French page still carries the not-approved copy'; fi
 grep -Fq 'noch nicht genehmigt' "$work/real-unapproved/de/pricing/index.html" || die 'unapproved German copy is missing'
-grep -Fq '<title>DungeonFlux pricing: proposed pilot rates by table-hour</title>' "$closed" || die 'closed title'
-grep -Fq '<title>DungeonFlux pricing: rates by table-hour</title>' "$open" || die 'open title'
-if grep -Eq '<title>[^<]*proposed|og:title" content="[^"]*proposed|"name": "[^"]*proposed|name="description" content="[^"]*proposed|name="robots"' "$open"; then die 'open head metadata still says proposed or noindex'; fi
-grep -Fq 'name="robots" content="noindex"' "$closed" || die 'closed page lost its noindex'
+# Metadata follows the catalog's approval: an approved catalog never says proposed, whether or not purchases are open.
+pattern='<title>[^<]*proposed|og:title" content="[^"]*proposed|"name": "[^"]*proposed|name="description" content="[^"]*proposed|twitter:description" content="[^"]*proposed|name="robots"'
+grep -Fq '<title>DungeonFlux pricing: rates by table-hour</title>' "$closed" || die 'approved title (purchases closed)'
+grep -Fq '<title>DungeonFlux pricing: rates by table-hour</title>' "$open" || die 'approved title (purchases open)'
+if grep -Eq "$pattern" "$closed" "$open"; then die 'approved head metadata still says proposed or noindex'; fi
+grep -Fq '<title>DungeonFlux pricing: proposed pilot rates by table-hour</title>' "$unapproved" || die 'unapproved title'
+grep -Fq 'name="robots" content="noindex"' "$unapproved" || die 'an unapproved page lost its noindex'
 grep -Fq 'Rythme' "$work/real-closed/fr/pricing/index.html" || die 'French phone labels are not translated'
 if grep -Fq 'Most you can be charged' "$work/real-closed/fr/pricing/index.html"; then die 'French phone labels are still English'; fi
 grep -Fq 'Seite <a' "$work/real-closed/de/pricing/index.html" || die 'German page wording'
 if grep -Fq '</a> Seite.' "$work/real-closed/de/pricing/index.html"; then die 'German page still repeats Seite'; fi
 grep -Fq 'roll results to everyone, except secret checks' "$work/real-closed/rules/index.html" || die 'the rules page omits the secret-roll exception'
 grep -Fq '"logo": "https://dungeonfluxdnd.com/assets/icon-512.png"' "$work/real-closed/index.html" || die 'the real structured-data logo is missing'
+grep -Fq 'srcset="/assets/scene-tavern-barkeep-talk-rain-828.webp 828w, /assets/scene-tavern-barkeep-talk-rain.webp 1672w"' "$work/real-closed/index.html" || die 'the hero has no responsive sources from the manifest'
+[[ -s "$work/real-closed/assets/scene-tavern-barkeep-talk-rain-828.webp" ]] || die 'the smaller hero is not in the published tree'
 grep -Fq 'href="/assets/fonts/fonts.css"' "$work/real-closed/index.html" || die 'the site does not load its local fonts stylesheet'
 if grep -rIl 'fonts.googleapis.com\|fonts.gstatic.com' "$work/real-closed" "$work/real-open" | grep -q .; then die 'a published page still names Google Fonts'; fi
 [[ -s "$work/real-closed/assets/fonts/fonts.css" && -s "$work/real-closed/assets/fonts/OFL-spectral.txt" && -s "$work/real-closed/assets/fonts/OFL-barlow-semi-condensed.txt" ]] || die 'the local fonts or their licences are not in the published tree'

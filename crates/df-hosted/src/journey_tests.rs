@@ -1769,3 +1769,6 @@ async fn fundingwire_startup_without_migrator_publishes_customer_prices_idempote
 
 #[path = "journey_account_tests.rs"]
 mod account_pages;
+
+#[path = "journey_operator_tests.rs"]
+mod operator_console;

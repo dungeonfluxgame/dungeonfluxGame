@@ -199,6 +199,10 @@ s{<(p|li|div) data-df="approval-copy" data-df-state="\Q$approval\E"(?: hidden)?>
 s{<(p|li|div) data-df="approval-copy" data-df-state="(?:approved|unapproved)"(?: hidden)?>(.*?)</\1>}{}gs;
 s{<span data-df="approval-copy" data-df-state="\Q$approval\E"(?: hidden)?>(.*?)</span>}{$1}gs;
 s{<span data-df="approval-copy" data-df-state="(?:approved|unapproved)"(?: hidden)?>(.*?)</span>}{}gs;
+s{<(title|script) data-df="approval-copy" data-df-state="\Q$approval\E"(?: hidden)?([^>]*)>(.*?)</\1>}{<$1$2>$3</$1>}gs;
+s{<(?:title|script) data-df="approval-copy" data-df-state="(?:approved|unapproved)"(?: hidden)?[^>]*>.*?</(?:title|script)>\n?}{}gs;
+s{<meta data-df="approval-copy" data-df-state="\Q$approval\E"(?: hidden)?([^>]*)>}{<meta$1>}gs;
+s{<meta data-df="approval-copy" data-df-state="(?:approved|unapproved)"(?: hidden)?[^>]*>\n?}{}gs;
 s{<(title|script) data-df="purchase-copy" data-df-state="\Q$purchase\E"(?: hidden)?([^>]*)>(.*?)</\1>}{<$1$2>$3</$1>}gs;
 s{<(?:title|script) data-df="purchase-copy" data-df-state="(?:open|closed)"(?: hidden)?[^>]*>.*?</(?:title|script)>\n?}{}gs;
 s{<meta data-df="purchase-copy" data-df-state="\Q$purchase\E"(?: hidden)?([^>]*)>}{<meta$1>}gs;
@@ -212,6 +216,13 @@ s{<(p|td|span)\b([^>]*?)\sdata-df-money="([^"]+)"([^>]*)>(.*?)</\1>}{
   my $value = money($expr);
   $content =~ s/\d+(?:[.,]\d+)?/$value/ or die "no amount to replace in $expr\n";
   "<$tag$before$after>$content</$tag>";
+}gse;
+s{<img\b([^>]*?)\sdata-df-srcset="([^"]+)"([^>]*)>}{
+  my ($before, $list, $after) = ($1, $2, $3);
+  my $set = join(", ", map { my ($id, $width) = split(/ /, $_, 2); ($site->{assets}{$id} // die "asset $id is not in the site assets file\n") . " $width" } split(/, */, $list));
+  my $tag = "<img$before$after>";
+  $tag =~ s{\ssrcset="[^"]*"}{ srcset="$set"} or die "no srcset to replace\n";
+  $tag;
 }gse;
 s{<(img|link|meta)\b([^>]*?)\sdata-df-asset="([^"]+)"([^>]*)>}{
   my ($name, $before, $id, $after) = ($1, $2, $3, $4);
@@ -235,7 +246,7 @@ s{<link\b[^>]*data-df-font="stylesheet"[^>]*>}{
   $href ne '' ? qq{<link href="$href" rel="stylesheet">} : '';
 }gse;
 s/support\@dungeonfluxdnd\.com/$ENV{DF_SUPPORT_HTML}/g;
-die "unresolved configuration marker in $file\n" if /data-df-(?:money|asset|font|catalog)=/;
+die "unresolved configuration marker in $file\n" if /data-df-(?:money|asset|srcset|font|catalog)=/;
 open my $out, '>', $file or die "cannot write $file\n";
 print {$out} $_;
 close $out;

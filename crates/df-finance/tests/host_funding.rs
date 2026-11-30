@@ -746,8 +746,25 @@ fn a_proposed_pilot_price_version_admits_no_new_funding() {
         funding::publish_host_price_version(&mut fixture.client, &version, prices, now())
             .await
             .unwrap();
+        let credit_before = fixture.available().await;
         let refused = fixture.funding.quote(SESSION, HOST, now()).await;
         assert!(matches!(refused, Err(funding::Error::PriceUnavailable)));
+        // Admission end to end: consenting (which opens the funding) is refused and nothing is written.
+        let consent = fixture.funding.record_consent(command(), now()).await;
+        assert!(matches!(consent, Err(funding::Error::PriceUnavailable)));
+        let opened = fixture.funding.open(CAMPAIGN, SESSION, now()).await;
+        assert!(matches!(opened, Err(funding::Error::PriceUnavailable)));
+        let written: i64 = fixture
+            .client
+            .query_one(
+                "SELECT (SELECT count(*) FROM finance.host_session_consent)                       + (SELECT count(*) FROM finance.session_funding)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(written, 0);
+        assert_eq!(fixture.available().await, credit_before);
         fixture.finish().await;
     });
 }

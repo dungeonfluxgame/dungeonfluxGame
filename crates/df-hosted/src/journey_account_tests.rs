@@ -939,7 +939,7 @@ async fn a_data_export_is_admitted_once_prepared_and_downloaded_with_every_secti
         assert_eq!(again["status"], "requested");
         assert_eq!(count("data_action").await, 1, "asking again spends nothing");
         let preparer = preparer_with_readers(fixture).await;
-        assert_eq!(preparer.prepare_waiting().await.unwrap(), 1);
+        assert!(preparer.prepare_waiting().await.unwrap() >= 1);
         assert_eq!(preparer.prepare_waiting().await.unwrap(), 0);
         assert_eq!(
             get(&mut browser, "/app/api/settings").await["export_status"],

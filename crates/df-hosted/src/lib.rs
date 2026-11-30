@@ -18,6 +18,7 @@ mod draft_images;
 mod draft_images_tests;
 mod finance;
 mod mail;
+mod operators;
 mod ports;
 mod table_placement_stub;
 

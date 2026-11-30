@@ -20,10 +20,10 @@ pub(in crate::view) fn statements(screen: &StatementsScreen, offset_east_minutes
         Some(copy::CREDIT_LEDE),
     )
     .child(filters(screen))
-        .child(remote(&screen.lines, "Loading your activity", |lines| {
-            statement_content(screen, lines, offset_east_minutes)
-        }))
-        .into()
+    .child(remote(&screen.lines, "Loading your activity", |lines| {
+        statement_content(screen, lines, offset_east_minutes)
+    }))
+    .into()
 }
 
 /// What kind of lines, and from which date to which. Nothing is asked for until a button is

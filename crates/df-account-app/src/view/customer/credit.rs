@@ -129,6 +129,7 @@ fn credit_form(screen: &CreditForm, offers: &CreditOffers) -> Node {
                         "Credit is for your own use and cannot be transferred to another person. Eligible unused credit can be refunded to the card you paid with.",
                     ))
                     .child(submit_control(
+                        ButtonKind::Primary,
                         &screen.operation,
                         "Continue to payment",
                         "Opening the payment page",
@@ -158,6 +159,7 @@ fn locked_form(screen: &CreditForm, cents: u32, body: Element) -> Node {
                     )),
             )
             .child(submit_control(
+                        ButtonKind::Primary,
                 &screen.operation,
                 "Continue to payment",
                 "Opening the payment page",

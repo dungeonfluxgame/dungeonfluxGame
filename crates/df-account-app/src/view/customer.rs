@@ -19,7 +19,7 @@ pub(super) use history::{assets, play_sessions};
 pub(super) use settings::settings;
 pub(super) use statements::statements;
 
-use super::{ButtonKind, button, failed, submit_button};
+use super::{ButtonKind, button, failed};
 use crate::{
     copy,
     node::{Element, Node, el},
@@ -47,8 +47,10 @@ fn plural(count: u32, unit: &str) -> String {
     }
 }
 
-/// The submit control of a form whose one-time key may still be loading or may have failed.
+/// The submit control of a form whose one-time key may still be loading or may have failed. `kind`
+/// is Primary for a page's one main action and Secondary for one save among several on a page.
 fn submit_control(
+    kind: ButtonKind,
     operation: &Remote<String>,
     label: &str,
     sending_label: &str,
@@ -56,8 +58,13 @@ fn submit_control(
 ) -> Node {
     match operation {
         Remote::Failed(error) => failed(*error),
-        Remote::Loading => button(label, None, ButtonKind::Primary, true),
-        Remote::Ready(_) => submit_button(label, sending_label, is_sending),
+        Remote::Loading => button(label, None, kind, true),
+        Remote::Ready(_) => button(
+            if is_sending { sending_label } else { label },
+            None,
+            kind,
+            is_sending,
+        ),
     }
 }
 

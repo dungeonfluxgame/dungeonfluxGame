@@ -240,6 +240,60 @@ pub(super) async fn stored_checkout(
     )))
 }
 
+/// Whether any processor holds a receipt for this request, issued or not (a receipt committed before the
+/// provider's page was stored has no redirect yet). Such a request is a retry the adapter recovers under
+/// its idempotency key, not a new purchase.
+pub(super) async fn receipt_exists(
+    connection: &Connection,
+    account: AccountId,
+    request: OperationId,
+) -> PortResult<bool> {
+    let query = Processor::KNOWN
+        .iter()
+        .map(|processor| {
+            format!(
+                "SELECT 1 FROM hosted.{} WHERE account_id=$1 AND request_id=$2",
+                processor.table
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    connection
+        .client
+        .query_opt(
+            &query,
+            &[&&account.as_bytes()[..], &&request.as_bytes()[..]],
+        )
+        .await
+        .map(|row| row.is_some())
+        .map_err(|_| PortError::Unavailable)
+}
+
+/// Refuses a new receipt unless the effective published price version is approved, read inside the
+/// receipt's own transaction so a proposed version taking effect mid-request cannot admit a purchase.
+pub(super) async fn require_approved_prices(
+    transaction: &tokio_postgres::Transaction<'_>,
+) -> Result<(), Error> {
+    let proposed = transaction
+        .query_opt(
+            concat!(
+                "SELECT proposed_pilot FROM finance.price_version ",
+                "WHERE status = 'published' AND currency = 'USD' ",
+                "AND effective_from_ms <= (extract(epoch FROM now()) * 1000)::bigint ",
+                "ORDER BY effective_from_ms DESC, price_version_id DESC LIMIT 1"
+            ),
+            &[],
+        )
+        .await
+        .map_err(Error::Database)?
+        .map_or(Ok(true), |row| row.try_get::<_, bool>(0))
+        .map_err(Error::Database)?;
+    if proposed {
+        return Err(Error::PricesNotApproved);
+    }
+    Ok(())
+}
+
 /// What the receipts recorded for this account's checkout, whichever processor owns it; `NotFound`
 /// when no processor has such a receipt.
 pub(super) async fn stored_status(

@@ -1080,7 +1080,7 @@ input[type="radio"] {
 }
 
 .chips > .btn[aria-pressed="true"]::after {
-  content: "¹3";
+  content: "\2713";
   color: var(--tide);
 }
 
@@ -1231,7 +1231,7 @@ input[type="radio"] {
    label, then the figure in light Spectral. No tiles: the same treatment for any count, wrapped or not. */
 .ledger {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
   gap: var(--sp-5) var(--sp-5);
   margin: 0;
   font-family: var(--sans);
@@ -1437,9 +1437,22 @@ input[type="radio"] {
     width: 100%;
   }
 
+  .data-stack caption {
+    display: block;
+  }
+
+  /* Each row becomes a small card of label and value pairs, two to a line, the first value (the
+     month, or when) across the top. */
   .data-stack tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--sp-2) var(--sp-4);
     border-top: 1px solid var(--ash);
     padding: var(--sp-3) 0;
+  }
+
+  .data-stack tr > :first-child {
+    grid-column: 1 / -1;
   }
 
   .data-stack th,

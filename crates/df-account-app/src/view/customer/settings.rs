@@ -3,7 +3,7 @@
 use super::submit_control;
 use crate::view::{
     ButtonKind, InputKind, TextField, button, checkbox, error_summary, fact, facts, failed, form,
-    note_line, page_wide, remote, status_line, submit_button, text_field,
+    note_line, page_wide, remote, status_line, text_field,
 };
 use crate::{
     copy, money,
@@ -72,6 +72,17 @@ fn settings_section(
 
 fn settings_body() -> Element {
     el("div").class("settings-body")
+}
+
+/// A row's save button. The account page has a save in most rows, so none of them is gilt: no one
+/// of them is the page's main action.
+fn save_button(label: &str, sending_label: &str, is_sending: bool) -> Node {
+    button(
+        if is_sending { sending_label } else { label },
+        None,
+        ButtonKind::Secondary,
+        is_sending,
+    )
 }
 
 fn tokens_section() -> Element {
@@ -262,7 +273,7 @@ fn email_section(screen: &SettingsScreen) -> Element {
                 },
                 screen.email_change.error(),
             ))
-            .child(submit_button(
+            .child(save_button(
                 "Send confirmation",
                 "Sending confirmation",
                 screen.email_change.is_sending(),
@@ -316,7 +327,7 @@ fn password_section(screen: &SettingsScreen) -> Element {
                 },
                 screen.password_change.error(),
             ))
-            .child(submit_button(
+            .child(save_button(
                 "Change password",
                 "Changing password",
                 screen.password_change.is_sending(),
@@ -347,7 +358,7 @@ fn preferences_section(screen: &SettingsScreen) -> Element {
                 screen.session_reminders,
                 screen.preferences.error(),
             ))
-            .child(submit_button(
+            .child(save_button(
                 "Save email choices",
                 "Saving email choices",
                 screen.preferences.is_sending(),
@@ -430,7 +441,7 @@ fn export_section(screen: &SettingsScreen, settings: &SettingsView) -> Element {
     let mut download = form(kind, "Download my data")
         .child(error_summary(screen.export.error()))
         .child(password_check)
-        .child(submit_button(action, sending, screen.export.is_sending()));
+        .child(save_button(action, sending, screen.export.is_sending()));
     match screen.export_download {
         ExportDownload::Triggered => {
             download = download.child(note_line(copy::EXPORT_DOWNLOAD_TRIGGERED));
@@ -468,6 +479,7 @@ fn profile_section(screen: &SettingsScreen, settings: &SettingsView, offset: i32
                 screen.profile.error(),
             ))
             .child(submit_control(
+                ButtonKind::Secondary,
                 &screen.profile_operation,
                 "Save display name",
                 "Saving display name",
@@ -716,49 +728,49 @@ fn close_password_field(screen: &SettingsScreen, error: Option<ApiError>) -> Nod
 /// The play numbers a customer reads at a glance, with the rest behind a details disclosure.
 fn stats_section(screen: &SettingsScreen) -> Element {
     let body = settings_body().child(remote(&screen.stats, "Loading your numbers", |stats| {
-            let hours = |seconds: u64| format!("{:.1}", seconds as f64 / 3600.0);
-            let item = |label: &str, value: String| {
-                el("div")
-                    .class("ledger-item")
-                    .child(el("dt").text(label))
-                    .child(el("dd").text(value))
-            };
-            let more = el("dl")
-                .class("ledger")
-                .child(item(
-                    "Hours played this month",
-                    hours(stats.played_seconds_this_month),
-                ))
-                .child(item("Active campaigns", stats.campaigns_active.to_string()))
-                .child(item(
-                    "Archived campaigns",
-                    stats.campaigns_archived.to_string(),
-                ))
-                .child(item("Characters", stats.characters.to_string()))
-                .child(item("Players hosted", stats.players_hosted.to_string()))
-                .child(item("Assets generated", stats.assets_generated.to_string()))
-                .child(item(
-                    "Average spend per table-hour",
-                    money::charge(stats.average_spend_per_table_hour_micro_dollars),
-                ));
+        let hours = |seconds: u64| format!("{:.1}", seconds as f64 / 3600.0);
+        let item = |label: &str, value: String| {
             el("div")
-                .child(
-                    el("dl")
-                        .class("ledger")
-                        .child(item("Hours played", hours(stats.played_seconds_total)))
-                        .child(item("Play sessions", stats.play_sessions.to_string()))
-                        .child(item(
-                            "Spent in total",
-                            money::charge(stats.spent_lifetime_micro_dollars),
-                        )),
-                )
-                .child(
-                    el("details")
-                        .class("more-numbers")
-                        .child(el("summary").text("More numbers"))
-                        .child(more),
-                )
-                .into()
+                .class("ledger-item")
+                .child(el("dt").text(label))
+                .child(el("dd").text(value))
+        };
+        let more = el("dl")
+            .class("ledger")
+            .child(item(
+                "Hours played this month",
+                hours(stats.played_seconds_this_month),
+            ))
+            .child(item("Active campaigns", stats.campaigns_active.to_string()))
+            .child(item(
+                "Archived campaigns",
+                stats.campaigns_archived.to_string(),
+            ))
+            .child(item("Characters", stats.characters.to_string()))
+            .child(item("Players hosted", stats.players_hosted.to_string()))
+            .child(item("Assets generated", stats.assets_generated.to_string()))
+            .child(item(
+                "Average spend per table-hour",
+                money::charge(stats.average_spend_per_table_hour_micro_dollars),
+            ));
+        el("div")
+            .child(
+                el("dl")
+                    .class("ledger")
+                    .child(item("Hours played", hours(stats.played_seconds_total)))
+                    .child(item("Play sessions", stats.play_sessions.to_string()))
+                    .child(item(
+                        "Spent in total",
+                        money::charge(stats.spent_lifetime_micro_dollars),
+                    )),
+            )
+            .child(
+                el("details")
+                    .class("more-numbers")
+                    .child(el("summary").text("More numbers"))
+                    .child(more),
+            )
+            .into()
     }));
     settings_section(
         "settings-section",

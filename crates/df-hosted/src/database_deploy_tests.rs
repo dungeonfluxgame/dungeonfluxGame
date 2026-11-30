@@ -44,7 +44,9 @@ async fn every_migration_applies_as_the_unprivileged_migrator_after_the_role_boo
     assert!(!privileged, "the migrator holds no role or superuser privilege");
     migrate_with_prices(
         &mut connection,
-        std::path::Path::new(crate::finance::DEFAULT_CUSTOMER_PRICES),
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(crate::finance::DEFAULT_CUSTOMER_PRICES),
     )
     .await
     .unwrap_or_else(|error| panic!("the hosted migrations apply as df_migrator: {error:?}"));

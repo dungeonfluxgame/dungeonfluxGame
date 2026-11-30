@@ -31,6 +31,8 @@ pub(super) enum Error {
     /// The checkout was never issued to the customer and its window to be issued has passed: it is
     /// closed, and nothing can have been paid.
     Ended,
+    /// The effective published price version is a proposed pilot: no new purchase is admitted.
+    PricesNotApproved,
 }
 
 impl Error {
@@ -79,6 +81,7 @@ impl Error {
             Self::Unavailable => "processor_unavailable",
             Self::NotReady => "processor_not_ready",
             Self::Ended => "creation_window_ended",
+            Self::PricesNotApproved => "prices_not_approved",
         };
         df_observe::record_audit_line(
             if processor == "paypal" {
