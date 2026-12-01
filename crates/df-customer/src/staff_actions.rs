@@ -42,6 +42,10 @@ pub struct StaffActionRequest {
     pub operation: OperationId,
     pub reason: OperatorReason,
     pub inputs: Vec<u8>,
+    /// A reverse (`planning/admin-controls.md` section 13): the row it reverses. The grant must
+    /// also hold `ActionReverse`; `capability` is the inverse's, which the caller derives from
+    /// that row (never from the request).
+    pub reverses: Option<crate::operator_contract::OperatorAuditId>,
 }
 
 impl StaffActionRequest {
@@ -53,6 +57,10 @@ impl StaffActionRequest {
         hash.update((self.inputs.len() as u64).to_be_bytes());
         hash.update(&self.inputs);
         hash.update(self.reason.as_str().as_bytes());
+        if let Some(reversed) = self.reverses {
+            hash.update(b"reverses");
+            hash.update(reversed.0.to_be_bytes());
+        }
         OperatorFingerprint(hash.finalize().into())
     }
 
@@ -114,7 +122,12 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             .session_grant(caller)
             .await?
             .ok_or(OperatorError::ConfirmedMfaRequired)?;
-        if !grant.capabilities.contains(request.capability) {
+        if !grant.capabilities.contains(request.capability)
+            || (request.reverses.is_some()
+                && !grant
+                    .capabilities
+                    .contains(OperatorCapability::ActionReverse))
+        {
             return Err(OperatorError::ConfirmedMfaRequired);
         }
         let fingerprint = request.fingerprint();
@@ -218,6 +231,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             outcome,
             correlation: ticket.request.operation,
             at_ms: now_ms,
+            reverses: ticket.request.reverses,
         };
         let record = self
             .store
@@ -337,6 +351,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             outcome: OperatorAuditOutcome::Applied,
             correlation: operation,
             at_ms: now_ms,
+            reverses: None,
         };
         match account_reason {
             Some(target_account) => {
@@ -360,6 +375,27 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
                 Ok(OperatorAuditRecord { id, event: audit })
             }
         }
+    }
+
+    /// One audit row by id, and the operation of a reverse of it that applied (or may have: an
+    /// unknown outcome counts), for the reverse step (`planning/admin-controls.md` section 13).
+    /// A retry of that same reverse is a replay, not a second reverse.
+    pub async fn audit_entry(
+        &self,
+        id: crate::operator_contract::OperatorAuditId,
+    ) -> Result<Option<(OperatorAuditRecord, Option<OperationId>)>, OperatorError> {
+        let Some(record) = self.store.audit_entry(id).await? else {
+            return Ok(None);
+        };
+        let reversed_by = match self.store.reverse_of(id).await? {
+            Some(reverse) => self
+                .store
+                .audit_entry(reverse)
+                .await?
+                .map(|row| row.event.operation),
+            None => None,
+        };
+        Ok(Some((record, reversed_by)))
     }
 
     /// The reason kept for an operation (a suspension's banner).

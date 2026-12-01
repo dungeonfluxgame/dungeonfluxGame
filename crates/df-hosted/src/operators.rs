@@ -20,7 +20,7 @@ use df_portal::app_api::ports::{
     ActionAdmission, AuditEntry, OperatorDirectory, OperatorGrant, PortResult,
 };
 use df_portal::app_api::staff::{
-    append_console_audit, begin_staff_action, console_audit_rows, enrolment_view,
+    append_console_audit, audit_entry_of, begin_staff_action, console_audit_rows, enrolment_view,
     finish_staff_action, kept_reason, parse_token, session_operator_grant, staff_port_error,
     staff_view,
 };
@@ -157,5 +157,17 @@ impl OperatorDirectory for HostedOperators {
 
     async fn reason(&self, operation: OperationId) -> PortResult<Option<String>> {
         kept_reason(&self.service, operation).await
+    }
+
+    async fn audit_entry(
+        &self,
+        id: df_customer::operator_contract::OperatorAuditId,
+    ) -> PortResult<
+        Option<(
+            df_customer::operator_contract::OperatorAuditRecord,
+            Option<OperationId>,
+        )>,
+    > {
+        audit_entry_of(&self.service, id).await
     }
 }

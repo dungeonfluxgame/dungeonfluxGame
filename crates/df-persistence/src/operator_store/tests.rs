@@ -677,6 +677,7 @@ fn operator_audit_is_append_only_and_paged() {
                 outcome: OperatorAuditOutcome::Applied,
                 correlation: operation(42),
                 at_ms: NOW_MS,
+                reverses: None,
             };
             let id = append_operator_audit(&transaction, account, &event)
                 .await
@@ -687,7 +688,50 @@ fn operator_audit_is_append_only_and_paged() {
                 .audit(account, after, OperatorPageSize::new(1).unwrap())
                 .await
                 .unwrap();
-            assert_eq!(page[0], OperatorAuditRecord { id, event });
+            assert_eq!(
+                page[0],
+                OperatorAuditRecord {
+                    id,
+                    event: event.clone()
+                }
+            );
+            // A reverse names the row it reverses (`planning/admin-controls.md` section 13); only
+            // an applied (or unknown) reverse counts as one.
+            let transaction = owner.client.transaction().await.unwrap();
+            let refused = NewOperatorAudit {
+                action: OperatorAuditAction::Unsuspend,
+                operation: operation(43),
+                outcome: OperatorAuditOutcome::Refused,
+                reverses: Some(id),
+                ..event.clone()
+            };
+            append_operator_audit(&transaction, account, &refused)
+                .await
+                .unwrap();
+            transaction.commit().await.unwrap();
+            assert_eq!(fixture.store().reverse_of(id).await.unwrap(), None);
+            let transaction = owner.client.transaction().await.unwrap();
+            let applied = NewOperatorAudit {
+                operation: operation(44),
+                outcome: OperatorAuditOutcome::Applied,
+                ..refused
+            };
+            let reverse = append_operator_audit(&transaction, account, &applied)
+                .await
+                .unwrap();
+            transaction.commit().await.unwrap();
+            assert_eq!(fixture.store().reverse_of(id).await.unwrap(), Some(reverse));
+            assert_eq!(
+                fixture.store().audit_entry(reverse).await.unwrap(),
+                Some(OperatorAuditRecord {
+                    id: reverse,
+                    event: applied
+                })
+            );
+            assert_eq!(
+                fixture.store().audit_entry(id).await.unwrap(),
+                Some(OperatorAuditRecord { id, event })
+            );
         })
     });
 }
@@ -977,6 +1021,7 @@ fn staff_actions_keep_their_proof_reason_and_audit_in_postgres() {
                 operation,
                 reason: reason("abuse report 41"),
                 inputs: Vec::new(),
+                reverses: None,
             };
             let ActionStart::Ready(ticket) = service
                 .begin_action(

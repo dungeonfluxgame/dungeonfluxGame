@@ -181,6 +181,10 @@ fn admin_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiSta
             post(admin::erase_suspension_record::<S, M, P>),
         )
         .route(
+            "/app/api/admin/audit/{audit_id}/reverse",
+            post(admin::reverse_action::<S, M, P>),
+        )
+        .route(
             "/app/api/admin/accounts/{account_id}/assets/{asset_id}/hold",
             post(admin::hold_asset::<S, M, P>),
         )

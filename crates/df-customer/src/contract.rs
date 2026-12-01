@@ -511,7 +511,7 @@ pub async fn a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspen
     let suspend = OperationId::from_bytes(&[0x51; 16]).unwrap();
     let outcome = harness
         .service
-        .staff_suspend(robin.account.id, suspend, staff.account.id)
+        .staff_suspend(robin.account.id, suspend, staff.account.id, None)
         .await
         .unwrap();
     assert_eq!(outcome, crate::SuspendOutcome::Suspended { revoked: 1 });
@@ -520,7 +520,7 @@ pub async fn a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspen
     assert_eq!(
         harness
             .service
-            .staff_suspend(robin.account.id, suspend, staff.account.id)
+            .staff_suspend(robin.account.id, suspend, staff.account.id, None)
             .await
             .unwrap(),
         crate::SuspendOutcome::Replayed
@@ -529,7 +529,7 @@ pub async fn a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspen
     assert_eq!(
         harness
             .service
-            .staff_suspend(robin.account.id, other, staff.account.id)
+            .staff_suspend(robin.account.id, other, staff.account.id, None)
             .await
             .unwrap(),
         crate::SuspendOutcome::AlreadySuspended
@@ -603,13 +603,13 @@ pub async fn a_deleted_suspended_account_leaves_a_record_that_flags_a_new_sign_u
     let suspend = OperationId::from_bytes(&[0x61; 16]).unwrap();
     harness
         .service
-        .staff_suspend(robin.account.id, suspend, staff.account.id)
+        .staff_suspend(robin.account.id, suspend, staff.account.id, None)
         .await
         .unwrap();
     assert!(matches!(
         harness
             .service
-            .staff_close(robin.account.id, staff.account.id)
+            .staff_close(robin.account.id, harness.operation(), staff.account.id)
             .await
             .unwrap(),
         crate::CloseOutcome::Closed { .. }
@@ -682,12 +682,12 @@ pub async fn a_suspension_record_that_goes_takes_its_open_sign_up_flag<S: Accoun
         let suspend = OperationId::from_bytes(&[0x70 + index as u8; 16]).unwrap();
         harness
             .service
-            .staff_suspend(holder.account.id, suspend, staff.account.id)
+            .staff_suspend(holder.account.id, suspend, staff.account.id, None)
             .await
             .unwrap();
         harness
             .service
-            .staff_close(holder.account.id, staff.account.id)
+            .staff_close(holder.account.id, harness.operation(), staff.account.id)
             .await
             .unwrap();
     }
@@ -747,6 +747,92 @@ pub async fn a_suspension_record_that_goes_takes_its_open_sign_up_flag<S: Accoun
             .unwrap()
             .is_none()
     );
+}
+
+/// The pins a staff reverse depends on (`planning/admin-controls.md` section 13): a re-suspend
+/// follows only the unsuspend that ended the newest suspension, and a pinned reopen finds only
+/// an account still closing under that staff closure, never the holder's own.
+pub async fn staff_reverse_pins_refuse_a_superseded_state<S: AccountStore + Clone>(store: S) {
+    let harness = Harness::start(store.clone()).await;
+    let (staff, _) = harness.verified_account("staff@example.test").await;
+    let (robin, _) = harness.verified_account("robin@example.test").await;
+    let (by, robin) = (staff.account.id, robin.account.id);
+    let op = |byte: u8| OperationId::from_bytes(&[byte; 16]).unwrap();
+    let service = &harness.service;
+    service
+        .staff_suspend(robin, op(0x81), by, None)
+        .await
+        .unwrap();
+    service
+        .staff_unsuspend(robin, op(0x81), op(0x82), by)
+        .await
+        .unwrap();
+    // Re-suspend pinned to an operation that ended nothing: superseded.
+    assert_eq!(
+        service
+            .staff_suspend(robin, op(0x83), by, Some(op(0x99)))
+            .await
+            .unwrap(),
+        crate::SuspendOutcome::Superseded
+    );
+    assert!(matches!(
+        service
+            .staff_suspend(robin, op(0x84), by, Some(op(0x82)))
+            .await
+            .unwrap(),
+        crate::SuspendOutcome::Suspended { .. }
+    ));
+    service
+        .staff_unsuspend(robin, op(0x84), op(0x85), by)
+        .await
+        .unwrap();
+    // The first unsuspend no longer ended the newest suspension.
+    assert_eq!(
+        service
+            .staff_suspend(robin, op(0x86), by, Some(op(0x82)))
+            .await
+            .unwrap(),
+        crate::SuspendOutcome::Superseded
+    );
+    // A staff closure pins its reopening; once reopened, the pin is gone.
+    assert!(matches!(
+        service.staff_close(robin, op(0x87), by).await.unwrap(),
+        crate::CloseOutcome::Closed { .. }
+    ));
+    assert!(
+        !service
+            .staff_reopen(robin, by, Some(op(0x99)))
+            .await
+            .unwrap()
+    );
+    assert!(
+        service
+            .staff_reopen(robin, by, Some(op(0x87)))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !service
+            .staff_reopen(robin, by, Some(op(0x87)))
+            .await
+            .unwrap()
+    );
+    // The holder's own closure records no staff operation: a pinned reopen finds nothing.
+    let now = harness.service.now_ms();
+    assert!(matches!(
+        store
+            .close_account(robin, now, now + 24 * 60 * MINUTE_MS, None)
+            .await
+            .unwrap(),
+        crate::CloseOutcome::Closed { .. }
+    ));
+    assert!(
+        !service
+            .staff_reopen(robin, by, Some(op(0x87)))
+            .await
+            .unwrap()
+    );
+    assert!(service.staff_reopen(robin, by, None).await.unwrap());
 }
 
 pub async fn closing_an_account_signs_out_and_logging_in_within_the_window_reopens_it<
@@ -1476,7 +1562,10 @@ pub async fn a_login_that_read_the_clock_in_the_window_cannot_reopen_a_completin
         crate::CompletionOutcome::Completed
     ));
     assert!(
-        !store.reopen_account(account, read_in_window).await.unwrap(),
+        !store
+            .reopen_account(account, read_in_window, None)
+            .await
+            .unwrap(),
         "a completing account came back"
     );
     assert_eq!(harness.service.dev_summary().await.unwrap().closing, 1);
@@ -2056,6 +2145,7 @@ macro_rules! store_contract_tests {
             a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspended,
             a_deleted_suspended_account_leaves_a_record_that_flags_a_new_sign_up,
             a_suspension_record_that_goes_takes_its_open_sign_up_flag,
+            staff_reverse_pins_refuse_a_superseded_state,
             retention_deletes_a_closed_accounts_personal_data_after_the_window,
             a_provider_identity_links_once_per_account_and_provider_even_when_linked_at_once,
             an_export_holds_the_account_and_its_security_history_and_no_secrets,

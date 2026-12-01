@@ -819,3 +819,170 @@ async fn money_that_appears_during_the_window_keeps_the_account_closing() {
     assert_eq!(record.status, df_customer::AccountStatus::Closing);
     assert!(record.email.is_some(), "the data was not deleted");
 }
+
+/// Reverses an audit row with a fresh operation, reason and code.
+async fn reverse(
+    console: &mut Console<'_>,
+    audit_id: &Value,
+    code: &str,
+) -> super::fixtures::Reply {
+    let operation = console.staff.operation().await;
+    let path = format!(
+        "/app/api/admin/audit/{}/reverse",
+        audit_id.as_str().unwrap()
+    );
+    console
+        .staff
+        .post(
+            &path,
+            &json!({"operation": operation, "reason": "Wrong account, undone", "code": code}),
+        )
+        .await
+}
+
+/// The audit row with this id, as the console log shows it.
+async fn audit_row(console: &mut Console<'_>, audit_id: &Value) -> Value {
+    let log = console.staff.get("/app/api/admin/audit").await.json();
+    log.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| &row["audit_id"] == audit_id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn a_suspension_reverses_once_and_its_reverse_reverses_back() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let suspended = console
+        .act(
+            "suspend",
+            json!({"operation": operation, "reason": "Chargeback fraud ring", "code": code}),
+        )
+        .await
+        .json();
+    let first = suspended["audit_id"].clone();
+    assert_eq!(
+        audit_row(&mut console, &first).await["reversible"],
+        json!(true)
+    );
+    let code = console.code().await;
+    let reversed = reverse(&mut console, &first, &code).await;
+    assert_eq!(
+        reversed.json()["outcome"],
+        json!("done"),
+        "{}",
+        reversed.body
+    );
+    assert_eq!(console.detail().await["suspension"], Value::Null);
+    let undo = reversed.json()["audit_id"].clone();
+    let row = audit_row(&mut console, &undo).await;
+    assert_eq!(row["action"], json!("unsuspended"));
+    assert_eq!(row["reverses"], first);
+    assert_eq!(
+        audit_row(&mut console, &first).await["reversible"],
+        json!(false)
+    );
+    // A second reverse of the same row is refused before any code.
+    let again = reverse(&mut console, &first, "").await;
+    assert_eq!(again.json()["refusal"], json!("reverse_superseded"));
+    // The reverse is itself reversible: the account is suspended again.
+    let code = console.code().await;
+    let back = reverse(&mut console, &undo, &code).await;
+    assert_eq!(back.json()["outcome"], json!("done"), "{}", back.body);
+    assert!(console.detail().await["suspension"].is_object());
+}
+
+#[tokio::test]
+async fn a_staff_deletion_reverses_to_open_and_a_sign_out_cannot_be_reversed() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let date = today(&harness);
+    let deleted = console
+        .act(
+            "delete",
+            json!({"operation": operation, "reason": "Holder asked by email", "code": code,
+                   "requested_on": date, "checked_by": "reply_from_email_of_record"}),
+        )
+        .await
+        .json();
+    let code = console.code().await;
+    let reopened = reverse(&mut console, &deleted["audit_id"], &code).await;
+    assert_eq!(
+        reopened.json()["outcome"],
+        json!("done"),
+        "{}",
+        reopened.body
+    );
+    assert_eq!(console.detail().await["delete_after_ms"], Value::Null);
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let signed_out = console
+        .act(
+            "sign-out-everywhere",
+            json!({"operation": operation, "reason": "Account takeover", "code": code}),
+        )
+        .await
+        .json();
+    assert_eq!(
+        audit_row(&mut console, &signed_out["audit_id"]).await["reversible"],
+        json!(false)
+    );
+    let code = console.code().await;
+    let refused = reverse(&mut console, &signed_out["audit_id"], &code).await;
+    assert_eq!(refused.json()["refusal"], json!("not_reversible"));
+}
+
+#[tokio::test]
+async fn reversing_needs_the_reverse_capability() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "support").await;
+    let refused = reverse(&mut console, &json!("1"), "123456").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+}
+
+#[tokio::test]
+async fn a_lost_reverse_reply_replays_under_its_own_operation_and_nothing_else() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let mut suspend_and_unsuspend = Vec::new();
+    for reason in ["First mistake", "Second mistake"] {
+        let operation = console.staff.operation().await;
+        let code = console.code().await;
+        let done = console
+            .act(
+                "suspend",
+                json!({"operation": operation, "reason": reason, "code": code}),
+            )
+            .await
+            .json();
+        suspend_and_unsuspend.push(done["audit_id"].clone());
+        if suspend_and_unsuspend.len() == 1 {
+            let code = console.code().await;
+            reverse(&mut console, &done["audit_id"], &code).await;
+        }
+    }
+    let first = suspend_and_unsuspend[1].clone();
+    let operation = console.staff.operation().await;
+    let path = format!("/app/api/admin/audit/{}/reverse", first.as_str().unwrap());
+    let body = |code: &str| json!({"operation": operation, "reason": "Undo", "code": code});
+    let code = console.code().await;
+    let applied = console.staff.post(&path, &body(&code)).await.json();
+    assert_eq!(applied["outcome"], json!("done"), "{applied}");
+    // The reply was lost: the same request again replays the first outcome without a code.
+    let replayed = console.staff.post(&path, &body("")).await.json();
+    assert_eq!(replayed["audit_id"], applied["audit_id"], "{replayed}");
+    assert_eq!(replayed["outcome"], json!("done"));
+    // The same operation on another row is not a replay: nothing runs.
+    let other = format!(
+        "/app/api/admin/audit/{}/reverse",
+        suspend_and_unsuspend[0].as_str().unwrap()
+    );
+    let reused = console.staff.post(&other, &body("")).await;
+    assert_ne!(reused.status, StatusCode::OK, "{}", reused.body);
+}

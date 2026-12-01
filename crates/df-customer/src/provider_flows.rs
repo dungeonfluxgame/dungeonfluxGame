@@ -328,7 +328,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             attempt.take();
             return Ok(LoginOutcome::Refused);
         };
-        if account.status == AccountStatus::Closing && !self.reopen(account.id).await? {
+        if account.status == AccountStatus::Closing && !self.reopen(account.id, None).await? {
             // Past its window: no session is issued.
             return Ok(LoginOutcome::Refused);
         }

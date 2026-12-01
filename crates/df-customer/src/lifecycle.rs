@@ -376,6 +376,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             caller.account.id,
             now_ms,
             delete_after_ms,
+            None,
         ))
         .await?;
         match outcome {

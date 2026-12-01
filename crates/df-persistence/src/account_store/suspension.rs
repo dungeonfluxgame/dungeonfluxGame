@@ -17,6 +17,7 @@ pub(super) async fn suspend(
     operation: OperationId,
     by: AccountId,
     now_ms: u64,
+    after: Option<OperationId>,
 ) -> StoreResult<SuspendOutcome> {
     let id = &account.as_bytes()[..];
     let operation_bytes = &operation.as_bytes()[..];
@@ -49,6 +50,24 @@ pub(super) async fn suspend(
         .map_err(unavailable)?;
     if open.is_some() {
         return Ok(SuspendOutcome::AlreadySuspended);
+    }
+    // A reverse of an unsuspend: only while that unsuspend ended the newest suspension.
+    if let Some(after) = after {
+        let newest = transaction
+            .query_opt(
+                "SELECT end_operation_id FROM account_suspension WHERE account_id = $1 \
+                 ORDER BY suspension_id DESC LIMIT 1",
+                &[&id],
+            )
+            .await
+            .map_err(unavailable)?;
+        let ended_by: Option<Vec<u8>> = match newest {
+            Some(row) => row.try_get(0).map_err(unavailable)?,
+            None => None,
+        };
+        if ended_by.as_deref() != Some(&after.as_bytes()[..]) {
+            return Ok(SuspendOutcome::Superseded);
+        }
     }
     transaction
         .execute(

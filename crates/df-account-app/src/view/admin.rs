@@ -11,13 +11,19 @@ mod parts;
 mod queues;
 mod records;
 
-use self::parts::{Column, can, column, data_table, empty, exact_dollars, number_column, plural};
+use self::parts::{
+    Column, can, column, data_table, empty, exact_dollars, last_result, number_column,
+    operation_problem, plural, reason_hint,
+};
 use crate::{
     copy, money,
     node::{Node, el, text},
     route::{AdminRoute, Route},
-    state::{AdminScreen, Intent, Model, Remote},
-    view::{link, message_page, page_wide, remote},
+    state::{AdminScreen, AuditScreen, Field, Form, Intent, Model, Remote, ReverseForm},
+    view::{
+        ButtonKind, InputKind, TextField, button, button_named, error_summary, form, link,
+        message_page, page_wide, remote, submit_button, text_field,
+    },
     wire::{AdminSummary, AuditRow, OperatorCapability, OperatorView, ReconciliationView},
 };
 
@@ -75,7 +81,7 @@ fn area(screen: &AdminScreen, operator: &OperatorView, model: &Model) -> Node {
         AdminScreen::Reconciliation(view) => reconciliation_screen(view, offset),
         AdminScreen::Providers(providers) => queues::providers(providers, operator),
         AdminScreen::Review(review) => queues::review(review, model.now_ms, offset),
-        AdminScreen::Audit(rows) => audit_screen(rows, offset),
+        AdminScreen::Audit(audit) => audit_screen(audit, offset),
         AdminScreen::Staff(view) => staff_screen(view, offset),
         AdminScreen::Records(screen) => records::page(screen, operator, offset),
     }
@@ -340,12 +346,18 @@ fn reconciliation_body(view: &ReconciliationView, offset_east_minutes: i32) -> N
         .into()
 }
 
-fn audit_screen(rows: &Remote<Vec<AuditRow>>, offset_east_minutes: i32) -> Node {
-    page_wide(
+fn audit_screen(audit: &AuditScreen, offset_east_minutes: i32) -> Node {
+    let mut page = page_wide(
         "Audit log",
         Some("Every operator action, with the reason the operator gave."),
-    )
-    .child(remote(rows, "Loading the audit log", |rows| {
+    );
+    if let Some(last) = &audit.last {
+        page = page.child(last_result(last));
+    }
+    if let Some(reverse) = &audit.reverse {
+        page = page.child(reverse_step(reverse));
+    }
+    page.child(remote(&audit.rows, "Loading the audit log", |rows| {
         audit_body(rows, offset_east_minutes)
     }))
     .into()
@@ -368,13 +380,99 @@ fn audit_body(rows: &[AuditRow], offset_east_minutes: i32) -> Node {
             vec![
                 text(money::date_time(row.at_ms, offset_east_minutes)),
                 text(row.operator.clone()),
-                text(copy::audit_action(row.action)),
+                action_cell(row),
                 text(row.target.clone()),
                 text(row.reason.clone()),
             ]
         })
         .collect();
     data_table("Operator actions", &columns, body)
+}
+
+/// The Action cell: the action, "Reverses #N" under a row a reverse made, and Reverse under a
+/// row that may be reversed (in the cell, so it stays in view on a narrow table).
+fn action_cell(row: &AuditRow) -> Node {
+    let mut cell = el("div").child(el("div").text(copy::audit_action(row.action)));
+    if let Some(reverses) = &row.reverses {
+        cell = cell.child(
+            el("div")
+                .class("hint")
+                .text(format!("Reverses #{reverses}")),
+        );
+    }
+    if row.reversible {
+        cell = cell.child(button_named(
+            "Reverse",
+            &format!("Reverse audit row #{}", row.audit_id),
+            Some(Intent::OpenReverse(row.audit_id.clone())),
+            ButtonKind::Secondary,
+            false,
+        ));
+    }
+    cell.into()
+}
+
+/// The reverse confirm step: what the inverse does, what will not come back, a reason and a fresh
+/// 6-digit code. The server decides whether the row can still be reversed.
+fn reverse_step(reverse: &ReverseForm) -> Node {
+    let (title, happens) = copy::reverse_words(reverse.action);
+    let error = reverse.submit.error();
+    let body = form(Form::Reverse, title)
+        .child(error_summary(error))
+        .child(text_field(
+            TextField {
+                field: Field::ReverseReason,
+                label: "Reason",
+                value: &reverse.reason,
+                kind: InputKind::Text,
+                autocomplete: "off",
+                hint: Some(&format!(
+                    "{} Do not enter personal data.",
+                    reason_hint(&reverse.reason)
+                )),
+            },
+            error,
+        ))
+        .child(text_field(
+            TextField {
+                field: Field::StaffCode,
+                label: "6-digit code",
+                value: &reverse.code,
+                kind: InputKind::Digits,
+                autocomplete: "one-time-code",
+                hint: Some("From your authenticator app. Each action uses up the current code."),
+            },
+            error,
+        ))
+        .child(
+            el("div")
+                .class("actions")
+                .child(submit_button(
+                    "Reverse",
+                    "Reversing",
+                    reverse.submit.is_sending(),
+                ))
+                .child(button(
+                    "Cancel",
+                    Some(Intent::CancelEdit),
+                    ButtonKind::Secondary,
+                    false,
+                )),
+        );
+    el("section")
+        .class("panel panel-warn admin-action")
+        .attr("aria-labelledby", "reverse-title")
+        .child(
+            el("h2")
+                .attr("id", "reverse-title")
+                .attr("tabindex", "-1")
+                .attr("data-df-focus", "dialog")
+                .text(title),
+        )
+        .child(el("p").text(happens))
+        .children(operation_problem(&reverse.operation))
+        .child(body)
+        .into()
 }
 
 /// The read-only staff list: roles are granted and revoked only by the server command.

@@ -12,7 +12,7 @@ use df_customer::{
     AccountEvent, CloseOutcome, ClosureCheck, CompletionOutcome, DeviceLabel, EventKind,
     LeaveChunk, RevokeReason, RevokeScope, StoreResult,
 };
-use df_types::{AccountId, CampaignId};
+use df_types::{AccountId, CampaignId, OperationId};
 
 use super::{
     PostgresAccountStore,
@@ -38,6 +38,7 @@ impl PostgresAccountStore {
         account: AccountId,
         now_ms: u64,
         delete_after_ms: u64,
+        operation: Option<OperationId>,
     ) -> StoreResult<CloseOutcome> {
         let participant = self.participant();
         with_client!(self, client => {
@@ -67,9 +68,13 @@ impl PostgresAccountStore {
             }
             transaction
                 .execute(
-                    "UPDATE account SET status = 'closing', delete_after_ms = $2 \
-                     WHERE account_id = $1",
-                    &[&&account.as_bytes()[..], &to_i64(delete_after_ms)?],
+                    "UPDATE account SET status = 'closing', delete_after_ms = $2, \
+                     closing_operation_id = $3 WHERE account_id = $1",
+                    &[
+                        &&account.as_bytes()[..],
+                        &to_i64(delete_after_ms)?,
+                        &operation.as_ref().map(|operation| &operation.as_bytes()[..]),
+                    ],
                 )
                 .await
                 .map_err(unavailable)?;
@@ -109,7 +114,12 @@ impl PostgresAccountStore {
 
     /// Reopens a closing account whose window has not passed. Exactly one row must change; any
     /// other count rolls back and answers `false`.
-    pub(super) async fn reopen(&self, account: AccountId, now_ms: u64) -> StoreResult<bool> {
+    pub(super) async fn reopen(
+        &self,
+        account: AccountId,
+        now_ms: u64,
+        closed_by: Option<OperationId>,
+    ) -> StoreResult<bool> {
         let participant = self.participant();
         with_client!(self, client => {
             let transaction = begin_transaction(client).await.map_err(unavailable)?;
@@ -141,9 +151,16 @@ impl PostgresAccountStore {
             }
             let reopened = transaction
                 .execute(
-                    "UPDATE account SET status = 'active', delete_after_ms = NULL \
-                     WHERE account_id = $1 AND status = 'closing' AND delete_after_ms > $2",
-                    &[&&account.as_bytes()[..], &to_i64(now_ms)?],
+                    // A reverse reopens only an account still closing under its staff closure.
+                    "UPDATE account SET status = 'active', delete_after_ms = NULL, \
+                     closing_operation_id = NULL WHERE account_id = $1 AND status = 'closing' \
+                     AND delete_after_ms > $2 \
+                     AND ($3::bytea IS NULL OR closing_operation_id = $3)",
+                    &[
+                        &&account.as_bytes()[..],
+                        &to_i64(now_ms)?,
+                        &closed_by.as_ref().map(|operation| &operation.as_bytes()[..]),
+                    ],
                 )
                 .await
                 .map_err(unavailable)?;

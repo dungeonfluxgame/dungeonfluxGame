@@ -210,6 +210,11 @@ pub enum ApiCall {
         request: ReviewDecisionRequest,
     },
     Audit,
+    /// `POST admin/audit/{audit_id}/reverse`: undoes one applied audit row (section 13).
+    ReverseAction {
+        audit_id: String,
+        request: crate::wire::AdminActionRequest,
+    },
     Dashboard,
     /// `POST campaigns/play-now`: open (or resume) the host's table for a catalog adventure; credit
     /// is consented only for the quote the request carries.
@@ -656,6 +661,9 @@ impl ApiCall {
                 post(at(&format!("admin/review/{item_id}/decision")), request)
             }
             Self::Audit => get(at("admin/audit")),
+            Self::ReverseAction { audit_id, request } => {
+                post(at(&format!("admin/audit/{audit_id}/reverse")), request)
+            }
             Self::Dashboard => get(at("campaigns")),
             Self::PlayNow(request) => post(at("campaigns/play-now"), request),
             Self::CampaignSettings { campaign_id } => {
@@ -837,7 +845,8 @@ impl ApiCall {
             | Self::EraseSuspensionRecord(_)
             | Self::DisputeEvidence { .. }
             | Self::SwitchProvider { .. }
-            | Self::DecideReview { .. } => Reply::AdminAction(read!()),
+            | Self::DecideReview { .. }
+            | Self::ReverseAction { .. } => Reply::AdminAction(read!()),
             Self::SuspensionRecord { .. } => Reply::SuspensionRecord(read!()),
             Self::Disputes => Reply::Disputes(read!()),
             Self::Reconciliation => Reply::Reconciliation(read!()),

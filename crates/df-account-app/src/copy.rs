@@ -316,6 +316,11 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
             "Confirm that this account belongs to a child and must be deleted now."
         }
         Refusal::NoSignupFlag => "This account has no sign-up flag to review. Nothing changed.",
+        Refusal::NotReversible => "This action cannot be reversed. Nothing changed.",
+        Refusal::ReverseSuperseded => {
+            "The account has changed since this action, or it was reversed already. Nothing \
+             changed."
+        }
     }
 }
 
@@ -375,7 +380,9 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::StaffUnsuspendFirst
         | Refusal::RequestDateInvalid
         | Refusal::ChildDeletionNotConfirmed
-        | Refusal::NoSignupFlag => return None,
+        | Refusal::NoSignupFlag
+        | Refusal::NotReversible
+        | Refusal::ReverseSuperseded => return None,
     })
 }
 
@@ -702,6 +709,31 @@ pub const fn review_flag(flag: ReviewFlag) -> &'static str {
         ReviewFlag::PossibleRealPerson => "May show a real person",
         ReviewFlag::PossibleExplicitContent => "May be explicit",
         ReviewFlag::ScreenUnavailable => "Automatic screen was unavailable",
+    }
+}
+
+/// The reverse confirm step's title and what it does, by the row's action
+/// (`planning/admin-controls.md` section 13).
+pub const fn reverse_words(action: AuditAction) -> (&'static str, &'static str) {
+    match action {
+        AuditAction::Suspended => (
+            "Reverse this suspension",
+            "Ends this suspension now. The person signs in again; signed-out sessions do not come \
+             back.",
+        ),
+        AuditAction::Unsuspended => (
+            "Reverse this unsuspension",
+            "Suspends the account again and signs it out everywhere.",
+        ),
+        AuditAction::AccountClosed => (
+            "Reverse this deletion",
+            "Reopens the account and cancels its scheduled deletion. If the holder asked for the \
+             deletion, their request is no longer being carried out: tell them.",
+        ),
+        _ => (
+            "Reverse this action",
+            "Undoes this action. The server checks whether it can be undone.",
+        ),
     }
 }
 

@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The migrations this store owns, in order (`planning/account-service-research.md` 5.1).
-pub(super) const MIGRATIONS: [(i32, &str); 19] = [
+pub(super) const MIGRATIONS: [(i32, &str); 20] = [
     (5, include_str!("../../migrations/0005_accounts.sql")),
     (6, include_str!("../../migrations/0006_account_closure.sql")),
     (29, include_str!("../../migrations/0029_google_oauth.sql")),
@@ -85,6 +85,8 @@ pub(super) const MIGRATIONS: [(i32, &str); 19] = [
         89,
         include_str!("../../migrations/0089_admin_purge_grants.sql"),
     ),
+    // Reverse: the closing operation on the account row, `reverses` on the audit row.
+    (90, include_str!("../../migrations/0090_staff_reverse.sql")),
 ];
 
 /// The account store's ordered `(number, sql)` migrations, exported so the hosting stack's tests

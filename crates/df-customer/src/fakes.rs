@@ -103,6 +103,8 @@ struct State {
     campaigns: Vec<SeededCampaign>,
     proposals: Vec<SeededProposal>,
     suspensions: Vec<SuspensionRow>,
+    /// The staff operation each closing account was closed under (section 13's pin).
+    closing_operations: HashMap<AccountId, df_types::OperationId>,
     /// The operator reason store (`accounts.operator_reason`), kept here so purging an account
     /// redacts its reasons in the same step, as the PostgreSQL purge does.
     operator_reasons:
@@ -1151,6 +1153,7 @@ impl AccountStore for MemoryAccountStore {
         account: AccountId,
         now_ms: u64,
         delete_after_ms: u64,
+        operation: Option<df_types::OperationId>,
     ) -> StoreResult<CloseOutcome> {
         let mut guard = self.state();
         let state = &mut *guard;
@@ -1171,6 +1174,9 @@ impl AccountStore for MemoryAccountStore {
         if let Some(record) = state.accounts.get_mut(&account) {
             record.status = AccountStatus::Closing;
             record.delete_after_ms = Some(delete_after_ms);
+        }
+        if let Some(operation) = operation {
+            state.closing_operations.insert(account, operation);
         }
         let mut scheduled = Vec::new();
         for entry in &mut state.campaigns {
@@ -1199,8 +1205,16 @@ impl AccountStore for MemoryAccountStore {
         })
     }
 
-    async fn reopen_account(&self, account: AccountId, now_ms: u64) -> StoreResult<bool> {
+    async fn reopen_account(
+        &self,
+        account: AccountId,
+        now_ms: u64,
+        closed_by: Option<df_types::OperationId>,
+    ) -> StoreResult<bool> {
         let mut state = self.state();
+        if closed_by.is_some() && state.closing_operations.get(&account) != closed_by.as_ref() {
+            return Ok(false);
+        }
         // Once its completion has begun (and so before its provider users are deleted), the
         // account cannot come back.
         if state.completing.contains(&account)
@@ -1219,6 +1233,7 @@ impl AccountStore for MemoryAccountStore {
         };
         record.status = AccountStatus::Active;
         record.delete_after_ms = None;
+        state.closing_operations.remove(&account);
         for entry in &mut state.campaigns {
             if entry.seed.owner == account {
                 entry.scheduled_delete_at_ms = None;
@@ -1498,6 +1513,7 @@ impl AccountStore for MemoryAccountStore {
         operation: df_types::OperationId,
         by: AccountId,
         now_ms: u64,
+        after: Option<df_types::OperationId>,
     ) -> StoreResult<crate::SuspendOutcome> {
         let mut state = self.state();
         if !state.accounts.contains_key(&account) {
@@ -1516,6 +1532,16 @@ impl AccountStore for MemoryAccountStore {
             .any(|row| row.account == account && row.ended_by.is_none())
         {
             return Ok(crate::SuspendOutcome::AlreadySuspended);
+        }
+        if let Some(after) = after {
+            let newest = state
+                .suspensions
+                .iter()
+                .rev()
+                .find(|row| row.account == account);
+            if newest.and_then(|row| row.ended_by) != Some(after) {
+                return Ok(crate::SuspendOutcome::Superseded);
+            }
         }
         state.suspensions.push(SuspensionRow {
             account,

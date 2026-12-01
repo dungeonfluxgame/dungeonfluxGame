@@ -116,12 +116,12 @@ back).
 | Suspend / Unsuspend | `AccountRestriction` | section 4 | each other, bound to the suspension row (refused if a newer row exists) |
 | Sign out everywhere and reset | `SessionTerminate` | revoke all sessions; mail a reset link (local passwords; the provider's reset with an identity provider); a Google-only account gets no link (stated); the confirm step shows the last email change date (a takeover may have changed the address) | none |
 | Sign out one session | `SessionTerminate` | the existing revoke, now code-gated | none |
-| Reset profile | `ProfileReset` | chosen parts: display name to none, email preferences to defaults; portraits held (existing hold) | portraits released; a cleared name does not come back |
+| Reset profile | `ProfileReset` | chosen parts: display name to none, email preferences to defaults; portraits held (existing hold) | none: portraits are released one by one on the Assets tab; a cleared name does not come back |
 | Delete account | `AccountDeletion` | an operator variant of `LifecycleService::close`: the money `closure_blockers` (purchased balance, pending holds, open dispute; finance, another owner) checked before and re-checked at retention completion, the campaign blockers inside the close transaction, naming what is outstanding; records the request date and how identity was verified (reply from the email of record); campaign members are mailed as for a user's closure | Restore within the window |
-| Restore account | `AccountRestore` | `reopen_account` inside the window, only at the account holder's verified request (date and method recorded); any sign-in in the window also reopens (existing) | Delete again (a fresh window, members mailed again) |
+| Restore account | `AccountRestore` | `reopen_account` inside the window, only at the account holder's verified request (date and method recorded); any sign-in in the window also reopens (existing) | none: Delete again, with the holder's request |
 | Delete child account | `ChildDeletion` (admin only) | immediate closure and purge without the window (a new store path: `complete_closure` and `purge_closed` refuse before the window today), after a second confirmation; money blockers shown (refund handling for counsel) | none |
 | Re-send link | `LinkResend` | verification (an account-id variant of the existing resend) or reset; throttled like the user's own | none |
-| Reverse | `ActionReverse` + the inverse's capability | runs the inverse with its own reason and code, bound to the exact state the original produced (suspension row, closure `delete_after_ms`); refused if superseded | itself |
+| Reverse | `ActionReverse` + the inverse's capability | runs the inverse with its own reason and code, pinned to the exact state the original produced (section 13); refused if superseded | itself |
 
 Lost for good and said on the confirm step: revoked sessions, emails already sent, cancelled transfer
 proposals, a cleared display name.
@@ -235,4 +235,74 @@ all accounts; portrait hold on hosted uses up a code before answering unavailabl
   exception), and whether lookups deserve their own audit code instead of sharing code 7.
 
 Still open (tracked): the extension notice for a request blocked by money past 45 days; purge of
-story memory, media and telemetry; reverse (phase C).
+story memory, media and telemetry; reverse (phase C, section 13).
+
+## 13. Phase C: reverse (design, 2026-11-30, revision 2 after a critic review)
+
+Unstick a table is not in this phase: it needs its own note and an operator placement port
+(section 9).
+
+**What reverses.** `POST /app/api/admin/audit/{audit_id}/reverse {operation, reason, code}` on an
+audit row whose outcome is `Applied` and whose target is an account. The target comes from the row,
+never the request, and the self and staff refusals run on it. The reverse runs the inverse through
+the section 3 model (its own operation, reason and code), pinned to the exact state the row produced;
+anything else is refused as superseded (`Refusal::ReverseSuperseded`), nothing changed.
+
+| Row | Inverse | Capability (plus `ActionReverse`) | Pinned to |
+| --- | --- | --- | --- |
+| Suspend (9) | unsuspend that suspension | `AccountRestriction` | the suspension whose operation id is the row's is still open |
+| Unsuspend (18) | suspend again | `AccountRestriction` | none is open and the newest suspension's end operation is the row's |
+| Delete account (21) | reopen | `AccountRestore` | the account is closing under the row's operation (`account.closing_operation_id`) |
+
+The account row records the operation of a staff closure (`close_account` takes it; a holder's own
+closure records none, so a delete row that found the account already closing cannot reverse it).
+Reopening clears it. The pins are checked in the account store under the account row lock:
+`suspend_account` takes the operation a re-suspend must follow, `reopen_account` the closing
+operation it must find (`None` keeps today's sign-in behaviour). A suspended closing account is not
+reopened (unsuspend first). Reopening cancels the scheduled deletions; campaign members are not
+mailed about it (as when the holder signs in to reopen).
+
+Not reversible: restore (the Delete action, with the holder's request, does that job), sign out
+(sessions do not come back), reset profile (portraits are released one by one on the Assets tab, a
+cleared name does not come back), child deletion, re-send links, and the console's finance and
+review events (their owners' own reversals). Reversing a delete undoes a staff action without the
+holder asking: if the delete honoured the holder's request, that request stands unfulfilled, and the
+confirm step says so.
+
+**Audit.** A reverse's row carries the inverse's own action code (the hourly cap counts a suspend
+made by reversing; the row is itself reversible by the same table) and a new `reverses` column
+naming the original row (indexed, not unique). A code 18 or 22 row with `reverses` set was made by
+Reverse, not by staff's own unsuspend or a holder's restore request; every reader of those codes
+checks it, and the console shows "reverses #N". Code 23 (`ReverseAction`) is retired: never
+written, shown as "Other".
+
+**Refusals and capability.** Before the code: the row is not `Applied`, not an account, or not a
+reversible kind (`Refusal::NotReversible`); an `Applied` reverse of it exists
+(`ReverseSuperseded`). The console checks `ActionReverse` and the inverse's capability, and
+`begin_action` checks both again (the request carries the original audit id, which is in the
+fingerprint). Two reverses of one row at once: the pins let only one effect apply; the other is
+recorded refused.
+
+**Console.** The audit log shows "Reverse" on rows that are `Applied`, of a reversible kind and not
+reversed yet (a reverse is always newer than its row, so the page that lists a row lists its
+reverse) when the operator holds both capabilities, and "reverses #N" on reverse rows. The button
+opens a confirm step (what the inverse does, what will not come back, reason, code); the server
+decides.
+
+**As built (2026-11-30).** A reverse whose outcome is `Unknown` also counts as a reverse (it may
+have applied; staff check the account), so the row is not offered again. The same reverse retried
+under its own operation replays its first outcome; any other operation is refused before the code.
+Known limits: a delete reverse retried after a crash between its reopening and its audit row ends
+`Unknown` (the cleared closing operation cannot tell its own reopening from the holder's sign-in);
+delete rows written before migration 0090 still show Reverse but are refused as superseded after
+the code, as their closure recorded no operation. Tested end to end: reverse of a suspension and
+of that reverse, of a delete, a second reverse refused before the code, the replay, a sign-out
+not reversible, no `ActionReverse`; the pins at store level on both stores; the `reverses` column
+on PostgreSQL. Not yet tested: the hourly cap counting a reverse suspend, and a grant with
+`ActionReverse` but not the inverse's capability (no shipped role has that).
+
+**Acceptance.** Each of the three reverses applies once; a second reverse of the same row is refused
+before the code; each pin refuses a superseded state (unsuspended already, a newer suspension,
+reopened, a holder's own closure); refused without `ActionReverse` or the inverse's capability;
+replay by operation id; a reverse of a reverse; the hourly cap counts a reverse suspend. Browser: the
+audit log's Reverse step at 1280 and 375 px.

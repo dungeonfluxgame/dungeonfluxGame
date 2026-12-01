@@ -438,6 +438,9 @@ pub struct NewOperatorAudit {
     pub outcome: OperatorAuditOutcome,
     pub correlation: OperationId,
     pub at_ms: u64,
+    /// The row this one reverses (`planning/admin-controls.md` section 13); its action is the
+    /// inverse's own code.
+    pub reverses: Option<OperatorAuditId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

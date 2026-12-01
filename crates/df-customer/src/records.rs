@@ -657,6 +657,8 @@ pub enum SuspendOutcome {
     Replayed,
     /// Another suspension is already open.
     AlreadySuspended,
+    /// A re-suspend's pin failed: the newest suspension was not ended by the named operation.
+    Superseded,
     NoAccount,
 }
 

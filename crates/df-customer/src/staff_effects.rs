@@ -89,20 +89,23 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         read(self.shared.store.suspension(account)).await
     }
 
-    /// Suspends the account and revokes every session (one store transaction).
+    /// Suspends the account and revokes every session (one store transaction). With `after`,
+    /// a reverse of the unsuspend `after`: only while that unsuspend is the newest change
+    /// (`planning/admin-controls.md` section 13).
     pub async fn staff_suspend(
         &self,
         account: AccountId,
         operation: OperationId,
         by: AccountId,
+        after: Option<OperationId>,
     ) -> Result<SuspendOutcome, ServiceError> {
-        let outcome = write(self.shared.store.suspend_account(
-            account,
-            operation,
-            by,
-            self.now_ms(),
-        ))
-        .await?;
+        let outcome =
+            write(
+                self.shared
+                    .store
+                    .suspend_account(account, operation, by, self.now_ms(), after),
+            )
+            .await?;
         audit(
             "account.suspended",
             format!(
@@ -249,6 +252,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
     pub async fn staff_close(
         &self,
         account: AccountId,
+        operation: OperationId,
         by: AccountId,
     ) -> Result<crate::CloseOutcome, ServiceError> {
         let now_ms = self.now_ms();
@@ -257,6 +261,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             account,
             now_ms,
             now_ms.saturating_add(window_ms),
+            Some(operation),
         ))
         .await?;
         if let crate::CloseOutcome::Closed {
@@ -285,13 +290,15 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
 
     /// Reopens a closing account inside its window at its holder's verified request (section 5,
     /// restore). `false` when it is not closing or its window has passed. A suspended account
-    /// is refused (`ServiceError::Suspended`): unsuspend it first.
+    /// is refused (`ServiceError::Suspended`): unsuspend it first. With `closed_by`, a reverse
+    /// of that staff closure: only while the account is closing under it (section 13).
     pub async fn staff_reopen(
         &self,
         account: AccountId,
         by: AccountId,
+        closed_by: Option<OperationId>,
     ) -> Result<bool, ServiceError> {
-        let reopened = self.reopen(account).await?;
+        let reopened = self.reopen(account, closed_by).await?;
         audit(
             "account.reopened_by_staff",
             format!(
@@ -314,7 +321,13 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         by: AccountId,
     ) -> Result<StaffDeletion, ServiceError> {
         let now_ms = self.now_ms();
-        match write(self.shared.store.close_account(account, now_ms, now_ms)).await? {
+        match write(
+            self.shared
+                .store
+                .close_account(account, now_ms, now_ms, None),
+        )
+        .await?
+        {
             crate::CloseOutcome::Blocked(check) => return Ok(StaffDeletion::Blocked(check)),
             crate::CloseOutcome::Closed { scheduled, .. } => {
                 self.notify_scheduled_deletions(&scheduled, now_ms).await;

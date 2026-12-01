@@ -293,6 +293,8 @@ impl OperatorDirectory for FakeOperators {
                 action: entry.action,
                 target: super::super::staff::target_text(&entry.target),
                 reason: entry.reason,
+                reversible: false,
+                reverses: None,
             },
         );
         state.audited.insert(key, audit_id.clone());
@@ -336,6 +338,19 @@ impl OperatorDirectory for FakeOperators {
     async fn reason(&self, operation: OperationId) -> PortResult<Option<String>> {
         let service = self.staff_service()?;
         super::super::staff::kept_reason(&service, operation).await
+    }
+
+    async fn audit_entry(
+        &self,
+        id: df_customer::operator_contract::OperatorAuditId,
+    ) -> PortResult<
+        Option<(
+            df_customer::operator_contract::OperatorAuditRecord,
+            Option<OperationId>,
+        )>,
+    > {
+        let service = self.staff_service()?;
+        super::super::staff::audit_entry_of(&service, id).await
     }
 }
 

@@ -301,7 +301,8 @@ fn pat_expiry_is_exact_and_closure_irreversibly_revokes_before_reopen() {
                 .close_account(
                     caller.account.id,
                     START_MS + 7 * DAY_MS,
-                    START_MS + 8 * DAY_MS
+                    START_MS + 8 * DAY_MS,
+                    None
                 )
                 .await
                 .unwrap(),
@@ -315,7 +316,7 @@ fn pat_expiry_is_exact_and_closure_irreversibly_revokes_before_reopen() {
         assert!(revoked.metadata.revoked_at_ms.is_some());
         assert!(
             store
-                .reopen_account(caller.account.id, START_MS + 7 * DAY_MS)
+                .reopen_account(caller.account.id, START_MS + 7 * DAY_MS, None)
                 .await
                 .unwrap()
         );

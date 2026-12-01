@@ -582,7 +582,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             self.pad_sign_in_failure(started).await;
             return Ok(LoginOutcome::Refused);
         }
-        if account.status == AccountStatus::Closing && !self.reopen(account.id).await? {
+        if account.status == AccountStatus::Closing && !self.reopen(account.id, None).await? {
             // Past its window (or not closing any more): no session is issued.
             return Ok(LoginOutcome::Refused);
         }
@@ -610,7 +610,13 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
     }
 
     /// Reopens a closing account whose window has not passed; `false` when nothing changed.
-    pub(crate) async fn reopen(&self, account: df_types::AccountId) -> Result<bool, ServiceError> {
+    /// `closed_by`: only an account closing under that staff operation (a reverse); `None` for
+    /// sign-in, which reopens any closing account inside its window.
+    pub(crate) async fn reopen(
+        &self,
+        account: df_types::AccountId,
+        closed_by: Option<df_types::OperationId>,
+    ) -> Result<bool, ServiceError> {
         // A suspended account stays closing: suspension is checked before it is reopened.
         if read(self.shared.store.account(account))
             .await?
@@ -618,7 +624,12 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         {
             return Err(self.refuse_suspended(account));
         }
-        let reopened = write(self.shared.store.reopen_account(account, self.now_ms())).await?;
+        let reopened = write(
+            self.shared
+                .store
+                .reopen_account(account, self.now_ms(), closed_by),
+        )
+        .await?;
         if reopened {
             audit(
                 "account.reopened",

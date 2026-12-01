@@ -355,14 +355,36 @@ pub async fn append_console_audit<
         .map_err(staff_port_error)
 }
 
-/// The console log over the staff service: the newest 100 rows.
+/// The kinds a reverse undoes (`planning/admin-controls.md` section 13): suspend, unsuspend and a
+/// staff deletion of an account.
+pub fn is_reversible_kind(action: OperatorAuditAction) -> bool {
+    matches!(
+        action,
+        OperatorAuditAction::RestrictAccount
+            | OperatorAuditAction::Unsuspend
+            | OperatorAuditAction::CloseAccount
+    )
+}
+
+/// The console log over the staff service: the newest 100 rows. A row is reversible when it
+/// applied, is a reversible kind on an account and no listed row reverses it (a reverse is always
+/// newer than its row, so the page that lists a row lists its reverse); the capability part is
+/// the caller's.
 pub async fn console_audit_rows<A: AccountStore, S: df_customer::operator_ports::OperatorStore>(
     service: &df_customer::OperatorService<A, S>,
 ) -> Result<Vec<AuditRow>, PortError> {
-    Ok(service
-        .audit_log(100)
-        .await
-        .map_err(staff_port_error)?
+    let log = service.audit_log(100).await.map_err(staff_port_error)?;
+    let reversed: Vec<_> = log
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.record.event.outcome,
+                OperatorAuditOutcome::Applied | OperatorAuditOutcome::Unknown
+            )
+        })
+        .filter_map(|row| row.record.event.reverses)
+        .collect();
+    Ok(log
         .into_iter()
         .map(|row| AuditRow {
             audit_id: row.record.id.0.to_string(),
@@ -372,9 +394,28 @@ pub async fn console_audit_rows<A: AccountStore, S: df_customer::operator_ports:
                 .unwrap_or_else(|| "closed account".to_owned()),
             action: console_audit_action(row.record.event.action),
             target: target_text(&row.record.event.target),
+            reversible: row.record.event.outcome == OperatorAuditOutcome::Applied
+                && matches!(row.record.event.target, OperatorAuditTarget::Account(_))
+                && is_reversible_kind(row.record.event.action)
+                && !reversed.contains(&row.record.id),
+            reverses: row.record.event.reverses.map(|id| id.0.to_string()),
             reason: row.reason,
         })
         .collect())
+}
+
+/// One audit row by id over the staff service, and the operation that reversed it.
+pub async fn audit_entry_of<A: AccountStore, S: df_customer::operator_ports::OperatorStore>(
+    service: &df_customer::OperatorService<A, S>,
+    id: df_customer::operator_contract::OperatorAuditId,
+) -> Result<
+    Option<(
+        df_customer::operator_contract::OperatorAuditRecord,
+        Option<OperationId>,
+    )>,
+    PortError,
+> {
+    service.audit_entry(id).await.map_err(staff_port_error)
 }
 
 /// `begin_action` over the staff service.
@@ -389,7 +430,7 @@ pub async fn begin_staff_action<A: AccountStore, S: df_customer::operator_ports:
         .await
         .map_err(staff_port_error)?
     {
-        ActionStart::Ready(ticket) => Ok(ActionAdmission::Ready(ticket)),
+        ActionStart::Ready(ticket) => Ok(ActionAdmission::Ready(Box::new(ticket))),
         // A recorded unknown outcome is final: the operator checks the account and starts again.
         ActionStart::Replayed(record) if record.event.outcome == OperatorAuditOutcome::Unknown => {
             Err(PortError::UnknownOutcome)

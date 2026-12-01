@@ -612,6 +612,7 @@ mod actions {
             operation,
             reason: reason(why),
             inputs: Vec::new(),
+            reverses: None,
         }
     }
 

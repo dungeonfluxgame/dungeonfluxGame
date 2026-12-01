@@ -12,7 +12,7 @@ use super::{
 };
 
 const AUDIT_COLUMNS: &str = "audit_id, basis::text, action, target::text, reason, operation_id, \
-    fingerprint, outcome, correlation_id, at_ms";
+    fingerprint, outcome, correlation_id, at_ms, reverses";
 
 pub(super) async fn record_action_proof(
     transaction: &Transaction<'_>,
@@ -263,13 +263,54 @@ pub(super) async fn recent_audit(
         .map_err(storage_error)?
         .iter()
         .map(|row| {
-            let account: Vec<u8> = row.try_get(10).map_err(storage_error)?;
+            let account: Vec<u8> = row.try_get(11).map_err(storage_error)?;
             Ok((
                 AccountId::from_bytes(&account).map_err(|_| OperatorError::InvalidRecord)?,
                 decode_audit(row)?,
             ))
         })
         .collect()
+}
+
+pub(super) async fn audit_entry(
+    client: &(impl GenericClient + Sync),
+    id: OperatorAuditId,
+) -> Result<Option<OperatorAuditRecord>, OperatorError> {
+    client
+        .query_opt(
+            &format!("SELECT {AUDIT_COLUMNS} FROM accounts.operator_audit WHERE audit_id = $1"),
+            &[&signed(id.0)?],
+        )
+        .await
+        .map_err(storage_error)?
+        .as_ref()
+        .map(decode_audit)
+        .transpose()
+}
+
+/// A reverse of `id` that applied or may have (`Unknown`).
+pub(super) async fn reverse_of(
+    client: &(impl GenericClient + Sync),
+    id: OperatorAuditId,
+) -> Result<Option<OperatorAuditId>, OperatorError> {
+    client
+        .query_opt(
+            "SELECT audit_id FROM accounts.operator_audit WHERE reverses = $1 \
+            AND outcome IN ($2, $3) ORDER BY audit_id LIMIT 1",
+            &[
+                &signed(id.0)?,
+                &(OperatorAuditOutcome::Applied as i16),
+                &(OperatorAuditOutcome::Unknown as i16),
+            ],
+        )
+        .await
+        .map_err(storage_error)?
+        .map(|row| {
+            Ok(OperatorAuditId(unsigned(
+                row.try_get(0).map_err(storage_error)?,
+            )?))
+        })
+        .transpose()
 }
 
 pub(super) async fn reason(

@@ -15,9 +15,9 @@ use crate::{
         AdminAccountDetail, AdminAccountRow, AdminActionRequest, AdminActionView,
         AdminChildDeletionRequest, AdminHolderRequest, AdminProfileResetRequest,
         AdminRecordEraseRequest, AdminResendRequest, AdminRevokeSessionRequest, AdminSummary,
-        AdminUnsuspendRequest, ApiError, AuditRow, DisputeRow, GoodwillCreditRequest, HolderCheck,
-        MAXIMUM_REASON_CHARS, ProviderRow, ReasonRequest, ReconciliationView, RefundRequest,
-        Refusal, ResendLink, ReviewDecision, ReviewDecisionRequest, ReviewItem,
+        AdminUnsuspendRequest, ApiError, AuditAction, AuditRow, DisputeRow, GoodwillCreditRequest,
+        HolderCheck, MAXIMUM_REASON_CHARS, ProviderRow, ReasonRequest, ReconciliationView,
+        RefundRequest, Refusal, ResendLink, ReviewDecision, ReviewDecisionRequest, ReviewItem,
         SuspensionRecordView,
     },
 };
@@ -35,7 +35,7 @@ pub enum AdminScreen {
     Reconciliation(Remote<ReconciliationView>),
     Providers(RowsScreen<ProviderRow>),
     Review(RowsScreen<ReviewItem>),
-    Audit(Remote<Vec<AuditRow>>),
+    Audit(AuditScreen),
     /// The read-only staff list.
     Staff(Remote<crate::wire::StaffView>),
     /// Suspension records by address (`planning/admin-controls.md` section 7): dates only.
@@ -167,6 +167,26 @@ pub struct RecordsScreen {
     pub last: Option<AdminActionView>,
 }
 
+/// The audit log: its rows, the one open reverse step and the last result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuditScreen {
+    pub rows: Remote<Vec<AuditRow>>,
+    pub reverse: Option<ReverseForm>,
+    pub last: Option<AdminActionView>,
+}
+
+/// The confirm step of a reverse on one audit row (`planning/admin-controls.md` section 13).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReverseForm {
+    pub audit_id: String,
+    /// The row's action, which decides what the step says.
+    pub action: AuditAction,
+    pub reason: String,
+    pub code: String,
+    pub operation: Remote<String>,
+    pub submit: Submit,
+}
+
 /// A list with at most one open reason form for one of its rows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RowsScreen<T> {
@@ -231,6 +251,11 @@ impl AdminScreen {
                 screen.credit.operation = operation;
             }
             (Self::Records(screen), OperationSlot::Records) => screen.operation = operation,
+            (Self::Audit(screen), OperationSlot::Primary) => {
+                if let Some(form) = screen.reverse.as_mut() {
+                    form.operation = operation;
+                }
+            }
             (Self::Disputes(screen), _) => set_action_operation(&mut screen.action, operation),
             (Self::Providers(screen), _) => set_action_operation(&mut screen.action, operation),
             (Self::Review(screen), _) => set_action_operation(&mut screen.action, operation),
@@ -320,7 +345,14 @@ impl Model {
             ),
             AdminRoute::Providers => (AdminScreen::Providers(rows()), Some(ApiCall::Providers)),
             AdminRoute::Review => (AdminScreen::Review(rows()), Some(ApiCall::ReviewQueue)),
-            AdminRoute::Audit => (AdminScreen::Audit(Remote::Loading), Some(ApiCall::Audit)),
+            AdminRoute::Audit => (
+                AdminScreen::Audit(AuditScreen {
+                    rows: Remote::Loading,
+                    reverse: None,
+                    last: None,
+                }),
+                Some(ApiCall::Audit),
+            ),
             AdminRoute::Staff => (
                 AdminScreen::Staff(Remote::Loading),
                 Some(ApiCall::StaffList),
@@ -407,6 +439,29 @@ impl Model {
                 screen.staff_action = None;
                 Vec::new()
             }
+            (Intent::OpenReverse(audit_id), AdminScreen::Audit(screen)) => {
+                let Some(row) = screen
+                    .rows
+                    .ready()
+                    .and_then(|rows| rows.iter().find(|row| row.audit_id == audit_id))
+                    .filter(|row| row.reversible)
+                else {
+                    return Vec::new();
+                };
+                let action = row.action;
+                screen.reverse = Some(ReverseForm {
+                    audit_id,
+                    action,
+                    reason: String::new(),
+                    code: String::new(),
+                    operation: Remote::Loading,
+                    submit: Submit::Idle,
+                });
+                vec![
+                    self.issue_operation(OperationSlot::Primary),
+                    Effect::Focus(FocusTarget::Dialog),
+                ]
+            }
             (Intent::OpenAction(target), screen) => {
                 let action = Some(ReasonAction {
                     target,
@@ -427,6 +482,7 @@ impl Model {
                     AdminScreen::Disputes(screen) => screen.action = None,
                     AdminScreen::Providers(screen) => screen.action = None,
                     AdminScreen::Review(screen) => screen.action = None,
+                    AdminScreen::Audit(screen) => screen.reverse = None,
                     _ => {}
                 }
                 Vec::new()
@@ -468,6 +524,14 @@ impl Model {
             (AdminScreen::Records(screen), Field::SuspensionEraseReason) => {
                 &mut screen.erase_reason
             }
+            (AdminScreen::Audit(screen), Field::ReverseReason) => match screen.reverse.as_mut() {
+                Some(form) => &mut form.reason,
+                None => return,
+            },
+            (AdminScreen::Audit(screen), Field::StaffCode) => match screen.reverse.as_mut() {
+                Some(form) => &mut form.code,
+                None => return,
+            },
             (screen, Field::ActionReason) => match screen.action_mut() {
                 Some(action) => &mut action.reason,
                 None => return,
@@ -678,6 +742,36 @@ impl Model {
                     },
                 }
             }
+            (AdminScreen::Audit(screen), Form::Reverse) => {
+                let Some(form) = screen.reverse.as_mut() else {
+                    return Vec::new();
+                };
+                let code = form.code.trim().to_owned();
+                let refusal = reason_refusal(&form.reason).or_else(|| {
+                    (!(code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())))
+                        .then_some(Refusal::StaffCodeRefused)
+                });
+                if let Some(refusal) = refusal {
+                    form.submit = Submit::Refused(ApiError::refused(refusal));
+                    return Vec::new();
+                }
+                let Some(operation) = form.operation.ready().cloned() else {
+                    return Vec::new();
+                };
+                if form.submit.is_sending() {
+                    return Vec::new();
+                }
+                form.submit = Submit::Sending;
+                ApiCall::ReverseAction {
+                    audit_id: form.audit_id.clone(),
+                    request: AdminActionRequest {
+                        operation,
+                        reason: form.reason.trim().to_owned(),
+                        code,
+                        send_reset: false,
+                    },
+                }
+            }
             (AdminScreen::Records(screen), Form::SuspensionLookup) => {
                 let email = screen.email.trim().to_owned();
                 if email.is_empty() || screen.lookup_submit.is_sending() {
@@ -883,6 +977,27 @@ impl Model {
                     vec![Effect::Focus(FocusTarget::ErrorSummary)]
                 }
             },
+            (Reply::AdminAction(result), AdminScreen::Audit(screen)) => match result {
+                Ok(view) => {
+                    screen.reverse = None;
+                    screen.last = Some(view);
+                    vec![
+                        Effect::Api {
+                            generation,
+                            call: ApiCall::Audit,
+                        },
+                        Effect::Focus(FocusTarget::Heading),
+                    ]
+                }
+                Err(error) => {
+                    if let Some(form) = screen.reverse.as_mut() {
+                        // A used or wrong code: the next attempt needs the next one.
+                        form.code.clear();
+                        form.submit = Submit::Refused(error);
+                    }
+                    vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                }
+            },
             (Reply::AdminAction(result), screen) => {
                 let reload = match screen {
                     AdminScreen::Disputes(_) => ApiCall::Disputes,
@@ -930,8 +1045,8 @@ impl Model {
                 screen.rows = Remote::from_result(result);
                 Vec::new()
             }
-            (Reply::Audit(result), AdminScreen::Audit(view)) => {
-                *view = Remote::from_result(result);
+            (Reply::Audit(result), AdminScreen::Audit(screen)) => {
+                screen.rows = Remote::from_result(result);
                 Vec::new()
             }
             _ => Vec::new(),

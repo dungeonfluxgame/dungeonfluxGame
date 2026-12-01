@@ -206,6 +206,7 @@ impl OperatorStore for MemoryOperatorStore {
                 outcome: OperatorAuditOutcome::Applied,
                 correlation,
                 at_ms: now_ms,
+                reverses: None,
             },
         );
         let receipt = OperatorReceipt {
@@ -696,6 +697,36 @@ impl OperatorStore for MemoryOperatorStore {
                     && proof.expires_at_ms.saturating_sub(STAFF_ACTION_PROOF_MS) >= since_ms
             })
             .count() as u32)
+    }
+
+    async fn audit_entry(
+        &self,
+        id: OperatorAuditId,
+    ) -> Result<Option<OperatorAuditRecord>, OperatorError> {
+        Ok(self
+            .lock()
+            .audit
+            .iter()
+            .find(|(_, record)| record.id == id)
+            .map(|(_, record)| record.clone()))
+    }
+
+    async fn reverse_of(
+        &self,
+        id: OperatorAuditId,
+    ) -> Result<Option<OperatorAuditId>, OperatorError> {
+        Ok(self
+            .lock()
+            .audit
+            .iter()
+            .find(|(_, record)| {
+                record.event.reverses == Some(id)
+                    && matches!(
+                        record.event.outcome,
+                        OperatorAuditOutcome::Applied | OperatorAuditOutcome::Unknown
+                    )
+            })
+            .map(|(_, record)| record.id))
     }
 
     async fn recent_audit(

@@ -97,6 +97,7 @@ impl<A: AccountStore, S: OperatorStore> OperatorService<A, S> {
             outcome,
             correlation: operation,
             at_ms: now_ms,
+            reverses: None,
         })
     }
 

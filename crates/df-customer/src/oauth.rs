@@ -383,7 +383,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
             return Ok(OAuthOutcome::Refused(OAuthRefusal::AccountSuspended));
         }
         if account.status == AccountStatus::Closing {
-            if !self.reopen(account.id).await? {
+            if !self.reopen(account.id, None).await? {
                 return Ok(OAuthOutcome::Refused(OAuthRefusal::AccountUnavailable));
             }
             account = read(self.shared.store.account(account.id))

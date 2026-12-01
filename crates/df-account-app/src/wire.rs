@@ -143,6 +143,11 @@ pub enum Refusal {
     ChildDeletionNotConfirmed,
     /// Mark reviewed: the account has no open sign-up flag.
     NoSignupFlag,
+    /// Reverse: this row is not an applied suspend, unsuspend or staff deletion of an account
+    /// (`planning/admin-controls.md` section 13).
+    NotReversible,
+    /// Reverse: the row was reversed already, or the account changed since; nothing changed.
+    ReverseSuperseded,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1375,6 +1380,13 @@ pub struct AuditRow {
     pub action: AuditAction,
     pub target: String,
     pub reason: String,
+    /// This operator may reverse the row (`POST admin/audit/{audit_id}/reverse`): applied, a
+    /// reversible kind, not reversed yet, and both capabilities held. The server decides.
+    #[serde(default)]
+    pub reversible: bool,
+    /// The row this one reverses, when it was made by Reverse.
+    #[serde(default)]
+    pub reverses: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

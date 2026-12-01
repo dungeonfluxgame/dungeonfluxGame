@@ -19,8 +19,9 @@ pub use integration_flow::{
 };
 
 pub use admin_flow::{
-    AccountScreen, ActionTarget, AdminScreen, CreditGrantForm, ReasonAction, RecordsScreen,
-    RefundForm, RowsScreen, SearchScreen, StaffActionForm, StaffActionKind,
+    AccountScreen, ActionTarget, AdminScreen, AuditScreen, CreditGrantForm, ReasonAction,
+    RecordsScreen, RefundForm, ReverseForm, RowsScreen, SearchScreen, StaffActionForm,
+    StaffActionKind,
 };
 pub use auth_flow::{ForgotForm, ResetForm, SignInForm, SignUpForm, VerifyConfirm, VerifyPending};
 pub use campaign_flow::{
@@ -151,6 +152,8 @@ pub enum Intent {
     OpenAction(ActionTarget),
     /// Opens the confirm step of a staff action on the account page.
     OpenStaffAction(StaffActionKind),
+    /// Opens the confirm step of a reverse on one audit row (`planning/admin-controls.md` 13).
+    OpenReverse(String),
     AcceptPendingInvitation,
     AcceptInvitation,
     /// Remember the invitation on the server (the join cookie), then go to sign in or sign up.
@@ -221,6 +224,8 @@ pub enum Form {
     SuspensionLookup,
     /// The suspension records page: erase the record that was found.
     SuspensionErase,
+    /// The audit log's reverse confirm step.
+    Reverse,
     CampaignSettings,
     CodeLookup,
     /// The staff authenticator's first code.
@@ -262,6 +267,8 @@ pub enum Field {
     StaffActionConfirmChild,
     SuspensionEmail,
     SuspensionEraseReason,
+    /// The audit log's reverse confirm step (its code is `StaffCode`).
+    ReverseReason,
     CoHostsCanInvite,
     CoHostsCanStart,
     CoHostsCanExport,
@@ -301,7 +308,7 @@ pub enum Field {
     StaffCode,
 }
 
-const FIELDS: [Field; 62] = [
+const FIELDS: [Field; 63] = [
     Field::Email,
     Field::Password,
     Field::Confirmation,
@@ -329,6 +336,7 @@ const FIELDS: [Field; 62] = [
     Field::StaffActionConfirmChild,
     Field::SuspensionEmail,
     Field::SuspensionEraseReason,
+    Field::ReverseReason,
     Field::CoHostsCanInvite,
     Field::CoHostsCanStart,
     Field::CoHostsCanExport,
@@ -396,6 +404,7 @@ impl Field {
             Self::StaffActionConfirmChild => "staff-action-confirm-child",
             Self::SuspensionEmail => "suspension-email",
             Self::SuspensionEraseReason => "suspension-erase-reason",
+            Self::ReverseReason => "reverse-reason",
             Self::CoHostsCanInvite => "co-hosts-can-invite",
             Self::CoHostsCanStart => "co-hosts-can-start",
             Self::CoHostsCanExport => "co-hosts-can-export",
@@ -906,6 +915,7 @@ impl Model {
             | Form::StaffAction
             | Form::SuspensionLookup
             | Form::SuspensionErase
+            | Form::Reverse
             | Form::CampaignSettings
             | Form::CodeLookup => self.submit_customer(form),
             Form::LauncherSettings => self.submit_launcher(form),

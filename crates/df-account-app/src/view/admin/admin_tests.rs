@@ -8,8 +8,9 @@ use crate::{
     node::{Element, Node},
     route::{AdminRoute, Route},
     state::{
-        AccountScreen, ActionTarget, AdminScreen, CreditGrantForm, Field, Intent, Model,
-        ReasonAction, RecordsScreen, RefundForm, Remote, RowsScreen, Screen, SearchScreen, Submit,
+        AccountScreen, ActionTarget, AdminScreen, AuditScreen, CreditGrantForm, Field, Intent,
+        Model, ReasonAction, RecordsScreen, RefundForm, Remote, RowsScreen, Screen, SearchScreen,
+        Submit,
     },
     view::view,
     wire::{
@@ -285,7 +286,17 @@ fn audit_row() -> AuditRow {
         action: AuditAction::Refund,
         target: "acc-1".to_owned(),
         reason: "Duplicate charge reported in case 88".to_owned(),
+        reversible: false,
+        reverses: None,
     }
+}
+
+fn audit_page(rows: Remote<Vec<AuditRow>>) -> AdminScreen {
+    AdminScreen::Audit(AuditScreen {
+        rows,
+        reverse: None,
+        last: None,
+    })
 }
 
 fn summary() -> AdminSummary {
@@ -345,7 +356,7 @@ fn every_screen() -> Vec<AdminScreen> {
             })),
             last: None,
         }),
-        AdminScreen::Audit(Remote::Ready(vec![audit_row()])),
+        audit_page(Remote::Ready(vec![audit_row()])),
     ]
 }
 
@@ -459,7 +470,7 @@ fn the_header_says_who_is_signed_in_and_names_every_capability() {
 
 #[test]
 fn a_full_operator_sees_every_area_in_the_navigation_and_the_current_one_is_marked() {
-    let page = view(&full_model(AdminScreen::Audit(Remote::Loading)));
+    let page = view(&full_model(audit_page(Remote::Loading)));
     let nav = elements(&page)
         .into_iter()
         .find(|element| element.attribute("aria-label") == Some("Operator console"))
@@ -585,7 +596,7 @@ fn screens_in(error: Option<ApiError>) -> Vec<AdminScreen> {
         AdminScreen::Reconciliation(unready(error)),
         AdminScreen::Providers(rows_screen(unready(error))),
         AdminScreen::Review(rows_screen(unready(error))),
-        AdminScreen::Audit(unready(error)),
+        audit_page(unready(error)),
         AdminScreen::Account(account_screen(unready(error))),
     ]
 }
@@ -1452,9 +1463,7 @@ fn deadlines_follow_the_viewers_time_zone() {
 
 #[test]
 fn the_audit_log_shows_when_who_what_target_and_reason() {
-    let page = view(&full_model(AdminScreen::Audit(Remote::Ready(vec![
-        audit_row(),
-    ]))));
+    let page = view(&full_model(audit_page(Remote::Ready(vec![audit_row()]))));
     let text = page.text_content();
     assert!(text.contains(&money::date_time(NOW_MS, 0)));
     assert!(text.contains("operator-7"));
@@ -1465,11 +1474,42 @@ fn the_audit_log_shows_when_who_what_target_and_reason() {
 
 #[test]
 fn an_empty_audit_log_says_so() {
-    let page = view(&full_model(AdminScreen::Audit(Remote::Ready(Vec::new()))));
+    let page = view(&full_model(audit_page(Remote::Ready(Vec::new()))));
     assert!(
         page.text_content()
             .contains("No operator actions have been recorded yet")
     );
+}
+
+#[test]
+fn reverse_shows_only_on_reversible_rows_and_a_reverse_row_names_what_it_undid() {
+    let reversible = AuditRow {
+        audit_id: "aud-2".to_owned(),
+        action: AuditAction::Suspended,
+        reversible: true,
+        ..audit_row()
+    };
+    let reverse_row = AuditRow {
+        audit_id: "aud-3".to_owned(),
+        action: AuditAction::Unsuspended,
+        reverses: Some("aud-2".to_owned()),
+        ..audit_row()
+    };
+    let page = view(&full_model(audit_page(Remote::Ready(vec![
+        audit_row(),
+        reversible,
+        reverse_row,
+    ]))));
+    assert_eq!(
+        button_labels(&page)
+            .iter()
+            .filter(|label| *label == "Reverse")
+            .count(),
+        1
+    );
+    let text = page.text_content();
+    assert!(text.contains("Reverses #aud-2"));
+    assert!(!text.contains("Reverses #aud-1"));
 }
 
 #[test]

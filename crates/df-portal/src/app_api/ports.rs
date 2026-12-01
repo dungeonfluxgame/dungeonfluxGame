@@ -850,7 +850,7 @@ pub enum ActionAdmission {
     /// This operation finished before: its audit row's id. Nothing runs again.
     Replayed { audit_id: String },
     /// Apply the effect, then `finish_action`.
-    Ready(df_customer::staff_actions::ActionTicket),
+    Ready(Box<df_customer::staff_actions::ActionTicket>),
 }
 
 /// Operator grants, staff two-step (`planning/staff-access.md`) and the audit log.
@@ -915,6 +915,20 @@ pub trait OperatorDirectory: Send + Sync + 'static {
         &self,
         operation: OperationId,
     ) -> impl Future<Output = PortResult<Option<String>>> + Send;
+
+    /// One audit row by id and the operation of a reverse of it that applied or may have
+    /// (`planning/admin-controls.md` section 13).
+    fn audit_entry(
+        &self,
+        id: df_customer::operator_contract::OperatorAuditId,
+    ) -> impl Future<
+        Output = PortResult<
+            Option<(
+                df_customer::operator_contract::OperatorAuditRecord,
+                Option<OperationId>,
+            )>,
+        >,
+    > + Send;
 }
 
 /// Generated media of an account (O2's media catalog owns the data; see `df-assets`

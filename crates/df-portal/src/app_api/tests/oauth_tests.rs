@@ -395,7 +395,12 @@ async fn google_sign_in_of_a_suspended_account_is_refused_without_a_session() {
     let staff = df_types::AccountId::from_bytes(&[0x5a; 16]).unwrap();
     harness
         .service
-        .staff_suspend(account, harness.service.new_operation().unwrap(), staff)
+        .staff_suspend(
+            account,
+            harness.service.new_operation().unwrap(),
+            staff,
+            None,
+        )
         .await
         .unwrap();
     let again = google_round(&harness).await;

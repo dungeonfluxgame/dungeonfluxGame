@@ -136,6 +136,7 @@ pub async fn migrate_operator_access(client: &mut Client) -> Result<(), Operator
                 89,
                 include_str!("../migrations/0089_admin_purge_grants.sql"),
             ),
+            (90, include_str!("../migrations/0090_staff_reverse.sql")),
         ] {
             if transaction
                 .query_opt(
@@ -233,6 +234,7 @@ impl OperatorStore for PostgresOperatorStore {
                 outcome: OperatorAuditOutcome::Applied,
                 correlation,
                 at_ms: now_ms,
+                reverses: None,
             };
             let audit = append_operator_audit(&transaction, command.account(), &event).await?;
             let receipt = OperatorReceipt {
@@ -334,7 +336,7 @@ impl OperatorStore for PostgresOperatorStore {
             client
                 .query(
                     "SELECT audit_id, basis::text, action, target::text, reason, operation_id, \
-                fingerprint, outcome, correlation_id, at_ms FROM accounts.operator_audit \
+                fingerprint, outcome, correlation_id, at_ms, reverses FROM accounts.operator_audit \
                 WHERE account_id = $1 AND audit_id > $2 ORDER BY audit_id LIMIT $3",
                     &[&&account.as_bytes()[..], &after, &i64::from(limit.get())],
                 )
@@ -588,6 +590,32 @@ impl OperatorStore for PostgresOperatorStore {
         .map_err(|_| OperatorError::Unavailable)?
     }
 
+    async fn audit_entry(
+        &self,
+        id: OperatorAuditId,
+    ) -> Result<Option<OperatorAuditRecord>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            actions::audit_entry(client, id).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
+    async fn reverse_of(
+        &self,
+        id: OperatorAuditId,
+    ) -> Result<Option<OperatorAuditId>, OperatorError> {
+        tokio::time::timeout(CALL_DEADLINE, async {
+            let slot = self.0.checkout().await?;
+            let client = &slot.as_ref().ok_or(OperatorError::Unavailable)?.client;
+            actions::reverse_of(client, id).await
+        })
+        .await
+        .map_err(|_| OperatorError::Unavailable)?
+    }
+
     async fn recent_audit(
         &self,
         limit: OperatorPageSize,
@@ -770,12 +798,29 @@ pub async fn append_operator_audit(
 ) -> Result<OperatorAuditId, OperatorError> {
     let basis = encode_basis(event.basis).to_string();
     let target = encode_target(&event.target).to_string();
-    let row = transaction.query_one("INSERT INTO accounts.operator_audit \
-        (account_id, basis, action, target, reason, operation_id, fingerprint, outcome, correlation_id, at_ms) \
-        VALUES ($1,$2::text::jsonb,$3,$4::text::jsonb,$5,$6,$7,$8,$9,$10) RETURNING audit_id",
-        &[&&account.as_bytes()[..], &basis, &(event.action as i16), &target, &event.reason.as_str(),
-            &&event.operation.as_bytes()[..], &&event.fingerprint.0[..], &(event.outcome as i16),
-            &&event.correlation.as_bytes()[..], &signed(event.at_ms)?]).await.map_err(storage_error)?;
+    let reverses = event.reverses.map(|id| signed(id.0)).transpose()?;
+    let row = transaction
+        .query_one(
+            "INSERT INTO accounts.operator_audit (account_id, basis, action, target, reason, \
+             operation_id, fingerprint, outcome, correlation_id, at_ms, reverses) VALUES ($1, \
+             $2::text::jsonb, $3, $4::text::jsonb, $5, $6, $7, $8, $9, $10, $11) \
+             RETURNING audit_id",
+            &[
+                &&account.as_bytes()[..],
+                &basis,
+                &(event.action as i16),
+                &target,
+                &event.reason.as_str(),
+                &&event.operation.as_bytes()[..],
+                &&event.fingerprint.0[..],
+                &(event.outcome as i16),
+                &&event.correlation.as_bytes()[..],
+                &signed(event.at_ms)?,
+                &reverses,
+            ],
+        )
+        .await
+        .map_err(storage_error)?;
     Ok(OperatorAuditId(unsigned(
         row.try_get(0).map_err(storage_error)?,
     )?))
@@ -932,6 +977,12 @@ fn decode_audit(row: &Row) -> Result<OperatorAuditRecord, OperatorError> {
             outcome,
             correlation: operation_id(row, 8)?,
             at_ms: unsigned(row.try_get(9).map_err(storage_error)?)?,
+            reverses: row
+                .try_get::<_, Option<i64>>(10)
+                .map_err(storage_error)?
+                .map(unsigned)
+                .transpose()?
+                .map(OperatorAuditId),
         },
     })
 }

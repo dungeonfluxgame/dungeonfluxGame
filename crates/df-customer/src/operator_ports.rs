@@ -170,6 +170,18 @@ pub trait OperatorStore: Clone + Send + Sync + 'static {
         since_ms: u64,
     ) -> impl Future<Output = Result<u32, OperatorError>> + Send;
 
+    /// One audit row by id.
+    fn audit_entry(
+        &self,
+        id: OperatorAuditId,
+    ) -> impl Future<Output = Result<Option<OperatorAuditRecord>, OperatorError>> + Send;
+
+    /// A reverse of the row `id` whose outcome is `Applied` or `Unknown` (it may have applied).
+    fn reverse_of(
+        &self,
+        id: OperatorAuditId,
+    ) -> impl Future<Output = Result<Option<OperatorAuditId>, OperatorError>> + Send;
+
     /// The newest audit rows across all accounts, newest first, with the acting account.
     fn recent_audit(
         &self,

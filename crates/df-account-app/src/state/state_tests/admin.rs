@@ -3,10 +3,10 @@ use crate::{
     api::ProviderSwitch,
     route::AdminRoute,
     wire::{
-        ActionOutcome, AdminAccountDetail, AdminAccountRow, AdminActionView, DisputeRow,
-        DisputeStatus, GoodwillCreditRequest, ProviderHealth, ProviderRow, ReasonRequest,
-        RefundRequest, RefundableLot, Refusal, ReviewDecision, ReviewDecisionRequest, ReviewFlag,
-        ReviewItem, ReviewKind, Standing,
+        ActionOutcome, AdminAccountDetail, AdminAccountRow, AdminActionView, AuditAction, AuditRow,
+        DisputeRow, DisputeStatus, GoodwillCreditRequest, ProviderHealth, ProviderRow,
+        ReasonRequest, RefundRequest, RefundableLot, Refusal, ReviewDecision,
+        ReviewDecisionRequest, ReviewFlag, ReviewItem, ReviewKind, Standing,
     },
 };
 
@@ -730,4 +730,76 @@ fn a_suspension_record_is_looked_up_by_address_and_erased_only_when_found() {
     };
     assert!(screen.answer.as_ref().is_some_and(|answer| answer.found));
     assert!(matches!(screen.erase_submit, Submit::Refused(_)));
+}
+
+fn audit_model() -> Model {
+    let mut model = booted(Route::Admin(AdminRoute::Audit), operator(true));
+    deliver(
+        &mut model,
+        Reply::Audit(Ok(vec![AuditRow {
+            audit_id: "12".to_owned(),
+            at_ms: 1,
+            operator: "operator-7".to_owned(),
+            action: AuditAction::Suspended,
+            target: "00ff".to_owned(),
+            reason: "Chargeback fraud".to_owned(),
+            reversible: true,
+            reverses: None,
+        }])),
+    );
+    model
+}
+
+#[test]
+fn a_reverse_needs_a_reason_and_a_six_digit_code_and_a_refusal_keeps_the_step_open() {
+    let mut model = audit_model();
+    let effects = click(&mut model, Intent::OpenReverse("12".to_owned()));
+    assert!(effects.contains(&Effect::Focus(FocusTarget::Dialog)));
+    issue(&mut model, OperationSlot::Primary, "op-reverse");
+    type_into(&mut model, Field::ReverseReason, " Ended in error ");
+    type_into(&mut model, Field::StaffCode, "12a456");
+    assert!(calls(&submit(&mut model, Form::Reverse)).is_empty());
+    type_into(&mut model, Field::StaffCode, "123456");
+    let sent = submit(&mut model, Form::Reverse);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::ReverseAction {
+            audit_id: "12".to_owned(),
+            request: crate::wire::AdminActionRequest {
+                operation: "op-reverse".to_owned(),
+                reason: "Ended in error".to_owned(),
+                code: "123456".to_owned(),
+                send_reset: false,
+            },
+        })
+    );
+    deliver(
+        &mut model,
+        Reply::AdminAction(Err(ApiError::refused(Refusal::StaffCodeRefused))),
+    );
+    let Screen::Admin(AdminScreen::Audit(screen)) = &model.screen else {
+        panic!("audit screen");
+    };
+    let form = screen.reverse.as_ref().expect("the step stays open");
+    assert!(form.code.is_empty());
+    assert!(matches!(form.submit, Submit::Refused(_)));
+
+    type_into(&mut model, Field::StaffCode, "654321");
+    submit(&mut model, Form::Reverse);
+    let done = deliver(
+        &mut model,
+        Reply::AdminAction(Ok(AdminActionView {
+            audit_id: "13".to_owned(),
+            outcome: ActionOutcome::Done,
+        })),
+    );
+    let Screen::Admin(AdminScreen::Audit(screen)) = &model.screen else {
+        panic!("audit screen");
+    };
+    assert!(screen.reverse.is_none());
+    assert_eq!(
+        screen.last.as_ref().map(|last| last.audit_id.as_str()),
+        Some("13")
+    );
+    assert!(calls(&done).contains(&&ApiCall::Audit));
 }

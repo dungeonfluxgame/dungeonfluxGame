@@ -280,22 +280,29 @@ pub trait AccountStore: Send + Sync + 'static {
 
     /// The close transaction (J14): sets the account `closing` until `delete_after_ms` and
     /// revokes every session, unless campaigns block (nothing changes) or it was already closing.
+    /// `operation` is a staff closure's operation id, recorded on the account until it reopens
+    /// (what a reverse of that closure is pinned to, `planning/admin-controls.md` section 13);
+    /// `None` for the holder's own closure. An account already closing keeps its first record.
     fn close_account(
         &self,
         account: AccountId,
         now_ms: u64,
         delete_after_ms: u64,
+        operation: Option<df_types::OperationId>,
     ) -> impl Future<Output = StoreResult<CloseOutcome>> + Send;
 
     /// Reopens a closing account whose window has not passed (its owner logged in) and cancels
     /// the deletions its closing scheduled, in one transaction. `true` only when exactly one
     /// account row changed; `false` leaves everything as it was and no session may be issued.
     /// Once [`Self::complete_closure`] has begun for the account it is `false` for any `now_ms`
-    /// (a login reads the clock before it waits for the account).
+    /// (a login reads the clock before it waits for the account). With `closed_by`, only an
+    /// account closing under that staff operation reopens (a reverse); `None` is sign-in's
+    /// reopening of any closing account.
     fn reopen_account(
         &self,
         account: AccountId,
         now_ms: u64,
+        closed_by: Option<df_types::OperationId>,
     ) -> impl Future<Output = StoreResult<bool>> + Send;
 
     /// Provider subjects no account records whose deletion was claimed and never confirmed, and
@@ -373,12 +380,15 @@ pub trait AccountStore: Send + Sync + 'static {
 
     /// Staff suspension (`planning/admin-controls.md` section 4): under the account row lock,
     /// opens a suspension row keyed by `operation` and revokes every session, in one transaction.
+    /// With `after` (a reverse of an unsuspend, section 13), only when the account's newest
+    /// suspension was ended by that operation; otherwise `Superseded`.
     fn suspend_account(
         &self,
         account: AccountId,
         operation: df_types::OperationId,
         by: AccountId,
         now_ms: u64,
+        after: Option<df_types::OperationId>,
     ) -> impl Future<Output = StoreResult<crate::SuspendOutcome>> + Send;
 
     /// Ends the open suspension `suspension` (its operation id), recording `operation` and `by`.

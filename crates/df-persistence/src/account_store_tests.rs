@@ -184,6 +184,7 @@ postgres_contract!(
     a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspended,
     a_deleted_suspended_account_leaves_a_record_that_flags_a_new_sign_up,
     a_suspension_record_that_goes_takes_its_open_sign_up_flag,
+    staff_reverse_pins_refuse_a_superseded_state,
     retention_deletes_a_closed_accounts_personal_data_after_the_window,
     a_provider_identity_links_once_per_account_and_provider_even_when_linked_at_once,
     an_export_holds_the_account_and_its_security_history_and_no_secrets,
@@ -2002,7 +2003,7 @@ fn a_reopening_and_a_deletion_claim_of_one_account_never_both_succeed() {
                     &subject,
                     closed_at + 31 * day
                 ),
-                store.reopen_account(account, closed_at + day),
+                store.reopen_account(account, closed_at + day, None),
             );
             let status: String = admin
                 .query_one(

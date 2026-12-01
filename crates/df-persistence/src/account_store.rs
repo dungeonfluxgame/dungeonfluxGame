@@ -1173,12 +1173,19 @@ impl AccountStore for PostgresAccountStore {
         account: AccountId,
         now_ms: u64,
         delete_after_ms: u64,
+        operation: Option<df_types::OperationId>,
     ) -> StoreResult<CloseOutcome> {
-        self.close(account, now_ms, delete_after_ms).await
+        self.close(account, now_ms, delete_after_ms, operation)
+            .await
     }
 
-    async fn reopen_account(&self, account: AccountId, now_ms: u64) -> StoreResult<bool> {
-        self.reopen(account, now_ms).await
+    async fn reopen_account(
+        &self,
+        account: AccountId,
+        now_ms: u64,
+        closed_by: Option<df_types::OperationId>,
+    ) -> StoreResult<bool> {
+        self.reopen(account, now_ms, closed_by).await
     }
 
     async fn due_closures(
@@ -1474,10 +1481,12 @@ impl AccountStore for PostgresAccountStore {
         operation: df_types::OperationId,
         by: AccountId,
         now_ms: u64,
+        after: Option<df_types::OperationId>,
     ) -> StoreResult<df_customer::SuspendOutcome> {
         with_client!(self, client => {
             let transaction = begin_transaction(client).await.map_err(unavailable)?;
-            let outcome = suspension::suspend(&transaction, account, operation, by, now_ms).await?;
+            let outcome =
+                suspension::suspend(&transaction, account, operation, by, now_ms, after).await?;
             commit(transaction).await?;
             Ok(outcome)
         })

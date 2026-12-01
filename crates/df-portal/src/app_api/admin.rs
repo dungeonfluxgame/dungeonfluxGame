@@ -19,8 +19,8 @@ use df_account_app::{
     },
 };
 use df_customer::operator_contract::{
-    OperatorAuditAction, OperatorAuditOutcome, OperatorAuditTarget, OperatorCapability as Power,
-    OperatorReason, OperatorTargetReference,
+    OperatorAuditAction, OperatorAuditId, OperatorAuditOutcome, OperatorAuditTarget,
+    OperatorCapability as Power, OperatorReason, OperatorTargetReference,
 };
 use df_customer::staff::StaffCaller;
 use df_customer::staff_actions::StaffActionRequest;
@@ -522,6 +522,8 @@ struct ActionSpec<'a> {
     code: Option<&'a str>,
     /// The request's other fields, fixed-encoded for the replay fingerprint.
     inputs: Vec<u8>,
+    /// A reverse: the row it reverses (`planning/admin-controls.md` section 13).
+    reverses: Option<OperatorAuditId>,
 }
 
 /// Runs one staff action: admission (replay, refusals, the fresh code), the effect through its
@@ -549,6 +551,7 @@ where
         operation,
         reason: OperatorReason::parse(&reason).map_err(|_| refused(Refusal::ReasonRequired))?,
         inputs: spec.inputs,
+        reverses: spec.reverses,
     };
     // An empty code is no code (a replay needs none; otherwise it is refused).
     let code = spec.code.map(str::trim).filter(|code| !code.is_empty());
@@ -563,7 +566,7 @@ where
                 outcome: ActionOutcome::Done,
             });
         }
-        ActionAdmission::Ready(ticket) => ticket,
+        ActionAdmission::Ready(ticket) => *ticket,
     };
     let scope = ActionScope {
         target,
@@ -619,6 +622,7 @@ pub(super) async fn suspend<S: AccountStore, M: EmailSender, P: Ports>(
             reason: &body.reason,
             code: Some(&body.code),
             inputs: Vec::new(),
+            reverses: None,
         },
         |scope| async move {
             let ActionScope {
@@ -627,15 +631,19 @@ pub(super) async fn suspend<S: AccountStore, M: EmailSender, P: Ports>(
                 by,
                 ..
             } = scope;
-            Ok(match service.staff_suspend(target, operation, by).await? {
-                SuspendOutcome::Suspended { .. } | SuspendOutcome::Replayed => {
-                    Effect::Applied(ActionOutcome::Done)
-                }
-                SuspendOutcome::AlreadySuspended => {
-                    Effect::Refused(refused(Refusal::SuspensionChanged))
-                }
-                SuspendOutcome::NoAccount => Effect::Refused(ApiFailure::of(ErrorCode::NotFound)),
-            })
+            Ok(
+                match service.staff_suspend(target, operation, by, None).await? {
+                    SuspendOutcome::Suspended { .. } | SuspendOutcome::Replayed => {
+                        Effect::Applied(ActionOutcome::Done)
+                    }
+                    SuspendOutcome::AlreadySuspended | SuspendOutcome::Superseded => {
+                        Effect::Refused(refused(Refusal::SuspensionChanged))
+                    }
+                    SuspendOutcome::NoAccount => {
+                        Effect::Refused(ApiFailure::of(ErrorCode::NotFound))
+                    }
+                },
+            )
         },
     )
     .await
@@ -663,6 +671,7 @@ pub(super) async fn unsuspend<S: AccountStore, M: EmailSender, P: Ports>(
             reason: &body.reason,
             code: Some(&body.code),
             inputs: suspension.as_bytes().to_vec(),
+            reverses: None,
         },
         |scope| async move {
             let ActionScope {
@@ -711,6 +720,7 @@ pub(super) async fn sign_out_everywhere<S: AccountStore, M: EmailSender, P: Port
             reason: &body.reason,
             code: Some(&body.code),
             inputs: vec![u8::from(send_reset)],
+            reverses: None,
         },
         |scope| async move {
             let (target, by) = (scope.target, scope.by);
@@ -750,6 +760,7 @@ pub(super) async fn resend_link<S: AccountStore, M: EmailSender, P: Ports>(
             reason: &body.reason,
             code: None,
             inputs: vec![u8::from(link == StaffLink::PasswordReset)],
+            reverses: None,
         },
         |scope| async move {
             let target = scope.target;
@@ -789,6 +800,7 @@ pub(super) async fn revoke_account_session<S: AccountStore, M: EmailSender, P: P
             reason: &body.reason,
             code: Some(&body.code),
             inputs: session.as_bytes().to_vec(),
+            reverses: None,
         },
         |scope| async move {
             let (target, by) = (scope.target, scope.by);
@@ -831,6 +843,7 @@ async fn set_asset_hold<S: AccountStore, M: EmailSender, P: Ports>(
             reason: &body.reason,
             code: Some(&body.code),
             inputs: asset_id.into_bytes(),
+            reverses: None,
         },
         |scope| async move {
             let ActionScope {
@@ -1136,8 +1149,149 @@ pub(super) async fn audit<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
     SignedIn(caller): SignedIn,
 ) -> ApiResult<Vec<AuditRow>> {
-    operator(&state, &caller, OperatorCapability::AuditInspect).await?;
-    reply(state.ports.operators().audit().await?)
+    let operator = operator(&state, &caller, OperatorCapability::AuditInspect).await?;
+    let mut rows = state.ports.operators().audit().await?;
+    // The Reverse button needs both capabilities (`planning/admin-controls.md` section 13).
+    for row in &mut rows {
+        row.reversible = row.reversible
+            && operator
+                .capabilities
+                .contains(&OperatorCapability::ActionReverse)
+            && reverse_capability(row.action)
+                .is_some_and(|needed| operator.capabilities.contains(&needed));
+    }
+    reply(rows)
+}
+
+/// The capability the inverse of a reversible row needs (with `ActionReverse`).
+fn reverse_capability(action: AuditAction) -> Option<OperatorCapability> {
+    match action {
+        AuditAction::Suspended | AuditAction::Unsuspended => {
+            Some(OperatorCapability::AccountRestriction)
+        }
+        AuditAction::AccountClosed => Some(OperatorCapability::AccountRestore),
+        _ => None,
+    }
+}
+
+/// Reverses one audit row (`planning/admin-controls.md` section 13): the inverse runs through the
+/// action model with its own operation, reason and code, on the row's own target, pinned to the
+/// state the row produced; a superseded state or a row reversed already is refused.
+pub(super) async fn reverse_action<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(audit_id): Path<String>,
+    ApiBody(body): ApiBody<AdminActionRequest>,
+) -> ApiResult<AdminActionView> {
+    operator(&state, &caller, OperatorCapability::ActionReverse).await?;
+    let id = audit_id
+        .parse::<u64>()
+        .map(OperatorAuditId)
+        .map_err(|_| ApiFailure::of(ErrorCode::NotFound))?;
+    let (row, reversed_by) = state
+        .ports
+        .operators()
+        .audit_entry(id)
+        .await?
+        .ok_or_else(|| ApiFailure::of(ErrorCode::NotFound))?;
+    let OperatorAuditTarget::Account(target) = row.event.target else {
+        return Err(refused(Refusal::NotReversible));
+    };
+    if row.event.outcome != OperatorAuditOutcome::Applied {
+        return Err(refused(Refusal::NotReversible));
+    }
+    let (capability, power, inverse) = match row.event.action {
+        OperatorAuditAction::RestrictAccount => (
+            OperatorCapability::AccountRestriction,
+            Power::AccountRestriction,
+            OperatorAuditAction::Unsuspend,
+        ),
+        OperatorAuditAction::Unsuspend => (
+            OperatorCapability::AccountRestriction,
+            Power::AccountRestriction,
+            OperatorAuditAction::RestrictAccount,
+        ),
+        OperatorAuditAction::CloseAccount => (
+            OperatorCapability::AccountRestore,
+            Power::AccountRestore,
+            OperatorAuditAction::RestoreAccount,
+        ),
+        _ => return Err(refused(Refusal::NotReversible)),
+    };
+    // Refused before the code: a row is reversed once. The same reverse retried under its own
+    // operation goes on to replay its first outcome.
+    let operation = ids::operation(&body.operation)?;
+    if reversed_by.is_some_and(|reverse| reverse != operation) {
+        return Err(refused(Refusal::ReverseSuperseded));
+    }
+    let original = row.event.operation;
+    let account_id = ids::account_text(target);
+    let state_ref = &state;
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (capability, power),
+            action: inverse,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: Vec::new(),
+            reverses: Some(id),
+        },
+        |scope| async move {
+            let service = &state_ref.service;
+            let superseded = || Effect::Refused(refused(Refusal::ReverseSuperseded));
+            Ok(match inverse {
+                // Unsuspend the suspension the row opened, only while it is open.
+                OperatorAuditAction::Unsuspend => match service
+                    .staff_unsuspend(scope.target, original, scope.operation, scope.by)
+                    .await?
+                {
+                    UnsuspendOutcome::Unsuspended | UnsuspendOutcome::Replayed => {
+                        Effect::Applied(ActionOutcome::Done)
+                    }
+                    UnsuspendOutcome::NotOpen => superseded(),
+                },
+                // Suspend again, only while the row's unsuspend is the newest change.
+                OperatorAuditAction::RestrictAccount => match service
+                    .staff_suspend(scope.target, scope.operation, scope.by, Some(original))
+                    .await?
+                {
+                    SuspendOutcome::Suspended { .. } | SuspendOutcome::Replayed => {
+                        Effect::Applied(ActionOutcome::Done)
+                    }
+                    SuspendOutcome::AlreadySuspended | SuspendOutcome::Superseded => superseded(),
+                    SuspendOutcome::NoAccount => {
+                        Effect::Refused(ApiFailure::of(ErrorCode::NotFound))
+                    }
+                },
+                // Reopen, only while the account is closing under the row's staff closure.
+                _ => match service
+                    .staff_reopen(scope.target, scope.by, Some(original))
+                    .await
+                {
+                    Ok(true) => Effect::Applied(ActionOutcome::Done),
+                    // A retry that finds the account open cannot tell its own reopening from the
+                    // holder's: unknown, never a guess.
+                    Ok(false)
+                        if scope.is_retry
+                            && status_now(state_ref, scope.target).await?
+                                == Some(df_customer::AccountStatus::Active) =>
+                    {
+                        return Err(ServiceError::Unknown);
+                    }
+                    Ok(false) => superseded(),
+                    Err(ServiceError::Suspended) => {
+                        Effect::Refused(refused(Refusal::StaffUnsuspendFirst))
+                    }
+                    Err(error) => return Err(error),
+                },
+            })
+        },
+    )
+    .await
 }
 
 /// A request date as the form sends it (`YYYY-MM-DD`), checked to be a real day not after
@@ -1265,6 +1419,7 @@ pub(super) async fn reset_profile<S: AccountStore, M: EmailSender, P: Ports>(
             reason: &body.reason,
             code: Some(&body.code),
             inputs: parts.iter().map(|part| u8::from(*part)).collect(),
+            reverses: None,
         },
         |scope| async move {
             let ActionScope {
@@ -1360,6 +1515,7 @@ pub(super) async fn delete_account<S: AccountStore, M: EmailSender, P: Ports>(
             reason: &reason,
             code: Some(&body.code),
             inputs: requested_on.clone().into_bytes(),
+            reverses: None,
         },
         |scope| async move {
             // A retry never closes an account the holder reopened after the first attempt: an
@@ -1381,7 +1537,7 @@ pub(super) async fn delete_account<S: AccountStore, M: EmailSender, P: Ports>(
             Ok(
                 match state_ref
                     .service
-                    .staff_close(scope.target, scope.by)
+                    .staff_close(scope.target, scope.operation, scope.by)
                     .await?
                 {
                     df_customer::CloseOutcome::Closed { .. }
@@ -1419,25 +1575,28 @@ pub(super) async fn restore_account<S: AccountStore, M: EmailSender, P: Ports>(
             reason: &reason,
             code: Some(&body.code),
             inputs: requested_on.clone().into_bytes(),
+            reverses: None,
         },
         |scope| async move {
-            Ok(match service.staff_reopen(scope.target, scope.by).await {
-                Ok(true) => Effect::Applied(ActionOutcome::Done),
-                // A retry of an admitted restore that finds the account open applied the first
-                // time; a closed or still-closing account was never restored.
-                Ok(false)
-                    if scope.is_retry
-                        && status_now(state_ref, scope.target).await?
-                            == Some(df_customer::AccountStatus::Active) =>
-                {
-                    Effect::Applied(ActionOutcome::Done)
-                }
-                Ok(false) => Effect::Refused(refused(Refusal::AccountNotClosing)),
-                Err(ServiceError::Suspended) => {
-                    Effect::Refused(refused(Refusal::StaffUnsuspendFirst))
-                }
-                Err(error) => return Err(error),
-            })
+            Ok(
+                match service.staff_reopen(scope.target, scope.by, None).await {
+                    Ok(true) => Effect::Applied(ActionOutcome::Done),
+                    // A retry of an admitted restore that finds the account open applied the first
+                    // time; a closed or still-closing account was never restored.
+                    Ok(false)
+                        if scope.is_retry
+                            && status_now(state_ref, scope.target).await?
+                                == Some(df_customer::AccountStatus::Active) =>
+                    {
+                        Effect::Applied(ActionOutcome::Done)
+                    }
+                    Ok(false) => Effect::Refused(refused(Refusal::AccountNotClosing)),
+                    Err(ServiceError::Suspended) => {
+                        Effect::Refused(refused(Refusal::StaffUnsuspendFirst))
+                    }
+                    Err(error) => return Err(error),
+                },
+            )
         },
     )
     .await
@@ -1464,6 +1623,7 @@ pub(super) async fn delete_child_account<S: AccountStore, M: EmailSender, P: Por
             reason: &body.reason,
             code: Some(&body.code),
             inputs: Vec::new(),
+            reverses: None,
         },
         |scope| async move {
             // A retry that finds the data gone: the first attempt deleted it.
@@ -1523,6 +1683,7 @@ pub(super) async fn clear_signup_flag<S: AccountStore, M: EmailSender, P: Ports>
             reason: &body.reason,
             code: Some(&body.code),
             inputs: Vec::new(),
+            reverses: None,
         },
         |scope| async move {
             Ok(
