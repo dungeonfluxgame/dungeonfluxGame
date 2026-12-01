@@ -165,7 +165,8 @@ sign out everywhere and reset; single-session revoke and portrait hold under the
 **B**: reset profile; delete with the retention re-check; restore; child deletion; tombstone and the
 sign-up flag.
 **C**: reverse. **Unstick a table**: its own note (a new operator placement port; today's ports take a
-member actor and cannot end a session in play).
+member actor and cannot end a session in play): `planning/live-tables.md`, phase **D** (live tables: see,
+restart, stop and close running tables).
 
 ## 10. Acceptance
 
