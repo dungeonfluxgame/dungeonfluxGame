@@ -20,18 +20,21 @@ pub(super) fn hidden(name: &'static str, value: &str) -> Node {
         .into()
 }
 
-pub(super) fn form(model: &Model, intent: &str) -> Element {
+pub(super) fn form(model: &Model, intent: &str, lang: crate::copy::Lang) -> Element {
     el("form")
         .class("form google-form")
         .attr("method", "post")
         .attr("action", "/app/api/oauth/google/start")
         .attr("data-df-oauth", "google")
-        .attr("aria-label", "Continue with Google")
+        .attr(
+            "aria-label",
+            crate::copy::shell::CONTINUE_WITH_GOOGLE.get(lang),
+        )
         .child(hidden("csrf", model.csrf()))
         .child(hidden("intent", intent))
 }
 
-pub(super) fn button(disabled: bool) -> Node {
+pub(super) fn button(disabled: bool, lang: crate::copy::Lang) -> Node {
     el("button")
         .class("google-button")
         .attr("type", "submit")
@@ -44,15 +47,15 @@ pub(super) fn button(disabled: bool) -> Node {
                 .attr("height", "18")
                 .attr("aria-hidden", "true"),
         )
-        .child(el("span").text("Continue with Google"))
+        .child(el("span").text(crate::copy::shell::CONTINUE_WITH_GOOGLE.get(lang)))
         .into()
 }
 
-pub(super) fn password(id: &str) -> Node {
+pub(super) fn password(id: &str, lang: crate::copy::Lang) -> Node {
     el("label")
         .class("field")
         .attr("for", id)
-        .text("Your current password")
+        .text(crate::copy::shell::YOUR_CURRENT_PASSWORD.get(lang))
         .child(
             el("input")
                 .attr("id", id)

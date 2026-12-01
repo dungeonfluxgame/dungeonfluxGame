@@ -1,6 +1,6 @@
 //! Play history and generated assets.
 
-use super::{inline_problem, plural};
+use super::inline_problem;
 use crate::view::{ButtonKind, button, launcher_link, page_wide, remote, toggle_button};
 use crate::{
     copy, money,
@@ -10,16 +10,20 @@ use crate::{
     wire::{AssetHoldState, AssetKind, AssetRow, PlaySessionRow},
 };
 
-pub(in crate::view) fn play_sessions(screen: &PlaySessionsScreen, model: &Model) -> Node {
+pub(in crate::view) fn play_sessions(
+    screen: &PlaySessionsScreen,
+    model: &Model,
+    lang: crate::copy::Lang,
+) -> Node {
     let offset = model.offset_east_minutes;
     page_wide(
-        copy::PLAY_HISTORY_TITLE,
-        Some("Every table session you took part in, newest first."),
+        copy::shell::PLAY_HISTORY.get(lang),
+        Some(copy::history::PLAY_HISTORY_LEDE.get(lang)),
     )
     .child(remote(
         &screen.sessions,
-        "Loading your play history",
-        |rows| sessions_content(screen, rows, offset, model),
+        copy::history::LOADING_PLAY_HISTORY.get(lang),
+        |rows| sessions_content(screen, rows, offset, model, lang),
     ))
     .into()
 }
@@ -29,14 +33,15 @@ fn sessions_content(
     rows: &[PlaySessionRow],
     offset: i32,
     model: &Model,
+    lang: copy::Lang,
 ) -> Node {
     if rows.is_empty() {
         return el("div")
             .class("empty")
-            .child(el("p").text("You have not played a session yet."))
+            .child(el("p").text(copy::history::NOT_PLAYED_YET.get(lang)))
             .child(launcher_link(
-                "Play now",
-                "Play now (opens the game launcher in a new tab)",
+                copy::shell::PLAY_NOW.get(lang),
+                copy::shell::PLAY_NOW_ARIA.get(lang),
                 None,
                 model,
                 "btn btn-gilt",
@@ -46,11 +51,11 @@ fn sessions_content(
     let list = el("ul")
         .class("rows history-rows")
         .children(rows.iter().map(|row| {
-            let started = money::date_time(row.started_at_ms, offset);
+            let started = money::date_time_in(lang, row.started_at_ms, offset);
             let when = if row.ended_at_ms.is_some() {
                 started.clone()
             } else {
-                format!("{started}, still playing")
+                copy::history::still_playing(lang, &started)
             };
             let mut item = el("li").child(
                 el("div")
@@ -60,12 +65,17 @@ fn sessions_content(
                             .class("row-title")
                             .text(row.campaign_name.clone()),
                     )
-                    .child(el("span").class("row-meta").text(format!(
-                        "{when}. {} played. {}. {} spent.",
-                        money::duration(row.duration_seconds),
-                        plural(row.players, "player"),
-                        money::charge(row.spent_micro_dollars)
-                    ))),
+                    .child(
+                        el("span")
+                            .class("row-meta")
+                            .text(copy::history::session_meta(
+                                lang,
+                                &when,
+                                &money::duration(row.duration_seconds),
+                                &copy::shell::players(lang, row.players),
+                                &money::charge(row.spent_micro_dollars),
+                            )),
+                    ),
             );
             if row.ended_at_ms.is_some() {
                 item = item.child(
@@ -75,10 +85,14 @@ fn sessions_content(
                             .attr("href", share_route(row).path())
                             .attr(
                                 "aria-label",
-                                format!("Share session: {}, {started}", row.campaign_name),
+                                copy::history::share_session_name(
+                                    lang,
+                                    &row.campaign_name,
+                                    &started,
+                                ),
                             )
                             .on_click(Intent::Go(share_route(row)))
-                            .text("Share session"),
+                            .text(copy::history::SHARE_SESSION.get(lang)),
                     ),
                 );
             }
@@ -90,9 +104,10 @@ fn sessions_content(
     }
     if screen.next_cursor.is_some() {
         content = content.child(more_button(
+            lang,
             &screen.more,
-            "Loading older sessions",
-            "Show older",
+            copy::history::LOADING_OLDER_SESSIONS.get(lang),
+            copy::history::SHOW_OLDER.get(lang),
             Intent::LoadOlderPlaySessions,
         ));
     }
@@ -106,7 +121,13 @@ fn share_route(row: &PlaySessionRow) -> Route {
 }
 
 /// The button under a list that loads the next page; after a refusal it says it will try again.
-fn more_button(more: &Submit, sending_label: &str, label: &str, intent: Intent) -> Node {
+fn more_button(
+    lang: copy::Lang,
+    more: &Submit,
+    sending_label: &str,
+    label: &str,
+    intent: Intent,
+) -> Node {
     let is_sending = more.is_sending();
     el("div")
         .class("actions")
@@ -114,7 +135,7 @@ fn more_button(more: &Submit, sending_label: &str, label: &str, intent: Intent) 
             if is_sending {
                 sending_label
             } else if matches!(more, Submit::Refused(_)) {
-                "Try again"
+                copy::shell::TRY_AGAIN.get(lang)
             } else {
                 label
             },
@@ -125,29 +146,47 @@ fn more_button(more: &Submit, sending_label: &str, label: &str, intent: Intent) 
         .into()
 }
 
-pub(in crate::view) fn assets(screen: &AssetsScreen, offset: i32) -> Node {
+pub(in crate::view) fn assets(screen: &AssetsScreen, offset: i32, lang: crate::copy::Lang) -> Node {
     page_wide(
-        "Assets",
-        Some("Pictures, music and video made for your tables."),
+        copy::shell::ASSETS.get(lang),
+        Some(copy::history::ASSETS_LEDE.get(lang)),
     )
     .child(
         el("div")
             .class("chips")
             .attr("role", "group")
-            .attr("aria-label", "Show kinds of media")
-            .child(filter_chip(screen, "All kinds", None))
-            .child(filter_chip(screen, "Portraits", Some(AssetKind::Portrait)))
+            .attr("aria-label", copy::history::SHOW_KINDS_OF_MEDIA.get(lang))
             .child(filter_chip(
                 screen,
-                "Scene pictures",
+                copy::history::ALL_KINDS.get(lang),
+                None,
+            ))
+            .child(filter_chip(
+                screen,
+                copy::history::PORTRAITS.get(lang),
+                Some(AssetKind::Portrait),
+            ))
+            .child(filter_chip(
+                screen,
+                copy::history::SCENE_PICTURES.get(lang),
                 Some(AssetKind::Scene),
             ))
-            .child(filter_chip(screen, "Music", Some(AssetKind::Music)))
-            .child(filter_chip(screen, "Video", Some(AssetKind::Video))),
+            .child(filter_chip(
+                screen,
+                copy::history::MUSIC_FILTER.get(lang),
+                Some(AssetKind::Music),
+            ))
+            .child(filter_chip(
+                screen,
+                copy::history::VIDEO_FILTER.get(lang),
+                Some(AssetKind::Video),
+            )),
     )
-    .child(remote(&screen.assets, "Loading your assets", |rows| {
-        assets_content(screen, rows, offset)
-    }))
+    .child(remote(
+        &screen.assets,
+        copy::history::LOADING_ASSETS.get(lang),
+        |rows| assets_content(screen, rows, offset, lang),
+    ))
     .into()
 }
 
@@ -155,28 +194,29 @@ fn filter_chip(screen: &AssetsScreen, label: &str, kind: Option<AssetKind>) -> N
     toggle_button(label, Intent::SetAssetKind(kind), screen.kind == kind)
 }
 
-fn assets_content(screen: &AssetsScreen, rows: &[AssetRow], offset: i32) -> Node {
+fn assets_content(screen: &AssetsScreen, rows: &[AssetRow], offset: i32, lang: copy::Lang) -> Node {
     if rows.is_empty() {
-        return empty_assets(screen.kind);
+        return empty_assets(screen.kind, lang);
     }
     let mut content = el("div").child(
         el("p")
             .class("fine asset-count")
-            .text(format!("{} assets in total.", screen.total)),
+            .text(copy::history::assets_in_total(lang, screen.total)),
     );
     content = content.child(
         el("ul")
             .class("asset-grid")
-            .children(rows.iter().map(|row| asset_row(row, offset))),
+            .children(rows.iter().map(|row| asset_row(row, offset, lang))),
     );
     if let Submit::Refused(error) = screen.more {
         content = content.child(inline_problem(error));
     }
     if screen.next_cursor.is_some() {
         content = content.child(more_button(
+            lang,
             &screen.more,
-            "Loading more assets",
-            "Show more",
+            copy::history::LOADING_MORE_ASSETS.get(lang),
+            copy::history::SHOW_MORE.get(lang),
             Intent::LoadOlderAssets,
         ));
     }
@@ -184,18 +224,18 @@ fn assets_content(screen: &AssetsScreen, rows: &[AssetRow], offset: i32) -> Node
 }
 
 /// First use and a chosen kind with nothing in it are different: only the second can be cleared.
-fn empty_assets(kind: Option<AssetKind>) -> Node {
+fn empty_assets(kind: Option<AssetKind>, lang: copy::Lang) -> Node {
     let Some(kind) = kind else {
-        return el("p").class("empty").text(copy::NO_ASSETS_YET).into();
+        return el("p")
+            .class("empty")
+            .text(copy::history::NO_ASSETS_YET.get(lang))
+            .into();
     };
     el("div")
         .class("empty")
-        .child(el("p").text(format!(
-            "You have no {} yet.",
-            copy::asset_kind_plural(kind)
-        )))
+        .child(el("p").text(copy::history::no_assets_of_kind(lang, kind)))
         .child(button(
-            "Show all kinds",
+            copy::history::SHOW_ALL_KINDS.get(lang),
             Some(Intent::SetAssetKind(None)),
             ButtonKind::Secondary,
             false,
@@ -203,7 +243,7 @@ fn empty_assets(kind: Option<AssetKind>) -> Node {
         .into()
 }
 
-fn asset_row(row: &AssetRow, offset: i32) -> Node {
+fn asset_row(row: &AssetRow, offset: i32, lang: copy::Lang) -> Node {
     let mut tile = el("span")
         .class(asset_tile_class(row.kind))
         .attr("aria-hidden", "true");
@@ -217,46 +257,51 @@ fn asset_row(row: &AssetRow, offset: i32) -> Node {
                 .attr("alt", ""),
         );
     }
-    let campaign = row.campaign_name.as_deref().unwrap_or("No campaign");
-    let made = money::date_time(row.created_at_ms, offset);
-    let mut title = el("span")
-        .class("asset-title")
-        .text(copy::asset_kind_name(row.kind));
+    let campaign = row
+        .campaign_name
+        .as_deref()
+        .unwrap_or(copy::history::NO_CAMPAIGN.get(lang));
+    let made = money::date_time_in(lang, row.created_at_ms, offset);
+    let kind_name = copy::history::asset_kind_name(lang, row.kind);
+    let mut title = el("span").class("asset-title").text(kind_name);
     if row.hold_state != AssetHoldState::Ready {
         title = title.text(" ").child(
             el("span")
                 .class("pill pill-warn")
-                .text(copy::asset_hold_name(row.hold_state)),
+                .text(copy::history::asset_hold_name(lang, row.hold_state)),
         );
     }
     let mut item = el("li").class("asset-item").child(tile).child(
         el("div")
             .class("asset-main")
             .child(title)
-            .child(el("span").class("asset-meta").text(format!(
-                "{campaign}. Made {made}. {}.",
-                money::file_size(row.size_bytes)
-            ))),
+            .child(
+                el("span")
+                    .class("asset-meta")
+                    .text(copy::history::asset_meta(
+                        lang,
+                        campaign,
+                        &made,
+                        &money::file_size(lang, row.size_bytes),
+                    )),
+            ),
     );
     // A ready asset opens in the browser's own viewer or player, in a new tab.
     if let (AssetHoldState::Ready, Some(url)) = (row.hold_state, &row.media_url) {
-        let (verb, class) = match row.kind {
-            AssetKind::Portrait | AssetKind::Scene => ("View", "btn btn-outline btn-small"),
-            AssetKind::Music | AssetKind::Video => ("Play", "btn btn-outline btn-small"),
+        let verb = match row.kind {
+            AssetKind::Portrait | AssetKind::Scene => copy::history::VIEW.get(lang),
+            AssetKind::Music | AssetKind::Video => copy::history::PLAY.get(lang),
         };
         item = item.child(
             el("div").class("asset-actions").child(
                 el("a")
-                    .class(class)
+                    .class("btn btn-outline btn-small")
                     .attr("href", url.clone())
                     .attr("target", "_blank")
                     .attr("rel", "noopener")
                     .attr(
                         "aria-label",
-                        format!(
-                            "{verb} {} from {campaign}, made {made}",
-                            copy::asset_kind_name(row.kind)
-                        ),
+                        copy::history::asset_action_name(lang, verb, kind_name, campaign, &made),
                     )
                     .text(verb),
             ),

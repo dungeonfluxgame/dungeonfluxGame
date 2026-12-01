@@ -475,23 +475,33 @@ fn only_the_translated_screens_carry_the_chosen_language_and_the_rest_say_englis
     assert!(text.contains("Crea una cuenta gratis"), "{text}");
     assert!(!text.contains("Skip to content"));
 
-    // After sign-in the site is English whatever was chosen, and `<html lang>` says so.
+    // The customer pages after sign-in follow the chosen language too.
     let mut signed_in = opened(Route::Dashboard, true, false);
     let effects = signed_in.update(Msg::LanguageChosen(Lang::Es));
     assert!(
-        effects.contains(&Effect::SetLanguage(Lang::En)),
+        effects.contains(&Effect::SetLanguage(Lang::Es)),
         "{effects:?}"
     );
     let effects = signed_in.update(Msg::Intent(crate::state::Intent::Go(Route::Assets)));
     assert!(
+        effects.contains(&Effect::SetLanguage(Lang::Es)),
+        "{effects:?}"
+    );
+    assert!(
+        view(&signed_in)
+            .text_content()
+            .contains("Saltar al contenido")
+    );
+
+    // The operator console is English whatever was chosen, and `<html lang>` says so.
+    let mut operator = opened(Route::Admin(AdminRoute::Summary), true, true);
+    let effects = operator.update(Msg::LanguageChosen(Lang::Es));
+    assert!(
         effects.contains(&Effect::SetLanguage(Lang::En)),
         "{effects:?}"
     );
-    assert_eq!(
-        page_language(&signed_in.screen, signed_in.language),
-        Lang::En
-    );
-    assert!(view(&signed_in).text_content().contains("Skip to content"));
+    assert_eq!(page_language(&operator.screen, operator.language), Lang::En);
+    assert!(view(&operator).text_content().contains("Skip to content"));
 }
 
 #[test]

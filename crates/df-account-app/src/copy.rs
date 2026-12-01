@@ -2,7 +2,38 @@
 //! UX clarity bar). One table per closed set, so a new error code or refusal cannot ship silent.
 
 mod auth_locale;
+pub mod campaign;
+pub mod credit;
+pub mod dashboard;
+pub mod history;
+pub mod join;
+pub mod launcher;
+pub mod settings;
+pub mod shell;
 pub use auth_locale::{AuthText, auth, sent_to};
+
+/// One line of copy in `[English, Spanish, German, French]` (`Lang` order); English is the
+/// source (`planning/i18n-account-app.md`). Made with `Tr::new` in a `const`, so a missing or
+/// empty translation is a build error, never a runtime fallback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Tr([&'static str; 4]);
+
+impl Tr {
+    /// Refuses (at compile time, in a `const`) a line with an empty translation.
+    pub const fn new(lines: [&'static str; 4]) -> Self {
+        let mut index = 0;
+        while index < lines.len() {
+            assert!(!lines[index].is_empty(), "a translation is empty");
+            index += 1;
+        }
+        Self(lines)
+    }
+
+    /// The line in `lang`.
+    pub const fn get(self, lang: Lang) -> &'static str {
+        self.0[lang.index()]
+    }
+}
 
 /// The language of the sign-in screens: the public site's, chosen by `?lang=` on the address and
 /// kept for the browser session. English is the source and the default.
@@ -20,6 +51,19 @@ pub enum Lang {
 }
 
 impl Lang {
+    /// Every language the app speaks, in table order.
+    pub const ALL: [Self; 4] = [Self::En, Self::Es, Self::De, Self::Fr];
+
+    /// The language's name in itself, for the language picker.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::En => "English",
+            Self::Es => "Español",
+            Self::De => "Deutsch",
+            Self::Fr => "Français",
+        }
+    }
+
     /// Position in a `[English, Spanish, German, French]` table.
     pub const fn index(self) -> usize {
         match self {
@@ -62,32 +106,30 @@ impl Lang {
 use crate::{
     state::{AdminScreen, Field, Model, Screen},
     wire::{
-        ApiError, AuditAction, CheckoutStatus, DeviceKind, DisputeStatus, ErrorCode, LedgerKind,
-        LineStatus, OperatorCapability, PacePreset, ProviderHealth, Quantity, ReconciliationKind,
-        Refusal, ReviewFlag, StatementCategory,
+        ApiError, AuditAction, DeviceKind, DisputeStatus, ErrorCode, LedgerKind, LineStatus,
+        OperatorCapability, PacePreset, ProviderHealth, ReconciliationKind, Refusal, ReviewFlag,
+        StatementCategory,
     },
-    wire_campaign::{
-        CampaignRole, PlacementFailureKey, Reason, StartBlocker, StartReasonKey, StartStage,
-    },
+    wire_campaign::Reason,
 };
 
-/// Whether a screen is one of the translated ones (sign-in, sign-up, verification, reset and
-/// signed-out). Everything after sign-in is English.
+/// Whether a screen is translated (`planning/i18n-account-app.md`): every screen a customer
+/// sees, from sign-in to the game launcher. The landing page belongs to the public site, and the
+/// developer tokens, staff and operator screens are English for now; they say so with
+/// `<html lang="en">`.
 pub const fn is_localized(screen: &Screen) -> bool {
-    matches!(
+    !matches!(
         screen,
-        Screen::SignUp(_)
-            | Screen::SignIn(_)
-            | Screen::VerifyPending(_)
-            | Screen::VerifyConfirm(_)
-            | Screen::Forgot(_)
-            | Screen::Reset(_)
-            | Screen::SignedOut
+        Screen::Landing
+            | Screen::Integration(_)
+            | Screen::Admin(_)
+            | Screen::SecondStep(_)
+            | Screen::StaffEnrol(_)
     )
 }
 
-/// The language the page is in right now: the chosen one on a translated screen, English on every
-/// other (the signed-in site is not translated, and `<html lang>` must say so).
+/// The language the page is in right now: the chosen one on a translated screen, English on
+/// every other, so `<html lang>` always tells the truth.
 pub fn page_language(screen: &Screen, chosen: Lang) -> Lang {
     if is_localized(screen) {
         chosen
@@ -377,50 +419,40 @@ pub fn title(screen: &Screen) -> String {
     title_in(screen, Lang::En)
 }
 
-/// The browser tab title in the language of the page (the translated screens only).
+/// The browser tab title in the language of the page.
 pub fn title_in(screen: &Screen, lang: Lang) -> String {
-    let translated = match screen {
-        Screen::SignUp(_) => Some(AuthText::SignUpTitle),
-        Screen::SignIn(_) => Some(AuthText::SignIn),
-        Screen::VerifyPending(_) => Some(AuthText::CheckEmail),
-        Screen::VerifyConfirm(_) => Some(AuthText::VerifyTitle),
-        Screen::Forgot(_) => Some(AuthText::ResetTitle),
-        Screen::Reset(_) => Some(AuthText::ChoosePasswordTitle),
-        Screen::SignedOut => Some(AuthText::SignedOutTitle),
-        _ => None,
-    };
-    if let Some(text) = translated {
-        return format!("{} | DungeonFlux", auth(lang, text));
-    }
+    // A screen not translated yet keeps its English title, like its page.
+    let lang = page_language(screen, lang);
     let name = match screen {
+        Screen::SignUp(_) => auth(lang, AuthText::SignUpTitle),
+        Screen::SignIn(_) => auth(lang, AuthText::SignIn),
+        Screen::VerifyPending(_) => auth(lang, AuthText::CheckEmail),
+        Screen::VerifyConfirm(_) => auth(lang, AuthText::VerifyTitle),
+        Screen::Forgot(_) => auth(lang, AuthText::ResetTitle),
+        Screen::Reset(_) => auth(lang, AuthText::ChoosePasswordTitle),
+        Screen::SignedOut => auth(lang, AuthText::SignedOutTitle),
+        Screen::Booting => shell::LOADING.get(lang),
+        Screen::BootFailed(_) => shell::CANNOT_REACH.get(lang),
+        Screen::Dashboard(_) => shell::YOUR_TABLES.get(lang),
+        Screen::AddCredit(_) => shell::ADD_CREDIT.get(lang),
+        Screen::CreditReturn(_) => shell::PAYMENT_STATUS.get(lang),
+        Screen::Funding(_) => shell::SPENDING_LIMITS.get(lang),
+        Screen::Statements(_) => shell::CREDIT.get(lang),
+        Screen::PlaySessions(_) => shell::PLAY_HISTORY.get(lang),
+        Screen::Assets(_) => shell::ASSETS.get(lang),
+        Screen::Settings(_) => shell::ACCOUNT.get(lang),
+        Screen::Campaign(_) => shell::CAMPAIGN.get(lang),
+        Screen::Lobby(_) => shell::LOBBY.get(lang),
+        Screen::Play(_) | Screen::LauncherNew(_) => shell::GAME_LAUNCHER.get(lang),
+        Screen::Join(_) => shell::JOIN_TABLE.get(lang),
+        Screen::NotPermitted => shell::NOT_AVAILABLE.get(lang),
+        Screen::NotFound => shell::PAGE_NOT_FOUND.get(lang),
+        // English for now: the landing page is the public site's, the rest are internal.
         Screen::Integration(_) => "Integrations",
-        Screen::Booting => "Loading",
-        Screen::BootFailed(_) => "Cannot reach DungeonFlux",
         Screen::Landing => "Get $10 of free play",
-        Screen::SignUp(_) => "Create your account",
-        Screen::SignIn(_) => "Sign in",
-        Screen::VerifyPending(_) => "Check your email",
-        Screen::VerifyConfirm(_) => "Verify your email",
-        Screen::Forgot(_) => "Reset your password",
-        Screen::Reset(_) => "Choose a new password",
-        Screen::SignedOut => "Signed out",
-        Screen::Dashboard(_) => "Your tables",
-        Screen::AddCredit(_) => "Add credit",
-        Screen::CreditReturn(_) => "Payment status",
-        Screen::Funding(_) => SPENDING_LIMITS_TITLE,
-        Screen::Statements(_) => "Credit",
-        Screen::PlaySessions(_) => PLAY_HISTORY_TITLE,
-        Screen::Assets(_) => "Assets",
-        Screen::Settings(_) => ACCOUNT_TITLE,
-        Screen::Campaign(_) => "Campaign",
-        Screen::Lobby(_) => "Lobby",
-        Screen::Play(_) | Screen::LauncherNew(_) => "Game launcher",
-        Screen::Join(_) => "Join a table",
         Screen::Admin(_) => "Operator console",
-        Screen::NotPermitted => "Not available",
         Screen::SecondStep(_) => "Staff sign-in",
         Screen::StaffEnrol(_) => "Set up two-step sign-in",
-        Screen::NotFound => "Page not found",
     };
     format!("{name} | DungeonFlux")
 }
@@ -441,25 +473,6 @@ pub const fn preset_name(preset: PacePreset) -> &'static str {
         PacePreset::Immersive => "Immersive",
         PacePreset::Cinematic => "Cinematic",
         PacePreset::Custom => "Custom",
-    }
-}
-
-/// What a preset buys (plan 4.3), in the customer's words.
-pub const fn preset_description(preset: PacePreset) -> &'static str {
-    match preset {
-        PacePreset::Story => "Narration and text first, with art the table already has. No video.",
-        PacePreset::Immersive => "Spoken voices and new scene pictures from time to time.",
-        PacePreset::Cinematic => "More frequent new pictures. Video always asks first.",
-        PacePreset::Custom => "You set the most the table may spend in an hour.",
-    }
-}
-
-pub const fn role_name(role: CampaignRole) -> &'static str {
-    match role {
-        CampaignRole::Host => "Host",
-        CampaignRole::CoHost => "Co-host",
-        CampaignRole::Player => "Player",
-        CampaignRole::Contributor => "Contributor",
     }
 }
 
@@ -530,59 +543,6 @@ pub const fn reason_problem(reason: Reason) -> Problem {
     Problem { what, fix }
 }
 
-/// What a customer is told when the table did not start.
-pub const fn table_failure(cause: PlacementFailureKey) -> &'static str {
-    match cause {
-        PlacementFailureKey::Capacity => "Every table is busy right now.",
-        PlacementFailureKey::NotFunded => "There is not enough credit to open a table.",
-        PlacementFailureKey::ProviderKeyMissing => {
-            "The game service is not ready. Please try again in a little while."
-        }
-        PlacementFailureKey::ReleaseProblem => "This adventure cannot start right now.",
-        PlacementFailureKey::StoreFault | PlacementFailureKey::StoreUnavailable => {
-            "The saved game could not be opened safely."
-        }
-        PlacementFailureKey::Unavailable => "Something went wrong starting the table.",
-    }
-}
-
-/// The step a starting table is in, in the customer's words.
-pub const fn start_stage(stage: StartStage) -> &'static str {
-    match stage {
-        StartStage::Placing => "Finding a place",
-        StartStage::Booting => "Starting the game",
-        StartStage::OpeningLobby => "Opening the lobby",
-        StartStage::PublishingRoute => "Connecting the screen",
-    }
-}
-
-/// Why the story could not start yet.
-pub const fn start_reason(reason: StartReasonKey) -> &'static str {
-    match reason {
-        StartReasonKey::NoAdventure => "No adventure is chosen.",
-        StartReasonKey::PackInvalid => "The adventure could not be read.",
-        StartReasonKey::HeroNotReady => "A hero is not ready.",
-        StartReasonKey::OpeningNotReady => "The opening scene is not ready.",
-        StartReasonKey::ProviderUnavailable => "The story service is busy.",
-        StartReasonKey::StoreUnavailable => "The saved game is not available.",
-        StartReasonKey::PreparedStale => "Something changed; the host can try again.",
-        StartReasonKey::AuthorityChanged => "The host changed; the new host can start.",
-        StartReasonKey::NotFunded => "There is not enough credit.",
-        StartReasonKey::FundingBusy => "Credit is being updated; try again in a moment.",
-        StartReasonKey::TableClosing => "The table is closing.",
-        StartReasonKey::PartyChanged => "The party changed; the host can try again.",
-    }
-}
-
-pub const fn start_blocker(blocker: StartBlocker) -> &'static str {
-    match blocker {
-        StartBlocker::NoSeatedMembers => "Nobody has taken a seat yet.",
-        StartBlocker::FundingNotReady => "The table's funding is not ready yet.",
-        StartBlocker::SessionNotInLobby => "This session is no longer in the lobby.",
-        StartBlocker::CampaignArchived => "This campaign is archived.",
-    }
-}
-
 pub const fn device_name(device: DeviceKind) -> &'static str {
     match device {
         DeviceKind::Phone => "Phone",
@@ -607,18 +567,6 @@ pub const fn category_name(category: StatementCategory) -> &'static str {
     }
 }
 
-pub fn quantity(quantity: Quantity) -> Option<String> {
-    match quantity {
-        Quantity::None => None,
-        Quantity::Seconds { seconds } => Some(crate::money::duration(seconds)),
-        Quantity::AudioTenthsOfMinute { tenths } => {
-            Some(format!("{}.{} audio minutes", tenths / 10, tenths % 10))
-        }
-        Quantity::Images { count: 1 } => Some("1 picture".to_owned()),
-        Quantity::Images { count } => Some(format!("{count} pictures")),
-    }
-}
-
 pub const fn line_status(status: LineStatus) -> &'static str {
     match status {
         LineStatus::Settled => "Final",
@@ -634,42 +582,6 @@ pub const CHECKOUT_REFERENCE_NOT_KEPT: Problem = Problem {
     what: "Your browser would not keep a reference to this payment.",
     fix: "Stay on this tab until the payment page opens. If you leave or reload, check your payment history before paying again so nothing is charged twice.",
 };
-
-/// Said under a paid checkout when a refund or a lost dispute took part of the credit back.
-pub fn checkout_partly_taken_back(taken_cents: u32, amount_cents: u32) -> String {
-    format!(
-        "{} of this payment was refunded or taken back by your card company or PayPal; {} of the credit remains.",
-        crate::money::cents(u64::from(taken_cents)),
-        crate::money::cents(u64::from(amount_cents.saturating_sub(taken_cents))),
-    )
-}
-
-pub const fn checkout_status(status: CheckoutStatus) -> Problem {
-    let (what, fix) = match status {
-        CheckoutStatus::Pending => (
-            "We're confirming your payment.",
-            "This usually takes a few seconds. You can leave this page; the credit appears once.",
-        ),
-        CheckoutStatus::Paid => ("Your credit has been added.", ""),
-        CheckoutStatus::OnHold => (
-            "Your credit is on hold while this payment is under review.",
-            "The review is by your card company or PayPal. You cannot spend the credit until it ends; if it goes your way it is released.",
-        ),
-        CheckoutStatus::Failed => (
-            "The payment was not completed, or it was taken back by your card company.",
-            "If your card shows a charge for this, contact support; this page cannot promise a refund. You can try again.",
-        ),
-        CheckoutStatus::Cancelled => (
-            "You cancelled the payment. Nothing has been charged.",
-            "Choose an amount again whenever you are ready.",
-        ),
-        CheckoutStatus::Expired => (
-            "The payment page timed out. Nothing was charged.",
-            "Start again from Add credit.",
-        ),
-    };
-    Problem { what, fix }
-}
 
 /// Under the staff set-up form.
 pub const STAFF_SECRET_NOTE: &str = concat!(
@@ -785,67 +697,3 @@ pub const fn asset_hold_name(state: crate::wire::AssetHoldState) -> &'static str
         crate::wire::AssetHoldState::Retained => "Kept for retention",
     }
 }
-
-/// The account page heading and tab title (the one page for profile, sign-in and security).
-pub const ACCOUNT_TITLE: &str = "Account";
-
-pub const DEVELOPER_TOKENS_INTRO: &str =
-    "Tokens let your own tools and integrations act for your account.";
-
-pub const CONTINUE_CAMPAIGN: &str = "Continue your campaign";
-pub const START_PLAYING: &str = "Start playing";
-pub const START_PLAYING_LEDE: &str =
-    "Pick an adventure below, press Play now, or join a friend's table with a room code.";
-pub const ADVENTURE_DISCLOSURE: &str =
-    "Each adventure opens a table. No credit is used until you approve the table's price.";
-pub const PLAY_NOW_EXPLAINED: &str = "Play now opens a table. Its price, spending limit and pace are shown first, and credit is used only after you approve them.";
-pub const NO_CAMPAIGNS_YET: &str =
-    "Your campaigns will appear here once you start or join a table.";
-
-pub const CREDIT_LEDE: &str = "Every charge and credit on your account, newest first.";
-pub const NO_STATEMENT_MATCHES: &str = "Nothing matches these filters.";
-pub const CSV_LOADED_ROWS_ONLY: &str =
-    "The file holds only the rows loaded above; press Show older first to include earlier ones.";
-
-pub const fn range_error(error: crate::state::RangeError) -> &'static str {
-    match error {
-        crate::state::RangeError::FromNotADate => "Choose a real date for From.",
-        crate::state::RangeError::ToNotADate => "Choose a real date for To.",
-        crate::state::RangeError::Reversed => "The From date must not be after the To date.",
-    }
-}
-
-pub const GOOGLE_FIRST: &str =
-    "Confirm with Google first (the Sign-in methods panel has the button), then come back here.";
-
-/// The play history page heading, tab title and navigation label: one name everywhere.
-pub const PLAY_HISTORY_TITLE: &str = "Play history";
-pub const NO_ASSETS_YET: &str =
-    "Nothing has been made yet. Pictures, music and video from your tables will appear here.";
-/// The spending-limits page: its heading and its tab in the Credit section.
-pub const SPENDING_LIMITS_TITLE: &str = "Spending limits";
-
-pub const fn asset_kind_plural(kind: crate::wire::AssetKind) -> &'static str {
-    match kind {
-        crate::wire::AssetKind::Portrait => "portraits",
-        crate::wire::AssetKind::Scene => "scene pictures",
-        crate::wire::AssetKind::Music => "music tracks",
-        crate::wire::AssetKind::Video => "videos",
-    }
-}
-
-pub const EXPORT_NOT_REQUESTED: &str = "No download requested yet.";
-pub const EXPORT_PREPARING: &str =
-    "We're preparing your download. This page checks by itself; you can stay here or come back.";
-/// Said once the automatic checks have all finished (or failed): it no longer claims to check.
-pub const EXPORT_PREPARING_STOPPED: &str =
-    "We're preparing your download. This page has stopped checking; press Check again.";
-/// Said when a status check could not reach the server: the page does not claim to be checking.
-pub const EXPORT_CHECK_FAILED: &str =
-    "We couldn't check the status of your download. Press Check again.";
-pub const EXPORT_READY: &str = "Your download is ready.";
-/// Said when the browser was asked to save the file. A page cannot see whether it did.
-pub const EXPORT_DOWNLOAD_TRIGGERED: &str =
-    "Your download should start now. If it didn't, try again.";
-pub const EXPORT_DOWNLOAD_REFUSED: &str =
-    "Your browser would not start the download. Check its download settings and try again.";

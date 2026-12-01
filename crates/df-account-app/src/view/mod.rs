@@ -41,17 +41,44 @@ pub fn view(model: &Model) -> Node {
             el("main")
                 .attr("id", "main")
                 .class("main")
-                .child(notice(model))
+                .child(notice(model, lang))
                 .child(screen(model)),
+        )
+        // The picker only where the page follows it.
+        .children(copy::is_localized(&model.screen).then(|| language_footer(model, lang)))
+        .into()
+}
+
+/// The language picker at the foot of every page: each language named in its own words, and the
+/// chosen one marked current.
+fn language_footer(model: &Model, lang: copy::Lang) -> Node {
+    let options = copy::Lang::ALL.into_iter().map(|option| {
+        let is_chosen = option == model.language;
+        el("button")
+            .class("lang-option")
+            .attr("type", "button")
+            .attr("lang", option.code())
+            .attr("aria-current", if is_chosen { "true" } else { "false" })
+            .on_click(Intent::ChooseLanguage(option))
+            .text(option.name())
+            .into()
+    });
+    el("footer")
+        .class("lang-foot")
+        .child(
+            el("nav")
+                .attr("aria-label", copy::shell::LANGUAGE.get(lang))
+                .children(options),
         )
         .into()
 }
 
 fn screen(model: &Model) -> Node {
+    let lang = copy::page_language(&model.screen, model.language);
     match &model.screen {
         Screen::Integration(screen) => integration::view(screen),
-        Screen::Booting => page_loading("Opening your account"),
-        Screen::BootFailed(error) => failed_page("We could not reach DungeonFlux", *error),
+        Screen::Booting => page_loading(copy::shell::OPENING_ACCOUNT.get(lang)),
+        Screen::BootFailed(error) => failed_page(copy::shell::COULD_NOT_REACH.get(lang), *error),
         Screen::Landing => auth::landing(),
         Screen::SignUp(form) => auth::sign_up(form, model),
         Screen::SignIn(form) => auth::sign_in(form, model),
@@ -60,32 +87,32 @@ fn screen(model: &Model) -> Node {
         Screen::Forgot(form) => auth::forgot(form, model.language),
         Screen::Reset(form) => auth::reset(form, model.language),
         Screen::SignedOut => auth::signed_out(model.language),
-        Screen::Dashboard(screen) => customer::dashboard(screen, model),
-        Screen::AddCredit(form) => customer::add_credit(form),
-        Screen::CreditReturn(screen) => customer::credit_return(screen),
-        Screen::Funding(screen) => customer::funding(screen),
-        Screen::Statements(screen) => customer::statements(screen, model.offset_east_minutes),
-        Screen::PlaySessions(screen) => customer::play_sessions(screen, model),
-        Screen::Assets(screen) => customer::assets(screen, model.offset_east_minutes),
-        Screen::Settings(screen) => customer::settings(screen, model),
-        Screen::Campaign(screen) => campaign::overview(screen, model.offset_east_minutes),
-        Screen::Lobby(screen) => campaign::lobby(screen, model.offset_east_minutes),
-        Screen::Play(screen) => campaign::play(screen),
-        Screen::LauncherNew(screen) => campaign::launcher_new(screen, model),
-        Screen::Join(screen) => campaign::join(screen, model),
+        Screen::Dashboard(screen) => customer::dashboard(screen, model, lang),
+        Screen::AddCredit(form) => customer::add_credit(form, lang),
+        Screen::CreditReturn(screen) => customer::credit_return(screen, lang),
+        Screen::Funding(screen) => customer::funding(screen, lang),
+        Screen::Statements(screen) => customer::statements(screen, model.offset_east_minutes, lang),
+        Screen::PlaySessions(screen) => customer::play_sessions(screen, model, lang),
+        Screen::Assets(screen) => customer::assets(screen, model.offset_east_minutes, lang),
+        Screen::Settings(screen) => customer::settings(screen, model, lang),
+        Screen::Campaign(screen) => campaign::overview(screen, model.offset_east_minutes, lang),
+        Screen::Lobby(screen) => campaign::lobby(screen, model.offset_east_minutes, lang),
+        Screen::Play(screen) => campaign::play(screen, lang),
+        Screen::LauncherNew(screen) => campaign::launcher_new(screen, model, lang),
+        Screen::Join(screen) => campaign::join(screen, model, lang),
         Screen::Admin(screen) => admin::console(screen, model),
         Screen::NotPermitted => message_page(
-            "This page is for DungeonFlux operators",
-            "Your account does not have operator access. Your own tables and credit are on your dashboard.",
-            Some(("Go to your dashboard", Route::Dashboard)),
+            copy::shell::NOT_OPERATOR_TITLE.get(lang),
+            copy::shell::NOT_OPERATOR_TEXT.get(lang),
+            Some((copy::shell::GO_DASHBOARD.get(lang), Route::Dashboard)),
         ),
         // No sign-in can pass the per-session second factor yet (#2014): say so plainly.
         Screen::SecondStep(form) => staff::second_step(form),
         Screen::StaffEnrol(screen) => staff::staff_enrol(screen),
         Screen::NotFound => message_page(
-            "We could not find that page",
-            "The link may be old or mistyped.",
-            Some(("Go to the start", Route::Landing)),
+            copy::shell::NOT_FOUND_TITLE.get(lang),
+            copy::shell::NOT_FOUND_TEXT.get(lang),
+            Some((copy::shell::GO_START.get(lang), Route::Landing)),
         ),
     }
 }
@@ -94,20 +121,28 @@ fn top_bar(model: &Model) -> Node {
     let account = model.account();
     let lang = copy::page_language(&model.screen, model.language);
     let t = |text: copy::AuthText| copy::auth(lang, text);
-    let desktop_nav = account_nav(model, "bar-nav bar-nav-desktop");
+    let desktop_nav = account_nav(model, lang, "bar-nav bar-nav-desktop");
     let mobile_nav: Node = if let Some(account) = account {
         el("details")
             .class("bar-menu")
             .attr("data-df-key", model.route.name())
             .child(
                 el("summary")
-                    .child(el("span").class("menu-open").text("Menu"))
-                    .child(el("span").class("menu-close").text("Close")),
+                    .child(
+                        el("span")
+                            .class("menu-open")
+                            .text(copy::shell::MENU.get(lang)),
+                    )
+                    .child(
+                        el("span")
+                            .class("menu-close")
+                            .text(copy::shell::CLOSE.get(lang)),
+                    ),
             )
             .child(
                 el("div")
                     .class("bar-menu-panel")
-                    .child(account_nav(model, "bar-nav"))
+                    .child(account_nav(model, lang, "bar-nav"))
                     // On a phone the account menu is folded in here: who is signed in, then Sign out.
                     .child(
                         el("div")
@@ -118,7 +153,7 @@ fn top_bar(model: &Model) -> Node {
                                     .text(account.email.clone()),
                             )
                             .child(button(
-                                "Sign out",
+                                copy::shell::SIGN_OUT.get(lang),
                                 Some(Intent::SignOut),
                                 ButtonKind::Secondary,
                                 false,
@@ -148,7 +183,7 @@ fn top_bar(model: &Model) -> Node {
                                     .text(account.email.clone()),
                             )
                             .child(button(
-                                "Sign out",
+                                copy::shell::SIGN_OUT.get(lang),
                                 Some(Intent::SignOut),
                                 ButtonKind::Secondary,
                                 false,
@@ -165,12 +200,8 @@ fn top_bar(model: &Model) -> Node {
                 "btn btn-gilt btn-small",
             )),
     };
-    let mut header = el("header").class("bar");
-    if lang != copy::Lang::En && account.is_some() {
-        // The account menu and links are not translated: they say so to a screen reader.
-        header = header.attr("lang", "en");
-    }
-    header
+    el("header")
+        .class("bar")
         .child(
             el("div")
                 .class("bar-inner")
@@ -182,22 +213,24 @@ fn top_bar(model: &Model) -> Node {
         .into()
 }
 
-fn account_nav(model: &Model, class: &str) -> Node {
-    let mut nav = el("nav").class(class).attr("aria-label", "Account");
+fn account_nav(model: &Model, lang: copy::Lang, class: &str) -> Node {
+    let mut nav = el("nav")
+        .class(class)
+        .attr("aria-label", copy::shell::ACCOUNT_NAV.get(lang));
     if let Some(account) = model.account() {
         let items = [
-            ("Your tables", Route::Dashboard),
-            (copy::PLAY_HISTORY_TITLE, Route::PlaySessions),
-            ("Credit", Route::Statements),
-            ("Assets", Route::Assets),
-            ("Account", Route::Settings),
+            (copy::shell::YOUR_TABLES.get(lang), Route::Dashboard),
+            (copy::shell::PLAY_HISTORY.get(lang), Route::PlaySessions),
+            (copy::shell::CREDIT.get(lang), Route::Statements),
+            (copy::shell::ASSETS.get(lang), Route::Assets),
+            (copy::shell::ACCOUNT.get(lang), Route::Settings),
         ];
         for (label, route) in items {
             nav = nav.child(nav_link(label, route, &model.route));
         }
         if account.operator.is_some() {
             nav = nav.child(nav_link(
-                "Operator console",
+                copy::shell::OPERATOR_CONSOLE.get(lang),
                 Route::Admin(AdminRoute::Summary),
                 &model.route,
             ));
@@ -248,27 +281,19 @@ fn same_section(link: &Route, current: &Route) -> bool {
     }
 }
 
-fn notice(model: &Model) -> Node {
+fn notice(model: &Model, lang: copy::Lang) -> Node {
     let Some(notice) = model.notice else {
         return el("div").class("notice-slot").into();
     };
     let message = match notice {
-        Notice::SignInToContinue => "Sign in to continue to that page.".to_owned(),
-        Notice::SessionEnded => {
-            "Your session ended, so you were signed out. Sign in again to carry on.".to_owned()
-        }
-        Notice::EmailVerified => "Email verified. Your $10 of free play is ready.".to_owned(),
-        Notice::SignOutFailed => {
-            "We could not confirm that you were signed out. Check your connection and press Sign out again."
-                .to_owned()
-        }
-        Notice::PasswordChanged => {
-            "Your password is changed and every device was signed out. Sign in with the new password."
-                .to_owned()
-        }
-        Notice::AccountClosed { delete_after_ms } => format!(
-            "Your account is closed. Signing in before {} reopens it; after that your personal data is deleted.",
-            crate::money::date(delete_after_ms, model.offset_east_minutes)
+        Notice::SignInToContinue => copy::shell::NOTICE_SIGN_IN.get(lang).to_owned(),
+        Notice::SessionEnded => copy::shell::NOTICE_SESSION_ENDED.get(lang).to_owned(),
+        Notice::EmailVerified => copy::shell::NOTICE_EMAIL_VERIFIED.get(lang).to_owned(),
+        Notice::SignOutFailed => copy::shell::NOTICE_SIGN_OUT_FAILED.get(lang).to_owned(),
+        Notice::PasswordChanged => copy::shell::NOTICE_PASSWORD_CHANGED.get(lang).to_owned(),
+        Notice::AccountClosed { delete_after_ms } => copy::shell::notice_account_closed(
+            lang,
+            &crate::money::date_in(lang, delete_after_ms, model.offset_east_minutes),
         ),
     };
     el("div")
@@ -285,15 +310,15 @@ fn notice(model: &Model) -> Node {
 }
 
 /// The pages of the Credit section, so activity, adding credit and table pace read as one place.
-pub(crate) fn credit_tabs(current: &Route) -> Node {
+pub(crate) fn credit_tabs(current: &Route, lang: copy::Lang) -> Node {
     let items = [
-        ("Activity", Route::Statements),
-        ("Add credit", Route::AddCredit),
-        (copy::SPENDING_LIMITS_TITLE, Route::Funding),
+        (copy::shell::ACTIVITY.get(lang), Route::Statements),
+        (copy::shell::ADD_CREDIT.get(lang), Route::AddCredit),
+        (copy::shell::SPENDING_LIMITS.get(lang), Route::Funding),
     ];
     el("nav")
         .class("subnav")
-        .attr("aria-label", "Credit")
+        .attr("aria-label", copy::shell::CREDIT.get(lang))
         .children(items.into_iter().map(|(label, route)| {
             let is_current = &route == current;
             let mut anchor = el("a")
@@ -797,3 +822,51 @@ pub(crate) fn status_line(message: impl Into<String>) -> Node {
 
 #[cfg(test)]
 mod view_tests;
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::copy::Lang;
+
+    /// The not-found page in Spanish.
+    fn not_found_in_spanish() -> Model {
+        let mut model = Model::default();
+        model.screen = Screen::NotFound;
+        model.language = Lang::Es;
+        model
+    }
+
+    #[test]
+    fn the_not_found_page_follows_the_chosen_language() {
+        let text = view(&not_found_in_spanish()).text_content();
+        assert!(text.contains("No encontramos esa página"), "{text}");
+        assert!(!text.contains("We could not find that page"), "{text}");
+    }
+
+    #[test]
+    fn the_footer_offers_each_language_by_code_and_presses_the_chosen_one() {
+        let tree = view(&not_found_in_spanish());
+        let footer = tree
+            .elements()
+            .into_iter()
+            .find(|element| element.tag == "footer")
+            .expect("every page has a language footer");
+        assert_eq!(footer.attribute("class"), Some("lang-foot"));
+        let buttons: Vec<_> = tree
+            .elements()
+            .into_iter()
+            .filter(|element| element.tag == "button" && element.attribute("lang").is_some())
+            .collect();
+        let codes: Vec<&str> = buttons
+            .iter()
+            .filter_map(|element| element.attribute("lang"))
+            .collect();
+        assert_eq!(codes, ["en", "es", "de", "fr"]);
+        let pressed: Vec<&str> = buttons
+            .iter()
+            .filter(|element| element.attribute("aria-current") == Some("true"))
+            .filter_map(|element| element.attribute("lang"))
+            .collect();
+        assert_eq!(pressed, ["es"]);
+    }
+}

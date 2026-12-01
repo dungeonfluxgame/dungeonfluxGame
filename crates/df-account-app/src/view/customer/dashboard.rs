@@ -1,13 +1,14 @@
 //! The customer dashboard: what to play next, the adventures, your campaigns and a credit summary.
 //! Everything else (activity, assets, numbers, account) has its own page in the nav.
 
-use super::{empty, plural, section};
+use super::{empty, section};
 use crate::view::{
     ButtonKind, button, error_summary, failed, launcher_link, link, new_tab_link, page_wide,
     remote, status_line,
 };
 use crate::{
-    copy, money,
+    copy::{Lang, dashboard as text, shell},
+    money,
     node::{Node, el},
     route::Route,
     state::{DashboardScreen, Intent, Model, Remote},
@@ -15,15 +16,15 @@ use crate::{
     wire_campaign::{CampaignCard, CampaignRole, DashboardView, FundingNote, InvitePreview},
 };
 
-pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model) -> Node {
-    let mut content = page_wide("Your tables", None);
+pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model, lang: Lang) -> Node {
+    let mut content = page_wide(shell::YOUR_TABLES.get(lang), None);
     if let Some(account) = model.account().filter(|account| !account.is_verified) {
-        content = content.child(verify_prompt(screen, &account.email));
+        content = content.child(verify_prompt(screen, &account.email, lang));
     }
     content
-        .child(play_panel(screen, model))
-        .child(invitation_section(screen, model.offset_east_minutes))
-        .child(adventures_section(screen, model))
+        .child(play_panel(screen, model, lang))
+        .child(invitation_section(screen, model.offset_east_minutes, lang))
+        .child(adventures_section(screen, model, lang))
         // Your campaigns and your credit side by side on a wide screen, one after the other on a phone.
         .child(
             el("div")
@@ -31,15 +32,16 @@ pub(in crate::view) fn dashboard(screen: &DashboardScreen, model: &Model) -> Nod
                 .child(campaigns_section(
                     &screen.campaigns,
                     model.offset_east_minutes,
+                    lang,
                 ))
-                .child(credit_section(&screen.overview)),
+                .child(credit_section(&screen.overview, lang)),
         )
         .into()
 }
 
 /// The top of the page: the campaign to continue (its name first), or a new table, with the room
 /// code beside. One primary action; the price and approval note sits next to the action it governs.
-fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
+fn play_panel(screen: &DashboardScreen, model: &Model, lang: Lang) -> Node {
     let resumable = resumable_campaign(&screen.campaigns)
         .and_then(|card| card.live_session_id.as_ref().map(|id| (card, id)));
     let mut actions = el("div").class("actions play-actions");
@@ -47,7 +49,11 @@ fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
     match resumable {
         Some((card, session_id)) => {
             heading = heading
-                .child(el("p").class("play-context").text(copy::CONTINUE_CAMPAIGN))
+                .child(
+                    el("p")
+                        .class("play-context")
+                        .text(text::CONTINUE_CAMPAIGN.get(lang)),
+                )
                 .child(
                     el("h2")
                         .attr("id", "play-title")
@@ -57,17 +63,14 @@ fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
             // The session's game launcher, in a tab of its own.
             actions = actions.child(
                 new_tab_link(
-                    "Resume",
+                    text::RESUME.get(lang),
                     &Route::Play {
                         session_id: session_id.clone(),
                     }
                     .path(),
                     "btn btn-gilt",
                 )
-                .attr(
-                    "aria-label",
-                    format!("Resume {} (opens a new tab)", card.name),
-                ),
+                .attr("aria-label", text::resume_aria(lang, &card.name)),
             );
         }
         None => {
@@ -76,24 +79,28 @@ fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
                     el("h2")
                         .attr("id", "play-title")
                         .class("play-name")
-                        .text(copy::START_PLAYING),
+                        .text(text::START_PLAYING.get(lang)),
                 )
-                .child(el("p").class("play-lede").text(copy::START_PLAYING_LEDE));
+                .child(
+                    el("p")
+                        .class("play-lede")
+                        .text(text::START_PLAYING_LEDE.get(lang)),
+                );
         }
     }
     // Play now opens the game launcher in a new tab, which presses Play now with this page's key;
     // the price is approved in the lobby, never here.
     if resumable.is_none() {
         actions = actions.child(launcher_link(
-            "Play now",
-            "Play now (opens the game launcher in a new tab)",
+            shell::PLAY_NOW.get(lang),
+            shell::PLAY_NOW_ARIA.get(lang),
             None,
             model,
             "btn btn-gilt",
         ));
     }
     actions = actions.child(link(
-        "Join with a room code",
+        text::JOIN_WITH_ROOM_CODE.get(lang),
         Route::Join { token: None },
         "btn btn-outline",
     ));
@@ -105,14 +112,14 @@ fn play_panel(screen: &DashboardScreen, model: &Model) -> Node {
         .child(
             el("div")
                 .class("play-note")
-                .child(play_now_price_line(screen)),
+                .child(play_now_price_line(screen, lang)),
         )
         .into()
 }
 
 /// The catalog adventures, each with its picture and a button that starts that adventure. Nothing
 /// is drawn until the dashboard has loaded; a catalog the service did not send draws no section.
-fn adventures_section(screen: &DashboardScreen, model: &Model) -> Node {
+fn adventures_section(screen: &DashboardScreen, model: &Model, lang: Lang) -> Node {
     let Some(view) = screen
         .campaigns
         .ready()
@@ -120,22 +127,22 @@ fn adventures_section(screen: &DashboardScreen, model: &Model) -> Node {
     else {
         return Node::Text(String::new());
     };
-    section("adventures-title", "Adventures")
+    section("adventures-title", text::ADVENTURES.get(lang))
         // The disclosure once, above the cards: pressing Play never approves or spends credit
         // (only the table's own price approval does).
         .child(
             el("p")
                 .class("section-lede adventure-disclosure")
-                .text(copy::ADVENTURE_DISCLOSURE),
+                .text(text::ADVENTURE_DISCLOSURE.get(lang)),
         )
         .child(
             el("ul")
                 .class("adventure-cards")
                 .children(view.adventures.iter().map(|adventure| {
                     let seats = if adventure.min_seats == adventure.max_seats {
-                        plural(u32::from(adventure.max_seats), "player")
+                        shell::players(lang, u32::from(adventure.max_seats))
                     } else {
-                        format!("{} to {} players", adventure.min_seats, adventure.max_seats)
+                        text::players_range(lang, adventure.min_seats, adventure.max_seats)
                     };
                     el("li")
                         .class("adventure-card")
@@ -148,20 +155,19 @@ fn adventures_section(screen: &DashboardScreen, model: &Model) -> Node {
                         .child(
                             el("div")
                                 .class("adventure-body")
-                                .child(el("h3").text(adventure.name.clone()))
+                                // The adventure catalog is written in English.
+                                .child(el("h3").attr("lang", "en").text(adventure.name.clone()))
                                 .child(
                                     el("p")
                                         .class("adventure-summary")
+                                        .attr("lang", "en")
                                         .text(adventure.summary.clone()),
                                 )
                                 .child(el("p").class("adventure-seats").text(seats)),
                         )
                         .child(launcher_link(
-                            "Play",
-                            &format!(
-                                "Play {} (opens the game launcher in a new tab)",
-                                adventure.name
-                            ),
+                            text::PLAY.get(lang),
+                            &text::play_aria(lang, &adventure.name),
                             Some(adventure.adventure_id.clone()),
                             model,
                             "btn btn-outline",
@@ -204,14 +210,14 @@ fn is_price_approved(screen: &DashboardScreen) -> bool {
     )
 }
 
-fn play_now_price_line(screen: &DashboardScreen) -> Node {
+fn play_now_price_line(screen: &DashboardScreen, lang: Lang) -> Node {
     let Some((hourly_micro_dollars, limit_micro_dollars, is_session_limit)) =
         play_now_price(screen)
     else {
         if resumable_campaign(&screen.campaigns).is_none() {
             return el("p")
                 .class("play-now-price")
-                .text(copy::PLAY_NOW_EXPLAINED)
+                .text(text::PLAY_NOW_EXPLAINED.get(lang))
                 .into();
         }
         if let Some(error) = play_now_price_error(screen) {
@@ -224,42 +230,25 @@ fn play_now_price_line(screen: &DashboardScreen) -> Node {
         }
         return el("p")
             .class("hint")
-            .text("Checking the table price.")
+            .text(text::CHECKING_TABLE_PRICE.get(lang))
             .into();
     };
     let running = matches!(&screen.resume_lobby, Remote::Ready(lobby) if lobby.has_started);
-    let limit = if is_session_limit {
-        format!(
-            "Spending limit: {} for this session.",
-            money::charge(limit_micro_dollars)
-        )
-    } else {
-        format!(
-            "Spending limit: {} per active hour.",
-            money::charge(limit_micro_dollars)
-        )
-    };
+    let limit = text::spending_limit(lang, &money::charge(limit_micro_dollars), is_session_limit);
     let approval = if running {
-        concat!(
-            "Charged only while the game runs. ",
-            "This table is already running at this price and limit."
-        )
+        text::APPROVAL_RUNNING.get(lang)
     } else if is_price_approved(screen) {
-        concat!(
-            "Charged only while the game runs. ",
-            "You have approved this price and spending limit."
-        )
+        text::APPROVAL_APPROVED.get(lang)
     } else {
-        concat!(
-            "Charged only while the game runs. ",
-            "You approve this price and spending limit in the lobby before the game starts."
-        )
+        text::APPROVAL_PENDING.get(lang)
     };
-    let hourly = money::charge(hourly_micro_dollars);
     el("p")
         .class("play-now-price")
-        .text(format!(
-            "Table price: up to {hourly} per active hour. {limit} {approval}"
+        .text(text::table_price(
+            lang,
+            &money::charge(hourly_micro_dollars),
+            &limit,
+            approval,
         ))
         .into()
 }
@@ -274,27 +263,27 @@ fn play_now_price_error(screen: &DashboardScreen) -> Option<crate::wire::ApiErro
     None
 }
 
-fn verify_prompt(screen: &DashboardScreen, email: &str) -> Node {
+fn verify_prompt(screen: &DashboardScreen, email: &str, lang: Lang) -> Node {
     let mut prompt = el("section")
         .class("panel panel-warn verify-prompt")
         .attr("aria-labelledby", "verify-title")
-        .child(el("h2").attr("id", "verify-title").text("Verify your email"))
-        .child(el("p").text("Verify your email to get $10 of free play."))
-        .child(el("p").text(format!(
-            "We sent a link to {email}. Open it to finish. If nothing arrived, check your spam folder or ask for a new link."
-        )))
+        .child(
+            el("h2")
+                .attr("id", "verify-title")
+                .text(text::VERIFY_TITLE.get(lang)),
+        )
+        .child(el("p").text(text::VERIFY_LEDE.get(lang)))
+        .child(el("p").text(text::verify_link_sent(lang, email)))
         .child(error_summary(screen.resend.error()));
     prompt = if screen.is_resent {
-        prompt.child(status_line(
-            "A new link is on its way. Older links no longer work.",
-        ))
+        prompt.child(status_line(text::NEW_LINK_ON_WAY.get(lang)))
     } else {
         let is_sending = screen.resend.is_sending();
         prompt.child(button(
             if is_sending {
-                "Sending a new link"
+                text::SENDING_NEW_LINK.get(lang)
             } else {
-                "Send a new link"
+                text::SEND_NEW_LINK.get(lang)
             },
             Some(Intent::ResendVerification),
             ButtonKind::Secondary,
@@ -305,15 +294,23 @@ fn verify_prompt(screen: &DashboardScreen, email: &str) -> Node {
 }
 
 /// A compact credit summary: what can be spent, one action to add more, one link to the activity.
-fn credit_section(overview: &Remote<OverviewView>) -> Node {
-    section("credit-title", "Your credit")
-        .child(remote(overview, "Loading your credit", overview_content))
+fn credit_section(overview: &Remote<OverviewView>, lang: Lang) -> Node {
+    section("credit-title", text::YOUR_CREDIT.get(lang))
+        .child(remote(
+            overview,
+            shell::LOADING_CREDIT.get(lang),
+            |overview| overview_content(lang, overview),
+        ))
         .child(
             el("div")
                 .class("actions")
-                .child(link("Add credit", Route::AddCredit, "btn btn-gilt"))
                 .child(link(
-                    "Credit and activity",
+                    shell::ADD_CREDIT.get(lang),
+                    Route::AddCredit,
+                    "btn btn-gilt",
+                ))
+                .child(link(
+                    text::CREDIT_AND_ACTIVITY.get(lang),
                     Route::Statements,
                     "btn btn-outline",
                 )),
@@ -321,8 +318,7 @@ fn credit_section(overview: &Remote<OverviewView>) -> Node {
         .into()
 }
 
-/// The credit that can be spent now, as the server counts it (shared with the Credit page).
-pub(super) fn overview_content(overview: &OverviewView) -> Node {
+pub(super) fn overview_content(lang: Lang, overview: &OverviewView) -> Node {
     let balance = &overview.balance;
     let item = |label: &str, amount: String| {
         el("div")
@@ -336,26 +332,26 @@ pub(super) fn overview_content(overview: &OverviewView) -> Node {
         el("dl")
             .class("ledger")
             .child(item(
-                "Purchased credit",
+                text::PURCHASED_CREDIT.get(lang),
                 money::balance(balance.purchased_available_micro_dollars),
             ))
             .child(item(
-                "Free play credit",
+                text::FREE_PLAY_CREDIT.get(lang),
                 money::balance(balance.promotional_available_micro_dollars),
             ))
             .child(item(
-                "Used this month",
+                text::USED_THIS_MONTH.get(lang),
                 money::charge(balance.consumed_this_month_micro_dollars),
             )),
     );
-    if let Some(line) = trial_line(overview.trial) {
+    if let Some(line) = trial_line(overview.trial, lang) {
         content = content.child(el("p").class("hint").text(line));
     }
     if set_aside > 0 || held > 0 {
-        content = content.child(el("p").class("hint").text(format!(
-            "Set aside for tables: {}. Held for pending work: {}.",
-            money::balance(set_aside),
-            money::balance(held)
+        content = content.child(el("p").class("hint").text(text::set_aside_and_held(
+            lang,
+            &money::balance(set_aside),
+            &money::balance(held),
         )));
     }
     content.into()
@@ -363,39 +359,27 @@ pub(super) fn overview_content(overview: &OverviewView) -> Node {
 
 /// What to tell about the free play credit. An active trial is not repeated here: its remaining
 /// amount is already on the "Free play credit" tile.
-fn trial_line(trial: TrialView) -> Option<String> {
+fn trial_line(trial: TrialView, lang: Lang) -> Option<String> {
     Some(match trial {
         TrialView::Active { .. } => return None,
         TrialView::AwaitingVerification {
             amount_micro_dollars,
-        } => format!(
-            "Your {} of free play credit arrives when you verify your email.",
-            money::balance(amount_micro_dollars)
-        ),
+        } => text::trial_arrives(lang, &money::balance(amount_micro_dollars)),
         TrialView::Spent {
             granted_micro_dollars,
-        } => format!(
-            "You have used all {} of your free play credit.",
-            money::balance(granted_micro_dollars)
-        ),
-        TrialView::Pending => "Your free play credit is being added.".to_owned(),
-        TrialView::Delayed => "Your free play credit could not be added yet. \
-                 If it does not appear soon, contact support."
-            .to_owned(),
-        TrialView::NotEligible => {
-            "An email address this account has used already received free play credit, \
-                 so none is added."
-                .to_owned()
-        }
+        } => text::trial_spent(lang, &money::balance(granted_micro_dollars)),
+        TrialView::Pending => text::TRIAL_PENDING.get(lang).to_owned(),
+        TrialView::Delayed => text::TRIAL_DELAYED.get(lang).to_owned(),
+        TrialView::NotEligible => text::TRIAL_NOT_ELIGIBLE.get(lang).to_owned(),
     })
 }
 
-fn invitation_section(screen: &DashboardScreen, offset_east_minutes: i32) -> Node {
+fn invitation_section(screen: &DashboardScreen, offset_east_minutes: i32, lang: Lang) -> Node {
     remote(
         &screen.pending,
-        "Checking for an invitation",
+        text::CHECKING_INVITATION.get(lang),
         |pending| match &pending.preview {
-            Some(preview) => invitation_panel(screen, preview, offset_east_minutes),
+            Some(preview) => invitation_panel(screen, preview, offset_east_minutes, lang),
             None => empty("invitation-slot"),
         },
     )
@@ -405,27 +389,25 @@ fn invitation_panel(
     screen: &DashboardScreen,
     preview: &InvitePreview,
     offset_east_minutes: i32,
+    lang: Lang,
 ) -> Node {
     let details = preview.scheduled_at_ms.map(|at_ms| {
-        format!(
-            "Planned for {}.",
-            money::date_time(at_ms, offset_east_minutes)
-        )
+        text::planned_for(lang, &money::date_time_in(lang, at_ms, offset_east_minutes))
     });
     let is_sending = screen.join.is_sending();
     let join = match &screen.join_operation {
         Remote::Failed(error) => failed(*error),
         Remote::Loading => button(
-            "Join this table",
+            shell::JOIN_THIS_TABLE.get(lang),
             Some(Intent::AcceptPendingInvitation),
             ButtonKind::Primary,
             true,
         ),
         Remote::Ready(_) => button(
             if is_sending {
-                "Joining the table"
+                text::JOINING_THIS_TABLE.get(lang)
             } else {
-                "Join this table"
+                shell::JOIN_THIS_TABLE.get(lang)
             },
             Some(Intent::AcceptPendingInvitation),
             ButtonKind::Primary,
@@ -438,11 +420,12 @@ fn invitation_panel(
         .child(
             el("h2")
                 .attr("id", "invitation-title")
-                .text("You have an invitation"),
+                .text(text::INVITATION_TITLE.get(lang)),
         )
-        .child(el("p").text(format!(
-            "You were invited to {} by {}. Join?",
-            preview.campaign_name, preview.host_name
+        .child(el("p").text(text::invitation_text(
+            lang,
+            &preview.campaign_name,
+            &preview.host_name,
         )));
     if let Some(details) = details {
         panel = panel.child(el("p").class("row-meta").text(details));
@@ -453,68 +436,76 @@ fn invitation_panel(
         .into()
 }
 
-fn campaigns_section(campaigns: &Remote<DashboardView>, offset_east_minutes: i32) -> Node {
-    section("campaigns-title", "Campaigns")
-        .child(remote(campaigns, "Loading your campaigns", |view| {
-            campaigns_content(view, offset_east_minutes)
-        }))
+fn campaigns_section(
+    campaigns: &Remote<DashboardView>,
+    offset_east_minutes: i32,
+    lang: Lang,
+) -> Node {
+    section("campaigns-title", text::CAMPAIGNS.get(lang))
+        .child(remote(
+            campaigns,
+            text::LOADING_CAMPAIGNS.get(lang),
+            |view| campaigns_content(view, offset_east_minutes, lang),
+        ))
         .into()
 }
 
-fn campaigns_content(view: &DashboardView, offset_east_minutes: i32) -> Node {
+fn campaigns_content(view: &DashboardView, offset_east_minutes: i32, lang: Lang) -> Node {
     let mut content = el("div");
     if view.campaigns.is_empty() {
-        content = content.child(el("p").class("empty").text(copy::NO_CAMPAIGNS_YET));
+        content = content.child(
+            el("p")
+                .class("empty")
+                .text(text::NO_CAMPAIGNS_YET.get(lang)),
+        );
     } else {
         content = content.child(
             el("ul").class("rows").children(
                 view.campaigns
                     .iter()
-                    .map(|card| campaign_row(card, offset_east_minutes)),
+                    .map(|card| campaign_row(card, offset_east_minutes, lang)),
             ),
         );
     }
     if !view.can_create {
-        content = content.child(el("p").class("aside").text(
-            "Creating a campaign needs a verified email address. You can still join a table with an invitation or a room code.",
-        ));
+        content = content.child(el("p").class("aside").text(text::CAN_CREATE_NOTE.get(lang)));
     }
     content.into()
 }
 
-fn campaign_row(card: &CampaignCard, offset_east_minutes: i32) -> Node {
+fn campaign_row(card: &CampaignCard, offset_east_minutes: i32, lang: Lang) -> Node {
     let mut meta = vec![
-        format!("Your role: {}.", copy::role_name(card.role)),
-        format!("Host: {}.", card.host_name),
-        format!("{}.", plural(u32::from(card.party_size), "player")),
+        text::your_role(lang, crate::copy::campaign::role_name(lang, card.role)),
+        text::host_is(lang, &card.host_name),
+        format!("{}.", shell::players(lang, u32::from(card.party_size))),
     ];
     if let Some(at_ms) = card.last_played_at_ms {
-        meta.push(format!(
-            "Last played {}.",
-            money::date_time(at_ms, offset_east_minutes)
+        meta.push(text::last_played(
+            lang,
+            &money::date_time_in(lang, at_ms, offset_east_minutes),
         ));
     }
     if let Some(at_ms) = card.last_saved_at_ms {
-        meta.push(format!(
-            "Last saved {}.",
-            money::date_time(at_ms, offset_east_minutes)
+        meta.push(text::last_saved(
+            lang,
+            &money::date_time_in(lang, at_ms, offset_east_minutes),
         ));
     }
     if card.last_played_at_ms.is_none() && card.last_saved_at_ms.is_none() {
-        meta.push("Not played yet.".to_owned());
+        meta.push(text::NOT_PLAYED_YET.get(lang).to_owned());
     }
     let mut title = el("span").class("row-title").text(card.name.clone());
     if card.is_archived {
         title = title
             .text(" ")
-            .child(el("span").class("pill").text("Archived"));
+            .child(el("span").class("pill").text(text::ARCHIVED.get(lang)));
     }
     // The top of the page already offers the host's open table; its row names what it opens
     // instead of offering a second way to resume. A table joined as a player opens its lobby.
     let details = || {
         row_link(
-            "Campaign details",
-            format!("Campaign details for {}", card.name),
+            text::CAMPAIGN_DETAILS.get(lang),
+            text::campaign_details_for(lang, &card.name),
             Route::Campaign {
                 campaign_id: card.campaign_id.clone(),
             },
@@ -523,8 +514,8 @@ fn campaign_row(card: &CampaignCard, offset_east_minutes: i32) -> Node {
     };
     let action = match &card.live_session_id {
         Some(session_id) if card.role != CampaignRole::Host || card.is_archived => row_link(
-            "Open lobby",
-            format!("Open the lobby of {}", card.name),
+            text::OPEN_LOBBY.get(lang),
+            text::open_lobby_of(lang, &card.name),
             Route::Lobby {
                 session_id: session_id.clone(),
             },
@@ -552,4 +543,50 @@ fn row_link(label: &str, accessible_name: String, route: Route, class: &str) -> 
         .on_click(Intent::Go(route))
         .text(label)
         .into()
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::{
+        state::Submit,
+        wire_campaign::{CampaignCard, CampaignRole, DashboardView, PendingInvitation},
+    };
+
+    #[test]
+    fn dashboard_renders_its_heading_and_parts_in_spanish() {
+        let card = CampaignCard {
+            campaign_id: "campaign-keep".to_owned(),
+            name: "Keep".to_owned(),
+            role: CampaignRole::Host,
+            host_name: "Ana".to_owned(),
+            party_size: 4,
+            last_played_at_ms: None,
+            last_saved_at_ms: None,
+            live_session_id: Some("session-1".to_owned()),
+            is_archived: false,
+        };
+        let screen = DashboardScreen {
+            trial_polls: 0,
+            overview: Remote::Loading,
+            campaigns: Remote::Ready(DashboardView {
+                adventures: Vec::new(),
+                campaigns: vec![card],
+                can_create: true,
+            }),
+            resume_lobby: Remote::Loading,
+            pending: Remote::Ready(PendingInvitation { preview: None }),
+            resend: Submit::Idle,
+            is_resent: false,
+            join_operation: Remote::Loading,
+            join: Submit::Idle,
+        };
+        let text = dashboard(&screen, &Model::default(), Lang::Es).text_content();
+        assert!(text.contains("Tus mesas"), "{text}");
+        assert!(text.contains("Continúa tu campaña"), "{text}");
+        assert!(text.contains("Cargando tu crédito"), "{text}");
+        assert!(text.contains("Campañas"), "{text}");
+        assert!(!text.contains("Your tables"), "{text}");
+        assert!(!text.contains("Your credit"), "{text}");
+    }
 }

@@ -4,6 +4,8 @@
 //! Balances round down to the cent (never show more than is there, plan 6.4); charges round up
 //! to the cent (never show less than was spent); the exact micro-dollars stay on the server.
 
+use crate::copy::Lang;
+
 pub const MICRO_DOLLARS_PER_CENT: u64 = 10_000;
 
 static OFFSET_PROVIDER: std::sync::OnceLock<fn(u64) -> i32> = std::sync::OnceLock::new();
@@ -107,86 +109,14 @@ pub fn plain_dollars(cents: u64, is_negative: bool) -> String {
     format!("{sign}{}.{:02}", cents / 100, cents % 100)
 }
 
-const FULL_MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
-/// The period of whole local days (days since 1970-01-01), as a person writes it: `1–30 November
-/// 2026`, `1 November 2026`, `1 October 2026 – 3 November 2026`, `From 1 November 2026` or `Until
-/// 30 November 2026`.
-pub fn period(from_day: Option<i64>, to_day: Option<i64>) -> String {
-    let parts = |days: i64| {
-        let (year, month, day, _) = civil(u64::try_from(days).unwrap_or(0) * 86_400_000, 0);
-        (year, month, day)
-    };
-    let full = |days: i64| {
-        let (year, month, day) = parts(days);
-        format!("{day} {} {year}", FULL_MONTHS[month - 1])
-    };
-    match (from_day, to_day) {
-        (Some(from), Some(to)) if from == to => full(from),
-        (Some(from), Some(to)) => {
-            let (from_year, from_month, from_date) = parts(from);
-            let (to_year, to_month, _) = parts(to);
-            if (from_year, from_month) == (to_year, to_month) {
-                let (_, _, to_date) = parts(to);
-                format!(
-                    "{from_date}–{to_date} {} {from_year}",
-                    FULL_MONTHS[from_month - 1]
-                )
-            } else {
-                format!("{} – {}", full(from), full(to))
-            }
-        }
-        (Some(from), None) => format!("From {}", full(from)),
-        (None, Some(to)) => format!("Until {}", full(to)),
-        (None, None) => String::new(),
-    }
-}
-
-/// `November 2026` from `2026-11`; anything else is returned as it came.
-pub fn month_name(year_month: &str) -> String {
-    const NAMES: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    year_month
-        .split_once('-')
-        .and_then(|(year, month)| {
-            let month: usize = month.parse().ok()?;
-            let name = NAMES.get(month.checked_sub(1)?)?;
-            Some(format!("{name} {year}"))
-        })
-        .unwrap_or_else(|| year_month.to_owned())
-}
-
 /// `240 KB` or `1.5 MB`: a file size a person can read.
-pub fn file_size(bytes: u64) -> String {
+pub fn file_size(lang: Lang, bytes: u64) -> String {
     const KB: u64 = 1_000;
     const MB: u64 = 1_000_000;
+    // Spanish, German and French write a decimal comma.
+    let point = if lang == Lang::En { '.' } else { ',' };
     if bytes >= MB {
-        format!("{}.{} MB", bytes / MB, bytes % MB / (MB / 10))
+        format!("{}{point}{} MB", bytes / MB, bytes % MB / (MB / 10))
     } else if bytes >= KB {
         format!("{} KB", bytes / KB)
     } else {
@@ -204,28 +134,6 @@ pub fn duration(seconds: u64) -> String {
     } else {
         format!("{seconds}s")
     }
-}
-
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/// `24 Oct 2026, 21:05` in the viewer's time zone, given its offset east of UTC in minutes.
-pub fn date_time(at_ms: u64, offset_east_minutes: i32) -> String {
-    let (year, month, day, minute_of_day) =
-        civil(at_ms, offset_east_at(at_ms, offset_east_minutes));
-    format!(
-        "{day} {} {year}, {:02}:{:02}",
-        MONTHS[month - 1],
-        minute_of_day / 60,
-        minute_of_day % 60
-    )
-}
-
-/// `24 Oct 2026` in the viewer's time zone.
-pub fn date(at_ms: u64, offset_east_minutes: i32) -> String {
-    let (year, month, day, _) = civil(at_ms, offset_east_at(at_ms, offset_east_minutes));
-    format!("{day} {} {year}", MONTHS[month - 1])
 }
 
 /// (year, month 1..=12, day, minute of day) of an instant shifted by the offset.
@@ -255,6 +163,146 @@ fn civil(at_ms: u64, offset_east_minutes: i32) -> (i64, usize, u32, u32) {
         day,
         minute_of_day,
     )
+}
+
+/// `24 Oct 2026, 21:05` in the viewer's time zone, given its offset east of UTC in minutes (the
+/// English pages: the console and developer screens).
+pub fn date_time(at_ms: u64, offset_east_minutes: i32) -> String {
+    date_time_in(Lang::En, at_ms, offset_east_minutes)
+}
+
+/// `24 Oct 2026` in the viewer's time zone (English).
+pub fn date(at_ms: u64, offset_east_minutes: i32) -> String {
+    date_in(Lang::En, at_ms, offset_east_minutes)
+}
+
+/// `November 2026` from `2026-11`; anything else is returned as it came (English).
+pub fn month_name(year_month: &str) -> String {
+    month_name_in(Lang::En, year_month)
+}
+
+/// The period of whole local days (days since 1970-01-01), as a person writes it in English:
+/// `1–30 November 2026`, `1 November 2026`, `1 October 2026 – 3 November 2026`, `From 1 November
+/// 2026` or `Until 30 November 2026`.
+pub fn period(from_day: Option<i64>, to_day: Option<i64>) -> String {
+    period_in(Lang::En, from_day, to_day)
+}
+
+/// Short month names, `[English, Spanish, German, French]` per month (`copy::Lang` order).
+const SHORT_MONTHS_IN: [[&str; 4]; 12] = [
+    ["Jan", "ene", "Jan.", "janv."],
+    ["Feb", "feb", "Feb.", "févr."],
+    ["Mar", "mar", "März", "mars"],
+    ["Apr", "abr", "Apr.", "avr."],
+    ["May", "may", "Mai", "mai"],
+    ["Jun", "jun", "Juni", "juin"],
+    ["Jul", "jul", "Juli", "juil."],
+    ["Aug", "ago", "Aug.", "août"],
+    ["Sep", "sept", "Sept.", "sept."],
+    ["Oct", "oct", "Okt.", "oct."],
+    ["Nov", "nov", "Nov.", "nov."],
+    ["Dec", "dic", "Dez.", "déc."],
+];
+
+/// Full month names, `[English, Spanish, German, French]` per month.
+const FULL_MONTHS_IN: [[&str; 4]; 12] = [
+    ["January", "enero", "Januar", "janvier"],
+    ["February", "febrero", "Februar", "février"],
+    ["March", "marzo", "März", "mars"],
+    ["April", "abril", "April", "avril"],
+    ["May", "mayo", "Mai", "mai"],
+    ["June", "junio", "Juni", "juin"],
+    ["July", "julio", "Juli", "juillet"],
+    ["August", "agosto", "August", "août"],
+    ["September", "septiembre", "September", "septembre"],
+    ["October", "octubre", "Oktober", "octobre"],
+    ["November", "noviembre", "November", "novembre"],
+    ["December", "diciembre", "Dezember", "décembre"],
+];
+
+/// A day, month and year as the language writes it: `24 Oct 2026`, `24 oct 2026`, `24. Okt.
+/// 2026`, `24 oct. 2026`.
+fn day_month_year(lang: Lang, day: u32, month: usize, year: i64, full: bool) -> String {
+    let names = if full {
+        FULL_MONTHS_IN
+    } else {
+        SHORT_MONTHS_IN
+    };
+    let name = names[month - 1][lang.index()];
+    match lang {
+        Lang::De => format!("{day}. {name} {year}"),
+        // Spanish writes a full date with "de": `1 de noviembre de 2026`.
+        Lang::Es if full => format!("{day} de {name} de {year}"),
+        Lang::En | Lang::Es | Lang::Fr => format!("{day} {name} {year}"),
+    }
+}
+
+/// Two days of one month: `1–30 November 2026`, `1–30 de noviembre de 2026`, `1.–30. November
+/// 2026`, `1–30 novembre 2026`.
+fn day_range_in_month(lang: Lang, from: u32, to: u32, month: usize, year: i64) -> String {
+    let name = FULL_MONTHS_IN[month - 1][lang.index()];
+    match lang {
+        Lang::De => format!("{from}.–{to}. {name} {year}"),
+        Lang::Es => format!("{from}–{to} de {name} de {year}"),
+        Lang::En | Lang::Fr => format!("{from}–{to} {name} {year}"),
+    }
+}
+
+/// `date_time` in the page's language (24-hour clock in all four).
+pub fn date_time_in(lang: Lang, at_ms: u64, offset_east_minutes: i32) -> String {
+    let (year, month, day, minute_of_day) =
+        civil(at_ms, offset_east_at(at_ms, offset_east_minutes));
+    format!(
+        "{}, {:02}:{:02}",
+        day_month_year(lang, day, month, year, false),
+        minute_of_day / 60,
+        minute_of_day % 60
+    )
+}
+
+/// `date` in the page's language.
+pub fn date_in(lang: Lang, at_ms: u64, offset_east_minutes: i32) -> String {
+    let (year, month, day, _) = civil(at_ms, offset_east_at(at_ms, offset_east_minutes));
+    day_month_year(lang, day, month, year, false)
+}
+
+/// `month_name` in the page's language (`noviembre 2026`).
+pub fn month_name_in(lang: Lang, year_month: &str) -> String {
+    year_month
+        .split_once('-')
+        .and_then(|(year, month)| {
+            let month: usize = month.parse().ok()?;
+            let names = FULL_MONTHS_IN.get(month.checked_sub(1)?)?;
+            Some(format!("{} {year}", names[lang.index()]))
+        })
+        .unwrap_or_else(|| year_month.to_owned())
+}
+
+/// `period` in the page's language.
+pub fn period_in(lang: Lang, from_day: Option<i64>, to_day: Option<i64>) -> String {
+    let parts = |days: i64| {
+        let (year, month, day, _) = civil(u64::try_from(days).unwrap_or(0) * 86_400_000, 0);
+        (year, month, day)
+    };
+    let full = |days: i64| {
+        let (year, month, day) = parts(days);
+        day_month_year(lang, day, month, year, true)
+    };
+    match (from_day, to_day) {
+        (Some(from), Some(to)) if from == to => full(from),
+        (Some(from), Some(to)) => {
+            let (from_year, from_month, from_date) = parts(from);
+            let (to_year, to_month, to_date) = parts(to);
+            if (from_year, from_month) == (to_year, to_month) {
+                day_range_in_month(lang, from_date, to_date, from_month, from_year)
+            } else {
+                format!("{} – {}", full(from), full(to))
+            }
+        }
+        (Some(from), None) => crate::copy::shell::from_date(lang, &full(from)),
+        (None, Some(to)) => crate::copy::shell::until_date(lang, &full(to)),
+        (None, None) => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -290,9 +338,10 @@ mod tests {
 
     #[test]
     fn file_sizes_read_in_kilobytes_and_megabytes() {
-        assert_eq!(file_size(240_000), "240 KB");
-        assert_eq!(file_size(1_500_000), "1.5 MB");
-        assert_eq!(file_size(12), "12 B");
+        assert_eq!(file_size(Lang::En, 240_000), "240 KB");
+        assert_eq!(file_size(Lang::En, 1_500_000), "1.5 MB");
+        assert_eq!(file_size(Lang::De, 1_500_000), "1,5 MB");
+        assert_eq!(file_size(Lang::En, 12), "12 B");
     }
 
     #[test]

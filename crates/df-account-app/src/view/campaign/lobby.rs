@@ -13,40 +13,52 @@ use crate::{
     wire_campaign::{FundingNote, LobbyMember, LobbyView, StartBlocker},
 };
 
-pub(in crate::view) fn lobby(screen: &LobbyScreen, _offset_east_minutes: i32) -> Node {
+pub(in crate::view) fn lobby(
+    screen: &LobbyScreen,
+    _offset_east_minutes: i32,
+    lang: copy::Lang,
+) -> Node {
     let lobby = match &screen.lobby {
         Remote::Loading => {
-            return page_wide("Session", None)
-                .child(loading("Opening the session"))
+            return page_wide(copy::campaign::SESSION.get(lang), None)
+                .child(loading(copy::campaign::OPENING_SESSION.get(lang)))
                 .into();
         }
-        Remote::Failed(error) => return page_wide("Session", None).child(failed(*error)).into(),
+        Remote::Failed(error) => {
+            return page_wide(copy::campaign::SESSION.get(lang), None)
+                .child(failed(*error))
+                .into();
+        }
         Remote::Ready(lobby) => lobby,
     };
     let busy = is_busy(screen.action, &screen.operation);
     let mut sections = el("div").class("stack");
-    sections = sections.child(members_panel(lobby));
+    sections = sections.child(members_panel(lobby, lang));
     // The pre-start cost wording ("No charge until ...") is wrong once the session runs.
     if is_open(lobby) {
-        sections = sections.child(funding_panel(lobby.funding_note, screen, busy));
+        sections = sections.child(funding_panel(lobby.funding_note, screen, busy, lang));
     }
-    sections = sections.child(table_panel(lobby, &screen.session_id, busy));
+    sections = sections.child(table_panel(lobby, &screen.session_id, busy, lang));
     page_wide(&lobby.campaign_name, None)
         .child(error_summary(screen.action.error()))
-        .child(el("p").class("hint").text("This page updates by itself."))
+        .child(
+            el("p")
+                .class("hint")
+                .text(copy::shell::UPDATES_BY_ITSELF.get(lang)),
+        )
         .child(sections)
         .into()
 }
 
 /// The way on to the table page, open to everyone and never held back by a blocker (a table that
 /// cannot open says why there); the host may also cancel a lobby that has not started.
-fn table_panel(lobby: &LobbyView, session_id: &str, busy: bool) -> Element {
-    let mut table = lit_panel("The table");
+fn table_panel(lobby: &LobbyView, session_id: &str, busy: bool, lang: copy::Lang) -> Element {
+    let mut table = lit_panel(copy::campaign::THE_TABLE.get(lang));
     if lobby.can_manage && is_open(lobby) && !lobby.start_blockers.is_empty() {
-        table = table.child(blockers_list(&lobby.start_blockers));
+        table = table.child(blockers_list(&lobby.start_blockers, lang));
     }
     let mut buttons = vec![link(
-        "Go to the table",
+        copy::campaign::GO_TO_TABLE.get(lang),
         Route::Play {
             session_id: session_id.to_owned(),
         },
@@ -54,7 +66,7 @@ fn table_panel(lobby: &LobbyView, session_id: &str, busy: bool) -> Element {
     )];
     if can_cancel(lobby) {
         buttons.push(button(
-            "Cancel",
+            copy::shell::CANCEL.get(lang),
             Some(Intent::CancelLobby),
             ButtonKind::Secondary,
             busy,
@@ -78,42 +90,49 @@ fn can_cancel(lobby: &LobbyView) -> bool {
     lobby.can_manage && is_open(lobby) && matches!(lobby.funding_note, FundingNote::HostCredit(_))
 }
 
-fn members_panel(lobby: &LobbyView) -> Element {
-    panel("Who has joined").child(
+fn members_panel(lobby: &LobbyView, lang: copy::Lang) -> Element {
+    panel(copy::campaign::WHO_HAS_JOINED.get(lang)).child(
         el("ul")
             .class("rows")
-            .children(lobby.members.iter().map(member_row)),
+            .children(lobby.members.iter().map(|member| member_row(member, lang))),
     )
 }
 
-fn member_row(member: &LobbyMember) -> Node {
+fn member_row(member: &LobbyMember, lang: copy::Lang) -> Node {
     let mut title = el("span")
         .class("row-title")
         .text(member.display_name.clone());
     if member.is_me {
-        title = title.text(" ").child(pill("You", "pill-wait"));
+        title = title
+            .text(" ")
+            .child(pill(copy::campaign::YOU.get(lang), "pill-wait"));
     }
     el("li").child(title).into()
 }
 
-fn funding_panel(note: FundingNote, screen: &LobbyScreen, is_busy: bool) -> Element {
+fn funding_panel(
+    note: FundingNote,
+    screen: &LobbyScreen,
+    is_busy: bool,
+    lang: copy::Lang,
+) -> Element {
     let sentence = match note {
         FundingNote::NoChargeUntilHostStarts => {
-            "No charge until the host starts, except setup jobs you approved."
+            copy::campaign::NO_CHARGE_UNTIL_HOST_STARTS.get(lang)
         }
-        FundingNote::WaitingForSponsor => "Waiting for the sponsor's funding approval.",
+        FundingNote::WaitingForSponsor => copy::campaign::WAITING_FOR_SPONSOR.get(lang),
         FundingNote::HostCredit(quote) => {
-            let mut cost = panel("Use your credit")
-                .child(el("p").text(format!(
-                    "Table price: {} per table-hour, at most. Available credit: {}.",
-                    money::charge(quote.hourly_micro_dollars),
-                    money::balance(quote.available_micro_dollars)
+            let mut cost = panel(copy::campaign::USE_YOUR_CREDIT.get(lang))
+                .child(el("p").text(copy::campaign::table_price(
+                    lang,
+                    &money::charge(quote.hourly_micro_dollars),
+                    &money::balance(quote.available_micro_dollars),
                 )))
-                .child(el("p").text("No charge until you start the session."));
+                .child(el("p").text(copy::campaign::NO_CHARGE_UNTIL_START.get(lang)));
             if quote.consented_at_ms.is_some() {
-                cost = cost.child(el("p").text(format!(
-                    "Credit use approved, up to {} for this session.",
-                    money::charge(quote.cap_micro_dollars)
+                cost = cost.child(el("p").text(copy::campaign::credit_approved_up_to(
+                    lang,
+                    &money::charge(quote.cap_micro_dollars),
                 )));
             } else {
                 cost = cost.child(
@@ -121,15 +140,15 @@ fn funding_panel(note: FundingNote, screen: &LobbyScreen, is_busy: bool) -> Elem
                         .class("stack")
                         .child(checkbox(
                             Field::FundingChoice,
-                            &format!(
-                                "Use my credit for this session, up to {}",
-                                money::charge(quote.cap_micro_dollars)
+                            &copy::campaign::use_credit_up_to(
+                                lang,
+                                &money::charge(quote.cap_micro_dollars),
                             ),
                             screen.consent_checked,
                             screen.action.error(),
                         ))
                         .child(button(
-                            "Confirm credit use",
+                            copy::campaign::CONFIRM_CREDIT_USE.get(lang),
                             Some(Intent::Submit(Form::Action)),
                             ButtonKind::Primary,
                             is_busy || !screen.consent_checked,
@@ -137,21 +156,23 @@ fn funding_panel(note: FundingNote, screen: &LobbyScreen, is_busy: bool) -> Elem
                 );
             }
             if !quote.is_fundable && quote.available_micro_dollars < quote.cap_micro_dollars {
-                cost =
-                    cost.child(el("p").text("Add credit to cover the first hour before starting."));
+                cost = cost.child(el("p").text(copy::campaign::ADD_CREDIT_FIRST_HOUR.get(lang)));
             } else if quote.consented_at_ms.is_none() {
-                cost = cost.child(el("p").text("Approve use of your credit before starting."));
+                cost =
+                    cost.child(el("p").text(copy::campaign::APPROVE_CREDIT_BEFORE_START.get(lang)));
             }
             return cost;
         }
     };
-    panel("Cost").child(el("p").text(sentence))
+    panel(copy::campaign::COST.get(lang)).child(el("p").text(sentence))
 }
 
-fn blockers_list(blockers: &[StartBlocker]) -> Element {
-    el("ul").attr("id", "start-blockers").children(
-        blockers
-            .iter()
-            .map(|blocker| el("li").text(copy::start_blocker(*blocker)).into()),
-    )
+fn blockers_list(blockers: &[StartBlocker], lang: copy::Lang) -> Element {
+    el("ul")
+        .attr("id", "start-blockers")
+        .children(blockers.iter().map(|blocker| {
+            el("li")
+                .text(copy::campaign::start_blocker(lang, *blocker))
+                .into()
+        }))
 }

@@ -538,6 +538,40 @@ li::marker {
   padding: 0 var(--gutter);
 }
 
+/* The language picker under every page: a quiet row that wraps on a phone. */
+.lang-foot {
+  padding: var(--sp-5) var(--gutter) var(--sp-4);
+}
+
+.lang-foot > nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-2) var(--sp-4);
+}
+
+.lang-option {
+  font-family: var(--sans);
+  font-size: var(--fs-xs);
+  color: var(--tallow);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: var(--sp-1) 0;
+  min-height: var(--target);
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s;
+}
+
+.lang-option:hover {
+  color: var(--parchment);
+}
+
+.lang-option[aria-current="true"] {
+  color: var(--parchment);
+  border-bottom-color: var(--lantern);
+}
+
 .shell-operator .bar {
   border-bottom: 2px solid var(--tide-dim);
 }

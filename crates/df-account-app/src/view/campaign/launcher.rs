@@ -3,7 +3,8 @@
 
 use super::{actions, panel};
 use crate::{
-    copy, money,
+    copy::{self, launcher as words},
+    money,
     node::{Node, el},
     route::Route,
     state::{Field, Form, Intent, LauncherForm, LauncherNewScreen, Model, Remote, Submit},
@@ -20,24 +21,29 @@ use crate::{
 
 /// The Play now tab: checking its key or pressing, waiting for the host's Start, or what stopped
 /// the press and what the host can do next.
-pub(in crate::view) fn launcher_new(screen: &LauncherNewScreen, model: &Model) -> Node {
-    let page = page_wide("Game launcher", None);
+pub(in crate::view) fn launcher_new(
+    screen: &LauncherNewScreen,
+    model: &Model,
+    lang: copy::Lang,
+) -> Node {
+    let page = page_wide(copy::shell::GAME_LAUNCHER.get(lang), None);
     if !model.account().is_some_and(|account| account.is_verified) {
         return page
-            .child(
-                el("p").text(
-                    "Confirm your email address first: the link is in the email we sent you.",
-                ),
-            )
-            .child(back_to_games())
+            .child(el("p").text(words::CONFIRM_EMAIL_FIRST.get(lang)))
+            .child(back_to_games(lang))
             .into();
     }
     if let Remote::Failed(error) = &model.play_operation {
         return page
             .child(error_summary(Some(*error)))
             .child(actions(vec![
-                button("Try again", Some(Intent::Retry), ButtonKind::Primary, false),
-                back_link(),
+                button(
+                    copy::shell::TRY_AGAIN.get(lang),
+                    Some(Intent::Retry),
+                    ButtonKind::Primary,
+                    false,
+                ),
+                back_link(lang),
             ]))
             .into();
     }
@@ -49,11 +55,19 @@ pub(in crate::view) fn launcher_new(screen: &LauncherNewScreen, model: &Model) -
         (None, _) => Intent::PlayNow,
     };
     let error = match model.play_now {
-        Submit::Sending => return page.child(loading("Setting up your table")).into(),
-        _ if screen.is_checking_key => return page.child(loading("Setting up your table")).into(),
+        Submit::Sending => {
+            return page
+                .child(loading(words::SETTING_UP_YOUR_TABLE.get(lang)))
+                .into();
+        }
+        _ if screen.is_checking_key => {
+            return page
+                .child(loading(words::SETTING_UP_YOUR_TABLE.get(lang)))
+                .into();
+        }
         Submit::Idle => {
             return page
-                .child(start_panel(screen, model, again, is_busy))
+                .child(start_panel(screen, model, again, is_busy, lang))
                 .into();
         }
         Submit::Refused(error) => error,
@@ -63,7 +77,7 @@ pub(in crate::view) fn launcher_new(screen: &LauncherNewScreen, model: &Model) -
         Some(Refusal::TableAlreadyOpen | Refusal::TableRunning) => {
             if let Some(session_id) = &screen.open_table {
                 choices.push(link(
-                    "Resume your open table",
+                    words::RESUME_OPEN_TABLE.get(lang),
                     Route::Play {
                         session_id: session_id.clone(),
                     },
@@ -75,7 +89,7 @@ pub(in crate::view) fn launcher_new(screen: &LauncherNewScreen, model: &Model) -
                 && let Some(adventure) = &screen.adventure
             {
                 choices.push(button(
-                    &format!("Close the open table and start {}", adventure_name(screen)),
+                    &words::close_open_table_and_start(lang, &adventure_name(screen, lang)),
                     Some(Intent::ReplaceTableWith(adventure.clone())),
                     ButtonKind::Destructive,
                     is_busy,
@@ -83,9 +97,13 @@ pub(in crate::view) fn launcher_new(screen: &LauncherNewScreen, model: &Model) -
             }
         }
         Some(Refusal::InsufficientCredit) => {
-            choices.push(link("Add credit", Route::AddCredit, "btn btn-gilt"));
+            choices.push(link(
+                copy::shell::ADD_CREDIT.get(lang),
+                Route::AddCredit,
+                "btn btn-gilt",
+            ));
             choices.push(button(
-                "Try again",
+                copy::shell::TRY_AGAIN.get(lang),
                 Some(again),
                 ButtonKind::Secondary,
                 is_busy,
@@ -93,81 +111,90 @@ pub(in crate::view) fn launcher_new(screen: &LauncherNewScreen, model: &Model) -
         }
         Some(Refusal::AdventureUnavailable) => {}
         _ => choices.push(button(
-            "Try again",
+            copy::shell::TRY_AGAIN.get(lang),
             Some(again),
             ButtonKind::Primary,
             is_busy,
         )),
     }
-    choices.push(back_link());
+    choices.push(back_link(lang));
     page.child(error_summary(Some(error)))
         .child(actions(choices))
         .into()
 }
 
-fn adventure_name(screen: &LauncherNewScreen) -> String {
+fn adventure_name(screen: &LauncherNewScreen, lang: copy::Lang) -> String {
     screen
         .adventure_name
         .clone()
-        .unwrap_or_else(|| "this adventure".to_owned())
+        .unwrap_or_else(|| words::THIS_ADVENTURE.get(lang).to_owned())
 }
 
 /// Nothing is pressed until the host says so: the tab was opened without the dashboard's key, or
 /// a replacement whose answer was lost is repeated (under the same key, so nothing happens twice).
-fn start_panel(screen: &LauncherNewScreen, model: &Model, start: Intent, is_busy: bool) -> Node {
+fn start_panel(
+    screen: &LauncherNewScreen,
+    model: &Model,
+    start: Intent,
+    is_busy: bool,
+    lang: copy::Lang,
+) -> Node {
     if model.play_replace.is_some()
         && let Some(adventure) = &screen.adventure
     {
-        return panel("Finish closing your open table")
-            .child(el("p").text(concat!(
-                "We could not confirm whether your open table was closed. Repeat the same step ",
-                "to finish it; nothing happens twice."
-            )))
+        return panel(words::FINISH_CLOSING_TABLE.get(lang))
+            .child(el("p").text(words::FINISH_CLOSING_TABLE_TEXT.get(lang)))
             .child(actions(vec![
                 button(
-                    &format!(
-                        "Repeat: close the open table and start {}",
-                        adventure_name(screen)
-                    ),
+                    &words::repeat_close_and_start(lang, &adventure_name(screen, lang)),
                     Some(Intent::ReplaceTableWith(adventure.clone())),
                     ButtonKind::Destructive,
                     is_busy,
                 ),
-                back_link(),
+                back_link(lang),
             ]))
             .into();
     }
-    panel("Start your table")
-        .child(
-            el("p").text(
-                "Start opens your table here, where you set up the game before anyone joins.",
-            ),
-        )
+    panel(words::START_YOUR_TABLE.get(lang))
+        .child(el("p").text(words::START_YOUR_TABLE_TEXT.get(lang)))
         .child(actions(vec![
-            button("Start", Some(start), ButtonKind::Primary, is_busy),
-            back_link(),
+            button(
+                words::START.get(lang),
+                Some(start),
+                ButtonKind::Primary,
+                is_busy,
+            ),
+            back_link(lang),
         ]))
         .into()
 }
 
-fn back_link() -> Node {
-    link("Back to your games", Route::Dashboard, "btn btn-outline")
+fn back_link(lang: copy::Lang) -> Node {
+    link(
+        words::BACK_TO_GAMES.get(lang),
+        Route::Dashboard,
+        "btn btn-outline",
+    )
 }
 
-fn back_to_games() -> Node {
-    actions(vec![back_link()])
+fn back_to_games(lang: copy::Lang) -> Node {
+    actions(vec![back_link(lang)])
 }
 
 /// "Before you start": the host's settings while the game has not started, what was set once it
 /// has (or for anyone else).
-pub(super) fn settings_panel(launcher: Option<&LauncherForm>, has_started: bool) -> Node {
+pub(super) fn settings_panel(
+    launcher: Option<&LauncherForm>,
+    has_started: bool,
+    lang: copy::Lang,
+) -> Node {
     let Some(launcher) = launcher else {
         return Node::Text(String::new());
     };
     let section = panel(if has_started {
-        "Game settings"
+        words::GAME_SETTINGS.get(lang)
     } else {
-        "Before you start"
+        words::BEFORE_YOU_START.get(lang)
     })
     .attr("id", "game-settings");
     let (campaign, settings) = match (&launcher.campaign, &launcher.launcher) {
@@ -175,62 +202,64 @@ pub(super) fn settings_panel(launcher: Option<&LauncherForm>, has_started: bool)
         (Remote::Failed(error), _) | (_, Remote::Failed(error)) => {
             return section.child(unavailable(*error)).into();
         }
-        _ => return section.child(loading("Getting the game settings")).into(),
+        _ => {
+            return section
+                .child(loading(words::GETTING_GAME_SETTINGS.get(lang)))
+                .into();
+        }
     };
-    let honesty = el("p").class("hint").text(concat!(
-        "Story, picture quality, video, session zero, and lines and veils are kept with your ",
-        "campaign; tables do not use them yet."
-    ));
+    let honesty = el("p")
+        .class("hint")
+        .text(words::SETTINGS_KEPT_WITH_CAMPAIGN.get(lang));
     let error = launcher.save.error();
     if has_started && launcher.can_edit() {
         // Once the game has started, sound and pictures may still change; the rest is set.
-        let mut live = form(Form::LauncherSettings, "Sound and pictures").child(live_settings(
-            &campaign.draft,
-            &settings.settings,
-            error,
-        ));
+        let mut live = form(Form::LauncherSettings, words::SOUND_AND_PICTURES.get(lang)).child(
+            live_settings(&campaign.draft, &settings.settings, error, lang),
+        );
         if launcher.is_saved {
-            live = live.child(status_line("Saved for this campaign."));
+            live = live.child(status_line(words::SAVED_FOR_CAMPAIGN.get(lang)));
         }
         return section
             .child(error_summary(error))
             .child(live.child(submit_button(
-                "Save sound and pictures",
-                "Saving",
+                words::SAVE_SOUND_AND_PICTURES.get(lang),
+                words::SAVING.get(lang),
                 launcher.save.is_sending(),
             )))
-            .child(el("h3").text("Set before the game"))
+            .child(el("h3").text(words::SET_BEFORE_THE_GAME.get(lang)))
             .child(honesty)
-            .child(summary(&campaign.draft, &settings.settings, false))
-            .child(spending(campaign, &launcher.campaign_id))
+            .child(summary(&campaign.draft, &settings.settings, false, lang))
+            .child(spending(campaign, &launcher.campaign_id, lang))
             .into();
     }
     if !launcher.is_editable(has_started) {
         return section
             .child(honesty)
-            .child(summary(&campaign.draft, &settings.settings, true))
-            .child(spending(campaign, &launcher.campaign_id))
+            .child(summary(&campaign.draft, &settings.settings, true, lang))
+            .child(spending(campaign, &launcher.campaign_id, lang))
             .into();
     }
-    let mut body = form(Form::LauncherSettings, "Game settings")
+    let mut body = form(Form::LauncherSettings, words::GAME_SETTINGS.get(lang))
         .child(honesty)
-        .child(story_and_sound(campaign, &settings.settings, error))
+        .child(story_and_sound(campaign, &settings.settings, error, lang))
         .child(pictures_and_video(
             &campaign.draft,
             &settings.settings,
             error,
+            lang,
         ))
-        .child(session_zero(&settings.settings, error))
-        .child(lines_and_veils(launcher, error))
-        .child(spending(campaign, &launcher.campaign_id));
+        .child(session_zero(&settings.settings, error, lang))
+        .child(lines_and_veils(launcher, error, lang))
+        .child(spending(campaign, &launcher.campaign_id, lang));
     if launcher.is_saved {
-        body = body.child(status_line("Saved for this campaign."));
+        body = body.child(status_line(words::SAVED_FOR_CAMPAIGN.get(lang)));
     }
     section
         .child(error_summary(error))
         .child(body.child(submit_button(
-            "Save settings",
-            "Saving settings",
+            copy::shell::SAVE_SETTINGS.get(lang),
+            words::SAVING_SETTINGS.get(lang),
             launcher.save.is_sending(),
         )))
         .into()
@@ -240,6 +269,7 @@ fn unavailable(error: ApiError) -> Node {
     el("p")
         .class("hint")
         .attr("role", "status")
+        .attr("lang", "en")
         .text(if error.code == ErrorCode::Unavailable {
             concat!(
                 "Game settings can't be set here yet. ",
@@ -271,6 +301,7 @@ fn story_and_sound(
     campaign: &crate::wire_campaign::CampaignSettingsView,
     settings: &LauncherSettings,
     error: Option<ApiError>,
+    lang: copy::Lang,
 ) -> Node {
     let draft = &campaign.draft;
     // Only the ratings the campaign's adventure is written for are offered.
@@ -283,10 +314,10 @@ fn story_and_sound(
         .unwrap_or_default();
     let mut group = el("section")
         .class("launcher-section")
-        .child(el("h3").text("Story and sound"));
+        .child(el("h3").text(words::STORY_AND_SOUND.get(lang)));
     if ratings.len() > 1 {
         group = group.child(radio_group(
-            "Content rating",
+            words::CONTENT_RATING.get(lang),
             Field::ContentRatingChoice,
             ratings
                 .iter()
@@ -294,15 +325,15 @@ fn story_and_sound(
                     ContentRating::Teen => choice(
                         Field::ContentRatingChoice,
                         "teen",
-                        "Teen",
-                        "No gore or strong language, and flirting stays light.",
+                        words::TEEN.get(lang),
+                        words::TEEN_DETAIL.get(lang),
                         draft.content_rating == Some(ContentRating::Teen),
                     ),
                     ContentRating::Mature => choice(
                         Field::ContentRatingChoice,
                         "mature",
-                        "Mature",
-                        "For adults: gore, strong language and frank flirting can appear.",
+                        words::MATURE.get(lang),
+                        words::MATURE_DETAIL.get(lang),
                         draft.content_rating == Some(ContentRating::Mature),
                     ),
                 })
@@ -313,27 +344,27 @@ fn story_and_sound(
     group
         .child(checkbox(
             Field::Storyteller,
-            "Storyteller: an AI narrator tells the story in its own words",
+            words::STORYTELLER.get(lang),
             settings.storyteller,
             error,
         ))
         .child(checkbox(
             Field::StoryMemory,
-            "Story memory: the storyteller remembers earlier scenes and characters",
+            words::STORY_MEMORY.get(lang),
             settings.story_memory,
             error,
         ))
-        .child(voices_box(draft, error))
-        .child(music_box(settings, error))
+        .child(voices_box(draft, error, lang))
+        .child(music_box(settings, error, lang))
         .child(checkbox(
             Field::TalkToCharacters,
-            "Talk to characters: players hold to speak on their phones",
+            words::TALK_TO_CHARACTERS.get(lang),
             settings.talk_to_characters,
             error,
         ))
         .child(checkbox(
             Field::ChoiceHints,
-            "Numbered choices on the TV",
+            words::NUMBERED_CHOICES.get(lang),
             settings.choice_hints,
             error,
         ))
@@ -344,18 +375,16 @@ fn pictures_and_video(
     draft: &CampaignDraft,
     settings: &LauncherSettings,
     error: Option<ApiError>,
+    lang: copy::Lang,
 ) -> Node {
     el("section")
         .class("launcher-section")
-        .child(el("h3").text("Pictures and video"))
-        .child(scene_pictures_box(draft, error))
-        .child(picture_quality_choice(settings, error))
+        .child(el("h3").text(words::PICTURES_AND_VIDEO.get(lang)))
+        .child(scene_pictures_box(draft, error, lang))
+        .child(picture_quality_choice(settings, error, lang))
         .child(checkbox(
             Field::SceneVideo,
-            concat!(
-                "Scene video: short clips for story moments and the last hit of a fight ",
-                "(costs much more than pictures)"
-            ),
+            words::SCENE_VIDEO.get(lang),
             settings.scene_video,
             error,
         ))
@@ -368,50 +397,50 @@ fn live_settings(
     draft: &CampaignDraft,
     settings: &LauncherSettings,
     error: Option<ApiError>,
+    lang: copy::Lang,
 ) -> Node {
     el("section")
         .class("launcher-section")
-        .child(el("h3").text("Sound and pictures"))
+        .child(el("h3").text(words::SOUND_AND_PICTURES.get(lang)))
         .child(
             el("p")
                 .class("hint")
-                .text("These can change while the game runs."),
+                .text(words::CAN_CHANGE_WHILE_RUNNING.get(lang)),
         )
-        .child(voices_box(draft, error))
-        .child(music_box(settings, error))
-        .child(scene_pictures_box(draft, error))
-        .child(picture_quality_choice(settings, error))
+        .child(voices_box(draft, error, lang))
+        .child(music_box(settings, error, lang))
+        .child(scene_pictures_box(draft, error, lang))
+        .child(picture_quality_choice(settings, error, lang))
         .into()
 }
 
-fn voices_box(draft: &CampaignDraft, error: Option<ApiError>) -> Node {
+fn voices_box(draft: &CampaignDraft, error: Option<ApiError>, lang: copy::Lang) -> Node {
     checkbox(
         Field::NarrationVoices,
-        "Narration voices: the story and characters are spoken aloud on the TV",
+        words::NARRATION_VOICES.get(lang),
         draft.has_voice,
         error,
     )
 }
 
-fn music_box(settings: &LauncherSettings, error: Option<ApiError>) -> Node {
-    checkbox(
-        Field::Music,
-        "Music made for each place, on the TV",
-        settings.music,
-        error,
-    )
+fn music_box(settings: &LauncherSettings, error: Option<ApiError>, lang: copy::Lang) -> Node {
+    checkbox(Field::Music, words::MUSIC.get(lang), settings.music, error)
 }
 
-fn scene_pictures_box(draft: &CampaignDraft, error: Option<ApiError>) -> Node {
+fn scene_pictures_box(draft: &CampaignDraft, error: Option<ApiError>, lang: copy::Lang) -> Node {
     checkbox(
         Field::ScenePictures,
-        "Scene pictures: new pictures of people and places as the story goes",
+        words::SCENE_PICTURES.get(lang),
         draft.pictures == PictureDefault::Automatic,
         error,
     )
 }
 
-fn picture_quality_choice(settings: &LauncherSettings, error: Option<ApiError>) -> Node {
+fn picture_quality_choice(
+    settings: &LauncherSettings,
+    error: Option<ApiError>,
+    lang: copy::Lang,
+) -> Node {
     let quality = |value, title, detail, level| {
         choice(
             Field::PictureQualityChoice,
@@ -422,20 +451,25 @@ fn picture_quality_choice(settings: &LauncherSettings, error: Option<ApiError>) 
         )
     };
     radio_group(
-        "Picture quality",
+        words::PICTURE_QUALITY.get(lang),
         Field::PictureQualityChoice,
         vec![
-            quality("low", "Low", "Fastest and cheapest.", PictureQuality::Low),
+            quality(
+                "low",
+                words::LOW.get(lang),
+                words::LOW_DETAIL.get(lang),
+                PictureQuality::Low,
+            ),
             quality(
                 "medium",
-                "Medium",
-                "The usual balance.",
+                words::MEDIUM.get(lang),
+                words::MEDIUM_DETAIL.get(lang),
                 PictureQuality::Medium,
             ),
             quality(
                 "high",
-                "High",
-                "Sharper pictures that take longer and cost more.",
+                words::HIGH.get(lang),
+                words::HIGH_DETAIL.get(lang),
                 PictureQuality::High,
             ),
         ],
@@ -443,7 +477,7 @@ fn picture_quality_choice(settings: &LauncherSettings, error: Option<ApiError>) 
     )
 }
 
-fn session_zero(settings: &LauncherSettings, error: Option<ApiError>) -> Node {
+fn session_zero(settings: &LauncherSettings, error: Option<ApiError>, lang: copy::Lang) -> Node {
     let tone = |value, title, detail, level| {
         choice(
             Field::ToneChoice,
@@ -473,62 +507,77 @@ fn session_zero(settings: &LauncherSettings, error: Option<ApiError>) -> Node {
     };
     el("section")
         .class("launcher-section")
-        .child(el("h3").text("Session zero"))
+        .child(el("h3").text(words::SESSION_ZERO.get(lang)))
         .child(radio_group(
-            "Tone",
+            words::TONE.get(lang),
             Field::ToneChoice,
             vec![
                 tone(
                     "heroic",
-                    "Heroic",
-                    "Bold heroes, clear stakes, victories worth cheering.",
+                    words::HEROIC.get(lang),
+                    words::HEROIC_DETAIL.get(lang),
                     StoryTone::Heroic,
                 ),
                 tone(
                     "grim",
-                    "Grim",
-                    "Hard choices, real danger and a darker world.",
+                    words::GRIM.get(lang),
+                    words::GRIM_DETAIL.get(lang),
                     StoryTone::Grim,
                 ),
                 tone(
                     "whimsical",
-                    "Whimsical",
-                    "Light, strange and playful.",
+                    words::WHIMSICAL.get(lang),
+                    words::WHIMSICAL_DETAIL.get(lang),
                     StoryTone::Whimsical,
                 ),
             ],
             error,
         ))
         .child(radio_group(
-            "Humour",
+            words::HUMOUR.get(lang),
             Field::Humour,
             vec![
-                humour("0", "None", "The story plays it straight.", 0),
-                humour("1", "A little", "A wry line now and then.", 1),
+                humour(
+                    "0",
+                    words::HUMOUR_NONE.get(lang),
+                    words::HUMOUR_NONE_DETAIL.get(lang),
+                    0,
+                ),
+                humour(
+                    "1",
+                    words::HUMOUR_A_LITTLE.get(lang),
+                    words::HUMOUR_A_LITTLE_DETAIL.get(lang),
+                    1,
+                ),
                 humour(
                     "2",
-                    "Some",
-                    "Jokes in the flavour, never in the outcomes.",
+                    words::HUMOUR_SOME.get(lang),
+                    words::HUMOUR_SOME_DETAIL.get(lang),
                     2,
                 ),
-                humour("3", "Lots", "Plenty of comedy around the story.", 3),
+                humour(
+                    "3",
+                    words::HUMOUR_LOTS.get(lang),
+                    words::HUMOUR_LOTS_DETAIL.get(lang),
+                    3,
+                ),
             ],
             error,
         ))
         .child(radio_group(
-            "Violence",
+            words::VIOLENCE.get(lang),
             Field::ViolenceChoice,
             vec![
                 violence(
                     "implied",
-                    "Implied",
-                    "Told around, not shown.",
+                    words::IMPLIED.get(lang),
+                    words::IMPLIED_DETAIL.get(lang),
                     ViolenceDescription::Implied,
                 ),
                 violence(
                     "plain",
-                    "Plain",
-                    "Described plainly.",
+                    words::PLAIN.get(lang),
+                    words::PLAIN_DETAIL.get(lang),
                     ViolenceDescription::Plain,
                 ),
             ],
@@ -536,7 +585,7 @@ fn session_zero(settings: &LauncherSettings, error: Option<ApiError>) -> Node {
         ))
         .child(checkbox(
             Field::NoviceHelp,
-            "Novice help: fewer choices and a guided prompt on a new player's first turns",
+            words::NOVICE_HELP.get(lang),
             settings.novice_help,
             error,
         ))
@@ -578,6 +627,7 @@ fn safety_list(
             el("p")
                 .class("field-error")
                 .attr("id", format!("{id}-error"))
+                .attr("lang", "en")
                 .text(message),
         );
         described.push_str(&format!(" {id}-error"));
@@ -593,21 +643,21 @@ fn safety_list(
         .into()
 }
 
-fn lines_and_veils(launcher: &LauncherForm, error: Option<ApiError>) -> Node {
+fn lines_and_veils(launcher: &LauncherForm, error: Option<ApiError>, lang: copy::Lang) -> Node {
     el("section")
         .class("launcher-section")
-        .child(el("h3").text("Lines and veils"))
+        .child(el("h3").text(words::LINES_AND_VEILS.get(lang)))
         .child(safety_list(
             Field::Lines,
-            "Lines",
-            "Content the story never includes. One per row.",
+            words::LINES.get(lang),
+            words::LINES_HINT.get(lang),
             &launcher.lines,
             error,
         ))
         .child(safety_list(
             Field::Veils,
-            "Veils",
-            "Content that can happen, but off-screen. One per row.",
+            words::VEILS.get(lang),
+            words::VEILS_HINT.get(lang),
             &launcher.veils,
             error,
         ))
@@ -617,7 +667,7 @@ fn lines_and_veils(launcher: &LauncherForm, error: Option<ApiError>) -> Node {
 /// What the table may spend and who pays: shown here, changed on their own pages (the spending
 /// limits page keeps the pace and the limit with their own checks; the campaign page keeps who
 /// pays).
-fn spending(campaign: &CampaignSettingsView, campaign_id: &str) -> Node {
+fn spending(campaign: &CampaignSettingsView, campaign_id: &str, lang: copy::Lang) -> Node {
     let draft = &campaign.draft;
     let ceiling = draft.custom_ceiling_cents_per_hour.or_else(|| {
         campaign
@@ -628,34 +678,38 @@ fn spending(campaign: &CampaignSettingsView, campaign_id: &str) -> Node {
             .and_then(|offer| offer.ceiling_cents_per_hour)
     });
     let who_pays = match draft.funding {
-        FundingModel::Sponsor => "You sponsor this table",
-        FundingModel::SharedPot => "A shared pot",
+        FundingModel::Sponsor => words::SPONSOR_THIS_TABLE.get(lang),
+        FundingModel::SharedPot => words::SHARED_POT.get(lang),
     };
     el("section")
         .class("launcher-section")
-        .child(el("h3").text("Spending"))
+        .child(el("h3").text(words::SPENDING.get(lang)))
         .child(facts(vec![
             fact(
-                "Table pace",
-                format!(
-                    "{}: {}",
-                    copy::preset_name(draft.pace),
-                    copy::preset_description(draft.pace)
+                words::TABLE_PACE.get(lang),
+                words::table_pace(
+                    lang,
+                    crate::copy::credit::preset_name(lang, draft.pace),
+                    crate::copy::credit::preset_description(lang, draft.pace),
                 ),
             ),
             fact(
-                "Spending limit",
+                words::SPENDING_LIMIT.get(lang),
                 ceiling.map_or_else(
-                    || "Not set".to_owned(),
-                    |cents| format!("{} per active hour", money::price(cents)),
+                    || words::NOT_SET.get(lang).to_owned(),
+                    |cents| words::per_active_hour(lang, &money::price(cents)),
                 ),
             ),
-            fact("Who pays", who_pays),
+            fact(words::WHO_PAYS.get(lang), who_pays),
         ]))
         .child(actions(vec![
-            link("Change pace and limit", Route::Funding, "btn btn-outline"),
             link(
-                "Change who pays",
+                words::CHANGE_PACE_AND_LIMIT.get(lang),
+                Route::Funding,
+                "btn btn-outline",
+            ),
+            link(
+                words::CHANGE_WHO_PAYS.get(lang),
                 Route::Campaign {
                     campaign_id: campaign_id.to_owned(),
                 },
@@ -665,49 +719,106 @@ fn spending(campaign: &CampaignSettingsView, campaign_id: &str) -> Node {
         .into()
 }
 
-fn on_off(is_on: bool) -> &'static str {
-    if is_on { "On" } else { "Off" }
+fn on_off(is_on: bool, lang: copy::Lang) -> &'static str {
+    if is_on {
+        words::ON.get(lang)
+    } else {
+        words::OFF.get(lang)
+    }
 }
 
 /// What was set, for a game that has started or a person who is not the host; sound and pictures
 /// only with `include_live` (the host changes them in the form above once the game has started).
-fn summary(draft: &CampaignDraft, settings: &LauncherSettings, include_live: bool) -> Node {
+fn summary(
+    draft: &CampaignDraft,
+    settings: &LauncherSettings,
+    include_live: bool,
+    lang: copy::Lang,
+) -> Node {
     let rating = match draft.content_rating {
-        Some(ContentRating::Teen) => "Teen",
-        Some(ContentRating::Mature) => "Mature",
-        None => "Not chosen",
+        Some(ContentRating::Teen) => words::TEEN.get(lang),
+        Some(ContentRating::Mature) => words::MATURE.get(lang),
+        None => words::NOT_CHOSEN.get(lang),
     };
     let tone = match settings.tone {
-        StoryTone::Heroic => "Heroic",
-        StoryTone::Grim => "Grim",
-        StoryTone::Whimsical => "Whimsical",
+        StoryTone::Heroic => words::HEROIC.get(lang),
+        StoryTone::Grim => words::GRIM.get(lang),
+        StoryTone::Whimsical => words::WHIMSICAL.get(lang),
     };
     let quality = match settings.picture_quality {
-        PictureQuality::Low => "Low",
-        PictureQuality::Medium => "Medium",
-        PictureQuality::High => "High",
+        PictureQuality::Low => words::LOW.get(lang),
+        PictureQuality::Medium => words::MEDIUM.get(lang),
+        PictureQuality::High => words::HIGH.get(lang),
     };
     let mut rows = vec![
-        fact("Content rating", rating),
-        fact("Storyteller", on_off(settings.storyteller)),
+        fact(words::CONTENT_RATING.get(lang), rating),
+        fact(
+            words::FACT_STORYTELLER.get(lang),
+            on_off(settings.storyteller, lang),
+        ),
     ];
     if include_live {
         rows.extend([
-            fact("Narration voices", on_off(draft.has_voice)),
-            fact("Music", on_off(settings.music)),
             fact(
-                "Scene pictures",
-                on_off(draft.pictures == PictureDefault::Automatic),
+                words::FACT_NARRATION_VOICES.get(lang),
+                on_off(draft.has_voice, lang),
             ),
-            fact("Picture quality", quality),
+            fact(words::FACT_MUSIC.get(lang), on_off(settings.music, lang)),
+            fact(
+                words::FACT_SCENE_PICTURES.get(lang),
+                on_off(draft.pictures == PictureDefault::Automatic, lang),
+            ),
+            fact(words::PICTURE_QUALITY.get(lang), quality),
         ]);
     }
     rows.extend([
-        fact("Scene video", on_off(settings.scene_video)),
-        fact("Tone", tone),
-        fact("Novice help", on_off(settings.novice_help)),
-        fact("Lines", settings.lines.len().to_string()),
-        fact("Veils", settings.veils.len().to_string()),
+        fact(
+            words::FACT_SCENE_VIDEO.get(lang),
+            on_off(settings.scene_video, lang),
+        ),
+        fact(words::TONE.get(lang), tone),
+        fact(
+            words::FACT_NOVICE_HELP.get(lang),
+            on_off(settings.novice_help, lang),
+        ),
+        fact(words::LINES.get(lang), settings.lines.len().to_string()),
+        fact(words::VEILS.get(lang), settings.veils.len().to_string()),
     ]);
     facts(rows)
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::{
+        state::Model,
+        wire::{AccountView, SessionView},
+    };
+
+    #[test]
+    fn the_game_launcher_start_screen_speaks_the_language_it_is_asked_in() {
+        let mut model = Model::default();
+        model.session = Remote::Ready(SessionView {
+            google_enabled: false,
+            csrf: "csrf".to_owned(),
+            account: Some(AccountView {
+                email: "ana@example.com".to_owned(),
+                id: "00ab".to_owned(),
+                display_name: Some("Ana".to_owned()),
+                is_verified: true,
+                operator: None,
+            }),
+            dev_sign_in: None,
+        });
+        let screen = LauncherNewScreen {
+            adventure: None,
+            is_checking_key: false,
+            open_table: None,
+            adventure_name: None,
+        };
+        let text = launcher_new(&screen, &model, copy::Lang::Es).text_content();
+        assert!(text.contains("Abre tu mesa"), "{text}");
+        assert!(text.contains("Empezar"), "{text}");
+        assert!(!text.contains("Start your table"), "{text}");
+    }
 }

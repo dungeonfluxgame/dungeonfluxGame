@@ -5,7 +5,7 @@
 
 use super::{actions, lit_panel, panel, qr::qr_svg_data_url};
 use crate::{
-    copy,
+    copy::{self, launcher as words},
     node::{Element, Node, el},
     route::Route,
     state::{Intent, PlayScreen, Remote, ReplayBlock, SLOW_START_POLLS, TableSync},
@@ -16,38 +16,39 @@ use crate::{
     },
 };
 
-pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
+pub(in crate::view) fn play(screen: &PlayScreen, lang: copy::Lang) -> Node {
     let view = match &screen.launch {
         Remote::Loading => {
-            return page_wide("Game launcher", None)
-                .child(loading("Getting your table ready"))
+            return page_wide(copy::shell::GAME_LAUNCHER.get(lang), None)
+                .child(loading(words::GETTING_YOUR_TABLE_READY.get(lang)))
                 .into();
         }
         Remote::Failed(error) => {
             if error.code == ErrorCode::NotFound {
-                return page_wide("This game is no longer open", None)
-                    .child(
-                        el("p").text("This session may have ended or the link may be out of date."),
-                    )
-                    .child(back_to_games())
+                return page_wide(words::GAME_NO_LONGER_OPEN.get(lang), None)
+                    .child(el("p").text(words::SESSION_MAY_HAVE_ENDED.get(lang)))
+                    .child(back_to_games(lang))
                     .into();
             }
-            return page_wide("Game launcher", None)
+            return page_wide(copy::shell::GAME_LAUNCHER.get(lang), None)
                 .child(failed(*error))
                 .into();
         }
         Remote::Ready(view) => view,
     };
-    let mut page =
-        page_wide("Game launcher", Some(&view.campaign_name)).child(error_summary(screen.refusal));
+    let mut page = page_wide(
+        copy::shell::GAME_LAUNCHER.get(lang),
+        Some(&view.campaign_name),
+    )
+    .child(error_summary(screen.refusal));
     if screen.other_account_action {
         page = page.child(
             el("div")
                 .class("hint")
                 .attr("role", "status")
-                .child(el("p").text("This action was started by another account on this device."))
+                .child(el("p").text(words::OTHER_ACCOUNT_ACTION.get(lang)))
                 .child(actions(vec![button(
-                    "Dismiss",
+                    words::DISMISS.get(lang),
                     Some(Intent::DismissOtherAccountAction),
                     ButtonKind::Secondary,
                     false,
@@ -55,10 +56,12 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
         );
     }
     if screen.storage_failed {
+        // A problem message: it stays English, as the refusal messages do.
         page = page.child(
             el("p")
                 .class("hint")
                 .attr("role", "alert")
+                .attr("lang", "en")
                 .text("We couldn't save this action on this device; try again."),
         );
     }
@@ -67,20 +70,20 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
             el("p")
                 .class("hint")
                 .attr("role", "status")
-                .text("Reconnecting..."),
+                .text(words::RECONNECTING.get(lang)),
         );
     }
     let body = if screen.polling_timed_out {
-        lit_panel("We couldn't start your table")
-            .child(el("p").text("Try again to check whether your table is ready."))
+        lit_panel(words::COULD_NOT_START_TABLE.get(lang))
+            .child(el("p").text(words::TRY_AGAIN_TO_CHECK.get(lang)))
             .child(actions(vec![button(
-                "Try again",
+                copy::shell::TRY_AGAIN.get(lang),
                 Some(Intent::Retry),
                 ButtonKind::Primary,
                 false,
             )]))
     } else {
-        table_panel(screen, view)
+        table_panel(screen, view, lang)
     };
     // What the table is doing is the page's one lit surface (every status panel is lit).
     let is_saving = screen
@@ -95,20 +98,21 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
         page.child(super::launcher::settings_panel(
             screen.launcher.as_deref(),
             false,
+            lang,
         ))
         .child(body)
     };
     if let TableSync::Unconfirmed(_) = screen.sync {
-        let mut unconfirmed = panel("We couldn't confirm that.");
+        let mut unconfirmed = panel(words::COULD_NOT_CONFIRM.get(lang));
         if let Some(block) = screen.replay_block {
             unconfirmed = unconfirmed.child(el("p").text(match block {
-                ReplayBlock::SignIn => "Sign in again, then check again.",
-                ReplayBlock::AskHost => "Ask the host to check the table.",
-                ReplayBlock::Wait => "Wait a moment, then check again.",
+                ReplayBlock::SignIn => words::REPLAY_SIGN_IN.get(lang),
+                ReplayBlock::AskHost => words::REPLAY_ASK_HOST.get(lang),
+                ReplayBlock::Wait => words::REPLAY_WAIT.get(lang),
             }));
         }
         page = page.child(unconfirmed.child(actions(vec![button(
-            "Check again",
+            copy::shell::CHECK_AGAIN.get(lang),
             Some(Intent::CheckAgain),
             ButtonKind::Secondary,
             // Checking again drops the replies still out, a save's among them: it waits.
@@ -116,26 +120,27 @@ pub(in crate::view) fn play(screen: &PlayScreen) -> Node {
         )])));
     }
     if view.table == PlacementView::Ready {
-        page = page.child(start_panel(&view.start, view.is_simulated));
+        page = page.child(start_panel(&view.start, view.is_simulated, lang));
     }
     if view.has_started {
         page = page.child(super::launcher::settings_panel(
             screen.launcher.as_deref(),
             true,
+            lang,
         ));
     }
     page.into()
 }
 
-fn back_to_games() -> Node {
+fn back_to_games(lang: copy::Lang) -> Node {
     actions(vec![link(
-        "Back to your games",
+        words::BACK_TO_GAMES.get(lang),
         Route::Dashboard,
         "btn btn-gilt",
     )])
 }
 
-fn table_panel(screen: &PlayScreen, view: &GameLaunchView) -> Element {
+fn table_panel(screen: &PlayScreen, view: &GameLaunchView, lang: copy::Lang) -> Element {
     // One action at a time: while one is being kept, sent or unresolved, the offered action waits,
     // and the table is not opened while its settings are being saved.
     let is_busy = screen.sync != TableSync::Idle
@@ -145,68 +150,91 @@ fn table_panel(screen: &PlayScreen, view: &GameLaunchView) -> Element {
             .as_ref()
             .is_some_and(|launcher| launcher.save.is_sending());
     match &view.table {
-        PlacementView::NotOpened => not_opened(screen, view, is_busy),
-        PlacementView::Queued { position } => {
-            lit_panel("Waiting for a free table").child(el("p").class("hint").text(format!(
-                "You are number {position} in line. This page updates by itself."
-            )))
-        }
+        PlacementView::NotOpened => not_opened(screen, view, is_busy, lang),
+        PlacementView::Queued { position } => lit_panel(words::WAITING_FOR_FREE_TABLE.get(lang))
+            .child(el("p").class("hint").text(words::in_line(lang, position))),
         PlacementView::Starting { stage, .. } => {
-            let mut starting = lit_panel("Getting your table ready")
-                .child(el("p").text(copy::start_stage(*stage)));
+            let mut starting = lit_panel(words::GETTING_YOUR_TABLE_READY.get(lang))
+                .child(el("p").text(words::start_stage(lang, *stage)));
             if screen.waiting_polls >= SLOW_START_POLLS {
-                starting = starting.child(el("p").class("hint").text("Taking longer than usual"));
+                starting =
+                    starting.child(el("p").class("hint").text(words::TAKING_LONGER.get(lang)));
             }
-            starting.child(el("p").class("hint").text("This page updates by itself."))
+            starting.child(
+                el("p")
+                    .class("hint")
+                    .text(copy::shell::UPDATES_BY_ITSELF.get(lang)),
+            )
         }
-        PlacementView::Ready => links_panel(screen, view, lit_panel("Your table is ready")),
+        PlacementView::Ready => links_panel(
+            screen,
+            view,
+            lit_panel(words::TABLE_IS_READY.get(lang)),
+            lang,
+        ),
         PlacementView::Unresponsive { .. } => {
-            let mut unresponsive =
-                lit_panel("Your table is not answering").child(el("p").text(if view.can_manage {
-                    "Give it a moment, or restart it."
+            let mut unresponsive = lit_panel(words::TABLE_NOT_ANSWERING.get(lang)).child(
+                el("p").text(if view.can_manage {
+                    words::GIVE_IT_A_MOMENT.get(lang)
                 } else {
-                    "The host can restart it."
-                }));
-            unresponsive = links_panel(screen, view, unresponsive);
-            with_action(unresponsive, view, is_busy)
+                    words::THE_HOST_CAN_RESTART.get(lang)
+                }),
+            );
+            unresponsive = links_panel(screen, view, unresponsive, lang);
+            with_action(unresponsive, view, is_busy, lang)
         }
         PlacementView::Failed { cause, .. } => {
-            let mut failure = lit_panel("Your table did not start")
-                .child(el("p").text(copy::table_failure(*cause)));
+            let mut failure = lit_panel(words::TABLE_DID_NOT_START.get(lang))
+                .child(el("p").text(words::table_failure(lang, *cause)));
             if *cause == PlacementFailureKey::NotFunded && view.funding_needed {
                 failure = failure.child(actions(vec![link(
-                    "Set up funding",
+                    words::SET_UP_FUNDING.get(lang),
                     Route::Lobby {
                         session_id: screen.session_id.clone(),
                     },
                     "btn btn-outline",
                 )]));
             }
-            with_action(failure, view, is_busy)
+            with_action(failure, view, is_busy, lang)
         }
         PlacementView::Asleep { .. } => {
-            let asleep = lit_panel("Your table is asleep").child(el("p").text(concat!(
-                "All phones have been away for a while, so the table was put away. ",
-                "Your game is saved."
+            let asleep = lit_panel(words::TABLE_ASLEEP.get(lang)).child(el("p").text(format!(
+                "{} {}",
+                words::ASLEEP_TEXT.get(lang),
+                words::YOUR_GAME_IS_SAVED.get(lang)
             )));
             let asleep = if view.can_manage {
                 asleep
             } else {
-                asleep.child(el("p").class("hint").text("Ask the host to wake it."))
+                asleep.child(
+                    el("p")
+                        .class("hint")
+                        .text(words::ASK_HOST_TO_WAKE.get(lang)),
+                )
             };
-            with_action(asleep, view, is_busy)
+            with_action(asleep, view, is_busy, lang)
         }
-        PlacementView::Stopped { reason } => stopped(*reason, view, is_busy),
+        PlacementView::Stopped { reason } => stopped(*reason, view, is_busy, lang),
     }
 }
 
-fn not_opened(screen: &PlayScreen, view: &GameLaunchView, is_busy: bool) -> Element {
+fn not_opened(
+    screen: &PlayScreen,
+    view: &GameLaunchView,
+    is_busy: bool,
+    lang: copy::Lang,
+) -> Element {
     if view.offered_action == Some(PlacementAction::OpenTable) {
-        return with_action(lit_panel("This table is not open yet"), view, is_busy);
+        return with_action(
+            lit_panel(words::TABLE_NOT_OPEN_YET.get(lang)),
+            view,
+            is_busy,
+            lang,
+        );
     }
     if view.can_manage && view.funding_needed {
-        return lit_panel("Set up funding first").child(actions(vec![link(
-            "Set up funding",
+        return lit_panel(words::SET_UP_FUNDING_FIRST.get(lang)).child(actions(vec![link(
+            words::SET_UP_FUNDING.get(lang),
             Route::Lobby {
                 session_id: screen.session_id.clone(),
             },
@@ -214,52 +242,55 @@ fn not_opened(screen: &PlayScreen, view: &GameLaunchView, is_busy: bool) -> Elem
         )]));
     }
     let sentence = if !view.can_manage {
-        "The host opens the table. This page updates by itself."
+        words::HOST_OPENS_TABLE.get(lang)
     } else if view.change_in_progress {
-        "A change is in progress. This page updates by itself."
+        words::CHANGE_IN_PROGRESS.get(lang)
     } else {
-        "Tables are not open for play yet."
+        words::TABLES_NOT_OPEN_YET.get(lang)
     };
-    lit_panel("This table is not open yet").child(el("p").class("hint").text(sentence))
+    lit_panel(words::TABLE_NOT_OPEN_YET.get(lang)).child(el("p").class("hint").text(sentence))
 }
 
-fn stopped(reason: StopReason, view: &GameLaunchView, is_busy: bool) -> Element {
+fn stopped(reason: StopReason, view: &GameLaunchView, is_busy: bool, lang: copy::Lang) -> Element {
     match reason {
-        StopReason::Ended => lit_panel("This game has ended").child(back_to_games()),
-        StopReason::Abandoned => lit_panel("This game was put away after a long time")
-            .child(el("p").text("Find it under your games."))
-            .child(back_to_games()),
+        StopReason::Ended => lit_panel(words::GAME_HAS_ENDED.get(lang)).child(back_to_games(lang)),
+        StopReason::Abandoned => lit_panel(words::GAME_PUT_AWAY.get(lang))
+            .child(el("p").text(words::FIND_IT_UNDER_GAMES.get(lang)))
+            .child(back_to_games(lang)),
         StopReason::Crashed => with_action(
-            lit_panel("Your table stopped unexpectedly").child(el("p").class("hint").text(
+            lit_panel(words::TABLE_STOPPED.get(lang)).child(el("p").class("hint").text(
                 if view.can_manage {
-                    "Your game is saved."
+                    words::YOUR_GAME_IS_SAVED.get(lang)
                 } else {
-                    "The host can restart it."
+                    words::THE_HOST_CAN_RESTART.get(lang)
                 },
             )),
             view,
             is_busy,
+            lang,
         ),
         StopReason::Superseded => {
-            lit_panel("This table was replaced by a newer one").child(back_to_games())
+            lit_panel(words::TABLE_REPLACED.get(lang)).child(back_to_games(lang))
         }
     }
 }
 
 /// The one button the server offers, if any.
-fn with_action(panel: Element, view: &GameLaunchView, is_busy: bool) -> Element {
+fn with_action(panel: Element, view: &GameLaunchView, is_busy: bool, lang: copy::Lang) -> Element {
     let Some(action) = view.offered_action else {
         return panel;
     };
     let (label, intent) = match (action, &view.table) {
         (PlacementAction::OpenTable, PlacementView::NotOpened) => {
-            ("Open the table", Intent::OpenTable)
+            (words::OPEN_THE_TABLE.get(lang), Intent::OpenTable)
         }
         (PlacementAction::OpenTable, PlacementView::Asleep { .. }) => {
-            ("Wake the table", Intent::OpenTable)
+            (words::WAKE_THE_TABLE.get(lang), Intent::OpenTable)
         }
-        (PlacementAction::OpenTable, _) => ("Try again", Intent::OpenTable),
-        (PlacementAction::RestartTable, _) => ("Restart the table", Intent::RestartTable),
+        (PlacementAction::OpenTable, _) => (copy::shell::TRY_AGAIN.get(lang), Intent::OpenTable),
+        (PlacementAction::RestartTable, _) => {
+            (words::RESTART_THE_TABLE.get(lang), Intent::RestartTable)
+        }
     };
     panel.child(actions(vec![button(
         label,
@@ -270,7 +301,12 @@ fn with_action(panel: Element, view: &GameLaunchView, is_busy: bool) -> Element 
 }
 
 /// The television link for the manager, and the phone join for everyone, on a table that has them.
-fn links_panel(screen: &PlayScreen, view: &GameLaunchView, panel: Element) -> Element {
+fn links_panel(
+    screen: &PlayScreen,
+    view: &GameLaunchView,
+    panel: Element,
+    lang: copy::Lang,
+) -> Element {
     if screen.links_stale {
         return panel
             .child(match &view.display_url {
@@ -278,14 +314,14 @@ fn links_panel(screen: &PlayScreen, view: &GameLaunchView, panel: Element) -> El
                 Some(_) => el("span")
                     .class("btn btn-outline")
                     .attr("aria-disabled", "true")
-                    .text("Open on your TV"),
+                    .text(words::OPEN_ON_YOUR_TV.get(lang)),
                 None => el("span"),
             })
             .child(
                 el("p")
                     .class("hint")
                     .attr("role", "status")
-                    .text("These links may be out of date. Reconnecting..."),
+                    .text(words::LINKS_MAY_BE_OLD.get(lang)),
             );
     }
     let mut panel = panel;
@@ -296,7 +332,7 @@ fn links_panel(screen: &PlayScreen, view: &GameLaunchView, panel: Element) -> El
                 .attr("href", display_url.as_str())
                 .attr("target", "_blank")
                 .attr("rel", "noopener noreferrer")
-                .text("Open on your TV")
+                .text(words::OPEN_ON_YOUR_TV.get(lang))
                 .into(),
         ]));
     }
@@ -304,11 +340,11 @@ fn links_panel(screen: &PlayScreen, view: &GameLaunchView, panel: Element) -> El
         return panel;
     }
     // The phone join: the words (and the link for anyone who cannot scan), then the code to scan.
-    let mut words = el("div")
+    let mut words_node = el("div")
         .class("phone-join-words")
-        .child(el("h3").text("Players join from their phones"));
+        .child(el("h3").text(words::JOIN_FROM_PHONES.get(lang)));
     if let Some(join_url) = &view.join_url {
-        words = words.child(
+        words_node = words_node.child(
             el("p").child(
                 el("a")
                     .class("join-link")
@@ -320,49 +356,48 @@ fn links_panel(screen: &PlayScreen, view: &GameLaunchView, panel: Element) -> El
         );
     }
     if let Some(code) = &view.room_code {
-        words = words.child(el("p").class("room-code").text(format!("Room code {code}")));
+        words_node = words_node.child(
+            el("p")
+                .class("room-code")
+                .text(words::room_code(lang, code)),
+        );
     }
-    let mut join = el("div").class("phone-join").child(words);
+    let mut join = el("div").class("phone-join").child(words_node);
     if let Some(data_url) = view.join_qr.as_ref().and_then(qr_svg_data_url) {
         join = join.child(
             el("img")
                 .class("qr")
                 .attr("src", data_url)
-                .attr("alt", "QR code for the phone join link"),
+                .attr("alt", words::PHONE_JOIN_QR_ALT.get(lang)),
         );
     }
     panel.child(join)
 }
 
 /// One line about how the story's start is going, under a ready table.
-fn start_panel(start: &StartView, is_simulated: bool) -> Element {
+fn start_panel(start: &StartView, is_simulated: bool, lang: copy::Lang) -> Element {
     let simulated = |panel: Element| {
         if is_simulated {
-            panel.child(
-                el("p")
-                    .class("hint")
-                    .text("Simulated start: this preview table does not run a game."),
-            )
+            panel.child(el("p").class("hint").text(words::SIMULATED_START.get(lang)))
         } else {
             panel
         }
     };
-    let line = match start {
-        StartView::NotRequested => return el("div"),
-        StartView::Preparing => "The host is getting the story ready",
-        StartView::Granted | StartView::Starting => "The story is starting",
-        StartView::Active => "The game is running",
-        StartView::Refused { reasons } => {
-            return simulated(
-                panel("The game could not start yet:").child(
-                    el("ul").children(
-                        reasons
-                            .iter()
-                            .map(|reason| el("li").text(copy::start_reason(*reason)).into()),
+    let line =
+        match start {
+            StartView::NotRequested => return el("div"),
+            StartView::Preparing => words::HOST_GETTING_STORY_READY.get(lang),
+            StartView::Granted | StartView::Starting => words::STORY_STARTING.get(lang),
+            StartView::Active => words::GAME_RUNNING.get(lang),
+            StartView::Refused { reasons } => {
+                return simulated(
+                    panel(words::START_NOT_YET.get(lang)).child(
+                        el("ul").children(reasons.iter().map(|reason| {
+                            el("li").text(words::start_reason(lang, *reason)).into()
+                        })),
                     ),
-                ),
-            );
-        }
-    };
+                );
+            }
+        };
     simulated(panel(line))
 }

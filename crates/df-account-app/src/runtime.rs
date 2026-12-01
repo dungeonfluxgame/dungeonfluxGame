@@ -699,6 +699,17 @@ impl App {
             }
             Effect::Focus(target) => *focus = Some(target),
             Effect::Title(title) => self.dom.set_title(&title),
+            Effect::RememberLanguage(language) => {
+                let kept = self
+                    .window
+                    .session_storage()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|storage| storage.set_item(LANGUAGE_KEY, language.code()).is_ok());
+                if !kept {
+                    refused("language");
+                }
+            }
             Effect::SetLanguage(language) => {
                 if let Some(root) = self.window.document().and_then(|d| d.document_element())
                     && root.set_attribute("lang", language.code()).is_err()

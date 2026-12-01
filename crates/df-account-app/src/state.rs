@@ -190,6 +190,8 @@ pub enum Intent {
     /// A link that opens the game launcher's Play now tab with this key was used: the key is kept
     /// on this device for that tab, and the next link gets a fresh one.
     LauncherOpened(String),
+    /// The footer's language picker: the same choice as `?lang=`, kept for the browser session.
+    ChooseLanguage(crate::copy::Lang),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -602,6 +604,8 @@ pub enum Effect {
     CopySecret(crate::wire_integration::SecretReveal),
     /// Set `<html lang>` to this language.
     SetLanguage(crate::copy::Lang),
+    /// Keep the chosen language for the rest of the browser session.
+    RememberLanguage(crate::copy::Lang),
     /// Hand a text file to the browser through a clicked download link (the statements CSV, the
     /// account data export). The page learns only whether the link was prepared and clicked
     /// (`Msg::FileSaveAttempted`), never whether a file was saved.
@@ -838,6 +842,14 @@ impl Model {
                 Vec::new()
             }
             Intent::Submit(form) => self.submit(form),
+            Intent::ChooseLanguage(language) => {
+                self.language = language;
+                vec![
+                    Effect::RememberLanguage(language),
+                    Effect::SetLanguage(crate::copy::page_language(&self.screen, language)),
+                    Effect::Title(crate::copy::title_in(&self.screen, language)),
+                ]
+            }
             other => match &self.screen {
                 Screen::Admin(_) => self.admin_intent(other),
                 _ => self.customer_intent(other),

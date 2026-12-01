@@ -803,7 +803,11 @@ fn dashboard_lists_the_catalog_adventures_with_titles_pictures_and_a_play_button
         Some(Intent::LauncherOpened("play".to_owned()))
     );
     // The disclosure is said once, above the cards: pressing Play approves nothing.
-    assert_eq!(text.matches(crate::copy::ADVENTURE_DISCLOSURE).count(), 1);
+    assert_eq!(
+        text.matches(crate::copy::dashboard::ADVENTURE_DISCLOSURE.get(crate::copy::Lang::En))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -917,7 +921,10 @@ fn dashboard_with_no_campaigns_shows_the_empty_state_and_a_room_code_link() {
         can_create: true,
     });
     let node = render(Screen::Dashboard(screen));
-    assert!(has_text(&node, crate::copy::NO_CAMPAIGNS_YET));
+    assert!(has_text(
+        &node,
+        crate::copy::dashboard::NO_CAMPAIGNS_YET.get(crate::copy::Lang::En)
+    ));
     // The room code link sits with the play actions, not at the bottom of the page.
     let room = find_link(&node, "Join with a room code").expect("a room code link");
     assert_eq!(room.on_click, Some(Intent::Go(Route::Join { token: None })));
@@ -2283,11 +2290,12 @@ fn a_credit_form_says_when_the_browser_would_not_keep_the_reference() {
 
 #[test]
 fn failed_payment_copy_promises_no_refund_and_cancelled_says_nothing_was_charged() {
-    let failed = crate::copy::checkout_status(CheckoutStatus::Failed);
+    let failed =
+        crate::copy::credit::checkout_status(crate::copy::Lang::En, CheckoutStatus::Failed);
     assert!(!failed.fix.contains("is returned"));
     assert!(failed.fix.contains("contact support"));
     assert!(
-        crate::copy::checkout_status(CheckoutStatus::Cancelled)
+        crate::copy::credit::checkout_status(crate::copy::Lang::En, CheckoutStatus::Cancelled)
             .what
             .contains("Nothing has been charged")
     );
@@ -2376,7 +2384,10 @@ fn statement_filters_use_date_pickers_say_which_is_pressed_and_refuse_a_bad_rang
     assert_eq!(pressed, vec!["Spending"]);
     assert!(has_text(&node, "Choose a real date for From."));
     // A filter that matches nothing offers the way back; first use does not.
-    assert!(has_text(&node, crate::copy::NO_STATEMENT_MATCHES));
+    assert!(has_text(
+        &node,
+        crate::copy::history::NO_STATEMENT_MATCHES.get(crate::copy::Lang::En)
+    ));
     assert!(find_button(&node, "Clear filters").is_some());
     let first_use = render(Screen::Statements(statements_screen(Vec::new(), None)));
     assert!(has_text(&first_use, "Your first session will appear here"));
@@ -2664,5 +2675,8 @@ fn a_valid_period_with_no_rows_still_shows_its_label_and_zero_totals() {
     assert!(has_text(&node, "1–30 November 2026"));
     assert!(has_text(&node, "Topped up"));
     assert!(has_text(&node, "$0.00"));
-    assert!(has_text(&node, crate::copy::NO_STATEMENT_MATCHES));
+    assert!(has_text(
+        &node,
+        crate::copy::history::NO_STATEMENT_MATCHES.get(crate::copy::Lang::En)
+    ));
 }

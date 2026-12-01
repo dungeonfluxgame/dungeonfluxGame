@@ -13,46 +13,64 @@ use crate::{
     wire::{Direction, LineStatus, StatementFilter, StatementLine},
 };
 
-pub(in crate::view) fn statements(screen: &StatementsScreen, offset_east_minutes: i32) -> Node {
-    tabbed_page(credit_tabs(&Route::Statements), "Credit", None)
-        // What can be spent now comes first, apart from the activity and whatever period it shows.
-        .child(
-            el("section")
-                .class("balance")
-                .attr("aria-labelledby", "balance-title")
-                .child(
-                    el("h2")
-                        .attr("id", "balance-title")
-                        .text("Available to spend"),
-                )
-                .child(remote(
-                    &screen.overview,
-                    "Loading your credit",
-                    overview_content,
-                ))
-                .child(el("div").class("actions").child(link(
-                    "Add credit",
-                    Route::AddCredit,
-                    "btn btn-gilt",
-                ))),
-        )
-        .child(
-            el("section")
-                .class("section activity")
-                .attr("aria-labelledby", "activity-title")
-                .child(el("h2").attr("id", "activity-title").text("Activity"))
-                .child(el("p").class("section-lede").text(copy::CREDIT_LEDE))
-                .child(filters(screen))
-                .child(remote(&screen.lines, "Loading your activity", |lines| {
-                    statement_content(screen, lines, offset_east_minutes)
-                })),
-        )
-        .into()
+pub(in crate::view) fn statements(
+    screen: &StatementsScreen,
+    offset_east_minutes: i32,
+    lang: crate::copy::Lang,
+) -> Node {
+    tabbed_page(
+        credit_tabs(&Route::Statements, lang),
+        copy::shell::CREDIT.get(lang),
+        None,
+    )
+    // What can be spent now comes first, apart from the activity and whatever period it shows.
+    .child(
+        el("section")
+            .class("balance")
+            .attr("aria-labelledby", "balance-title")
+            .child(
+                el("h2")
+                    .attr("id", "balance-title")
+                    .text(copy::history::AVAILABLE_TO_SPEND.get(lang)),
+            )
+            .child(remote(
+                &screen.overview,
+                copy::shell::LOADING_CREDIT.get(lang),
+                |overview| overview_content(lang, overview),
+            ))
+            .child(el("div").class("actions").child(link(
+                copy::shell::ADD_CREDIT.get(lang),
+                Route::AddCredit,
+                "btn btn-gilt",
+            ))),
+    )
+    .child(
+        el("section")
+            .class("section activity")
+            .attr("aria-labelledby", "activity-title")
+            .child(
+                el("h2")
+                    .attr("id", "activity-title")
+                    .text(copy::shell::ACTIVITY.get(lang)),
+            )
+            .child(
+                el("p")
+                    .class("section-lede")
+                    .text(copy::history::CREDIT_LEDE.get(lang)),
+            )
+            .child(filters(screen, lang))
+            .child(remote(
+                &screen.lines,
+                copy::history::LOADING_ACTIVITY.get(lang),
+                |lines| statement_content(screen, lines, offset_east_minutes, lang),
+            )),
+    )
+    .into()
 }
 
 /// What kind of lines, and from which date to which. Nothing is asked for until a button is
 /// pressed, and a date that is not on the calendar is refused here instead of being ignored.
-fn filters(screen: &StatementsScreen) -> Node {
+fn filters(screen: &StatementsScreen, lang: copy::Lang) -> Node {
     let chip = |label: &str, filter: StatementFilter| {
         toggle_button(
             label,
@@ -75,17 +93,25 @@ fn filters(screen: &StatementsScreen) -> Node {
     };
     let mut dates = el("div")
         .class("filter-dates")
-        .child(date_field(Field::StatementFrom, "From", &screen.from_text))
-        .child(date_field(Field::StatementTo, "To", &screen.to_text))
+        .child(date_field(
+            Field::StatementFrom,
+            copy::history::FROM.get(lang),
+            &screen.from_text,
+        ))
+        .child(date_field(
+            Field::StatementTo,
+            copy::history::TO.get(lang),
+            &screen.to_text,
+        ))
         .child(button(
-            "Apply",
+            copy::history::APPLY.get(lang),
             Some(Intent::SetStatementFilter(screen.filter)),
             ButtonKind::Secondary,
             false,
         ));
     if screen.is_filtered() {
         dates = dates.child(button(
-            "Clear filters",
+            copy::history::CLEAR_FILTERS.get(lang),
             Some(Intent::ClearStatementFilters),
             ButtonKind::Quiet,
             false,
@@ -97,10 +123,16 @@ fn filters(screen: &StatementsScreen) -> Node {
             el("div")
                 .class("chips")
                 .attr("role", "group")
-                .attr("aria-label", "Show statement lines")
-                .child(chip("All", StatementFilter::All))
-                .child(chip("Top-ups", StatementFilter::TopUps))
-                .child(chip("Spending", StatementFilter::Spend)),
+                .attr("aria-label", copy::history::SHOW_STATEMENT_LINES.get(lang))
+                .child(chip(copy::history::ALL.get(lang), StatementFilter::All))
+                .child(chip(
+                    copy::history::TOP_UPS.get(lang),
+                    StatementFilter::TopUps,
+                ))
+                .child(chip(
+                    copy::history::SPENDING.get(lang),
+                    StatementFilter::Spend,
+                )),
         )
         .child(dates);
     if let Some(error) = screen.range_error {
@@ -108,19 +140,20 @@ fn filters(screen: &StatementsScreen) -> Node {
             el("p")
                 .class("field-error")
                 .attr("role", "alert")
-                .text(copy::range_error(error)),
+                .text(copy::history::range_error(lang, error)),
         );
     }
     bar.into()
 }
 
-fn summaries(screen: &StatementsScreen) -> Node {
+fn summaries(screen: &StatementsScreen, lang: copy::Lang) -> Node {
     let is_dated = screen.applied_from_day.is_some() || screen.applied_to_day.is_some();
     let mut content = el("div").class("summaries");
     // The server computed these over exactly the instants of the chosen local days, so they are
     // the period's own totals, and the period is named.
     if is_dated {
-        content = content.child(el("h2").class("period").text(money::period(
+        content = content.child(el("h2").class("period").text(money::period_in(
+            lang,
             screen.applied_from_day,
             screen.applied_to_day,
         )));
@@ -130,19 +163,19 @@ fn summaries(screen: &StatementsScreen) -> Node {
             el("dl")
                 .class("ledger")
                 .child(summary_item(
-                    "Topped up",
+                    copy::history::TOPPED_UP.get(lang),
                     money::balance(totals.topped_up_micro_dollars),
                 ))
                 .child(summary_item(
-                    "Free play credit granted",
+                    copy::history::FREE_PLAY_CREDIT_GRANTED.get(lang),
                     money::balance(totals.promotional_granted_micro_dollars),
                 ))
                 .child(summary_item(
-                    "Spent",
+                    copy::history::SPENT.get(lang),
                     money::charge(totals.spent_micro_dollars),
                 ))
                 .child(summary_item(
-                    "Refunded",
+                    copy::history::REFUNDED.get(lang),
                     money::balance(totals.refunded_micro_dollars),
                 )),
         );
@@ -157,35 +190,38 @@ fn summaries(screen: &StatementsScreen) -> Node {
             el("div").class("data-wrap").child(
                 el("table")
                     .class("data data-stack")
-                    .child(el("caption").text("By month"))
+                    .child(el("caption").text(copy::history::BY_MONTH.get(lang)))
                     .child(
                         el("thead").child(
                             el("tr")
-                                .child(header("Month", ""))
-                                .child(header("Topped up", "num"))
-                                .child(header("Free play", "num"))
-                                .child(header("Spent", "num"))
-                                .child(header("Refunded", "num")),
+                                .child(header(copy::history::MONTH.get(lang), ""))
+                                .child(header(copy::history::TOPPED_UP.get(lang), "num"))
+                                .child(header(copy::history::FREE_PLAY.get(lang), "num"))
+                                .child(header(copy::history::SPENT.get(lang), "num"))
+                                .child(header(copy::history::REFUNDED.get(lang), "num")),
                         ),
                     )
                     .child(el("tbody").children(screen.monthly.iter().map(|month| {
                         el("tr")
                             .child(
                                 el("td")
-                                    .attr("data-label", "Month")
-                                    .text(money::month_name(&month.month)),
+                                    .attr("data-label", copy::history::MONTH.get(lang))
+                                    .text(money::month_name_in(lang, &month.month)),
                             )
                             .child(cell(
-                                "Topped up",
+                                copy::history::TOPPED_UP.get(lang),
                                 money::balance(month.topped_up_micro_dollars),
                             ))
                             .child(cell(
-                                "Free play",
+                                copy::history::FREE_PLAY.get(lang),
                                 money::balance(month.promotional_granted_micro_dollars),
                             ))
-                            .child(cell("Spent", money::charge(month.spent_micro_dollars)))
                             .child(cell(
-                                "Refunded",
+                                copy::history::SPENT.get(lang),
+                                money::charge(month.spent_micro_dollars),
+                            ))
+                            .child(cell(
+                                copy::history::REFUNDED.get(lang),
                                 money::balance(month.refunded_micro_dollars),
                             ))
                             .into()
@@ -197,7 +233,7 @@ fn summaries(screen: &StatementsScreen) -> Node {
         content = content.child(
             el("div")
                 .class("by-campaign")
-                .child(el("h3").text("Spent by campaign"))
+                .child(el("h3").text(copy::history::SPENT_BY_CAMPAIGN.get(lang)))
                 .child(
                     el("ul")
                         .class("rows")
@@ -233,6 +269,7 @@ fn statement_content(
     screen: &StatementsScreen,
     lines: &[StatementLine],
     offset_east_minutes: i32,
+    lang: copy::Lang,
 ) -> Node {
     if lines.is_empty() {
         // A valid period with nothing in it still shows its name and its (zero) totals: the
@@ -241,38 +278,40 @@ fn statement_content(
             && screen.totals.is_some()
         {
             return el("div")
-                .child(summaries(screen))
-                .child(empty_statement(screen))
+                .child(summaries(screen, lang))
+                .child(empty_statement(screen, lang))
                 .into();
         }
-        return empty_statement(screen);
+        return empty_statement(screen, lang);
     }
-    let mut content = el("div").child(summaries(screen));
+    let mut content = el("div").child(summaries(screen, lang));
     if lines
         .iter()
         .any(|line| line.status == LineStatus::Provisional)
     {
-        content = content.child(el("p").class("fine").text(
-            "Lines marked Provisional can only go down: the final amount is never higher than shown.",
-        ));
+        content = content.child(
+            el("p")
+                .class("fine")
+                .text(copy::history::PROVISIONAL_NOTE.get(lang)),
+        );
     }
     let header = |label: &str, class: &str| el("th").attr("scope", "col").class(class).text(label);
     let table = el("table")
         .class("data data-stack")
-        .child(el("caption").text("Charges and credits"))
+        .child(el("caption").text(copy::history::CHARGES_AND_CREDITS.get(lang)))
         .child(
             el("thead").child(
                 el("tr")
-                    .child(header("When", ""))
-                    .child(header("What", ""))
-                    .child(header("Amount", "num")),
+                    .child(header(copy::history::WHEN.get(lang), ""))
+                    .child(header(copy::history::WHAT.get(lang), ""))
+                    .child(header(copy::history::AMOUNT.get(lang), "num")),
             ),
         )
         .child(
             el("tbody").children(
                 lines
                     .iter()
-                    .map(|line| statement_row(line, offset_east_minutes)),
+                    .map(|line| statement_row(line, offset_east_minutes, lang)),
             ),
         );
     content = content.child(el("div").class("data-wrap").child(table));
@@ -284,11 +323,11 @@ fn statement_content(
         let is_sending = screen.more.is_sending();
         actions = actions.child(button(
             if is_sending {
-                "Loading older lines"
+                copy::history::LOADING_OLDER_LINES.get(lang)
             } else if matches!(screen.more, Submit::Refused(_)) {
-                "Try again"
+                copy::shell::TRY_AGAIN.get(lang)
             } else {
-                "Show older"
+                copy::history::SHOW_OLDER.get(lang)
             },
             Some(Intent::LoadOlderStatements),
             ButtonKind::Secondary,
@@ -296,27 +335,31 @@ fn statement_content(
         ));
     }
     actions = actions.child(button(
-        "Download these rows (CSV)",
+        copy::history::DOWNLOAD_ROWS_CSV.get(lang),
         Some(Intent::DownloadStatementsCsv),
         ButtonKind::Quiet,
         false,
     ));
     content
         .child(actions)
-        .child(el("p").class("fine").text(copy::CSV_LOADED_ROWS_ONLY))
+        .child(
+            el("p")
+                .class("fine")
+                .text(copy::history::CSV_LOADED_ROWS_ONLY.get(lang)),
+        )
         .into()
 }
 
 /// First use and a filter that matches nothing are different: the second offers a way back.
-fn empty_statement(screen: &StatementsScreen) -> Node {
+fn empty_statement(screen: &StatementsScreen, lang: copy::Lang) -> Node {
     if screen.is_filtered() {
         let mut empty = el("div")
             .class("empty")
-            .child(el("p").text(copy::NO_STATEMENT_MATCHES));
+            .child(el("p").text(copy::history::NO_STATEMENT_MATCHES.get(lang)));
         // Rows may still be on older pages the page stopped asking for by itself.
         if screen.next_cursor.is_some() {
             empty = empty.child(button(
-                "Show older",
+                copy::history::SHOW_OLDER.get(lang),
                 Some(Intent::LoadOlderStatements),
                 ButtonKind::Secondary,
                 screen.more.is_sending(),
@@ -324,7 +367,7 @@ fn empty_statement(screen: &StatementsScreen) -> Node {
         }
         return empty
             .child(button(
-                "Clear filters",
+                copy::history::CLEAR_FILTERS.get(lang),
                 Some(Intent::ClearStatementFilters),
                 ButtonKind::Secondary,
                 false,
@@ -333,22 +376,22 @@ fn empty_statement(screen: &StatementsScreen) -> Node {
     }
     el("p")
         .class("empty")
-        .text("No charges yet. Your first session will appear here.")
+        .text(copy::history::NO_CHARGES_YET.get(lang))
         .into()
 }
 
-fn statement_row(line: &StatementLine, offset_east_minutes: i32) -> Node {
+fn statement_row(line: &StatementLine, offset_east_minutes: i32, lang: copy::Lang) -> Node {
     let mut what = el("td")
-        .attr("data-label", "What")
-        .child(el("span").text(copy::category_name(line.category)));
+        .attr("data-label", copy::history::WHAT.get(lang))
+        .child(el("span").text(copy::history::category_name(lang, line.category)));
     if let Some(campaign) = &line.campaign_name {
         what = what.child(
             el("span")
                 .class("line-sub")
-                .text(format!("Campaign: {campaign}")),
+                .text(copy::history::campaign_line(lang, campaign)),
         );
     }
-    if let Some(quantity) = copy::quantity(line.quantity) {
+    if let Some(quantity) = copy::history::quantity(lang, line.quantity) {
         what = what.child(el("span").class("line-sub").text(quantity));
     }
     // A settled line is the normal case and needs no badge; only the exceptions are marked.
@@ -360,9 +403,11 @@ fn statement_row(line: &StatementLine, offset_east_minutes: i32) -> Node {
     };
     if let Some(class) = status_class {
         what = what.child(
-            el("span")
-                .class("line-sub")
-                .child(el("span").class(class).text(copy::line_status(line.status))),
+            el("span").class("line-sub").child(
+                el("span")
+                    .class(class)
+                    .text(copy::history::line_status(lang, line.status)),
+            ),
         );
     }
     // The sign says which way the money went; a charge rounds up and a credit rounds down
@@ -377,15 +422,50 @@ fn statement_row(line: &StatementLine, offset_east_minutes: i32) -> Node {
     el("tr")
         .child(
             el("td")
-                .attr("data-label", "When")
-                .text(money::date_time(line.at_ms, offset_east_minutes)),
+                .attr("data-label", copy::history::WHEN.get(lang))
+                .text(money::date_time_in(lang, line.at_ms, offset_east_minutes)),
         )
         .child(what)
         .child(
             el("td")
                 .class("num")
-                .attr("data-label", "Amount")
+                .attr("data-label", copy::history::AMOUNT.get(lang))
                 .child(amount),
         )
         .into()
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::statements;
+    use crate::{
+        copy::Lang,
+        state::{Remote, StatementsScreen, Submit},
+        wire::StatementFilter,
+    };
+
+    #[test]
+    fn statements_screen_is_in_spanish_when_asked() {
+        let screen = StatementsScreen {
+            lines: Remote::Ready(Vec::new()),
+            next_cursor: None,
+            more: Submit::Idle,
+            filter: StatementFilter::All,
+            from_text: String::new(),
+            to_text: String::new(),
+            applied_ranges: Vec::new(),
+            applied_from_day: None,
+            applied_to_day: None,
+            range_error: None,
+            totals: None,
+            monthly: Vec::new(),
+            per_campaign: Vec::new(),
+            overview: Remote::Loading,
+        };
+        let text = statements(&screen, 0, Lang::Es).text_content();
+        assert!(text.contains("Disponible para gastar"));
+        assert!(text.contains("Aún no hay cargos"));
+        assert!(!text.contains("Available to spend"));
+        assert!(!text.contains("No charges yet"));
+    }
 }

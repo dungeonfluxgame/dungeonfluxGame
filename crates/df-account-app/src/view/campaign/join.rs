@@ -15,17 +15,16 @@ use crate::{
     wire_campaign::InvitePreview,
 };
 
-pub(in crate::view) fn join(screen: &JoinScreen, model: &Model) -> Node {
-    let shell = page("Join a table", None);
+pub(in crate::view) fn join(screen: &JoinScreen, model: &Model, lang: crate::copy::Lang) -> Node {
+    let shell = page(copy::shell::JOIN_TABLE.get(lang), None);
     if let Some(requested) = &screen.requested {
         return shell
-            .child(status_line(format!(
-                "Request sent to the host of {}. You will see the table on your dashboard once \
-                 they approve.",
-                requested.campaign_name
+            .child(status_line(copy::join::request_sent(
+                lang,
+                &requested.campaign_name,
             )))
             .child(actions(vec![link(
-                "Go to your dashboard",
+                copy::shell::GO_DASHBOARD.get(lang),
                 Route::Dashboard,
                 "btn btn-gilt",
             )]))
@@ -34,20 +33,29 @@ pub(in crate::view) fn join(screen: &JoinScreen, model: &Model) -> Node {
     let is_signed_in = model.account().is_some();
     let offset_east_minutes = model.offset_east_minutes;
     match &screen.preview {
-        Some(Remote::Loading) => shell.child(loading("Checking your invitation")).into(),
+        Some(Remote::Loading) => shell
+            .child(loading(copy::join::CHECKING_INVITATION.get(lang)))
+            .into(),
         Some(Remote::Failed(error)) => shell
             .child(refusal(*error))
-            .child(actions(vec![leave_link(is_signed_in)]))
+            .child(actions(vec![leave_link(is_signed_in, lang)]))
             .into(),
         Some(Remote::Ready(preview)) => shell
-            .child(invitation(screen, preview, model, offset_east_minutes))
+            .child(invitation(
+                screen,
+                preview,
+                model,
+                offset_east_minutes,
+                lang,
+            ))
             .into(),
-        None if !is_signed_in => shell.child(sign_in_for_code()).into(),
+        None if !is_signed_in => shell.child(sign_in_for_code(lang)).into(),
         None => shell
             .child(room_code(
                 screen,
                 offset_east_minutes,
                 is_busy(screen.submit, &screen.operation),
+                lang,
             ))
             .into(),
     }
@@ -67,26 +75,41 @@ fn refusal(error: ApiError) -> Node {
         .into()
 }
 
-fn leave_link(is_signed_in: bool) -> Node {
+fn leave_link(is_signed_in: bool, lang: crate::copy::Lang) -> Node {
     if is_signed_in {
-        link("Go to your dashboard", Route::Dashboard, "btn btn-outline")
+        link(
+            copy::shell::GO_DASHBOARD.get(lang),
+            Route::Dashboard,
+            "btn btn-outline",
+        )
     } else {
-        link("Go to the start", Route::Landing, "btn btn-outline")
+        link(
+            copy::shell::GO_START.get(lang),
+            Route::Landing,
+            "btn btn-outline",
+        )
     }
 }
 
-fn preview_panel(preview: &InvitePreview, offset_east_minutes: i32) -> Node {
+fn preview_panel(
+    preview: &InvitePreview,
+    offset_east_minutes: i32,
+    lang: crate::copy::Lang,
+) -> Node {
     let mut rows = vec![
-        fact("Table", preview.campaign_name.clone()),
-        fact("Host", preview.host_name.clone()),
+        fact(
+            copy::join::TABLE_LABEL.get(lang),
+            preview.campaign_name.clone(),
+        ),
+        fact(copy::join::HOST_LABEL.get(lang), preview.host_name.clone()),
     ];
     if let Some(at_ms) = preview.scheduled_at_ms {
         rows.push(fact(
-            "Planned for",
-            money::date_time(at_ms, offset_east_minutes),
+            copy::join::PLANNED_FOR.get(lang),
+            money::date_time_in(lang, at_ms, offset_east_minutes),
         ));
     }
-    panel(&format!("You are invited to {}", preview.campaign_name))
+    panel(&copy::join::invited_to(lang, &preview.campaign_name))
         .child(facts(rows))
         .into()
 }
@@ -96,19 +119,20 @@ fn invitation(
     preview: &InvitePreview,
     model: &Model,
     offset_east_minutes: i32,
+    lang: crate::copy::Lang,
 ) -> Node {
     let error = screen.submit.error();
     let mut body = el("div")
         .class("stack")
-        .child(preview_panel(preview, offset_east_minutes))
+        .child(preview_panel(preview, offset_east_minutes, lang))
         .child(error_summary(error));
     let Some(account) = model.account() else {
         let is_sending = screen.submit.is_sending();
         return body
-            .child(el("p").text("We remember this invitation while you sign in."))
+            .child(el("p").text(copy::join::REMEMBER_INVITATION.get(lang)))
             .child(actions(vec![
                 button(
-                    "Sign in to join",
+                    copy::join::SIGN_IN_TO_JOIN.get(lang),
                     Some(Intent::HoldInvitation {
                         then: Route::SignIn,
                     }),
@@ -116,7 +140,7 @@ fn invitation(
                     is_sending,
                 ),
                 button(
-                    "Create a free account to join",
+                    copy::join::CREATE_ACCOUNT_TO_JOIN.get(lang),
                     Some(Intent::HoldInvitation {
                         then: Route::SignUp,
                     }),
@@ -128,9 +152,9 @@ fn invitation(
     };
     let name = account.display_name.as_ref().unwrap_or(&account.email);
     body = body
-        .child(el("p").text(format!("You are signed in as {name}.")))
+        .child(el("p").text(copy::join::signed_in_as(lang, name)))
         .child(actions(vec![button(
-            "Join this table",
+            copy::shell::JOIN_THIS_TABLE.get(lang),
             Some(Intent::AcceptInvitation),
             ButtonKind::Primary,
             is_busy(screen.submit, &screen.operation),
@@ -138,62 +162,100 @@ fn invitation(
     body.into()
 }
 
-fn sign_in_for_code() -> Node {
+fn sign_in_for_code(lang: crate::copy::Lang) -> Node {
     el("div")
         .class("stack")
-        .child(el("h2").text("Sign in to use a room code"))
-        .child(el("p").text(
-            "A room code asks the host to let you in, so the host needs to know who you are. \
-             Signing in or creating an account is free.",
-        ))
+        .child(el("h2").text(copy::join::SIGN_IN_FOR_CODE_TITLE.get(lang)))
+        .child(el("p").text(copy::join::SIGN_IN_FOR_CODE_BODY.get(lang)))
         .child(actions(vec![
-            link("Sign in", Route::SignIn, "btn btn-gilt"),
-            link("Create a free account", Route::SignUp, "btn btn-outline"),
+            link(copy::join::SIGN_IN.get(lang), Route::SignIn, "btn btn-gilt"),
+            link(
+                copy::join::CREATE_FREE_ACCOUNT.get(lang),
+                Route::SignUp,
+                "btn btn-outline",
+            ),
         ]))
         .into()
 }
 
-fn room_code(screen: &JoinScreen, offset_east_minutes: i32, is_busy: bool) -> Node {
+fn room_code(
+    screen: &JoinScreen,
+    offset_east_minutes: i32,
+    is_busy: bool,
+    lang: crate::copy::Lang,
+) -> Node {
     let error = screen.submit.error();
     let Some(preview) = &screen.code_preview else {
-        return form(Form::CodeLookup, "Look up a room code")
+        return form(Form::CodeLookup, copy::join::LOOK_UP_ROOM_CODE.get(lang))
             .child(error_summary(error))
             .child(text_field(
                 TextField {
                     field: Field::RoomCode,
-                    label: "Room code",
+                    label: copy::shell::ROOM_CODE.get(lang),
                     value: &screen.code,
                     kind: InputKind::Text,
                     autocomplete: "off",
-                    hint: Some("Ask the host for the code. The host approves each person."),
+                    hint: Some(copy::join::ROOM_CODE_HINT.get(lang)),
                 },
                 error,
             ))
             .child(submit_button(
-                "Look up code",
-                "Looking up...",
+                copy::join::LOOK_UP_CODE.get(lang),
+                copy::join::LOOKING_UP.get(lang),
                 screen.submit.is_sending(),
             ))
             .into();
     };
     el("div")
         .class("stack")
-        .child(preview_panel(preview, offset_east_minutes))
+        .child(preview_panel(preview, offset_east_minutes, lang))
         .child(error_summary(error))
-        .child(el("p").text("The host approves each person before they join."))
+        .child(el("p").text(copy::join::HOST_APPROVES_EACH_PERSON.get(lang)))
         .child(actions(vec![
             button(
-                "Ask to join",
+                copy::join::ASK_TO_JOIN.get(lang),
                 Some(Intent::AskToJoin),
                 ButtonKind::Primary,
                 is_busy,
             ),
             button(
-                "Use another code",
+                copy::join::USE_ANOTHER_CODE.get(lang),
                 Some(Intent::ClearCodeLookup),
                 ButtonKind::Secondary,
                 screen.submit.is_sending(),
             ),
         ]))
         .into()
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::{copy::Lang, state::Submit, wire::SessionView};
+
+    #[test]
+    fn the_join_screen_renders_in_spanish() {
+        let mut model = Model::default();
+        model.session = Remote::Ready(SessionView {
+            google_enabled: false,
+            csrf: "csrf".to_owned(),
+            account: None,
+            dev_sign_in: None,
+        });
+        let screen = JoinScreen {
+            preview: None,
+            token: None,
+            code: String::new(),
+            code_preview: None,
+            operation: Remote::Ready("operation-1".to_owned()),
+            submit: Submit::Idle,
+            after_hold: None,
+            requested: None,
+        };
+        let text = join(&screen, &model, Lang::Es).text_content();
+        assert!(text.contains("Unirse a una mesa"));
+        assert!(text.contains("Inicia sesión para usar un código de sala"));
+        assert!(!text.contains("Join a table"));
+        assert!(!text.contains("Sign in to use a room code"));
+    }
 }

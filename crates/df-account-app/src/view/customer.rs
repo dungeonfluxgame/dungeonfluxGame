@@ -40,14 +40,6 @@ fn section(id: &str, title: &str) -> Element {
         .child(el("h2").attr("id", id).text(title))
 }
 
-fn plural(count: u32, unit: &str) -> String {
-    if count == 1 {
-        format!("1 {unit}")
-    } else {
-        format!("{count} {unit}s")
-    }
-}
-
 /// The submit control of a form whose one-time key may still be loading or may have failed. `kind`
 /// is Primary for a page's one main action and Secondary for one save among several on a page.
 fn submit_control(

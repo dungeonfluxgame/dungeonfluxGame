@@ -36,7 +36,11 @@ fn quote() -> HostCreditView {
 
 #[test]
 fn fundinghook_host_sees_the_customer_price_credit_and_unchecked_consent() {
-    let tree = lobby(&screen(FundingNote::HostCredit(quote())), 0);
+    let tree = lobby(
+        &screen(FundingNote::HostCredit(quote())),
+        0,
+        crate::copy::Lang::En,
+    );
     let text = tree.text_content();
     assert!(text.contains("Table price: $3.00 per table-hour, at most. Available credit: $10.00."));
     assert!(text.contains("Use my credit for this session, up to $3.00"));
@@ -64,7 +68,11 @@ fn fundinghook_host_sees_the_customer_price_credit_and_unchecked_consent() {
 
 #[test]
 fn fundinghook_players_have_no_credit_control_or_private_host_balance() {
-    let tree = lobby(&screen(FundingNote::WaitingForSponsor), 0);
+    let tree = lobby(
+        &screen(FundingNote::WaitingForSponsor),
+        0,
+        crate::copy::Lang::En,
+    );
     assert!(
         !tree
             .elements()
@@ -78,6 +86,11 @@ fn fundinghook_players_have_no_credit_control_or_private_host_balance() {
 fn fundinghook_insufficient_credit_has_a_plain_start_blocker() {
     let mut quote = quote();
     quote.available_micro_dollars = 2_999_999;
-    let text = lobby(&screen(FundingNote::HostCredit(quote)), 0).text_content();
+    let text = lobby(
+        &screen(FundingNote::HostCredit(quote)),
+        0,
+        crate::copy::Lang::En,
+    )
+    .text_content();
     assert!(text.contains("Add credit to cover the first hour before starting."));
 }

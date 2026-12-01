@@ -17,131 +17,145 @@ use crate::{
     },
 };
 
-pub(in crate::view) fn overview(screen: &CampaignScreen, offset_east_minutes: i32) -> Node {
+pub(in crate::view) fn overview(
+    screen: &CampaignScreen,
+    offset_east_minutes: i32,
+    lang: copy::Lang,
+) -> Node {
     let overview = match &screen.overview {
         Remote::Loading => {
-            return page("Campaign", None)
-                .child(loading("Opening your campaign"))
+            return page(copy::shell::CAMPAIGN.get(lang), None)
+                .child(loading(copy::campaign::OPENING_CAMPAIGN.get(lang)))
                 .into();
         }
-        Remote::Failed(error) => return page("Campaign", None).child(failed(*error)).into(),
+        Remote::Failed(error) => {
+            return page(copy::shell::CAMPAIGN.get(lang), None)
+                .child(failed(*error))
+                .into();
+        }
         Remote::Ready(overview) => overview,
     };
     let is_busy = is_busy(screen.action, &screen.operation);
     let last_saved = overview.last_saved_at_ms.map_or_else(
-        || "Not saved yet".to_owned(),
-        |at_ms| money::date_time(at_ms, offset_east_minutes),
+        || copy::campaign::NOT_SAVED_YET.get(lang).to_owned(),
+        |at_ms| money::date_time_in(lang, at_ms, offset_east_minutes),
     );
     let mut sections = el("div").class("stack");
-    sections = sections.child(play_panel(overview, is_busy));
+    sections = sections.child(play_panel(overview, is_busy, lang));
     if overview.can_invite {
         sections = sections
             .child(requests_panel(
                 &overview.join_requests,
                 offset_east_minutes,
                 is_busy,
+                lang,
             ))
-            .child(members_panel(&overview.members))
+            .child(members_panel(&overview.members, lang))
             .child(invitations_panel(
                 screen,
                 overview,
                 offset_east_minutes,
                 is_busy,
+                lang,
             ))
-            .child(room_code_panel(&overview.room_code, is_busy));
+            .child(room_code_panel(&overview.room_code, is_busy, lang));
     } else {
-        sections = sections.child(members_panel(&overview.members));
+        sections = sections.child(members_panel(&overview.members, lang));
     }
     if let Some(settings) = screen.settings.as_ref()
         && screen.can_edit_settings
     {
         let error = screen.action.error();
         sections = sections.child(
-            form(Form::CampaignSettings, "Campaign settings")
-                .child(el("h2").text("Campaign settings"))
-                .child(el("fieldset").class("choices").child(
-                    el("legend").text("What co-hosts can do"),
-                ).child(checkbox(
-                    Field::CoHostsCanInvite,
-                    "Co-hosts can invite people",
-                    settings.draft.co_hosts_can_invite,
-                    error,
-                )).child(checkbox(
-                    Field::CoHostsCanStart,
-                    "Co-hosts can start sessions",
-                    settings.draft.co_hosts_can_start,
-                    error,
-                )).child(checkbox(
-                    Field::CoHostsCanExport,
-                    "Co-hosts can export the campaign",
-                    settings.draft.co_hosts_can_export,
-                    error,
-                )))
-                .child(radio_group(
-                    "Who pays for the table",
-                    Field::FundingChoice,
-                    [FundingModel::Sponsor, FundingModel::SharedPot]
-                        .into_iter()
-                        .map(|funding| RadioChoice {
-                            field: Field::FundingChoice,
-                            value: match funding {
-                                FundingModel::Sponsor => "sponsor",
-                                FundingModel::SharedPot => "shared",
-                            },
-                            title: match funding {
-                                FundingModel::Sponsor => "I will sponsor this table",
-                                FundingModel::SharedPot => "Shared pot",
+            form(
+                Form::CampaignSettings,
+                copy::campaign::CAMPAIGN_SETTINGS.get(lang),
+            )
+            .child(el("h2").text(copy::campaign::CAMPAIGN_SETTINGS.get(lang)))
+            .child(
+                el("fieldset")
+                    .class("choices")
+                    .child(el("legend").text(copy::campaign::CO_HOSTS_CAN.get(lang)))
+                    .child(checkbox(
+                        Field::CoHostsCanInvite,
+                        copy::campaign::CO_HOSTS_INVITE.get(lang),
+                        settings.draft.co_hosts_can_invite,
+                        error,
+                    ))
+                    .child(checkbox(
+                        Field::CoHostsCanStart,
+                        copy::campaign::CO_HOSTS_START.get(lang),
+                        settings.draft.co_hosts_can_start,
+                        error,
+                    ))
+                    .child(checkbox(
+                        Field::CoHostsCanExport,
+                        copy::campaign::CO_HOSTS_EXPORT.get(lang),
+                        settings.draft.co_hosts_can_export,
+                        error,
+                    )),
+            )
+            .child(radio_group(
+                copy::campaign::WHO_PAYS.get(lang),
+                Field::FundingChoice,
+                [FundingModel::Sponsor, FundingModel::SharedPot]
+                    .into_iter()
+                    .map(|funding| RadioChoice {
+                        field: Field::FundingChoice,
+                        value: match funding {
+                            FundingModel::Sponsor => "sponsor",
+                            FundingModel::SharedPot => "shared",
+                        },
+                        title: match funding {
+                            FundingModel::Sponsor => copy::campaign::SPONSOR_TITLE.get(lang),
+                            FundingModel::SharedPot => copy::campaign::SHARED_POT_TITLE.get(lang),
+                        }
+                        .to_owned(),
+                        detail: match funding {
+                            FundingModel::Sponsor => copy::campaign::SPONSOR_DETAIL.get(lang),
+                            FundingModel::SharedPot => copy::campaign::SHARED_POT_DETAIL.get(lang),
+                        }
+                        .to_owned(),
+                        is_checked: settings.draft.funding == funding,
+                    })
+                    .collect(),
+                error,
+            ))
+            .child(radio_group(
+                copy::campaign::HOW_PEOPLE_JOIN.get(lang),
+                Field::JoinModeChoice,
+                [JoinMode::LinkOnly, JoinMode::LinkAndRoomCode]
+                    .into_iter()
+                    .map(|mode| RadioChoice {
+                        field: Field::JoinModeChoice,
+                        value: match mode {
+                            JoinMode::LinkOnly => "link",
+                            JoinMode::LinkAndRoomCode => "code",
+                        },
+                        title: match mode {
+                            JoinMode::LinkOnly => copy::campaign::LINK_ONLY_TITLE.get(lang),
+                            JoinMode::LinkAndRoomCode => {
+                                copy::campaign::LINK_AND_CODE_TITLE.get(lang)
                             }
-                            .to_owned(),
-                            detail: match funding {
-                                FundingModel::Sponsor => {
-                                    "Your credit pays for play, and players join without paying."
-                                }
-                                FundingModel::SharedPot => {
-                                    "Players and contributors add their own credit to one pot for the table."
-                                }
+                        }
+                        .to_owned(),
+                        detail: match mode {
+                            JoinMode::LinkOnly => copy::campaign::LINK_ONLY_DETAIL.get(lang),
+                            JoinMode::LinkAndRoomCode => {
+                                copy::campaign::LINK_AND_CODE_DETAIL.get(lang)
                             }
-                            .to_owned(),
-                            is_checked: settings.draft.funding == funding,
-                        })
-                        .collect(),
-                    error,
-                ))
-                .child(radio_group(
-                    "How people join",
-                    Field::JoinModeChoice,
-                    [JoinMode::LinkOnly, JoinMode::LinkAndRoomCode]
-                        .into_iter()
-                        .map(|mode| RadioChoice {
-                            field: Field::JoinModeChoice,
-                            value: match mode {
-                                JoinMode::LinkOnly => "link",
-                                JoinMode::LinkAndRoomCode => "code",
-                            },
-                            title: match mode {
-                                JoinMode::LinkOnly => "Invitation link only",
-                                JoinMode::LinkAndRoomCode => "Invitation link and room code",
-                            }
-                            .to_owned(),
-                            detail: match mode {
-                                JoinMode::LinkOnly => {
-                                    "Only people you send an invitation link to can join."
-                                }
-                                JoinMode::LinkAndRoomCode => {
-                                    "People can also ask to join by room code. You approve each request."
-                                }
-                            }
-                            .to_owned(),
-                            is_checked: settings.draft.join_mode == mode,
-                        })
-                        .collect(),
-                    error,
-                ))
-                .child(submit_button(
-                    "Save settings",
-                    "Saving...",
-                    screen.action.is_sending(),
-                )),
+                        }
+                        .to_owned(),
+                        is_checked: settings.draft.join_mode == mode,
+                    })
+                    .collect(),
+                error,
+            ))
+            .child(submit_button(
+                copy::shell::SAVE_SETTINGS.get(lang),
+                copy::campaign::SAVING.get(lang),
+                screen.action.is_sending(),
+            )),
         );
     }
     if let Some(error) = screen.settings_error {
@@ -153,29 +167,35 @@ pub(in crate::view) fn overview(screen: &CampaignScreen, offset_east_minutes: i3
     }
     shell
         .child(facts(vec![
-            fact("Your role", copy::role_name(overview.my_role)),
-            fact("Last saved", last_saved),
-            fact("Stored media", storage_text(overview.storage)),
+            fact(
+                copy::campaign::YOUR_ROLE.get(lang),
+                copy::campaign::role_name(lang, overview.my_role),
+            ),
+            fact(copy::campaign::LAST_SAVED.get(lang), last_saved),
+            fact(
+                copy::campaign::STORED_MEDIA.get(lang),
+                storage_text(overview.storage, lang),
+            ),
         ]))
-        .child(sections.child(leave_panel(screen, &overview.name, is_busy)))
+        .child(sections.child(leave_panel(screen, &overview.name, is_busy, lang)))
         .into()
 }
 
-fn play_panel(overview: &CampaignOverview, is_busy: bool) -> Element {
-    let panel = lit_panel("Play");
+fn play_panel(overview: &CampaignOverview, is_busy: bool, lang: copy::Lang) -> Element {
+    let panel = lit_panel(copy::campaign::PLAY.get(lang));
     match (&overview.live_session_id, overview.can_open_lobby) {
         (Some(session_id), _) => panel
-            .child(el("p").text("A session is open for this campaign."))
+            .child(el("p").text(copy::campaign::SESSION_OPEN.get(lang)))
             .child(actions(vec![
                 link(
-                    "See who has joined",
+                    copy::campaign::SEE_WHO_JOINED.get(lang),
                     Route::Lobby {
                         session_id: session_id.clone(),
                     },
                     "btn btn-outline",
                 ),
                 link(
-                    "Open the game",
+                    copy::campaign::OPEN_THE_GAME.get(lang),
                     Route::Play {
                         session_id: session_id.clone(),
                     },
@@ -183,46 +203,39 @@ fn play_panel(overview: &CampaignOverview, is_busy: bool) -> Element {
                 ),
             ])),
         (None, true) => panel
-            .child(el("p").text("Open the lobby when the table is ready to gather."))
+            .child(el("p").text(copy::campaign::OPEN_LOBBY_WHEN_READY.get(lang)))
             .child(actions(vec![button(
-                "Open the lobby",
+                copy::campaign::OPEN_THE_LOBBY.get(lang),
                 Some(Intent::OpenLobby),
                 ButtonKind::Primary,
                 is_busy,
             )])),
-        (None, false) => panel.child(
-            el("p").text("The lobby is not open yet. The host opens it when the table is ready."),
-        ),
+        (None, false) => panel.child(el("p").text(copy::campaign::LOBBY_NOT_OPEN.get(lang))),
     }
 }
 
-fn members_panel(members: &[MemberRow]) -> Element {
+fn members_panel(members: &[MemberRow], lang: copy::Lang) -> Element {
     let mut list = el("ul").class("rows");
     for member in members {
         let mut title = el("span")
             .class("row-title")
             .text(member.display_name.clone());
         if member.is_me {
-            title = title.text(" ").child(pill("You", "pill-wait"));
+            title = title
+                .text(" ")
+                .child(pill(copy::campaign::YOU.get(lang), "pill-wait"));
         }
         list = list.child(
             el("li").child(
                 el("div").class("row-main").child(title).child(
                     el("span")
                         .class("row-meta")
-                        .text(copy::role_name(member.role)),
+                        .text(copy::campaign::role_name(lang, member.role)),
                 ),
             ),
         );
     }
-    panel("Members").child(list)
-}
-
-fn invitation_name(kind: InvitationKind) -> &'static str {
-    match kind {
-        InvitationKind::Player => "Player invitation",
-        InvitationKind::Contributor => "Contributor invitation",
-    }
+    panel(copy::campaign::MEMBERS.get(lang)).child(list)
 }
 
 fn invitations_panel(
@@ -230,21 +243,19 @@ fn invitations_panel(
     overview: &CampaignOverview,
     offset_east_minutes: i32,
     is_busy: bool,
+    lang: copy::Lang,
 ) -> Element {
-    let mut panel = panel("Invite people")
-        .child(el("p").text(
-            "A player takes a seat. A contributor joins without a seat, sees the pot totals and \
-             can add credit.",
-        ))
+    let mut panel = panel(copy::campaign::INVITE_PEOPLE.get(lang))
+        .child(el("p").text(copy::campaign::PLAYER_TAKES_SEAT.get(lang)))
         .child(actions(vec![
             button(
-                "Create player invitation",
+                copy::campaign::CREATE_PLAYER_INVITATION.get(lang),
                 Some(Intent::CreateInvitation(InvitationKind::Player)),
                 ButtonKind::Primary,
                 is_busy,
             ),
             button(
-                "Create contributor invitation",
+                copy::campaign::CREATE_CONTRIBUTOR_INVITATION.get(lang),
                 Some(Intent::CreateInvitation(InvitationKind::Contributor)),
                 ButtonKind::Secondary,
                 is_busy,
@@ -252,48 +263,66 @@ fn invitations_panel(
         ]));
     if let Some(created) = &screen.created_link {
         panel = panel
-            .child(status_line(
-                "Invitation link created. This link is shown once; copy it now.",
-            ))
+            .child(status_line(copy::campaign::LINK_CREATED_ONCE.get(lang)))
             .child(
                 el("div")
                     .class("copy-field")
                     .child(el("code").text(created.link.clone()))
                     .child(button(
-                        "Copy link",
+                        copy::campaign::COPY_LINK.get(lang),
                         Some(Intent::CopyText(created.link.clone())),
                         ButtonKind::Secondary,
                         false,
                     )),
             );
     }
-    panel = panel.child(el("h3").text("Invitations you have sent"));
+    panel = panel.child(el("h3").text(copy::campaign::INVITATIONS_SENT.get(lang)));
     if overview.invitations.is_empty() {
-        return panel.child(el("p").class("hint").text("No invitations yet."));
+        return panel.child(
+            el("p")
+                .class("hint")
+                .text(copy::campaign::NO_INVITATIONS_YET.get(lang)),
+        );
     }
     let mut list = el("ul").class("rows");
     for invitation in &overview.invitations {
-        list = list.child(invitation_row(invitation, offset_east_minutes, is_busy));
+        list = list.child(invitation_row(
+            invitation,
+            offset_east_minutes,
+            is_busy,
+            lang,
+        ));
     }
     panel.child(list)
 }
 
-fn invitation_row(invitation: &InvitationRow, offset_east_minutes: i32, is_busy: bool) -> Node {
-    let name = invitation_name(invitation.kind);
-    let expires = money::date_time(invitation.expires_at_ms, offset_east_minutes);
+fn invitation_row(
+    invitation: &InvitationRow,
+    offset_east_minutes: i32,
+    is_busy: bool,
+    lang: copy::Lang,
+) -> Node {
+    let name = copy::campaign::invitation_name(lang, invitation.kind);
+    let expires = money::date_time_in(lang, invitation.expires_at_ms, offset_east_minutes);
     el("li")
         .child(
             el("div")
                 .class("row-main")
                 .child(el("span").class("row-title").text(name))
-                .child(el("span").class("row-meta").text(format!(
-                    "Used {} of {} times. Expires {expires}.",
-                    invitation.uses, invitation.maximum_uses
-                ))),
+                .child(
+                    el("span")
+                        .class("row-meta")
+                        .text(copy::campaign::invitation_use(
+                            lang,
+                            invitation.uses,
+                            invitation.maximum_uses,
+                            &expires,
+                        )),
+                ),
         )
         .child(row_button(
-            "Revoke",
-            format!("Revoke {} that expires {expires}", name.to_lowercase()),
+            copy::campaign::REVOKE.get(lang),
+            copy::campaign::revoke_named(lang, name, &expires),
             Intent::RevokeInvitation {
                 invitation_id: invitation.invitation_id.clone(),
             },
@@ -303,17 +332,15 @@ fn invitation_row(invitation: &InvitationRow, offset_east_minutes: i32, is_busy:
         .into()
 }
 
-fn room_code_panel(room_code: &RoomCodeState, is_busy: bool) -> Element {
-    let panel = panel("Room code");
+fn room_code_panel(room_code: &RoomCodeState, is_busy: bool, lang: copy::Lang) -> Element {
+    let panel = panel(copy::shell::ROOM_CODE.get(lang));
     match room_code {
-        RoomCodeState::Off => panel.child(el("p").text(
-            "Room codes are off for this campaign. People can only join with an invitation link.",
-        )),
+        RoomCodeState::Off => panel.child(el("p").text(copy::campaign::ROOM_CODES_OFF.get(lang))),
         RoomCodeState::Active { code } => panel
             .child(el("p").child(el("span").class("code-box").text(code.clone())))
-            .child(el("p").text("People who enter this code ask to join; you approve each one."))
+            .child(el("p").text(copy::campaign::CODE_ASKS_TO_JOIN.get(lang)))
             .child(actions(vec![button(
-                "Rotate code",
+                copy::campaign::ROTATE_CODE.get(lang),
                 Some(Intent::RotateCode),
                 ButtonKind::Secondary,
                 is_busy,
@@ -321,24 +348,38 @@ fn room_code_panel(room_code: &RoomCodeState, is_busy: bool) -> Element {
             .child(
                 el("p")
                     .class("hint")
-                    .text("Rotating makes a new code and stops the old one working."),
+                    .text(copy::campaign::ROTATING_STOPS_OLD.get(lang)),
             ),
     }
 }
 
-fn requests_panel(requests: &[JoinRequestRow], offset_east_minutes: i32, is_busy: bool) -> Element {
-    let panel = panel("People asking to join");
+fn requests_panel(
+    requests: &[JoinRequestRow],
+    offset_east_minutes: i32,
+    is_busy: bool,
+    lang: copy::Lang,
+) -> Element {
+    let panel = panel(copy::campaign::PEOPLE_ASKING.get(lang));
     if requests.is_empty() {
-        return panel.child(el("p").class("hint").text("Nobody is waiting to join."));
+        return panel.child(
+            el("p")
+                .class("hint")
+                .text(copy::campaign::NOBODY_WAITING.get(lang)),
+        );
     }
     let mut list = el("ul").class("rows");
     for request in requests {
-        list = list.child(request_row(request, offset_east_minutes, is_busy));
+        list = list.child(request_row(request, offset_east_minutes, is_busy, lang));
     }
     panel.child(list)
 }
 
-fn request_row(request: &JoinRequestRow, offset_east_minutes: i32, is_busy: bool) -> Node {
+fn request_row(
+    request: &JoinRequestRow,
+    offset_east_minutes: i32,
+    is_busy: bool,
+    lang: copy::Lang,
+) -> Node {
     let who = &request.display_name;
     let decide = |decision| Intent::DecideRequest {
         request_id: request.request_id.clone(),
@@ -349,31 +390,31 @@ fn request_row(request: &JoinRequestRow, offset_east_minutes: i32, is_busy: bool
             el("div")
                 .class("row-main")
                 .child(el("span").class("row-title").text(who.clone()))
-                .child(el("span").class("row-meta").text(format!(
-                    "Asked {}",
-                    money::date_time(request.requested_at_ms, offset_east_minutes)
+                .child(el("span").class("row-meta").text(copy::campaign::asked_at(
+                    lang,
+                    &money::date_time_in(lang, request.requested_at_ms, offset_east_minutes),
                 ))),
         )
         .child(
             el("div")
                 .class("row-actions")
                 .child(row_button(
-                    "Approve as player",
-                    format!("Approve as player: {who}"),
+                    copy::campaign::APPROVE_AS_PLAYER.get(lang),
+                    copy::campaign::approve_as_player_named(lang, who),
                     decide(RequestDecision::Approve(InvitationKind::Player)),
                     ButtonKind::Primary,
                     is_busy,
                 ))
                 .child(row_button(
-                    "Approve as contributor",
-                    format!("Approve as contributor: {who}"),
+                    copy::campaign::APPROVE_AS_CONTRIBUTOR.get(lang),
+                    copy::campaign::approve_as_contributor_named(lang, who),
                     decide(RequestDecision::Approve(InvitationKind::Contributor)),
                     ButtonKind::Secondary,
                     is_busy,
                 ))
                 .child(row_button(
-                    "Deny",
-                    format!("Deny: {who}"),
+                    copy::campaign::DENY.get(lang),
+                    copy::campaign::deny_named(lang, who),
                     decide(RequestDecision::Deny),
                     ButtonKind::Destructive,
                     is_busy,
@@ -382,11 +423,16 @@ fn request_row(request: &JoinRequestRow, offset_east_minutes: i32, is_busy: bool
         .into()
 }
 
-fn leave_panel(screen: &CampaignScreen, campaign_name: &str, is_busy: bool) -> Element {
-    let panel = panel("Leave this campaign");
+fn leave_panel(
+    screen: &CampaignScreen,
+    campaign_name: &str,
+    is_busy: bool,
+    lang: copy::Lang,
+) -> Element {
+    let panel = panel(copy::campaign::LEAVE_THIS_CAMPAIGN.get(lang));
     if !screen.is_confirming_leave {
         return panel.child(actions(vec![button(
-            "Leave campaign",
+            copy::campaign::LEAVE_CAMPAIGN.get(lang),
             Some(Intent::AskLeave),
             ButtonKind::Quiet,
             false,
@@ -396,17 +442,17 @@ fn leave_panel(screen: &CampaignScreen, campaign_name: &str, is_busy: bool) -> E
         .child(
             el("p")
                 .attr("role", "alert")
-                .text(format!("Leave {campaign_name}? You can be invited again.")),
+                .text(copy::campaign::leave_question(lang, campaign_name)),
         )
         .child(actions(vec![
             button(
-                "Yes, leave",
+                copy::campaign::YES_LEAVE.get(lang),
                 Some(Intent::LeaveCampaign),
                 ButtonKind::Destructive,
                 is_busy,
             ),
             button(
-                "Stay",
+                copy::campaign::STAY.get(lang),
                 Some(Intent::CancelEdit),
                 ButtonKind::Secondary,
                 false,
@@ -415,16 +461,65 @@ fn leave_panel(screen: &CampaignScreen, campaign_name: &str, is_busy: bool) -> E
 }
 
 /// The media storage fact: totals from the media service, or that they cannot be read now.
-fn storage_text(storage: crate::wire_campaign::StorageView) -> String {
+fn storage_text(storage: crate::wire_campaign::StorageView, lang: copy::Lang) -> String {
     match storage {
         crate::wire_campaign::StorageView::Known {
             committed_bytes,
             reserved_bytes,
-        } => format!(
-            "{:.1} MB kept, {:.1} MB being made",
+        } => copy::campaign::storage_known(
+            lang,
             committed_bytes as f64 / 1_000_000.0,
-            reserved_bytes as f64 / 1_000_000.0
+            reserved_bytes as f64 / 1_000_000.0,
         ),
-        crate::wire_campaign::StorageView::Unavailable => "Not available right now".to_owned(),
+        crate::wire_campaign::StorageView::Unavailable => {
+            copy::campaign::NOT_AVAILABLE_NOW.get(lang).to_owned()
+        }
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::{
+        state::Submit,
+        wire_campaign::{CampaignRole, StorageView},
+    };
+
+    #[test]
+    fn the_overview_renders_in_spanish_when_asked() {
+        let data = CampaignOverview {
+            campaign_id: "camp-1".to_owned(),
+            name: "Friday table".to_owned(),
+            my_role: CampaignRole::Host,
+            can_invite: true,
+            can_open_lobby: true,
+            members: vec![MemberRow {
+                display_name: "Ana".to_owned(),
+                role: CampaignRole::Host,
+                is_me: true,
+            }],
+            invitations: Vec::new(),
+            join_requests: Vec::new(),
+            room_code: RoomCodeState::Off,
+            live_session_id: None,
+            last_saved_at_ms: None,
+            storage: StorageView::Unavailable,
+        };
+        let screen = CampaignScreen {
+            campaign_id: "camp-1".to_owned(),
+            overview: Remote::Ready(data),
+            operation: Remote::Ready("operation-1".to_owned()),
+            action: Submit::Idle,
+            created_link: None,
+            is_confirming_leave: false,
+            settings: None,
+            settings_error: None,
+            can_edit_settings: false,
+        };
+        let text = overview(&screen, 0, copy::Lang::Es).text_content();
+        assert!(text.contains("Invitar a personas"));
+        assert!(text.contains("Abrir la sala de espera"));
+        assert!(!text.contains("Invite people"));
+        assert!(!text.contains("Open the lobby"));
     }
 }

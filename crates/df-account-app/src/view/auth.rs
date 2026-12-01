@@ -152,7 +152,7 @@ pub(super) fn sign_up(form_state: &SignUpForm, model: &Model) -> Node {
         form_page(t(AuthText::SignUpTitle), Some(t(AuthText::SignUpLede))).child(body);
     if super::google::enabled(model) {
         section = section.child(
-            super::google::form(model, "sign_up")
+            super::google::form(model, "sign_up", lang)
                 .child(super::google::hidden(
                     "is_adult",
                     if form_state.is_adult { "true" } else { "false" },
@@ -171,6 +171,7 @@ pub(super) fn sign_up(form_state: &SignUpForm, model: &Model) -> Node {
                 ))
                 .child(super::google::button(
                     !form_state.is_adult || !form_state.accepts_terms,
+                    lang,
                 )),
         );
     }
@@ -266,8 +267,9 @@ pub(super) fn sign_in(form_state: &SignInForm, model: &Model) -> Node {
             ))),
     );
     if super::google::enabled(model) {
-        section = section
-            .child(super::google::form(model, "sign_in").child(super::google::button(false)));
+        section = section.child(
+            super::google::form(model, "sign_in", lang).child(super::google::button(false, lang)),
+        );
     }
     if !form_state.dev_sign_in.is_empty() {
         let choices = form_state
