@@ -490,7 +490,7 @@ pub(super) const fn device_kind(label: DeviceLabel) -> DeviceKind {
 }
 
 /// What stops the account from closing: the money side's blockers, then hosted campaigns.
-async fn closure_blockers<S: AccountStore, M: EmailSender, P: Ports>(
+pub(super) async fn closure_blockers<S: AccountStore, M: EmailSender, P: Ports>(
     state: &AppApiState<S, M, P>,
     account: df_types::AccountId,
 ) -> Result<Vec<ClosureBlocker>, ApiFailure> {

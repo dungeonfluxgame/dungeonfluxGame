@@ -191,6 +191,8 @@ fn detail() -> AdminAccountDetail {
         monthly: Vec::new(),
         suspension: None,
         billing_unavailable: false,
+        delete_after_ms: None,
+        closure_blockers: Vec::new(),
     }
 }
 

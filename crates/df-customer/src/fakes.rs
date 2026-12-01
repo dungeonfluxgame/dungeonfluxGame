@@ -103,6 +103,10 @@ struct State {
     campaigns: Vec<SeededCampaign>,
     proposals: Vec<SeededProposal>,
     suspensions: Vec<SuspensionRow>,
+    /// The operator reason store (`accounts.operator_reason`), kept here so purging an account
+    /// redacts its reasons in the same step, as the PostgreSQL purge does.
+    operator_reasons:
+        HashMap<df_types::OperationId, (AccountId, crate::operator_contract::StoredReason)>,
 }
 
 /// One staff suspension row (`planning/admin-controls.md` section 4).
@@ -397,6 +401,39 @@ impl MemoryAccountStore {
         if let Some(record) = self.state().accounts.get_mut(&account) {
             record.credential_generation += 1;
         }
+    }
+
+    /// Keeps a staff reason under its operation id; a repeat keeps the first (the operator store's
+    /// reason store).
+    pub(crate) fn keep_operator_reason(
+        &self,
+        operation: df_types::OperationId,
+        target: AccountId,
+        text: &str,
+    ) {
+        self.state()
+            .operator_reasons
+            .entry(operation)
+            .or_insert_with(|| {
+                (
+                    target,
+                    crate::operator_contract::StoredReason {
+                        text: text.to_owned(),
+                        is_redacted: false,
+                    },
+                )
+            });
+    }
+
+    /// The staff reason kept for an operation.
+    pub(crate) fn operator_reason(
+        &self,
+        operation: df_types::OperationId,
+    ) -> Option<crate::operator_contract::StoredReason> {
+        self.state()
+            .operator_reasons
+            .get(&operation)
+            .map(|(_, reason)| reason.clone())
     }
 
     /// Every stored session token digest, so tests can show no raw token is kept.
@@ -1267,6 +1304,12 @@ impl AccountStore for MemoryAccountStore {
         state
             .google_proofs
             .retain(|session, _| state.sessions.contains_key(session));
+        for (target, reason) in state.operator_reasons.values_mut() {
+            if *target == account && !reason.is_redacted {
+                crate::operator_contract::REDACTED_REASON.clone_into(&mut reason.text);
+                reason.is_redacted = true;
+            }
+        }
         Ok(true)
     }
 

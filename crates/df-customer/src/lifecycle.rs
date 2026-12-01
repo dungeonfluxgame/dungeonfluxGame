@@ -415,7 +415,11 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
 
     /// Tells every member of each campaign scheduled for deletion. Best effort after the commit:
     /// a member without a deliverable address or a full mail queue is skipped and audited.
-    async fn notify_scheduled_deletions(&self, scheduled: &[ScheduledDeletion], at_ms: u64) {
+    pub(crate) async fn notify_scheduled_deletions(
+        &self,
+        scheduled: &[ScheduledDeletion],
+        at_ms: u64,
+    ) {
         let date = crate::email::utc_date(at_ms);
         for deletion in scheduled {
             for member in &deletion.members {

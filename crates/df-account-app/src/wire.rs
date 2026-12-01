@@ -129,6 +129,16 @@ pub enum Refusal {
     AlreadyVerifiedAddress,
     /// Staff action: this request was refused before and nothing changed; start a new one.
     StaffActionRefusedBefore,
+    /// Reset profile: choose at least one part to reset.
+    ProfileResetNothingChosen,
+    /// Delete account: money or a hosted campaign is outstanding (listed on the account page).
+    ClosureBlocked,
+    /// Restore: the account is not closing, or its window has ended.
+    AccountNotClosing,
+    /// Restore: the account is suspended; end the suspension first.
+    StaffUnsuspendFirst,
+    /// The request date is not a real date, or is in the future.
+    RequestDateInvalid,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -641,6 +651,16 @@ pub struct EmailPreferences {
     pub transactional_always_on: bool,
 }
 
+impl EmailPreferences {
+    /// What a customer who never saved a choice has, and what a staff profile reset restores:
+    /// product news off, session reminders on.
+    pub const DEFAULT: Self = Self {
+        product_news: false,
+        session_reminders: true,
+        transactional_always_on: true,
+    };
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportStatus {
@@ -957,6 +977,45 @@ pub struct AdminAccountDetail {
     /// are empty because they are not known, not because there are none.
     #[serde(default)]
     pub billing_unavailable: bool,
+    /// When a closing account's data is deleted (its restore window ends).
+    #[serde(default)]
+    pub delete_after_ms: Option<u64>,
+    /// What stops deleting the account now (money first, then hosted campaigns).
+    #[serde(default)]
+    pub closure_blockers: Vec<ClosureBlocker>,
+}
+
+/// `POST admin/accounts/{id}/reset-profile`: the parts to reset (at least one), with a reason and
+/// a fresh code (`planning/admin-controls.md` section 5).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminProfileResetRequest {
+    pub operation: String,
+    pub reason: String,
+    pub code: String,
+    pub clear_display_name: bool,
+    pub reset_email_preferences: bool,
+    pub hold_portraits: bool,
+}
+
+/// How staff confirmed that a deletion or restore request came from the account holder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HolderCheck {
+    /// The request came from, or was confirmed by a reply from, the account's email of record.
+    ReplyFromEmailOfRecord,
+}
+
+/// `POST admin/accounts/{id}/delete` and `.../restore`: done at the account holder's verified
+/// request; the request date (`YYYY-MM-DD`) and the check are recorded with the reason.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminHolderRequest {
+    pub operation: String,
+    pub reason: String,
+    pub code: String,
+    pub requested_on: String,
+    pub checked_by: HolderCheck,
 }
 
 /// An account's open suspension, for the console banner.
@@ -1289,6 +1348,9 @@ pub enum AuditAction {
     Unsuspended,
     SignedOutEverywhere,
     LinkResent,
+    ProfileReset,
+    AccountClosed,
+    AccountRestored,
     StaffGranted,
     StaffRevoked,
     StaffEnrolment,

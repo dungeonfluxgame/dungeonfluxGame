@@ -62,6 +62,8 @@ fn account_model() -> Model {
             monthly: Vec::new(),
             suspension: None,
             billing_unavailable: false,
+            delete_after_ms: None,
+            closure_blockers: Vec::new(),
         })),
     );
     issue(&mut model, OperationSlot::Primary, "op-refund");

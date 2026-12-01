@@ -272,7 +272,8 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         crate::retention::pass(&self.shared).await;
     }
 
-    pub(crate) fn now_ms(&self) -> u64 {
+    /// The service's clock (a fake one in tests), for callers that date what they record.
+    pub fn now_ms(&self) -> u64 {
         self.shared.clock.now_ms()
     }
 

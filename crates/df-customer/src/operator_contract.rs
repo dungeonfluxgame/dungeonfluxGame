@@ -721,6 +721,9 @@ pub const STAFF_ACTION_PROOF_MS: u64 = 5 * 60 * 1_000;
 pub const STAFF_DESTRUCTIVE_PER_HOUR: u32 = 10;
 /// The audit row's reason for an action whose reason is in the reason store.
 pub const REASON_IN_STORE: &str = "recorded in the reason store";
+/// What a staff reason about an account says once the account's data is purged
+/// (`planning/admin-controls.md` section 3, decision 5).
+pub const REDACTED_REASON: &str = "[redacted after deletion]";
 
 /// A staff action's accepted code: under the authenticator row's lock the code's step must be
 /// later than the last one used (`CodeRefused` otherwise); it becomes the last used step and the

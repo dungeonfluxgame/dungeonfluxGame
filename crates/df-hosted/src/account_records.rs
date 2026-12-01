@@ -22,11 +22,7 @@ use crate::database::Connection;
 const ASSET_PAGE_ROWS: i64 = 50;
 
 /// What a customer who never saved a choice has: product news off, session reminders on.
-const DEFAULT_PREFERENCES: EmailPreferences = EmailPreferences {
-    product_news: false,
-    session_reminders: true,
-    transactional_always_on: true,
-};
+const DEFAULT_PREFERENCES: EmailPreferences = EmailPreferences::DEFAULT;
 
 fn audit_failed(error: &tokio_postgres::Error) {
     df_observe::record_audit_line(

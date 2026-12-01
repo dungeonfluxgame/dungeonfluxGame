@@ -204,11 +204,7 @@ impl AccountExtrasPort for FakeExtras {
             .preferences
             .get(&account)
             .copied()
-            .unwrap_or(EmailPreferences {
-                product_news: false,
-                session_reminders: true,
-                transactional_always_on: true,
-            }))
+            .unwrap_or(EmailPreferences::DEFAULT))
     }
 
     async fn save_preferences(

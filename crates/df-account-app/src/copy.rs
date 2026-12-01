@@ -301,6 +301,17 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
         Refusal::StaffActionRefusedBefore => {
             "This request was refused before and nothing changed. Reload the page and start again."
         }
+        Refusal::ProfileResetNothingChosen => "Choose at least one part of the profile to reset.",
+        Refusal::ClosureBlocked => {
+            "Something is still outstanding on this account (listed on the page). Settle it first."
+        }
+        Refusal::AccountNotClosing => {
+            "This account is not closing, or its restore window has ended. Nothing changed."
+        }
+        Refusal::StaffUnsuspendFirst => "This account is suspended. End the suspension first.",
+        Refusal::RequestDateInvalid => {
+            "Enter the date of the request: a real date, not in the future."
+        }
     }
 }
 
@@ -353,7 +364,12 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::StaffHourlyLimit
         | Refusal::SuspensionChanged
         | Refusal::AlreadyVerifiedAddress
-        | Refusal::StaffActionRefusedBefore => return None,
+        | Refusal::StaffActionRefusedBefore
+        | Refusal::ProfileResetNothingChosen
+        | Refusal::ClosureBlocked
+        | Refusal::AccountNotClosing
+        | Refusal::StaffUnsuspendFirst
+        | Refusal::RequestDateInvalid => return None,
     })
 }
 
@@ -673,6 +689,9 @@ pub const fn audit_action(action: AuditAction) -> &'static str {
         AuditAction::Unsuspended => "Suspension ended",
         AuditAction::SignedOutEverywhere => "Signed out everywhere",
         AuditAction::LinkResent => "Link sent again",
+        AuditAction::ProfileReset => "Profile reset",
+        AuditAction::AccountClosed => "Account deleted (closing)",
+        AuditAction::AccountRestored => "Account restored",
         AuditAction::StaffGranted => "Staff access granted",
         AuditAction::StaffRevoked => "Staff access revoked",
         AuditAction::StaffEnrolment => "Authenticator set-up",

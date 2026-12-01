@@ -298,6 +298,20 @@ impl PostgresAccountStore {
                 )
                 .await
                 .map_err(unavailable)?;
+            // Staff reasons about the account are redacted with its data (admin controls,
+            // decision 5); the append-only audit rows only point at them.
+            transaction
+                .execute(
+                    "UPDATE operator_reason SET reason = $3, redacted_at_ms = $2 \
+                     WHERE target_account = $1 AND redacted_at_ms IS NULL",
+                    &[
+                        &id,
+                        &to_i64(now_ms)?,
+                        &df_customer::operator_contract::REDACTED_REASON,
+                    ],
+                )
+                .await
+                .map_err(unavailable)?;
             for statement in [
                 "DELETE FROM web_session WHERE account_id = $1",
                 "DELETE FROM account_token WHERE account_id = $1",

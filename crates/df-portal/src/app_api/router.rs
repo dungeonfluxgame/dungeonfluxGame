@@ -153,6 +153,18 @@ fn admin_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiSta
             post(admin::resend_link::<S, M, P>),
         )
         .route(
+            "/app/api/admin/accounts/{account_id}/reset-profile",
+            post(admin::reset_profile::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/accounts/{account_id}/delete",
+            post(admin::delete_account::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/accounts/{account_id}/restore",
+            post(admin::restore_account::<S, M, P>),
+        )
+        .route(
             "/app/api/admin/accounts/{account_id}/assets/{asset_id}/hold",
             post(admin::hold_asset::<S, M, P>),
         )

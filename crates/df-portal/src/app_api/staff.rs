@@ -259,6 +259,9 @@ pub const fn audit_action_code(action: AuditAction) -> OperatorAuditAction {
         AuditAction::Unsuspended => OperatorAuditAction::Unsuspend,
         AuditAction::SignedOutEverywhere => OperatorAuditAction::SignOutEverywhere,
         AuditAction::LinkResent => OperatorAuditAction::ResendLink,
+        AuditAction::ProfileReset => OperatorAuditAction::ResetProfile,
+        AuditAction::AccountClosed => OperatorAuditAction::CloseAccount,
+        AuditAction::AccountRestored => OperatorAuditAction::RestoreAccount,
         AuditAction::StaffGranted => OperatorAuditAction::Grant,
         AuditAction::StaffRevoked => OperatorAuditAction::Revoke,
         AuditAction::StaffEnrolment => OperatorAuditAction::ConfirmEnrolment,
@@ -284,6 +287,9 @@ pub const fn console_audit_action(action: OperatorAuditAction) -> AuditAction {
         OperatorAuditAction::Unsuspend => AuditAction::Unsuspended,
         OperatorAuditAction::SignOutEverywhere => AuditAction::SignedOutEverywhere,
         OperatorAuditAction::ResendLink => AuditAction::LinkResent,
+        OperatorAuditAction::ResetProfile => AuditAction::ProfileReset,
+        OperatorAuditAction::CloseAccount => AuditAction::AccountClosed,
+        OperatorAuditAction::RestoreAccount => AuditAction::AccountRestored,
         OperatorAuditAction::DisputeEvidence => AuditAction::DisputeEvidence,
         OperatorAuditAction::ProviderPaused => AuditAction::ProviderPaused,
         OperatorAuditAction::ProviderResumed => AuditAction::ProviderResumed,
@@ -297,9 +303,6 @@ pub const fn console_audit_action(action: OperatorAuditAction) -> AuditAction {
         | OperatorAuditAction::ReadSupport
         | OperatorAuditAction::ReviewContent
         | OperatorAuditAction::InspectAudit
-        | OperatorAuditAction::ResetProfile
-        | OperatorAuditAction::CloseAccount
-        | OperatorAuditAction::RestoreAccount
         | OperatorAuditAction::ReverseAction
         | OperatorAuditAction::DeleteChildAccount => AuditAction::Other,
     }

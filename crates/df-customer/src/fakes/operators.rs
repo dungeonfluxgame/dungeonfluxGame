@@ -38,8 +38,6 @@ struct State {
     receipts: HashMap<OperationId, ([u8; 32], OperatorReceipt)>,
     /// Staff action proofs, with the step each used up.
     action_proofs: Vec<OperatorActionProof>,
-    /// The reason store: operation, target account and reason.
-    reasons: HashMap<OperationId, (AccountId, StoredReason)>,
 }
 
 impl State {
@@ -607,13 +605,11 @@ impl OperatorStore for MemoryOperatorStore {
             return Err(OperatorError::CodeRefused);
         }
         mfa.last_used_step = Some(proof.step);
-        state.reasons.entry(proof.operation).or_insert((
+        self.accounts.keep_operator_reason(
+            proof.operation,
             proof.target_account,
-            StoredReason {
-                text: proof.reason.as_str().to_owned(),
-                is_redacted: false,
-            },
-        ));
+            proof.reason.as_str(),
+        );
         state.action_proofs.push(OperatorActionProof {
             id: proof.proof,
             basis: proof.basis,
@@ -660,13 +656,11 @@ impl OperatorStore for MemoryOperatorStore {
         {
             proof.consumed_at_ms.get_or_insert(now_ms);
         }
-        state.reasons.entry(operation).or_insert((
+        self.accounts.keep_operator_reason(
+            operation,
             finish.target_account,
-            StoredReason {
-                text: finish.reason.as_str().to_owned(),
-                is_redacted: false,
-            },
-        ));
+            finish.reason.as_str(),
+        );
         let id = state.append(finish.operator, finish.audit.clone());
         Ok(OperatorAuditRecord {
             id,
@@ -719,10 +713,6 @@ impl OperatorStore for MemoryOperatorStore {
     }
 
     async fn reason(&self, operation: OperationId) -> Result<Option<StoredReason>, OperatorError> {
-        Ok(self
-            .lock()
-            .reasons
-            .get(&operation)
-            .map(|(_, reason)| reason.clone()))
+        Ok(self.accounts.operator_reason(operation))
     }
 }

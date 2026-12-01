@@ -223,4 +223,83 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         );
         Ok(outcome)
     }
+
+    /// Clears the account's display name (`planning/admin-controls.md` section 5, reset profile).
+    /// A cleared name does not come back.
+    pub async fn staff_clear_display_name(
+        &self,
+        account: AccountId,
+        by: AccountId,
+    ) -> Result<(), ServiceError> {
+        write(self.shared.store.update_profile(account, None)).await?;
+        audit(
+            "account.profile_reset_by_staff",
+            format!(
+                "ACCOUNT profile_reset_by_staff account={} by={}",
+                account_label(account),
+                account_label(by)
+            ),
+        );
+        Ok(())
+    }
+
+    /// Closes the account for its holder at their verified request: the same 30-day window, the
+    /// same campaign checks and member mail as their own closure (section 5, delete account).
+    /// Money blockers are the caller's check, before this.
+    pub async fn staff_close(
+        &self,
+        account: AccountId,
+        by: AccountId,
+    ) -> Result<crate::CloseOutcome, ServiceError> {
+        let now_ms = self.now_ms();
+        let window_ms = df_types::saturating_millis(self.shared.tunables.closure_window);
+        let outcome = write(self.shared.store.close_account(
+            account,
+            now_ms,
+            now_ms.saturating_add(window_ms),
+        ))
+        .await?;
+        if let crate::CloseOutcome::Closed {
+            delete_after_ms,
+            scheduled,
+        } = &outcome
+        {
+            self.notify_scheduled_deletions(scheduled, *delete_after_ms)
+                .await;
+        }
+        audit(
+            "account.closed_by_staff",
+            format!(
+                "ACCOUNT closed_by_staff account={} by={} outcome={}",
+                account_label(account),
+                account_label(by),
+                match &outcome {
+                    crate::CloseOutcome::Closed { .. } => "closing",
+                    crate::CloseOutcome::Blocked(_) => "blocked",
+                    crate::CloseOutcome::AlreadyClosing { .. } => "already_closing",
+                }
+            ),
+        );
+        Ok(outcome)
+    }
+
+    /// Reopens a closing account inside its window at its holder's verified request (section 5,
+    /// restore). `false` when it is not closing or its window has passed. A suspended account
+    /// is refused (`ServiceError::Suspended`): unsuspend it first.
+    pub async fn staff_reopen(
+        &self,
+        account: AccountId,
+        by: AccountId,
+    ) -> Result<bool, ServiceError> {
+        let reopened = self.reopen(account).await?;
+        audit(
+            "account.reopened_by_staff",
+            format!(
+                "ACCOUNT reopened_by_staff account={} by={} reopened={reopened}",
+                account_label(account),
+                account_label(by)
+            ),
+        );
+        Ok(reopened)
+    }
 }

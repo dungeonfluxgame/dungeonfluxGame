@@ -405,3 +405,210 @@ async fn the_account_page_works_without_billing_data_and_says_so() {
         .await;
     assert_eq!(done.json()["outcome"], json!("done"), "{}", done.body);
 }
+
+// ---- Phase B (`planning/admin-controls.md` section 5): reset profile, delete, restore.
+
+/// Today's date (UTC) in the harness clock, as the request-date field takes it.
+fn today(harness: &Harness) -> String {
+    use df_customer::Clock;
+    let days = harness.clock.now_ms() / 86_400_000;
+    let shifted = i64::try_from(days).unwrap() + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[tokio::test]
+async fn a_profile_reset_clears_the_chosen_parts_and_holds_portraits() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let operation = console.customer.operation().await;
+    console
+        .customer
+        .post(
+            "/app/api/settings/profile",
+            &json!({"display_name": "Rude Name", "operation": operation}),
+        )
+        .await;
+    harness.ports.assets.seed_asset(
+        df_types::AccountId::from_hex(&console.customer_id).unwrap(),
+        df_account_app::wire::AssetRow {
+            asset_id: "portrait-1".to_owned(),
+            kind: df_account_app::wire::AssetKind::Portrait,
+            campaign_id: None,
+            campaign_name: None,
+            created_at_ms: 1,
+            size_bytes: 10,
+            thumbnail_url: None,
+            media_url: None,
+            hold_state: df_account_app::wire::AssetHoldState::Ready,
+        },
+    );
+    let operation = console.staff.operation().await;
+    let nothing = console
+        .act(
+            "reset-profile",
+            json!({"operation": operation, "reason": "Report", "code": "123456",
+                   "clear_display_name": false, "reset_email_preferences": false,
+                   "hold_portraits": false}),
+        )
+        .await;
+    assert_eq!(
+        nothing.json()["refusal"],
+        json!("profile_reset_nothing_chosen")
+    );
+    let code = console.code().await;
+    let done = console
+        .act(
+            "reset-profile",
+            json!({"operation": operation, "reason": "Offensive name report", "code": code,
+                   "clear_display_name": true, "reset_email_preferences": true,
+                   "hold_portraits": true}),
+        )
+        .await;
+    assert_eq!(done.json()["outcome"], json!("done"), "{}", done.body);
+    assert_eq!(
+        console.customer.session().await["account"]["display_name"],
+        Value::Null
+    );
+    assert_eq!(
+        console.detail().await["assets"][0]["hold_state"],
+        json!("held")
+    );
+}
+
+#[tokio::test]
+async fn a_deletion_uses_the_window_and_a_restore_inside_it_reopens_the_account() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let bad_date = console
+        .act(
+            "delete",
+            json!({"operation": operation, "reason": "Holder asked", "code": code,
+                   "requested_on": "2026-02-30", "checked_by": "reply_from_email_of_record"}),
+        )
+        .await;
+    assert_eq!(bad_date.json()["refusal"], json!("request_date_invalid"));
+    let date = today(&harness);
+    let deleted = console
+        .act(
+            "delete",
+            json!({"operation": operation, "reason": "Holder asked by email", "code": code,
+                   "requested_on": date, "checked_by": "reply_from_email_of_record"}),
+        )
+        .await;
+    assert_eq!(deleted.json()["outcome"], json!("done"), "{}", deleted.body);
+    let detail = console.detail().await;
+    assert_eq!(detail["closure_state"], json!("closing"));
+    assert!(detail["delete_after_ms"].as_u64().is_some());
+    assert_eq!(console.customer.session().await["account"], Value::Null);
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let restored = console
+        .act(
+            "restore",
+            json!({"operation": operation, "reason": "Holder changed their mind", "code": code,
+                   "requested_on": date, "checked_by": "reply_from_email_of_record"}),
+        )
+        .await;
+    assert_eq!(
+        restored.json()["outcome"],
+        json!("done"),
+        "{}",
+        restored.body
+    );
+    assert_eq!(console.detail().await["closure_state"], json!("open"));
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let again = console
+        .act(
+            "restore",
+            json!({"operation": operation, "reason": "Twice", "code": code,
+                   "requested_on": date, "checked_by": "reply_from_email_of_record"}),
+        )
+        .await;
+    assert_eq!(again.json()["refusal"], json!("account_not_closing"));
+    let log = console.staff.get("/app/api/admin/audit").await.json();
+    let deleted_row = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["action"] == "account_closed")
+        .unwrap();
+    assert!(
+        deleted_row["reason"]
+            .as_str()
+            .unwrap()
+            .contains("holder confirmed by reply from the email of record"),
+        "{deleted_row}"
+    );
+}
+
+#[tokio::test]
+async fn money_on_the_account_blocks_a_deletion() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    harness.ports.finance.credit_purchase(
+        df_types::AccountId::from_hex(&console.customer_id).unwrap(),
+        2_000,
+        "seed",
+    );
+    let detail = console.detail().await;
+    assert!(
+        !detail["closure_blockers"].as_array().unwrap().is_empty(),
+        "{detail}"
+    );
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let date = today(&harness);
+    let blocked = console
+        .act(
+            "delete",
+            json!({"operation": operation, "reason": "Holder asked", "code": code,
+                   "requested_on": date, "checked_by": "reply_from_email_of_record"}),
+        )
+        .await;
+    assert_eq!(blocked.json()["refusal"], json!("closure_blocked"));
+    assert_eq!(console.detail().await["closure_state"], json!("open"));
+}
+
+#[tokio::test]
+async fn reasons_about_an_account_are_redacted_when_its_data_is_purged() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let date = today(&harness);
+    let deleted = console
+        .act(
+            "delete",
+            json!({"operation": operation, "reason": "Holder asked by email", "code": code,
+                   "requested_on": date, "checked_by": "reply_from_email_of_record"}),
+        )
+        .await;
+    assert_eq!(deleted.json()["outcome"], json!("done"), "{}", deleted.body);
+    harness.clock.advance_ms(31 * 86_400_000);
+    harness.service.run_retention_pass().await;
+    // The account's data is gone, and so is the staff reason about it.
+    use crate::app_api::ports::OperatorDirectory;
+    let kept = harness
+        .ports
+        .operators
+        .reason(df_types::OperationId::from_hex(&operation).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(kept.as_deref(), Some("[redacted after deletion]"));
+}

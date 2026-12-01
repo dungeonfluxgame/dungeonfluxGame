@@ -8,9 +8,10 @@ use df_account_app::{
     api::ProviderSwitch,
     wire::{
         AccountReviewView, ActionOutcome, AdminAccountDetail, AdminAccountRow, AdminActionRequest,
-        AdminActionView, AdminAssetHoldRequest, AdminResendRequest, AdminRevokeSessionRequest,
-        AdminSummary, AdminUnsuspendRequest, ApiError, AuditAction, AuditRow, ClosureState,
-        DeviceSession, DisputeRow, ErrorCode, GoodwillCreditRequest, MAXIMUM_REASON_CHARS,
+        AdminActionView, AdminAssetHoldRequest, AdminHolderRequest, AdminProfileResetRequest,
+        AdminResendRequest, AdminRevokeSessionRequest, AdminSummary, AdminUnsuspendRequest,
+        ApiError, AssetKind, AuditAction, AuditRow, ClosureState, DeviceSession, DisputeRow,
+        EmailPreferences, ErrorCode, GoodwillCreditRequest, HolderCheck, MAXIMUM_REASON_CHARS,
         OperatorCapability, ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, Refusal,
         ResendLink, ReviewDecision, ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
         SuspensionView,
@@ -33,8 +34,8 @@ use super::{
     guard::{ApiBody, ApiFailure, ApiResult, SessionPost, SignedIn, reply},
     ids,
     ports::{
-        AccountReviewSearch, ActionAdmission, AssetsPort, AuditEntry, CampaignDirectory,
-        FinancePort, OperatorAct, OperatorDirectory, Ports, ReviewQueue,
+        AccountExtrasPort, AccountReviewSearch, ActionAdmission, AssetsPort, AuditEntry,
+        CampaignDirectory, FinancePort, OperatorAct, OperatorDirectory, Ports, ReviewQueue,
     },
     state::AppApiState,
 };
@@ -466,6 +467,14 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
         campaign_funding: funding.map(|funding| funding.campaigns).unwrap_or_default(),
         disputes,
         audit: account_audit,
+        delete_after_ms: record.delete_after_ms,
+        closure_blockers: billing(
+            super::customer::closure_blockers(&state, id)
+                .await
+                .map_err(|_| super::ports::PortError::Unavailable),
+            &mut billing_unavailable,
+        )?
+        .unwrap_or_default(),
         statement_totals: statements
             .as_ref()
             .map(|statements| statements.totals)
@@ -1123,4 +1132,256 @@ pub(super) async fn audit<S: AccountStore, M: EmailSender, P: Ports>(
 ) -> ApiResult<Vec<AuditRow>> {
     operator(&state, &caller, OperatorCapability::AuditInspect).await?;
     reply(state.ports.operators().audit().await?)
+}
+
+/// A request date as the form sends it (`YYYY-MM-DD`), checked to be a real day not after
+/// `today_ms` (`planning/admin-controls.md` section 5: deletion and restore record when the
+/// holder asked).
+fn request_date(text: &str, today_ms: u64) -> Result<String, ApiFailure> {
+    let invalid = || refused(Refusal::RequestDateInvalid);
+    let parts: Vec<&str> = text.trim().split('-').collect();
+    let [year, month, day] = parts.as_slice() else {
+        return Err(invalid());
+    };
+    let numbers = (
+        year.parse::<i64>(),
+        month.parse::<u32>(),
+        day.parse::<u32>(),
+    );
+    let (Ok(year), Ok(month), Ok(day)) = numbers else {
+        return Err(invalid());
+    };
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => return Err(invalid()),
+    };
+    if !(2020..=9999).contains(&year) || day == 0 || day > days_in_month {
+        return Err(invalid());
+    }
+    let date = format!("{year:04}-{month:02}-{day:02}");
+    // A request cannot be dated after today (UTC, with a day of grace for time zones).
+    let latest = civil_day(today_ms + 86_400_000);
+    if date > latest {
+        return Err(invalid());
+    }
+    Ok(date)
+}
+
+/// `YYYY-MM-DD` of an instant, in UTC.
+fn civil_day(at_ms: u64) -> String {
+    let days = i64::try_from(at_ms / 86_400_000).unwrap_or(0);
+    // Days to civil date (H. Hinnant).
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The reason kept for a deletion or restore: the staff member's words, the request date and how
+/// the holder was confirmed.
+fn holder_reason(reason: &str, requested_on: &str, checked_by: HolderCheck) -> String {
+    let check = match checked_by {
+        HolderCheck::ReplyFromEmailOfRecord => "reply from the email of record",
+    };
+    format!(
+        "{} (requested {requested_on}; holder confirmed by {check})",
+        reason.trim()
+    )
+}
+
+pub(super) async fn reset_profile<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminProfileResetRequest>,
+) -> ApiResult<AdminActionView> {
+    if !(body.clear_display_name || body.reset_email_preferences || body.hold_portraits) {
+        return Err(refused(Refusal::ProfileResetNothingChosen));
+    }
+    let service = &state.service;
+    let ports = &state.ports;
+    let reason_text = body.reason.clone();
+    let parts = [
+        body.clear_display_name,
+        body.reset_email_preferences,
+        body.hold_portraits,
+    ];
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (OperatorCapability::ProfileReset, Power::ProfileReset),
+            action: OperatorAuditAction::ResetProfile,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: parts.iter().map(|part| u8::from(*part)).collect(),
+        },
+        |scope| async move {
+            let ActionScope {
+                target,
+                operation,
+                by,
+                ..
+            } = scope;
+            // Portraits first: a hold the assets owner cannot make changes nothing else.
+            if body.hold_portraits {
+                let portraits = match ports
+                    .assets()
+                    .list(target, Some(AssetKind::Portrait), None, None)
+                    .await
+                {
+                    Ok(view) => view.assets,
+                    Err(super::ports::PortError::Unavailable) => {
+                        return Err(ServiceError::Unavailable);
+                    }
+                    Err(error) => return Ok(Effect::Refused(error.into())),
+                };
+                for portrait in portraits {
+                    let act = OperatorAct {
+                        operator: by,
+                        reason: reason_text.clone(),
+                        operation,
+                    };
+                    match ports
+                        .assets()
+                        .set_hold(act, target, &portrait.asset_id, true)
+                        .await
+                    {
+                        Ok(_) => {}
+                        Err(super::ports::PortError::UnknownOutcome) => {
+                            return Err(ServiceError::Unknown);
+                        }
+                        Err(super::ports::PortError::Unavailable) => {
+                            return Err(ServiceError::Unavailable);
+                        }
+                        Err(error) => return Ok(Effect::Refused(error.into())),
+                    }
+                }
+            }
+            if body.reset_email_preferences {
+                match ports
+                    .extras()
+                    .save_preferences(target, EmailPreferences::DEFAULT, operation)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(super::ports::PortError::UnknownOutcome) => {
+                        return Err(ServiceError::Unknown);
+                    }
+                    Err(super::ports::PortError::Unavailable) => {
+                        return Err(ServiceError::Unavailable);
+                    }
+                    Err(error) => return Ok(Effect::Refused(error.into())),
+                }
+            }
+            if body.clear_display_name {
+                service.staff_clear_display_name(target, by).await?;
+            }
+            Ok(Effect::Applied(ActionOutcome::Done))
+        },
+    )
+    .await
+}
+
+pub(super) async fn delete_account<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminHolderRequest>,
+) -> ApiResult<AdminActionView> {
+    let requested_on = request_date(&body.requested_on, state.service.now_ms())?;
+    let reason = holder_reason(&body.reason, &requested_on, body.checked_by);
+    let state_ref = &state;
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (OperatorCapability::AccountDeletion, Power::AccountDeletion),
+            action: OperatorAuditAction::CloseAccount,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &reason,
+            code: Some(&body.code),
+            inputs: requested_on.clone().into_bytes(),
+        },
+        |scope| async move {
+            // Money and hosted campaigns first: nothing outstanding is lost to a deletion.
+            match super::customer::closure_blockers(state_ref, scope.target).await {
+                Ok(blockers) if !blockers.is_empty() => {
+                    return Ok(Effect::Refused(refused(Refusal::ClosureBlocked)));
+                }
+                Ok(_) => {}
+                Err(_) => return Err(ServiceError::Unavailable),
+            }
+            Ok(
+                match state_ref
+                    .service
+                    .staff_close(scope.target, scope.by)
+                    .await?
+                {
+                    df_customer::CloseOutcome::Closed { .. }
+                    | df_customer::CloseOutcome::AlreadyClosing { .. } => {
+                        Effect::Applied(ActionOutcome::Done)
+                    }
+                    df_customer::CloseOutcome::Blocked(_) => {
+                        Effect::Refused(refused(Refusal::ClosureBlocked))
+                    }
+                },
+            )
+        },
+    )
+    .await
+}
+
+pub(super) async fn restore_account<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminHolderRequest>,
+) -> ApiResult<AdminActionView> {
+    let requested_on = request_date(&body.requested_on, state.service.now_ms())?;
+    let reason = holder_reason(&body.reason, &requested_on, body.checked_by);
+    let service = &state.service;
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (OperatorCapability::AccountRestore, Power::AccountRestore),
+            action: OperatorAuditAction::RestoreAccount,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &reason,
+            code: Some(&body.code),
+            inputs: requested_on.clone().into_bytes(),
+        },
+        |scope| async move {
+            Ok(match service.staff_reopen(scope.target, scope.by).await {
+                Ok(true) => Effect::Applied(ActionOutcome::Done),
+                // A retry of an admitted restore finds the account open: it applied the first time.
+                Ok(false) if scope.is_retry => Effect::Applied(ActionOutcome::Done),
+                Ok(false) => Effect::Refused(refused(Refusal::AccountNotClosing)),
+                Err(ServiceError::Suspended) => {
+                    Effect::Refused(refused(Refusal::StaffUnsuspendFirst))
+                }
+                Err(error) => return Err(error),
+            })
+        },
+    )
+    .await
 }
