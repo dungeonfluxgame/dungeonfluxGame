@@ -433,6 +433,10 @@ pub(crate) const MIGRATIONS: &[(i32, &str)] = &[
         86,
         include_str!("../../df-persistence/migrations/0086_table_placement_round2.sql"),
     ),
+    (
+        91,
+        include_str!("../../df-persistence/migrations/0091_table_operator_reads.sql"),
+    ),
 ];
 
 #[cfg(test)]

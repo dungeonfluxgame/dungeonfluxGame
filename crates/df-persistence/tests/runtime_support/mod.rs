@@ -140,6 +140,7 @@ pub const MIGRATIONS: [Migration; 84] = [
     migration!("0088", "0088_suspension_tombstone.sql"),
     migration!("0089", "0089_admin_purge_grants.sql"),
     migration!("0090", "0090_staff_reverse.sql"),
+    migration!("0091", "0091_table_operator_reads.sql"),
 ];
 
 /// Migration files that are deliberately not applied to the hosted database.

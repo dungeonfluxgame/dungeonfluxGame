@@ -1677,6 +1677,15 @@ impl TablePlacementDirectory {
     }
 }
 
+#[path = "table_placement_operator.rs"]
+mod operator;
+
+pub use operator::{
+    CommandState, MachineSlots, OperatorCommand, OperatorDecision, OperatorFleet,
+    OperatorFundingPending, OperatorPlacement, OperatorQueue, OperatorTableRow, PlacerLease,
+    QueueBlock, SessionPhase,
+};
+
 #[cfg(test)]
 #[path = "table_placement_tests.rs"]
 mod tests;

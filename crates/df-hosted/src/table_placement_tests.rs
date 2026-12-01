@@ -3344,6 +3344,10 @@ async fn the_placer_role_may_execute_exactly_the_listed_functions() {
         "table_operation",
         "table_reconstruction_deadline",
         "table_live",
+        "table_operator_fleet",
+        "table_operator_tables",
+        "table_operator_placements",
+        "table_operator_commands",
     ]
     .iter()
     .map(|name| (*name).to_owned())
@@ -3766,4 +3770,236 @@ fn a_directory_target_never_prints_its_connection_string() {
     let target = DirectoryTarget::new("host=db user=portal password=hunter2 dbname=x");
     assert!(!format!("{target:?}").contains("hunter2"));
     assert!(!format!("{target:#?}").contains("portal"));
+}
+
+// ---- Live tables D1 (`planning/live-tables.md` 2.1-2.5, migration 0091) ----
+
+#[tokio::test]
+async fn the_operator_reads_list_live_queued_and_crashed_tables_and_find_any_session() {
+    let world = World::new(true).await;
+    let window = Duration::from_secs(600);
+    // A ready table, a crashed one, a cleanly released one, then a queued one.
+    let (ready, _, _) = world.lobby(1).await;
+    let crashed = world.campaign(3, None).await;
+    let placed = world.placed(&crashed, 3).await;
+    assert!(
+        world
+            .directory
+            .confirm_released(
+                world.epoch,
+                placed.placement,
+                ReleaseCause::Failed(PlacementCause::SpawnFailed)
+            )
+            .await
+            .unwrap()
+    );
+    let asleep = world.campaign(4, None).await;
+    let placed = world.placed(&asleep, 4).await;
+    assert!(
+        world
+            .directory
+            .confirm_released(world.epoch, placed.placement, ReleaseCause::Clean)
+            .await
+            .unwrap()
+    );
+    let queued = world.campaign(2, None).await;
+    assert_eq!(world.enter(&queued, 1).await, Entry::Queued { position: 1 });
+
+    let rows = world
+        .directory
+        .operator_tables(None, 10, window)
+        .await
+        .unwrap();
+    let find = |session: SessionId| rows.iter().find(|row| row.session == session);
+    assert_eq!(rows.len(), 3, "the asleep table is not listed");
+    assert!(find(asleep.session).is_none());
+    let row = find(ready.session).expect("the ready table");
+    let newest = row.newest.as_ref().expect("its row");
+    assert_eq!(newest.state, TableState::Ready);
+    assert_eq!(newest.machine.as_deref(), Some("m1"));
+    assert_eq!((row.phase, row.queue), (SessionPhase::Lobby, None));
+    assert_eq!(
+        row.account,
+        Some(AccountId::from_bytes(&ready.host_account).unwrap())
+    );
+    assert!(row.now_ms >= newest.requested_at_ms);
+    let row = find(queued.session).expect("the queued table");
+    assert!(row.newest.is_none());
+    assert_eq!(row.queue.map(|queue| queue.position), Some(1));
+    assert!(row.funding_pending.is_some(), "its lobby reservation waits");
+    let row = find(crashed.session).expect("the crashed table");
+    assert_eq!(
+        row.newest.as_ref().and_then(|newest| newest.release_cause),
+        Some(ReleaseCause::Failed(PlacementCause::SpawnFailed))
+    );
+    assert_eq!(row.unclean_in_window, 1);
+    // The exact search reaches a session the list leaves out.
+    let found = world
+        .directory
+        .operator_tables(Some(asleep.session), 1, window)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0]
+            .newest
+            .as_ref()
+            .and_then(|newest| newest.release_cause),
+        Some(ReleaseCause::Clean)
+    );
+    // Bounded: the caller learns of truncation by asking for one more than it shows.
+    assert_eq!(
+        world
+            .directory
+            .operator_tables(None, 2, window)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        world
+            .directory
+            .operator_tables(None, 0, window)
+            .await
+            .is_err()
+    );
+    // The fleet header counts every row.
+    let fleet = world.directory.operator_fleet().await.unwrap();
+    assert_eq!(
+        fleet.placer.map(|placer| placer.holder).as_deref(),
+        Some("placer-a")
+    );
+    assert_eq!(
+        fleet.machines,
+        vec![MachineSlots {
+            machine: "m1".to_owned(),
+            used: 1,
+            total: 4,
+        }]
+    );
+    assert_eq!((fleet.queue_length, fleet.queue_blocked), (1, 0));
+    assert!(fleet.queue_oldest_ms.is_some());
+    // The detail's history and commands.
+    assert_eq!(
+        world
+            .directory
+            .operator_placements(crashed.session)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let commands = world
+        .directory
+        .operator_commands(ready.session)
+        .await
+        .unwrap();
+    assert!(commands.iter().any(|command| {
+        command.op == FundingOp::OpenLobbyReservation && command.state == CommandState::Applied
+    }));
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn intent_at_follows_the_standing_intent() {
+    let world = World::new(true).await;
+    let (table, placed, _) = world.lobby(1).await;
+    let window = Duration::from_secs(600);
+    let intent_at = || async {
+        world
+            .directory
+            .operator_tables(Some(table.session), 1, window)
+            .await
+            .unwrap()[0]
+            .newest
+            .as_ref()
+            .unwrap()
+            .intent_at_ms
+    };
+    assert_eq!(intent_at().await, None);
+    let begin = |intent: Intent, tag: u8| {
+        world
+            .directory
+            .begin_intent(world.epoch, placed.placement, intent, operation(1, tag))
+    };
+    assert_eq!(
+        begin(Intent::Idle, 1).await.unwrap(),
+        IntentOutcome::Applied
+    );
+    let first = intent_at().await.expect("set with the intent");
+    world
+        .back_date(
+            "UPDATE df_runtime.table_host_placements SET intent_at = intent_at - interval '1 hour' \
+             WHERE session_id = $1",
+            &table.session,
+        )
+        .await;
+    assert_eq!(intent_at().await, Some(first - 3_600_000));
+    assert_eq!(
+        begin(Intent::Restart, 2).await.unwrap(),
+        IntentOutcome::Applied
+    );
+    assert!(
+        intent_at().await.expect("still set") >= first,
+        "a higher intent sets it again"
+    );
+    assert!(
+        world
+            .directory
+            .clear_intent(world.epoch, placed.placement, operation(1, 2))
+            .await
+            .unwrap()
+    );
+    assert_eq!(intent_at().await, None, "cleared with the intent");
+    // The column and the intent cannot disagree.
+    let error = world
+        .admin
+        .client
+        .execute(
+            "UPDATE df_runtime.table_host_placements SET intent_at = clock_timestamp() \
+             WHERE session_id = $1",
+            &[&table.session.as_bytes().as_slice()],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code().map(|code| code.code()), Some("23514"));
+    world.finish().await;
+}
+
+#[tokio::test]
+async fn the_operator_reads_return_no_secret_column() {
+    let world = World::new(true).await;
+    let rows = world
+        .admin
+        .client
+        .query(
+            "SELECT p.proname::text, a.name FROM pg_proc p \
+             JOIN pg_namespace n ON n.oid = p.pronamespace \
+             CROSS JOIN LATERAL unnest(p.proargnames, p.proargmodes::text[]) AS a(name, mode) \
+             WHERE n.nspname = 'df_runtime' AND p.proname LIKE 'table_operator_%' AND a.mode = 't'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(rows.len() > 40, "every operator read is checked");
+    for row in rows {
+        let (function, column): (String, String) = (row.get(0), row.get(1));
+        for secret in [
+            "token",
+            "root",
+            "port",
+            "fence",
+            "claim",
+            "invocation",
+            "epoch",
+            "digest",
+        ] {
+            assert!(
+                !column.contains(secret),
+                "{function} returns {column}, which looks like a secret"
+            );
+        }
+    }
+    world.finish().await;
 }
