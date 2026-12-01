@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The migrations this store owns, in order (`planning/account-service-research.md` 5.1).
-pub(super) const MIGRATIONS: [(i32, &str); 18] = [
+pub(super) const MIGRATIONS: [(i32, &str); 19] = [
     (5, include_str!("../../migrations/0005_accounts.sql")),
     (6, include_str!("../../migrations/0006_account_closure.sql")),
     (29, include_str!("../../migrations/0029_google_oauth.sql")),
@@ -79,6 +79,11 @@ pub(super) const MIGRATIONS: [(i32, &str); 18] = [
     (
         88,
         include_str!("../../migrations/0088_suspension_tombstone.sql"),
+    ),
+    // Purging and record erasure delete suspension rows and sign-up reviews.
+    (
+        89,
+        include_str!("../../migrations/0089_admin_purge_grants.sql"),
     ),
 ];
 

@@ -105,6 +105,8 @@ pub enum AdminRoute {
     Audit,
     /// The read-only staff list.
     Staff,
+    /// Suspension records by address (dates only; `planning/admin-controls.md` section 7).
+    SuspensionRecords,
 }
 
 /// Who a route is for; the server decides access, this only picks the screen to show.
@@ -180,6 +182,7 @@ impl Route {
             ["admin", "review"] => Self::Admin(AdminRoute::Review),
             ["admin", "audit"] => Self::Admin(AdminRoute::Audit),
             ["admin", "staff"] => Self::Admin(AdminRoute::Staff),
+            ["admin", "suspension-records"] => Self::Admin(AdminRoute::SuspensionRecords),
             _ => Self::NotFound,
         }
     }
@@ -320,6 +323,7 @@ impl AdminRoute {
             Self::Review => "/review".to_owned(),
             Self::Audit => "/audit".to_owned(),
             Self::Staff => "/staff".to_owned(),
+            Self::SuspensionRecords => "/suspension-records".to_owned(),
         }
     }
 }
@@ -402,6 +406,7 @@ mod tests {
             Route::Admin(AdminRoute::Providers),
             Route::Admin(AdminRoute::Review),
             Route::Admin(AdminRoute::Audit),
+            Route::Admin(AdminRoute::SuspensionRecords),
         ];
         for route in routes {
             let path = route.path();

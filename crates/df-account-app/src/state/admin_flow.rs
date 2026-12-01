@@ -13,10 +13,12 @@ use crate::{
     route::AdminRoute,
     wire::{
         AdminAccountDetail, AdminAccountRow, AdminActionRequest, AdminActionView,
-        AdminResendRequest, AdminRevokeSessionRequest, AdminSummary, AdminUnsuspendRequest,
-        ApiError, AuditRow, DisputeRow, GoodwillCreditRequest, MAXIMUM_REASON_CHARS, ProviderRow,
-        ReasonRequest, ReconciliationView, RefundRequest, Refusal, ResendLink, ReviewDecision,
-        ReviewDecisionRequest, ReviewItem,
+        AdminChildDeletionRequest, AdminHolderRequest, AdminProfileResetRequest,
+        AdminRecordEraseRequest, AdminResendRequest, AdminRevokeSessionRequest, AdminSummary,
+        AdminUnsuspendRequest, ApiError, AuditRow, DisputeRow, GoodwillCreditRequest, HolderCheck,
+        MAXIMUM_REASON_CHARS, ProviderRow, ReasonRequest, ReconciliationView, RefundRequest,
+        Refusal, ResendLink, ReviewDecision, ReviewDecisionRequest, ReviewItem,
+        SuspensionRecordView,
     },
 };
 
@@ -36,6 +38,8 @@ pub enum AdminScreen {
     Audit(Remote<Vec<AuditRow>>),
     /// The read-only staff list.
     Staff(Remote<crate::wire::StaffView>),
+    /// Suspension records by address (`planning/admin-controls.md` section 7): dates only.
+    Records(RecordsScreen),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -93,6 +97,11 @@ pub enum StaffActionKind {
     },
     ResendVerification,
     ResendReset,
+    ResetProfile,
+    DeleteAccount,
+    RestoreAccount,
+    DeleteChild,
+    ClearSignupFlag,
 }
 
 impl StaffActionKind {
@@ -110,8 +119,52 @@ pub struct StaffActionForm {
     pub code: String,
     /// Sign out everywhere only: also send a reset link.
     pub send_reset: bool,
+    /// Reset profile only: the parts to reset (all on when the step opens).
+    pub clear_display_name: bool,
+    pub reset_email_preferences: bool,
+    pub hold_portraits: bool,
+    /// Delete and restore only: the date the holder asked (`YYYY-MM-DD`).
+    pub requested_on: String,
+    /// Delete child only: the second confirmation (off when the step opens).
+    pub confirm_child: bool,
     pub operation: Remote<String>,
     pub submit: Submit,
+}
+
+impl StaffActionForm {
+    /// The client's checks before a send; the server checks everything again.
+    fn refusal(&self) -> Option<Refusal> {
+        match self.kind {
+            StaffActionKind::ResetProfile => {
+                (!(self.clear_display_name || self.reset_email_preferences || self.hold_portraits))
+                    .then_some(Refusal::ProfileResetNothingChosen)
+            }
+            StaffActionKind::DeleteAccount | StaffActionKind::RestoreAccount => self
+                .requested_on
+                .trim()
+                .is_empty()
+                .then_some(Refusal::RequestDateInvalid),
+            StaffActionKind::DeleteChild => {
+                (!self.confirm_child).then_some(Refusal::ChildDeletionNotConfirmed)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The suspension records page: one lookup by address, and the erasure of the record it found.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordsScreen {
+    pub email: String,
+    /// The address the last lookup asked for; an erasure acts on this one.
+    pub looked_up: String,
+    /// The last lookup's answer, once one came back.
+    pub answer: Option<SuspensionRecordView>,
+    pub lookup_submit: Submit,
+    pub erase_reason: String,
+    pub operation: Remote<String>,
+    pub erase_submit: Submit,
+    pub last: Option<AdminActionView>,
 }
 
 /// A list with at most one open reason form for one of its rows.
@@ -177,6 +230,7 @@ impl AdminScreen {
             (Self::Account(screen), OperationSlot::Secondary) => {
                 screen.credit.operation = operation;
             }
+            (Self::Records(screen), OperationSlot::Records) => screen.operation = operation,
             (Self::Disputes(screen), _) => set_action_operation(&mut screen.action, operation),
             (Self::Providers(screen), _) => set_action_operation(&mut screen.action, operation),
             (Self::Review(screen), _) => set_action_operation(&mut screen.action, operation),
@@ -184,12 +238,19 @@ impl AdminScreen {
         }
     }
 
-    pub(super) fn toggle_send_reset(&mut self, is_on: bool) {
+    pub(super) fn toggle_staff_field(&mut self, field: Field, is_on: bool) {
         if let Self::Account(screen) = self
             && let Some(form) = screen.staff_action.as_mut()
             && !form.submit.is_sending()
         {
-            form.send_reset = is_on;
+            match field {
+                Field::StaffActionSendReset => form.send_reset = is_on,
+                Field::StaffActionClearDisplayName => form.clear_display_name = is_on,
+                Field::StaffActionResetEmailPreferences => form.reset_email_preferences = is_on,
+                Field::StaffActionHoldPortraits => form.hold_portraits = is_on,
+                Field::StaffActionConfirmChild => form.confirm_child = is_on,
+                _ => {}
+            }
         }
     }
 
@@ -264,13 +325,30 @@ impl Model {
                 AdminScreen::Staff(Remote::Loading),
                 Some(ApiCall::StaffList),
             ),
+            AdminRoute::SuspensionRecords => (
+                AdminScreen::Records(RecordsScreen {
+                    email: String::new(),
+                    looked_up: String::new(),
+                    answer: None,
+                    lookup_submit: Submit::Idle,
+                    erase_reason: String::new(),
+                    operation: Remote::Loading,
+                    erase_submit: Submit::Idle,
+                    last: None,
+                }),
+                None,
+            ),
         };
         let is_account = matches!(screen, AdminScreen::Account(_));
+        let is_records = matches!(screen, AdminScreen::Records(_));
         self.screen = Screen::Admin(screen);
         let mut effects: Vec<Effect> = call.into_iter().map(|call| self.api(call)).collect();
         if is_account {
             effects.push(self.issue_operation(OperationSlot::Primary));
             effects.push(self.issue_operation(OperationSlot::Secondary));
+        }
+        if is_records {
+            effects.push(self.issue_operation(OperationSlot::Records));
         }
         effects
     }
@@ -306,8 +384,14 @@ impl Model {
                 Vec::new()
             }
             (Intent::OpenStaffAction(kind), AdminScreen::Account(screen)) => {
+                let resets_profile = kind == StaffActionKind::ResetProfile;
                 screen.staff_action = Some(StaffActionForm {
                     send_reset: kind == StaffActionKind::SignOutEverywhere,
+                    clear_display_name: resets_profile,
+                    reset_email_preferences: resets_profile,
+                    hold_portraits: resets_profile,
+                    requested_on: String::new(),
+                    confirm_child: false,
                     kind,
                     reason: String::new(),
                     code: String::new(),
@@ -373,6 +457,16 @@ impl Model {
                     Some(form) => &mut form.code,
                     None => return,
                 }
+            }
+            (AdminScreen::Account(screen), Field::StaffActionRequestedOn) => {
+                match screen.staff_action.as_mut() {
+                    Some(form) => &mut form.requested_on,
+                    None => return,
+                }
+            }
+            (AdminScreen::Records(screen), Field::SuspensionEmail) => &mut screen.email,
+            (AdminScreen::Records(screen), Field::SuspensionEraseReason) => {
+                &mut screen.erase_reason
             }
             (screen, Field::ActionReason) => match screen.action_mut() {
                 Some(action) => &mut action.reason,
@@ -480,11 +574,13 @@ impl Model {
                     return Vec::new();
                 };
                 let code = form.code.trim().to_owned();
-                let refusal = reason_refusal(&form.reason).or_else(|| {
-                    (form.kind.needs_code()
-                        && !(code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())))
-                    .then_some(Refusal::StaffCodeRefused)
-                });
+                let refusal = reason_refusal(&form.reason)
+                    .or_else(|| {
+                        (form.kind.needs_code()
+                            && !(code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())))
+                        .then_some(Refusal::StaffCodeRefused)
+                    })
+                    .or_else(|| form.refusal());
                 if let Some(refusal) = refusal {
                     form.submit = Submit::Refused(ApiError::refused(refusal));
                     return Vec::new();
@@ -548,7 +644,68 @@ impl Model {
                             },
                         }
                     }
+                    StaffActionKind::ResetProfile => ApiCall::AdminResetProfile {
+                        account_id,
+                        request: AdminProfileResetRequest {
+                            operation,
+                            reason,
+                            code,
+                            clear_display_name: form.clear_display_name,
+                            reset_email_preferences: form.reset_email_preferences,
+                            hold_portraits: form.hold_portraits,
+                        },
+                    },
+                    StaffActionKind::DeleteAccount => ApiCall::AdminDelete {
+                        account_id,
+                        request: holder_request(form, operation, reason, code),
+                    },
+                    StaffActionKind::RestoreAccount => ApiCall::AdminRestore {
+                        account_id,
+                        request: holder_request(form, operation, reason, code),
+                    },
+                    StaffActionKind::DeleteChild => ApiCall::AdminDeleteChild {
+                        account_id,
+                        request: AdminChildDeletionRequest {
+                            operation,
+                            reason,
+                            code,
+                            confirm_child: form.confirm_child,
+                        },
+                    },
+                    StaffActionKind::ClearSignupFlag => ApiCall::AdminClearSignupFlag {
+                        account_id,
+                        request: action,
+                    },
                 }
+            }
+            (AdminScreen::Records(screen), Form::SuspensionLookup) => {
+                let email = screen.email.trim().to_owned();
+                if email.is_empty() || screen.lookup_submit.is_sending() {
+                    return Vec::new();
+                }
+                screen.lookup_submit = Submit::Sending;
+                screen.looked_up = email.clone();
+                screen.answer = None;
+                ApiCall::SuspensionRecord { email }
+            }
+            (AdminScreen::Records(screen), Form::SuspensionErase) => {
+                let found = screen.answer.as_ref().is_some_and(|answer| answer.found);
+                if !found || screen.erase_submit.is_sending() {
+                    return Vec::new();
+                }
+                if let Some(refusal) = reason_refusal(&screen.erase_reason) {
+                    screen.erase_submit = Submit::Refused(ApiError::refused(refusal));
+                    return Vec::new();
+                }
+                let Some(operation) = screen.operation.ready().cloned() else {
+                    return Vec::new();
+                };
+                screen.erase_submit = Submit::Sending;
+                ApiCall::EraseSuspensionRecord(AdminRecordEraseRequest {
+                    email: screen.looked_up.clone(),
+                    reason: screen.erase_reason.trim().to_owned(),
+                    operation,
+                })
             }
             (screen, Form::Action) => {
                 let Some(action) = screen.action_mut() else {
@@ -655,7 +812,8 @@ impl Model {
                     OperationSlot::Primary => &mut screen.refund.submit,
                     OperationSlot::Secondary
                     | OperationSlot::Export
-                    | OperationSlot::StaffAction => &mut screen.credit.submit,
+                    | OperationSlot::StaffAction
+                    | OperationSlot::Records => &mut screen.credit.submit,
                 };
                 match result {
                     Ok(view) => {
@@ -670,7 +828,8 @@ impl Model {
                             }
                             OperationSlot::Secondary
                             | OperationSlot::Export
-                            | OperationSlot::StaffAction => {
+                            | OperationSlot::StaffAction
+                            | OperationSlot::Records => {
                                 screen.credit.amount.clear();
                                 screen.credit.reason.clear();
                                 screen.credit.support_case.clear();
@@ -693,6 +852,37 @@ impl Model {
                     }
                 }
             }
+            (Reply::SuspensionRecord(result), AdminScreen::Records(screen)) => match result {
+                Ok(view) => {
+                    screen.lookup_submit = Submit::Idle;
+                    screen.answer = Some(view);
+                    Vec::new()
+                }
+                Err(error) => {
+                    screen.lookup_submit = Submit::Refused(error);
+                    vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                }
+            },
+            (Reply::AdminAction(result), AdminScreen::Records(screen)) => match result {
+                Ok(view) => {
+                    screen.erase_submit = Submit::Idle;
+                    screen.answer = None;
+                    screen.erase_reason.clear();
+                    screen.operation = Remote::Loading;
+                    screen.last = Some(view);
+                    vec![
+                        Effect::IssueOperation {
+                            generation,
+                            slot: OperationSlot::Records,
+                        },
+                        Effect::Focus(FocusTarget::Heading),
+                    ]
+                }
+                Err(error) => {
+                    screen.erase_submit = Submit::Refused(error);
+                    vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                }
+            },
             (Reply::AdminAction(result), screen) => {
                 let reload = match screen {
                     AdminScreen::Disputes(_) => ApiCall::Disputes,
@@ -746,6 +936,22 @@ impl Model {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+/// The holder request of a delete or restore: the date the holder asked and the check made.
+fn holder_request(
+    form: &StaffActionForm,
+    operation: String,
+    reason: String,
+    code: String,
+) -> AdminHolderRequest {
+    AdminHolderRequest {
+        operation,
+        reason,
+        code,
+        requested_on: form.requested_on.trim().to_owned(),
+        checked_by: HolderCheck::ReplyFromEmailOfRecord,
     }
 }
 

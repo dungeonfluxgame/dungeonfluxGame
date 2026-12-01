@@ -992,7 +992,15 @@ pub struct AdminAccountDetail {
     pub signup_flagged_at_ms: Option<u64>,
 }
 
-/// `GET admin/suspension-records?email=`: what is kept about an address after a suspended
+/// `POST admin/suspension-records/lookup`: the address of an access request, in the body so it
+/// never reaches a URL, a proxy log or browser history.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspensionRecordLookup {
+    pub email: String,
+}
+
+/// What `POST admin/suspension-records/lookup` finds kept about an address after a suspended
 /// account was deleted (`planning/admin-controls.md` section 7); dates only.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SuspensionRecordView {

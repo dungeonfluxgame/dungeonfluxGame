@@ -173,8 +173,8 @@ fn admin_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiSta
             post(admin::clear_signup_flag::<S, M, P>),
         )
         .route(
-            "/app/api/admin/suspension-records",
-            get(admin::suspension_record::<S, M, P>),
+            "/app/api/admin/suspension-records/lookup",
+            post(admin::suspension_record::<S, M, P>),
         )
         .route(
             "/app/api/admin/suspension-records/erase",

@@ -223,7 +223,10 @@ pub(super) async fn erase_suspension_record(
 ) -> StoreResult<bool> {
     Ok(client
         .execute(
-            "DELETE FROM suspension_tombstone WHERE email_digest = $1",
+            // The sign-up reviews the record raised go with it, in the same statement.
+            "WITH reviews AS (DELETE FROM signup_review WHERE account_id IN \
+             (SELECT account_id FROM account WHERE verified_email_key = $1)) \
+             DELETE FROM suspension_tombstone WHERE email_digest = $1",
             &[&&key[..]],
         )
         .await

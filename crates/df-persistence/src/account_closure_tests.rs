@@ -572,6 +572,17 @@ fn the_service_role_holds_exactly_the_table_privileges_the_store_needs() {
             ("identity_link_reconciled", "SELECT DELETE"),
             ("identity_deletion_claim", "SELECT INSERT UPDATE DELETE"),
             ("schema_migration", "SELECT"),
+            ("account_suspension", "SELECT INSERT UPDATE DELETE"),
+            ("operator_reason", "SELECT INSERT UPDATE"),
+            ("suspension_tombstone", "SELECT INSERT UPDATE DELETE"),
+            ("signup_review", "SELECT INSERT UPDATE DELETE"),
+            ("operator_audit", "SELECT INSERT"),
+            ("operator_receipt", "SELECT INSERT"),
+            ("operator_mfa", "SELECT INSERT UPDATE"),
+            ("operator_enrolment_ticket", "SELECT INSERT UPDATE"),
+            ("operator_grant", "SELECT INSERT UPDATE"),
+            ("operator_session_proof", "SELECT INSERT UPDATE"),
+            ("operator_action_proof", "SELECT INSERT UPDATE"),
         ];
         let tables: Vec<String> = admin
             .query(

@@ -19,8 +19,8 @@ pub use integration_flow::{
 };
 
 pub use admin_flow::{
-    AccountScreen, ActionTarget, AdminScreen, CreditGrantForm, ReasonAction, RefundForm,
-    RowsScreen, SearchScreen, StaffActionForm, StaffActionKind,
+    AccountScreen, ActionTarget, AdminScreen, CreditGrantForm, ReasonAction, RecordsScreen,
+    RefundForm, RowsScreen, SearchScreen, StaffActionForm, StaffActionKind,
 };
 pub use auth_flow::{ForgotForm, ResetForm, SignInForm, SignUpForm, VerifyConfirm, VerifyPending};
 pub use campaign_flow::{
@@ -217,6 +217,10 @@ pub enum Form {
     Action,
     /// The account page's staff action confirm step.
     StaffAction,
+    /// The suspension records page: look up one address.
+    SuspensionLookup,
+    /// The suspension records page: erase the record that was found.
+    SuspensionErase,
     CampaignSettings,
     CodeLookup,
     /// The staff authenticator's first code.
@@ -251,6 +255,13 @@ pub enum Field {
     ActionReason,
     StaffActionReason,
     StaffActionSendReset,
+    StaffActionClearDisplayName,
+    StaffActionResetEmailPreferences,
+    StaffActionHoldPortraits,
+    StaffActionRequestedOn,
+    StaffActionConfirmChild,
+    SuspensionEmail,
+    SuspensionEraseReason,
     CoHostsCanInvite,
     CoHostsCanStart,
     CoHostsCanExport,
@@ -290,7 +301,7 @@ pub enum Field {
     StaffCode,
 }
 
-const FIELDS: [Field; 55] = [
+const FIELDS: [Field; 62] = [
     Field::Email,
     Field::Password,
     Field::Confirmation,
@@ -311,6 +322,13 @@ const FIELDS: [Field; 55] = [
     Field::ActionReason,
     Field::StaffActionReason,
     Field::StaffActionSendReset,
+    Field::StaffActionClearDisplayName,
+    Field::StaffActionResetEmailPreferences,
+    Field::StaffActionHoldPortraits,
+    Field::StaffActionRequestedOn,
+    Field::StaffActionConfirmChild,
+    Field::SuspensionEmail,
+    Field::SuspensionEraseReason,
     Field::CoHostsCanInvite,
     Field::CoHostsCanStart,
     Field::CoHostsCanExport,
@@ -371,6 +389,13 @@ impl Field {
             Self::ActionReason => "action-reason",
             Self::StaffActionReason => "staff-action-reason",
             Self::StaffActionSendReset => "staff-action-send-reset",
+            Self::StaffActionClearDisplayName => "staff-action-clear-display-name",
+            Self::StaffActionResetEmailPreferences => "staff-action-reset-email-preferences",
+            Self::StaffActionHoldPortraits => "staff-action-hold-portraits",
+            Self::StaffActionRequestedOn => "staff-action-requested-on",
+            Self::StaffActionConfirmChild => "staff-action-confirm-child",
+            Self::SuspensionEmail => "suspension-email",
+            Self::SuspensionEraseReason => "suspension-erase-reason",
             Self::CoHostsCanInvite => "co-hosts-can-invite",
             Self::CoHostsCanStart => "co-hosts-can-start",
             Self::CoHostsCanExport => "co-hosts-can-export",
@@ -428,6 +453,8 @@ pub enum OperationSlot {
     Export,
     /// The console account page's staff action, apart from its refund and credit forms.
     StaffAction,
+    /// The console suspension records page's erase form, apart from its lookup.
+    Records,
 }
 
 // One message per user or network event, moved once into `Model::update`; see `Reply`.
@@ -877,6 +904,8 @@ impl Model {
             | Form::Goodwill
             | Form::Action
             | Form::StaffAction
+            | Form::SuspensionLookup
+            | Form::SuspensionErase
             | Form::CampaignSettings
             | Form::CodeLookup => self.submit_customer(form),
             Form::LauncherSettings => self.submit_launcher(form),
@@ -919,8 +948,15 @@ impl Model {
             return;
         }
         match (&mut self.screen, field) {
-            (Screen::Admin(screen), Field::StaffActionSendReset) => {
-                screen.toggle_send_reset(is_on);
+            (
+                Screen::Admin(screen),
+                field @ (Field::StaffActionSendReset
+                | Field::StaffActionClearDisplayName
+                | Field::StaffActionResetEmailPreferences
+                | Field::StaffActionHoldPortraits
+                | Field::StaffActionConfirmChild),
+            ) => {
+                screen.toggle_staff_field(field, is_on);
             }
             (Screen::SignUp(form), Field::IsAdult) => form.is_adult = is_on,
             (Screen::SignUp(form), Field::AcceptsTerms) => form.accepts_terms = is_on,
@@ -1007,6 +1043,7 @@ impl Model {
             | Reply::AdminAccounts(_)
             | Reply::AdminAccount(_)
             | Reply::AdminAction(_)
+            | Reply::SuspensionRecord(_)
             | Reply::Disputes(_)
             | Reply::Reconciliation(_)
             | Reply::Providers(_)
@@ -1225,6 +1262,7 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
         Reply::AdminAccounts(result) => of(result),
         Reply::AdminAccount(result) => of(result),
         Reply::AdminAction(result) => of(result),
+        Reply::SuspensionRecord(result) => of(result),
         Reply::Disputes(result) => of(result),
         Reply::Reconciliation(result) => of(result),
         Reply::Providers(result) => of(result),

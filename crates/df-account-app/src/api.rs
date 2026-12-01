@@ -166,6 +166,32 @@ pub enum ApiCall {
         account_id: String,
         request: crate::wire::AdminRevokeSessionRequest,
     },
+    AdminResetProfile {
+        account_id: String,
+        request: crate::wire::AdminProfileResetRequest,
+    },
+    AdminDelete {
+        account_id: String,
+        request: crate::wire::AdminHolderRequest,
+    },
+    AdminRestore {
+        account_id: String,
+        request: crate::wire::AdminHolderRequest,
+    },
+    AdminDeleteChild {
+        account_id: String,
+        request: crate::wire::AdminChildDeletionRequest,
+    },
+    AdminClearSignupFlag {
+        account_id: String,
+        request: crate::wire::AdminActionRequest,
+    },
+    /// `GET admin/suspension-records?email=`: what is kept about one address (dates only).
+    SuspensionRecord {
+        email: String,
+    },
+    /// `POST admin/suspension-records/erase`: erases an address's record after an objection.
+    EraseSuspensionRecord(crate::wire::AdminRecordEraseRequest),
     Disputes,
     DisputeEvidence {
         dispute_id: String,
@@ -329,6 +355,7 @@ pub enum Reply {
     AdminAccounts(Result<Vec<AdminAccountRow>, ApiError>),
     AdminAccount(Result<AdminAccountDetail, ApiError>),
     AdminAction(Result<AdminActionView, ApiError>),
+    SuspensionRecord(Result<crate::wire::SuspensionRecordView, ApiError>),
     Disputes(Result<Vec<DisputeRow>, ApiError>),
     Reconciliation(Result<ReconciliationView, ApiError>),
     Providers(Result<Vec<ProviderRow>, ApiError>),
@@ -564,6 +591,42 @@ impl ApiCall {
                 at(&format!("admin/accounts/{account_id}/sessions/revoke")),
                 request,
             ),
+            Self::AdminResetProfile {
+                account_id,
+                request,
+            } => post(
+                at(&format!("admin/accounts/{account_id}/reset-profile")),
+                request,
+            ),
+            Self::AdminDelete {
+                account_id,
+                request,
+            } => post(at(&format!("admin/accounts/{account_id}/delete")), request),
+            Self::AdminRestore {
+                account_id,
+                request,
+            } => post(at(&format!("admin/accounts/{account_id}/restore")), request),
+            Self::AdminDeleteChild {
+                account_id,
+                request,
+            } => post(
+                at(&format!("admin/accounts/{account_id}/delete-child")),
+                request,
+            ),
+            Self::AdminClearSignupFlag {
+                account_id,
+                request,
+            } => post(
+                at(&format!("admin/accounts/{account_id}/clear-signup-flag")),
+                request,
+            ),
+            Self::SuspensionRecord { email } => post(
+                at("admin/suspension-records/lookup"),
+                &crate::wire::SuspensionRecordLookup {
+                    email: email.clone(),
+                },
+            ),
+            Self::EraseSuspensionRecord(body) => post(at("admin/suspension-records/erase"), body),
             Self::Disputes => get(at("admin/disputes")),
             Self::DisputeEvidence {
                 dispute_id,
@@ -766,9 +829,16 @@ impl ApiCall {
             | Self::AdminSignOutEverywhere { .. }
             | Self::AdminResendLink { .. }
             | Self::AdminRevokeSession { .. }
+            | Self::AdminResetProfile { .. }
+            | Self::AdminDelete { .. }
+            | Self::AdminRestore { .. }
+            | Self::AdminDeleteChild { .. }
+            | Self::AdminClearSignupFlag { .. }
+            | Self::EraseSuspensionRecord(_)
             | Self::DisputeEvidence { .. }
             | Self::SwitchProvider { .. }
             | Self::DecideReview { .. } => Reply::AdminAction(read!()),
+            Self::SuspensionRecord { .. } => Reply::SuspensionRecord(read!()),
             Self::Disputes => Reply::Disputes(read!()),
             Self::Reconciliation => Reply::Reconciliation(read!()),
             Self::Providers => Reply::Providers(read!()),

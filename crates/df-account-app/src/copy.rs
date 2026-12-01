@@ -632,6 +632,33 @@ pub const fn capability_name(capability: OperatorCapability) -> &'static str {
     }
 }
 
+/// Why an account cannot close yet, for staff: what is outstanding (the customer's own wording
+/// is in `settings::closure_blocker`, in the second person).
+pub fn staff_closure_blocker(blocker: &crate::wire::ClosureBlocker) -> String {
+    use crate::wire::ClosureBlocker;
+    match blocker {
+        ClosureBlocker::HostsActiveCampaign { campaign_name } => format!(
+            "The account hosts an active campaign: {campaign_name}. It must be handed over or \
+             finished first."
+        ),
+        ClosureBlocker::PurchasedBalance {
+            amount_micro_dollars,
+        } => format!(
+            "{} of purchased credit is unspent. A refund is decided first.",
+            crate::money::balance(*amount_micro_dollars)
+        ),
+        ClosureBlocker::PendingHolds {
+            amount_micro_dollars,
+        } => format!(
+            "{} is held for pending work. It must settle first.",
+            crate::money::balance(*amount_micro_dollars)
+        ),
+        ClosureBlocker::OpenDispute => {
+            "A payment dispute is open. It must be resolved first.".to_owned()
+        }
+    }
+}
+
 pub const fn ledger_kind(kind: LedgerKind) -> &'static str {
     match kind {
         LedgerKind::Purchase => "Purchase",

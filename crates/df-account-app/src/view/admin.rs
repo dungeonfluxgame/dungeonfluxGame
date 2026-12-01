@@ -9,6 +9,7 @@ mod actions;
 mod clock;
 mod parts;
 mod queues;
+mod records;
 
 use self::parts::{Column, can, column, data_table, empty, exact_dollars, number_column, plural};
 use crate::{
@@ -57,6 +58,7 @@ fn required_capability(screen: &AdminScreen) -> OperatorCapability {
         | AdminScreen::Reconciliation(_)
         | AdminScreen::Providers(_)
         | AdminScreen::Staff(_) => OperatorCapability::SupportInspect,
+        AdminScreen::Records(_) => OperatorCapability::AccountRestriction,
         AdminScreen::Audit(_) => OperatorCapability::AuditInspect,
     }
 }
@@ -75,11 +77,12 @@ fn area(screen: &AdminScreen, operator: &OperatorView, model: &Model) -> Node {
         AdminScreen::Review(review) => queues::review(review, model.now_ms, offset),
         AdminScreen::Audit(rows) => audit_screen(rows, offset),
         AdminScreen::Staff(view) => staff_screen(view, offset),
+        AdminScreen::Records(screen) => records::page(screen, operator, offset),
     }
 }
 
 /// The sub-navigation entries, each with the capability that shows it.
-const AREAS: [(&str, AdminRoute, OperatorCapability); 8] = [
+const AREAS: [(&str, AdminRoute, OperatorCapability); 9] = [
     (
         "Summary",
         AdminRoute::Summary,
@@ -120,6 +123,11 @@ const AREAS: [(&str, AdminRoute, OperatorCapability); 8] = [
         AdminRoute::Staff,
         OperatorCapability::SupportInspect,
     ),
+    (
+        "Suspension records",
+        AdminRoute::SuspensionRecords,
+        OperatorCapability::AccountRestriction,
+    ),
 ];
 
 fn current_area(screen: &AdminScreen) -> AdminRoute {
@@ -132,6 +140,7 @@ fn current_area(screen: &AdminScreen) -> AdminRoute {
         AdminScreen::Review(_) => AdminRoute::Review,
         AdminScreen::Audit(_) => AdminRoute::Audit,
         AdminScreen::Staff(_) => AdminRoute::Staff,
+        AdminScreen::Records(_) => AdminRoute::SuspensionRecords,
     }
 }
 

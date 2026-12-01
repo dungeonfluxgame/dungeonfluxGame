@@ -322,6 +322,13 @@ fn account_body(
     if let Some(banner) = super::actions::suspension_banner(detail, operator, offset_east_minutes) {
         body = body.child(banner);
     }
+    if let Some(banner) = super::actions::closing_banner(detail, operator, offset_east_minutes) {
+        body = body.child(banner);
+    }
+    if let Some(banner) = super::actions::signup_flag_banner(detail, operator, offset_east_minutes)
+    {
+        body = body.child(banner);
+    }
     if let Some(action) = &screen.staff_action {
         body = body.child(super::actions::confirm_step(action));
     }
@@ -384,6 +391,9 @@ fn account_body(
             ]));
             if let Some(actions) = super::actions::actions_panel(detail, operator) {
                 details = details.child(actions);
+            }
+            if let Some(blockers) = super::actions::closure_blockers(detail) {
+                details = details.child(blockers);
             }
             if can(operator, OperatorCapability::Refund) {
                 details =

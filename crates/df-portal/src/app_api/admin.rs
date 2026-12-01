@@ -15,7 +15,7 @@ use df_account_app::{
         ErrorCode, GoodwillCreditRequest, HolderCheck, MAXIMUM_REASON_CHARS, OperatorCapability,
         ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, Refusal, ResendLink,
         ReviewDecision, ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
-        SuspensionRecordView, SuspensionView,
+        SuspensionRecordLookup, SuspensionRecordView, SuspensionView,
     },
 };
 use df_customer::operator_contract::{
@@ -1199,6 +1199,19 @@ fn civil_day(at_ms: u64) -> String {
 
 /// The reason kept for a deletion or restore: the staff member's words, the request date and how
 /// the holder was confirmed.
+/// The target's account status now, for a retried effect that must tell whether its first attempt
+/// applied.
+async fn status_now<S: AccountStore, M: EmailSender, P: Ports>(
+    state: &AppApiState<S, M, P>,
+    account: AccountId,
+) -> Result<Option<df_customer::AccountStatus>, ServiceError> {
+    Ok(state
+        .service
+        .account_for_staff(account)
+        .await?
+        .map(|record| record.status))
+}
+
 fn holder_reason(reason: &str, requested_on: &str, checked_by: HolderCheck) -> String {
     let check = match checked_by {
         HolderCheck::ReplyFromEmailOfRecord => "reply from the email of record",
@@ -1207,6 +1220,21 @@ fn holder_reason(reason: &str, requested_on: &str, checked_by: HolderCheck) -> S
         "{} (requested {requested_on}; holder confirmed by {check})",
         reason.trim()
     )
+}
+
+/// The assets owner's operation id for holding one portrait in a profile reset: derived from the
+/// reset's operation and the asset, so each portrait is its own command (the assets owner replays
+/// by operation) and a retried reset replays every hold it already made.
+fn portrait_hold_operation(operation: OperationId, asset_id: &str) -> OperationId {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"df-portal profile-reset portrait hold v1");
+    hash.update(operation.as_bytes());
+    hash.update(asset_id.as_bytes());
+    let digest = hash.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    OperationId::from_bytes(&bytes).unwrap_or(operation)
 }
 
 pub(super) async fn reset_profile<S: AccountStore, M: EmailSender, P: Ports>(
@@ -1247,36 +1275,43 @@ pub(super) async fn reset_profile<S: AccountStore, M: EmailSender, P: Ports>(
             } = scope;
             // Portraits first: a hold the assets owner cannot make changes nothing else.
             if body.hold_portraits {
-                let portraits = match ports
-                    .assets()
-                    .list(target, Some(AssetKind::Portrait), None, None)
-                    .await
-                {
-                    Ok(view) => view.assets,
-                    Err(super::ports::PortError::Unavailable) => {
-                        return Err(ServiceError::Unavailable);
-                    }
-                    Err(error) => return Ok(Effect::Refused(error.into())),
-                };
-                for portrait in portraits {
-                    let act = OperatorAct {
-                        operator: by,
-                        reason: reason_text.clone(),
-                        operation,
-                    };
-                    match ports
+                let mut cursor: Option<String> = None;
+                loop {
+                    let page = match ports
                         .assets()
-                        .set_hold(act, target, &portrait.asset_id, true)
+                        .list(target, Some(AssetKind::Portrait), None, cursor.as_deref())
                         .await
                     {
-                        Ok(_) => {}
-                        Err(super::ports::PortError::UnknownOutcome) => {
-                            return Err(ServiceError::Unknown);
-                        }
+                        Ok(view) => view,
                         Err(super::ports::PortError::Unavailable) => {
                             return Err(ServiceError::Unavailable);
                         }
                         Err(error) => return Ok(Effect::Refused(error.into())),
+                    };
+                    for portrait in &page.assets {
+                        let act = OperatorAct {
+                            operator: by,
+                            reason: reason_text.clone(),
+                            operation: portrait_hold_operation(operation, &portrait.asset_id),
+                        };
+                        match ports
+                            .assets()
+                            .set_hold(act, target, &portrait.asset_id, true)
+                            .await
+                        {
+                            Ok(_) => {}
+                            Err(super::ports::PortError::UnknownOutcome) => {
+                                return Err(ServiceError::Unknown);
+                            }
+                            Err(super::ports::PortError::Unavailable) => {
+                                return Err(ServiceError::Unavailable);
+                            }
+                            Err(error) => return Ok(Effect::Refused(error.into())),
+                        }
+                    }
+                    match page.next_cursor {
+                        Some(next) => cursor = Some(next),
+                        None => break,
                     }
                 }
             }
@@ -1312,7 +1347,7 @@ pub(super) async fn delete_account<S: AccountStore, M: EmailSender, P: Ports>(
     ApiBody(body): ApiBody<AdminHolderRequest>,
 ) -> ApiResult<AdminActionView> {
     let requested_on = request_date(&body.requested_on, state.service.now_ms())?;
-    let reason = holder_reason(&body.reason, &requested_on, body.checked_by);
+    let reason = holder_reason(&reason_of(&body.reason)?, &requested_on, body.checked_by);
     let state_ref = &state;
     staff_action(
         &state,
@@ -1327,6 +1362,14 @@ pub(super) async fn delete_account<S: AccountStore, M: EmailSender, P: Ports>(
             inputs: requested_on.clone().into_bytes(),
         },
         |scope| async move {
+            // A retry never closes an account the holder reopened after the first attempt: an
+            // open account on retry is a deletion whose outcome cannot be told.
+            if scope.is_retry
+                && status_now(state_ref, scope.target).await?
+                    == Some(df_customer::AccountStatus::Active)
+            {
+                return Err(ServiceError::Unknown);
+            }
             // Money and hosted campaigns first: nothing outstanding is lost to a deletion.
             match super::customer::closure_blockers(state_ref, scope.target).await {
                 Ok(blockers) if !blockers.is_empty() => {
@@ -1362,8 +1405,9 @@ pub(super) async fn restore_account<S: AccountStore, M: EmailSender, P: Ports>(
     ApiBody(body): ApiBody<AdminHolderRequest>,
 ) -> ApiResult<AdminActionView> {
     let requested_on = request_date(&body.requested_on, state.service.now_ms())?;
-    let reason = holder_reason(&body.reason, &requested_on, body.checked_by);
+    let reason = holder_reason(&reason_of(&body.reason)?, &requested_on, body.checked_by);
     let service = &state.service;
+    let state_ref = &state;
     staff_action(
         &state,
         &caller,
@@ -1379,8 +1423,15 @@ pub(super) async fn restore_account<S: AccountStore, M: EmailSender, P: Ports>(
         |scope| async move {
             Ok(match service.staff_reopen(scope.target, scope.by).await {
                 Ok(true) => Effect::Applied(ActionOutcome::Done),
-                // A retry of an admitted restore finds the account open: it applied the first time.
-                Ok(false) if scope.is_retry => Effect::Applied(ActionOutcome::Done),
+                // A retry of an admitted restore that finds the account open applied the first
+                // time; a closed or still-closing account was never restored.
+                Ok(false)
+                    if scope.is_retry
+                        && status_now(state_ref, scope.target).await?
+                            == Some(df_customer::AccountStatus::Active) =>
+                {
+                    Effect::Applied(ActionOutcome::Done)
+                }
                 Ok(false) => Effect::Refused(refused(Refusal::AccountNotClosing)),
                 Err(ServiceError::Suspended) => {
                     Effect::Refused(refused(Refusal::StaffUnsuspendFirst))
@@ -1415,6 +1466,13 @@ pub(super) async fn delete_child_account<S: AccountStore, M: EmailSender, P: Por
             inputs: Vec::new(),
         },
         |scope| async move {
+            // A retry that finds the data gone: the first attempt deleted it.
+            if scope.is_retry
+                && status_now(state_ref, scope.target).await?
+                    == Some(df_customer::AccountStatus::Closed)
+            {
+                return Ok(Effect::Applied(ActionOutcome::Done));
+            }
             // Money first: what a child's account holds is settled before it goes (refund
             // handling is counsel's, #2022); nothing outstanding is lost to a deletion.
             match super::customer::closure_blockers(state_ref, scope.target).await {
@@ -1482,21 +1540,24 @@ pub(super) async fn clear_signup_flag<S: AccountStore, M: EmailSender, P: Ports>
     .await
 }
 
-#[derive(Deserialize)]
-pub(super) struct RecordQuery {
-    email: String,
+/// The address of an access request or an erasure, parsed: one that does not parse is `Invalid`,
+/// never "no record", so a reply to the data subject is never built on a typo.
+fn record_address(text: &str) -> Result<String, ApiFailure> {
+    df_customer::EmailAddress::parse(text)
+        .map(|address| address.normalized().to_owned())
+        .map_err(|_| ApiFailure::of(ErrorCode::Invalid))
 }
 
 /// A data-subject access request: what is kept about an address after a suspended account was
 /// deleted. Every lookup is audited (without the address).
 pub(super) async fn suspension_record<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
-    SignedIn(caller): SignedIn,
-    query: Result<Query<RecordQuery>, QueryRejection>,
+    SessionPost(caller): SessionPost,
+    ApiBody(body): ApiBody<SuspensionRecordLookup>,
 ) -> ApiResult<SuspensionRecordView> {
     let operator = operator(&state, &caller, OperatorCapability::AccountRestriction).await?;
-    let Query(query) = query.map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
-    let record = state.service.staff_suspension_record(&query.email).await?;
+    let address = record_address(&body.email)?;
+    let record = state.service.staff_suspension_record(&address).await?;
     let operation = state.service.new_operation()?;
     state
         .ports
@@ -1518,7 +1579,8 @@ pub(super) async fn suspension_record<S: AccountStore, M: EmailSender, P: Ports>
 }
 
 /// Erases an address's suspension record at the data subject's request; audited with the
-/// reason (never the address).
+/// reason (never the address) before anything is deleted, so no erasure goes unaudited. A retry
+/// under the same operation replays its audit row and finishes the erasure.
 pub(super) async fn erase_suspension_record<S: AccountStore, M: EmailSender, P: Ports>(
     State(state): State<AppApiState<S, M, P>>,
     SessionPost(caller): SessionPost,
@@ -1527,14 +1589,16 @@ pub(super) async fn erase_suspension_record<S: AccountStore, M: EmailSender, P: 
     let operator = operator(&state, &caller, OperatorCapability::AccountDeletion).await?;
     let reason = reason_of(&body.reason)?;
     let operation = ids::operation(&body.operation)?;
-    if !state
+    let address = record_address(&body.email)?;
+    if state
         .service
-        .staff_erase_suspension_record(&body.email, operator.account)
+        .staff_suspension_record(&address)
         .await?
+        .is_none()
     {
         return Err(ApiFailure::of(ErrorCode::NotFound));
     }
-    audited(
+    let view = audited(
         &state,
         &operator,
         AuditAction::SuspensionRecordErased,
@@ -1543,5 +1607,10 @@ pub(super) async fn erase_suspension_record<S: AccountStore, M: EmailSender, P: 
         operation,
         ActionOutcome::Done,
     )
-    .await
+    .await?;
+    state
+        .service
+        .staff_erase_suspension_record(&address, operator.account)
+        .await?;
+    Ok(view)
 }

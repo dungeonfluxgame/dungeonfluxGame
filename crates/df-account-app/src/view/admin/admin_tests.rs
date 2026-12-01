@@ -9,7 +9,7 @@ use crate::{
     route::{AdminRoute, Route},
     state::{
         AccountScreen, ActionTarget, AdminScreen, CreditGrantForm, Field, Intent, Model,
-        ReasonAction, RefundForm, Remote, RowsScreen, Screen, SearchScreen, Submit,
+        ReasonAction, RecordsScreen, RefundForm, Remote, RowsScreen, Screen, SearchScreen, Submit,
     },
     view::view,
     wire::{
@@ -1470,4 +1470,85 @@ fn an_empty_audit_log_says_so() {
         page.text_content()
             .contains("No operator actions have been recorded yet")
     );
+}
+
+#[test]
+fn a_closing_account_shows_its_deletion_date_and_a_restore_button() {
+    let mut detail = detail();
+    detail.delete_after_ms = Some(NOW_MS + 10 * DAY_MS);
+    let model = operator_model(
+        &[
+            OperatorCapability::SupportInspect,
+            OperatorCapability::AccountRestore,
+        ],
+        AdminScreen::Account(account_screen(Remote::Ready(detail))),
+    );
+    let page = view(&model);
+    assert!(
+        page.text_content()
+            .contains("Closing: its data is deleted on")
+    );
+    assert!(has_button(&page, "Restore the account"));
+    assert!(!has_button(&page, "Delete account"));
+}
+
+#[test]
+fn a_sign_up_matching_a_former_suspension_is_flagged_with_mark_reviewed() {
+    let mut detail = detail();
+    detail.signup_flagged_at_ms = Some(NOW_MS - HOUR_MS);
+    let model = operator_model(
+        &[
+            OperatorCapability::SupportInspect,
+            OperatorCapability::AccountRestriction,
+        ],
+        AdminScreen::Account(account_screen(Remote::Ready(detail))),
+    );
+    let page = view(&model);
+    assert!(
+        page.text_content()
+            .contains("This sign-up matches a former suspension (flagged",)
+    );
+    assert!(has_button(&page, "Mark reviewed"));
+}
+
+#[test]
+fn the_suspension_records_page_offers_erasure_only_for_a_found_record() {
+    let found = |answer: Option<crate::wire::SuspensionRecordView>| {
+        AdminScreen::Records(RecordsScreen {
+            email: "robin@example.test".to_owned(),
+            looked_up: "robin@example.test".to_owned(),
+            answer,
+            lookup_submit: Submit::Idle,
+            erase_reason: String::new(),
+            operation: Remote::Ready("op-erase".to_owned()),
+            erase_submit: Submit::Idle,
+            last: None,
+        })
+    };
+    let kept = crate::wire::SuspensionRecordView {
+        found: true,
+        suspended_at_ms: Some(NOW_MS - 30 * DAY_MS),
+        deleted_at_ms: Some(NOW_MS - 29 * DAY_MS),
+    };
+    let operator = [
+        OperatorCapability::AccountRestriction,
+        OperatorCapability::AccountDeletion,
+    ];
+    let page = view(&operator_model(&operator, found(Some(kept))));
+    let text = page.text_content();
+    assert!(text.contains("Only the dates are kept, never the address or the account."));
+    assert!(text.contains("A record is kept: suspended"));
+    assert!(has_button(&page, "Erase this record"));
+
+    let none = crate::wire::SuspensionRecordView {
+        found: false,
+        suspended_at_ms: None,
+        deleted_at_ms: None,
+    };
+    let page = view(&operator_model(&operator, found(Some(none))));
+    assert!(
+        page.text_content()
+            .contains("No record is kept for this address.")
+    );
+    assert!(!has_button(&page, "Erase this record"));
 }

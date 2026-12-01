@@ -1352,6 +1352,17 @@ impl AccountStore for PostgresAccountStore {
                 )
                 .await
                 .map_err(unavailable)?;
+            // An expired record takes the sign-up reviews it raised with it.
+            transaction
+                .execute(
+                    "DELETE FROM signup_review review USING account, suspension_tombstone record \
+                     WHERE review.account_id = account.account_id \
+                     AND account.verified_email_key = record.email_digest \
+                     AND record.deleted_at_ms < $1",
+                    &[&to_i64(cutoffs.suspension_records_before_ms)?],
+                )
+                .await
+                .map_err(unavailable)?;
             transaction
                 .execute(
                     "DELETE FROM suspension_tombstone WHERE deleted_at_ms < $1",

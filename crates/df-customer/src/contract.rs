@@ -85,6 +85,7 @@ impl<S: AccountStore + Clone> Harness<S> {
             Arc::new(BuiltInCommonPasswords),
         )
         .await?;
+        service.connect_money_hold(Arc::new(crate::fakes::NoMoneyHeld));
         Ok(Self {
             service,
             mail,
@@ -660,6 +661,88 @@ pub async fn a_deleted_suspended_account_leaves_a_record_that_flags_a_new_sign_u
         harness
             .service
             .staff_suspension_record("robin@example.test")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A suspension record that goes (erased at the data subject's request, or expired) takes the
+/// open sign-up flag it raised with it.
+pub async fn a_suspension_record_that_goes_takes_its_open_sign_up_flag<S: AccountStore + Clone>(
+    store: S,
+) {
+    let harness = Harness::start(store).await;
+    let (staff, _) = harness.verified_account("staff@example.test").await;
+    for (index, address) in ["sam@example.test", "kim@example.test"]
+        .into_iter()
+        .enumerate()
+    {
+        let (holder, _) = harness.verified_account(address).await;
+        let suspend = OperationId::from_bytes(&[0x70 + index as u8; 16]).unwrap();
+        harness
+            .service
+            .staff_suspend(holder.account.id, suspend, staff.account.id)
+            .await
+            .unwrap();
+        harness
+            .service
+            .staff_close(holder.account.id, staff.account.id)
+            .await
+            .unwrap();
+    }
+    harness.clock.advance_ms(31 * 24 * 60 * MINUTE_MS);
+    harness.service.run_retention_pass().await;
+    let (sam, _) = harness.verified_account("sam@example.test").await;
+    let (kim, _) = harness.verified_account("kim@example.test").await;
+    for account in [sam.account.id, kim.account.id] {
+        assert!(
+            harness
+                .service
+                .staff_signup_flag(account)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert!(
+        harness
+            .service
+            .staff_erase_suspension_record("sam@example.test", staff.account.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        harness
+            .service
+            .staff_signup_flag(sam.account.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        harness
+            .service
+            .staff_signup_flag(kim.account.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // Past the record's retention period the pass deletes it and the flag it raised.
+    harness.clock.advance_ms(731 * 24 * 60 * MINUTE_MS);
+    harness.service.run_retention_pass().await;
+    assert!(
+        harness
+            .service
+            .staff_suspension_record("kim@example.test")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        harness
+            .service
+            .staff_signup_flag(kim.account.id)
             .await
             .unwrap()
             .is_none()
@@ -1972,6 +2055,7 @@ macro_rules! store_contract_tests {
             closing_an_account_signs_out_and_logging_in_within_the_window_reopens_it,
             a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspended,
             a_deleted_suspended_account_leaves_a_record_that_flags_a_new_sign_up,
+            a_suspension_record_that_goes_takes_its_open_sign_up_flag,
             retention_deletes_a_closed_accounts_personal_data_after_the_window,
             a_provider_identity_links_once_per_account_and_provider_even_when_linked_at_once,
             an_export_holds_the_account_and_its_security_history_and_no_secrets,

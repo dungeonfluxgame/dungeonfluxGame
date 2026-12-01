@@ -5,7 +5,7 @@
 
 use super::parts::{Tone, can, operation_problem, pill, reason_hint};
 use crate::{
-    money,
+    copy, money,
     node::{Node, el},
     state::{Field, Form, Intent, StaffActionForm, StaffActionKind},
     view::{
@@ -52,9 +52,112 @@ pub(super) fn suspension_banner(
     Some(banner.into())
 }
 
+/// The banner of a closing account: when its data is deleted, and the restore that ends it.
+pub(super) fn closing_banner(
+    detail: &AdminAccountDetail,
+    operator: &OperatorView,
+    offset_east_minutes: i32,
+) -> Option<Node> {
+    let delete_after_ms = detail.delete_after_ms?;
+    let mut banner = el("div")
+        .class("panel panel-warn")
+        .attr("role", "status")
+        .child(
+            el("h2")
+                .child(pill(Tone::Wait, "Closing"))
+                .child(crate::node::text(" This account is closing")),
+        )
+        .child(el("p").text(format!(
+            "Closing: its data is deleted on {}.",
+            money::date_time(delete_after_ms, offset_east_minutes)
+        )));
+    if can(operator, OperatorCapability::AccountRestore) {
+        banner = banner.child(button(
+            "Restore the account",
+            Some(Intent::OpenStaffAction(StaffActionKind::RestoreAccount)),
+            ButtonKind::Secondary,
+            false,
+        ));
+    }
+    Some(banner.into())
+}
+
+/// The banner of a sign-up that matched a former suspension: staff review it before it stands.
+pub(super) fn signup_flag_banner(
+    detail: &AdminAccountDetail,
+    operator: &OperatorView,
+    offset_east_minutes: i32,
+) -> Option<Node> {
+    let flagged_at_ms = detail.signup_flagged_at_ms?;
+    let mut banner = el("div")
+        .class("panel panel-warn")
+        .attr("role", "status")
+        .child(
+            el("h2")
+                .child(pill(Tone::Warn, "Review"))
+                .child(crate::node::text(" A sign-up needs review")),
+        )
+        .child(el("p").text(format!(
+            "This sign-up matches a former suspension (flagged {}). Review it, then mark it \
+             reviewed or suspend it.",
+            money::date_time(flagged_at_ms, offset_east_minutes)
+        )));
+    if can(operator, OperatorCapability::AccountRestriction) {
+        banner = banner.child(button(
+            "Mark reviewed",
+            Some(Intent::OpenStaffAction(StaffActionKind::ClearSignupFlag)),
+            ButtonKind::Secondary,
+            false,
+        ));
+    }
+    Some(banner.into())
+}
+
+/// What stops the account closing, listed for staff; nothing when nothing does.
+pub(super) fn closure_blockers(detail: &AdminAccountDetail) -> Option<Node> {
+    if detail.closure_blockers.is_empty() {
+        return None;
+    }
+    Some(
+        el("section")
+            .class("section")
+            .attr("aria-labelledby", "closure-blockers-title")
+            .child(
+                el("h2")
+                    .attr("id", "closure-blockers-title")
+                    .text("Closure blockers"),
+            )
+            .child(
+                el("ul")
+                    .class("rows")
+                    .children(detail.closure_blockers.iter().map(|blocker| {
+                        el("li")
+                            .child(
+                                el("span")
+                                    .class("row-title")
+                                    .text(copy::staff_closure_blocker(blocker)),
+                            )
+                            .into()
+                    })),
+            )
+            .into(),
+    )
+}
+
+/// A control that cannot be pressed yet, with the line that says why follows it.
+fn blocked_button(label: &str) -> Node {
+    el("button")
+        .class(ButtonKind::Destructive.class())
+        .attr("type", "button")
+        .flag("disabled", true)
+        .text(label)
+        .into()
+}
+
 /// The actions this operator may take on the account; nothing when none.
 pub(super) fn actions_panel(detail: &AdminAccountDetail, operator: &OperatorView) -> Option<Node> {
     let mut buttons = Vec::new();
+    let mut blocked_line = None;
     if can(operator, OperatorCapability::AccountRestriction)
         && detail.account.standing != Standing::Suspended
     {
@@ -70,6 +173,40 @@ pub(super) fn actions_panel(detail: &AdminAccountDetail, operator: &OperatorView
             "Sign out everywhere",
             Some(Intent::OpenStaffAction(StaffActionKind::SignOutEverywhere)),
             ButtonKind::Secondary,
+            false,
+        ));
+    }
+    if can(operator, OperatorCapability::ProfileReset) {
+        buttons.push(button(
+            "Reset profile",
+            Some(Intent::OpenStaffAction(StaffActionKind::ResetProfile)),
+            ButtonKind::Secondary,
+            false,
+        ));
+    }
+    if can(operator, OperatorCapability::AccountDeletion) && detail.delete_after_ms.is_none() {
+        if detail.closure_blockers.is_empty() {
+            buttons.push(button(
+                "Delete account",
+                Some(Intent::OpenStaffAction(StaffActionKind::DeleteAccount)),
+                ButtonKind::Destructive,
+                false,
+            ));
+        } else {
+            buttons.push(blocked_button("Delete account"));
+            blocked_line = Some(
+                el("p")
+                    .class("hint")
+                    .text("Delete account is blocked until the closure blockers below are settled.")
+                    .into(),
+            );
+        }
+    }
+    if can(operator, OperatorCapability::ChildDeletion) {
+        buttons.push(button(
+            "Delete a child's account now",
+            Some(Intent::OpenStaffAction(StaffActionKind::DeleteChild)),
+            ButtonKind::Destructive,
             false,
         ));
     }
@@ -106,6 +243,7 @@ pub(super) fn actions_panel(detail: &AdminAccountDetail, operator: &OperatorView
                  the account need the code your authenticator app shows now.",
             ))
             .child(el("div").class("actions").children(buttons))
+            .children(blocked_line)
             .into(),
     )
 }
@@ -185,6 +323,44 @@ const fn words(kind: &StaffActionKind) -> Words {
             submit: "Send the link",
             sending: "Sending",
         },
+        StaffActionKind::ResetProfile => Words {
+            title: "Reset this profile",
+            happens: "The parts you choose are reset now. A display name cleared here is not \
+                      restored; email preferences go back to their defaults; portraits are held \
+                      until staff release them.",
+            lost: Some("A cleared display name does not come back."),
+            submit: "Reset the profile",
+            sending: "Resetting",
+        },
+        StaffActionKind::DeleteAccount => Words {
+            title: "Delete this account",
+            happens: "Closes the account now; its data is deleted after 30 days unless the holder \
+                      asks to restore it. Campaign members are told.",
+            lost: Some("After the 30 days the data is deleted and cannot be restored."),
+            submit: "Delete account",
+            sending: "Deleting",
+        },
+        StaffActionKind::RestoreAccount => Words {
+            title: "Restore this account",
+            happens: "Reopens the account; the holder signs in again.",
+            lost: None,
+            submit: "Restore the account",
+            sending: "Restoring",
+        },
+        StaffActionKind::DeleteChild => Words {
+            title: "Delete a child's account now",
+            happens: "Deletes the account and its data now, with no window. This cannot be undone.",
+            lost: Some("The data is deleted at once and cannot be restored."),
+            submit: "Delete the account now",
+            sending: "Deleting",
+        },
+        StaffActionKind::ClearSignupFlag => Words {
+            title: "Mark this sign-up reviewed",
+            happens: "The review flag is cleared. The account stays as it is.",
+            lost: None,
+            submit: "Mark reviewed",
+            sending: "Marking reviewed",
+        },
     }
 }
 
@@ -215,6 +391,57 @@ pub(super) fn confirm_step(action: &StaffActionForm) -> Node {
             action.send_reset,
             error,
         ));
+    }
+    match action.kind {
+        StaffActionKind::ResetProfile => {
+            body = body
+                .child(checkbox(
+                    Field::StaffActionClearDisplayName,
+                    "Clear the display name",
+                    action.clear_display_name,
+                    error,
+                ))
+                .child(checkbox(
+                    Field::StaffActionResetEmailPreferences,
+                    "Reset email preferences to the defaults",
+                    action.reset_email_preferences,
+                    error,
+                ))
+                .child(checkbox(
+                    Field::StaffActionHoldPortraits,
+                    "Hold portraits for review",
+                    action.hold_portraits,
+                    error,
+                ));
+        }
+        StaffActionKind::DeleteAccount | StaffActionKind::RestoreAccount => {
+            body = body
+                .child(
+                    el("p")
+                        .class("hint")
+                        .text("Holder confirmed by: a reply from the account's email of record"),
+                )
+                .child(text_field(
+                    TextField {
+                        field: Field::StaffActionRequestedOn,
+                        label: "Date the holder asked",
+                        value: &action.requested_on,
+                        kind: InputKind::Date,
+                        autocomplete: "off",
+                        hint: Some("The date of the holder's request, as YYYY-MM-DD."),
+                    },
+                    error,
+                ));
+        }
+        StaffActionKind::DeleteChild => {
+            body = body.child(checkbox(
+                Field::StaffActionConfirmChild,
+                "This account belongs to a child under 13 and must be deleted now",
+                action.confirm_child,
+                error,
+            ));
+        }
+        _ => {}
     }
     if action.kind.needs_code() {
         body = body.child(text_field(

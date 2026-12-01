@@ -441,20 +441,24 @@ async fn a_profile_reset_clears_the_chosen_parts_and_holds_portraits() {
             &json!({"display_name": "Rude Name", "operation": operation}),
         )
         .await;
-    harness.ports.assets.seed_asset(
-        df_types::AccountId::from_hex(&console.customer_id).unwrap(),
-        df_account_app::wire::AssetRow {
-            asset_id: "portrait-1".to_owned(),
-            kind: df_account_app::wire::AssetKind::Portrait,
-            campaign_id: None,
-            campaign_name: None,
-            created_at_ms: 1,
-            size_bytes: 10,
-            thumbnail_url: None,
-            media_url: None,
-            hold_state: df_account_app::wire::AssetHoldState::Ready,
-        },
-    );
+    let customer = df_types::AccountId::from_hex(&console.customer_id).unwrap();
+    // More portraits than one page of the assets list: every one is held.
+    for index in 0..25_u64 {
+        harness.ports.assets.seed_asset(
+            customer,
+            df_account_app::wire::AssetRow {
+                asset_id: format!("portrait-{index}"),
+                kind: df_account_app::wire::AssetKind::Portrait,
+                campaign_id: None,
+                campaign_name: None,
+                created_at_ms: index + 1,
+                size_bytes: 10,
+                thumbnail_url: None,
+                media_url: None,
+                hold_state: df_account_app::wire::AssetHoldState::Ready,
+            },
+        );
+    }
     let operation = console.staff.operation().await;
     let nothing = console
         .act(
@@ -482,10 +486,28 @@ async fn a_profile_reset_clears_the_chosen_parts_and_holds_portraits() {
         console.customer.session().await["account"]["display_name"],
         Value::Null
     );
-    assert_eq!(
-        console.detail().await["assets"][0]["hold_state"],
-        json!("held")
-    );
+    let mut cursor: Option<String> = None;
+    let mut held = 0;
+    loop {
+        let page = crate::app_api::ports::AssetsPort::list(
+            &harness.ports.assets,
+            customer,
+            None,
+            None,
+            cursor.as_deref(),
+        )
+        .await
+        .unwrap();
+        for row in &page.assets {
+            assert_eq!(row.hold_state, df_account_app::wire::AssetHoldState::Held);
+            held += 1;
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(held, 25);
 }
 
 #[tokio::test]
@@ -503,6 +525,14 @@ async fn a_deletion_uses_the_window_and_a_restore_inside_it_reopens_the_account(
         .await;
     assert_eq!(bad_date.json()["refusal"], json!("request_date_invalid"));
     let date = today(&harness);
+    let no_reason = console
+        .act(
+            "delete",
+            json!({"operation": operation, "reason": "  ", "code": code,
+                   "requested_on": date, "checked_by": "reply_from_email_of_record"}),
+        )
+        .await;
+    assert_eq!(no_reason.json()["refusal"], json!("reason_required"));
     let deleted = console
         .act(
             "delete",
@@ -685,10 +715,22 @@ async fn a_deleted_suspended_account_flags_a_new_sign_up_and_its_record_can_be_f
     assert_eq!(deleted.json()["outcome"], json!("done"), "{}", deleted.body);
     let found = console
         .staff
-        .get("/app/api/admin/suspension-records?email=robin%40example.test")
+        .post(
+            "/app/api/admin/suspension-records/lookup",
+            &json!({"email": "robin@example.test"}),
+        )
         .await
         .json();
     assert_eq!(found["found"], json!(true), "{found}");
+    // An address that does not parse is invalid, never "no record".
+    let typo = console
+        .staff
+        .post(
+            "/app/api/admin/suspension-records/lookup",
+            &json!({"email": "robin at example"}),
+        )
+        .await;
+    assert_eq!(typo.code(), "invalid");
     // The address signs up again: created, then flagged for review on its account page.
     let mut again = harness.browser();
     again.sign_up_verified("robin@example.test").await;
@@ -725,7 +767,10 @@ async fn a_deleted_suspended_account_flags_a_new_sign_up_and_its_record_can_be_f
     assert_eq!(erased.json()["outcome"], json!("done"), "{}", erased.body);
     let gone = console
         .staff
-        .get("/app/api/admin/suspension-records?email=robin%40example.test")
+        .post(
+            "/app/api/admin/suspension-records/lookup",
+            &json!({"email": "robin@example.test"}),
+        )
         .await
         .json();
     assert_eq!(gone["found"], json!(false));

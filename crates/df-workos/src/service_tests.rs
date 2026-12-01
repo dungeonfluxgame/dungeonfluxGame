@@ -64,6 +64,7 @@ async fn harness() -> Harness {
     )
     .await
     .unwrap();
+    service.connect_money_hold(Arc::new(df_customer::fakes::NoMoneyHeld));
     Harness {
         service,
         mail,

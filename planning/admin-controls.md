@@ -216,9 +216,23 @@ all accounts; portrait hold on hosted uses up a code before answering unavailabl
   successful objection or erasure request (audited with the reason; no code step, as the data
   subject asked).
 - Retention asks the finance owner (`df_customer::MoneyHold`, connected after start) before closing
-  out a due account; money that appeared during the window keeps it closing. Without a connection
-  the skip is logged.
+  out a due account; money that appeared during the window keeps it closing. Until a check is
+  connected (finance starts after the account service) a due account also stays closing, logged,
+  and the next pass asks again: nothing is deleted unchecked.
 - The memory store keeps suspension records by address (it has no service key), never shown.
+- Records are looked up by `POST` (the address stays out of URLs and logs); an address that does
+  not parse is `Invalid`, never "no record". Erasure writes its audit row before deleting.
+- A retried action never guesses: a delete retry that finds the account open again is Unknown
+  (never closed twice), a restore retry is applied only if the account is now open, a child
+  deletion retry that finds the data gone is applied. Each portrait a reset holds is its own
+  assets-owner operation, across every page of portraits.
+- Erasing or expiring a record also deletes the sign-up reviews it raised (migration 0089 grants
+  the deletes purging needs).
+- Known limits: an account kept closing by money past its window can neither sign in nor be
+  restored, so its holder settles through support until the 45-day notice lands; a child deletion
+  whose close-out is blocked by a campaign reports `DeletionFinishing` like a step that waits.
+- For counsel: whether a child's account should leave a suspension record at all (section 7 has no
+  exception), and whether lookups deserve their own audit code instead of sharing code 7.
 
 Still open (tracked): the extension notice for a request blocked by money past 45 days; purge of
 story memory, media and telemetry; reverse (phase C).

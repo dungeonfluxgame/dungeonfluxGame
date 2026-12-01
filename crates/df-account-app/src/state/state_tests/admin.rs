@@ -497,3 +497,237 @@ fn a_refused_staff_action_keeps_the_step_open_and_clears_the_used_code() {
         Some(ApiCall::AdminResendLink { .. })
     ));
 }
+
+/// A refused answer keeps the confirm step open, with its code cleared and the refusal shown.
+fn assert_refusal_keeps_step_open(model: &mut Model) {
+    deliver(
+        model,
+        Reply::AdminAction(Err(ApiError::refused(Refusal::StaffCodeRefused))),
+    );
+    let Screen::Admin(AdminScreen::Account(screen)) = &model.screen else {
+        panic!("account screen");
+    };
+    let form = screen.staff_action.as_ref().expect("still open");
+    assert!(form.code.is_empty());
+    assert!(matches!(form.submit, Submit::Refused(_)));
+}
+
+#[test]
+fn a_profile_reset_needs_one_part_and_sends_the_parts_chosen() {
+    let mut model = account_model();
+    click(
+        &mut model,
+        Intent::OpenStaffAction(StaffActionKind::ResetProfile),
+    );
+    issue(&mut model, OperationSlot::StaffAction, "op-reset");
+    let Screen::Admin(AdminScreen::Account(screen)) = &model.screen else {
+        panic!("account screen");
+    };
+    let form = screen.staff_action.as_ref().expect("open");
+    assert!(form.clear_display_name && form.reset_email_preferences && form.hold_portraits);
+    type_into(&mut model, Field::StaffActionReason, "Offensive name");
+    type_into(&mut model, Field::StaffCode, "123456");
+    tick(&mut model, Field::StaffActionClearDisplayName, false);
+    tick(&mut model, Field::StaffActionResetEmailPreferences, false);
+    tick(&mut model, Field::StaffActionHoldPortraits, false);
+    assert!(calls(&submit(&mut model, Form::StaffAction)).is_empty());
+    tick(&mut model, Field::StaffActionClearDisplayName, true);
+    let sent = submit(&mut model, Form::StaffAction);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::AdminResetProfile {
+            account_id: "00ff".to_owned(),
+            request: crate::wire::AdminProfileResetRequest {
+                operation: "op-reset".to_owned(),
+                reason: "Offensive name".to_owned(),
+                code: "123456".to_owned(),
+                clear_display_name: true,
+                reset_email_preferences: false,
+                hold_portraits: false,
+            },
+        })
+    );
+    assert_refusal_keeps_step_open(&mut model);
+}
+
+#[test]
+fn deleting_an_account_needs_the_holders_request_date_and_sends_the_check() {
+    let mut model = account_model();
+    click(
+        &mut model,
+        Intent::OpenStaffAction(StaffActionKind::DeleteAccount),
+    );
+    issue(&mut model, OperationSlot::StaffAction, "op-delete");
+    type_into(
+        &mut model,
+        Field::StaffActionReason,
+        "Holder asked by email",
+    );
+    type_into(&mut model, Field::StaffCode, "123456");
+    // No date yet: refused here, nothing sent.
+    assert!(calls(&submit(&mut model, Form::StaffAction)).is_empty());
+    type_into(&mut model, Field::StaffActionRequestedOn, " 2026-11-20 ");
+    let sent = submit(&mut model, Form::StaffAction);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::AdminDelete {
+            account_id: "00ff".to_owned(),
+            request: crate::wire::AdminHolderRequest {
+                operation: "op-delete".to_owned(),
+                reason: "Holder asked by email".to_owned(),
+                code: "123456".to_owned(),
+                requested_on: "2026-11-20".to_owned(),
+                checked_by: crate::wire::HolderCheck::ReplyFromEmailOfRecord,
+            },
+        })
+    );
+    assert_refusal_keeps_step_open(&mut model);
+}
+
+#[test]
+fn restoring_an_account_needs_the_holders_request_date_and_sends_the_check() {
+    let mut model = account_model();
+    click(
+        &mut model,
+        Intent::OpenStaffAction(StaffActionKind::RestoreAccount),
+    );
+    issue(&mut model, OperationSlot::StaffAction, "op-restore");
+    type_into(
+        &mut model,
+        Field::StaffActionReason,
+        "Holder asked by email",
+    );
+    type_into(&mut model, Field::StaffCode, "123456");
+    assert!(calls(&submit(&mut model, Form::StaffAction)).is_empty());
+    type_into(&mut model, Field::StaffActionRequestedOn, "2026-11-21");
+    let sent = submit(&mut model, Form::StaffAction);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::AdminRestore {
+            account_id: "00ff".to_owned(),
+            request: crate::wire::AdminHolderRequest {
+                operation: "op-restore".to_owned(),
+                reason: "Holder asked by email".to_owned(),
+                code: "123456".to_owned(),
+                requested_on: "2026-11-21".to_owned(),
+                checked_by: crate::wire::HolderCheck::ReplyFromEmailOfRecord,
+            },
+        })
+    );
+    assert_refusal_keeps_step_open(&mut model);
+}
+
+#[test]
+fn deleting_a_child_account_needs_the_second_confirmation() {
+    let mut model = account_model();
+    click(
+        &mut model,
+        Intent::OpenStaffAction(StaffActionKind::DeleteChild),
+    );
+    issue(&mut model, OperationSlot::StaffAction, "op-child");
+    type_into(&mut model, Field::StaffActionReason, "Child under 13");
+    type_into(&mut model, Field::StaffCode, "123456");
+    assert!(calls(&submit(&mut model, Form::StaffAction)).is_empty());
+    tick(&mut model, Field::StaffActionConfirmChild, true);
+    let sent = submit(&mut model, Form::StaffAction);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::AdminDeleteChild {
+            account_id: "00ff".to_owned(),
+            request: crate::wire::AdminChildDeletionRequest {
+                operation: "op-child".to_owned(),
+                reason: "Child under 13".to_owned(),
+                code: "123456".to_owned(),
+                confirm_child: true,
+            },
+        })
+    );
+    assert_refusal_keeps_step_open(&mut model);
+}
+
+#[test]
+fn marking_a_sign_up_reviewed_sends_the_reason_and_the_code() {
+    let mut model = account_model();
+    click(
+        &mut model,
+        Intent::OpenStaffAction(StaffActionKind::ClearSignupFlag),
+    );
+    issue(&mut model, OperationSlot::StaffAction, "op-flag");
+    type_into(
+        &mut model,
+        Field::StaffActionReason,
+        "Reviewed, a different person",
+    );
+    type_into(&mut model, Field::StaffCode, "123456");
+    let sent = submit(&mut model, Form::StaffAction);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::AdminClearSignupFlag {
+            account_id: "00ff".to_owned(),
+            request: crate::wire::AdminActionRequest {
+                operation: "op-flag".to_owned(),
+                reason: "Reviewed, a different person".to_owned(),
+                code: "123456".to_owned(),
+                send_reset: false,
+            },
+        })
+    );
+    assert_refusal_keeps_step_open(&mut model);
+}
+
+#[test]
+fn a_suspension_record_is_looked_up_by_address_and_erased_only_when_found() {
+    let mut model = booted(Route::Admin(AdminRoute::SuspensionRecords), operator(true));
+    issue(&mut model, OperationSlot::Records, "op-erase");
+    // An empty address is refused here, nothing sent.
+    assert!(calls(&submit(&mut model, Form::SuspensionLookup)).is_empty());
+    type_into(&mut model, Field::SuspensionEmail, " Robin@Example.test ");
+    let sent = submit(&mut model, Form::SuspensionLookup);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::SuspensionRecord {
+            email: "Robin@Example.test".to_owned(),
+        })
+    );
+    deliver(
+        &mut model,
+        Reply::SuspensionRecord(Ok(crate::wire::SuspensionRecordView {
+            found: false,
+            suspended_at_ms: None,
+            deleted_at_ms: None,
+        })),
+    );
+    // Nothing to erase when no record is kept.
+    type_into(&mut model, Field::SuspensionEraseReason, "Erasure request");
+    assert!(calls(&submit(&mut model, Form::SuspensionErase)).is_empty());
+
+    submit(&mut model, Form::SuspensionLookup);
+    deliver(
+        &mut model,
+        Reply::SuspensionRecord(Ok(crate::wire::SuspensionRecordView {
+            found: true,
+            suspended_at_ms: Some(1_700_000_000_000),
+            deleted_at_ms: Some(1_700_000_100_000),
+        })),
+    );
+    let sent = submit(&mut model, Form::SuspensionErase);
+    assert_eq!(
+        first_call(&sent),
+        Some(&ApiCall::EraseSuspensionRecord(
+            crate::wire::AdminRecordEraseRequest {
+                email: "Robin@Example.test".to_owned(),
+                reason: "Erasure request".to_owned(),
+                operation: "op-erase".to_owned(),
+            }
+        ))
+    );
+    deliver(
+        &mut model,
+        Reply::AdminAction(Err(ApiError::refused(Refusal::StaffCodeRefused))),
+    );
+    let Screen::Admin(AdminScreen::Records(screen)) = &model.screen else {
+        panic!("records screen");
+    };
+    assert!(screen.answer.as_ref().is_some_and(|answer| answer.found));
+    assert!(matches!(screen.erase_submit, Submit::Refused(_)));
+}

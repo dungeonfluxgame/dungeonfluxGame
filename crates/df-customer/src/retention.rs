@@ -131,13 +131,18 @@ pub(crate) async fn close_out<S: AccountStore, M>(
             Ok(Ok(true)) => return "money_held",
             Ok(Err(_)) | Err(_) => return "money_check_failed",
         },
-        None => audit(
-            "account.closure_money_check",
-            format!(
-                "ACCOUNT closure_money_check account={} outcome=not_connected",
-                account_label(account)
-            ),
-        ),
+        // Not connected yet (finance starts after this service): the account stays closing
+        // and the next pass asks again; data is never deleted unchecked.
+        None => {
+            audit(
+                "account.closure_money_check",
+                format!(
+                    "ACCOUNT closure_money_check account={} outcome=not_connected",
+                    account_label(account)
+                ),
+            );
+            return "money_check_not_connected";
+        }
     }
     let now_ms = shared.clock.now_ms();
     match tokio::time::timeout(

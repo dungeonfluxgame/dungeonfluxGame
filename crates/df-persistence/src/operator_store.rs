@@ -132,6 +132,10 @@ pub async fn migrate_operator_access(client: &mut Client) -> Result<(), Operator
                 88,
                 include_str!("../migrations/0088_suspension_tombstone.sql"),
             ),
+            (
+                89,
+                include_str!("../migrations/0089_admin_purge_grants.sql"),
+            ),
         ] {
             if transaction
                 .query_opt(

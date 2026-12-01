@@ -1637,6 +1637,18 @@ impl AccountStore for MemoryAccountStore {
     }
 }
 
+/// A money check for tests and previews whose accounts never hold money.
+pub struct NoMoneyHeld;
+
+impl crate::MoneyHold for NoMoneyHeld {
+    fn holds_money(
+        &self,
+        _account: AccountId,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, crate::StoreError>> + Send + '_>> {
+        Box::pin(async { Ok(false) })
+    }
+}
+
 /// A mail sender that records every message. Clones share one list.
 #[derive(Clone, Default)]
 pub struct RecordingMail {
