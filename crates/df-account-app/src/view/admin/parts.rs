@@ -301,6 +301,11 @@ pub(super) fn last_result(action: &AdminActionView) -> Node {
             "Pending",
             " Sent to the processor; the final status arrives by webhook.",
         ),
+        ActionOutcome::DeletionFinishing => (
+            Tone::Wait,
+            "Closed",
+            " The account is closed now; the next retention pass finishes deleting its data.",
+        ),
         ActionOutcome::DoneLinkNotSent => (
             Tone::Warn,
             "Done, no link",

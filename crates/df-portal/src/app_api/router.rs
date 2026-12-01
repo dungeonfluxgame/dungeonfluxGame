@@ -165,6 +165,22 @@ fn admin_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiSta
             post(admin::restore_account::<S, M, P>),
         )
         .route(
+            "/app/api/admin/accounts/{account_id}/delete-child",
+            post(admin::delete_child_account::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/accounts/{account_id}/clear-signup-flag",
+            post(admin::clear_signup_flag::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/suspension-records",
+            get(admin::suspension_record::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/suspension-records/erase",
+            post(admin::erase_suspension_record::<S, M, P>),
+        )
+        .route(
             "/app/api/admin/accounts/{account_id}/assets/{asset_id}/hold",
             post(admin::hold_asset::<S, M, P>),
         )

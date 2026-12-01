@@ -302,4 +302,122 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
         );
         Ok(reopened)
     }
+
+    /// Deletes a child's account now (admin only, `planning/admin-controls.md` section 5): the
+    /// closure with no window, then the same close-out retention runs (campaigns, provider
+    /// users, personal data). Money blockers are the caller's check, before this. `Purged` when
+    /// the data is gone; `Finishing` when a step must wait (retention finishes it, the account
+    /// stays closing and cannot be reopened by signing in, as its window has passed).
+    pub async fn staff_delete_now(
+        &self,
+        account: AccountId,
+        by: AccountId,
+    ) -> Result<StaffDeletion, ServiceError> {
+        let now_ms = self.now_ms();
+        match write(self.shared.store.close_account(account, now_ms, now_ms)).await? {
+            crate::CloseOutcome::Blocked(check) => return Ok(StaffDeletion::Blocked(check)),
+            crate::CloseOutcome::Closed { scheduled, .. } => {
+                self.notify_scheduled_deletions(&scheduled, now_ms).await;
+            }
+            crate::CloseOutcome::AlreadyClosing { .. } => {
+                write(self.shared.store.expedite_closure(account, now_ms)).await?;
+            }
+        }
+        let outcome = crate::retention::close_out(&self.shared, account).await;
+        audit(
+            "account.deleted_now_by_staff",
+            format!(
+                "ACCOUNT deleted_now_by_staff account={} by={} outcome={outcome}",
+                account_label(account),
+                account_label(by)
+            ),
+        );
+        Ok(if outcome == "purged" {
+            StaffDeletion::Purged
+        } else {
+            StaffDeletion::Finishing
+        })
+    }
+
+    /// The account's open sign-up review flag (`planning/admin-controls.md` section 7).
+    pub async fn staff_signup_flag(
+        &self,
+        account: AccountId,
+    ) -> Result<Option<crate::SignupFlag>, ServiceError> {
+        read(self.shared.store.signup_flag(account)).await
+    }
+
+    /// Clears the account's sign-up flag after a staff review; `false` when none is open.
+    pub async fn staff_clear_signup_flag(
+        &self,
+        account: AccountId,
+        operation: OperationId,
+        by: AccountId,
+    ) -> Result<bool, ServiceError> {
+        let cleared = write(self.shared.store.clear_signup_flag(
+            account,
+            operation,
+            by,
+            self.now_ms(),
+        ))
+        .await?;
+        audit(
+            "account.signup_flag_cleared",
+            format!(
+                "ACCOUNT signup_flag_cleared account={} by={} cleared={cleared}",
+                account_label(account),
+                account_label(by)
+            ),
+        );
+        Ok(cleared)
+    }
+
+    /// The suspension record of an address, for a data-subject access request. An address that
+    /// does not parse has none.
+    pub async fn staff_suspension_record(
+        &self,
+        address: &str,
+    ) -> Result<Option<crate::SuspensionRecord>, ServiceError> {
+        let Ok(email) = crate::EmailAddress::parse(address) else {
+            return Ok(None);
+        };
+        read(self.shared.store.suspension_record(email.normalized())).await
+    }
+
+    /// Erases the suspension record of an address (a successful objection or erasure request).
+    pub async fn staff_erase_suspension_record(
+        &self,
+        address: &str,
+        by: AccountId,
+    ) -> Result<bool, ServiceError> {
+        let Ok(email) = crate::EmailAddress::parse(address) else {
+            return Ok(false);
+        };
+        let erased = write(
+            self.shared
+                .store
+                .erase_suspension_record(email.normalized()),
+        )
+        .await?;
+        audit(
+            "account.suspension_record_erased",
+            format!(
+                "ACCOUNT suspension_record_erased by={} erased={erased}",
+                account_label(by)
+            ),
+        );
+        Ok(erased)
+    }
+}
+
+/// What deleting an account now did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StaffDeletion {
+    /// The account's personal data is gone.
+    Purged,
+    /// Closed with no window; a step waits (a campaign chunk, a provider user) and retention
+    /// finishes it.
+    Finishing,
+    /// A hosted campaign blocks closing; nothing changed.
+    Blocked(crate::ClosureCheck),
 }

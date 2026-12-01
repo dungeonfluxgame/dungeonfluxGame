@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The migrations this store owns, in order (`planning/account-service-research.md` 5.1).
-pub(super) const MIGRATIONS: [(i32, &str); 17] = [
+pub(super) const MIGRATIONS: [(i32, &str); 18] = [
     (5, include_str!("../../migrations/0005_accounts.sql")),
     (6, include_str!("../../migrations/0006_account_closure.sql")),
     (29, include_str!("../../migrations/0029_google_oauth.sql")),
@@ -75,6 +75,11 @@ pub(super) const MIGRATIONS: [(i32, &str); 17] = [
     ),
     // Admin controls: capability and audit codes, suspensions, the reason store.
     (87, include_str!("../../migrations/0087_admin_controls.sql")),
+    // Suspension tombstones and sign-up reviews (admin controls phase B).
+    (
+        88,
+        include_str!("../../migrations/0088_suspension_tombstone.sql"),
+    ),
 ];
 
 /// The account store's ordered `(number, sql)` migrations, exported so the hosting stack's tests
@@ -848,6 +853,18 @@ pub(super) async fn record_verified_address_key(
         .await
         .map_err(|_| StoreError::Unavailable)?;
     if written > 0 {
+        // An address that matches a suspension record is flagged for a staff review, never
+        // refused automatically (admin controls, decision 4). The database clock dates the flag.
+        transaction
+            .execute(
+                "INSERT INTO signup_review (account_id, flagged_at_ms) \
+                 SELECT $1, (extract(epoch FROM clock_timestamp()) * 1000)::bigint \
+                 WHERE EXISTS (SELECT 1 FROM suspension_tombstone WHERE email_digest = $2) \
+                 ON CONFLICT (account_id) DO NOTHING",
+                &[&&account.as_bytes()[..], &&key[..]],
+            )
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
         transaction
             .execute(
                 "UPDATE account SET trial_due = true WHERE account_id = $1 AND NOT trial_barred \

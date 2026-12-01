@@ -193,6 +193,7 @@ fn detail() -> AdminAccountDetail {
         billing_unavailable: false,
         delete_after_ms: None,
         closure_blockers: Vec::new(),
+        signup_flagged_at_ms: None,
     }
 }
 

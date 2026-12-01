@@ -162,6 +162,9 @@ async fn main() -> std::io::Result<()> {
         Arc::new(SystemClock),
         TableOrigin::preview(&table_domain, local_port),
     ));
+    service.connect_money_hold(Arc::new(df_portal::app_api::ports::FinanceMoneyHold(
+        ports.finance.clone(),
+    )));
     // The staff roles file (`DF_STAFF_ROLES`, default `content/staff-roles.json`); missing or
     // broken turns the Staff page's roles off, as hosted.
     let roles_path =

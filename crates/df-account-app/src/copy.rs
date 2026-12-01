@@ -312,6 +312,10 @@ pub fn refusal_message(refusal: Refusal) -> &'static str {
         Refusal::RequestDateInvalid => {
             "Enter the date of the request: a real date, not in the future."
         }
+        Refusal::ChildDeletionNotConfirmed => {
+            "Confirm that this account belongs to a child and must be deleted now."
+        }
+        Refusal::NoSignupFlag => "This account has no sign-up flag to review. Nothing changed.",
     }
 }
 
@@ -369,7 +373,9 @@ pub fn refusal_field(refusal: Refusal) -> Option<Field> {
         | Refusal::ClosureBlocked
         | Refusal::AccountNotClosing
         | Refusal::StaffUnsuspendFirst
-        | Refusal::RequestDateInvalid => return None,
+        | Refusal::RequestDateInvalid
+        | Refusal::ChildDeletionNotConfirmed
+        | Refusal::NoSignupFlag => return None,
     })
 }
 
@@ -692,6 +698,10 @@ pub const fn audit_action(action: AuditAction) -> &'static str {
         AuditAction::ProfileReset => "Profile reset",
         AuditAction::AccountClosed => "Account deleted (closing)",
         AuditAction::AccountRestored => "Account restored",
+        AuditAction::ChildAccountDeleted => "Child account deleted",
+        AuditAction::SignupFlagCleared => "Sign-up reviewed",
+        AuditAction::SuspensionRecordViewed => "Suspension record looked up",
+        AuditAction::SuspensionRecordErased => "Suspension record erased",
         AuditAction::StaffGranted => "Staff access granted",
         AuditAction::StaffRevoked => "Staff access revoked",
         AuditAction::StaffEnrolment => "Authenticator set-up",

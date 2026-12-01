@@ -612,3 +612,165 @@ async fn reasons_about_an_account_are_redacted_when_its_data_is_purged() {
         .unwrap();
     assert_eq!(kept.as_deref(), Some("[redacted after deletion]"));
 }
+
+#[tokio::test]
+async fn a_child_account_is_deleted_at_once_after_a_second_confirmation() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let operation = console.staff.operation().await;
+    let unconfirmed = console
+        .act(
+            "delete-child",
+            json!({"operation": operation, "reason": "Under 13, parent asked", "code": "123456",
+                   "confirm_child": false}),
+        )
+        .await;
+    assert_eq!(
+        unconfirmed.json()["refusal"],
+        json!("child_deletion_not_confirmed")
+    );
+    let code = console.code().await;
+    let deleted = console
+        .act(
+            "delete-child",
+            json!({"operation": operation, "reason": "Under 13, parent asked", "code": code,
+                   "confirm_child": true}),
+        )
+        .await;
+    assert_eq!(deleted.json()["outcome"], json!("done"), "{}", deleted.body);
+    // The data is gone now, not in 30 days: no sign-in, no address left.
+    let refused = console
+        .customer
+        .post(
+            "/app/api/sign-in",
+            &json!({"email": "robin@example.test", "password": PASSWORD}),
+        )
+        .await;
+    assert_ne!(refused.status, StatusCode::OK);
+    let detail = console.detail().await;
+    assert_eq!(
+        detail["account"]["email_masked"],
+        json!("closed"),
+        "{detail}"
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_suspended_account_flags_a_new_sign_up_and_its_record_can_be_found_and_erased() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let suspended = console
+        .act(
+            "suspend",
+            json!({"operation": operation, "reason": "Fraud ring", "code": code}),
+        )
+        .await;
+    assert_eq!(
+        suspended.json()["outcome"],
+        json!("done"),
+        "{}",
+        suspended.body
+    );
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let deleted = console
+        .act(
+            "delete-child",
+            json!({"operation": operation, "reason": "Under 13", "code": code,
+                   "confirm_child": true}),
+        )
+        .await;
+    assert_eq!(deleted.json()["outcome"], json!("done"), "{}", deleted.body);
+    let found = console
+        .staff
+        .get("/app/api/admin/suspension-records?email=robin%40example.test")
+        .await
+        .json();
+    assert_eq!(found["found"], json!(true), "{found}");
+    // The address signs up again: created, then flagged for review on its account page.
+    let mut again = harness.browser();
+    again.sign_up_verified("robin@example.test").await;
+    let again_id = account_text(again.account_id().await);
+    let path = format!("/app/api/admin/accounts/{again_id}");
+    let detail = console.staff.get(&path).await.json();
+    assert!(
+        detail["signup_flagged_at_ms"].as_u64().is_some(),
+        "{detail}"
+    );
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let cleared = console
+        .staff
+        .post(
+            &format!("{path}/clear-signup-flag"),
+            &json!({"operation": operation, "reason": "Different person, checked", "code": code}),
+        )
+        .await;
+    assert_eq!(cleared.json()["outcome"], json!("done"), "{}", cleared.body);
+    assert_eq!(
+        console.staff.get(&path).await.json()["signup_flagged_at_ms"],
+        Value::Null
+    );
+    let operation = console.staff.operation().await;
+    let erased = console
+        .staff
+        .post(
+            "/app/api/admin/suspension-records/erase",
+            &json!({"email": "robin@example.test", "reason": "Erasure request upheld",
+                   "operation": operation}),
+        )
+        .await;
+    assert_eq!(erased.json()["outcome"], json!("done"), "{}", erased.body);
+    let gone = console
+        .staff
+        .get("/app/api/admin/suspension-records?email=robin%40example.test")
+        .await
+        .json();
+    assert_eq!(gone["found"], json!(false));
+    let log = console.staff.get("/app/api/admin/audit").await.json();
+    let actions: Vec<&str> = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["action"].as_str())
+        .collect();
+    for expected in [
+        "signup_flag_cleared",
+        "suspension_record_viewed",
+        "suspension_record_erased",
+        "child_account_deleted",
+    ] {
+        assert!(actions.contains(&expected), "{expected}: {actions:?}");
+    }
+}
+
+#[tokio::test]
+async fn money_that_appears_during_the_window_keeps_the_account_closing() {
+    let harness = Harness::new().await;
+    let mut console = console(&harness, "admin").await;
+    let operation = console.staff.operation().await;
+    let code = console.code().await;
+    let date = today(&harness);
+    let deleted = console
+        .act(
+            "delete",
+            json!({"operation": operation, "reason": "Holder asked by email", "code": code,
+                   "requested_on": date, "checked_by": "reply_from_email_of_record"}),
+        )
+        .await;
+    assert_eq!(deleted.json()["outcome"], json!("done"), "{}", deleted.body);
+    // A late payment lands on the closing account (a dispute or hold would do the same).
+    let customer = df_types::AccountId::from_hex(&console.customer_id).unwrap();
+    harness
+        .ports
+        .finance
+        .credit_purchase(customer, 1_000, "late");
+    harness.clock.advance_ms(31 * 86_400_000);
+    harness.service.run_retention_pass().await;
+    use df_customer::AccountStore;
+    let record = harness.accounts.account(customer).await.unwrap().unwrap();
+    assert_eq!(record.status, df_customer::AccountStatus::Closing);
+    assert!(record.email.is_some(), "the data was not deleted");
+}

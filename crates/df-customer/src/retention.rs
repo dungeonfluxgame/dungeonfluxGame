@@ -35,7 +35,11 @@ pub(crate) fn idle_before_ms(now_ms: u64, idle: Duration) -> u64 {
     now_ms.saturating_sub(saturating_millis(idle))
 }
 
-pub(crate) fn cutoffs(now_ms: u64, idle: Duration) -> RetentionCutoffs {
+pub(crate) fn cutoffs(
+    now_ms: u64,
+    idle: Duration,
+    suspension_records: Duration,
+) -> RetentionCutoffs {
     let ended_before_ms = now_ms.saturating_sub(saturating_millis(SESSION_RETENTION));
     RetentionCutoffs {
         now_ms,
@@ -43,6 +47,7 @@ pub(crate) fn cutoffs(now_ms: u64, idle: Duration) -> RetentionCutoffs {
         sessions_last_seen_before_ms: ended_before_ms.saturating_sub(saturating_millis(idle)),
         tokens_before_ms: now_ms.saturating_sub(saturating_millis(TOKEN_RETENTION)),
         receipts_before_ms: now_ms.saturating_sub(saturating_millis(RECEIPT_RETENTION)),
+        suspension_records_before_ms: now_ms.saturating_sub(saturating_millis(suspension_records)),
     }
 }
 
@@ -59,7 +64,11 @@ pub(crate) async fn run<S: AccountStore, M>(shared: Arc<Shared<S, M>>) {
 pub(crate) async fn pass<S: AccountStore, M>(shared: &Shared<S, M>) {
     close_out_due_accounts(shared).await;
     recover_orphan_deletions(shared).await;
-    let cutoffs = cutoffs(shared.clock.now_ms(), shared.tunables.sessions.idle);
+    let cutoffs = cutoffs(
+        shared.clock.now_ms(),
+        shared.tunables.sessions.idle,
+        shared.tunables.suspension_record_retention,
+    );
     match tokio::time::timeout(STORE_DEADLINE, shared.store.purge(cutoffs)).await {
         Ok(Ok(counts)) => audit(
             "account.retention",
@@ -109,7 +118,27 @@ async fn close_out_due_accounts<S: AccountStore, M>(shared: &Shared<S, M>) {
     }
 }
 
-async fn close_out<S: AccountStore, M>(shared: &Shared<S, M>, account: AccountId) -> &'static str {
+/// Closes out one due account: completion and the campaign side, provider users, then the
+/// personal data. Returns the audit word (`"purged"` when everything is gone).
+pub(crate) async fn close_out<S: AccountStore, M>(
+    shared: &Shared<S, M>,
+    account: AccountId,
+) -> &'static str {
+    // Money that appeared during the window is settled before anything is left or deleted.
+    match shared.money_hold.get() {
+        Some(hold) => match tokio::time::timeout(STORE_DEADLINE, hold.holds_money(account)).await {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => return "money_held",
+            Ok(Err(_)) | Err(_) => return "money_check_failed",
+        },
+        None => audit(
+            "account.closure_money_check",
+            format!(
+                "ACCOUNT closure_money_check account={} outcome=not_connected",
+                account_label(account)
+            ),
+        ),
+    }
     let now_ms = shared.clock.now_ms();
     match tokio::time::timeout(
         STORE_DEADLINE * CHUNK_BUDGET,

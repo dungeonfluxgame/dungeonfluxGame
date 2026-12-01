@@ -65,6 +65,9 @@ pub struct Tunables {
     pub sessions: SessionLifetimes,
     /// How long a closed account can be reopened before its personal data is deleted.
     pub closure_window: Duration,
+    /// How long a suspension record outlives the deleted account (`suspension_record_days`,
+    /// default 730; `planning/admin-controls.md` section 7).
+    pub suspension_record_retention: Duration,
     /// Current terms and privacy text version required for new account consent.
     pub current_terms_version: String,
     /// Minimum response duration for failed sign-ins, above the store deadline.
@@ -81,6 +84,7 @@ impl Default for Tunables {
                 touch_interval: Duration::from_secs(5 * MINUTE),
             },
             closure_window: Duration::from_secs(30 * DAY),
+            suspension_record_retention: Duration::from_secs(730 * DAY),
             current_terms_version: "terms-2026-10".to_owned(),
             sign_in_failure_floor: Duration::from_millis(DEFAULT_SIGN_IN_FAILURE_FLOOR_MS),
             policies: SCOPES.map(default_policy),
@@ -136,6 +140,9 @@ impl Tunables {
         }
         if let Some(days) = read("closure_window_days", 1, 365) {
             tunables.closure_window = Duration::from_secs(days * DAY);
+        }
+        if let Some(days) = read("suspension_record_days", 1, 3650) {
+            tunables.suspension_record_retention = Duration::from_secs(days * DAY);
         }
         let mut terms_version_fallback = false;
         match document

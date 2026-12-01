@@ -589,6 +589,9 @@ pub struct RetentionCutoffs {
     pub tokens_before_ms: u64,
     /// Receipts older than this are deleted (90 days).
     pub receipts_before_ms: u64,
+    /// Suspension records (tombstones) of accounts deleted before this are deleted
+    /// (`planning/admin-controls.md` section 7).
+    pub suspension_records_before_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -627,6 +630,20 @@ pub struct Suspension {
     pub operation: df_types::OperationId,
     pub suspended_at_ms: u64,
     pub suspended_by: AccountId,
+}
+
+/// A suspension record kept after a suspended account's data was deleted: dates only
+/// (`planning/admin-controls.md` section 7, decision 4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SuspensionRecord {
+    pub suspended_at_ms: u64,
+    pub deleted_at_ms: u64,
+}
+
+/// An account whose verified address matched a suspension record, waiting for staff review.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SignupFlag {
+    pub flagged_at_ms: u64,
 }
 
 /// What `suspend_account` did.

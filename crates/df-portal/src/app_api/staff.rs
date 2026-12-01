@@ -262,6 +262,10 @@ pub const fn audit_action_code(action: AuditAction) -> OperatorAuditAction {
         AuditAction::ProfileReset => OperatorAuditAction::ResetProfile,
         AuditAction::AccountClosed => OperatorAuditAction::CloseAccount,
         AuditAction::AccountRestored => OperatorAuditAction::RestoreAccount,
+        AuditAction::ChildAccountDeleted => OperatorAuditAction::DeleteChildAccount,
+        AuditAction::SignupFlagCleared => OperatorAuditAction::ClearSignupFlag,
+        AuditAction::SuspensionRecordViewed => OperatorAuditAction::InspectAccount,
+        AuditAction::SuspensionRecordErased => OperatorAuditAction::EraseSuspensionRecord,
         AuditAction::StaffGranted => OperatorAuditAction::Grant,
         AuditAction::StaffRevoked => OperatorAuditAction::Revoke,
         AuditAction::StaffEnrolment => OperatorAuditAction::ConfirmEnrolment,
@@ -290,6 +294,10 @@ pub const fn console_audit_action(action: OperatorAuditAction) -> AuditAction {
         OperatorAuditAction::ResetProfile => AuditAction::ProfileReset,
         OperatorAuditAction::CloseAccount => AuditAction::AccountClosed,
         OperatorAuditAction::RestoreAccount => AuditAction::AccountRestored,
+        OperatorAuditAction::DeleteChildAccount => AuditAction::ChildAccountDeleted,
+        OperatorAuditAction::ClearSignupFlag => AuditAction::SignupFlagCleared,
+        OperatorAuditAction::InspectAccount => AuditAction::SuspensionRecordViewed,
+        OperatorAuditAction::EraseSuspensionRecord => AuditAction::SuspensionRecordErased,
         OperatorAuditAction::DisputeEvidence => AuditAction::DisputeEvidence,
         OperatorAuditAction::ProviderPaused => AuditAction::ProviderPaused,
         OperatorAuditAction::ProviderResumed => AuditAction::ProviderResumed,
@@ -297,14 +305,12 @@ pub const fn console_audit_action(action: OperatorAuditAction) -> AuditAction {
         OperatorAuditAction::ReviewRejected => AuditAction::ReviewRejected,
         OperatorAuditAction::AssetHeld => AuditAction::AssetHeld,
         OperatorAuditAction::AssetReleased => AuditAction::AssetReleased,
-        OperatorAuditAction::InspectAccount
-        | OperatorAuditAction::InspectSession
+        OperatorAuditAction::InspectSession
         | OperatorAuditAction::TriageSupport
         | OperatorAuditAction::ReadSupport
         | OperatorAuditAction::ReviewContent
         | OperatorAuditAction::InspectAudit
-        | OperatorAuditAction::ReverseAction
-        | OperatorAuditAction::DeleteChildAccount => AuditAction::Other,
+        | OperatorAuditAction::ReverseAction => AuditAction::Other,
     }
 }
 

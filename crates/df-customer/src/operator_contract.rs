@@ -337,6 +337,10 @@ pub enum OperatorAuditAction {
     ReviewRejected,
     AssetHeld,
     AssetReleased,
+    /// A sign-up flag cleared after review (`planning/admin-controls.md` section 7).
+    ClearSignupFlag,
+    /// A suspension record erased at the data subject's request.
+    EraseSuspensionRecord,
 }
 
 impl OperatorAuditAction {
@@ -374,6 +378,8 @@ impl OperatorAuditAction {
             30 => Some(Self::ReviewRejected),
             31 => Some(Self::AssetHeld),
             32 => Some(Self::AssetReleased),
+            33 => Some(Self::ClearSignupFlag),
+            34 => Some(Self::EraseSuspensionRecord),
             _ => None,
         }
     }

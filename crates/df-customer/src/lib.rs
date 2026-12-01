@@ -105,7 +105,9 @@ pub use operators::OperatorService;
 pub use password_hashing::HashingParameters;
 #[cfg(any(test, feature = "test-fakes"))]
 pub use password_hashing::VerifierGate;
-pub use ports::{AccountStore, EmailError, EmailSender, ResetPolicy, StoreError, StoreResult};
+pub use ports::{
+    AccountStore, EmailError, EmailSender, MoneyHold, ResetPolicy, StoreError, StoreResult,
+};
 pub use provider::{
     Authentication, CallerContext, CreateUser, IdentityFailure, IdentityProvider,
     IdentityProviderKind, IdentitySource, ProviderUser, ResetFinish, ResetStart, SetPassword,
@@ -117,13 +119,14 @@ pub use records::{
     IdentityDeletion, LinkOutcome, NewAccount, NewIdentityAccount, NewSession, NewToken,
     OperationClaim, OperationKey, OperationNamespace, PasswordChange, PasswordChangeOutcome,
     PurgeCounts, ReceiptOutcome, RecentAccount, ResetOutcome, ResetSnapshot, RetentionCutoffs,
-    RevokeReason, RevokeScope, SessionRecord, SessionSummary, SuspendOutcome, Suspension,
-    TokenPurpose, UnsuspendOutcome, VerificationTarget, VerifyOutcome,
+    RevokeReason, RevokeScope, SessionRecord, SessionSummary, SignupFlag, SuspendOutcome,
+    Suspension, SuspensionRecord, TokenPurpose, UnsuspendOutcome, VerificationTarget,
+    VerifyOutcome,
 };
 pub use service::{
     Client, CustomerConfig, CustomerService, ServiceError, ServiceTasks, StartError,
 };
-pub use staff_effects::{StaffLink, StaffResend};
+pub use staff_effects::{StaffDeletion, StaffLink, StaffResend};
 pub use throttle::ThrottleScope;
 pub use tokens::{CsrfSecret, EmailGrantKey, PasswordHash, SecretToken, TokenDigest};
 pub use tunables::{PORTAL_SCHEMA, Tunables};

@@ -177,6 +177,27 @@ pub enum AllocationReplay {
 }
 
 /// Finance (F): balances, the trial, funding, statements and the operator ledger.
+/// The account service's money check (`df_customer::MoneyHold`) over a finance port: an account
+/// holds money while the finance port names any closure blocker (`planning/admin-controls.md`
+/// section 6). One adapter for the hosted finance and the fake.
+pub struct FinanceMoneyHold<F>(pub F);
+
+impl<F: FinancePort> df_customer::MoneyHold for FinanceMoneyHold<F> {
+    fn holds_money(
+        &self,
+        account: AccountId,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, df_customer::StoreError>> + Send + '_>>
+    {
+        Box::pin(async move {
+            self.0
+                .closure_blockers(account)
+                .await
+                .map(|blockers| !blockers.is_empty())
+                .map_err(|_| df_customer::StoreError::Unavailable)
+        })
+    }
+}
+
 pub trait FinancePort: Send + Sync + 'static {
     /// Durably cancels a host's unstarted lobby, then returns its unreserved credit.
     fn cancel_host_lobby(

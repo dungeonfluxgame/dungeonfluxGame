@@ -6,6 +6,7 @@
     "touch_minutes": 5
   },
   "closure_window_days": 30,
+  "suspension_record_days": 730,
   "terms_version": "terms-2026-10",
   "sign_in_failure_floor_ms": 750,
   "limits": {

@@ -141,3 +141,92 @@ pub(super) async fn open_suspension(
     })
     .transpose()
 }
+
+pub(super) async fn signup_flag(
+    client: &impl tokio_postgres::GenericClient,
+    account: AccountId,
+) -> StoreResult<Option<df_customer::SignupFlag>> {
+    let row = client
+        .query_opt(
+            "SELECT flagged_at_ms FROM signup_review WHERE account_id = $1 \
+             AND cleared_at_ms IS NULL",
+            &[&&account.as_bytes()[..]],
+        )
+        .await
+        .map_err(unavailable)?;
+    row.map(|row| {
+        Ok(df_customer::SignupFlag {
+            flagged_at_ms: to_u64(row.try_get(0).map_err(unavailable)?)?,
+        })
+    })
+    .transpose()
+}
+
+pub(super) async fn clear_signup_flag(
+    client: &impl tokio_postgres::GenericClient,
+    account: AccountId,
+    operation: OperationId,
+    by: AccountId,
+    now_ms: u64,
+) -> StoreResult<bool> {
+    let cleared = client
+        .execute(
+            "UPDATE signup_review SET cleared_at_ms = $2, cleared_by = $3, \
+             clear_operation_id = $4 WHERE account_id = $1 AND cleared_at_ms IS NULL",
+            &[
+                &&account.as_bytes()[..],
+                &to_i64(now_ms)?,
+                &&by.as_bytes()[..],
+                &&operation.as_bytes()[..],
+            ],
+        )
+        .await
+        .map_err(unavailable)?;
+    if cleared == 1 {
+        return Ok(true);
+    }
+    // A repeat of the operation that cleared it.
+    Ok(client
+        .query_opt(
+            "SELECT 1 FROM signup_review WHERE account_id = $1 AND clear_operation_id = $2",
+            &[&&account.as_bytes()[..], &&operation.as_bytes()[..]],
+        )
+        .await
+        .map_err(unavailable)?
+        .is_some())
+}
+
+pub(super) async fn suspension_record(
+    client: &impl tokio_postgres::GenericClient,
+    key: &[u8; 32],
+) -> StoreResult<Option<df_customer::SuspensionRecord>> {
+    let row = client
+        .query_opt(
+            "SELECT suspended_at_ms, deleted_at_ms FROM suspension_tombstone \
+             WHERE email_digest = $1",
+            &[&&key[..]],
+        )
+        .await
+        .map_err(unavailable)?;
+    row.map(|row| {
+        Ok(df_customer::SuspensionRecord {
+            suspended_at_ms: to_u64(row.try_get(0).map_err(unavailable)?)?,
+            deleted_at_ms: to_u64(row.try_get(1).map_err(unavailable)?)?,
+        })
+    })
+    .transpose()
+}
+
+pub(super) async fn erase_suspension_record(
+    client: &impl tokio_postgres::GenericClient,
+    key: &[u8; 32],
+) -> StoreResult<bool> {
+    Ok(client
+        .execute(
+            "DELETE FROM suspension_tombstone WHERE email_digest = $1",
+            &[&&key[..]],
+        )
+        .await
+        .map_err(unavailable)?
+        == 1)
+}

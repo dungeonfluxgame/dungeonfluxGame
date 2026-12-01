@@ -321,6 +321,10 @@ impl Hosted {
             tunables,
         )
         .await?;
+        // Retention asks finance before closing out an account (admin controls section 6).
+        service.connect_money_hold(Arc::new(df_portal::app_api::ports::FinanceMoneyHold(
+            finance.clone(),
+        )));
         let drafts = crate::draft_composition::open(
             config.drafts,
             &config.transport,

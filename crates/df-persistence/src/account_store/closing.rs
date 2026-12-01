@@ -298,6 +298,31 @@ impl PostgresAccountStore {
                 )
                 .await
                 .map_err(unavailable)?;
+            // A suspended account leaves only its suspension record: the keyed digest of its
+            // verified address and two dates (admin controls, decision 4). Its suspension and
+            // sign-up review rows go with its data.
+            transaction
+                .execute(
+                    "INSERT INTO suspension_tombstone (email_digest, suspended_at_ms, \
+                     deleted_at_ms) SELECT a.verified_email_key, s.suspended_at_ms, $2 \
+                     FROM account a JOIN account_suspension s ON s.account_id = a.account_id \
+                     AND s.ended_at_ms IS NULL WHERE a.account_id = $1 \
+                     AND a.verified_email_key IS NOT NULL ON CONFLICT (email_digest) DO UPDATE \
+                     SET suspended_at_ms = LEAST(suspension_tombstone.suspended_at_ms, \
+                     EXCLUDED.suspended_at_ms), deleted_at_ms = EXCLUDED.deleted_at_ms",
+                    &[&id, &to_i64(now_ms)?],
+                )
+                .await
+                .map_err(unavailable)?;
+            for statement in [
+                "DELETE FROM account_suspension WHERE account_id = $1",
+                "DELETE FROM signup_review WHERE account_id = $1",
+            ] {
+                transaction
+                    .execute(statement, &[&id])
+                    .await
+                    .map_err(unavailable)?;
+            }
             // Staff reasons about the account are redacted with its data (admin controls,
             // decision 5); the append-only audit rows only point at them.
             transaction

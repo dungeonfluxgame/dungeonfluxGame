@@ -164,6 +164,8 @@ pub(crate) struct Shared<S, M> {
     login_event_overflow_audit_at: Mutex<Option<Instant>>,
     /// Where the next closure pass continues (the last account of a full batch).
     pub(crate) closure_cursor: Mutex<Option<AccountId>>,
+    /// The money side's check before a closing account is closed out (set once, after start).
+    pub(crate) money_hold: std::sync::OnceLock<Arc<dyn crate::MoneyHold>>,
 }
 
 /// The account service. Cheap to clone; every clone shares one state.
@@ -251,6 +253,7 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
                 login_event_queue_dropped: AtomicU64::new(0),
                 login_event_overflow_audit_at: Mutex::new(None),
                 closure_cursor: Mutex::new(None),
+                money_hold: std::sync::OnceLock::new(),
             }),
         };
         let mut tasks = JoinSet::new();
@@ -270,6 +273,12 @@ impl<S: AccountStore, M: EmailSender> CustomerService<S, M> {
     #[cfg(any(test, feature = "test-fakes"))]
     pub async fn run_retention_pass(&self) {
         crate::retention::pass(&self.shared).await;
+    }
+
+    /// Connects the money side's check, which retention asks before closing out an account
+    /// (`planning/admin-controls.md` section 6). Set once; a second call is ignored and `false`.
+    pub fn connect_money_hold(&self, hold: Arc<dyn crate::MoneyHold>) -> bool {
+        self.shared.money_hold.set(hold).is_ok()
     }
 
     /// The service's clock (a fake one in tests), for callers that date what they record.

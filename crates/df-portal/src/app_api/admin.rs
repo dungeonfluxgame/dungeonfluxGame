@@ -8,13 +8,14 @@ use df_account_app::{
     api::ProviderSwitch,
     wire::{
         AccountReviewView, ActionOutcome, AdminAccountDetail, AdminAccountRow, AdminActionRequest,
-        AdminActionView, AdminAssetHoldRequest, AdminHolderRequest, AdminProfileResetRequest,
-        AdminResendRequest, AdminRevokeSessionRequest, AdminSummary, AdminUnsuspendRequest,
-        ApiError, AssetKind, AuditAction, AuditRow, ClosureState, DeviceSession, DisputeRow,
-        EmailPreferences, ErrorCode, GoodwillCreditRequest, HolderCheck, MAXIMUM_REASON_CHARS,
-        OperatorCapability, ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, Refusal,
-        ResendLink, ReviewDecision, ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
-        SuspensionView,
+        AdminActionView, AdminAssetHoldRequest, AdminChildDeletionRequest, AdminHolderRequest,
+        AdminProfileResetRequest, AdminRecordEraseRequest, AdminResendRequest,
+        AdminRevokeSessionRequest, AdminSummary, AdminUnsuspendRequest, ApiError, AssetKind,
+        AuditAction, AuditRow, ClosureState, DeviceSession, DisputeRow, EmailPreferences,
+        ErrorCode, GoodwillCreditRequest, HolderCheck, MAXIMUM_REASON_CHARS, OperatorCapability,
+        ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, Refusal, ResendLink,
+        ReviewDecision, ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
+        SuspensionRecordView, SuspensionView,
     },
 };
 use df_customer::operator_contract::{
@@ -468,6 +469,11 @@ pub(super) async fn account<S: AccountStore, M: EmailSender, P: Ports>(
         disputes,
         audit: account_audit,
         delete_after_ms: record.delete_after_ms,
+        signup_flagged_at_ms: state
+            .service
+            .staff_signup_flag(id)
+            .await?
+            .map(|flag| flag.flagged_at_ms),
         closure_blockers: billing(
             super::customer::closure_blockers(&state, id)
                 .await
@@ -1382,6 +1388,160 @@ pub(super) async fn restore_account<S: AccountStore, M: EmailSender, P: Ports>(
                 Err(error) => return Err(error),
             })
         },
+    )
+    .await
+}
+
+pub(super) async fn delete_child_account<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminChildDeletionRequest>,
+) -> ApiResult<AdminActionView> {
+    if !body.confirm_child {
+        return Err(refused(Refusal::ChildDeletionNotConfirmed));
+    }
+    let state_ref = &state;
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (OperatorCapability::ChildDeletion, Power::ChildDeletion),
+            action: OperatorAuditAction::DeleteChildAccount,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: Vec::new(),
+        },
+        |scope| async move {
+            // Money first: what a child's account holds is settled before it goes (refund
+            // handling is counsel's, #2022); nothing outstanding is lost to a deletion.
+            match super::customer::closure_blockers(state_ref, scope.target).await {
+                Ok(blockers) if !blockers.is_empty() => {
+                    return Ok(Effect::Refused(refused(Refusal::ClosureBlocked)));
+                }
+                Ok(_) => {}
+                Err(_) => return Err(ServiceError::Unavailable),
+            }
+            Ok(
+                match state_ref
+                    .service
+                    .staff_delete_now(scope.target, scope.by)
+                    .await?
+                {
+                    df_customer::StaffDeletion::Purged => Effect::Applied(ActionOutcome::Done),
+                    df_customer::StaffDeletion::Finishing => {
+                        Effect::Applied(ActionOutcome::DeletionFinishing)
+                    }
+                    df_customer::StaffDeletion::Blocked(_) => {
+                        Effect::Refused(refused(Refusal::ClosureBlocked))
+                    }
+                },
+            )
+        },
+    )
+    .await
+}
+
+pub(super) async fn clear_signup_flag<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(account_id): Path<String>,
+    ApiBody(body): ApiBody<AdminActionRequest>,
+) -> ApiResult<AdminActionView> {
+    let service = &state.service;
+    staff_action(
+        &state,
+        &caller,
+        ActionSpec {
+            capability: (
+                OperatorCapability::AccountRestriction,
+                Power::AccountRestriction,
+            ),
+            action: OperatorAuditAction::ClearSignupFlag,
+            account_id: &account_id,
+            operation: &body.operation,
+            reason: &body.reason,
+            code: Some(&body.code),
+            inputs: Vec::new(),
+        },
+        |scope| async move {
+            Ok(
+                if service
+                    .staff_clear_signup_flag(scope.target, scope.operation, scope.by)
+                    .await?
+                {
+                    Effect::Applied(ActionOutcome::Done)
+                } else {
+                    Effect::Refused(refused(Refusal::NoSignupFlag))
+                },
+            )
+        },
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct RecordQuery {
+    email: String,
+}
+
+/// A data-subject access request: what is kept about an address after a suspended account was
+/// deleted. Every lookup is audited (without the address).
+pub(super) async fn suspension_record<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SignedIn(caller): SignedIn,
+    query: Result<Query<RecordQuery>, QueryRejection>,
+) -> ApiResult<SuspensionRecordView> {
+    let operator = operator(&state, &caller, OperatorCapability::AccountRestriction).await?;
+    let Query(query) = query.map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
+    let record = state.service.staff_suspension_record(&query.email).await?;
+    let operation = state.service.new_operation()?;
+    state
+        .ports
+        .operators()
+        .append_audit(AuditEntry {
+            caller: operator.caller,
+            operator_label: operator.label.clone(),
+            action: AuditAction::SuspensionRecordViewed,
+            target: OperatorAuditTarget::Audit,
+            reason: "suspension record looked up for an access request".to_owned(),
+            operation,
+        })
+        .await?;
+    reply(SuspensionRecordView {
+        found: record.is_some(),
+        suspended_at_ms: record.map(|record| record.suspended_at_ms),
+        deleted_at_ms: record.map(|record| record.deleted_at_ms),
+    })
+}
+
+/// Erases an address's suspension record at the data subject's request; audited with the
+/// reason (never the address).
+pub(super) async fn erase_suspension_record<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    ApiBody(body): ApiBody<AdminRecordEraseRequest>,
+) -> ApiResult<AdminActionView> {
+    let operator = operator(&state, &caller, OperatorCapability::AccountDeletion).await?;
+    let reason = reason_of(&body.reason)?;
+    let operation = ids::operation(&body.operation)?;
+    if !state
+        .service
+        .staff_erase_suspension_record(&body.email, operator.account)
+        .await?
+    {
+        return Err(ApiFailure::of(ErrorCode::NotFound));
+    }
+    audited(
+        &state,
+        &operator,
+        AuditAction::SuspensionRecordErased,
+        OperatorAuditTarget::Audit,
+        reason,
+        operation,
+        ActionOutcome::Done,
     )
     .await
 }

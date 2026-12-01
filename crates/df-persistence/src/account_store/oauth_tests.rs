@@ -377,6 +377,7 @@ async fn googleauth_atomic_claim_wins_once_and_periodic_purge_removes_expired_se
             sessions_last_seen_before_ms: 0,
             tokens_before_ms: 0,
             receipts_before_ms: 0,
+            suspension_records_before_ms: 0,
         })
         .await
         .unwrap();

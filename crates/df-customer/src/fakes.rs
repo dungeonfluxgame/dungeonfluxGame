@@ -107,6 +107,11 @@ struct State {
     /// redacts its reasons in the same step, as the PostgreSQL purge does.
     operator_reasons:
         HashMap<df_types::OperationId, (AccountId, crate::operator_contract::StoredReason)>,
+    /// Suspension records by normalized address (the memory store has no service key, so it
+    /// keeps the address where PostgreSQL keeps its keyed digest; never shown, only matched).
+    suspension_records: HashMap<String, crate::SuspensionRecord>,
+    /// Cleared sign-up flags: the account and the clearing operation.
+    cleared_signup_flags: HashMap<AccountId, df_types::OperationId>,
 }
 
 /// One staff suspension row (`planning/admin-controls.md` section 4).
@@ -1282,6 +1287,12 @@ impl AccountStore for MemoryAccountStore {
         if !purgeable {
             return Ok(false);
         }
+        let verified_email = state
+            .accounts
+            .get(&account)
+            .filter(|record| record.is_verified)
+            .and_then(|record| record.email.as_ref())
+            .map(|email| email.normalized().to_owned());
         if let Some(record) = state.accounts.get_mut(&account) {
             if let Some(email) = record.email.take() {
                 state.by_email.remove(email.normalized());
@@ -1304,6 +1315,23 @@ impl AccountStore for MemoryAccountStore {
         state
             .google_proofs
             .retain(|session, _| state.sessions.contains_key(session));
+        // A suspended account leaves only its suspension record: the address key and two dates.
+        if let Some(row) = state
+            .suspensions
+            .iter()
+            .find(|row| row.account == account && row.ended_by.is_none())
+            && let Some(email) = &verified_email
+        {
+            state.suspension_records.insert(
+                email.clone(),
+                crate::SuspensionRecord {
+                    suspended_at_ms: row.open.suspended_at_ms,
+                    deleted_at_ms: now_ms,
+                },
+            );
+        }
+        state.suspensions.retain(|row| row.account != account);
+        state.cleared_signup_flags.remove(&account);
         for (target, reason) in state.operator_reasons.values_mut() {
             if *target == account && !reason.is_redacted {
                 crate::operator_contract::REDACTED_REASON.clone_into(&mut reason.text);
@@ -1415,6 +1443,9 @@ impl AccountStore for MemoryAccountStore {
             .tokens
             .retain(|_, row| row.token.expires_at_ms >= cutoffs.tokens_before_ms);
         counts.tokens = u64::try_from(before - state.tokens.len()).unwrap_or(u64::MAX);
+        state
+            .suspension_records
+            .retain(|_, record| record.deleted_at_ms >= cutoffs.suspension_records_before_ms);
         let before = state.receipts.len();
         state
             .receipts
@@ -1528,6 +1559,72 @@ impl AccountStore for MemoryAccountStore {
             record.is_suspended = false;
         }
         Ok(crate::UnsuspendOutcome::Unsuspended)
+    }
+
+    async fn expedite_closure(&self, account: AccountId, now_ms: u64) -> StoreResult<bool> {
+        let mut state = self.state();
+        let Some(record) = state
+            .accounts
+            .get_mut(&account)
+            .filter(|record| record.status == AccountStatus::Closing)
+        else {
+            return Ok(false);
+        };
+        record.delete_after_ms = Some(record.delete_after_ms.map_or(now_ms, |at| at.min(now_ms)));
+        Ok(true)
+    }
+
+    async fn signup_flag(&self, account: AccountId) -> StoreResult<Option<crate::SignupFlag>> {
+        let state = self.state();
+        if state.cleared_signup_flags.contains_key(&account) {
+            return Ok(None);
+        }
+        Ok(state
+            .accounts
+            .get(&account)
+            .filter(|record| record.is_verified)
+            .and_then(|record| record.email.as_ref())
+            .filter(|email| state.suspension_records.contains_key(email.normalized()))
+            .and_then(|_| state.accounts.get(&account))
+            .map(|record| crate::SignupFlag {
+                flagged_at_ms: record.created_at_ms,
+            }))
+    }
+
+    async fn clear_signup_flag(
+        &self,
+        account: AccountId,
+        operation: df_types::OperationId,
+        _by: AccountId,
+        _now_ms: u64,
+    ) -> StoreResult<bool> {
+        if self.state().cleared_signup_flags.get(&account) == Some(&operation) {
+            return Ok(true);
+        }
+        if self.signup_flag(account).await?.is_none() {
+            return Ok(false);
+        }
+        self.state().cleared_signup_flags.insert(account, operation);
+        Ok(true)
+    }
+
+    async fn suspension_record(
+        &self,
+        normalized_email: &str,
+    ) -> StoreResult<Option<crate::SuspensionRecord>> {
+        Ok(self
+            .state()
+            .suspension_records
+            .get(normalized_email)
+            .copied())
+    }
+
+    async fn erase_suspension_record(&self, normalized_email: &str) -> StoreResult<bool> {
+        Ok(self
+            .state()
+            .suspension_records
+            .remove(normalized_email)
+            .is_some())
     }
 
     async fn suspension(&self, account: AccountId) -> StoreResult<Option<crate::Suspension>> {

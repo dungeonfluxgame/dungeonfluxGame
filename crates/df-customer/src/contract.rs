@@ -588,6 +588,84 @@ pub async fn a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspen
     harness.log_in("robin@example.test", PASSWORD).await;
 }
 
+/// A suspended account's deletion leaves only a suspension record (`planning/admin-controls.md`
+/// section 7): a new sign-up at the same address is flagged for review, never refused; staff
+/// clear the flag, find the record by address and erase it.
+pub async fn a_deleted_suspended_account_leaves_a_record_that_flags_a_new_sign_up<
+    S: AccountStore + Clone,
+>(
+    store: S,
+) {
+    let harness = Harness::start(store).await;
+    let (staff, _) = harness.verified_account("staff@example.test").await;
+    let (robin, _) = harness.verified_account("robin@example.test").await;
+    let suspend = OperationId::from_bytes(&[0x61; 16]).unwrap();
+    harness
+        .service
+        .staff_suspend(robin.account.id, suspend, staff.account.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        harness
+            .service
+            .staff_close(robin.account.id, staff.account.id)
+            .await
+            .unwrap(),
+        crate::CloseOutcome::Closed { .. }
+    ));
+    harness.clock.advance_ms(31 * 24 * 60 * MINUTE_MS);
+    harness.service.run_retention_pass().await;
+    let record = harness
+        .service
+        .staff_suspension_record("Robin@Example.test")
+        .await
+        .unwrap()
+        .expect("a suspension record");
+    assert!(record.deleted_at_ms > record.suspended_at_ms);
+    // The address signs up again: created, and flagged for review.
+    let (again, _) = harness.verified_account("robin@example.test").await;
+    assert_ne!(again.account.id, robin.account.id);
+    assert!(
+        harness
+            .service
+            .staff_signup_flag(again.account.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let clear = OperationId::from_bytes(&[0x62; 16]).unwrap();
+    assert!(
+        harness
+            .service
+            .staff_clear_signup_flag(again.account.id, clear, staff.account.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        harness
+            .service
+            .staff_signup_flag(again.account.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        harness
+            .service
+            .staff_erase_suspension_record("robin@example.test", staff.account.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        harness
+            .service
+            .staff_suspension_record("robin@example.test")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 pub async fn closing_an_account_signs_out_and_logging_in_within_the_window_reopens_it<
     S: AccountStore + Clone,
 >(
@@ -1893,6 +1971,7 @@ macro_rules! store_contract_tests {
             one_account_cannot_revoke_or_see_another_accounts_sessions,
             closing_an_account_signs_out_and_logging_in_within_the_window_reopens_it,
             a_suspended_account_is_signed_out_and_cannot_sign_in_until_unsuspended,
+            a_deleted_suspended_account_leaves_a_record_that_flags_a_new_sign_up,
             retention_deletes_a_closed_accounts_personal_data_after_the_window,
             a_provider_identity_links_once_per_account_and_provider_even_when_linked_at_once,
             an_export_holds_the_account_and_its_security_history_and_no_secrets,

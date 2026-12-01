@@ -139,6 +139,10 @@ pub enum Refusal {
     StaffUnsuspendFirst,
     /// The request date is not a real date, or is in the future.
     RequestDateInvalid,
+    /// Child deletion: confirm that the account belongs to a child and must be deleted now.
+    ChildDeletionNotConfirmed,
+    /// Mark reviewed: the account has no open sign-up flag.
+    NoSignupFlag,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -983,6 +987,28 @@ pub struct AdminAccountDetail {
     /// What stops deleting the account now (money first, then hosted campaigns).
     #[serde(default)]
     pub closure_blockers: Vec<ClosureBlocker>,
+    /// When the account's verified address matched a suspension record (waiting for review).
+    #[serde(default)]
+    pub signup_flagged_at_ms: Option<u64>,
+}
+
+/// `GET admin/suspension-records?email=`: what is kept about an address after a suspended
+/// account was deleted (`planning/admin-controls.md` section 7); dates only.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SuspensionRecordView {
+    pub found: bool,
+    pub suspended_at_ms: Option<u64>,
+    pub deleted_at_ms: Option<u64>,
+}
+
+/// `POST admin/suspension-records/erase`: erases an address's suspension record (a successful
+/// objection or erasure request).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminRecordEraseRequest {
+    pub email: String,
+    pub reason: String,
+    pub operation: String,
 }
 
 /// `POST admin/accounts/{id}/reset-profile`: the parts to reset (at least one), with a reason and
@@ -996,6 +1022,17 @@ pub struct AdminProfileResetRequest {
     pub clear_display_name: bool,
     pub reset_email_preferences: bool,
     pub hold_portraits: bool,
+}
+
+/// `POST admin/accounts/{id}/delete-child`: the admin-only immediate deletion of a child's
+/// account (`planning/admin-controls.md` section 5); `confirm_child` is the second confirmation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminChildDeletionRequest {
+    pub operation: String,
+    pub reason: String,
+    pub code: String,
+    pub confirm_child: bool,
 }
 
 /// How staff confirmed that a deletion or restore request came from the account holder.
@@ -1177,6 +1214,8 @@ pub enum ActionOutcome {
     /// Signed out everywhere, but the reset link was not sent (the account's own sending limit,
     /// or no address).
     DoneLinkNotSent,
+    /// Closed now; retention finishes deleting the data on its next pass.
+    DeletionFinishing,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1351,6 +1390,10 @@ pub enum AuditAction {
     ProfileReset,
     AccountClosed,
     AccountRestored,
+    ChildAccountDeleted,
+    SignupFlagCleared,
+    SuspensionRecordViewed,
+    SuspensionRecordErased,
     StaffGranted,
     StaffRevoked,
     StaffEnrolment,

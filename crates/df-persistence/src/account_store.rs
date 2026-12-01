@@ -1352,6 +1352,13 @@ impl AccountStore for PostgresAccountStore {
                 )
                 .await
                 .map_err(unavailable)?;
+            transaction
+                .execute(
+                    "DELETE FROM suspension_tombstone WHERE deleted_at_ms < $1",
+                    &[&to_i64(cutoffs.suspension_records_before_ms)?],
+                )
+                .await
+                .map_err(unavailable)?;
             let tokens_before = to_i64(cutoffs.tokens_before_ms)?;
             let tokens = transaction
                 .execute(
@@ -1481,6 +1488,52 @@ impl AccountStore for PostgresAccountStore {
             commit(transaction).await?;
             Ok(outcome)
         })
+    }
+
+    async fn expedite_closure(&self, account: AccountId, now_ms: u64) -> StoreResult<bool> {
+        with_client!(self, client => {
+            let changed = client
+                .execute(
+                    "UPDATE account SET delete_after_ms = LEAST(delete_after_ms, $2) \
+                     WHERE account_id = $1 AND status = 'closing'",
+                    &[&&account.as_bytes()[..], &to_i64(now_ms)?],
+                )
+                .await
+                .map_err(unavailable)?;
+            Ok(changed == 1)
+        })
+    }
+
+    async fn signup_flag(
+        &self,
+        account: AccountId,
+    ) -> StoreResult<Option<df_customer::SignupFlag>> {
+        with_client!(self, client => suspension::signup_flag(&*client, account).await)
+    }
+
+    async fn clear_signup_flag(
+        &self,
+        account: AccountId,
+        operation: df_types::OperationId,
+        by: AccountId,
+        now_ms: u64,
+    ) -> StoreResult<bool> {
+        with_client!(self, client => {
+            suspension::clear_signup_flag(&*client, account, operation, by, now_ms).await
+        })
+    }
+
+    async fn suspension_record(
+        &self,
+        normalized_email: &str,
+    ) -> StoreResult<Option<df_customer::SuspensionRecord>> {
+        let key = self.grant_key_of(normalized_email)?;
+        with_client!(self, client => suspension::suspension_record(&*client, &key).await)
+    }
+
+    async fn erase_suspension_record(&self, normalized_email: &str) -> StoreResult<bool> {
+        let key = self.grant_key_of(normalized_email)?;
+        with_client!(self, client => suspension::erase_suspension_record(&*client, &key).await)
     }
 
     async fn suspension(&self, account: AccountId) -> StoreResult<Option<df_customer::Suspension>> {

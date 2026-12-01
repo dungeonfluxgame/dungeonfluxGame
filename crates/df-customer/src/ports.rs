@@ -392,11 +392,61 @@ pub trait AccountStore: Send + Sync + 'static {
         now_ms: u64,
     ) -> impl Future<Output = StoreResult<crate::UnsuspendOutcome>> + Send;
 
+    /// Brings a closing account's deletion date forward to `now_ms` (the admin-only deletion of
+    /// a child's account, `planning/admin-controls.md` section 5). `false` when it is not closing.
+    fn expedite_closure(
+        &self,
+        account: AccountId,
+        now_ms: u64,
+    ) -> impl Future<Output = StoreResult<bool>> + Send;
+
+    /// The account's open sign-up review flag (its verified address matched a suspension record).
+    fn signup_flag(
+        &self,
+        account: AccountId,
+    ) -> impl Future<Output = StoreResult<Option<crate::SignupFlag>>> + Send;
+
+    /// Clears the account's open sign-up flag under `operation`; a repeat of the same operation
+    /// is `true` again. `false` when there is no open flag.
+    fn clear_signup_flag(
+        &self,
+        account: AccountId,
+        operation: df_types::OperationId,
+        by: AccountId,
+        now_ms: u64,
+    ) -> impl Future<Output = StoreResult<bool>> + Send;
+
+    /// The suspension record of an address (a data-subject access request), if one is kept.
+    fn suspension_record(
+        &self,
+        normalized_email: &str,
+    ) -> impl Future<Output = StoreResult<Option<crate::SuspensionRecord>>> + Send;
+
+    /// Erases the suspension record of an address (a successful objection or erasure request).
+    /// `true` when one was erased.
+    fn erase_suspension_record(
+        &self,
+        normalized_email: &str,
+    ) -> impl Future<Output = StoreResult<bool>> + Send;
+
     /// The account's open suspension, if any.
     fn suspension(
         &self,
         account: AccountId,
     ) -> impl Future<Output = StoreResult<Option<crate::Suspension>>> + Send;
+}
+
+/// The money side's say on deleting an account's data (`planning/admin-controls.md` section 6):
+/// retention asks it right before a closing account is closed out, so money that appeared during
+/// the window (a late dispute, a pending hold) keeps the account closing instead of being lost.
+/// The finance owner implements it.
+pub trait MoneyHold: Send + Sync + 'static {
+    /// `Ok(true)` while the account holds money that must be settled first (purchased balance,
+    /// pending holds, an open dispute).
+    fn holds_money(
+        &self,
+        account: AccountId,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, crate::StoreError>> + Send + '_>>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

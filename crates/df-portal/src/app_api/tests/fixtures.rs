@@ -174,6 +174,9 @@ impl Harness {
             Arc::new(clock.clone()),
             table_origin(),
         ));
+        service.connect_money_hold(Arc::new(crate::app_api::ports::FinanceMoneyHold(
+            ports.finance.clone(),
+        )));
         let bundle = Bundle::create();
         let state = AppApiState::new(
             service.clone(),

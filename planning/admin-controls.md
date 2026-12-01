@@ -141,8 +141,8 @@ When a suspended account is deleted, keep only `accounts.suspension_tombstone (e
 suspended_at_ms, deleted_at_ms)`: the keyed email digest research 7.5 already keeps, the dates, no
 reason, no account id, no name. Purpose: stop a banned person signing straight back up (abuse
 prevention). GDPR: lawful basis legitimate interests (Art. 6(1)(f)) with a recorded balancing test;
-data minimised to the digest and dates; retention 2 years (`DF_SUSPENSION_TOMBSTONE_DAYS`, then purged
-by retention); disclosed in the privacy policy; found by email on an access request and erased on a
+data minimised to the digest and dates; retention 2 years (`suspension_record_days` in the account tunables, `content/portal.json`,
+then purged by retention); disclosed in the privacy policy; found by email on an access request and erased on a
 successful objection or erasure request. A sign-up whose address matches is not refused automatically:
 it is created and flagged for staff review (no solely automated decision, Art. 22). Counsel confirms the
 basis, period and wording (#2022).
@@ -199,3 +199,26 @@ not yet show the last email-change date or say what a Google-only account receiv
 cap's lock is per process (each action still needs its own code step); two concurrent re-sends
 under one operation id both send; the account page's audit rows come from the newest 100 across
 all accounts; portrait hold on hosted uses up a code before answering unavailable.
+
+## 12. As built: phase B (2026-11-30)
+
+- Reset profile, delete, restore, child deletion and clearing a sign-up flag run through the
+  phase A action model. Delete records the request date and how the holder was confirmed with
+  the reason; child deletion needs a second confirmation and refuses while money is held (refund
+  handling stays with counsel), then closes with no window and runs retention's close-out at once
+  (`Finishing` when a step must wait for the next pass).
+- Purging an account's data redacts every staff reason about it, writes the suspension record of a
+  suspended account (the keyed digest of its verified address and two dates; its suspension and
+  sign-up review rows go) and, at retention, expires records past `suspension_record_days`.
+- A sign-up whose verified address matches a record is flagged at verification (the database
+  clock dates the flag) and shown on its account page; staff clear it after review. Records are
+  looked up by address for an access request (audited without the address) and erased on a
+  successful objection or erasure request (audited with the reason; no code step, as the data
+  subject asked).
+- Retention asks the finance owner (`df_customer::MoneyHold`, connected after start) before closing
+  out a due account; money that appeared during the window keeps it closing. Without a connection
+  the skip is logged.
+- The memory store keeps suspension records by address (it has no service key), never shown.
+
+Still open (tracked): the extension notice for a request blocked by money past 45 days; purge of
+story memory, media and telemetry; reverse (phase C).
