@@ -1504,6 +1504,8 @@ input[type="radio"] {
   .data-stack td:last-child {
     border: 0;
     padding: 3px 0;
+    /* Ids and addresses have no spaces: break them inside their own cell, never over the next. */
+    overflow-wrap: anywhere;
   }
 
   .data-stack td.num {
