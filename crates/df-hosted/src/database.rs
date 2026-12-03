@@ -110,7 +110,10 @@ pub(crate) async fn migrate(connection: &mut Connection) -> Result<(), DatabaseE
 pub(crate) fn approved_test_catalog() -> &'static std::path::Path {
     static APPROVED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     APPROVED.get_or_init(|| {
-        let approved = std::fs::read_to_string(crate::finance::DEFAULT_CUSTOMER_PRICES)
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(crate::finance::DEFAULT_CUSTOMER_PRICES);
+        let approved = std::fs::read_to_string(&source)
             .expect("the repository customer price file")
             .replacen("\"approved\": false", "\"approved\": true", 1);
         let path = std::env::temp_dir().join(format!(

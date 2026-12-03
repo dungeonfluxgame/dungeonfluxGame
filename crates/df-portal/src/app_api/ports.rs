@@ -18,7 +18,7 @@ use df_account_app::{
         DisputeRow, EmailPreferences, ErrorCode, ExportStatus, FundingView, LedgerEntry,
         OperatorCapability, OverviewView, PacePreset, PlaySessionsView, ProviderRow,
         ReconciliationView, RefundableLot, Refusal, ReviewDecision, ReviewItem, StatementFilter,
-        StatementsView,
+        StatementsView, TableAction, TableDetailView, TableHealth, TableListView,
     },
     wire_campaign::{
         CampaignDraft, CampaignOverview, DashboardView, FundingState, InvitationCreated,
@@ -1182,7 +1182,28 @@ pub trait ReviewQueue: Send + Sync + 'static {
     ) -> impl Future<Output = PortResult<ActionOutcome>> + Send;
 }
 
-/// The five ports a deployment composes. One bundle keeps the state and handlers at three type
+/// Operator reads and actions for live game tables (`planning/live-tables.md` sections 2.6 & 3).
+pub trait OperatorTables: Send + Sync + 'static {
+    fn list(
+        &self,
+        health: Option<TableHealth>,
+        query: Option<&str>,
+    ) -> impl Future<Output = PortResult<TableListView>> + Send;
+
+    fn detail(
+        &self,
+        session: SessionId,
+    ) -> impl Future<Output = PortResult<TableDetailView>> + Send;
+
+    fn act(
+        &self,
+        act: OperatorAct,
+        session: SessionId,
+        action: TableAction,
+    ) -> impl Future<Output = PortResult<ActionOutcome>> + Send;
+}
+
+/// The ports a deployment composes. One bundle keeps the state and handlers at three type
 /// parameters; the fakes are one implementation and composition supplies the real one.
 pub trait Ports: Send + Sync + 'static {
     type Finance: FinancePort;
@@ -1193,6 +1214,7 @@ pub trait Ports: Send + Sync + 'static {
     type Assets: AssetsPort;
     type Extras: AccountExtrasPort;
     type Placement: TablePlacement;
+    type OperatorTables: OperatorTables;
 
     fn finance(&self) -> &Self::Finance;
     fn checkout(&self) -> &Self::Checkout;
@@ -1202,4 +1224,5 @@ pub trait Ports: Send + Sync + 'static {
     fn assets(&self) -> &Self::Assets;
     fn extras(&self) -> &Self::Extras;
     fn placement(&self) -> &Self::Placement;
+    fn operator_tables(&self) -> &Self::OperatorTables;
 }

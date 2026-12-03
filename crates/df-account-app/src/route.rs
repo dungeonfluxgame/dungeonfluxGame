@@ -107,6 +107,12 @@ pub enum AdminRoute {
     Staff,
     /// Suspension records by address (dates only; `planning/admin-controls.md` section 7).
     SuspensionRecords,
+    /// Live game tables (`planning/live-tables.md` phase D).
+    Tables,
+    /// One live game table's diagnostic detail.
+    Table {
+        session_id: String,
+    },
 }
 
 /// Who a route is for; the server decides access, this only picks the screen to show.
@@ -183,6 +189,10 @@ impl Route {
             ["admin", "audit"] => Self::Admin(AdminRoute::Audit),
             ["admin", "staff"] => Self::Admin(AdminRoute::Staff),
             ["admin", "suspension-records"] => Self::Admin(AdminRoute::SuspensionRecords),
+            ["admin", "tables"] => Self::Admin(AdminRoute::Tables),
+            ["admin", "tables", id] if is_identifier(id) => Self::Admin(AdminRoute::Table {
+                session_id: (*id).to_owned(),
+            }),
             _ => Self::NotFound,
         }
     }
@@ -324,6 +334,8 @@ impl AdminRoute {
             Self::Audit => "/audit".to_owned(),
             Self::Staff => "/staff".to_owned(),
             Self::SuspensionRecords => "/suspension-records".to_owned(),
+            Self::Tables => "/tables".to_owned(),
+            Self::Table { session_id } => format!("/tables/{session_id}"),
         }
     }
 }
@@ -407,6 +419,10 @@ mod tests {
             Route::Admin(AdminRoute::Review),
             Route::Admin(AdminRoute::Audit),
             Route::Admin(AdminRoute::SuspensionRecords),
+            Route::Admin(AdminRoute::Tables),
+            Route::Admin(AdminRoute::Table {
+                session_id: "00ff".to_owned(),
+            }),
         ];
         for route in routes {
             let path = route.path();

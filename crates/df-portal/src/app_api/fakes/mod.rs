@@ -12,6 +12,7 @@ mod checkout;
 mod extras;
 mod finance;
 mod finance_operator;
+mod operator_tables;
 mod operators;
 mod placement;
 
@@ -28,6 +29,7 @@ pub use campaigns::FakeCampaigns;
 pub use checkout::FakeCheckout;
 pub use extras::{EntryAudience, FakeExtras, SeededCampaign, SeededEntry};
 pub use finance::FakeFinance;
+pub use operator_tables::{FakeOperatorTables, SeededTable};
 pub use operators::{FakeOperators, FakeReview};
 pub use placement::{
     Advance, FakePlacement, LossPoint, PlacementReport, PlacementScenario, SessionReport,
@@ -91,6 +93,7 @@ pub struct FakePorts {
     pub assets: FakeAssets,
     pub extras: FakeExtras,
     pub placement: FakePlacement,
+    pub operator_tables: FakeOperatorTables,
 }
 
 impl FakePorts {
@@ -108,6 +111,7 @@ impl FakePorts {
                 table_origin,
                 Arc::clone(&clock),
             ),
+            operator_tables: FakeOperatorTables::new(Arc::clone(&clock)),
             checkout: FakeCheckout::new(finance.clone()),
             campaigns,
             operators: FakeOperators::new(Arc::clone(&clock)),
@@ -128,6 +132,7 @@ impl Ports for FakePorts {
     type Assets = FakeAssets;
     type Extras = FakeExtras;
     type Placement = FakePlacement;
+    type OperatorTables = FakeOperatorTables;
 
     fn finance(&self) -> &FakeFinance {
         &self.finance
@@ -159,5 +164,9 @@ impl Ports for FakePorts {
 
     fn placement(&self) -> &FakePlacement {
         &self.placement
+    }
+
+    fn operator_tables(&self) -> &FakeOperatorTables {
+        &self.operator_tables
     }
 }

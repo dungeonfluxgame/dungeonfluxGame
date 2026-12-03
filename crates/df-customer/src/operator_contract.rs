@@ -32,10 +32,14 @@ pub enum OperatorCapability {
     LinkResend,
     /// The admin-only immediate deletion of a child's account.
     ChildDeletion,
+    /// Read-only inspection of live game tables (`planning/live-tables.md` D1).
+    TableInspect,
+    /// Staff Restart, Stop now, and Close on live game tables (`planning/live-tables.md` D2).
+    TableControl,
 }
 
 impl OperatorCapability {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::SupportInspect,
         Self::EmailReveal,
         Self::AccountRestriction,
@@ -53,6 +57,8 @@ impl OperatorCapability {
         Self::ActionReverse,
         Self::LinkResend,
         Self::ChildDeletion,
+        Self::TableInspect,
+        Self::TableControl,
     ];
 
     /// The name the roles file uses.
@@ -75,6 +81,8 @@ impl OperatorCapability {
             Self::ActionReverse => "action_reverse",
             Self::LinkResend => "link_resend",
             Self::ChildDeletion => "child_deletion",
+            Self::TableInspect => "table_inspect",
+            Self::TableControl => "table_control",
         }
     }
 
@@ -103,6 +111,8 @@ impl OperatorCapability {
             15 => Some(Self::ActionReverse),
             16 => Some(Self::LinkResend),
             17 => Some(Self::ChildDeletion),
+            18 => Some(Self::TableInspect),
+            19 => Some(Self::TableControl),
             _ => None,
         }
     }
@@ -341,6 +351,10 @@ pub enum OperatorAuditAction {
     ClearSignupFlag,
     /// A suspension record erased at the data subject's request.
     EraseSuspensionRecord,
+    /// Staff live-table actions (`planning/live-tables.md` D2).
+    TableRestarted,
+    TableStopped,
+    TableClosed,
 }
 
 impl OperatorAuditAction {
@@ -380,6 +394,9 @@ impl OperatorAuditAction {
             32 => Some(Self::AssetReleased),
             33 => Some(Self::ClearSignupFlag),
             34 => Some(Self::EraseSuspensionRecord),
+            35 => Some(Self::TableRestarted),
+            36 => Some(Self::TableStopped),
+            37 => Some(Self::TableClosed),
             _ => None,
         }
     }

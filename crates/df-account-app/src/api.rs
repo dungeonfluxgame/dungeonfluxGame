@@ -234,6 +234,21 @@ pub enum ApiCall {
     StaffSecondStep(crate::wire::StaffCodeRequest),
     /// `GET staff`: the staff list.
     StaffList,
+    /// `GET admin/tables`: live game tables list and fleet header.
+    AdminTables {
+        health: Option<crate::wire::TableHealth>,
+        query: Option<String>,
+    },
+    /// `GET admin/tables/:session_id`: one live game table's diagnostic detail.
+    AdminTable {
+        session_id: String,
+    },
+    /// `POST admin/tables/:session_id/{restart|stop|close}`: staff action on a live table.
+    AdminTableAction {
+        session_id: String,
+        action: crate::wire::TableAction,
+        request: crate::wire::TableActionRequest,
+    },
     /// `GET campaigns/:id/launcher-settings`: the game launcher's own settings.
     LauncherSettings {
         campaign_id: String,
@@ -374,6 +389,8 @@ pub enum Reply {
     /// A staff code was accepted (set-up or second step).
     StaffAccepted(Result<Accepted, ApiError>),
     StaffList(Result<crate::wire::StaffView, ApiError>),
+    AdminTables(Result<crate::wire::TableListView, ApiError>),
+    AdminTable(Result<crate::wire::TableDetailView, ApiError>),
     JoinPending(Result<PendingInvitation, ApiError>),
     Campaign(Result<CampaignOverview, ApiError>),
     InvitationCreated(Result<InvitationCreated, ApiError>),
@@ -681,6 +698,29 @@ impl ApiCall {
             Self::StaffConfirm(request) => post(at("staff/enrolment/confirm"), request),
             Self::StaffSecondStep(request) => post(at("staff/second-step"), request),
             Self::StaffList => get(at("staff")),
+            Self::AdminTables { health, query } => {
+                let mut params: Vec<String> = Vec::new();
+                if let Some(health) = health {
+                    params.push(format!("health={}", health.query_value()));
+                }
+                if let Some(q) = query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    params.push(format!("q={}", encode_component(q)));
+                }
+                if params.is_empty() {
+                    get(at("admin/tables"))
+                } else {
+                    get(at(&format!("admin/tables?{}", params.join("&"))))
+                }
+            }
+            Self::AdminTable { session_id } => get(at(&format!("admin/tables/{session_id}"))),
+            Self::AdminTableAction {
+                session_id,
+                action,
+                request,
+            } => post(
+                at(&format!("admin/tables/{session_id}/{}", action.slug())),
+                request,
+            ),
             Self::LauncherSettings { campaign_id } => {
                 get(at(&format!("campaigns/{campaign_id}/launcher-settings")))
             }
@@ -846,7 +886,8 @@ impl ApiCall {
             | Self::DisputeEvidence { .. }
             | Self::SwitchProvider { .. }
             | Self::DecideReview { .. }
-            | Self::ReverseAction { .. } => Reply::AdminAction(read!()),
+            | Self::ReverseAction { .. }
+            | Self::AdminTableAction { .. } => Reply::AdminAction(read!()),
             Self::SuspensionRecord { .. } => Reply::SuspensionRecord(read!()),
             Self::Disputes => Reply::Disputes(read!()),
             Self::Reconciliation => Reply::Reconciliation(read!()),
@@ -864,6 +905,8 @@ impl ApiCall {
             Self::StaffReveal(_) => Reply::StaffEnrolment(read!()),
             Self::StaffConfirm(_) | Self::StaffSecondStep(_) => Reply::StaffAccepted(read!()),
             Self::StaffList => Reply::StaffList(read!()),
+            Self::AdminTables { .. } => Reply::AdminTables(read!()),
+            Self::AdminTable { .. } => Reply::AdminTable(read!()),
             Self::JoinPending => Reply::JoinPending(read!()),
             Self::Campaign { .. }
             | Self::RevokeInvitation { .. }

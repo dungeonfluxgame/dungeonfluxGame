@@ -90,18 +90,10 @@ pub(in crate::view) fn play(screen: &PlayScreen, lang: copy::Lang) -> Node {
         .launcher
         .as_ref()
         .is_some_and(|launcher| launcher.save.is_sending());
-    // Before the game starts the host sets it up, then opens the table; once it has started, what
-    // the table is doing comes first and the settings follow.
-    page = if view.has_started {
-        page.child(body)
-    } else {
-        page.child(super::launcher::settings_panel(
-            screen.launcher.as_deref(),
-            false,
-            lang,
-        ))
-        .child(body)
-    };
+    // What the table is doing is always the first lit surface on the launcher, so Open the table,
+    // Getting your table ready, and Open on your TV + phone QR are visible immediately without
+    // scrolling past settings; campaign settings follow directly below.
+    page = page.child(body);
     if let TableSync::Unconfirmed(_) = screen.sync {
         let mut unconfirmed = panel(words::COULD_NOT_CONFIRM.get(lang));
         if let Some(block) = screen.replay_block {
@@ -122,13 +114,11 @@ pub(in crate::view) fn play(screen: &PlayScreen, lang: copy::Lang) -> Node {
     if view.table == PlacementView::Ready {
         page = page.child(start_panel(&view.start, view.is_simulated, lang));
     }
-    if view.has_started {
-        page = page.child(super::launcher::settings_panel(
-            screen.launcher.as_deref(),
-            true,
-            lang,
-        ));
-    }
+    page = page.child(super::launcher::settings_panel(
+        screen.launcher.as_deref(),
+        view.has_started,
+        lang,
+    ));
     page.into()
 }
 

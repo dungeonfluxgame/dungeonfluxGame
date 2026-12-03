@@ -18,7 +18,9 @@
       "account_restore",
       "action_reverse",
       "link_resend",
-      "child_deletion"
+      "child_deletion",
+      "table_inspect",
+      "table_control"
     ],
     "billing": [
       "support_inspect",
@@ -30,7 +32,8 @@
       "goodwill_credit",
       "session_inspect",
       "support_triage",
-      "link_resend"
+      "link_resend",
+      "table_inspect"
     ]
   }
 }

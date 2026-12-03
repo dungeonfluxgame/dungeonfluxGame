@@ -636,6 +636,8 @@ pub const fn capability_name(capability: OperatorCapability) -> &'static str {
         OperatorCapability::ActionReverse => "Reverse actions",
         OperatorCapability::LinkResend => "Re-send links",
         OperatorCapability::ChildDeletion => "Child deletion",
+        OperatorCapability::TableInspect => "Live tables",
+        OperatorCapability::TableControl => "Table control",
     }
 }
 
@@ -765,7 +767,25 @@ pub const fn audit_action(action: AuditAction) -> &'static str {
         AuditAction::StaffRevoked => "Staff access revoked",
         AuditAction::StaffEnrolment => "Authenticator set-up",
         AuditAction::StaffSecondStep => "Staff second step",
+        AuditAction::TableRestarted => "Table restarted",
+        AuditAction::TableStopped => "Table stopped",
+        AuditAction::TableClosed => "Table closed",
         AuditAction::Other => "Other staff action",
+    }
+}
+
+pub const fn table_health_label(health: crate::wire::TableHealth) -> &'static str {
+    use crate::wire::TableHealth;
+    match health {
+        TableHealth::LoopDown => "Loop down",
+        TableHealth::Unresponsive => "Unresponsive",
+        TableHealth::Stopping => "Stopping",
+        TableHealth::Crashed => "Crashed",
+        TableHealth::WaitingOnFunding => "Waiting on funding",
+        TableHealth::Restarting => "Restarting",
+        TableHealth::Starting => "Starting",
+        TableHealth::Draining => "Draining",
+        TableHealth::Running => "Running",
     }
 }
 

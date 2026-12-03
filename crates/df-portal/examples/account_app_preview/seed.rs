@@ -6,7 +6,8 @@ use std::{io, time::Duration};
 
 use df_account_app::wire::{
     AssetHoldState, AssetKind, AssetRow, PlaySessionRow, ProviderHealth, Quantity,
-    ReconciliationKind, ReviewFlag, StatementCategory,
+    ReconciliationKind, ReviewFlag, StatementCategory, TableFundingCommandRow, TableHealth,
+    TablePlacementRow,
 };
 use df_account_app::wire_campaign::{CampaignRole, InvitationKind};
 use df_customer::{
@@ -14,10 +15,10 @@ use df_customer::{
     SignupForm, SignupOutcome, VerifyWithPasswordOutcome,
 };
 use df_portal::app_api::{
-    fakes::FakePorts,
+    fakes::{FakePorts, SeededTable},
     ports::{Actor, CampaignDirectory, FinancePort},
 };
-use df_types::AccountId;
+use df_types::{AccountId, SessionId};
 
 pub const CUSTOMER_EMAIL: &str = "cam@example.test";
 pub const OPERATOR_EMAIL: &str = "ops@example.test";
@@ -373,7 +374,7 @@ async fn seed_world(ports: &FakePorts, ids: [AccountId; 3]) -> io::Result<Seeded
     ports.placement.label_account(cam, "host");
     ports.placement.label_account(robin, "player");
     ports.placement.label_account(ops, "cohost");
-    ports
+    let lantern_session = ports
         .campaigns
         .seed_lobby(lantern)
         .ok_or_else(|| failed("lobby"))?;
@@ -439,11 +440,227 @@ async fn seed_world(ports: &FakePorts, ids: [AccountId; 3]) -> io::Result<Seeded
         "Moonfall Keep",
         ReviewFlag::ScreenUnavailable,
     );
+    seed_live_tables(ports, cam, robin, lantern, lantern_session, moonfall);
     Ok(Seeded {
         invitation_link,
         room_code,
         staff_enrolment: None,
     })
+}
+
+fn seed_live_tables(
+    ports: &FakePorts,
+    cam: AccountId,
+    robin: AccountId,
+    lantern: df_types::CampaignId,
+    lantern_session: SessionId,
+    moonfall: df_types::CampaignId,
+) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1_764_000_000_000_u64, |d| d.as_millis() as u64);
+    let lantern_hex = hex_id(lantern.as_bytes());
+    let moonfall_hex = hex_id(moonfall.as_bytes());
+
+    // 1. Running table (Cam's Lantern Road)
+    ports.operator_tables.seed_table(SeededTable {
+        session_id: lantern_session,
+        campaign_id: lantern_hex.clone(),
+        campaign_name: "The Lantern Road".to_owned(),
+        host_account_id: cam,
+        host_email: "c***@example.test".to_owned(),
+        health: TableHealth::Running,
+        phase: "playing".to_owned(),
+        funding_state: "funded".to_owned(),
+        ready_at_ms: Some(now_ms.saturating_sub(28 * 60_000)),
+        last_heartbeat_ms: Some(now_ms.saturating_sub(4_000)),
+        last_phone_seen_ms: Some(now_ms.saturating_sub(9_000)),
+        machine: Some("host-east-1".to_owned()),
+        slot: Some(1),
+        generation: 1,
+        revision: 4,
+        unclean_releases: 0,
+        queue_position: None,
+        blocked_reason: None,
+        standing_intent: None,
+        intent_id: None,
+        intent_age_ms: None,
+        restart_pending: false,
+        start_state: Some("started".to_owned()),
+        start_attempt: Some(1),
+        start_abort_reason: None,
+        seated_count: Some(3),
+        placements: vec![TablePlacementRow {
+            placement_id: "pl-lantern-g1".to_owned(),
+            generation: 1,
+            state: "ready".to_owned(),
+            machine: Some("host-east-1".to_owned()),
+            slot: Some(1),
+            requested_at_ms: now_ms.saturating_sub(29 * 60_000),
+            ready_at_ms: Some(now_ms.saturating_sub(28 * 60_000)),
+            released_at_ms: None,
+            release_cause: None,
+            ended_outcome: None,
+        }],
+        funding_commands: vec![TableFundingCommandRow {
+            seq: 1,
+            operation: "op-open-lantern".to_owned(),
+            state: "settled".to_owned(),
+            attempts: 1,
+            age_ms: 28 * 60_000,
+        }],
+        end_cause: None,
+    });
+
+    // 2. Unresponsive table (Robin's Moonfall Keep)
+    let moonfall_session = SessionId::from_bytes(&[0x22; 16]).unwrap_or(lantern_session);
+    ports.operator_tables.seed_table(SeededTable {
+        session_id: moonfall_session,
+        campaign_id: moonfall_hex.clone(),
+        campaign_name: "Moonfall Keep".to_owned(),
+        host_account_id: robin,
+        host_email: "r***@example.test".to_owned(),
+        health: TableHealth::Unresponsive,
+        phase: "playing".to_owned(),
+        funding_state: "funded".to_owned(),
+        ready_at_ms: Some(now_ms.saturating_sub(52 * 60_000)),
+        last_heartbeat_ms: Some(now_ms.saturating_sub(68_000)),
+        last_phone_seen_ms: Some(now_ms.saturating_sub(75_000)),
+        machine: Some("host-east-1".to_owned()),
+        slot: Some(2),
+        generation: 2,
+        revision: 9,
+        unclean_releases: 1,
+        queue_position: None,
+        blocked_reason: None,
+        standing_intent: None,
+        intent_id: None,
+        intent_age_ms: None,
+        restart_pending: false,
+        start_state: Some("started".to_owned()),
+        start_attempt: Some(1),
+        start_abort_reason: None,
+        seated_count: Some(4),
+        placements: vec![
+            TablePlacementRow {
+                placement_id: "pl-moonfall-g1".to_owned(),
+                generation: 1,
+                state: "released".to_owned(),
+                machine: Some("host-east-2".to_owned()),
+                slot: Some(4),
+                requested_at_ms: now_ms.saturating_sub(90 * 60_000),
+                ready_at_ms: Some(now_ms.saturating_sub(89 * 60_000)),
+                released_at_ms: Some(now_ms.saturating_sub(54 * 60_000)),
+                release_cause: Some("heartbeat_timeout".to_owned()),
+                ended_outcome: Some("crashed".to_owned()),
+            },
+            TablePlacementRow {
+                placement_id: "pl-moonfall-g2".to_owned(),
+                generation: 2,
+                state: "ready".to_owned(),
+                machine: Some("host-east-1".to_owned()),
+                slot: Some(2),
+                requested_at_ms: now_ms.saturating_sub(53 * 60_000),
+                ready_at_ms: Some(now_ms.saturating_sub(52 * 60_000)),
+                released_at_ms: None,
+                release_cause: None,
+                ended_outcome: None,
+            },
+        ],
+        funding_commands: vec![TableFundingCommandRow {
+            seq: 1,
+            operation: "op-open-moonfall".to_owned(),
+            state: "settled".to_owned(),
+            attempts: 1,
+            age_ms: 52 * 60_000,
+        }],
+        end_cause: None,
+    });
+
+    // 3. Crashed table (budget spent, no live row -> offers Restart & Close)
+    let crashed_session = SessionId::from_bytes(&[0x33; 16]).unwrap_or(lantern_session);
+    ports.operator_tables.seed_table(SeededTable {
+        session_id: crashed_session,
+        campaign_id: moonfall_hex,
+        campaign_name: "Town to Tomb".to_owned(),
+        host_account_id: robin,
+        host_email: "r***@example.test".to_owned(),
+        health: TableHealth::Crashed,
+        phase: "lobby".to_owned(),
+        funding_state: "held".to_owned(),
+        ready_at_ms: None,
+        last_heartbeat_ms: None,
+        last_phone_seen_ms: Some(now_ms.saturating_sub(4 * 60_000)),
+        machine: None,
+        slot: None,
+        generation: 3,
+        revision: 12,
+        unclean_releases: 3,
+        queue_position: None,
+        blocked_reason: None,
+        standing_intent: None,
+        intent_id: None,
+        intent_age_ms: None,
+        restart_pending: false,
+        start_state: Some("aborted".to_owned()),
+        start_attempt: Some(3),
+        start_abort_reason: Some("restart_budget_spent".to_owned()),
+        seated_count: Some(2),
+        placements: vec![TablePlacementRow {
+            placement_id: "pl-tomb-g3".to_owned(),
+            generation: 3,
+            state: "released".to_owned(),
+            machine: Some("host-east-2".to_owned()),
+            slot: Some(1),
+            requested_at_ms: now_ms.saturating_sub(7 * 60_000),
+            ready_at_ms: None,
+            released_at_ms: Some(now_ms.saturating_sub(5 * 60_000)),
+            release_cause: Some("unit_exited".to_owned()),
+            ended_outcome: Some("crashed".to_owned()),
+        }],
+        funding_commands: vec![TableFundingCommandRow {
+            seq: 1,
+            operation: "op-open-tomb".to_owned(),
+            state: "pending".to_owned(),
+            attempts: 2,
+            age_ms: 4 * 60_000,
+        }],
+        end_cause: None,
+    });
+
+    // 4. Queued / Starting table (waiting for slot)
+    let queued_session = SessionId::from_bytes(&[0x44; 16]).unwrap_or(lantern_session);
+    ports.operator_tables.seed_table(SeededTable {
+        session_id: queued_session,
+        campaign_id: lantern_hex,
+        campaign_name: "The Charter Beneath the Hill".to_owned(),
+        host_account_id: cam,
+        host_email: "c***@example.test".to_owned(),
+        health: TableHealth::Starting,
+        phase: "lobby".to_owned(),
+        funding_state: "funded".to_owned(),
+        ready_at_ms: None,
+        last_heartbeat_ms: None,
+        last_phone_seen_ms: Some(now_ms.saturating_sub(14_000)),
+        machine: None,
+        slot: None,
+        generation: 1,
+        revision: 2,
+        unclean_releases: 0,
+        queue_position: Some(1),
+        blocked_reason: None,
+        standing_intent: None,
+        intent_id: None,
+        intent_age_ms: None,
+        restart_pending: false,
+        start_state: Some("queued".to_owned()),
+        start_attempt: Some(1),
+        start_abort_reason: None,
+        seated_count: Some(2),
+        placements: Vec::new(),
+        funding_commands: Vec::new(),
+        end_cause: None,
+    });
 }
 
 /// A stand-in account for a person who is not signed up (a pending room-code request).

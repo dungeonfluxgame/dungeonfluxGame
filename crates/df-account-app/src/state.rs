@@ -21,7 +21,7 @@ pub use integration_flow::{
 pub use admin_flow::{
     AccountScreen, ActionTarget, AdminScreen, AuditScreen, CreditGrantForm, ReasonAction,
     RecordsScreen, RefundForm, ReverseForm, RowsScreen, SearchScreen, StaffActionForm,
-    StaffActionKind,
+    StaffActionKind, TableActionForm, TableDetailScreen, TablesScreen,
 };
 pub use auth_flow::{ForgotForm, ResetForm, SignInForm, SignUpForm, VerifyConfirm, VerifyPending};
 pub use campaign_flow::{
@@ -195,6 +195,12 @@ pub enum Intent {
     LauncherOpened(String),
     /// The footer's language picker: the same choice as `?lang=`, kept for the browser session.
     ChooseLanguage(crate::copy::Lang),
+    /// Filter live tables by health (`None` shows every health).
+    ChooseTableHealth(Option<crate::wire::TableHealth>),
+    /// Refresh the live tables list or detail now.
+    RefreshTables,
+    /// Open a staff action confirm step on a live table.
+    OpenTableAction(crate::wire::TableAction),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -234,6 +240,10 @@ pub enum Form {
     StaffSecondStep,
     /// The game launcher's settings (campaign settings and launcher settings, saved together).
     LauncherSettings,
+    /// Live tables search/filter form.
+    TableSearch,
+    /// Live table staff action confirm form (Restart, Stop now, Close).
+    TableAction,
 }
 
 /// Every editable field. The DOM carries `name()`; nothing else identifies a field.
@@ -306,9 +316,13 @@ pub enum Field {
     Veils,
     /// The staff two-step code (second step and set-up).
     StaffCode,
+    /// Search live tables by exact session id, campaign, or host.
+    TableSearch,
+    /// Reason for a staff action on a live table.
+    TableActionReason,
 }
 
-const FIELDS: [Field; 63] = [
+const FIELDS: [Field; 65] = [
     Field::Email,
     Field::Password,
     Field::Confirmation,
@@ -372,6 +386,8 @@ const FIELDS: [Field; 63] = [
     Field::Lines,
     Field::Veils,
     Field::StaffCode,
+    Field::TableSearch,
+    Field::TableActionReason,
 ];
 
 impl Field {
@@ -440,6 +456,8 @@ impl Field {
             Self::Lines => "lines",
             Self::Veils => "veils",
             Self::StaffCode => "staff-code",
+            Self::TableSearch => "table-search",
+            Self::TableActionReason => "table-action-reason",
             Self::Integration(field) => field.name(),
         }
     }
@@ -920,6 +938,7 @@ impl Model {
             | Form::CodeLookup => self.submit_customer(form),
             Form::LauncherSettings => self.submit_launcher(form),
             Form::StaffConfirm | Form::StaffSecondStep => self.submit_staff(form),
+            Form::TableSearch | Form::TableAction => self.submit_admin(form),
         };
         if effects.is_empty() && self.has_refused_form() {
             effects.push(Effect::Focus(FocusTarget::ErrorSummary));
@@ -1058,7 +1077,9 @@ impl Model {
             | Reply::Reconciliation(_)
             | Reply::Providers(_)
             | Reply::ReviewQueue(_)
-            | Reply::Audit(_)) => self.admin_reply(reply),
+            | Reply::Audit(_)
+            | Reply::AdminTables(_)
+            | Reply::AdminTable(_)) => self.admin_reply(reply),
             reply => self.customer_reply(reply),
         }
     }
@@ -1297,6 +1318,8 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
         Reply::JoinPreview(result) => of(result),
         Reply::Joined(result) => of(result),
         Reply::CodeRequested(result) => of(result),
+        Reply::AdminTables(result) => of(result),
+        Reply::AdminTable(result) => of(result),
     }
 }
 

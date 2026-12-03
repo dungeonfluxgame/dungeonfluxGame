@@ -1,7 +1,11 @@
 //! Native account API adapters; missing owner contracts refuse without changing state.
 
-use df_account_app::wire::{ActionOutcome, ReviewDecision, ReviewItem};
+use df_account_app::wire::{
+    ActionOutcome, ReviewDecision, ReviewItem, TableAction, TableDetailView, TableHealth,
+    TableListView,
+};
 use df_portal::app_api::ports::*;
+use df_types::SessionId;
 
 pub(crate) struct Refusing;
 
@@ -18,6 +22,31 @@ impl ReviewQueue for Refusing {
         _decision: ReviewDecision,
     ) -> PortResult<ActionOutcome> {
         unavailable("O2")
+    }
+}
+
+// Hosted live-tables adapter answers Unavailable until A1 opens the placement directory
+// (`planning/live-tables.md` sections 2.6 and 3).
+impl OperatorTables for Refusing {
+    async fn list(
+        &self,
+        _health: Option<TableHealth>,
+        _query: Option<&str>,
+    ) -> PortResult<TableListView> {
+        unavailable("A1")
+    }
+
+    async fn detail(&self, _session: SessionId) -> PortResult<TableDetailView> {
+        unavailable("A1")
+    }
+
+    async fn act(
+        &self,
+        _act: OperatorAct,
+        _session: SessionId,
+        _action: TableAction,
+    ) -> PortResult<ActionOutcome> {
+        unavailable("A1")
     }
 }
 
@@ -40,6 +69,7 @@ impl Ports for HostedPorts {
     type Assets = crate::account_records::Assets;
     type Extras = crate::account_records::Extras;
     type Placement = crate::table_placement_stub::HostedPlacement;
+    type OperatorTables = Refusing;
     fn finance(&self) -> &Self::Finance {
         &self.finance
     }
@@ -63,6 +93,9 @@ impl Ports for HostedPorts {
     }
     fn placement(&self) -> &Self::Placement {
         &self.placement
+    }
+    fn operator_tables(&self) -> &Self::OperatorTables {
+        &self.unavailable
     }
 }
 

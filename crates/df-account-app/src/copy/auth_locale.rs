@@ -157,10 +157,22 @@ const fn words(text: AuthText) -> [&'static str; 4] {
             "Adresse e-mail",
         ],
         EmailHintSignUp => [
-            "We send a link here to verify it.",
-            "Enviamos un enlace aquí para verificarlo.",
-            "Wir senden dir dorthin einen Link zur Bestätigung.",
-            "Nous y envoyons un lien pour la vérifier.",
+            concat!(
+                "We send a link here to verify it. ",
+                "Opening the link asks you to confirm your password to finish setup."
+            ),
+            concat!(
+                "Enviamos un enlace aquí para verificarlo. ",
+                "Al abrirlo te pedirá confirmar tu contraseña para terminar."
+            ),
+            concat!(
+                "Wir senden dir dorthin einen Bestätigungslink. ",
+                "Beim Öffnen bestätigst du dein Passwort zum Abschluss."
+            ),
+            concat!(
+                "Nous y envoyons un lien de vérification. ",
+                "Son ouverture vous demandera de confirmer votre mot de passe."
+            ),
         ],
         PasswordLabel => ["Password", "Contraseña", "Passwort", "Mot de passe"],
         PasswordHint => [
@@ -347,10 +359,16 @@ const fn words(text: AuthText) -> [&'static str; 4] {
             "Vérifiez votre e-mail",
         ],
         VerifyLede => [
-            "Set a password so only the person who owns this email controls the account.",
-            "Elige una contraseña para que solo la persona dueña de este correo controle la cuenta.",
-            "Lege ein Passwort fest, damit nur die Person, der diese E-Mail-Adresse gehört, das Konto steuert.",
-            "Choisissez un mot de passe pour que seule la personne propriétaire de cet e-mail contrôle le compte.",
+            "Confirm your password to finish verifying this email and activate your account.",
+            "Confirma tu contraseña para terminar de verificar este correo y activar tu cuenta.",
+            concat!(
+                "Bestätige dein Passwort, um diese E-Mail-Adresse abzuschließen ",
+                "und dein Konto zu aktivieren."
+            ),
+            concat!(
+                "Confirmez votre mot de passe pour terminer la vérification ",
+                "de cet e-mail et activer votre compte."
+            ),
         ],
         NewPassword => [
             "New password",

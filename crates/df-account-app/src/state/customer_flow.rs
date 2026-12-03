@@ -1176,7 +1176,7 @@ impl Model {
                 let needs_choice = offers.methods.len() > 1
                     && form.method.is_none()
                     && form.locked_cents.is_none();
-                if offers.methods.is_empty() || needs_choice {
+                if (offers.methods.is_empty() && form.locked_cents.is_none()) || needs_choice {
                     form.submit = Submit::Refused(ApiError::refused(Refusal::MethodNotChosen));
                     return Vec::new();
                 }
@@ -1506,11 +1506,20 @@ impl Model {
             }
             (Reply::CreditOffers(result), Screen::AddCredit(form)) => {
                 form.offers = Remote::from_result(result);
-                // Offered one way to pay, there is nothing to choose.
-                if let Some(offers) = form.offers.ready()
-                    && let [only] = offers.methods.as_slice()
-                {
-                    form.method = Some(only.id.clone());
+                if let Some(offers) = form.offers.ready() {
+                    // Drop a previously selected method that is no longer offered (unless a
+                    // saved checkout is locked for replay).
+                    if form.locked_cents.is_none()
+                        && form.method.as_deref().is_some_and(|selected| {
+                            !offers.methods.iter().any(|offered| offered.id == selected)
+                        })
+                    {
+                        form.method = None;
+                    }
+                    // Offered one way to pay, there is nothing to choose.
+                    if let [only] = offers.methods.as_slice() {
+                        form.method = Some(only.id.clone());
+                    }
                 }
                 Vec::new()
             }

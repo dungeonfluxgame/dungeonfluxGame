@@ -15,7 +15,8 @@ use df_account_app::{
         ErrorCode, GoodwillCreditRequest, HolderCheck, MAXIMUM_REASON_CHARS, OperatorCapability,
         ProviderRow, ReasonRequest, ReconciliationView, RefundRequest, Refusal, ResendLink,
         ReviewDecision, ReviewDecisionRequest, ReviewItem, SignInMethod, Standing,
-        SuspensionRecordLookup, SuspensionRecordView, SuspensionView,
+        SuspensionRecordLookup, SuspensionRecordView, SuspensionView, TableAction,
+        TableActionRequest, TableDetailView, TableHealth, TableListView,
     },
 };
 use df_customer::operator_contract::{
@@ -36,7 +37,8 @@ use super::{
     ids,
     ports::{
         AccountExtrasPort, AccountReviewSearch, ActionAdmission, AssetsPort, AuditEntry,
-        CampaignDirectory, FinancePort, OperatorAct, OperatorDirectory, Ports, ReviewQueue,
+        CampaignDirectory, FinancePort, OperatorAct, OperatorDirectory, OperatorTables, Ports,
+        ReviewQueue,
     },
     state::AppApiState,
 };
@@ -1774,4 +1776,110 @@ pub(super) async fn erase_suspension_record<S: AccountStore, M: EmailSender, P: 
         .staff_erase_suspension_record(&address, operator.account)
         .await?;
     Ok(view)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TablesQuery {
+    #[serde(default)]
+    health: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+pub(super) async fn tables<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SignedIn(caller): SignedIn,
+    query: Result<Query<TablesQuery>, QueryRejection>,
+) -> ApiResult<TableListView> {
+    let _operator = operator(&state, &caller, OperatorCapability::TableInspect).await?;
+    let Query(query) = query.map_err(|_| ApiFailure::of(ErrorCode::Invalid))?;
+    let health = match query
+        .health
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(value) => {
+            Some(TableHealth::from_query(value).ok_or_else(|| ApiFailure::of(ErrorCode::Invalid))?)
+        }
+    };
+    let view = state
+        .ports
+        .operator_tables()
+        .list(health, query.q.as_deref())
+        .await?;
+    reply(view)
+}
+
+pub(super) async fn table_detail<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SignedIn(caller): SignedIn,
+    Path(session_id): Path<String>,
+) -> ApiResult<TableDetailView> {
+    let _operator = operator(&state, &caller, OperatorCapability::TableInspect).await?;
+    let session = ids::session(&session_id)?;
+    let view = state.ports.operator_tables().detail(session).await?;
+    reply(view)
+}
+
+async fn run_table_action<S: AccountStore, M: EmailSender, P: Ports>(
+    state: &AppApiState<S, M, P>,
+    caller: Authenticated,
+    session_id: String,
+    action: TableAction,
+    body: TableActionRequest,
+) -> ApiResult<AdminActionView> {
+    let operator = operator(state, &caller, OperatorCapability::TableControl).await?;
+    let reason = reason_of(&body.reason)?;
+    let operation = ids::operation(&body.operation)?;
+    let session = ids::session(&session_id)?;
+    let outcome = state
+        .ports
+        .operator_tables()
+        .act(act_of(&operator, &reason, operation), session, action)
+        .await?;
+    let audit_action = match action {
+        TableAction::Restart => AuditAction::TableRestarted,
+        TableAction::Stop => AuditAction::TableStopped,
+        TableAction::Close => AuditAction::TableClosed,
+    };
+    audited(
+        state,
+        &operator,
+        audit_action,
+        OperatorAuditTarget::RuntimeSession(session),
+        reason,
+        operation,
+        outcome,
+    )
+    .await
+}
+
+pub(super) async fn restart_table<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(session_id): Path<String>,
+    ApiBody(body): ApiBody<TableActionRequest>,
+) -> ApiResult<AdminActionView> {
+    run_table_action(&state, caller, session_id, TableAction::Restart, body).await
+}
+
+pub(super) async fn stop_table<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(session_id): Path<String>,
+    ApiBody(body): ApiBody<TableActionRequest>,
+) -> ApiResult<AdminActionView> {
+    run_table_action(&state, caller, session_id, TableAction::Stop, body).await
+}
+
+pub(super) async fn close_table<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SessionPost(caller): SessionPost,
+    Path(session_id): Path<String>,
+    ApiBody(body): ApiBody<TableActionRequest>,
+) -> ApiResult<AdminActionView> {
+    run_table_action(&state, caller, session_id, TableAction::Close, body).await
 }

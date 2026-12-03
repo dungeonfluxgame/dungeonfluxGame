@@ -2072,3 +2072,43 @@ fn a_very_wide_range_costs_the_same_few_offset_reads_as_a_short_one() {
     assert_eq!(week.len(), 1);
     assert!(reads.get() < 1_000);
 }
+
+#[test]
+fn resumed_checkout_can_replay_even_after_offers_close() {
+    let mut model = booted(Route::AddCredit, signed_in(true));
+    let mut closed_offers = offers();
+    closed_offers.methods.clear();
+    deliver(&mut model, Reply::CreditOffers(Ok(closed_offers)));
+    let mut saved = pending_attempt("op-saved", 2_000);
+    saved.method = Some("stripe".to_owned());
+    model.update(Msg::Recalled(Some(saved)));
+    let effects = submit(&mut model, Form::Credit);
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Api {
+                call: ApiCall::CreateCheckout(req),
+                ..
+            } if req.operation == "op-saved" && req.amount_cents == 2_000
+        )),
+        "expected saved checkout to replay when offers are empty, got {effects:?}"
+    );
+}
+
+#[test]
+fn stale_selected_method_is_cleared_when_offers_drop_it() {
+    let mut model = booted(Route::AddCredit, signed_in(true));
+    let two_methods = CreditOffers {
+        methods: vec![method("stripe", "Card"), method("paypal", "PayPal")],
+        ..offers()
+    };
+    deliver(&mut model, Reply::CreditOffers(Ok(two_methods)));
+    click(&mut model, Intent::ChooseMethod("paypal".to_owned()));
+    let mut closed = offers();
+    closed.methods.clear();
+    deliver(&mut model, Reply::CreditOffers(Ok(closed)));
+    let Screen::AddCredit(form) = &model.screen else {
+        panic!("expected AddCredit screen");
+    };
+    assert_eq!(form.method, None);
+}

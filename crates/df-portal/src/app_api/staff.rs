@@ -121,6 +121,8 @@ pub fn console_capabilities(capabilities: &OperatorCapabilities) -> Vec<ConsoleC
             OperatorCapability::ActionReverse => Some(ConsoleCapability::ActionReverse),
             OperatorCapability::LinkResend => Some(ConsoleCapability::LinkResend),
             OperatorCapability::ChildDeletion => Some(ConsoleCapability::ChildDeletion),
+            OperatorCapability::TableInspect => Some(ConsoleCapability::TableInspect),
+            OperatorCapability::TableControl => Some(ConsoleCapability::TableControl),
             OperatorCapability::SessionInspect
             | OperatorCapability::SupportTriage
             | OperatorCapability::SupportContent => None,
@@ -270,6 +272,9 @@ pub const fn audit_action_code(action: AuditAction) -> OperatorAuditAction {
         AuditAction::StaffRevoked => OperatorAuditAction::Revoke,
         AuditAction::StaffEnrolment => OperatorAuditAction::ConfirmEnrolment,
         AuditAction::StaffSecondStep => OperatorAuditAction::VerifyMfa,
+        AuditAction::TableRestarted => OperatorAuditAction::TableRestarted,
+        AuditAction::TableStopped => OperatorAuditAction::TableStopped,
+        AuditAction::TableClosed => OperatorAuditAction::TableClosed,
         AuditAction::Other => OperatorAuditAction::InspectAudit,
     }
 }
@@ -305,6 +310,9 @@ pub const fn console_audit_action(action: OperatorAuditAction) -> AuditAction {
         OperatorAuditAction::ReviewRejected => AuditAction::ReviewRejected,
         OperatorAuditAction::AssetHeld => AuditAction::AssetHeld,
         OperatorAuditAction::AssetReleased => AuditAction::AssetReleased,
+        OperatorAuditAction::TableRestarted => AuditAction::TableRestarted,
+        OperatorAuditAction::TableStopped => AuditAction::TableStopped,
+        OperatorAuditAction::TableClosed => AuditAction::TableClosed,
         OperatorAuditAction::InspectSession
         | OperatorAuditAction::TriageSupport
         | OperatorAuditAction::ReadSupport

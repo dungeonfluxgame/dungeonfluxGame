@@ -10,6 +10,7 @@ mod clock;
 mod parts;
 mod queues;
 mod records;
+mod tables;
 
 use self::parts::{
     Column, can, column, data_table, empty, exact_dollars, last_result, number_column,
@@ -66,6 +67,7 @@ fn required_capability(screen: &AdminScreen) -> OperatorCapability {
         | AdminScreen::Staff(_) => OperatorCapability::SupportInspect,
         AdminScreen::Records(_) => OperatorCapability::AccountRestriction,
         AdminScreen::Audit(_) => OperatorCapability::AuditInspect,
+        AdminScreen::Tables(_) | AdminScreen::Table(_) => OperatorCapability::TableInspect,
     }
 }
 
@@ -84,15 +86,22 @@ fn area(screen: &AdminScreen, operator: &OperatorView, model: &Model) -> Node {
         AdminScreen::Audit(audit) => audit_screen(audit, offset),
         AdminScreen::Staff(view) => staff_screen(view, offset),
         AdminScreen::Records(screen) => records::page(screen, operator, offset),
+        AdminScreen::Tables(screen) => tables::list(screen, offset),
+        AdminScreen::Table(screen) => tables::detail(screen, operator, offset),
     }
 }
 
 /// The sub-navigation entries, each with the capability that shows it.
-const AREAS: [(&str, AdminRoute, OperatorCapability); 9] = [
+const AREAS: [(&str, AdminRoute, OperatorCapability); 10] = [
     (
         "Summary",
         AdminRoute::Summary,
         OperatorCapability::SupportInspect,
+    ),
+    (
+        "Live tables",
+        AdminRoute::Tables,
+        OperatorCapability::TableInspect,
     ),
     (
         "Accounts",
@@ -139,6 +148,7 @@ const AREAS: [(&str, AdminRoute, OperatorCapability); 9] = [
 fn current_area(screen: &AdminScreen) -> AdminRoute {
     match screen {
         AdminScreen::Summary(_) => AdminRoute::Summary,
+        AdminScreen::Tables(_) | AdminScreen::Table(_) => AdminRoute::Tables,
         AdminScreen::Accounts(_) | AdminScreen::Account(_) => AdminRoute::Accounts,
         AdminScreen::Disputes(_) => AdminRoute::Disputes,
         AdminScreen::Reconciliation(_) => AdminRoute::Reconciliation,
@@ -216,6 +226,12 @@ fn ledger_item(label: &str, value: String) -> Node {
 
 fn summary_body(summary: &AdminSummary, operator: &OperatorView) -> Node {
     let areas = [
+        (
+            AdminRoute::Tables,
+            "Live tables",
+            OperatorCapability::TableInspect,
+            "Fleet health, running tables, and staff recovery actions".to_owned(),
+        ),
         (
             AdminRoute::Disputes,
             "Disputes",

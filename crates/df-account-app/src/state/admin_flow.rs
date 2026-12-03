@@ -18,7 +18,8 @@ use crate::{
         AdminUnsuspendRequest, ApiError, AuditAction, AuditRow, DisputeRow, GoodwillCreditRequest,
         HolderCheck, MAXIMUM_REASON_CHARS, ProviderRow, ReasonRequest, ReconciliationView,
         RefundRequest, Refusal, ResendLink, ReviewDecision, ReviewDecisionRequest, ReviewItem,
-        SuspensionRecordView,
+        SuspensionRecordView, TableAction, TableActionRequest, TableDetailView, TableHealth,
+        TableListView,
     },
 };
 
@@ -40,6 +41,34 @@ pub enum AdminScreen {
     Staff(Remote<crate::wire::StaffView>),
     /// Suspension records by address (`planning/admin-controls.md` section 7): dates only.
     Records(RecordsScreen),
+    /// Live game tables list (`planning/live-tables.md` phase D).
+    Tables(TablesScreen),
+    /// One live game table's diagnostic detail and staff actions.
+    Table(TableDetailScreen),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TablesScreen {
+    pub list: Remote<TableListView>,
+    pub health: Option<TableHealth>,
+    pub query: String,
+    pub refresh_failed: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TableActionForm {
+    pub action: TableAction,
+    pub reason: String,
+    pub operation: Remote<String>,
+    pub submit: Submit,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TableDetailScreen {
+    pub session_id: String,
+    pub detail: Remote<TableDetailView>,
+    pub action: Option<TableActionForm>,
+    pub last: Option<AdminActionView>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -259,6 +288,11 @@ impl AdminScreen {
             (Self::Disputes(screen), _) => set_action_operation(&mut screen.action, operation),
             (Self::Providers(screen), _) => set_action_operation(&mut screen.action, operation),
             (Self::Review(screen), _) => set_action_operation(&mut screen.action, operation),
+            (Self::Table(screen), OperationSlot::Primary) => {
+                if let Some(form) = screen.action.as_mut() {
+                    form.operation = operation;
+                }
+            }
             _ => {}
         }
     }
@@ -370,6 +404,27 @@ impl Model {
                 }),
                 None,
             ),
+            AdminRoute::Tables => (
+                AdminScreen::Tables(TablesScreen {
+                    list: Remote::Loading,
+                    health: None,
+                    query: String::new(),
+                    refresh_failed: false,
+                }),
+                Some(ApiCall::AdminTables {
+                    health: None,
+                    query: None,
+                }),
+            ),
+            AdminRoute::Table { session_id } => (
+                AdminScreen::Table(TableDetailScreen {
+                    session_id: session_id.clone(),
+                    detail: Remote::Loading,
+                    action: None,
+                    last: None,
+                }),
+                Some(ApiCall::AdminTable { session_id }),
+            ),
         };
         let is_account = matches!(screen, AdminScreen::Account(_));
         let is_records = matches!(screen, AdminScreen::Records(_));
@@ -437,6 +492,43 @@ impl Model {
             }
             (Intent::CancelEdit, AdminScreen::Account(screen)) => {
                 screen.staff_action = None;
+                Vec::new()
+            }
+            (Intent::ChooseTableHealth(health), AdminScreen::Tables(screen)) => {
+                screen.health = health;
+                screen.refresh_failed = false;
+                let query = screen.query.trim().to_owned();
+                vec![self.api(ApiCall::AdminTables {
+                    health,
+                    query: (!query.is_empty()).then_some(query),
+                })]
+            }
+            (Intent::RefreshTables, AdminScreen::Tables(screen)) => {
+                let health = screen.health;
+                let query = screen.query.trim().to_owned();
+                vec![self.api(ApiCall::AdminTables {
+                    health,
+                    query: (!query.is_empty()).then_some(query),
+                })]
+            }
+            (Intent::RefreshTables, AdminScreen::Table(screen)) => {
+                let session_id = screen.session_id.clone();
+                vec![self.api(ApiCall::AdminTable { session_id })]
+            }
+            (Intent::OpenTableAction(action), AdminScreen::Table(screen)) => {
+                screen.action = Some(TableActionForm {
+                    action,
+                    reason: String::new(),
+                    operation: Remote::Loading,
+                    submit: Submit::Idle,
+                });
+                vec![
+                    self.issue_operation(OperationSlot::Primary),
+                    Effect::Focus(FocusTarget::Dialog),
+                ]
+            }
+            (Intent::CancelEdit, AdminScreen::Table(screen)) => {
+                screen.action = None;
                 Vec::new()
             }
             (Intent::OpenReverse(audit_id), AdminScreen::Audit(screen)) => {
@@ -532,6 +624,13 @@ impl Model {
                 Some(form) => &mut form.code,
                 None => return,
             },
+            (AdminScreen::Tables(screen), Field::TableSearch) => &mut screen.query,
+            (AdminScreen::Table(screen), Field::TableActionReason) => {
+                match screen.action.as_mut() {
+                    Some(form) => &mut form.reason,
+                    None => return,
+                }
+            }
             (screen, Field::ActionReason) => match screen.action_mut() {
                 Some(action) => &mut action.reason,
                 None => return,
@@ -801,6 +900,39 @@ impl Model {
                     operation,
                 })
             }
+            (AdminScreen::Tables(screen), Form::TableSearch) => {
+                screen.refresh_failed = false;
+                let query = screen.query.trim().to_owned();
+                ApiCall::AdminTables {
+                    health: screen.health,
+                    query: (!query.is_empty()).then_some(query),
+                }
+            }
+            (AdminScreen::Table(screen), Form::TableAction) => {
+                let Some(form) = screen.action.as_mut() else {
+                    return Vec::new();
+                };
+                if form.submit.is_sending() {
+                    return Vec::new();
+                }
+                if let Some(refusal) = reason_refusal(&form.reason) {
+                    form.submit = Submit::Refused(ApiError::refused(refusal));
+                    return Vec::new();
+                }
+                let Some(operation) = form.operation.ready().cloned() else {
+                    return Vec::new();
+                };
+                form.submit = Submit::Sending;
+                ApiCall::AdminTableAction {
+                    session_id: screen.session_id.clone(),
+                    action: form.action,
+                    request: TableActionRequest {
+                        reason: form.reason.trim().to_owned(),
+                        operation,
+                        code: None,
+                    },
+                }
+            }
             (screen, Form::Action) => {
                 let Some(action) = screen.action_mut() else {
                     return Vec::new();
@@ -998,6 +1130,26 @@ impl Model {
                     vec![Effect::Focus(FocusTarget::ErrorSummary)]
                 }
             },
+            (Reply::AdminAction(result), AdminScreen::Table(screen)) => match result {
+                Ok(view) => {
+                    screen.action = None;
+                    screen.last = Some(view);
+                    let session_id = screen.session_id.clone();
+                    vec![
+                        Effect::Api {
+                            generation,
+                            call: ApiCall::AdminTable { session_id },
+                        },
+                        Effect::Focus(FocusTarget::Heading),
+                    ]
+                }
+                Err(error) => {
+                    if let Some(form) = screen.action.as_mut() {
+                        form.submit = Submit::Refused(error);
+                    }
+                    vec![Effect::Focus(FocusTarget::ErrorSummary)]
+                }
+            },
             (Reply::AdminAction(result), screen) => {
                 let reload = match screen {
                     AdminScreen::Disputes(_) => ApiCall::Disputes,
@@ -1047,6 +1199,25 @@ impl Model {
             }
             (Reply::Audit(result), AdminScreen::Audit(screen)) => {
                 screen.rows = Remote::from_result(result);
+                Vec::new()
+            }
+            (Reply::AdminTables(result), AdminScreen::Tables(screen)) => match result {
+                Ok(view) => {
+                    screen.list = Remote::Ready(view);
+                    screen.refresh_failed = false;
+                    Vec::new()
+                }
+                Err(error) => {
+                    if screen.list.ready().is_some() {
+                        screen.refresh_failed = true;
+                    } else {
+                        screen.list = Remote::Failed(error);
+                    }
+                    Vec::new()
+                }
+            },
+            (Reply::AdminTable(result), AdminScreen::Table(screen)) => {
+                screen.detail = Remote::from_result(result);
                 Vec::new()
             }
             _ => Vec::new(),

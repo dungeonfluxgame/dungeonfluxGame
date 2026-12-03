@@ -225,6 +225,23 @@ fn admin_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiSta
             post(admin::decide_review::<S, M, P>),
         )
         .route("/app/api/admin/audit", get(admin::audit::<S, M, P>))
+        .route("/app/api/admin/tables", get(admin::tables::<S, M, P>))
+        .route(
+            "/app/api/admin/tables/{session_id}",
+            get(admin::table_detail::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/tables/{session_id}/restart",
+            post(admin::restart_table::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/tables/{session_id}/stop",
+            post(admin::stop_table::<S, M, P>),
+        )
+        .route(
+            "/app/api/admin/tables/{session_id}/close",
+            post(admin::close_table::<S, M, P>),
+        )
 }
 
 fn campaign_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiState<S, M, P>> {
