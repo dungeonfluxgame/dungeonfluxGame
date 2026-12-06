@@ -183,6 +183,8 @@ pub enum SeatEvent {
     MakeHero,
     ViewLoaded(SeatView),
     IntentAnswered(SeatIntentReply),
+    /// The host's Settings choice was taken: its settings show on the host menu, or hide again.
+    ShowSettings(bool),
 }
 
 /// What the page asks the host for in the current state.
@@ -205,6 +207,11 @@ pub struct SeatMachine {
     friends: Vec<FriendCard>,
     /// The host's sentence for the last refusal of the screen shown (a name it refused, say).
     problem: Option<String>,
+    /// The seat's view while the seat is at the table but has no hero to play yet (choosing one):
+    /// the host's menu is drawn from it.
+    table: Option<Box<SeatView>>,
+    /// Whether the host menu shows the host's settings.
+    settings: bool,
 }
 
 impl Default for SeatMachine {
@@ -216,6 +223,8 @@ impl Default for SeatMachine {
             returning: None,
             friends: Vec::new(),
             problem: None,
+            table: None,
+            settings: false,
         }
     }
 }
@@ -241,12 +250,23 @@ impl SeatMachine {
         self.problem.as_deref()
     }
 
+    /// The seat's view while it chooses a hero (`SeatPoll::SeatView`).
+    pub fn table(&self) -> Option<&SeatView> {
+        self.table.as_deref()
+    }
+
+    /// Whether the host menu shows the host's settings.
+    pub fn settings(&self) -> bool {
+        self.settings
+    }
+
     /// What the page asks the host for now, if anything.
     pub fn poll(&self) -> Option<SeatPoll> {
         match self.state() {
             SeatState::Room => Some(SeatPoll::Room),
             SeatState::AwaitingApproval { .. } => Some(SeatPoll::JoinStatus),
             SeatState::ChooseHero { heroes: None, .. } => Some(SeatPoll::Heroes),
+            SeatState::ChooseHero { .. } => Some(SeatPoll::SeatView),
             SeatState::Seated { .. } => Some(SeatPoll::SeatView),
             _ => None,
         }
@@ -254,6 +274,7 @@ impl SeatMachine {
 
     fn go(&mut self, state: SeatState) -> bool {
         self.problem = None;
+        self.table = None;
         self.state = state;
         true
     }
@@ -304,6 +325,14 @@ impl SeatMachine {
             (SeatState::Seated { mut seat, .. }, SeatEvent::MakeHero) => {
                 seat.hero_locked = false;
                 self.go(SeatState::Creation { seat })
+            }
+            (SeatState::ChooseHero { .. }, SeatEvent::ViewLoaded(view)) => {
+                self.table = Some(Box::new(view));
+                true
+            }
+            (_, SeatEvent::ShowSettings(shown)) => {
+                self.settings = shown;
+                true
             }
             (SeatState::Seated { seat, .. }, SeatEvent::ViewLoaded(view)) => {
                 self.state = SeatState::Seated {

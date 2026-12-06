@@ -128,6 +128,16 @@ pub enum SeatError {
     /// A runner's seat call with no run token, or another run's, for a seat of the day running now
     /// (or any run token while no day runs): a runner an earlier host left behind.
     NotThisRun,
+    /// A host control (start, room privacy) from a seat that is not the host.
+    NotHost,
+    /// The host key a seat sent is not the table's.
+    HostKeyMismatch,
+    /// Another seat is the host already.
+    HostTaken,
+    /// The host chose Continue and the table has no saved adventure.
+    NothingToContinue,
+    /// Start while the adventure's story is still being written.
+    OpeningNotReady,
 }
 
 impl SeatError {
@@ -174,6 +184,11 @@ impl SeatError {
             Self::InFlight { .. } => SeatErrorKind::InFlight,
             Self::TooManyGuesses { .. } => SeatErrorKind::TooManyGuesses,
             Self::NotThisRun => SeatErrorKind::NotThisRun,
+            Self::NotHost => SeatErrorKind::NotHost,
+            Self::HostKeyMismatch => SeatErrorKind::HostKeyMismatch,
+            Self::HostTaken => SeatErrorKind::HostTaken,
+            Self::NothingToContinue => SeatErrorKind::NothingToContinue,
+            Self::OpeningNotReady => SeatErrorKind::OpeningNotReady,
         }
     }
 
@@ -279,6 +294,11 @@ impl fmt::Display for SeatError {
             Self::NotThisRun => {
                 formatter.write_str("this runner is not the table's current run; stop it")
             }
+            Self::NotHost => formatter.write_str("only the host can do that"),
+            Self::HostKeyMismatch => formatter.write_str("that is not this table's host key"),
+            Self::HostTaken => formatter.write_str("another seat is the host"),
+            Self::NothingToContinue => formatter.write_str("there is no saved adventure"),
+            Self::OpeningNotReady => formatter.write_str("the story is still being written"),
         }
     }
 }
@@ -303,7 +323,7 @@ impl RouteError for SeatError {
             | Self::UnknownSeat { .. }
             | Self::UnknownClue { .. }
             | Self::NotHere { .. } => StatusCode::NOT_FOUND,
-            Self::CodeMismatch => StatusCode::FORBIDDEN,
+            Self::CodeMismatch | Self::NotHost | Self::HostKeyMismatch => StatusCode::FORBIDDEN,
             Self::TooManyGuesses { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::NotReady { .. } => StatusCode::NOT_IMPLEMENTED,
             Self::AccountsNotAvailable => StatusCode::NOT_IMPLEMENTED,
@@ -323,6 +343,9 @@ impl RouteError for SeatError {
             | Self::NoParty
             | Self::PartyNotReady { .. }
             | Self::InFlight { .. }
+            | Self::HostTaken
+            | Self::NothingToContinue
+            | Self::OpeningNotReady
             | Self::NotThisRun => StatusCode::CONFLICT,
             Self::TableClosed => StatusCode::SERVICE_UNAVAILABLE,
             Self::Storage { .. } => StatusCode::INTERNAL_SERVER_ERROR,
@@ -700,6 +723,9 @@ pub struct PendingLine {
 pub struct PlayersReport {
     /// The room code a new phone carries now (shown on the TV lobby).
     pub room_code: String,
+    /// The host link: the join link plus the host key. For the developer's terminal and the
+    /// loopback host page only; never on the TV, never in a log.
+    pub host_link: String,
     pub seats: Vec<SeatLine>,
     pub friends: Vec<FriendCard>,
     pub pending: Vec<PendingLine>,

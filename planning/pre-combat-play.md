@@ -198,6 +198,16 @@ them; each names the principle it follows.
   "core now, polish later" (5); the owner can override it.
 - Start is a host (or acting host) control: only the host or a controller the host delegated starts the
   game, as #1849 already states; other seats see who can start (2).
+- Host controls (2026-12-06): on a local table the host is the seat whose phone came in with the host
+  link (the room link plus a host key); the link is shown only on the loopback host page and in the
+  `players` report, never on the TV. Start, room privacy and every host choice from another seat are
+  refused `not_host`. A host claim opens nothing: the TV stays on the home screen until the host chooses.
+  The host menu (Continue, New adventure, Join session, Characters, Settings) moves the TV focus, and
+  the lobby opens when the host picks New adventure or Join session; the lobby has a Back to home
+  screen button until the game starts. New adventure is Free roam or Story. Story is the predefined
+  "The Bell Before Dusk", one of two rolled plots (a setting, a tone and a trouble drawn from content
+  lists) or a custom plot the host writes; the lobby shows the story's title and hook, and Start waits
+  until the story is written (`opening_not_ready`). Start no longer plots a story.
 - At launch the host's media library is the single resource choke point for generated media; the
   style guide's `Hub` (in `df-rpc-bridge`) takes over when the game moves to the RPC bridge (#1955) (5).
 - A placed but idle table charges nothing; only paid work (text, pictures, voice, music) spends credit

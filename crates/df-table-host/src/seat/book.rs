@@ -777,9 +777,10 @@ impl Books {
     }
 
     /// The books as `players` lists them.
-    pub(crate) fn report(&self, room_code: String) -> PlayersReport {
+    pub(crate) fn report(&self, room_code: String, host_link: String) -> PlayersReport {
         PlayersReport {
             room_code,
+            host_link,
             seats: self
                 .seats
                 .iter()

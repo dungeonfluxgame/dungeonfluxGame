@@ -48,7 +48,10 @@ async fn bind_persona(
             "SEAT persona seat={seat} persona={}",
             persona.as_deref().unwrap_or("-")
         ));
-        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
+        Ok::<_, SeatError>(open.books().report(
+            state.seats().room_code(),
+            crate::seat::room::host_link(&state),
+        ))
     }
     .await;
     reply(result)
@@ -286,14 +289,10 @@ async fn seats_named(state: &AppState, named: &SeatsNamed) -> Result<Vec<u64>, S
 /// `GET path::PLAYERS`.
 async fn players(State(state): State<Arc<AppState>>) -> Response {
     let result = async {
-        Ok::<PlayersReport, SeatError>(
-            state
-                .seats()
-                .open()
-                .await?
-                .books()
-                .report(state.seats().room_code()),
-        )
+        Ok::<PlayersReport, SeatError>(state.seats().open().await?.books().report(
+            state.seats().room_code(),
+            crate::seat::room::host_link(&state),
+        ))
     }
     .await;
     reply(result)
@@ -327,7 +326,10 @@ async fn friend_remove(
         open.books().remove_friend(profile)?;
         open.save(Book::Friends).await?;
         state.record_line(format!("SEAT friend_removed profile={profile}"));
-        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
+        Ok::<_, SeatError>(open.books().report(
+            state.seats().room_code(),
+            crate::seat::room::host_link(&state),
+        ))
     }
     .await;
     reply(result)
@@ -402,7 +404,10 @@ async fn refuse(
         state.record_line(format!(
             "SEAT refused reason=refused_by_host request={request}"
         ));
-        Ok::<_, SeatError>(open.books().report(state.seats().room_code()))
+        Ok::<_, SeatError>(open.books().report(
+            state.seats().room_code(),
+            crate::seat::room::host_link(&state),
+        ))
     }
     .await;
     reply(result)
@@ -453,14 +458,10 @@ async fn seat_remove(
             return Err(SeatError::UnknownSeat { seat });
         }
         leave(&state, None, seat).await?;
-        Ok::<_, SeatError>(
-            state
-                .seats()
-                .open()
-                .await?
-                .books()
-                .report(state.seats().room_code()),
-        )
+        Ok::<_, SeatError>(state.seats().open().await?.books().report(
+            state.seats().room_code(),
+            crate::seat::room::host_link(&state),
+        ))
     }
     .await;
     reply(result)

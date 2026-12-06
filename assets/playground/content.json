@@ -1,3 +1,5 @@
 {
-  "world_bible": "world/bible.json"
+  "world_bible": "world/bible.json",
+  "story_sampler": "stories/the-bell-before-dusk.json",
+  "story_rolls": "stories/rolls.json"
 }

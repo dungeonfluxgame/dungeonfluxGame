@@ -381,6 +381,12 @@ mod screens {
             last_roll: None,
             answered_by: None,
             room_private: false,
+            is_host: true,
+            host_name: Some("Mara".to_owned()),
+            tv_screen: Default::default(),
+            host_step: Default::default(),
+            story_offers: None,
+            story_state: Default::default(),
         }
     }
 
@@ -435,6 +441,39 @@ mod screens {
             .expect("privacy toggle button");
         assert_eq!(private_toggle.label, "Show join code & QR");
         assert_eq!(private_toggle.tap, SeatTap::RoomPrivacy(false));
+    }
+
+    #[test]
+    fn the_lobby_offers_start_and_privacy_to_the_host_and_a_waiting_line_to_the_rest() {
+        let ready_view = |is_host: bool, host_name: Option<&str>| {
+            let mut view = lobby_view(true);
+            for player in &mut view.players {
+                player.ready = true;
+            }
+            view.is_host = is_host;
+            view.can_start = is_host;
+            view.host_name = host_name.map(str::to_owned);
+            view
+        };
+        let taps_of = |view: SeatView| {
+            let mut machine = seated();
+            machine.apply(SeatEvent::ViewLoaded(view));
+            let screen = screen_of(&machine).expect("a lobby screen");
+            let taps: Vec<SeatTap> = screen.buttons.iter().map(|button| button.tap).collect();
+            (taps, screen.lead.unwrap_or_default())
+        };
+        let (host_taps, _) = taps_of(ready_view(true, Some("Mara")));
+        assert!(host_taps.contains(&SeatTap::Act(LobbyStep::Start)));
+        assert!(host_taps.contains(&SeatTap::RoomPrivacy(true)));
+        let (taps, lead) = taps_of(ready_view(false, Some("Mara")));
+        assert!(!taps.contains(&SeatTap::Act(LobbyStep::Start)));
+        assert!(!taps.contains(&SeatTap::RoomPrivacy(true)));
+        assert!(
+            lead.contains("Waiting for Mara to start the game"),
+            "{lead}"
+        );
+        let (_, lead) = taps_of(ready_view(false, None));
+        assert!(lead.contains("Waiting for the host to join"), "{lead}");
     }
 
     #[test]
@@ -642,6 +681,12 @@ mod play {
             last_roll: None,
             answered_by: None,
             room_private: false,
+            is_host: true,
+            host_name: None,
+            tv_screen: Default::default(),
+            host_step: Default::default(),
+            story_offers: None,
+            story_state: Default::default(),
         }
     }
 
@@ -890,6 +935,12 @@ mod hero_header {
             last_roll: None,
             answered_by: None,
             room_private: false,
+            is_host: true,
+            host_name: None,
+            tv_screen: Default::default(),
+            host_step: Default::default(),
+            story_offers: None,
+            story_state: Default::default(),
         }
     }
 

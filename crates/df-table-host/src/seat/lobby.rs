@@ -24,7 +24,7 @@ use df_playground::lobby::model::{
 };
 use df_playground::overlay::Edit;
 use df_playground::scene::{ImageSlot, SceneChange};
-use df_playground::seat::wire::TablePlayer;
+use df_playground::seat::wire::{TablePlayer, TvScreen};
 
 use super::table;
 use crate::dev_http::RouteError;
@@ -37,6 +37,9 @@ use crate::tempo::LobbySignal;
 /// The fixture the TV shows behind the lobby: the clean one a day's runner starts from (no
 /// figures, caption, card, party or title).
 pub(crate) const LOBBY_FIXTURE: &str = "painters_day";
+/// The fixture of the TV's home screen: the landing the table boots to, and the one the host's
+/// Home choice brings back.
+pub(crate) const HOME_FIXTURE: &str = "ui_home.json";
 /// The lobby's picture when the adventure has none.
 pub(crate) const LOBBY_PLATE: &str = "tv-lobby-hall.png";
 /// The lobby's tempo music table in the playground assets directory.
@@ -55,6 +58,7 @@ const NOT_READY_WORD: &str = "Not ready";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LobbyLook {
     pub(crate) title: Option<String>,
+    pub(crate) subtitle: Option<String>,
     pub(crate) picture: Option<String>,
 }
 
@@ -136,6 +140,9 @@ pub(crate) struct LobbyShown {
     pub(crate) look: LobbyLook,
     last: Option<LobbyScreen>,
     mood: Option<LobbyMood>,
+    /// Whether the TV shows the home screen the host chooses from (`show_home`): the lobby is not
+    /// put up behind it, and `open` takes it down.
+    home_up: bool,
 }
 
 impl LobbyShown {
@@ -153,6 +160,8 @@ pub(crate) struct SeatFacts {
     pub(crate) seat: u64,
     pub(crate) player: TablePlayer,
     pub(crate) locked: bool,
+    /// Whether the seat is the host (`SeatDesk::host_seat`): its card wears the crown.
+    pub(crate) host: bool,
 }
 
 /// Formats a lowercase slug like `"fighter"` or `"wild-magic"` for display on the TV lobby card.
@@ -185,7 +194,7 @@ fn seat_card(facts: &SeatFacts) -> LobbySeat {
         glyph: None,
         level: None,
         portrait: None,
-        host: false,
+        host: facts.host,
         progress_percent: None,
         step: None,
         stage: None,
@@ -233,7 +242,7 @@ pub(crate) fn lobby_screen(look: &LobbyLook, join: JoinCode, seats: &[SeatFacts]
     LobbyScreen {
         eyebrow: None,
         title: look.title.clone().unwrap_or_default(),
-        subtitle: None,
+        subtitle: look.subtitle.clone(),
         seats: cards,
         join: Some(join),
         party: Some(PartySummary {
@@ -274,6 +283,16 @@ fn screen_edits(screen: &LobbyScreen) -> Vec<SceneChange> {
             text: screen.title.clone(),
         });
     }
+    if let Some(subtitle) = screen
+        .subtitle
+        .as_ref()
+        .filter(|line| !line.trim().is_empty())
+    {
+        edits.push(ScreenEdit::LobbyLine {
+            field: LobbyLine::Subtitle,
+            text: subtitle.clone(),
+        });
+    }
     edits.push(ScreenEdit::LobbySeats {
         count: screen.seats.len(),
     });
@@ -288,6 +307,7 @@ fn screen_edits(screen: &LobbyScreen) -> Vec<SceneChange> {
                 name: seat.name.clone(),
                 class: seat.class.clone(),
                 portrait: seat.portrait.clone(),
+                host: Some(seat.host),
                 stage: seat.stage.clone(),
                 badge: seat.badge.clone(),
                 ..SeatEdit::default()
@@ -326,7 +346,7 @@ fn screen_edits(screen: &LobbyScreen) -> Vec<SceneChange> {
 }
 
 /// Whether the table gathers now (the lobby, no day started).
-async fn gathering(state: &AppState) -> bool {
+pub(crate) async fn gathering(state: &AppState) -> bool {
     match state.engine() {
         Ok(engine) => engine
             .intent_view(AudienceSpec::Tv)
@@ -342,6 +362,7 @@ async fn seat_facts(state: &AppState) -> Option<Vec<SeatFacts>> {
     let players = super::routes::table_players(state, &records, None)
         .await
         .ok()?;
+    let host = state.seats().host_seat();
     let mut open = state.seats().open().await.ok()?;
     let books = open.books();
     Some(
@@ -351,6 +372,7 @@ async fn seat_facts(state: &AppState) -> Option<Vec<SeatFacts>> {
             .map(|(record, player)| SeatFacts {
                 seat: record.seat,
                 locked: books.card_of(record).hero_locked,
+                host: host == Some(record.seat),
                 player,
             })
             .collect(),
@@ -393,6 +415,7 @@ pub(crate) async fn open(state: &Arc<AppState>) -> String {
     if running || !gathering(state).await {
         return "playing".to_owned();
     }
+    state.seats().lobby().home_up = false;
     // No seat plays a day left from before: a binding to a hero's day persona goes (a closed tab's
     // half-made hero never reaches a run).
     super::scenario::clear_bindings(state).await;
@@ -403,6 +426,7 @@ pub(crate) async fn open(state: &Arc<AppState>) -> String {
             .adventure
             .map_or_else(LobbyLook::default, |adventure| LobbyLook {
                 title: Some(adventure.title).filter(|title| !title.trim().is_empty()),
+                subtitle: None,
                 picture: adventure.picture,
             }),
         Edit::Keep | Edit::Clear => LobbyLook::default(),
@@ -480,6 +504,30 @@ async fn update_lobby_music(state: &AppState, seats: &[SeatFacts]) {
     }
 }
 
+/// Shows the home screen on the TV (`HOME_FIXTURE`), at boot and when the host goes back to it, and
+/// keeps the lobby off it until the host opens the lobby (`open`).
+pub(crate) async fn show_home(
+    state: &Arc<AppState>,
+) -> Result<df_playground::controls::ControlsReply, crate::playground::PlaygroundChangeError> {
+    let shown = crate::playground::go_fixture(state, HOME_FIXTURE).await?;
+    let mut lobby = state.seats().lobby();
+    lobby.forget();
+    lobby.home_up = true;
+    Ok(shown)
+}
+
+/// Which screen the TV shows: play once the table is not gathering, else the home screen while it
+/// is up (`show_home`), else the lobby. `gathering` is the table's state as the caller read it.
+pub(crate) fn tv_screen_of(state: &AppState, gathering: bool) -> TvScreen {
+    if !gathering {
+        TvScreen::Play
+    } else if state.seats().lobby().home_up {
+        TvScreen::Home
+    } else {
+        TvScreen::Lobby
+    }
+}
+
 /// Puts the lobby up while the table gathers, when it changed since it was last put up. The TV's
 /// answer, for the caller's line; `unchanged` or `playing` when nothing was put up.
 pub(crate) async fn show(state: &AppState) -> String {
@@ -492,14 +540,19 @@ pub(crate) async fn show(state: &AppState) -> String {
     if !gathering(state).await {
         return "playing".to_owned();
     }
+    if state.seats().lobby().home_up {
+        return "home".to_owned();
+    }
     let Some(seats) = seat_facts(state).await else {
         return "unreadable".to_owned();
     };
     let code = state.seats().room_code();
     let join = super::room::join_code(state, &code);
     let screen = {
+        let mut look = state.seats().lobby().look.clone();
+        super::adventure::dress(state, &mut look);
         let shown = state.seats().lobby();
-        let screen = lobby_screen(&shown.look, join, &seats);
+        let screen = lobby_screen(&look, join, &seats);
         if shown.last.as_ref() == Some(&screen) {
             return "unchanged".to_owned();
         }

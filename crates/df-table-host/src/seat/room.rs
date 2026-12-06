@@ -13,9 +13,17 @@
 //! comes back without a code (`JoinRequest::Returning`). The code itself is never logged: it is on
 //! the screen, and `players` prints it for the developer.
 //!
+//! The door also holds the host key (`HOST_KEY_CHARACTERS` long), made once and kept when a day
+//! ends. The host link is the join link plus `&host=<key>` (`host_link`): a seated phone that sends
+//! the key (`PLAY_SEAT_HOST`) becomes the host. The key is checked through the same misses and
+//! waits as the room code (`RoomDoor::check_host`), is never on the TV and never logged; the
+//! loopback host page and `players` print the link.
+//!
 //! Lines: `SEAT code made chars= link=yes|no qr=yes|no tv=shown|<error>`, `SEAT join|code refused
 //! reason=code_mismatch misses= delay_ms=`, `SEAT join|code refused reason=too_many_guesses
-//! retry_after_ms=`, `SEAT lobby closed tv=closed|<error>`.
+//! retry_after_ms=`, `SEAT host claimed seat=`, `SEAT host refused
+//! reason=wrong_key|taken|too_many_guesses ...`, `SEAT host_choice seat= choice= tv=` (and
+//! `refused reason= seat= choice=`), `SEAT lobby closed tv=closed|<error>`.
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
@@ -58,13 +66,34 @@ pub(crate) enum Missed {
     TooSoon { retry_after: Duration },
 }
 
-/// The room's code, privacy mode (hides join code and QR on the TV for streaming), and the misses
-/// from each address.
+/// How many characters of the alphabet a host key has: far more than a room code, because the
+/// key is the one thing that makes a phone the host.
+const HOST_KEY_CHARACTERS: usize = 20;
+
+/// The room's code, the host key, privacy mode (hides join code and QR on the TV for streaming),
+/// and the misses from each address.
 #[derive(Debug)]
 pub(crate) struct RoomDoor {
     code: String,
+    /// The secret of the host link (`host_link`): the phone that claims the host seat with it is
+    /// the host. Made once with the door, kept when a day ends (`renew`), never on the TV, never
+    /// logged.
+    host_key: String,
     private: bool,
     misses: BTreeMap<String, Misses>,
+}
+
+/// A new host key: `HOST_KEY_CHARACTERS` of the room code's alphabet, each from its own
+/// operating-system seed.
+fn new_host_key() -> String {
+    let alphabet: Vec<char> = ROOM_CODE_ALPHABET.chars().collect();
+    let base = alphabet.len() as u64;
+    (0..HOST_KEY_CHARACTERS)
+        .map(|index| {
+            // The index is below the alphabet's length, so it fits.
+            alphabet[(random_u64(0x4057 + index as u64) % base) as usize]
+        })
+        .collect()
 }
 
 /// A new room code: `ROOM_CODE_CHARACTERS` of the alphabet, from the operating system's seed of
@@ -97,6 +126,7 @@ impl RoomDoor {
     pub(crate) fn new() -> Self {
         Self {
             code: new_code(),
+            host_key: new_host_key(),
             private: false,
             misses: BTreeMap::new(),
         }
@@ -104,6 +134,10 @@ impl RoomDoor {
 
     pub(crate) fn code(&self) -> &str {
         &self.code
+    }
+
+    pub(crate) fn host_key(&self) -> &str {
+        &self.host_key
     }
 
     pub(crate) fn is_private(&self) -> bool {
@@ -125,6 +159,25 @@ impl RoomDoor {
     /// wait is `TooSoon`, unchecked; a miss is counted for the address and opens its next wait; a
     /// match forgets the address's misses.
     pub(crate) fn check(&mut self, address: &str, typed: &str, now_ms: u64) -> Result<(), Missed> {
+        let matches = room_code(typed).as_deref() == Some(self.code.as_str());
+        self.attempt(address, matches, now_ms)
+    }
+
+    /// As [`Self::check`], for the host key: it shares the address's misses and waits with the room
+    /// code, so guessing either is slow.
+    pub(crate) fn check_host(
+        &mut self,
+        address: &str,
+        typed: &str,
+        now_ms: u64,
+    ) -> Result<(), Missed> {
+        let matches = typed.trim().to_ascii_uppercase() == self.host_key;
+        self.attempt(address, matches, now_ms)
+    }
+
+    /// One try from `address` at `now_ms`, `matches` being whether it was right: the wait, the
+    /// count of misses and the forgetting of them that `check` describes.
+    fn attempt(&mut self, address: &str, matches: bool, now_ms: u64) -> Result<(), Missed> {
         if let Some(run) = self.misses.get(address)
             && now_ms < run.wait_until_ms
         {
@@ -132,7 +185,7 @@ impl RoomDoor {
                 retry_after: Duration::from_millis(run.wait_until_ms - now_ms),
             });
         }
-        if room_code(typed).as_deref() == Some(self.code.as_str()) {
+        if matches {
             self.misses.remove(address);
             return Ok(());
         }
@@ -188,6 +241,14 @@ fn join_link(state: &AppState, code: &str) -> String {
     format!("{base}?code={code}")
 }
 
+/// The host link: the join link with the host key (`&host=<key>`). A phone that opens it joins and
+/// claims the host seat (`PLAY_SEAT_HOST`). Shown only on the loopback host page and the `players`
+/// report, never on the TV and never logged.
+pub(crate) fn host_link(state: &AppState) -> String {
+    let link = join_link(state, &state.seats().room_code());
+    format!("{link}&host={}", state.seats().host_key())
+}
+
 /// The TV lobby's join panel for `code`: when public, always includes the code, join link, and QR;
 /// when private (streaming mode), omits the code, link, and QR from the TV payload altogether.
 pub(crate) fn join_code(state: &AppState, code: &str) -> JoinCode {
@@ -223,8 +284,9 @@ pub(crate) async fn open_lobby(state: &Arc<AppState>) {
     ));
 }
 
-/// Takes the lobby off the TV: the game has started. One `SEAT lobby closed` line.
-pub(crate) async fn close_lobby(state: &AppState) {
+/// Takes the lobby off the TV and forgets it as put up; the answer of the TV. The seats and the
+/// room code are not touched.
+pub(crate) async fn take_lobby_down(state: &AppState) -> String {
     let edit = ScreenEdit::LobbyClear {};
     let closed = crate::playground::apply_scene_changes(state, vec![SceneChange::Screen { edit }])
         .await
@@ -233,6 +295,12 @@ pub(crate) async fn close_lobby(state: &AppState) {
             |_| "closed".to_owned(),
         );
     state.seats().lobby().forget();
+    closed
+}
+
+/// Takes the lobby off the TV: the game has started. One `SEAT lobby closed` line.
+pub(crate) async fn close_lobby(state: &AppState) {
+    let closed = take_lobby_down(state).await;
     state.record_line(format!("SEAT lobby closed tv={closed}"));
 }
 

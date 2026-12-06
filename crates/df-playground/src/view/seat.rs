@@ -198,18 +198,30 @@ fn roll_call(
     Ok(card)
 }
 
-fn name_field(document: &Document) -> Result<Element, JsValue> {
+fn name_field(document: &Document, field_label: Option<&str>) -> Result<Element, JsValue> {
     let label = element(document, "label", "ph-join-field")?;
     append(
         &label,
-        &text_element(document, "span", "ph-join-field-label", "Name")?,
+        &text_element(
+            document,
+            "span",
+            "ph-join-field-label",
+            field_label.unwrap_or("Name"),
+        )?,
     )?;
     let input = element(document, "input", "ph-join-name")?;
     input.set_attribute("id", NAME_FIELD_ID)?;
     input.set_attribute("type", "text")?;
     input.set_attribute("autocomplete", "nickname")?;
     input.set_attribute("enterkeyhint", "go")?;
-    input.set_attribute("placeholder", "Your name")?;
+    input.set_attribute(
+        "placeholder",
+        if field_label.is_some() {
+            "Describe the adventure you want"
+        } else {
+            "Your name"
+        },
+    )?;
     append(&label, &input)?;
     Ok(label)
 }
@@ -360,7 +372,7 @@ fn body(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
         append(&body, &kit_shell::status(document, notice)?)?;
     }
     if screen.name_field {
-        append(&body, &name_field(document)?)?;
+        append(&body, &name_field(document, screen.field_label.as_deref())?)?;
     }
     if !screen.cards.is_empty() {
         let cards = element(document, "div", "ph-cards ph-join-cards")?;

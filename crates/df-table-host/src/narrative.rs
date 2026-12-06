@@ -44,6 +44,10 @@ pub const STORY_STINGER_MEDIA: &str = "sting-reveal.mp3";
 /// Default volume percent for the opening story stinger.
 const STORY_STINGER_VOLUME: u8 = 85;
 
+/// The id rule every plotted story's direction ends with: the storyteller invents the NPC ids.
+pub(crate) const NPC_ID_RULE: &str = "Create new plain snake_case NPC ids; never include the \
+     player hero id in the story's characters list.";
+
 /// Session Zero and safety guardrails (mirrored from the Game Launcher's `LauncherSettings`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionZeroConstraints {
@@ -119,6 +123,12 @@ impl NarrativeDirector {
         self.lock().status.clone()
     }
 
+    /// Sets the plot status, for a story kept without plotting (the host's predefined story) and
+    /// for a free-roam adventure that has none.
+    pub(crate) fn set_status(&self, status: NarrativePlotStatus) {
+        self.lock().status = status;
+    }
+
     /// Updates Session Zero & Lines/Veils constraints from the Game Launcher or Session Setup.
     pub fn set_constraints(&self, constraints: SessionZeroConstraints) {
         self.lock().constraints = constraints;
@@ -182,10 +192,15 @@ impl NarrativeDirector {
     }
 
     /// Starts plotting a new 3-scene arc in the background through `persona::story::plot_from_setup`
-    /// using [`NARRATIVE_PLOT_MODEL`] (`gpt-6-luna`).
+    /// using [`NARRATIVE_PLOT_MODEL`] (`gpt-6-luna`), from the host's lobby: it sets the status
+    /// (`Plotting`, then `Ready` or `Failed`), keeps the plot, logs `NARRATIVE plot_ready` or
+    /// `plot_failed` and puts the lobby up again; it never touches the TV's scene. The plot is
+    /// kept under its own story lock, not `StoryRoutes`' shared one.
     pub fn plot_in_background(&self, app: &Arc<AppState>, premise: String, fallback_title: String) {
         let Some(text) = app.text() else {
-            self.lock().status = NarrativePlotStatus::Idle;
+            let reason = "no_text_runtime".to_owned();
+            app.record_line(format!("NARRATIVE plot_failed reason={reason}"));
+            self.lock().status = NarrativePlotStatus::Failed { reason };
             return;
         };
         self.lock().status = NarrativePlotStatus::Plotting;
@@ -220,35 +235,6 @@ impl NarrativeDirector {
                         "NARRATIVE plot_ready model={NARRATIVE_PLOT_MODEL} title={title} \
                          scenes={scenes} characters={characters}"
                     ));
-                    if !story.hook.trim().is_empty() {
-                        let mut changes = vec![
-                            SceneChange::Home {
-                                edit: df_playground::home::change::HomeEdit::Clear {},
-                            },
-                            SceneChange::Screen {
-                                edit: df_playground::lobby::change::ScreenEdit::LobbyClear {},
-                            },
-                            SceneChange::Screen {
-                                edit: df_playground::lobby::change::ScreenEdit::LoadingClear {},
-                            },
-                            SceneChange::Narration {
-                                text: Some(story.hook.clone()),
-                                speaker: Edit::Set("Dungeon Master".to_owned()),
-                                badge: Edit::Set(Glyph::Star),
-                                continue_label: Edit::Keep,
-                                voice: None,
-                                placement: None,
-                                progress: Edit::Keep,
-                            },
-                        ];
-                        if let Some(speech) = app_bg.speech()
-                            && let Some(crate::speech::Voiced::Played { clip, .. }) =
-                                speech.narrate(&story.hook).await
-                        {
-                            changes.push(crate::speech::sound_change(&clip));
-                        }
-                        let _ = crate::playground::apply_scene_changes(&app_bg, changes).await;
-                    }
                 }
                 Err(reason) => {
                     app_bg.narrative().lock().status = NarrativePlotStatus::Failed {
@@ -257,25 +243,30 @@ impl NarrativeDirector {
                     app_bg.record_line(format!("NARRATIVE plot_failed reason={reason}"));
                 }
             }
+            let _ = crate::seat::lobby::show(&app_bg).await;
         });
     }
 
     /// Kicks off the story transition from the lobby: clears Home/Lobby/Loading overlays on `/tv`,
     /// paints the clean intro backdrop, plays the opening story stinger (`sting-reveal.mp3`) on
     /// `/tv`, shows and voices the Dungeon Master's opening intro immediately (via ElevenLabs TTS
-    /// on `Target::Tv` when started), signals [`crate::tempo::TempoDirector`], and starts creating
-    /// the story plan concurrently using [`NARRATIVE_PLOT_MODEL`] (`gpt-6-luna`).
-    pub async fn kickoff_story_and_intro(&self, app: &Arc<AppState>, party_summary: &str) {
-        let opening_intro = self
-            .load_story(app)
-            .map(|story| story.hook)
-            .filter(|hook| !hook.trim().is_empty())
-            .unwrap_or_else(|| {
-                "Morning mist clings to the cobblestones beyond the walled town gate. \
+    /// on `Target::Tv` when started) and signals [`crate::tempo::TempoDirector`]. The intro is the
+    /// stored story's hook for a story adventure and the built-in market-road intro for free roam;
+    /// the story was written in the lobby (`seat::adventure`), so nothing is plotted here.
+    pub async fn kickoff_story_and_intro(&self, app: &Arc<AppState>, story_adventure: bool) {
+        let stored_hook = if story_adventure {
+            self.load_story(app)
+                .map(|story| story.hook)
+                .filter(|hook| !hook.trim().is_empty())
+        } else {
+            None
+        };
+        let opening_intro = stored_hook.unwrap_or_else(|| {
+            "Morning mist clings to the cobblestones beyond the walled town gate. \
                  Somewhere behind those stone towers, a quiet reckoning is already underway \
                  as you step onto the market road and the first bells ring."
-                    .to_owned()
-            });
+                .to_owned()
+        });
 
         let voiced = match app.speech() {
             Some(speech) => speech.narrate(&opening_intro).await,
@@ -337,27 +328,6 @@ impl NarrativeDirector {
         if let Some(tempo) = app.tempo() {
             let _ = tempo.signal(NarrativeSignal::OpeningScene).await;
         }
-
-        let npc_id_rule = "Create new plain snake_case NPC ids; never include the player hero id \
-             in the story's characters list.";
-        let direction = if party_summary.trim().is_empty() {
-            format!(
-                "Open on the road before the walled market town with an evocative intro hook and \
-                 a three-scene arc. {npc_id_rule}"
-            )
-        } else {
-            format!("{party_summary} {npc_id_rule}")
-        };
-        let premise = self.build_premise(StoryBrief {
-            setting: "Fantasy Frontier Town & Market Road",
-            tone: "Heroic & Atmospheric",
-            story_focus: "Exploration, Mystery & Intrigue",
-            narration_style: "Cinematic",
-            narrative_freedom: 80,
-            exploration_depth: 75,
-            story_direction: &direction,
-        });
-        self.plot_in_background(app, premise, "The Road to Market".to_owned());
 
         app.record_line(format!(
             "NARRATIVE kickoff model={NARRATIVE_PLOT_MODEL} stinger={} played={stinger_played} \

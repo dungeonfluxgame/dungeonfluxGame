@@ -12,6 +12,7 @@ use axum::response::Html;
 
 use crate::render::escape;
 use crate::seat::request::{PendingLine, PendingState};
+use crate::seat::room::host_link;
 use crate::state::AppState;
 
 /// The light modules around a QR code that a camera needs to find it.
@@ -60,6 +61,18 @@ pub(super) fn body(links: &[String]) -> String {
     body
 }
 
+/// The host link and its QR code, first on the page: the phone that opens it becomes the host. It
+/// is on this loopback page only, never on the TV.
+pub(super) fn host_body(host_link: &str) -> String {
+    let code = qr_svg(host_link)
+        .unwrap_or_else(|error| format!("<p>No QR code for this address: {error}.</p>"));
+    format!(
+        "<h1>Host: open this on your phone</h1>\
+         <p>This link makes the phone the host. Keep it off the TV and do not share it.</p>\
+         <p class=\"link\">{host_link}</p>{code}"
+    )
+}
+
 /// The friends' requests waiting for the host, with the commands that answer them. The page has
 /// no script, so the answer is given on the command line.
 pub(super) fn pending_body(pending: &[PendingLine]) -> String {
@@ -90,7 +103,12 @@ pub(super) fn pending_body(pending: &[PendingLine]) -> String {
 /// `GET path::PHONE_LINK`. It reloads itself every few seconds, so a new request shows up.
 pub(super) async fn page(State(state): State<Arc<AppState>>) -> Html<String> {
     let pending = match state.seats().open().await {
-        Ok(mut open) => pending_body(&open.books().report(state.seats().room_code()).pending),
+        Ok(mut open) => pending_body(
+            &open
+                .books()
+                .report(state.seats().room_code(), host_link(&state))
+                .pending,
+        ),
         Err(error) => format!(
             "<p>The players books cannot be read: {}.</p>",
             escape(&error.to_string())
@@ -105,7 +123,8 @@ pub(super) async fn page(State(state): State<Arc<AppState>>) -> Html<String> {
          font: 18px/1.5 system-ui, sans-serif; }}\
          .link {{ font-size: 40px; font-weight: 600; word-break: break-all; }}\
          svg {{ display: block; margin: 16px 0 32px; }}\
-         </style></head><body>{}{pending}</body></html>",
+         </style></head><body>{}{}{pending}</body></html>",
+        host_body(&host_link(&state)),
         body(state.player_links())
     ))
 }

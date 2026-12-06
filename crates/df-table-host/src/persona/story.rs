@@ -1126,6 +1126,29 @@ pub(crate) async fn plot_from_setup(
         .map_err(|error| error.to_string())
 }
 
+/// Keeps `story`, an authored story in the answer's shape (`AuthorRequest::story`, no players), as
+/// the table's story: checked by `parse_story` and replacing the stored one, with no model call.
+/// Held under a story lock of its own, like `plot_from_setup`'s.
+pub(crate) async fn install_story(
+    app: Arc<AppState>,
+    text: Arc<TextRuntime>,
+    story: Value,
+) -> Result<Story, String> {
+    let routes = StoryRoutes {
+        app,
+        text,
+        story_write: tokio::sync::Mutex::new(()),
+        stretch: std::sync::Mutex::default(),
+    };
+    let request = AuthorRequest {
+        story,
+        players: Vec::new(),
+    };
+    author(&routes, &request)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// Plots `request` and keeps the plot.
 async fn plot(routes: &StoryRoutes, request: &StoryRequest) -> Result<Story, StoryRouteError> {
     if request.premise.trim().is_empty() {

@@ -1,0 +1,32 @@
+{
+  "settings": [
+    "A walled river town at market day",
+    "A snowbound mountain pass inn",
+    "A moonlit marsh village on stilts",
+    "A crumbling hill fortress above a cliff-side harbour",
+    "A caravan camp at the edge of a burning desert",
+    "A forest hamlet beneath a toppled giant tree",
+    "An island monastery in the fog",
+    "A lantern-lit canal city after the flood"
+  ],
+  "tones": [
+    "Heroic and atmospheric",
+    "Dark and tense",
+    "Warm and whimsical",
+    "Slow-burning mystery",
+    "Swashbuckling and bright",
+    "Eerie and quiet",
+    "Bittersweet and hopeful",
+    "Gritty and desperate"
+  ],
+  "troubles": [
+    "A treasured relic has vanished and a stranger is blamed",
+    "The village's well has turned bitter overnight",
+    "A travelling merchant is found missing and his cart is empty",
+    "A bell tolls at midnight with nobody to ring it",
+    "A beloved local is accused of a crime they could not have done",
+    "A map to something buried is being sold in pieces",
+    "Every night someone leaves a gift at the door, and it is always stolen goods",
+    "A rival band is racing the party to the same hidden vault"
+  ]
+}

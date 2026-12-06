@@ -210,16 +210,29 @@ async fn the_phone_link_page_says_how_to_start_players_then_shows_the_link_and_i
     let off = raw_exchange(running.port, &get_request(page, "127.0.0.1")).await;
     assert_eq!(status(&off), "200", "{off}");
     assert!(off.contains("--players"), "{off}");
-    assert!(!off.contains("<svg"), "{off}");
+    // The host link is there with no player listener, ahead of the players' links.
+    let host_link = crate::seat::room::host_link(&running.state);
+    assert!(off.contains("Host: open this on your phone"), "{off}");
+    assert!(off.contains(&host_link), "{off}");
     let link = phone_page_link(IpAddr::from(LAN), 7880);
     assert_eq!(link, "http://192.168.1.30:7880/play");
     running.state.set_player_links(vec![link.clone()]);
     let on = raw_exchange(running.port, &get_request(page, "127.0.0.1")).await;
     assert!(on.contains(&link), "{on}");
     assert!(on.contains("<svg"), "{on}");
+    let host_link = crate::seat::room::host_link(&running.state);
+    assert!(
+        host_link.starts_with(&format!("{link}?code=")),
+        "{host_link}"
+    );
+    assert!(on.contains(&host_link), "{on}");
     let status_text =
         raw_exchange(running.port, &get_request("/dev/host/status", "127.0.0.1")).await;
     assert!(status_text.contains(&link), "{status_text}");
+    assert!(
+        !status_text.contains(&running.state.seats().host_key()),
+        "the host key is not in the status: {status_text}"
+    );
 }
 
 #[tokio::test]

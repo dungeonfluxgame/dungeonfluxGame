@@ -16,25 +16,28 @@ use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use df_playground::home::change::HomeEdit;
 use df_playground::look::wire::PackStatus;
 use df_playground::overlay::Edit;
 use df_playground::pages::wire::{BuyDone, PagesErrorKind};
 use df_playground::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
-    PLAY_SEAT_ACTION, PLAY_SEAT_PRIVACY, PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
+    PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_PRIVACY, PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
 };
 use df_playground::scene::SceneChange;
 use df_playground::seat::wire::{
-    AnsweredBy, CastDone, CodeCheck, CodeTaken, HelloReply, HeroesReply, JoinRequest, JoinStatus,
-    LobbyStep, RoomPrivacyReply, RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction,
-    SeatCard, SeatIntentReply, SeatOutcome, SeatStory, SeatStt, SeatView, StoryLine, TableHero,
-    TablePlayer, TableStage,
+    AnsweredBy, CastDone, CodeCheck, CodeTaken, HelloReply, HeroesReply, HostChoice,
+    HostClaimReply, HostClaimRequest, JoinRequest, JoinStatus, LobbyStep, RoomPrivacyReply,
+    RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction, SeatCard, SeatIntentReply,
+    SeatOutcome, SeatStory, SeatStt, SeatView, StoryLine, TableHero, TablePlayer, TableStage,
+    TvScreen,
 };
 use df_rules::local_journey::valid_character_name;
 use df_table::lobby::LobbyAction;
 use df_table::ports::Clock;
 use serde::Deserialize;
 
+use super::HostTake;
 use super::book::{Book, Books, Holder, SeatRecord};
 use super::key::{KeyHash, SeatCaller};
 use super::request::{SeatActionError, SeatError};
@@ -43,7 +46,7 @@ use super::scenario::{self, HeroLaunch, persona_of};
 use super::table::{self, ActionResult};
 use super::talk::{Begun, CastNote, Line};
 use crate::blocking::{run_blocking, run_tracked};
-use crate::dev_http::{read_body, reply};
+use crate::dev_http::{RouteError, read_body, reply};
 use crate::engine::request::AudienceSpec;
 use crate::observe::WallClock;
 use crate::state::AppState;
@@ -267,14 +270,31 @@ fn caller_address(connection: Option<Extension<ConnectInfo<SocketAddr>>>) -> Str
 /// `too_many_guesses`, unchecked. One `SEAT <step> refused reason=code_mismatch misses=
 /// delay_ms=` or `SEAT <step> refused reason=too_many_guesses retry_after_ms=` line.
 fn admit_code(state: &AppState, step: &str, address: &str, code: &str) -> Result<(), SeatError> {
-    match state.seats().check_code(address, code) {
+    admit(
+        state,
+        step,
+        state.seats().check_code(address, code),
+        ("code_mismatch", SeatError::CodeMismatch),
+    )
+}
+
+/// `checked` (a try at the room code or the host key) as the route answers it: a miss is `wrong`
+/// (its line reason and its error), a try inside the address's wait is `too_many_guesses`.
+fn admit(
+    state: &AppState,
+    step: &str,
+    checked: Result<(), Missed>,
+    wrong: (&str, SeatError),
+) -> Result<(), SeatError> {
+    match checked {
         Ok(()) => Ok(()),
         Err(Missed::Wrong { misses, delay }) => {
             state.record_line(format!(
-                "SEAT {step} refused reason=code_mismatch misses={misses} delay_ms={}",
+                "SEAT {step} refused reason={} misses={misses} delay_ms={}",
+                wrong.0,
                 delay.as_millis()
             ));
-            Err(SeatError::CodeMismatch)
+            Err(wrong.1)
         }
         Err(Missed::TooSoon { retry_after }) => {
             let retry_after_ms = retry_after.as_millis();
@@ -511,6 +531,14 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 .machine_view(AudienceSpec::Seat { seat })
                 .await?;
             let players = table_players(&state, &records, Some(&key)).await?;
+            let host = state.seats().host_seat();
+            let is_host = host == Some(seat);
+            let host_name = host.and_then(|host| {
+                records
+                    .iter()
+                    .find(|record| record.seat == host)
+                    .map(|record| record.name.clone())
+            });
             // The play screen shows only once the table started; with a scenario, only while the
             // seat's day runs or after it ended (a binding left from an earlier host never shows).
             let playing = match state.seats().scenario() {
@@ -554,6 +582,7 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 }
                 None => None,
             };
+            let (host_step, story_offers, story_state) = super::adventure::view_of(&state, is_host);
             Ok::<_, SeatError>(SeatView {
                 revision: view
                     .revision
@@ -568,7 +597,9 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 ready: table::is_ready(&view),
                 can_toggle_ready: table::offers(&view, LobbyAction::Ready)
                     || table::is_ready(&view),
-                can_start: table::offers(&view, LobbyAction::Start),
+                can_start: is_host
+                    && table::offers(&view, LobbyAction::Start)
+                    && !super::adventure::plotting(&state),
                 players,
                 ask,
                 story,
@@ -587,6 +618,12 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 last_roll,
                 answered_by,
                 room_private: state.seats().room_private(),
+                is_host,
+                host_name,
+                tv_screen: super::lobby::tv_screen_of(&state, table::is_gathering(&view)),
+                host_step,
+                story_offers,
+                story_state,
             })
         }
         .await;
@@ -1208,6 +1245,9 @@ async fn act(
         SeatAction::Voice { on, .. } => SeatOutcome::Voice {
             stt: set_voice(state, seat, on),
         },
+        SeatAction::Host { choice, text, .. } => SeatOutcome::Hosted {
+            choice: host_choice(state, seat, choice, text).await?,
+        },
         SeatAction::Note { note, .. } => SeatOutcome::Noted {
             note: crate::seat_pages::keep_note(state, caller, note).await?,
         },
@@ -1486,6 +1526,7 @@ async fn leave(
     open.books().free(seat);
     open.save(Book::Seats).await?;
     drop(open);
+    state.seats().release_host(seat);
     state.seats().talk().forget_seat(seat);
     // The seat is out of creation; its hero's finished build is kept for the hero (`creation`).
     crate::creation::release_seat(state, seat).await?;
@@ -1512,6 +1553,12 @@ async fn lobby_step(
             return Ok(SeatIntentReply::Left);
         }
         return leave(state, Some(holder), seat).await;
+    }
+    // Start is a host control: refused before anything of the start is claimed or changed, and it
+    // waits for the story of the adventure to be written.
+    if action == LobbyStep::Start {
+        require_host(state, "start", seat)?;
+        super::adventure::require_opening_ready(state, seat)?;
     }
     // A seat gone away leaves the lobby first: it neither blocks the start nor joins the day.
     if action == LobbyStep::Start {
@@ -1643,14 +1690,29 @@ async fn lobby_step(
     Ok(reply)
 }
 
-/// Programmatically transitions from the lobby into the adventure as soon as the party is ready
-/// (solo or all seated players ready), without waiting for an extra AI or manual Start tap.
+/// That `seat` is the host, else `not_host` and one `SEAT <what> refused reason=not_host seat=`
+/// line.
+fn require_host(state: &AppState, what: &str, seat: u64) -> Result<(), SeatError> {
+    if state.seats().host_seat() == Some(seat) {
+        return Ok(());
+    }
+    state.record_line(format!("SEAT {what} refused reason=not_host seat={seat}"));
+    Err(SeatError::NotHost)
+}
+
+/// Programmatically transitions from the lobby into the adventure as soon as the host is ready and
+/// the only seat at the table, without waiting for a manual Start tap. With any other seat at the
+/// table, the host presses Start.
 pub(crate) async fn auto_start_if_solo(
     state: &Arc<AppState>,
     holder: &KeyHash,
     seat: u64,
     said: u64,
 ) -> Result<(), SeatError> {
+    let alone = state.seats().open().await?.books().records().len() == 1;
+    if state.seats().host_seat() != Some(seat) || !alone || super::adventure::plotting(state) {
+        return Ok(());
+    }
     let ready_to_start = match state.engine() {
         Ok(engine) => engine
             .intent_view(AudienceSpec::Seat { seat })
@@ -1773,8 +1835,12 @@ async fn start_scenario(
     seat: u64,
     party: Vec<SeatRecord>,
 ) -> Result<(), SeatError> {
+    let story_adventure = super::adventure::is_story(state);
     let Some(scenario) = state.seats().scenario() else {
-        state.narrative().kickoff_story_and_intro(state, "").await;
+        state
+            .narrative()
+            .kickoff_story_and_intro(state, story_adventure)
+            .await;
         state
             .narrative()
             .begin_opening_scene(state, "New Adventure", "The adventure begins.")
@@ -1806,26 +1872,11 @@ async fn start_scenario(
         scenario::not_started(state, &[(seat, None)], "no_party").await;
         return Err(SeatError::NotApplied);
     }
-    let party_summary = {
-        let heroes: Vec<String> = launches
-            .iter()
-            .map(|launch| {
-                format!(
-                    "{} ({} {})",
-                    launch.hero.name, launch.hero.species, launch.hero.class
-                )
-            })
-            .collect();
-        format!(
-            "Party arriving on the market road: {}. Open with an evocative intro and a three-scene arc.",
-            heroes.join(", ")
-        )
-    };
-    // Play the opening stinger + DM intro (with TV-only ElevenLabs TTS) and kick off the
-    // `gpt-6-luna` story plot FIRST, then programmatically launch the opening scene runner.
+    // Play the opening stinger + DM intro (with TV-only ElevenLabs TTS) of the
+    // story written in the lobby FIRST, then programmatically launch the opening scene runner.
     state
         .narrative()
-        .kickoff_story_and_intro(state, &party_summary)
+        .kickoff_story_and_intro(state, story_adventure)
         .await;
     // A day that did not start is not an answered Start: the claim stays, to be launched again.
     if scenario::launch(state, scenario, launches).await {
@@ -1845,6 +1896,7 @@ async fn room_privacy(
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
         let ask: RoomPrivacyRequest = read_body(body).map_err(SeatError::from)?;
+        require_host(&state, "privacy", record.seat)?;
         let private = state.seats().set_room_private(ask.private);
         state.record_line(format!(
             "SEAT room_privacy seat={} private={private}",
@@ -1855,6 +1907,164 @@ async fn room_privacy(
     }
     .await;
     answer_phone(&state, result)
+}
+
+/// The TV's focus moves to the home menu item `focus` (`nav:1` to `nav:5`), through the
+/// playground's one change path. The TV's answer, for the caller's line.
+async fn focus_home(state: &AppState, focus: &str) -> String {
+    let edit = HomeEdit::Focus {
+        id: Edit::Set(focus.to_owned()),
+    };
+    crate::playground::apply_scene_changes(state, vec![SceneChange::Home { edit }])
+        .await
+        .map_or_else(
+            |error| error.status.as_u16().to_string(),
+            |_| "shown".to_owned(),
+        )
+}
+
+/// `SeatAction::Host`: a choice of the host menu, from the host only (`not_host` otherwise). Each
+/// moves the TV's focus to its item of the home menu while the home screen is up; Join session
+/// opens the lobby (`room::open_lobby`); New adventure keeps the TV on the home screen while the
+/// host chooses (`adventure`: a pick opens the lobby); Home takes the lobby off and shows the home
+/// screen again, until the game starts (`game_started`); Continue has no saved adventure to open
+/// yet (`nothing_to_continue`). Seats and the room code are never reset. One `SEAT host_choice
+/// seat= choice= tv=` line, or `SEAT host_choice refused reason= seat= choice=`.
+async fn host_choice(
+    state: &Arc<AppState>,
+    seat: u64,
+    choice: HostChoice,
+    text: Option<String>,
+) -> Result<HostChoice, SeatError> {
+    let refuse = |error: SeatError| {
+        state.record_line(format!(
+            "SEAT host_choice refused reason={} seat={seat} choice={}",
+            error.key(),
+            choice.key()
+        ));
+        error
+    };
+    if state.seats().host_seat() != Some(seat) {
+        return Err(refuse(SeatError::NotHost));
+    }
+    let gathering = super::lobby::gathering(state).await;
+    let on_home = super::lobby::tv_screen_of(state, gathering) == TvScreen::Home;
+    let mut tv = String::new();
+    match choice {
+        HostChoice::Continue => {
+            if on_home {
+                focus_home(state, "nav:1").await;
+            }
+            return Err(refuse(SeatError::NothingToContinue));
+        }
+        HostChoice::NewAdventure => {
+            if !gathering {
+                return Err(refuse(SeatError::GameStarted));
+            }
+            // The TV stays on the home screen, on New Adventure, while the host chooses.
+            if on_home {
+                focus_home(state, "nav:2").await;
+            }
+            super::adventure::new_adventure(state, seat, on_home)
+                .await
+                .map_err(refuse)?;
+        }
+        HostChoice::JoinSession => {
+            if !gathering {
+                return Err(refuse(SeatError::GameStarted));
+            }
+            if on_home {
+                super::room::open_lobby(state).await;
+            }
+        }
+        HostChoice::FreeRoam
+        | HostChoice::Story
+        | HostChoice::Sampler
+        | HostChoice::RollA
+        | HostChoice::RollB
+        | HostChoice::Custom
+        | HostChoice::Reroll
+        | HostChoice::Back => {
+            if !gathering {
+                return Err(refuse(SeatError::GameStarted));
+            }
+            super::adventure::choose(state, seat, choice, text, on_home)
+                .await
+                .map_err(refuse)?;
+        }
+        HostChoice::Characters | HostChoice::Settings => {
+            if on_home {
+                let focus = if choice == HostChoice::Characters {
+                    "nav:4"
+                } else {
+                    "nav:5"
+                };
+                tv = focus_home(state, focus).await;
+            }
+        }
+        HostChoice::Home => {
+            if !gathering {
+                return Err(refuse(SeatError::GameStarted));
+            }
+            if !on_home {
+                super::room::take_lobby_down(state).await;
+                if let Err(error) = super::lobby::show_home(state).await {
+                    tv = error.status().as_u16().to_string();
+                }
+            }
+        }
+    }
+    let shown = super::lobby::tv_screen_of(state, super::lobby::gathering(state).await);
+    state.record_line(format!(
+        "SEAT host_choice seat={seat} choice={} tv={}",
+        choice.key(),
+        if tv.is_empty() || tv == "shown" {
+            shown.key()
+        } else {
+            tv.as_str()
+        }
+    ));
+    Ok(choice)
+}
+
+/// `POST PLAY_SEAT_HOST`: a seated phone sends the host key of the host link. A wrong key is
+/// `host_key_mismatch` and a try inside the address's wait `too_many_guesses`, both counted as a
+/// wrong room code is (`admit`); another seat hosting is `host_taken`; the host again is answered
+/// as the first time. The TV stays on the home screen until the host chooses (`host_choice`). One
+/// `SEAT host claimed seat=` or `SEAT host refused reason=wrong_key|taken|too_many_guesses` line.
+async fn host_claim(
+    State(state): State<Arc<AppState>>,
+    connection: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let address = caller_address(connection);
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let HostClaimRequest { key } = read_body(body).map_err(SeatError::from)?;
+        admit(
+            &state,
+            "host",
+            state.seats().check_host_key(&address, &key),
+            ("wrong_key", SeatError::HostKeyMismatch),
+        )?;
+        match state.seats().take_host(record.seat) {
+            HostTake::Taken => {
+                state.record_line(format!(
+                    "SEAT host refused reason=taken seat={}",
+                    record.seat
+                ));
+                return Err(SeatError::HostTaken);
+            }
+            HostTake::Already => {}
+            HostTake::Claimed => {
+                state.record_line(format!("SEAT host claimed seat={}", record.seat));
+            }
+        }
+        Ok::<_, SeatError>(HostClaimReply {})
+    }
+    .await;
+    answer_code_route(&state, result)
 }
 
 /// The phone's seat routes, for the player listener and the loopback listener.
@@ -1869,6 +2079,7 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(PLAY_SEAT_VIEW, get(seat_view))
         .route(PLAY_SEAT_ACTION, post(seat_action))
         .route(PLAY_SEAT_PRIVACY, post(room_privacy))
+        .route(PLAY_SEAT_HOST, post(host_claim))
         // A recording is larger than any other body a phone sends: its route takes the speech
         // service's own bound.
         .route(

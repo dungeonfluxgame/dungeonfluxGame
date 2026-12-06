@@ -117,6 +117,12 @@ fn seated_view(ready: bool) -> SeatView {
         last_roll: None,
         answered_by: None,
         room_private: false,
+        is_host: true,
+        host_name: Some("Mara Vell".to_owned()),
+        tv_screen: Default::default(),
+        host_step: Default::default(),
+        story_offers: None,
+        story_state: Default::default(),
     }
 }
 

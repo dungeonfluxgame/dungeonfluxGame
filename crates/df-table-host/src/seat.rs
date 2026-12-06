@@ -17,6 +17,7 @@
 //! approvals, seats and sample heroes. Every step is one `SEAT` line: `hello`, `join_requested`,
 //! `approved`, `refused`, `seated`, `rejoined`, `left`.
 
+pub(crate) mod adventure;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -109,10 +110,27 @@ pub struct SeatDesk {
     scenario: OnceLock<Scenario>,
     /// The room code a new phone carries, and the misses from each address. Held briefly.
     door: Mutex<RoomDoor>,
+    /// The seat that is the host (`room::host_link`): it follows the seat, not the phone, and is
+    /// none until a phone claims it (`PLAY_SEAT_HOST`). Held briefly, never across an `.await`.
+    host: Mutex<Option<u64>>,
+    /// What the host's New adventure chooser has picked (`adventure`). Held briefly, never across
+    /// an `.await`.
+    adventure: Mutex<adventure::Adventure>,
     /// The seats away now (`presence`). Held briefly, never across an `.await`.
     presence: Mutex<Presence>,
     /// The TV lobby as last put up (`lobby`). Held briefly, never across an `.await`.
     lobby: Mutex<LobbyShown>,
+}
+
+/// What a claim of the host seat came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostTake {
+    /// The seat is the host now; there was none.
+    Claimed,
+    /// The seat already was the host.
+    Already,
+    /// Another seat is the host.
+    Taken,
 }
 
 /// The books, locked, for one route's decision and the writes it makes.
@@ -132,6 +150,8 @@ impl SeatDesk {
             inbox_polled_ms: Mutex::new(BTreeMap::new()),
             scenario: OnceLock::new(),
             door: Mutex::new(RoomDoor::new()),
+            host: Mutex::new(None),
+            adventure: Mutex::new(adventure::Adventure::default()),
             presence: Mutex::new(Presence::default()),
             lobby: Mutex::new(LobbyShown::default()),
         }
@@ -140,6 +160,13 @@ impl SeatDesk {
     /// The TV lobby as last put up, locked briefly.
     pub(crate) fn lobby(&self) -> MutexGuard<'_, LobbyShown> {
         self.lobby.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The host's chooser state, locked briefly.
+    pub(crate) fn adventure(&self) -> MutexGuard<'_, adventure::Adventure> {
+        self.adventure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The seats away now, locked briefly.
@@ -164,6 +191,46 @@ impl SeatDesk {
     /// Sets whether the room is private (hiding join code and QR on the TV lobby for streaming).
     pub(crate) fn set_room_private(&self, private: bool) -> bool {
         self.door().set_private(private)
+    }
+
+    /// The host key of the host link. Never shown on the TV, never logged.
+    pub(crate) fn host_key(&self) -> String {
+        self.door().host_key().to_owned()
+    }
+
+    /// Whether `typed` is the host key, from `address`, counted and slowed as a room code is.
+    pub(crate) fn check_host_key(&self, address: &str, typed: &str) -> Result<(), Missed> {
+        self.door().check_host(address, typed, WallClock.now_ms())
+    }
+
+    fn host_slot(&self) -> MutexGuard<'_, Option<u64>> {
+        self.host.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The seat that is the host, when a phone has claimed it.
+    pub(crate) fn host_seat(&self) -> Option<u64> {
+        *self.host_slot()
+    }
+
+    /// Makes `seat` the host when none is; one claim at a time.
+    pub(crate) fn take_host(&self, seat: u64) -> HostTake {
+        let mut host = self.host_slot();
+        match *host {
+            None => {
+                *host = Some(seat);
+                HostTake::Claimed
+            }
+            Some(held) if held == seat => HostTake::Already,
+            Some(_) => HostTake::Taken,
+        }
+    }
+
+    /// The host seat leaves the table: there is no host until a phone claims it again.
+    pub(crate) fn release_host(&self, seat: u64) {
+        let mut host = self.host_slot();
+        if *host == Some(seat) {
+            *host = None;
+        }
     }
 
     /// A new room code: the table's lobby opens again.

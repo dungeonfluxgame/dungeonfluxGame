@@ -297,7 +297,213 @@ pub struct SeatView {
     /// Whether the room is private (streaming mode): the TV lobby hides both the join code and QR.
     #[serde(default)]
     pub room_private: bool,
+    /// Whether this seat is the host: the phone that came in with the host link. Only the host
+    /// starts the game and changes the room's privacy (`not_host` otherwise).
+    #[serde(default)]
+    pub is_host: bool,
+    /// The host's name, when a host is seated; none until a phone claims the host seat.
+    #[serde(default)]
+    pub host_name: Option<String>,
+    /// Which screen the TV shows: the home screen until the host picks what to play, then the
+    /// lobby, then play. The host's phone draws its menu from it.
+    #[serde(default)]
+    pub tv_screen: TvScreen,
+    /// Which screen of the host menu the host's phone draws (always `Menu` for another seat).
+    #[serde(default)]
+    pub host_step: HostStep,
+    /// What the Story step offers; only to the host, and only while it is up.
+    #[serde(default)]
+    pub story_offers: Option<Box<StoryOffers>>,
+    /// How the table's story stands.
+    #[serde(default)]
+    pub story_state: StoryState,
 }
+
+/// What the host menu offers, in the order of the TV home screen's menu (`nav:1` to `nav:5`), and
+/// the way back. Sent as `SeatAction::Host`; each is refused `not_host` from a seat that is not the
+/// host. The host decides what each does to the TV; the phone only names the choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostChoice {
+    /// Move the TV to Continue; refused `nothing_to_continue` until saved adventures exist.
+    Continue,
+    /// Move the TV to New adventure; the host's phone then offers Free roam or Story
+    /// (`SeatView::host_step`). The lobby opens with the pick.
+    NewAdventure,
+    /// Open the lobby on the TV, where players join with the room code.
+    JoinSession,
+    /// Move the TV to Characters; the phone goes to the hero step.
+    Characters,
+    /// Move the TV to Settings; the phone shows the host's settings.
+    Settings,
+    /// Take the lobby off the TV and show the home screen again; refused `game_started` once the
+    /// game has started.
+    Home,
+    /// New adventure: play without a plotted story. Opens the lobby.
+    FreeRoam,
+    /// New adventure: go on to the story offers (`HostStep::Story`).
+    Story,
+    /// A story: the predefined one (`StoryOffers::sampler_title`). Opens the lobby.
+    Sampler,
+    /// A story: the first rolled plot (`StoryOffers::rolls`). Opens the lobby.
+    RollA,
+    /// A story: the second rolled plot. Opens the lobby.
+    RollB,
+    /// A story: the host's own words (`SeatAction::Host::text`). Opens the lobby.
+    Custom,
+    /// Draw two new rolled plots.
+    Reroll,
+    /// One step back in the New adventure chooser.
+    Back,
+}
+
+impl HostChoice {
+    /// The choices of the host menu on the home screen, in the TV menu's order.
+    pub const MENU: [Self; 5] = [
+        Self::Continue,
+        Self::NewAdventure,
+        Self::JoinSession,
+        Self::Characters,
+        Self::Settings,
+    ];
+
+    /// Every choice.
+    pub const ALL: [Self; 14] = [
+        Self::Continue,
+        Self::NewAdventure,
+        Self::JoinSession,
+        Self::Characters,
+        Self::Settings,
+        Self::Home,
+        Self::FreeRoam,
+        Self::Story,
+        Self::Sampler,
+        Self::RollA,
+        Self::RollB,
+        Self::Custom,
+        Self::Reroll,
+        Self::Back,
+    ];
+
+    /// The closed key of the choice, as it is sent and logged.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::NewAdventure => "new_adventure",
+            Self::JoinSession => "join_session",
+            Self::Characters => "characters",
+            Self::Settings => "settings",
+            Self::Home => "home",
+            Self::FreeRoam => "free_roam",
+            Self::Story => "story",
+            Self::Sampler => "sampler",
+            Self::RollA => "roll_a",
+            Self::RollB => "roll_b",
+            Self::Custom => "custom",
+            Self::Reroll => "reroll",
+            Self::Back => "back",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.key() == key)
+    }
+
+    /// The label of the choice's button.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Continue => "Continue",
+            Self::NewAdventure => "New adventure",
+            Self::JoinSession => "Join session",
+            Self::Characters => "Characters",
+            Self::Settings => "Settings",
+            Self::Home => "Back to home screen",
+            Self::FreeRoam => "Free roam",
+            Self::Story => "Story",
+            Self::Sampler => "Predefined story",
+            Self::RollA => "Rolled story 1",
+            Self::RollB => "Rolled story 2",
+            Self::Custom => "Create",
+            Self::Reroll => "Reroll",
+            Self::Back => "Back",
+        }
+    }
+}
+
+/// Which screen of the host's menu the host's phone draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostStep {
+    /// The host menu on the home screen; on the lobby, the lobby's own screen.
+    #[default]
+    Menu,
+    /// New adventure: Free roam or Story.
+    Kind,
+    /// Story: the predefined story, two rolled plots, or the host's own.
+    Story,
+}
+
+/// How the table's story stands, for the host's phone: the story the lobby shows is being
+/// written, is ready, or could not be written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoryState {
+    /// No story is being written or kept for this adventure.
+    #[default]
+    Idle,
+    /// The story is being written; Start waits for it (`opening_not_ready`).
+    Plotting,
+    Ready,
+    /// The story could not be written; the host picks again.
+    Failed,
+}
+
+/// What the Story step of the host's menu offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoryOffers {
+    /// The predefined story's title and the hook shown under it.
+    pub sampler_title: String,
+    pub sampler_hook: String,
+    /// One line for each rolled plot, in the order of `HostChoice::RollA` and `RollB`.
+    pub rolls: Vec<String>,
+}
+
+/// Which screen the TV shows now, as the seat's view says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TvScreen {
+    /// The home screen with its menu: the host has not chosen what to play.
+    Home,
+    /// The lobby with the room code, while the table gathers.
+    #[default]
+    Lobby,
+    /// The game has started.
+    Play,
+}
+
+impl TvScreen {
+    /// The closed key of the screen, as it is logged.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Lobby => "lobby",
+            Self::Play => "play",
+        }
+    }
+}
+
+/// `path::PLAY_SEAT_HOST`'s body: the host key from the host link's `host` query value. The seat
+/// is the key's holder, never named here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostClaimRequest {
+    pub key: String,
+}
+
+/// `path::PLAY_SEAT_HOST`'s answer: this seat is the host (a repeat claim by the host answers the
+/// same).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostClaimReply {}
 
 /// Request to toggle room privacy (hiding join code and QR on the TV lobby for streaming).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +740,15 @@ pub enum SeatAction {
     Hero { said: u64, hero: u64 },
     /// The seat's own switch for talking by voice.
     Voice { said: u64, on: bool },
+    /// A choice from the host menu, which steers what the TV shows. Refused `not_host` from any
+    /// seat but the host's.
+    Host {
+        said: u64,
+        choice: HostChoice,
+        /// The host's own words for a story (`HostChoice::Custom`); none for any other choice.
+        #[serde(default)]
+        text: Option<String>,
+    },
     /// Keep something in the seat's notebook.
     Note {
         said: u64,
@@ -598,6 +813,7 @@ impl SeatAction {
             | Self::Lobby { said, .. }
             | Self::Hero { said, .. }
             | Self::Voice { said, .. }
+            | Self::Host { said, .. }
             | Self::Note { said, .. }
             | Self::Bag { said, .. }
             | Self::Roll { said, .. }
@@ -618,6 +834,7 @@ impl SeatAction {
             | Self::Lobby { said, .. }
             | Self::Hero { said, .. }
             | Self::Voice { said, .. }
+            | Self::Host { said, .. }
             | Self::Note { said, .. }
             | Self::Bag { said, .. }
             | Self::Roll { said, .. }
@@ -637,6 +854,7 @@ impl SeatAction {
             Self::Lobby { .. } => "lobby",
             Self::Hero { .. } => "hero",
             Self::Voice { .. } => "voice",
+            Self::Host { .. } => "host",
             Self::Note { .. } => "note",
             Self::Bag { .. } => "bag",
             Self::Roll { .. } => "roll",
@@ -660,6 +878,8 @@ pub enum SeatOutcome {
     Hero { seat: SeatCard },
     /// The seat's switch for talking by voice, as it is now.
     Voice { stt: SeatStt },
+    /// The host's choice was done: the TV shows what it asked for (`SeatView::tv_screen`).
+    Hosted { choice: HostChoice },
     /// The note kept.
     Noted { note: crate::pages::wire::NoteKept },
     /// What the bag holds of the item now, and whether terms wait for an answer.
@@ -926,10 +1146,20 @@ pub enum SeatErrorKind {
     TooManyGuesses,
     /// A runner that is not the table's current run (one an earlier host left behind).
     NotThisRun,
+    /// A host control (start, room privacy) from a seat that is not the host.
+    NotHost,
+    /// The host key is not this table's.
+    HostKeyMismatch,
+    /// Another seat is the host already.
+    HostTaken,
+    /// The host chose Continue, and the table has no saved adventure.
+    NothingToContinue,
+    /// The story is still being written, so the game cannot start (or another story be picked).
+    OpeningNotReady,
 }
 
 impl SeatErrorKind {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 44] = [
         Self::MissingKey,
         Self::InvalidKey,
         Self::UnknownKey,
@@ -969,6 +1199,11 @@ impl SeatErrorKind {
         Self::InFlight,
         Self::TooManyGuesses,
         Self::NotThisRun,
+        Self::NotHost,
+        Self::HostKeyMismatch,
+        Self::HostTaken,
+        Self::NothingToContinue,
+        Self::OpeningNotReady,
     ];
 
     pub fn key(self) -> &'static str {
@@ -1012,6 +1247,11 @@ impl SeatErrorKind {
             Self::InFlight => "in_flight",
             Self::TooManyGuesses => "too_many_guesses",
             Self::NotThisRun => "not_this_run",
+            Self::NotHost => "not_host",
+            Self::HostKeyMismatch => "host_key_mismatch",
+            Self::HostTaken => "host_taken",
+            Self::NothingToContinue => "nothing_to_continue",
+            Self::OpeningNotReady => "opening_not_ready",
         }
     }
 
@@ -1040,7 +1280,7 @@ impl SeatErrorKind {
             Self::UnknownFriend => "The host does not know that friend.",
             Self::AccountsNotAvailable => "Signing in comes later. Join as a guest for now.",
             Self::TableFull => "The table is full.",
-            Self::GameStarted => "The game has started without new players.",
+            Self::GameStarted => "The game has already started.",
             Self::PendingFull => "The host has too many requests. Try again soon.",
             Self::TableClosed => "The table has closed.",
             Self::NotApplied => "The table did not take that yet. Try again.",
@@ -1058,6 +1298,11 @@ impl SeatErrorKind {
             Self::InFlight => "That is still going through. Try again in a moment.",
             Self::TooManyGuesses => "Too many wrong codes. Wait a moment, then try again.",
             Self::NotThisRun => "That is not the table's current game.",
+            Self::NotHost => "Only the host can do that.",
+            Self::HostKeyMismatch => "That is not this table's host link.",
+            Self::HostTaken => "This table already has a host.",
+            Self::NothingToContinue => "There is no saved adventure to continue yet.",
+            Self::OpeningNotReady => "The story is still being written.",
             Self::InvalidBody | Self::Storage | Self::Engine => SEAT_TROUBLE_WORDS,
         }
     }

@@ -6,11 +6,13 @@ use std::sync::Arc;
 
 use df_playground::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
-    PLAY_SEAT_ACTION, PLAY_SEAT_VIEW, SEAT_KEY_HEADER,
+    PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, SEAT_KEY_HEADER,
 };
 use df_playground::seat::wire::{SeatErrorKind, hex_digits};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+use df_table::lobby::LobbyAction;
 
 use crate::engine::request::AudienceSpec;
 use crate::guard::Audience;
@@ -89,6 +91,25 @@ async fn join_as_guest(running: &Running, seat_key: &str, name: &str) -> (String
     let body = serde_json::json!({ "kind": "guest", "name": name, "code": room_code(running) })
         .to_string();
     call(running, "POST", PLAY_JOIN, Some(seat_key), Some(&body)).await
+}
+
+/// `seat_key`'s phone claims the host seat with the table's host key.
+async fn claim_host(running: &Running, seat_key: &str) -> (String, Value) {
+    let body = serde_json::json!({ "key": running.state.seats().host_key() }).to_string();
+    call(running, "POST", PLAY_SEAT_HOST, Some(seat_key), Some(&body)).await
+}
+
+/// `seat_key`'s phone sends a host menu choice (`SeatAction::Host`).
+async fn host_choice(running: &Running, seat_key: &str, choice: &str) -> (String, Value) {
+    let body = action(&format!(r#"{{"action":"host","choice":"{choice}"}}"#));
+    call(
+        running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(seat_key),
+        Some(&body),
+    )
+    .await
 }
 
 async fn is_seated_at_table(running: &Running, seat: u64) -> bool {
@@ -598,6 +619,7 @@ async fn a_seat_says_a_line_only_when_asked_and_the_runner_takes_it_as_written()
         )
         .await;
     }
+    claim_host(&running, &phone).await;
     let start = action(r#"{"action":"lobby","step":"start"}"#);
     let (_, started) = call(
         &running,
@@ -798,6 +820,7 @@ async fn a_ready_seat_starts_the_game_through_its_seat_intent_and_an_away_player
     }
     let phone = key(31);
     join_as_guest(&running, &phone, "Danny").await;
+    claim_host(&running, &phone).await;
     let (_, before) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&phone), None).await;
     assert_eq!(before["value"]["can_start"], true, "{before}");
     call(
@@ -1065,6 +1088,7 @@ async fn a_day_that_ended_puts_the_table_back_in_the_lobby_with_nobody_ready() {
     let phone = key(42);
     join_as_guest(&running, &key(43), "Danny").await;
     join_as_guest(&running, &phone, "Mara").await;
+    claim_host(&running, &phone).await;
     for seat_key in [key(43), phone.clone()] {
         call(
             &running,
@@ -1336,6 +1360,7 @@ async fn public_room_always_emits_qr_and_private_room_hides_both_code_and_qr() {
     let running = start(&STARTER_FILES).await;
     let phone = key(65);
     join_as_guest(&running, &phone, "Mara").await;
+    claim_host(&running, &phone).await;
     let code = running.state.seats().room_code();
 
     // Public mode: QR and game code are always emitted even without `--players` links.
@@ -1626,6 +1651,7 @@ async fn an_away_seat_leaves_the_lobby_so_it_neither_blocks_the_start_nor_plays_
     let (here, gone) = (key(82), key(83));
     join_as_guest(&running, &here, "Mara").await;
     join_as_guest(&running, &gone, "Wren").await;
+    claim_host(&running, &here).await;
     assert!(is_seated_at_table(&running, 2).await);
     // The second phone was closed long ago: last seen at the start of time.
     {
@@ -1699,26 +1725,31 @@ fn the_tv_lobby_shows_each_seat_from_choosing_to_ready_and_away_with_nothing_pri
             seat: 1,
             player: player("Mara", true, false, None),
             locked: false,
+            host: false,
         },
         SeatFacts {
             seat: 2,
             player: player("Danny", true, false, Some(hero("Odile"))),
             locked: false,
+            host: false,
         },
         SeatFacts {
             seat: 3,
             player: player("Wren", true, true, Some(hero("Edda Vane"))),
             locked: true,
+            host: false,
         },
         SeatFacts {
             seat: 5,
             player: player("Wren", false, false, None),
             locked: false,
+            host: false,
         },
     ];
     let look = LobbyLook {
         title: Some("Town to Tomb".to_owned()),
         picture: None,
+        ..LobbyLook::default()
     };
     let join = JoinCode {
         game_code: Some("ABC234".to_owned()),
@@ -1857,6 +1888,7 @@ async fn an_away_seat_bound_to_a_half_made_hero_never_joins_the_party_a_start_be
 
 /// Two guests ready and the first starts the game: the table plays (no scenario runs).
 async fn start_game(running: &Running, first: &str, second: &str) {
+    claim_host(running, first).await;
     for seat_key in [first, second] {
         call(
             running,
@@ -2266,4 +2298,458 @@ async fn a_held_seat_is_given_neither_its_view_nor_its_hello_and_the_other_phone
         .expect("cleared");
     let (after_status, after) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&first), None).await;
     assert_eq!(after_status, "200", "served again after the hold: {after}");
+}
+
+#[tokio::test]
+async fn the_host_key_makes_a_seat_the_host_once_and_a_wrong_key_is_slowed_like_a_wrong_code() {
+    let running = start(&STARTER_FILES).await;
+    let (first, second) = (key(150), key(151));
+    join_as_guest(&running, &first, "Mara").await;
+    join_as_guest(&running, &second, "Danny").await;
+    let (_, view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&first), None).await;
+    assert_eq!(view["value"]["is_host"], false, "{view}");
+    assert!(view["value"]["host_name"].is_null(), "{view}");
+
+    let wrong = r#"{"key":"NOTTHEKEY"}"#;
+    let (status, refused) = call(&running, "POST", PLAY_SEAT_HOST, Some(&first), Some(wrong)).await;
+    assert_eq!(status, "403", "{refused}");
+    assert_eq!(refused["error"]["error"], "host_key_mismatch", "{refused}");
+    // The right key straight after is inside the address's wait, as a code would be.
+    let (status, slowed) = claim_host(&running, &first).await;
+    assert_eq!(status, "429", "{slowed}");
+    assert_eq!(slowed["error"]["error"], "too_many_guesses", "{slowed}");
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+
+    let (status, claimed) = claim_host(&running, &first).await;
+    assert_eq!(status, "200", "{claimed}");
+    let (_, host_view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&first), None).await;
+    assert_eq!(host_view["value"]["is_host"], true, "{host_view}");
+    assert_eq!(host_view["value"]["host_name"], "Mara", "{host_view}");
+    let (_, other_view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&second), None).await;
+    assert_eq!(other_view["value"]["is_host"], false, "{other_view}");
+    assert_eq!(other_view["value"]["host_name"], "Mara", "{other_view}");
+    assert_eq!(other_view["value"]["can_start"], false, "{other_view}");
+
+    let (status, taken) = claim_host(&running, &second).await;
+    assert_eq!(status, "409", "{taken}");
+    assert_eq!(taken["error"]["error"], "host_taken", "{taken}");
+    let (status, again) = claim_host(&running, &first).await;
+    assert_eq!(status, "200", "a repeat by the host is taken: {again}");
+
+    let log = log_text(&running);
+    assert!(log.contains("SEAT host claimed seat=1"), "{log}");
+    assert!(log.contains("SEAT host refused reason=wrong_key"), "{log}");
+    assert!(
+        log.contains("SEAT host refused reason=taken seat=2"),
+        "{log}"
+    );
+    assert!(
+        log.contains("SEAT host refused reason=too_many_guesses"),
+        "{log}"
+    );
+    assert!(
+        !log.contains(&running.state.seats().host_key()),
+        "the key is never logged"
+    );
+}
+
+#[tokio::test]
+async fn start_and_room_privacy_are_the_hosts_and_refused_not_host_from_another_seat() {
+    let running = start(&STARTER_FILES).await;
+    let (first, second) = (key(152), key(153));
+    join_as_guest(&running, &first, "Mara").await;
+    join_as_guest(&running, &second, "Danny").await;
+    claim_host(&running, &first).await;
+
+    let (status, refused) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&second),
+        Some(&action(r#"{"action":"lobby","step":"start"}"#)),
+    )
+    .await;
+    assert_eq!(status, "403", "{refused}");
+    assert_eq!(refused["error"]["error"], "not_host", "{refused}");
+    let (status, refused) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_PRIVACY,
+        Some(&second),
+        Some(r#"{"private":true}"#),
+    )
+    .await;
+    assert_eq!(status, "403", "{refused}");
+    assert_eq!(refused["error"]["error"], "not_host", "{refused}");
+    assert!(!running.state.seats().room_private());
+    let (status, _) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_PRIVACY,
+        Some(&first),
+        Some(r#"{"private":true}"#),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let log = log_text(&running);
+    assert!(
+        log.contains("SEAT start refused reason=not_host seat=2"),
+        "{log}"
+    );
+    assert!(
+        log.contains("SEAT privacy refused reason=not_host seat=2"),
+        "{log}"
+    );
+}
+
+const HOME_SCENE: &str = r#"{
+    "name": "Home",
+    "tv": {"place": "Here", "status": {"kind": "ok"}, "elements": [], "caption": null},
+    "phone": {"hero": "Pip", "status": {"kind": "ok"}}
+}"#;
+
+async fn tv_screen(running: &Running, seat_key: &str) -> Value {
+    let (_, view) = call(running, "GET", PLAY_SEAT_VIEW, Some(seat_key), None).await;
+    view["value"]["tv_screen"].clone()
+}
+
+#[tokio::test]
+async fn the_host_menu_moves_the_tv_between_home_and_lobby_and_only_the_host_has_it() {
+    let running = start(&STARTER_FILES).await;
+    running.write_asset("fixtures/ui_home.json", HOME_SCENE);
+    let (first, second) = (key(154), key(155));
+    join_as_guest(&running, &first, "Mara").await;
+    join_as_guest(&running, &second, "Danny").await;
+    claim_host(&running, &first).await;
+    crate::seat::lobby::show_home(&running.state)
+        .await
+        .expect("the home screen shows");
+    assert_eq!(tv_screen(&running, &first).await, "home");
+    // A seat joining or looking while the home screen is up does not put the lobby over it.
+    assert_eq!(tv_screen(&running, &second).await, "home");
+
+    let (status, refused) = host_choice(&running, &second, "new_adventure").await;
+    assert_eq!(status, "403", "{refused}");
+    assert_eq!(refused["error"]["error"], "not_host", "{refused}");
+    assert_eq!(tv_screen(&running, &first).await, "home");
+
+    let (status, nothing) = host_choice(&running, &first, "continue").await;
+    assert_eq!(status, "409", "{nothing}");
+    assert_eq!(
+        nothing["error"]["error"], "nothing_to_continue",
+        "{nothing}"
+    );
+    let (status, settings) = host_choice(&running, &first, "settings").await;
+    assert_eq!(status, "200", "{settings}");
+    assert_eq!(settings["value"]["done"], "hosted", "{settings}");
+    assert_eq!(tv_screen(&running, &first).await, "home");
+
+    let (status, chosen) = host_choice(&running, &first, "new_adventure").await;
+    assert_eq!(status, "200", "{chosen}");
+    assert_eq!(
+        tv_screen(&running, &first).await,
+        "home",
+        "the TV stays on the home screen while the host chooses"
+    );
+    let (status, opened) = host_choice(&running, &first, "free_roam").await;
+    assert_eq!(status, "200", "{opened}");
+    assert_eq!(tv_screen(&running, &first).await, "lobby");
+    assert_eq!(tv_screen(&running, &second).await, "lobby");
+    let code = room_code(&running);
+    let (status, _) = host_choice(&running, &first, "join_session").await;
+    assert_eq!(status, "200", "already open is a no-op that answers ok");
+    assert_eq!(room_code(&running), code, "the room code is kept");
+
+    let (status, back) = host_choice(&running, &first, "home").await;
+    assert_eq!(status, "200", "{back}");
+    assert_eq!(tv_screen(&running, &first).await, "home");
+    let (_, seated) = call(&running, "GET", PLAY_ROOM, None, None).await;
+    assert_eq!(
+        seated["value"]["players"],
+        serde_json::json!(["Mara", "Danny"]),
+        "seats stay across Home"
+    );
+    host_choice(&running, &first, "join_session").await;
+    assert_eq!(tv_screen(&running, &first).await, "lobby");
+
+    let log = log_text(&running);
+    assert!(
+        log.contains("SEAT host_choice refused reason=not_host seat=2 choice=new_adventure"),
+        "{log}"
+    );
+    assert!(
+        log.contains("SEAT host_choice seat=1 choice=free_roam tv=lobby"),
+        "{log}"
+    );
+    assert!(
+        log.contains("SEAT host_choice seat=1 choice=home tv=home"),
+        "{log}"
+    );
+    assert!(
+        log.contains("SEAT host_choice refused reason=nothing_to_continue seat=1 choice=continue"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn the_host_cannot_go_back_to_the_home_screen_once_the_game_has_started() {
+    let running = start(&STARTER_FILES).await;
+    let (first, second) = (key(156), key(157));
+    join_as_guest(&running, &first, "Mara").await;
+    join_as_guest(&running, &second, "Danny").await;
+    claim_host(&running, &first).await;
+    // Through the engine itself: the creation step before Ready is not what this test is about.
+    let engine = running.state.engine().expect("the dev engine runs");
+    for (seat, step) in [
+        (1, LobbyAction::Ready),
+        (2, LobbyAction::Ready),
+        (1, LobbyAction::Start),
+    ] {
+        table::act(engine, seat, step)
+            .await
+            .expect("the lobby answers");
+    }
+    let (status, refused) = host_choice(&running, &first, "home").await;
+    assert_eq!(status, "409", "{refused}");
+    assert_eq!(refused["error"]["error"], "game_started", "{refused}");
+    assert_eq!(tv_screen(&running, &first).await, "play");
+}
+
+const SHIPPED_SAMPLER: &str =
+    include_str!("../../../assets/playground/stories/the-bell-before-dusk.json");
+const SHIPPED_ROLLS: &str = include_str!("../../../assets/playground/stories/rolls.json");
+
+/// A table with a host (seat 1, `first`) and a guest (seat 2, `second`), the home screen up, the
+/// story content written as the manifest names it, and a text model that has no answers.
+async fn story_table(rolls: &str, first: &str, second: &str) -> Running {
+    let running = start(&STARTER_FILES).await;
+    running.write_asset("fixtures/ui_home.json", HOME_SCENE);
+    std::fs::create_dir_all(running.playground_path("assets/persona"))
+        .expect("makes the persona directory");
+    running.write_asset("stories/sampler.json", SHIPPED_SAMPLER);
+    running.write_asset("stories/rolls.json", rolls);
+    running.write_asset(
+        "content.json",
+        r#"{"story_sampler": "stories/sampler.json", "story_rolls": "stories/rolls.json"}"#,
+    );
+    running
+        .state
+        .set_text(Arc::new(crate::text::TextRuntime::new(
+            crate::text::BackendChoice::Scripted(
+                Arc::new(df_ai::text_fixture::ScriptedBackend::new(
+                    Vec::<df_ai::text::TextOutcome>::new(),
+                    Arc::default(),
+                )),
+                None,
+            ),
+            Arc::new(|_| {}),
+        )));
+    join_as_guest(&running, first, "Mara").await;
+    join_as_guest(&running, second, "Danny").await;
+    claim_host(&running, first).await;
+    crate::seat::lobby::show_home(&running.state)
+        .await
+        .expect("the home screen shows");
+    running
+}
+
+async fn seat_view_value(running: &Running, seat_key: &str) -> Value {
+    let (_, view) = call(running, "GET", PLAY_SEAT_VIEW, Some(seat_key), None).await;
+    view["value"].clone()
+}
+
+#[tokio::test]
+async fn the_host_picks_the_shipped_sampler_story_and_the_lobby_opens_with_it() {
+    let (first, second) = (key(160), key(161));
+    let running = story_table(SHIPPED_ROLLS, &first, &second).await;
+    let (status, kind) = host_choice(&running, &first, "new_adventure").await;
+    assert_eq!(status, "200", "{kind}");
+    let view = seat_view_value(&running, &first).await;
+    assert_eq!(view["host_step"], "kind", "{view}");
+    assert_eq!(view["tv_screen"], "home", "{view}");
+    let (status, story) = host_choice(&running, &first, "story").await;
+    assert_eq!(status, "200", "{story}");
+    let view = seat_view_value(&running, &first).await;
+    assert_eq!(view["host_step"], "story", "{view}");
+    assert_eq!(
+        view["story_offers"]["sampler_title"],
+        "The Bell Before Dusk"
+    );
+    assert_eq!(
+        view["story_offers"]["rolls"].as_array().map(Vec::len),
+        Some(2)
+    );
+    let other = seat_view_value(&running, &second).await;
+    assert!(other["story_offers"].is_null(), "only the host has offers");
+
+    // The shipped file passes the story parser: installing it is the check, with no model call.
+    let (status, picked) = host_choice(&running, &first, "sampler").await;
+    assert_eq!(status, "200", "{picked}");
+    assert_eq!(tv_screen(&running, &first).await, "lobby");
+    let view = seat_view_value(&running, &first).await;
+    assert_eq!(view["story_state"], "ready", "{view}");
+    assert_eq!(view["host_step"], "menu", "{view}");
+    let stored = running
+        .state
+        .narrative()
+        .load_story(&running.state)
+        .expect("the story is kept");
+    assert_eq!(stored.title, "The Bell Before Dusk");
+    let mut look = crate::seat::lobby::LobbyLook::default();
+    crate::seat::adventure::dress(&running.state, &mut look);
+    assert_eq!(look.title.as_deref(), Some("The Bell Before Dusk"));
+    assert_eq!(look.subtitle.as_deref(), Some(stored.hook.as_str()));
+    let log = log_text(&running);
+    assert!(log.contains("SEAT adventure seat=1 kind=sampler"), "{log}");
+}
+
+#[tokio::test]
+async fn a_roll_is_one_entry_of_each_content_list_and_a_reroll_draws_again() {
+    let rolls = r#"{"settings": ["Marsh"], "tones": ["Grim"], "troubles": ["A bell is gone"]}"#;
+    let (first, second) = (key(162), key(163));
+    let running = story_table(rolls, &first, &second).await;
+    host_choice(&running, &first, "new_adventure").await;
+    host_choice(&running, &first, "story").await;
+    let view = seat_view_value(&running, &first).await;
+    assert_eq!(
+        view["story_offers"]["rolls"],
+        serde_json::json!([
+            "A bell is gone (Marsh; Grim)",
+            "A bell is gone (Marsh; Grim)"
+        ]),
+        "{view}"
+    );
+    let (status, again) = host_choice(&running, &first, "reroll").await;
+    assert_eq!(status, "200", "{again}");
+    assert!(log_text(&running).contains("SEAT adventure rerolled seat=1"));
+    // The shipped lists are what the content ships: each roll is made of their entries.
+    let shipped: Value = serde_json::from_str(SHIPPED_ROLLS).expect("the lists are JSON");
+    for list in ["settings", "tones", "troubles"] {
+        assert!(
+            shipped[list]
+                .as_array()
+                .is_some_and(|items| items.len() >= 2)
+        );
+    }
+}
+
+#[tokio::test]
+async fn start_waits_for_the_story_and_kickoff_does_not_plot_again() {
+    let (first, second) = (key(164), key(165));
+    let running = story_table(SHIPPED_ROLLS, &first, &second).await;
+    host_choice(&running, &first, "new_adventure").await;
+    host_choice(&running, &first, "free_roam").await;
+    running
+        .state
+        .narrative()
+        .set_status(crate::narrative::NarrativePlotStatus::Plotting);
+    let view = seat_view_value(&running, &first).await;
+    assert_eq!(view["can_start"], false, "{view}");
+    assert_eq!(
+        view["story_state"], "idle",
+        "free roam has no story state: {view}"
+    );
+    let (status, refused) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&action(r#"{"action":"lobby","step":"start"}"#)),
+    )
+    .await;
+    assert_eq!(status, "409", "{refused}");
+    assert_eq!(refused["error"]["error"], "opening_not_ready", "{refused}");
+    assert_eq!(
+        tv_screen(&running, &first).await,
+        "lobby",
+        "the lobby stays"
+    );
+    let (status, refused) = host_choice(&running, &first, "free_roam").await;
+    assert_eq!(status, "409", "a pick waits too: {refused}");
+    assert!(log_text(&running).contains("SEAT start refused reason=opening_not_ready seat=1"));
+
+    // The kickoff at Start writes nothing: the status and the story are as the lobby left them.
+    running
+        .state
+        .narrative()
+        .set_status(crate::narrative::NarrativePlotStatus::Idle);
+    running
+        .state
+        .narrative()
+        .kickoff_story_and_intro(&running.state, false)
+        .await;
+    assert_eq!(
+        running.state.narrative().status(),
+        crate::narrative::NarrativePlotStatus::Idle
+    );
+    assert!(!log_text(&running).contains("NARRATIVE plot_"));
+}
+
+#[tokio::test]
+async fn a_story_pick_from_another_seat_is_refused_not_host() {
+    let (first, second) = (key(166), key(167));
+    let running = story_table(SHIPPED_ROLLS, &first, &second).await;
+    for choice in [
+        "story",
+        "sampler",
+        "roll_a",
+        "custom",
+        "reroll",
+        "free_roam",
+    ] {
+        let (status, refused) = host_choice(&running, &second, choice).await;
+        assert_eq!(status, "403", "{choice}: {refused}");
+        assert_eq!(refused["error"]["error"], "not_host", "{choice}: {refused}");
+    }
+    assert_eq!(tv_screen(&running, &first).await, "home");
+    assert_eq!(
+        running.state.narrative().status(),
+        crate::narrative::NarrativePlotStatus::Idle
+    );
+}
+
+#[tokio::test]
+async fn a_custom_plot_that_cannot_be_written_leaves_the_lobby_open_and_the_host_picks_again() {
+    let (first, second) = (key(168), key(169));
+    let running = story_table(SHIPPED_ROLLS, &first, &second).await;
+    host_choice(&running, &first, "new_adventure").await;
+    host_choice(&running, &first, "story").await;
+    let (status, empty) = host_choice(&running, &first, "custom").await;
+    assert_eq!(status, "400", "no text is refused: {empty}");
+    let body = action(r#"{"action":"host","choice":"custom","text":"A secret plot about pears"}"#);
+    let (status, picked) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, "200", "{picked}");
+    assert_eq!(tv_screen(&running, &first).await, "lobby");
+    // The scripted text model has no answers, so the plot fails; the lobby stays and offers again.
+    for _ in 0..200 {
+        if !crate::seat::adventure::plotting(&running.state) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let view = seat_view_value(&running, &first).await;
+    assert_eq!(view["story_state"], "failed", "{view}");
+    assert!(view["story_offers"].is_object(), "{view}");
+    assert_eq!(tv_screen(&running, &first).await, "lobby");
+    let log = log_text(&running);
+    assert!(
+        log.contains("SEAT adventure seat=1 kind=custom chars=25"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("secret plot"),
+        "the host's text is never logged: {log}"
+    );
+    assert!(log.contains("NARRATIVE plot_failed"), "{log}");
+    let (status, _) = host_choice(&running, &first, "back").await;
+    assert_eq!(status, "200");
+    let view = seat_view_value(&running, &first).await;
+    assert_eq!(view["story_state"], "idle", "{view}");
 }

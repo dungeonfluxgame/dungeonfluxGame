@@ -685,7 +685,7 @@ async fn serve_started(
     let opening = Arc::clone(&state);
     let mut lobby = StopWhenDropped(tokio::spawn(async move {
         crate::creation::reconcile_lobby(&opening).await;
-        if let Err(error) = crate::playground::go_fixture(&opening, "ui_home.json").await {
+        if let Err(error) = crate::seat::lobby::show_home(&opening).await {
             opening.record_line(format!("HOST pre_lobby fixture_refused error={error}"));
         }
     }));

@@ -8,7 +8,8 @@ use crate::phone_kit::act::ActionCard;
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::shell::{ButtonKind, EmptyState, LoadingState, PhoneHeader, Pill, PillTone};
 use crate::seat::wire::{
-    DayEnd, HeroCard, LobbyStep, RoomState, SeatCard, SeatView, TableHero, TablePlayer, TableStage,
+    DayEnd, HeroCard, HostChoice, HostStep, LobbyStep, RoomState, SeatCard, SeatView, StoryState,
+    TableHero, TablePlayer, TableStage, TvScreen,
 };
 use crate::seat::{RefusedReason, SeatMachine, SeatState};
 
@@ -36,6 +37,8 @@ pub enum SeatTap {
     EnterCode,
     /// Toggle whether the TV lobby hides both the join code and QR (streaming/private room mode).
     RoomPrivacy(bool),
+    /// A choice of the host menu (`SeatAction::Host`).
+    Host(HostChoice),
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -60,6 +63,7 @@ impl SeatTap {
             Self::EnterCode => "enter-code".to_owned(),
             Self::RoomPrivacy(true) => "privacy-hide".to_owned(),
             Self::RoomPrivacy(false) => "privacy-show".to_owned(),
+            Self::Host(choice) => format!("host-{}", choice.key()),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -88,6 +92,11 @@ impl SeatTap {
                     numbered("say-")
                         .and_then(|index| usize::try_from(index).ok())
                         .map(Self::Say)
+                })
+                .or_else(|| {
+                    word.strip_prefix("host-")
+                        .and_then(HostChoice::from_key)
+                        .map(Self::Host)
                 })
                 .or_else(|| {
                     word.strip_prefix("act-")
@@ -138,6 +147,9 @@ pub struct JoinScreen {
     pub roster: Vec<Pill>,
     /// Whether the guest's name field is shown.
     pub name_field: bool,
+    /// The text field's label when it asks for something other than the guest's name (the host's
+    /// own story); `None` is the name's.
+    pub field_label: Option<String>,
     pub empty: Option<EmptyState>,
     pub loading: Option<LoadingState>,
     /// The host's sentence for a refusal of this screen.
@@ -513,7 +525,143 @@ fn hero_card(hero: &HeroCard) -> JoinCard {
     }
 }
 
+/// The privacy buttons: the host's settings, for the host only.
+fn privacy_button(view: &SeatView) -> JoinButton {
+    if view.room_private {
+        button(
+            "Show join code & QR",
+            ButtonKind::Secondary,
+            SeatTap::RoomPrivacy(false),
+        )
+    } else {
+        button(
+            "Hide join code (streaming)",
+            ButtonKind::Secondary,
+            SeatTap::RoomPrivacy(true),
+        )
+    }
+}
+
+/// What the TV's home screen shows now, for the seat the view is of: the host's menu, one button
+/// for each choice in the TV menu's order (and the host's settings once Settings was chosen), or
+/// for another seat the line that says who chooses. Drawn only from the seat's view.
+fn home_screen(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> JoinScreen {
+    let mut screen = JoinScreen {
+        header: Some(seat_header(machine, seat)),
+        notice: problem(machine),
+        ..JoinScreen::default()
+    };
+    if view.is_host {
+        screen.heading = Some("Host menu".to_owned());
+        screen.buttons = HostChoice::MENU
+            .into_iter()
+            .map(|choice| {
+                let kind = if choice == HostChoice::NewAdventure {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Secondary
+                };
+                button(choice.label(), kind, SeatTap::Host(choice))
+            })
+            .collect();
+        if machine.settings() {
+            screen.buttons.push(privacy_button(view));
+        }
+    } else {
+        screen.heading = Some("At the table".to_owned());
+        screen.lead = Some(match &view.host_name {
+            Some(name) => format!("Waiting for {name} to choose what to play"),
+            None => "Waiting for the host to join".to_owned(),
+        });
+    }
+    screen
+}
+
+/// The host's New adventure chooser, while one step of it is up: Free roam or Story, or the story
+/// offers (also after a story could not be written, over the lobby). Drawn from the seat's view.
+fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Option<JoinScreen> {
+    if !view.is_host {
+        return None;
+    }
+    let failed = view.story_state == StoryState::Failed && view.story_offers.is_some();
+    let mut screen = JoinScreen {
+        header: Some(seat_header(machine, seat)),
+        notice: problem(machine),
+        ..JoinScreen::default()
+    };
+    match view.host_step {
+        HostStep::Kind => {
+            screen.heading = Some("New adventure".to_owned());
+            screen.buttons = vec![
+                button(
+                    HostChoice::FreeRoam.label(),
+                    ButtonKind::Primary,
+                    SeatTap::Host(HostChoice::FreeRoam),
+                ),
+                button(
+                    HostChoice::Story.label(),
+                    ButtonKind::Secondary,
+                    SeatTap::Host(HostChoice::Story),
+                ),
+                button(
+                    HostChoice::Back.label(),
+                    ButtonKind::Secondary,
+                    SeatTap::Host(HostChoice::Back),
+                ),
+            ];
+        }
+        HostStep::Story => {}
+        HostStep::Menu if !failed => return None,
+        HostStep::Menu => {}
+    }
+    if screen.heading.is_some() {
+        return Some(screen);
+    }
+    let offers = view.story_offers.as_ref()?;
+    screen.heading = Some("Story".to_owned());
+    screen.lead = Some(format!(
+        "{} Or write your own below and choose Create.",
+        offers.sampler_hook
+    ));
+    if failed {
+        screen.notice = Some(Pill {
+            text: "The story could not be written. Pick again.".to_owned(),
+            tone: PillTone::Warn,
+            glyph: Some(PhoneGlyph::Warning),
+        });
+    }
+    screen.name_field = true;
+    screen.field_label = Some("Your own story".to_owned());
+    screen.buttons.push(button(
+        &offers.sampler_title,
+        ButtonKind::Primary,
+        SeatTap::Host(HostChoice::Sampler),
+    ));
+    for (line, choice) in offers.rolls.iter().zip([HostChoice::RollA, HostChoice::RollB]) {
+        screen
+            .buttons
+            .push(button(line, ButtonKind::Secondary, SeatTap::Host(choice)));
+    }
+    for choice in [HostChoice::Custom, HostChoice::Reroll, HostChoice::Back] {
+        screen.buttons.push(button(
+            choice.label(),
+            ButtonKind::Secondary,
+            SeatTap::Host(choice),
+        ));
+    }
+    Some(screen)
+}
+
 fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard]>) -> JoinScreen {
+    // The host steers the TV from its home screen before choosing a hero.
+    if let Some(view) = machine.table().filter(|view| view.is_host) {
+        if let Some(chooser) = host_chooser(machine, seat, view) {
+            return chooser;
+        }
+        if view.tv_screen == TvScreen::Home {
+            return home_screen(machine, seat, view);
+        }
+    }
     let mut screen = JoinScreen {
         header: Some(seat_header(machine, seat)),
         heading: Some("Your hero".to_owned()),
@@ -534,6 +682,14 @@ fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard
             });
         }
         Some(heroes) => screen.cards = heroes.iter().map(hero_card).collect(),
+    }
+    // The host may put the TV back on its home screen before a hero is chosen.
+    if machine.table().is_some_and(|view| view.is_host) {
+        screen.buttons.push(button(
+            HostChoice::Home.label(),
+            ButtonKind::Secondary,
+            SeatTap::Host(HostChoice::Home),
+        ));
     }
     screen
 }
@@ -561,6 +717,15 @@ fn lobby_lead(players: &[TablePlayer]) -> String {
     }
 }
 
+/// What a seat that is not the host is told about the start: who it waits for. Drawn from the
+/// seat's view only; the host decides.
+fn waiting_for_host(view: &SeatView) -> String {
+    match &view.host_name {
+        Some(name) => format!("Waiting for {name} to start the game"),
+        None => "Waiting for the host to join".to_owned(),
+    }
+}
+
 fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Option<JoinScreen> {
     let Some(view) = view else {
         return Some(JoinScreen {
@@ -572,6 +737,12 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
     // A seat that plays a character is in play: its story and its asks are the play screen's.
     if view.stage == TableStage::Playing || view.story.is_some() {
         return None;
+    }
+    if let Some(chooser) = host_chooser(machine, seat, view) {
+        return Some(chooser);
+    }
+    if view.tv_screen == TvScreen::Home {
+        return Some(home_screen(machine, seat, view));
     }
     let mut buttons = Vec::new();
     let (present, ready) = readiness(&view.players);
@@ -602,19 +773,14 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         ButtonKind::Danger,
         SeatTap::Act(LobbyStep::Leave),
     ));
-    buttons.push(if view.room_private {
-        button(
-            "Show join code & QR",
+    if view.is_host {
+        buttons.push(button(
+            HostChoice::Home.label(),
             ButtonKind::Secondary,
-            SeatTap::RoomPrivacy(false),
-        )
-    } else {
-        button(
-            "Hide join code (streaming)",
-            ButtonKind::Secondary,
-            SeatTap::RoomPrivacy(true),
-        )
-    });
+            SeatTap::Host(HostChoice::Home),
+        ));
+        buttons.push(privacy_button(view));
+    }
     Some(JoinScreen {
         header: Some(seat_header(machine, seat)),
         status: Some(if view.ready {
@@ -631,7 +797,16 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
             }
         }),
         heading: Some("At the table".to_owned()),
-        lead: Some(lobby_lead(&view.players)),
+        lead: Some(if view.is_host && view.story_state == StoryState::Plotting {
+            format!(
+                "{} The story is still being written.",
+                lobby_lead(&view.players)
+            )
+        } else if view.is_host {
+            lobby_lead(&view.players)
+        } else {
+            format!("{} {}.", lobby_lead(&view.players), waiting_for_host(view))
+        }),
         showcase: showcase(view),
         table: table_cards(view),
         // How the last day ended stays in view at the table until the next day starts; a start

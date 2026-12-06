@@ -46,8 +46,9 @@ pub(crate) use self::cli::{CREATION_USAGE, CreationCliError, CreationCommand, pa
 pub use self::desk::{HeroSheetSummary, hero_summary};
 pub(crate) use self::desk::{
     StartClaim, claim_start, end_launch, hero_sheet, intent_party, mark_committed, party_matches,
-    ready_bound, ready_waits, reconcile_lobby, release_seat, release_start, reopen_after_unready,
-    seat_error, sheet_file, start_claimed, start_committed, start_intent_stale, start_play,
+    picker, ready_bound, ready_waits, reconcile_lobby, release_seat, release_start,
+    reopen_after_unready, seat_error, sheet_file, start_claimed, start_committed,
+    start_intent_stale, start_play,
 };
 pub use self::rules::{HeroRules, hero_profile};
 pub use self::view::sheet_view;

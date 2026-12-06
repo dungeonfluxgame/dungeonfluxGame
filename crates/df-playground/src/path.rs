@@ -85,6 +85,10 @@ pub const PLAY_SEAT_ROLL: &str = "/play/seat/roll";
 /// Toggles whether the lobby hides the room's join code and QR on the TV for private viewings or
 /// streaming (POST a `seat::wire::RoomPrivacyRequest`, a `seat::wire::RoomPrivacyReply`).
 pub const PLAY_SEAT_PRIVACY: &str = "/play/seat/privacy";
+/// A seated phone claims the host seat with the host key of the host link (POST a
+/// `seat::wire::HostClaimRequest`, a `seat::wire::HostClaimReply`). The first claim opens the TV
+/// lobby; a wrong key is refused `host_key_mismatch`, one while another seat hosts `host_taken`.
+pub const PLAY_SEAT_HOST: &str = "/play/seat/host";
 /// What a new hero may be started as (GET, a `look::wire::LookStartOptions`), or a new hero for
 /// the seat with its look studio afresh (POST a `look::wire::LookStartAsk`, a
 /// `look::wire::LookStudioView`).

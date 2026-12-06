@@ -259,7 +259,7 @@ pub(super) fn ensure(
 }
 
 /// A choice of index drawn from the host's system entropy.
-fn picker() -> impl FnMut(usize) -> usize {
+pub(crate) fn picker() -> impl FnMut(usize) -> usize {
     let mut entropy = SystemEntropy::new();
     move |count: usize| {
         let count = u64::try_from(count).unwrap_or(u64::MAX).max(1);

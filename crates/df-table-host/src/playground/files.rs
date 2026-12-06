@@ -53,6 +53,13 @@ const CONTENT_MANIFEST: &str = "content.json";
 struct ContentManifest {
     #[serde(default)]
     world_bible: Option<String>,
+    /// The predefined story the host's New adventure offers (an authored story, `AuthorRequest`'s
+    /// `story`).
+    #[serde(default)]
+    story_sampler: Option<String>,
+    /// The lists the host's rolled stories are drawn from (`seat::adventure::Rolls`).
+    #[serde(default)]
+    story_rolls: Option<String>,
 }
 pub(super) const FIXTURE_DIRECTORY: &str = "fixtures";
 pub(super) const FIXTURE_EXTENSIONS: [&str; 1] = ["json"];
@@ -114,6 +121,26 @@ impl PlaygroundFiles {
         if let Some(file) = &self.world_bible {
             return Ok(Some(file.clone()));
         }
+        self.content_file(|manifest| manifest.world_bible)
+    }
+
+    /// The predefined story file the content manifest names (`story_sampler`); none when it names
+    /// none. Blocks on the manifest.
+    pub(crate) fn story_sampler(&self) -> Result<Option<PathBuf>, ErrorKind> {
+        self.content_file(|manifest| manifest.story_sampler)
+    }
+
+    /// The file of lists the rolled stories are drawn from the content manifest names
+    /// (`story_rolls`); none when it names none. Blocks on the manifest.
+    pub(crate) fn story_rolls(&self) -> Result<Option<PathBuf>, ErrorKind> {
+        self.content_file(|manifest| manifest.story_rolls)
+    }
+
+    /// The file the content manifest of the assets gives for the entry `pick` takes from it.
+    fn content_file(
+        &self,
+        pick: impl FnOnce(ContentManifest) -> Option<String>,
+    ) -> Result<Option<PathBuf>, ErrorKind> {
         let text = match std::fs::read_to_string(self.assets.join(CONTENT_MANIFEST)) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -121,7 +148,7 @@ impl PlaygroundFiles {
         };
         let manifest: ContentManifest =
             serde_json::from_str(&text).map_err(|_| ErrorKind::InvalidData)?;
-        let Some(entry) = manifest.world_bible else {
+        let Some(entry) = pick(manifest) else {
             return Ok(None);
         };
         let relative = Path::new(&entry);

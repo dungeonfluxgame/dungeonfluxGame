@@ -237,6 +237,7 @@ fn format_pending(report: &PlayersReport) -> Vec<String> {
 fn format_report(report: &PlayersReport) -> String {
     let mut lines = vec![
         format!("room code: {}", report.room_code),
+        format!("host link: {}", report.host_link),
         format!("seats: {}", report.seats.len()),
     ];
     lines.extend(report.seats.iter().map(|seat| {

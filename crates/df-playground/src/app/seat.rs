@@ -46,7 +46,7 @@ use crate::net::{Call, CallError, NetError, call};
 use crate::pages::wire::PagesErrorKind;
 use crate::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
-    PLAY_SEAT_ACTION, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, query_value,
+    PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, query_value,
 };
 use crate::phone_kit::shell::PhoneHeader;
 use crate::seat::play::{RollSeen, play_of};
@@ -54,9 +54,10 @@ use crate::seat::screen::{
     JoinScreen, LobbyTap, SeatTap, code_screen, hero_header, lobby_viewer, screen_of,
 };
 use crate::seat::wire::{
-    CodeCheck, CodeTaken, HelloReply, HeroesReply, JoinRequest, JoinStatus, LobbyStep,
-    RoomPrivacyReply, RoomPrivacyRequest, RoomReply, SAID_TIME_SHIFT, SEAT_TROUBLE_WORDS, SayKind,
-    SeatAction, SeatActionErrorKind, SeatErrorKind, SeatOutcome, SeatView, hex_digits, is_seat_key,
+    CodeCheck, CodeTaken, HelloReply, HeroesReply, HostChoice, HostClaimReply, HostClaimRequest,
+    JoinRequest, JoinStatus, LobbyStep, RoomPrivacyReply, RoomPrivacyRequest, RoomReply,
+    SAID_TIME_SHIFT, SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind, SeatErrorKind,
+    SeatOutcome, SeatView, hex_digits, is_seat_key,
 };
 use crate::seat::{SeatEvent, SeatMachine, SeatPoll, SeatState, Unsettled};
 use crate::timeline::ErrorSource;
@@ -68,6 +69,8 @@ const SEAT_KEY_STORAGE: &str = "df-phone-seat-key";
 const CODE_FIELD_ID: &str = "ph-join-code";
 /// The page address's query key of the room code a join link carries.
 const CODE_QUERY_KEY: &str = "code";
+/// The page address's query key of the host key a host link carries.
+const HOST_QUERY_KEY: &str = "host";
 /// What the player is told when the typed code is not six of the code's letters and digits.
 const CODE_SHAPE_WORDS: &str = "A room code is six letters and digits, as on the screen.";
 /// The join screens of this page.
@@ -82,6 +85,10 @@ struct SeatPage {
     viewing: Option<String>,
     /// The room code a new way in carries: the link's, or the one typed; none until one is.
     code: Option<String>,
+    /// The host key the page's link carries (`?host=`), kept for the page's life.
+    host_key: Option<String>,
+    /// Whether the host seat was claimed with that key, or the host refused it: asked once.
+    host_asked: bool,
     /// Why the last code was not taken.
     code_problem: Option<String>,
     /// The name last typed in the name field, kept while another screen (the code's) shows.
@@ -251,10 +258,20 @@ fn linked_code(window: &Window) -> Option<String> {
     room_code(query_value(&query, CODE_QUERY_KEY)?)
 }
 
+/// The host key the page's link carries (`?host=`), when it carries one.
+fn linked_host_key(window: &Window) -> Option<String> {
+    let query = window.location().search().ok()?;
+    query_value(&query, HOST_QUERY_KEY)
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+}
+
 /// Starts the join screens over a real phone's page, and the loop that follows the host.
 pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
     let key = kept_seat_key(window)?;
     let code = linked_code(window);
+    let host_key = linked_host_key(window);
     // The join screens are the phone's first screen, before the page draws: they need the kit's
     // look from their first draw.
     crate::phone_kit::draw::ensure_style(document)?;
@@ -286,6 +303,8 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
             look_drawn: None,
             viewing: None,
             code,
+            host_key,
+            host_asked: false,
             code_problem: None,
             name: None,
             stepping: None,
@@ -918,6 +937,7 @@ async fn poll_once() -> bool {
 async fn run() {
     let mut failures = 0_u32;
     loop {
+        claim_host().await;
         failures = if poll_once().await {
             0
         } else {
@@ -926,6 +946,40 @@ async fn run() {
         if wait_or_wake(SEAT_POLL_MS.max(retry_delay_ms(failures))).await {
             failures = 0;
         }
+    }
+}
+
+/// Once the phone holds a seat and its link carried a host key, claims the host seat with it
+/// (`path::PLAY_SEAT_HOST`). The host's refusal shows as any seat refusal does; a claim that did
+/// not reach the host is asked again with the next poll.
+async fn claim_host() {
+    let key = with_seat(|page| {
+        let seated = matches!(
+            page.machine.state(),
+            SeatState::ChooseHero { .. } | SeatState::Creation { .. } | SeatState::Seated { .. }
+        );
+        if seated && !page.host_asked {
+            page.host_key.clone()
+        } else {
+            None
+        }
+    })
+    .flatten();
+    let Some(key) = key else {
+        return;
+    };
+    match post::<_, HostClaimReply>(PLAY_SEAT_HOST, &HostClaimRequest { key }).await {
+        Ok(HostClaimReply {}) => {
+            with_seat(|page| page.host_asked = true);
+        }
+        Err(CallError::Refused(rejection)) => {
+            with_seat(|page| page.host_asked = true);
+            apply(SeatEvent::Refused {
+                kind: rejection.kind,
+                message: refusal_words(rejection.kind),
+            });
+        }
+        Err(CallError::Net(_) | CallError::Unreadable { .. } | CallError::Unwritable { .. }) => {}
     }
 }
 
@@ -985,6 +1039,44 @@ async fn on_tap(tap: SeatTap) {
                     ErrorSource::Net,
                     &format!("could not update room privacy: {}", player_words(&error)),
                 );
+            }
+            poll_once().await;
+        }
+        SeatTap::Host(choice) => {
+            // The host's own story is the words in the box.
+            let text = if choice == HostChoice::Custom {
+                typed_name()
+            } else {
+                None
+            };
+            let answer = act(
+                SeatAction::Host {
+                    said: 0,
+                    choice,
+                    text,
+                },
+                None,
+            )
+            .await;
+            let done = outcome(answer, |done| match done {
+                SeatOutcome::Hosted { choice } => Some(choice),
+                _ => None,
+            });
+            match done.map_err(seat_error) {
+                Ok(choice) => {
+                    apply(SeatEvent::ShowSettings(choice == HostChoice::Settings));
+                    if choice == HostChoice::Characters {
+                        apply(SeatEvent::MakeHero);
+                    }
+                }
+                Err(error) => {
+                    if let CallError::Refused(rejection) = &error {
+                        apply(SeatEvent::Refused {
+                            kind: rejection.kind,
+                            message: refusal_words(rejection.kind),
+                        });
+                    }
+                }
             }
             poll_once().await;
         }
