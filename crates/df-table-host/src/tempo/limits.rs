@@ -37,3 +37,12 @@ pub const FADE_STEPS: u32 = 4;
 /// Orders the conductor holds (track changes and wake-ups). Beyond it an order is dropped and the
 /// next boundary decides again.
 pub const ORDER_QUEUE_CAPACITY: usize = 16;
+
+/// Single default switch pausing paid/new music composition in `TempoDirector::prepare`.
+/// Existing library tracks are still reused and played; flip this constant, set
+/// `DF_TEMPO_PAUSE_CREATION=false`, or call `POST /dev/tempo/creation` to resume composition.
+pub const PAUSE_MUSIC_CREATION_DEFAULT: bool = true;
+
+/// Environment variable overriding [`PAUSE_MUSIC_CREATION_DEFAULT`] at startup (`true`/`1` or
+/// `false`/`0`).
+pub const PAUSE_MUSIC_CREATION_ENV: &str = "DF_TEMPO_PAUSE_CREATION";

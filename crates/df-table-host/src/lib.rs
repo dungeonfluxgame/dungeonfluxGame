@@ -62,11 +62,11 @@ pub mod control;
 pub mod creation;
 pub mod credentials;
 pub mod custody;
+pub mod descriptor;
 #[cfg(feature = "dev-surfaces")]
 pub mod dev;
 #[cfg(not(feature = "dev-surfaces"))]
 mod dev;
-pub mod descriptor;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -124,6 +124,7 @@ mod media_store;
 mod media_upload;
 pub mod movement;
 pub mod music;
+pub mod narrative;
 pub mod observe;
 pub mod options;
 pub mod owner_latency;
@@ -228,8 +229,6 @@ mod motion_command_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod options_tests;
 #[cfg(test)]
-mod release_tests;
-#[cfg(test)]
 mod owner_latency_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod player_tests;
@@ -241,6 +240,8 @@ mod playground_control_tests;
 mod playground_tests;
 #[cfg(test)]
 mod projection_samples;
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod render_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]

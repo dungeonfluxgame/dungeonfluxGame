@@ -36,11 +36,11 @@
 //! The dev CLI's `world` verbs are these routes.
 
 pub mod book;
-pub mod content;
 #[cfg(feature = "dev-surfaces")]
 pub mod cli;
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) mod cli;
+pub mod content;
 pub(crate) mod document;
 mod facts;
 pub mod inventory;
@@ -70,16 +70,14 @@ mod walk_note;
 pub use self::cli::{WorldCommand, parse};
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) use self::cli::{WorldCommand, parse};
-pub(crate) use self::inventory::{
-    change_own, drop_own, logged_id, recorded_buy, recorded_change,
-};
 pub use self::inventory::{
     CoinPrice, DealRecord, DealState, GainSource, Inventory, InventoryApplied, InventoryChange,
     InventoryDelta, InventoryError, InventoryItem, InventoryMiss, InventoryReason, ItemCount,
-    ItemUse, OpenDeal, OpenDeals, ShopStock, deal_miss, follow_judged,
-    inventory_of, judged_miss, prices_in_coin, settle_deal, sheet_name, stock_shop,
-    take_judged_changes, without_deal, worth_cp,
+    ItemUse, OpenDeal, OpenDeals, ShopStock, deal_miss, follow_judged, inventory_of, judged_miss,
+    prices_in_coin, settle_deal, sheet_name, stock_shop, take_judged_changes, without_deal,
+    worth_cp,
 };
+pub(crate) use self::inventory::{change_own, drop_own, logged_id, recorded_buy, recorded_change};
 pub(crate) use self::quest::clear_quests;
 pub use self::quest::{Quest, QuestRecord, QuestStanding, quests_of};
 pub use self::region::{Region, region_of};

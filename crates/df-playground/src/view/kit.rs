@@ -8,7 +8,6 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::copy::{ReadingPace, caption_dwell_ms, word_count};
 use crate::dom::{append, element, line_svg, text_element};
 use crate::media::{MediaKind, media_kind};
 use crate::overlay::Glyph;
@@ -59,17 +58,6 @@ pub fn photo(
     image.set_attribute("data-media", name)?;
     image.set_attribute("alt", alt)?;
     Ok(Some(image))
-}
-
-/// The note under a line that says how long it stays up at `pace`, from `copy`.
-pub fn dwell_note(document: &Document, line: &str, pace: ReadingPace) -> Result<Element, JsValue> {
-    let dwell_ms = caption_dwell_ms(word_count(line), pace);
-    text_element(
-        document,
-        "div",
-        "tv-dwell",
-        &format!("stays up for at least {:.1} s", dwell_ms as f64 / 1000.0),
-    )
 }
 
 /// The declaration `property:color;` when `color` is a plain hex colour of a scene file, and

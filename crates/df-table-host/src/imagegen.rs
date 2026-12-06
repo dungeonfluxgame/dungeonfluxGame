@@ -38,8 +38,8 @@ pub(crate) mod routes;
 pub mod service;
 
 pub use self::backend::{
-    BackendError, BackendLimits, CodexBackend, CodexSettings, ImageBackend, SwitchedOff,
-    backend_for, backend_from_environment, backend_of,
+    BackendError, BackendLimits, CodexBackend, CodexSettings, ImageBackend, OpenAiImageBackend,
+    SwitchedOff, backend_for, backend_from_environment, backend_of,
 };
 #[cfg(feature = "dev-surfaces")]
 pub use self::cli::{MediaGenerate, run};

@@ -139,6 +139,10 @@ pub enum CreationRouteError {
     },
     /// A task stopped without an answer.
     Stopped,
+    /// Backstory generation failed or is unavailable.
+    BackstoryFailed {
+        reason: String,
+    },
     /// The seat books refused, in the seat routes' own shape.
     #[serde(untagged)]
     Seat(SeatError),
@@ -171,6 +175,7 @@ impl CreationRouteError {
             Self::CatalogChanged { .. } => "catalog_changed",
             Self::Storage { .. } => "storage",
             Self::Stopped => "stopped",
+            Self::BackstoryFailed { .. } => "backstory_failed",
             Self::Seat(cause) => cause.key(),
         }
     }
@@ -264,6 +269,9 @@ impl fmt::Display for CreationRouteError {
                 write!(formatter, "the creation record could not be kept: {cause}")
             }
             Self::Stopped => formatter.write_str("the creation task stopped without an answer"),
+            Self::BackstoryFailed { reason } => {
+                write!(formatter, "could not generate a backstory: {reason}")
+            }
             Self::Seat(cause) => write!(formatter, "{cause}"),
         }
     }
@@ -295,7 +303,8 @@ impl RouteError for CreationRouteError {
             | Self::CatalogChanged { .. }
             | Self::KitNotGiven { .. }
             | Self::Storage { .. }
-            | Self::Stopped => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::Stopped
+            | Self::BackstoryFailed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Seat(cause) => cause.status(),
         }
     }

@@ -34,6 +34,8 @@ pub enum SeatTap {
     Roll,
     /// Take the room code typed in the code field.
     EnterCode,
+    /// Toggle whether the TV lobby hides both the join code and QR (streaming/private room mode).
+    RoomPrivacy(bool),
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -56,6 +58,8 @@ impl SeatTap {
             Self::Say(index) => format!("say-{index}"),
             Self::Roll => "roll".to_owned(),
             Self::EnterCode => "enter-code".to_owned(),
+            Self::RoomPrivacy(true) => "privacy-hide".to_owned(),
+            Self::RoomPrivacy(false) => "privacy-show".to_owned(),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -75,6 +79,8 @@ impl SeatTap {
             "retry" => Some(Self::Retry),
             "roll" => Some(Self::Roll),
             "enter-code" => Some(Self::EnterCode),
+            "privacy-hide" => Some(Self::RoomPrivacy(true)),
+            "privacy-show" => Some(Self::RoomPrivacy(false)),
             _ => numbered("friend-pick-")
                 .map(Self::PickFriend)
                 .or_else(|| numbered("hero-").map(Self::PlayHero))
@@ -596,6 +602,19 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         ButtonKind::Danger,
         SeatTap::Act(LobbyStep::Leave),
     ));
+    buttons.push(if view.room_private {
+        button(
+            "Show join code & QR",
+            ButtonKind::Secondary,
+            SeatTap::RoomPrivacy(false),
+        )
+    } else {
+        button(
+            "Hide join code (streaming)",
+            ButtonKind::Secondary,
+            SeatTap::RoomPrivacy(true),
+        )
+    });
     Some(JoinScreen {
         header: Some(seat_header(machine, seat)),
         status: Some(if view.ready {

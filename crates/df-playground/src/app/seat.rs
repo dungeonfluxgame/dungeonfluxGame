@@ -46,7 +46,7 @@ use crate::net::{Call, CallError, NetError, call};
 use crate::pages::wire::PagesErrorKind;
 use crate::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
-    PLAY_SEAT_ACTION, PLAY_SEAT_VIEW, query_value,
+    PLAY_SEAT_ACTION, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, query_value,
 };
 use crate::phone_kit::shell::PhoneHeader;
 use crate::seat::play::{RollSeen, play_of};
@@ -54,9 +54,9 @@ use crate::seat::screen::{
     JoinScreen, LobbyTap, SeatTap, code_screen, hero_header, lobby_viewer, screen_of,
 };
 use crate::seat::wire::{
-    CodeCheck, CodeTaken, HelloReply, HeroesReply, JoinRequest, JoinStatus, LobbyStep, RoomReply,
-    SAID_TIME_SHIFT, SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind, SeatErrorKind,
-    SeatOutcome, SeatView, hex_digits, is_seat_key,
+    CodeCheck, CodeTaken, HelloReply, HeroesReply, JoinRequest, JoinStatus, LobbyStep,
+    RoomPrivacyReply, RoomPrivacyRequest, RoomReply, SAID_TIME_SHIFT, SEAT_TROUBLE_WORDS, SayKind,
+    SeatAction, SeatActionErrorKind, SeatErrorKind, SeatOutcome, SeatView, hex_digits, is_seat_key,
 };
 use crate::seat::{SeatEvent, SeatMachine, SeatPoll, SeatState, Unsettled};
 use crate::timeline::ErrorSource;
@@ -559,6 +559,11 @@ pub(super) fn back() {
     apply(SeatEvent::Back);
 }
 
+/// Reopens the look studio from a seated hero's build review.
+pub(super) fn reopen_look() {
+    apply(SeatEvent::MakeHero);
+}
+
 /// Puts the seat's live story and asks on the phone's play screen when they changed: the Story
 /// page through the page's own redraw, the Act page in its slot.
 fn follow_play() {
@@ -971,6 +976,18 @@ async fn on_tap(tap: SeatTap) {
             .await;
         }
         SeatTap::EnterCode => enter_code().await,
+        SeatTap::RoomPrivacy(private) => {
+            let answer =
+                post::<_, RoomPrivacyReply>(PLAY_SEAT_PRIVACY, &RoomPrivacyRequest { private })
+                    .await;
+            if let Err(error) = answer {
+                log_error(
+                    ErrorSource::Net,
+                    &format!("could not update room privacy: {}", player_words(&error)),
+                );
+            }
+            poll_once().await;
+        }
         SeatTap::PlayHero(hero) => {
             let answer = act(SeatAction::Hero { said: 0, hero }, None).await;
             let card = outcome(answer, |done| match done {

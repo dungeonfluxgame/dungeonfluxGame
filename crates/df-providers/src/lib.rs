@@ -17,6 +17,8 @@ mod metering;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_http;
 #[cfg(not(target_arch = "wasm32"))]
+mod openai_image;
+#[cfg(not(target_arch = "wasm32"))]
 mod speech_adapter;
 #[cfg(not(target_arch = "wasm32"))]
 mod systemone;
@@ -52,6 +54,12 @@ pub use native_http::{
     MAXIMUM_EXCHANGE_TIME, MAXIMUM_HEADER_BYTES, NativeHttp, NativeHttpCause, NativeHttpError,
     NativeHttpLimits, NativeHttpMetadata, NativeHttpResponse, NativeRetryAfter,
     NativeRetryAfterValue, ProviderLimits, SendState, is_valid_credential,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use openai_image::{
+    OPENAI_IMAGE_BACKEND, OPENAI_IMAGE_DEFAULT_BASE_URL, OPENAI_IMAGE_DEFAULT_MODEL,
+    OpenAiImageCause, OpenAiImageClient, OpenAiImageConfig, OpenAiImageError, OpenAiImageInput,
+    OpenAiImageOutput, OpenAiImageRequest,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use registry::registered_text_provider;

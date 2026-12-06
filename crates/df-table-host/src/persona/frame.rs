@@ -59,7 +59,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
-use axum::routing::post;
+use axum::routing::{get, post};
 use df_playground::controls::PlateFrame;
 pub use df_playground::controls::{FrameMoment, FrameReason};
 use df_playground::media::is_plain_file_name;
@@ -86,6 +86,10 @@ pub(super) const PERSONA_FRAME_TIMING: &str = "/dev/persona/frame/timing";
 /// The address of the schedule route (POST a [`FrameScheduleRequest`]): the watch's schedule, for
 /// the toolbar's plate timer.
 pub(super) const PERSONA_FRAME_SCHEDULE: &str = "/dev/persona/frame/schedule";
+
+/// Runtime-adjustable scene-update timer route (`GET` reads [`FrameEveryState`], `POST` applies
+/// [`FrameEveryRequest`]).
+pub(super) const PERSONA_FRAME_EVERY: &str = "/dev/persona/frame/every";
 
 /// The file of the frame settings, in the persona folder of the playground.
 pub(super) const FRAMES_FILE: &str = "frames.json";
@@ -211,11 +215,11 @@ pub struct ShowSettings {
     pub detail_lead: String,
 }
 
-/// The built-in `show.every_seconds`: a new plate every 30 seconds (owner, 2026-11-08), long
-/// enough to take in a whole plate (faces, what is in sight, a clue) and short enough that the
-/// room keeps moving while the talk is slow.
+/// The built-in `show.every_seconds`: a new plate every 60 seconds, long enough to take in a
+/// whole plate (faces, what is in sight, a clue) and short enough that the room keeps moving while
+/// the talk is slow; runtime-adjustable via `POST /dev/persona/frame/every`.
 fn default_every_seconds() -> u64 {
-    30
+    60
 }
 
 /// The built-in `show.declare_hold_seconds`: as long as an insert, long enough to read the action
@@ -689,6 +693,27 @@ pub struct FrameTimed {
 
 /// The answer of the timing route.
 pub type FrameTimingReply = DevReply<FrameTimed, FrameRouteError>;
+
+/// Runtime adjustment for the scheduled scene-update timer (`POST /dev/persona/frame/every`).
+/// `Some(0)` pauses scheduled updates; `Some(n)` sets the interval to `n` seconds; `None` clears
+/// the override back to the scenario/settings default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameEveryRequest {
+    pub every_seconds: Option<u64>,
+}
+
+/// Live state of the scheduled scene-update timer (`GET/POST /dev/persona/frame/every`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameEveryState {
+    pub running: bool,
+    pub effective_every_ms: u64,
+    pub override_every_ms: Option<u64>,
+    pub default_every_seconds: u64,
+}
+
+/// The answer of the runtime scene-update timer route.
+pub type FrameEveryReply = DevReply<FrameEveryState, FrameRouteError>;
 
 /// One visible change: who it is about (none for the room), its kind and how it looks now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1708,11 +1733,64 @@ async fn frame(State(routes): State<Arc<FrameRoutes>>, bytes: Bytes) -> Response
     reply(result)
 }
 
+fn frame_every_state(app: &AppState) -> FrameEveryState {
+    let playground = app.playground();
+    let plate = playground.snapshot().controls.plate;
+    let override_every_ms = playground.plate_every_override_ms();
+    let effective_every_ms = override_every_ms.unwrap_or(plate.every_ms);
+    FrameEveryState {
+        running: plate.running,
+        effective_every_ms,
+        override_every_ms,
+        default_every_seconds: default_every_seconds(),
+    }
+}
+
+/// Reads the current scheduled scene-update timer and any runtime override.
+async fn get_every(State(routes): State<Arc<FrameRoutes>>) -> Response {
+    let result: Result<FrameEveryState, FrameRouteError> = Ok(frame_every_state(&routes.app));
+    reply(result)
+}
+
+/// Sets or clears the runtime override for the scheduled scene-update timer.
+async fn set_every(State(routes): State<Arc<FrameRoutes>>, bytes: Bytes) -> Response {
+    let result = match parse_body::<FrameEveryRequest>(&bytes) {
+        Ok(request) => {
+            let override_ms = request
+                .every_seconds
+                .map(|seconds| seconds.saturating_mul(1_000));
+            let changed = routes
+                .app
+                .playground()
+                .set_plate_every_override_ms(override_ms);
+            let state = frame_every_state(&routes.app);
+            if changed {
+                routes.app.record_line(format!(
+                    "PERSONA frame_every override_ms={} effective_ms={}",
+                    override_ms.map_or_else(|| "default".to_owned(), |ms| ms.to_string()),
+                    state.effective_every_ms
+                ));
+                routes.app.announce_change();
+            }
+            Ok(state)
+        }
+        Err(error) => Err(FrameRouteError::InvalidBody(error)),
+    };
+    if let Err(error) = &result {
+        routes.app.record_line(format!(
+            "PERSONA refused verb=frame_every error={}",
+            error.key()
+        ));
+    }
+    reply(result)
+}
+
 /// The frame route, asking the text service of `text`.
 pub(crate) fn router_with(app: Arc<AppState>, text: Arc<TextRuntime>) -> Router {
     Router::new()
         .route(PERSONA_FRAME, post(frame))
         .route(PERSONA_FRAME_TIMING, post(timing))
         .route(PERSONA_FRAME_SCHEDULE, post(schedule))
+        .route(PERSONA_FRAME_EVERY, get(get_every).post(set_every))
         .with_state(Arc::new(FrameRoutes { app, text }))
 }

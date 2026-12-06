@@ -264,9 +264,18 @@ pub fn layout_of_cast(picture: &str, names: &[&str]) -> df_scene_layout::SceneLa
 pub fn keyed<B: serde::Serialize>(address: &str, body: &B) -> serde_json::Value {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut body = serde_json::to_value(body).expect("a body");
-    let changes = ["/add", "/remove", "/consume", "/batch", "/transfer", "/pay", "/set", "/compose"]
-        .iter()
-        .any(|suffix| address.ends_with(suffix));
+    let changes = [
+        "/add",
+        "/remove",
+        "/consume",
+        "/batch",
+        "/transfer",
+        "/pay",
+        "/set",
+        "/compose",
+    ]
+    .iter()
+    .any(|suffix| address.ends_with(suffix));
     if changes && body.get("operation").is_none() {
         let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         body["operation"] = serde_json::json!(format!("test-{number}"));

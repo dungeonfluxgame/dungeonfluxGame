@@ -216,6 +216,8 @@ pub const PERSONA_FRAME_USAGE: &str = concat!(
     "persona frame [gate=0-100] [model=<name>] [line=<text>]... ",
     "[count=<what> count_picture=<picture>] <what the picture shows...>"
 );
+/// `persona frame-every`: inspect or adjust the scheduled scene-update timer at runtime.
+pub const PERSONA_FRAME_EVERY_USAGE: &str = "persona frame-every [<seconds>|off|reset]";
 /// `persona show-picture`: a picture the library already holds, shown as it is for a while.
 pub const PERSONA_SHOW_PICTURE_USAGE: &str = concat!(
     "persona show-picture <picture> room=<the picture the room goes back to> ",
@@ -402,6 +404,8 @@ pub enum PersonaCommand {
     },
     /// Make frames for lines said elsewhere, read from standard input.
     Watch(FrameOptions),
+    /// Inspect (`None`) or adjust (`Some(Some(secs))` / `Some(None)` reset) the scene-update timer.
+    FrameEvery(Option<Option<u64>>),
     /// Plot the story behind a scene (the storyteller), with the personas already in it.
     StoryPlot {
         premise: String,
@@ -1236,6 +1240,7 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
                     "stays",
                     "stance",
                     "unanswered",
+                    "arrival",
                 ]) =>
         {
             Ok(PersonaCommand::StoryNarrate {
@@ -1262,11 +1267,30 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
                     stays: value("stays").as_deref() == Some("true"),
                     stance: value("stance"),
                     unanswered: value("unanswered").as_deref() == Some("true"),
+                    arrival: value("arrival").as_deref() == Some("true"),
                 },
                 model: value("model"),
             })
         }
         _ => Err(CommandError::Usage(PERSONA_STORY_USAGE)),
+    }
+}
+
+/// `persona frame-every [<seconds>|off|reset]`.
+fn parse_frame_every(words: &[String]) -> Result<PersonaCommand, CommandError> {
+    match words {
+        [] => Ok(PersonaCommand::FrameEvery(None)),
+        [value] if value == "off" => Ok(PersonaCommand::FrameEvery(Some(Some(0)))),
+        [value] if value == "reset" || value == "default" => {
+            Ok(PersonaCommand::FrameEvery(Some(None)))
+        }
+        [value] => {
+            let seconds = value.parse::<u64>().map_err(|_| {
+                bad_choice("every", value, "a whole number of seconds, off, or reset")
+            })?;
+            Ok(PersonaCommand::FrameEvery(Some(Some(seconds))))
+        }
+        _ => Err(CommandError::Usage(PERSONA_FRAME_EVERY_USAGE)),
     }
 }
 
@@ -1547,6 +1571,7 @@ pub fn parse(words: &[String]) -> Result<PersonaCommand, CommandError> {
         ("backfills", _) => Err(CommandError::Usage(PERSONA_BACKFILLS_USAGE)),
         ("converse", words) => parse_converse(words),
         ("frame", words) => parse_frame(words),
+        ("frame-every", words) => parse_frame_every(words),
         ("watch", words) => parse_watch(words),
         ("story", words) => parse_story(words),
         ("quest", words) => parse_quest(words),
@@ -2050,6 +2075,33 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
             })?;
             let request = super::story::AuthorRequest { story, players };
             super::story::author_story(port, request).await
+        }
+        PersonaCommand::FrameEvery(change) => {
+            let state = match change {
+                None => {
+                    let reply: super::frame::FrameEveryReply =
+                        get_json(port, super::frame::PERSONA_FRAME_EVERY).await?;
+                    crate::dev_client::reply_value(reply)?
+                }
+                Some(every_seconds) => {
+                    let reply: super::frame::FrameEveryReply = post_json(
+                        port,
+                        super::frame::PERSONA_FRAME_EVERY,
+                        &super::frame::FrameEveryRequest { every_seconds },
+                    )
+                    .await?;
+                    crate::dev_client::reply_value(reply)?
+                }
+            };
+            Ok(format!(
+                "scene-update timer: running={} effective={}s override={} default={}s",
+                state.running,
+                state.effective_every_ms / 1_000,
+                state
+                    .override_every_ms
+                    .map_or_else(|| "default".to_owned(), |ms| format!("{}s", ms / 1_000)),
+                state.default_every_seconds
+            ))
         }
         PersonaCommand::QuestPick(request) => super::story_quest::quest_pick(port, request).await,
         PersonaCommand::Riddle { request, judging } => {

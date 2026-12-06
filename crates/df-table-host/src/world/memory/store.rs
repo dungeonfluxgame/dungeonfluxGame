@@ -96,8 +96,8 @@ pub(super) fn transact_once<T: Serialize + DeserializeOwned>(
     let result = serde_json::to_value(&value).map_err(|_| MemoryError::NotSaved {
         cause: WorldCommitError::Rejected,
     })?;
-    let delta = WorldDelta::memory(owner, stored, updated)
-        .then(WorldDelta::operation(operation, result));
+    let delta =
+        WorldDelta::memory(owner, stored, updated).then(WorldDelta::operation(operation, result));
     book.commit(delta)
         .map_err(|cause| MemoryError::NotSaved { cause })?;
     Ok((value, false))

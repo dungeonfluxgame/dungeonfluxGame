@@ -11,8 +11,8 @@ use df_playground::kit::ledger::{Ledger, LedgerItem, LedgerKind};
 use super::limits::{DEFAULT_PAGE, MAXIMUM_PAGE};
 use super::request::MemoryError;
 use super::request::{
-    CaptureRequest, ComposeRequest, Composed, Deleted, GetQuery, History, HistoryEntry, HistoryQuery,
-    InspectQuery, Inspected, ListQuery, MemoryPage, OwnerList, ReferencesRequest,
+    CaptureRequest, ComposeRequest, Composed, Deleted, GetQuery, History, HistoryEntry,
+    HistoryQuery, InspectQuery, Inspected, ListQuery, MemoryPage, OwnerList, ReferencesRequest,
 };
 use super::store::{keep_gallery, read_book, read_index, transact, transact_once};
 use super::{
@@ -440,10 +440,10 @@ pub(super) fn publish_sheet(
         );
         let named = unknown
             || book
-            .snapshot()
-            .galleries
-            .values()
-            .any(|sidecar| sidecar.picture == prepared.picture);
+                .snapshot()
+                .galleries
+                .values()
+                .any(|sidecar| sidecar.picture == prepared.picture);
         if !named {
             // A failure to remove only leaves a file of its own name in the library.
             let _ = std::fs::remove_file(media.join(&prepared.picture));

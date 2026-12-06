@@ -39,12 +39,14 @@ pub const PORT_VARIABLE: &str = "DF_TABLE_PORT";
 pub const SERVE_USAGE: &str = "\
 df-table serve [--port N] [--kinds DIR] [--playground DIR] [--package DIR] [--telemetry DIR]
                [--players N] [--scenario FILE] [--scenario-shell PATH] [--engine-store DIR]
-               [--moves] [--quiet]
+               [--dev-playground | --no-playground] [--moves] [--quiet]
                [--expect-placement ID:GENERATION --bind ADDR --control ADDR [--custody-checks MODE]]
 
   --port N     loopback port for the viewer and the developer API (default 7878)
   --kinds DIR  directory of kind files (default assets/canvas/kinds, relative to here)
   --playground DIR  the playground's page, theme and fixtures (default assets/playground)
+  --dev-playground  mount the /playground dev studio page (default: on in dev builds)
+  --no-playground   do not mount /playground (only /tv and /play client pages stay live)
   --package DIR     the playground's compiled package (default artifacts/playground/pkg)
   --telemetry DIR   the telemetry store root: the canvas's records also go down the shared
                     diagnostic path to it (default: none, the records stay in this process)
@@ -260,6 +262,9 @@ pub struct ServeOptions {
     /// The directory the dev engine keeps its commits in, when it is not to keep them in memory.
     #[cfg(feature = "dev-surfaces")]
     pub engine_store: Option<PathBuf>,
+    /// Whether the `/playground` dev studio page is mounted on the loopback listener.
+    #[cfg(feature = "dev-surfaces")]
+    pub dev_playground: bool,
     /// The world bible file (`--world-bible`), when it is not the playground's own
     /// `world/bible.json`: the one place the bible is configured.
     pub world_bible: Option<PathBuf>,
@@ -336,6 +341,8 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
         scenario_shell: None,
         #[cfg(feature = "dev-surfaces")]
         engine_store: None,
+        #[cfg(feature = "dev-surfaces")]
+        dev_playground: true,
         world_bible: None,
         placement: None,
         records_moves: false,
@@ -347,7 +354,8 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             #[cfg(not(feature = "dev-surfaces"))]
-            "--port" | "--scenario" | "--scenario-shell" | "--engine-store" => {
+            "--port" | "--scenario" | "--scenario-shell" | "--engine-store"
+            | "--dev-playground" | "--no-playground" => {
                 return Err(OptionError::DevOnly(argument.clone()));
             }
             #[cfg(feature = "dev-surfaces")]
@@ -448,6 +456,10 @@ pub fn parse_serve_options(arguments: &[String]) -> Result<ServeOptions, OptionE
                     _ => return Err(OptionError::BadCustody(value.clone())),
                 });
             }
+            #[cfg(feature = "dev-surfaces")]
+            "--dev-playground" => options.dev_playground = true,
+            #[cfg(feature = "dev-surfaces")]
+            "--no-playground" => options.dev_playground = false,
             "--moves" => options.records_moves = true,
             "--quiet" => options.echoes_lines = false,
             other => return Err(OptionError::Unknown(other.to_owned())),

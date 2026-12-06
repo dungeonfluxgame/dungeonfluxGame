@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 use super::cli::{TempoCommand, run};
 use super::request::{ImpulseRequest, TempoError};
-use super::routes::{Audible, fade_plan, router};
+use super::routes::{Audible, TempoDirector, fade_plan};
 use crate::dev::{DevError, ReplyError};
 use crate::music::{ComposeFuture, Composer, MusicError, MusicProviderCause, MusicService};
 use crate::test_support::{Running, STARTER_FILES, start};
@@ -63,6 +63,7 @@ impl Composer for FakeComposer {
 struct Harness {
     running: Running,
     composer: Arc<FakeComposer>,
+    director: Arc<TempoDirector>,
     port: u16,
     table_file: std::path::PathBuf,
     _directory: TempDir,
@@ -93,10 +94,12 @@ async fn harness(fail_on: Option<usize>) -> Harness {
         calls: AtomicUsize::new(0),
         fail_on,
     });
-    let routes = router(
+    let director = TempoDirector::new(
         Arc::clone(&running.state),
         MusicService::with_composer(Arc::clone(&composer) as Arc<dyn Composer>),
     );
+    director.set_creation_paused(false);
+    let routes = TempoDirector::router_for(Arc::clone(&director));
     let listener = crate::server::bind(0).await.expect("binds");
     let port = listener.local_addr().expect("has an address").port();
     let server = tokio::spawn(async move {
@@ -114,6 +117,7 @@ async fn harness(fail_on: Option<usize>) -> Harness {
     Harness {
         running,
         composer,
+        director,
         port,
         table_file,
         _directory: directory,
@@ -454,4 +458,36 @@ fn a_track_change_dips_the_old_track_out_and_the_new_one_in() {
         plan(Some(&old), "journey.mp3", 22, 4_000),
         [step("journey.mp3", 22, 0)]
     );
+}
+
+#[tokio::test]
+async fn pausing_music_creation_blocks_new_composition_and_reuses_library_tracks() {
+    let harness = harness(None).await;
+    let tempo = &harness.director;
+    assert!(!tempo.creation_paused());
+    let bytes = std::fs::read(&harness.table_file).expect("table file");
+    let loaded = tempo.load_table(&bytes).expect("loads table");
+    assert_eq!(loaded.profiles.len(), 6);
+
+    // Pause music creation via the single flag: prepare must never call the composer.
+    tempo.set_creation_paused(true);
+    assert!(tempo.creation_paused());
+    let first = tempo.prepare().await.expect("prepare answers");
+    assert_eq!(first.composed, 0);
+    assert_eq!(first.reused, 0);
+    assert_eq!(first.failed, 6);
+    assert_eq!(harness.composer.calls.load(Ordering::Relaxed), 0);
+
+    // Unpause, compose once, then pause again: all 6 library tracks are still reused cleanly.
+    tempo.set_creation_paused(false);
+    let composed = tempo.prepare().await.expect("prepare composes");
+    assert_eq!(composed.composed, 6);
+    assert_eq!(harness.composer.calls.load(Ordering::Relaxed), 6);
+
+    tempo.set_creation_paused(true);
+    let reused = tempo.prepare().await.expect("prepare reuses");
+    assert_eq!(reused.composed, 0);
+    assert_eq!(reused.reused, 6);
+    assert_eq!(reused.failed, 0);
+    assert_eq!(harness.composer.calls.load(Ordering::Relaxed), 6);
 }

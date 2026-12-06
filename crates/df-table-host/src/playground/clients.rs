@@ -134,6 +134,8 @@ struct Page {
 pub(crate) struct Recorded {
     pub lines: Vec<String>,
     pub check_revision: Option<String>,
+    /// Sound clips (`TimelineKind::Sound`) that transitioned to ended in this report.
+    pub ended_sounds: Vec<String>,
 }
 
 /// The pages heard from, by name, and the `CLIENT gone` lines of the pages forgotten since the
@@ -512,6 +514,9 @@ impl ClientTable {
                     let was_open = entry.end_ms.is_none();
                     *entry = entry_of(record, offset_ms, Some(entry.start_ms));
                     if was_open && let Some(line) = ending_line(&client, entry) {
+                        if entry.kind == TimelineKind::Sound {
+                            recorded.ended_sounds.push(entry.id.clone());
+                        }
                         lines.push(line);
                     }
                 }
@@ -519,7 +524,12 @@ impl ClientTable {
                     page.newest_seq = page.newest_seq.max(Some(record.seq));
                     let entry = entry_of(record, offset_ms, None);
                     lines.extend(arrival_line(&client, &entry));
-                    lines.extend(ending_line(&client, &entry));
+                    if let Some(line) = ending_line(&client, &entry) {
+                        if entry.kind == TimelineKind::Sound {
+                            recorded.ended_sounds.push(entry.id.clone());
+                        }
+                        lines.push(line);
+                    }
                     push_entry(&mut page.timeline, entry);
                 }
             }

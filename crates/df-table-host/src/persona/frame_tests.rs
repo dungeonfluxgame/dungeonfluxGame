@@ -1534,3 +1534,72 @@ async fn a_count_asks_the_judge_to_count_in_the_picture_itself() {
         "PERSONA frame_counted picture=show-plate.png pieces_shown=5"
     ));
 }
+
+#[tokio::test]
+async fn scene_update_timer_defaults_to_60s_and_is_runtime_adjustable() {
+    use crate::dev_client::{get_json, post_json};
+    use crate::dev_http::DevReply;
+    use crate::persona::frame::{
+        FrameEveryReply, FrameEveryRequest, PERSONA_FRAME_EVERY, ShowSettings,
+    };
+    use crate::test_support::{STARTER_FILES, start};
+
+    assert_eq!(ShowSettings::default().every_seconds, 60);
+    let running = start(&STARTER_FILES).await;
+    let port = running.port;
+
+    let initial: FrameEveryReply = get_json(port, PERSONA_FRAME_EVERY).await.unwrap();
+    let DevReply::Done { value: initial } = initial else {
+        panic!("expected initial state, got {initial:?}");
+    };
+    assert_eq!(initial.default_every_seconds, 60);
+    assert_eq!(initial.override_every_ms, None);
+
+    let updated: FrameEveryReply = post_json(
+        port,
+        PERSONA_FRAME_EVERY,
+        &FrameEveryRequest {
+            every_seconds: Some(45),
+        },
+    )
+    .await
+    .unwrap();
+    let DevReply::Done { value: updated } = updated else {
+        panic!("expected updated state, got {updated:?}");
+    };
+    assert_eq!(updated.override_every_ms, Some(45_000));
+    assert_eq!(updated.effective_every_ms, 45_000);
+
+    let paused: FrameEveryReply = post_json(
+        port,
+        PERSONA_FRAME_EVERY,
+        &FrameEveryRequest {
+            every_seconds: Some(0),
+        },
+    )
+    .await
+    .unwrap();
+    let DevReply::Done { value: paused } = paused else {
+        panic!("expected paused state, got {paused:?}");
+    };
+    assert_eq!(paused.override_every_ms, Some(0));
+    assert_eq!(paused.effective_every_ms, 0);
+
+    let reset: FrameEveryReply = post_json(
+        port,
+        PERSONA_FRAME_EVERY,
+        &FrameEveryRequest {
+            every_seconds: None,
+        },
+    )
+    .await
+    .unwrap();
+    let DevReply::Done { value: reset } = reset else {
+        panic!("expected reset state, got {reset:?}");
+    };
+    assert_eq!(reset.override_every_ms, None);
+    assert!(logged(
+        &running,
+        "PERSONA frame_every override_ms=45000 effective_ms=45000"
+    ));
+}

@@ -107,6 +107,7 @@
   --ui-t-title: 2.5cqw;
   --ui-t-display: 3.7cqw;
   --ui-font: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  --ui-font-sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
 }
 /* Phone tokens (2026-11-15): the phone kit's own colours and px scale, beside the concept tokens.
    The phone is read at arm's length, so its sizes are px, not cqw. Every text pair is checked to
@@ -510,6 +511,29 @@ body {
 .note-error { margin: 0 0 14px; padding: 10px 12px; border-left: 2px solid var(--alarm); background: #3a1f22; color: var(--ivory); font-size: 13px; white-space: pre-wrap; }
 
 /* The shared screen: sizes follow the width of the screen, as on a real television */
+.tv-role {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: #060b10;
+}
+.tv-role > .stage-wrap {
+  width: 100%;
+  max-width: calc(100vh * 16 / 9);
+  margin: 0 auto;
+}
+.tv-role .devices {
+  display: block;
+  gap: 0;
+}
+.tv-role .tv-stage {
+  width: 100%;
+  max-width: 100%;
+  margin: 0 auto;
+  border: 0;
+  border-radius: 0;
+}
 .tv-stage {
   position: relative; aspect-ratio: 16 / 9; overflow: hidden;
   border: 1px solid var(--line); border-radius: 6px;
@@ -1060,7 +1084,7 @@ body {
 /* <<< generated: player-lobby-glass */
 .pl h2, .pl p, .pl ul { margin: 0; padding: 0; }
 .pl ul { list-style: none; }
-.pl-slot { position: absolute; isolation: isolate; }
+.pl-slot { position: absolute; z-index: 1; isolation: isolate; }
 .pl-slot-title { left: 0; right: 0; top: var(--ui-safe-y); }
 .pl-slot-seats { left: 5cqw; width: 90cqw; top: 15.4cqw; height: 19.4cqw; }
 .pl-slot-join { left: 5cqw; top: 36.6cqw; width: 29.4cqw; height: 15.2cqw; }
@@ -1117,7 +1141,7 @@ body {
 .pl-seat-locked .pl-silhouette { color: #0a2c34; filter: drop-shadow(0 0 .9cqw #4fe3c4) drop-shadow(0 0 .25cqw #c8fff2); }
 .pl-seat-creating .pl-photo { opacity: .55; mix-blend-mode: luminosity; }
 .pl-silhouette { position: absolute; left: 50%; bottom: -2%; width: 78%; height: auto; transform: translateX(-50%); color: #2a1760; filter: drop-shadow(0 0 .9cqw #b57bff) drop-shadow(0 0 .25cqw #d9bcff); }
-.pl-shade { position: absolute; inset: 0; background: linear-gradient(to top, var(--pl-fade) 0%, color-mix(in srgb, var(--pl-fade) 94%, transparent) 30%, color-mix(in srgb, var(--pl-fade) 60%, transparent) 48%, transparent 68%); }
+.pl-shade { position: absolute; inset: 0; background: linear-gradient(to top, var(--pl-fade) 0%, color-mix(in srgb, var(--pl-fade) 94%, transparent) 30%, color-mix(in srgb, var(--pl-fade) 60%, transparent) 48%, transparent 68%), radial-gradient(ellipse 85% 75% at 50% 35%, transparent 45%, color-mix(in srgb, var(--pl-fade) 55%, transparent) 100%); }
 .pl-controller { position: absolute; right: 1.2cqw; top: 1.2cqw; z-index: 3; width: 2.2cqw; height: 2.2cqw; color: #efe3ff; filter: drop-shadow(0 .1cqw .3cqw #000a); }
 .pl-crown { position: absolute; left: 50%; top: .6cqw; z-index: 3; width: 3.4cqw; height: 2.6cqw; transform: translateX(-50%); color: #ffcb3d; fill: currentColor; stroke: #a8730c; stroke-width: 1; filter: drop-shadow(0 0 .5cqw rgba(247, 201, 72, .7)) drop-shadow(0 .1cqw .2cqw #000b); }
 .pl-words { position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: .4cqw; padding: 0 .9cqw 1.2cqw; text-align: center; }
@@ -1128,15 +1152,16 @@ body {
 .pl-seat-creating .pl-line { color: #eadcff; }
 .pl-bar { width: 88%; height: .9cqw; margin-top: .2cqw; border: .1cqw solid rgba(201, 163, 255, .7); border-radius: 99px; background: rgba(10, 6, 32, .7); overflow: hidden; }
 .pl-bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #8f5bea, #cfb0ff); box-shadow: 0 0 .6cqw rgba(181, 131, 255, .55); }
-.pl-seal { display: flex; align-items: center; justify-content: center; gap: .5cqw; height: 2.7cqw; margin-top: .3cqw; padding: 0 1.4cqw; border-radius: 99px; font: 700 var(--ui-tv-text-min)/1 var(--pl-serif); font-variant: small-caps; letter-spacing: .07em; white-space: nowrap; }
+.pl-seal { display: flex; align-items: center; justify-content: center; gap: .5cqw; height: 2.7cqw; margin-top: .3cqw; padding: 0 1.4cqw; border-radius: 99px; font: 700 1.25cqw/1 var(--ui-font-sans); text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
 .pl-seal-mark { flex: 0 0 auto; width: 1.7cqw; height: 1.7cqw; stroke-width: 3; }
 .pl-seal-ready { color: var(--ui-gold-ink); background: var(--ui-gold-fill); box-shadow: inset 0 .12cqw 0 var(--ui-gold-bevel), inset 0 -.2cqw 0 var(--ui-gold-base), 0 0 1.2cqw rgba(255, 184, 76, .55); }
+.pl-seal-waiting { color: #ffe7b8; border: .12cqw solid rgba(244, 189, 102, .65); background: linear-gradient(180deg, rgba(58, 38, 18, .82), rgba(28, 18, 10, .88)); }
 .pl-seal-creating { color: #f4ebff; border: .12cqw solid #c9a3ff; background: linear-gradient(180deg, rgba(74, 42, 142, .75), rgba(42, 20, 88, .8)); }
 /* An open or closed seat: a plus (or a lock) in a ring over the name and the word under it. */
 .pl-ring { position: absolute; left: 50%; top: 31%; z-index: 3; display: grid; place-items: center; width: 6.4cqw; height: 6.4cqw; transform: translate(-50%, -50%); border: .16cqw solid rgba(185, 200, 224, .85); border-radius: 50%; box-shadow: 0 0 1.2cqw rgba(185, 200, 224, .25), inset 0 0 1.2cqw rgba(185, 200, 224, .16); color: #fff; }
 .pl-ring-mark { width: 3.2cqw; height: 3.2cqw; stroke-width: 2.4; }
 .pl-words-open { top: 56%; bottom: auto; padding-bottom: 0; gap: .3cqw; }
-.pl-open-word { font: 400 var(--ui-tv-text-min)/1.2 var(--pl-text); color: var(--pl-slate); text-shadow: 0 .1cqw .4cqw #000b; }
+.pl-open-word { font: 500 var(--ui-tv-text-min)/1.25 var(--ui-font-sans); color: var(--pl-slate); text-shadow: 0 .1cqw .4cqw #000b; }
 
 /* -- the join code and the party summary: two panes of lit glass either side of the begin button -- */
 .pl-join, .pl-party { position: relative; display: flex; align-items: center; height: 100%; clip-path: var(--pl-chamfer); background: radial-gradient(ellipse 60% 22% at 14% 0%, rgba(205, 242, 255, .2), transparent 72%), linear-gradient(180deg, rgba(22, 40, 78, .6), rgba(10, 18, 38, .8)); -webkit-backdrop-filter: blur(14px) saturate(1.5); backdrop-filter: blur(14px) saturate(1.5); box-shadow: inset 0 0 3.2cqw rgba(100, 170, 255, .1); }
@@ -1146,16 +1171,16 @@ body {
 .pl-qr { flex: 0 0 9.8cqw; height: 9.8cqw; padding: .6cqw; border: .2cqw solid #56d8ff; border-radius: .9cqw; background: #091433; box-shadow: 0 0 1.3cqw rgba(56, 200, 255, .6), inset 0 0 .8cqw rgba(56, 200, 255, .27); color: #fff; }
 .pl-qr-cells { display: block; width: 100%; height: 100%; }
 .pl-join-words { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: .3cqw; }
-.pl-join-hint { font: 400 var(--ui-tv-text-min)/1.2 var(--pl-text); color: var(--pl-slate); }
-.pl-code { font: 600 2.1cqw/1.1 var(--pl-serif); letter-spacing: .08em; white-space: nowrap; background: var(--pl-gold-text); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 .1cqw .3cqw rgba(0, 0, 0, .85)); }
+.pl-join-hint { font: 500 var(--ui-tv-text-min)/1.25 var(--ui-font-sans); color: var(--pl-slate); }
+.pl-code { font: 700 2.25cqw/1.1 var(--ui-font-sans); font-variant-numeric: tabular-nums; letter-spacing: .12em; white-space: nowrap; background: var(--pl-gold-text); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 .1cqw .3cqw rgba(0, 0, 0, .85)); }
 .pl-party { gap: 1.7cqw; padding: 0 2.2cqw; }
 .pl-party-icon { flex: 0 0 auto; width: 6cqw; height: 6cqw; color: #f1c45e; fill: rgba(241, 196, 94, .13); stroke-width: 1.5; filter: drop-shadow(0 0 .8cqw rgba(255, 184, 76, .6)); }
 .pl-party-people { color: #cfe3ff; filter: drop-shadow(0 0 .8cqw rgba(120, 190, 255, .5)); }
 .pl-party-spinner { color: #7fd0ff; animation: pl-spin 1.8s linear infinite; }
 .pl-party-words { min-width: 0; display: flex; flex-direction: column; }
-.pl-party-count { font: 600 3.2cqw/1.05 var(--pl-serif); color: #fff; text-shadow: 0 .1cqw .5cqw #000c; white-space: nowrap; }
-.pl-party-word { font: 500 var(--ui-tv-value)/1.2 var(--pl-text); color: var(--ui-ivory); }
-.pl-party-detail { margin-top: .3cqw; font: italic 400 var(--ui-tv-text-min)/1.25 var(--pl-text); color: var(--pl-slate); text-wrap: balance; }
+.pl-party-count { font: 700 3.2cqw/1.05 var(--pl-serif); font-variant-numeric: tabular-nums; color: #fff; text-shadow: 0 .1cqw .5cqw #000c; white-space: nowrap; }
+.pl-party-word { font: 600 var(--ui-tv-value)/1.2 var(--ui-font-sans); color: var(--ui-ivory); }
+.pl-party-detail { margin-top: .35cqw; font: 500 var(--ui-tv-text-min)/1.25 var(--ui-font-sans); color: var(--pl-slate); text-wrap: balance; }
 @keyframes pl-spin { to { transform: rotate(360deg); } }
 
 /* -- the begin button: the lobby's one rich object, a pointed plate of ink glass in a double gold rim -- */
@@ -1454,6 +1479,389 @@ body {
   88.72% { opacity: 0; transform: translate(14.93cqw, -1.20cqw) scale(.3) rotate(90deg); }
 }
 /* === end component: player-lobby-flare === */
+/* === component: player-lobby-ambient === */
+/* Layered atmospheric animation for the TV lobby hall (`tv-lobby-hall.png`):
+   1) gentle backdrop breathing, 2) diagonal moonlight shafts from the arched windows,
+   3) flickering warm candlelight pools at the left & right candelabras,
+   4) breathing arcane floor astrolabe glow & slow-turning rune ring,
+   5) counter-drifting low floor mist, 6) rising warm embers, 7) foreground bokeh wisps.
+   Purely decorative (`pointer-events: none`, `aria-hidden="true"`), GPU transform/opacity only. */
+.tv-stage:has(.pl) { --pl-amb-strength: 1; }
+.tv-stage:has(.pl) .tv-backdrop { overflow: hidden; }
+.tv-stage:has(.pl) .tv-backdrop-image {
+  transform-origin: 50% 42%;
+  will-change: transform;
+  animation: pl-backdrop-breathe calc(48s * var(--pl-flare-slow, 1)) ease-in-out infinite alternate;
+}
+@keyframes pl-backdrop-breathe {
+  0%   { transform: scale(1.00) translate3d(0, 0, 0); }
+  50%  { transform: scale(1.028) translate3d(-0.45%, -0.25%, 0); }
+  100% { transform: scale(1.04) translate3d(0.4%, -0.4%, 0); }
+}
+
+.pl-ambient, .pl-ambient-front {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+}
+.pl-ambient { z-index: 0; }
+.pl-ambient-front { z-index: 6; }
+.pl-ambient > *, .pl-ambient-front > * {
+  position: absolute; inset: 0; pointer-events: none;
+}
+
+/* 1. Volumetric moonlight shafts slanting through the upper arched windows */
+.pl-amb-rays::before, .pl-amb-rays::after {
+  content: ""; position: absolute; left: -10%; top: -18%; width: 120%; height: 96%;
+  transform-origin: 58% 0%; mix-blend-mode: screen; will-change: transform, opacity;
+}
+.pl-amb-rays::before {
+  background:
+    linear-gradient(156deg, transparent 16%, rgba(154, 186, 255, .13) 26%, rgba(196, 224, 255, .04) 35%, transparent 44%),
+    linear-gradient(160deg, transparent 43%, rgba(164, 202, 255, .15) 54%, rgba(210, 232, 255, .05) 63%, transparent 72%),
+    linear-gradient(164deg, transparent 67%, rgba(182, 168, 255, .12) 76%, transparent 86%);
+  filter: blur(1.4cqw);
+  animation:
+    pl-rays-sway-a calc(26s * var(--pl-flare-slow, 1)) ease-in-out infinite alternate,
+    pl-rays-breathe calc(17s * var(--pl-flare-slow, 1)) ease-in-out infinite alternate;
+}
+.pl-amb-rays::after {
+  background:
+    linear-gradient(152deg, transparent 28%, rgba(255, 226, 176, .08) 38%, transparent 50%),
+    linear-gradient(162deg, transparent 58%, rgba(140, 212, 255, .11) 66%, transparent 78%);
+  filter: blur(2.2cqw);
+  animation:
+    pl-rays-sway-b calc(34s * var(--pl-flare-slow, 1)) ease-in-out -11s infinite alternate,
+    pl-rays-breathe calc(23s * var(--pl-flare-slow, 1)) ease-in-out -7s infinite alternate;
+}
+@keyframes pl-rays-sway-a {
+  0%   { transform: translate3d(-1.4cqw, 0, 0) skewX(-2deg); }
+  100% { transform: translate3d(1.6cqw, 0.8cqw, 0) skewX(2.5deg); }
+}
+@keyframes pl-rays-sway-b {
+  0%   { transform: translate3d(1.8cqw, 0, 0) skewX(2deg); }
+  100% { transform: translate3d(-1.6cqw, 1.0cqw, 0) skewX(-2.5deg); }
+}
+@keyframes pl-rays-breathe {
+  0%   { opacity: calc(.42 * var(--pl-amb-strength)); }
+  50%  { opacity: calc(.88 * var(--pl-amb-strength)); }
+  100% { opacity: calc(.56 * var(--pl-amb-strength)); }
+}
+
+/* 2. Warm candlelight flicker pools anchored on the left & right candelabras */
+.pl-amb-candles::before, .pl-amb-candles::after {
+  content: ""; position: absolute; width: 32cqw; height: 32cqw; border-radius: 50%;
+  mix-blend-mode: screen; will-change: transform, opacity;
+  background: radial-gradient(circle closest-side,
+    rgba(255, 220, 140, .52) 0%,
+    rgba(255, 166, 68, .28) 28%,
+    rgba(232, 118, 36, .10) 58%,
+    rgba(232, 118, 36, 0) 100%);
+}
+.pl-amb-candles::before {
+  left: -6.5cqw; top: 3.5cqw;
+  animation: pl-candle-flicker-l calc(4.3s * var(--pl-flare-slow, 1)) ease-in-out infinite;
+}
+.pl-amb-candles::after {
+  right: -6.5cqw; top: 4.2cqw;
+  animation: pl-candle-flicker-r calc(5.3s * var(--pl-flare-slow, 1)) ease-in-out -1.8s infinite;
+}
+@keyframes pl-candle-flicker-l {
+  0%, 100% { opacity: calc(.62 * var(--pl-amb-strength)); transform: scale(0.97) translate3d(0, 0, 0); }
+  18%      { opacity: calc(.92 * var(--pl-amb-strength)); transform: scale(1.06) translate3d(0.2cqw, -0.3cqw, 0); }
+  37%      { opacity: calc(.70 * var(--pl-amb-strength)); transform: scale(0.99) translate3d(-0.15cqw, 0.1cqw, 0); }
+  58%      { opacity: calc(.96 * var(--pl-amb-strength)); transform: scale(1.08) translate3d(0.1cqw, -0.25cqw, 0); }
+  79%      { opacity: calc(.68 * var(--pl-amb-strength)); transform: scale(0.98) translate3d(-0.1cqw, 0.15cqw, 0); }
+}
+@keyframes pl-candle-flicker-r {
+  0%, 100% { opacity: calc(.66 * var(--pl-amb-strength)); transform: scale(0.98) translate3d(0, 0, 0); }
+  22%      { opacity: calc(.95 * var(--pl-amb-strength)); transform: scale(1.07) translate3d(-0.2cqw, -0.25cqw, 0); }
+  46%      { opacity: calc(.72 * var(--pl-amb-strength)); transform: scale(1.00) translate3d(0.15cqw, 0.1cqw, 0); }
+  71%      { opacity: calc(.90 * var(--pl-amb-strength)); transform: scale(1.05) translate3d(-0.1cqw, -0.2cqw, 0); }
+  88%      { opacity: calc(.64 * var(--pl-amb-strength)); transform: scale(0.96) translate3d(0.1cqw, 0.1cqw, 0); }
+}
+
+/* 3. Recessed floor astrolabe arcane glow & slow perspective compass shimmer */
+.pl-amb-astrolabe {
+  left: 50%; top: 82%; width: 58cqw; height: 22cqw;
+  transform: translate(-50%, -50%);
+}
+.pl-amb-astrolabe::before {
+  content: ""; position: absolute; inset: -18% -10%;
+  mix-blend-mode: screen; will-change: transform, opacity;
+  background:
+    radial-gradient(ellipse 52% 48% at 50% 50%, rgba(255, 214, 128, .26) 0%, rgba(108, 198, 255, .18) 38%, rgba(64, 118, 224, .06) 66%, transparent 100%);
+  animation: pl-astrolabe-breathe calc(11s * var(--pl-flare-slow, 1)) ease-in-out infinite alternate;
+}
+.pl-amb-astrolabe::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 46cqw; height: 46cqw;
+  margin-left: -23cqw; margin-top: -23cqw;
+  mix-blend-mode: screen; opacity: calc(.42 * var(--pl-amb-strength));
+  background: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%20240%20240%22%3E%3Ccircle%20cx=%22120%22%20cy=%22120%22%20r=%22112%22%20fill=%22none%22%20stroke=%22%238fd8ff%22%20stroke-opacity=%22.45%22%20stroke-width=%221.2%22%20stroke-dasharray=%222%209%22/%3E%3Ccircle%20cx=%22120%22%20cy=%22120%22%20r=%2296%22%20fill=%22none%22%20stroke=%22%23f5cc7a%22%20stroke-opacity=%22.55%22%20stroke-width=%221.5%22%20stroke-dasharray=%2218%2014%203%2014%22/%3E%3Ccircle%20cx=%22120%22%20cy=%22120%22%20r=%2264%22%20fill=%22none%22%20stroke=%22%238fd8ff%22%20stroke-opacity=%22.38%22%20stroke-width=%221%22%20stroke-dasharray=%221%207%22/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  will-change: transform;
+  animation: pl-astrolabe-turn calc(210s * var(--pl-flare-slow, 1)) linear infinite;
+}
+@keyframes pl-astrolabe-breathe {
+  0%   { opacity: calc(.45 * var(--pl-amb-strength)); transform: scale(0.95); }
+  100% { opacity: calc(.98 * var(--pl-amb-strength)); transform: scale(1.06); }
+}
+@keyframes pl-astrolabe-turn {
+  from { transform: scaleY(0.34) rotate(0deg); }
+  to   { transform: scaleY(0.34) rotate(360deg); }
+}
+
+/* 4. Counter-drifting low-lying floor mist wisps */
+.pl-amb-mist::before, .pl-amb-mist::after {
+  content: ""; position: absolute; left: -24%; width: 148%; bottom: -4%; height: 42%;
+  mix-blend-mode: screen; will-change: transform, opacity; filter: blur(2.4cqw);
+}
+.pl-amb-mist::before {
+  background:
+    radial-gradient(ellipse 34% 48% at 24% 72%, rgba(126, 168, 240, .14), transparent 72%),
+    radial-gradient(ellipse 40% 52% at 68% 78%, rgba(154, 186, 255, .12), transparent 74%),
+    radial-gradient(ellipse 28% 42% at 88% 66%, rgba(244, 198, 128, .08), transparent 70%);
+  animation: pl-mist-drift-a calc(38s * var(--pl-flare-slow, 1)) ease-in-out infinite alternate;
+}
+.pl-amb-mist::after {
+  background:
+    radial-gradient(ellipse 38% 46% at 38% 82%, rgba(164, 196, 255, .11), transparent 72%),
+    radial-gradient(ellipse 32% 44% at 76% 68%, rgba(118, 174, 248, .13), transparent 72%);
+  animation: pl-mist-drift-b calc(52s * var(--pl-flare-slow, 1)) ease-in-out -16s infinite alternate;
+}
+@keyframes pl-mist-drift-a {
+  0%   { transform: translate3d(-5%, 1%, 0); opacity: calc(.55 * var(--pl-amb-strength)); }
+  50%  { opacity: calc(.92 * var(--pl-amb-strength)); }
+  100% { transform: translate3d(6%, -1.5%, 0); opacity: calc(.62 * var(--pl-amb-strength)); }
+}
+@keyframes pl-mist-drift-b {
+  0%   { transform: translate3d(6%, -1%, 0); opacity: calc(.48 * var(--pl-amb-strength)); }
+  50%  { opacity: calc(.84 * var(--pl-amb-strength)); }
+  100% { transform: translate3d(-6%, 1.5%, 0); opacity: calc(.54 * var(--pl-amb-strength)); }
+}
+
+/* 5. Rising warm hearth embers from the candle alcoves and hall floor */
+.pl-amb-embers::before, .pl-amb-embers::after {
+  content: ""; position: absolute; left: -2cqw; right: -2cqw; top: -8cqw; bottom: -10cqw;
+  mix-blend-mode: screen; will-change: transform, opacity;
+}
+.pl-amb-embers::before {
+  background:
+    radial-gradient(circle closest-side, #fff2c2 0%, rgba(255, 172, 64, .75) 45%, transparent 100%) 8.5% 48% / .42cqw .42cqw no-repeat,
+    radial-gradient(circle closest-side, #ffe6a8 0%, rgba(255, 146, 48, .65) 45%, transparent 100%) 12.2% 62% / .34cqw .34cqw no-repeat,
+    radial-gradient(circle closest-side, #fff4cc 0%, rgba(255, 184, 78, .70) 45%, transparent 100%) 6.8% 76% / .38cqw .38cqw no-repeat,
+    radial-gradient(circle closest-side, #ffe8b0 0%, rgba(255, 158, 56, .68) 45%, transparent 100%) 88.6% 52% / .40cqw .40cqw no-repeat,
+    radial-gradient(circle closest-side, #fff3c8 0%, rgba(255, 174, 68, .72) 45%, transparent 100%) 92.4% 68% / .34cqw .34cqw no-repeat,
+    radial-gradient(circle closest-side, #ffdf96 0%, rgba(255, 144, 48, .62) 45%, transparent 100%) 85.2% 81% / .44cqw .44cqw no-repeat,
+    radial-gradient(circle closest-side, #d8f6ff 0%, rgba(120, 214, 255, .62) 45%, transparent 100%) 44.5% 86% / .36cqw .36cqw no-repeat,
+    radial-gradient(circle closest-side, #fff0be 0%, rgba(255, 188, 92, .65) 45%, transparent 100%) 55.8% 89% / .38cqw .38cqw no-repeat;
+  animation: pl-embers-rise-a calc(18s * var(--pl-flare-slow, 1)) linear infinite;
+}
+.pl-amb-embers::after {
+  background:
+    radial-gradient(circle closest-side, #fff2c2 0%, rgba(255, 168, 60, .70) 45%, transparent 100%) 10.4% 58% / .32cqw .32cqw no-repeat,
+    radial-gradient(circle closest-side, #ffe4a2 0%, rgba(255, 148, 52, .60) 45%, transparent 100%) 15.6% 74% / .40cqw .40cqw no-repeat,
+    radial-gradient(circle closest-side, #fff2c2 0%, rgba(255, 176, 70, .72) 45%, transparent 100%) 90.2% 46% / .36cqw .36cqw no-repeat,
+    radial-gradient(circle closest-side, #ffe6a8 0%, rgba(255, 154, 54, .64) 45%, transparent 100%) 83.8% 72% / .30cqw .30cqw no-repeat,
+    radial-gradient(circle closest-side, #ccf2ff 0%, rgba(114, 208, 255, .58) 45%, transparent 100%) 50.4% 92% / .42cqw .42cqw no-repeat,
+    radial-gradient(circle closest-side, #fff0be 0%, rgba(255, 194, 102, .62) 45%, transparent 100%) 37.2% 84% / .32cqw .32cqw no-repeat;
+  animation: pl-embers-rise-b calc(24s * var(--pl-flare-slow, 1)) linear -9s infinite;
+}
+@keyframes pl-embers-rise-a {
+  0%   { transform: translate3d(0, 6cqw, 0); opacity: 0; }
+  18%  { opacity: calc(.88 * var(--pl-amb-strength)); }
+  55%  { transform: translate3d(1.4cqw, -4cqw, 0); opacity: calc(.72 * var(--pl-amb-strength)); }
+  85%  { opacity: calc(.60 * var(--pl-amb-strength)); }
+  100% { transform: translate3d(-0.8cqw, -14cqw, 0); opacity: 0; }
+}
+@keyframes pl-embers-rise-b {
+  0%   { transform: translate3d(0, 7cqw, 0); opacity: 0; }
+  20%  { opacity: calc(.82 * var(--pl-amb-strength)); }
+  60%  { transform: translate3d(-1.5cqw, -5cqw, 0); opacity: calc(.66 * var(--pl-amb-strength)); }
+  100% { transform: translate3d(1.1cqw, -15cqw, 0); opacity: 0; }
+}
+
+/* 6. Soft foreground out-of-focus bokeh wisps */
+.pl-amb-wisps::before {
+  content: ""; position: absolute; inset: -6cqw; mix-blend-mode: screen; will-change: transform, opacity;
+  background:
+    radial-gradient(circle closest-side, rgba(255, 226, 162, .26) 0%, rgba(255, 194, 106, .10) 46%, transparent 100%) 14% 28% / 2.8cqw 2.8cqw no-repeat,
+    radial-gradient(circle closest-side, rgba(164, 228, 255, .24) 0%, rgba(120, 206, 255, .09) 46%, transparent 100%) 82% 24% / 2.4cqw 2.4cqw no-repeat,
+    radial-gradient(circle closest-side, rgba(255, 218, 146, .22) 0%, rgba(255, 184, 92, .08) 46%, transparent 100%) 74% 86% / 3.2cqw 3.2cqw no-repeat,
+    radial-gradient(circle closest-side, rgba(168, 226, 255, .22) 0%, rgba(122, 198, 255, .08) 46%, transparent 100%) 24% 88% / 2.6cqw 2.6cqw no-repeat;
+  animation: pl-wisps-float calc(32s * var(--pl-flare-slow, 1)) ease-in-out infinite alternate;
+}
+@keyframes pl-wisps-float {
+  0%   { transform: translate3d(-1.8cqw, 1.4cqw, 0) scale(0.98); opacity: calc(.55 * var(--pl-amb-strength)); }
+  50%  { opacity: calc(.95 * var(--pl-amb-strength)); }
+  100% { transform: translate3d(2.0cqw, -2.2cqw, 0) scale(1.03); opacity: calc(.65 * var(--pl-amb-strength)); }
+}
+
+/* 7. Sweeping dust-mist ribbons gliding continuously across the hall */
+.pl-amb-sweep::before, .pl-amb-sweep::after {
+  content: ""; position: absolute; top: 14%; bottom: 0; left: -60%; width: 220%;
+  mix-blend-mode: screen; will-change: transform, opacity; pointer-events: none;
+}
+.pl-amb-sweep::before {
+  background:
+    radial-gradient(ellipse 30% 24% at 18% 66%, rgba(176, 214, 255, .20), rgba(142, 186, 248, .08) 48%, transparent 74%),
+    radial-gradient(ellipse 36% 20% at 48% 54%, rgba(255, 226, 172, .16), rgba(226, 192, 140, .06) 52%, transparent 76%),
+    radial-gradient(ellipse 32% 26% at 78% 74%, rgba(162, 206, 255, .18), rgba(120, 174, 245, .07) 50%, transparent 74%);
+  filter: blur(2.6cqw);
+  animation: pl-sweep-lr calc(24s * var(--pl-flare-slow, 1)) ease-in-out infinite;
+}
+.pl-amb-sweep::after {
+  top: 26%;
+  background:
+    radial-gradient(ellipse 28% 18% at 24% 72%, rgba(255, 214, 148, .15), transparent 72%),
+    radial-gradient(ellipse 34% 22% at 62% 62%, rgba(168, 220, 255, .19), rgba(140, 196, 255, .07) 52%, transparent 76%),
+    radial-gradient(ellipse 26% 20% at 86% 78%, rgba(206, 184, 255, .14), transparent 72%);
+  filter: blur(3.2cqw);
+  animation: pl-sweep-rl calc(31s * var(--pl-flare-slow, 1)) ease-in-out -11s infinite;
+}
+@keyframes pl-sweep-lr {
+  0%   { transform: translate3d(-26%, 1.2cqw, 0) skewX(-10deg); opacity: 0; }
+  16%  { opacity: calc(.92 * var(--pl-amb-strength)); }
+  52%  { transform: translate3d(2%, -1.0cqw, 0) skewX(-6deg); opacity: calc(.78 * var(--pl-amb-strength)); }
+  84%  { opacity: calc(.88 * var(--pl-amb-strength)); }
+  100% { transform: translate3d(28%, 0.6cqw, 0) skewX(-10deg); opacity: 0; }
+}
+@keyframes pl-sweep-rl {
+  0%   { transform: translate3d(24%, -0.8cqw, 0) skewX(9deg); opacity: 0; }
+  18%  { opacity: calc(.85 * var(--pl-amb-strength)); }
+  54%  { transform: translate3d(-2%, 1.2cqw, 0) skewX(5deg); opacity: calc(.72 * var(--pl-amb-strength)); }
+  86%  { opacity: calc(.82 * var(--pl-amb-strength)); }
+  100% { transform: translate3d(-26%, -0.6cqw, 0) skewX(9deg); opacity: 0; }
+}
+
+/* 8. Moonlit clouds & distant crystal citadel shimmer through the arched windows */
+.pl-amb-sky {
+  left: 20%; right: 20%; top: 0; height: 48%; overflow: hidden;
+  -webkit-mask-image: radial-gradient(ellipse 88% 82% at 50% 42%, #000 58%, transparent 100%);
+  mask-image: radial-gradient(ellipse 88% 82% at 50% 42%, #000 58%, transparent 100%);
+}
+.pl-amb-sky::before {
+  content: ""; position: absolute; inset: 0 -40%; mix-blend-mode: screen; will-change: transform, opacity;
+  background:
+    radial-gradient(ellipse 26% 18% at 22% 36%, rgba(178, 198, 255, .16), transparent 72%),
+    radial-gradient(ellipse 32% 20% at 56% 28%, rgba(204, 188, 255, .14), transparent 72%),
+    radial-gradient(ellipse 24% 16% at 80% 42%, rgba(164, 206, 255, .15), transparent 72%);
+  filter: blur(1.8cqw);
+  animation: pl-clouds-drift calc(42s * var(--pl-flare-slow, 1)) ease-in-out infinite alternate;
+}
+.pl-amb-sky::after {
+  content: ""; position: absolute; left: 56%; top: 44%; width: 18cqw; height: 14cqw;
+  transform: translate(-50%, -50%); mix-blend-mode: screen; will-change: transform, opacity;
+  background: radial-gradient(circle closest-side, rgba(168, 232, 255, .42) 0%, rgba(124, 188, 255, .18) 42%, transparent 100%);
+  animation: pl-citadel-shimmer calc(7.5s * var(--pl-flare-slow, 1)) ease-in-out infinite alternate;
+}
+@keyframes pl-clouds-drift {
+  0%   { transform: translate3d(-10%, 0, 0); opacity: calc(.65 * var(--pl-amb-strength)); }
+  100% { transform: translate3d(10%, 0.6cqw, 0); opacity: calc(.95 * var(--pl-amb-strength)); }
+}
+@keyframes pl-citadel-shimmer {
+  0%   { opacity: calc(.30 * var(--pl-amb-strength)); transform: translate(-50%, -50%) scale(0.92); }
+  100% { opacity: calc(.88 * var(--pl-amb-strength)); transform: translate(-50%, -50%) scale(1.12); }
+}
+
+/* 9. Occasional astral shooting star across the upper night sky */
+.pl-amb-star {
+  left: 22%; right: 22%; top: 2%; height: 28%; overflow: hidden;
+}
+.pl-amb-star::before {
+  content: ""; position: absolute; left: 72%; top: 14%; width: 12cqw; height: .18cqw;
+  border-radius: 99px; mix-blend-mode: screen; will-change: transform, opacity; opacity: 0;
+  background: linear-gradient(270deg, rgba(255, 250, 230, 0) 0%, rgba(188, 232, 255, .65) 68%, #ffffff 100%);
+  box-shadow: 0 0 .6cqw rgba(190, 236, 255, .85);
+  animation: pl-shooting-star calc(19s * var(--pl-flare-slow, 1)) ease-out -4s infinite;
+}
+@keyframes pl-shooting-star {
+  0%, 84%  { opacity: 0; transform: translate3d(8cqw, -4cqw, 0) rotate(-22deg) scaleX(0.35); }
+  88%      { opacity: calc(.95 * var(--pl-amb-strength)); transform: translate3d(-4cqw, 1cqw, 0) rotate(-22deg) scaleX(1.0); }
+  94%, 100%{ opacity: 0; transform: translate3d(-24cqw, 9cqw, 0) rotate(-22deg) scaleX(0.5); }
+}
+
+/* 10. Expanding arcane energy ripple radiating from the floor astrolabe */
+.pl-amb-pulse {
+  left: 50%; top: 82%; width: 58cqw; height: 22cqw;
+  transform: translate(-50%, -50%);
+}
+.pl-amb-pulse::before, .pl-amb-pulse::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 46cqw; height: 46cqw;
+  margin-left: -23cqw; margin-top: -23cqw; border-radius: 50%;
+  border: .18cqw solid rgba(154, 224, 255, .65);
+  box-shadow: 0 0 1.4cqw rgba(120, 206, 255, .45), inset 0 0 1.2cqw rgba(255, 214, 128, .28);
+  mix-blend-mode: screen; will-change: transform, opacity; opacity: 0;
+}
+.pl-amb-pulse::before {
+  animation: pl-astrolabe-ripple calc(11s * var(--pl-flare-slow, 1)) cubic-bezier(.22, .61, .36, 1) infinite;
+}
+.pl-amb-pulse::after {
+  border-color: rgba(255, 218, 138, .55);
+  animation: pl-astrolabe-ripple calc(11s * var(--pl-flare-slow, 1)) cubic-bezier(.22, .61, .36, 1) -5.5s infinite;
+}
+@keyframes pl-astrolabe-ripple {
+  0%   { transform: scaleY(0.34) scale(0.22); opacity: 0; }
+  14%  { opacity: calc(.72 * var(--pl-amb-strength)); }
+  72%  { opacity: calc(.24 * var(--pl-amb-strength)); }
+  100% { transform: scaleY(0.34) scale(1.18); opacity: 0; }
+}
+
+/* 11. Weaving luminous fireflies / arcane spores in the foreground */
+.pl-firefly {
+  position: absolute; width: .75cqw; height: .75cqw; border-radius: 50%;
+  mix-blend-mode: screen; will-change: transform, opacity;
+  background: radial-gradient(circle closest-side, #fffbe6 0 28%, rgba(255, 206, 112, .72) 56%, transparent 100%);
+  box-shadow: 0 0 1.1cqw rgba(255, 198, 96, .75);
+}
+.pl-firefly-2, .pl-firefly-4, .pl-firefly-6 {
+  background: radial-gradient(circle closest-side, #f0fdff 0 28%, rgba(132, 226, 255, .74) 56%, transparent 100%);
+  box-shadow: 0 0 1.1cqw rgba(124, 218, 255, .78);
+}
+.pl-firefly-1 { left: 11%; top: 58%; width: .72cqw; height: .72cqw; animation: pl-fly-a calc(17s * var(--pl-flare-slow, 1)) ease-in-out infinite, pl-fly-glow calc(4.2s * var(--pl-flare-slow, 1)) ease-in-out infinite; }
+.pl-firefly-2 { left: 32%; top: 72%; width: .62cqw; height: .62cqw; animation: pl-fly-b calc(21s * var(--pl-flare-slow, 1)) ease-in-out -4s infinite, pl-fly-glow calc(5.1s * var(--pl-flare-slow, 1)) ease-in-out -1.5s infinite; }
+.pl-firefly-3 { left: 52%; top: 78%; width: .82cqw; height: .82cqw; animation: pl-fly-c calc(19s * var(--pl-flare-slow, 1)) ease-in-out -9s infinite, pl-fly-glow calc(3.8s * var(--pl-flare-slow, 1)) ease-in-out -2.2s infinite; }
+.pl-firefly-4 { left: 68%; top: 22%; width: .64cqw; height: .64cqw; animation: pl-fly-b calc(23s * var(--pl-flare-slow, 1)) ease-in-out -13s infinite, pl-fly-glow calc(4.7s * var(--pl-flare-slow, 1)) ease-in-out -0.8s infinite; }
+.pl-firefly-5 { left: 86%; top: 54%; width: .76cqw; height: .76cqw; animation: pl-fly-a calc(18s * var(--pl-flare-slow, 1)) ease-in-out -6s infinite, pl-fly-glow calc(4.5s * var(--pl-flare-slow, 1)) ease-in-out -3.1s infinite; }
+.pl-firefly-6 { left: 42%; top: 18%; width: .58cqw; height: .58cqw; animation: pl-fly-c calc(25s * var(--pl-flare-slow, 1)) ease-in-out -15s infinite, pl-fly-glow calc(5.6s * var(--pl-flare-slow, 1)) ease-in-out -2.0s infinite; }
+@keyframes pl-fly-a {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  25%      { transform: translate3d(5.2cqw, -4.4cqw, 0); }
+  50%      { transform: translate3d(9.6cqw, -1.2cqw, 0); }
+  75%      { transform: translate3d(3.8cqw, 3.2cqw, 0); }
+}
+@keyframes pl-fly-b {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  25%      { transform: translate3d(-4.8cqw, -5.2cqw, 0); }
+  50%      { transform: translate3d(3.4cqw, -8.4cqw, 0); }
+  75%      { transform: translate3d(6.8cqw, -2.6cqw, 0); }
+}
+@keyframes pl-fly-c {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  30%      { transform: translate3d(-6.2cqw, -3.6cqw, 0); }
+  62%      { transform: translate3d(-2.0cqw, -9.2cqw, 0); }
+  84%      { transform: translate3d(4.6cqw, -4.0cqw, 0); }
+}
+@keyframes pl-fly-glow {
+  0%, 100% { opacity: calc(.22 * var(--pl-amb-strength)); }
+  50%      { opacity: calc(.98 * var(--pl-amb-strength)); }
+}
+
+/* Respect reduced motion cleanly */
+@media (prefers-reduced-motion: reduce) {
+  .tv-stage:has(.pl) .tv-backdrop-image,
+  .pl-amb-rays::before, .pl-amb-rays::after,
+  .pl-amb-sweep::before, .pl-amb-sweep::after,
+  .pl-amb-sky::before, .pl-amb-sky::after,
+  .pl-amb-star::before,
+  .pl-amb-candles::before, .pl-amb-candles::after,
+  .pl-amb-astrolabe::before, .pl-amb-astrolabe::after,
+  .pl-amb-pulse::before, .pl-amb-pulse::after,
+  .pl-amb-mist::before, .pl-amb-mist::after,
+  .pl-amb-embers::before, .pl-amb-embers::after,
+  .pl-amb-wisps::before,
+  .pl-firefly {
+    animation: none !important;
+  }
+}
+/* === end component: player-lobby-ambient === */
 /* === component: narration === */
 /* The narrator's box is the kit's (`kit::narration`, renders 02 and 13) in the caption layer: it takes the caption's place in the
    lower third, over the outlines and bubbles (`.tv-caption` is z-index 2), and is as wide as the kit makes it. The kit's layer

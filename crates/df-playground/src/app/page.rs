@@ -59,8 +59,10 @@ enum Chrome {
         notes: Notes,
         live_phones: view::live_phone::LivePhones,
     },
-    /// A real phone: only the line that says its link is down, shown or hidden.
+    /// A real phone or shared TV: only the line that says its link is down, shown or hidden.
     Phone { link: Element },
+    /// A shared TV display at `/tv`: full-viewport shared screen with the link-lost line.
+    Tv { link: Element },
 }
 
 #[cfg(feature = "studio")]
@@ -510,6 +512,21 @@ fn phone_chrome(
     Ok((shell, Chrome::Phone { link }))
 }
 
+/// A shared TV display's page: only the shared screen filling the window, and the line that says
+/// its link is down.
+fn tv_chrome(
+    document: &Document,
+    wrap: &Element,
+    app: &App,
+) -> Result<(Element, Chrome), JsValue> {
+    let shell = element(document, "div", "tv-role")?;
+    let link = view::phone::link_line(document)?;
+    view::phone::show_link_line(&link, app.connection_problem.is_some())?;
+    append(&shell, &link)?;
+    append(&shell, wrap)?;
+    Ok((shell, Chrome::Tv { link }))
+}
+
 fn build_page(document: &Document, root: &Element, app: &App) -> Result<Page, JsValue> {
     let wrap = element(document, "div", "stage-wrap")?;
     let built = build_devices(document, app)?;
@@ -538,7 +555,8 @@ fn build_page(document: &Document, root: &Element, app: &App) -> Result<Page, Js
             };
             (shell, chrome)
         }
-        // The release client has no studio: every page is a phone's.
+        PageRole::Tv => tv_chrome(document, &wrap, app)?,
+        // The release client has no studio: every non-TV page is a phone's.
         #[cfg(feature = "studio")]
         PageRole::Phone => phone_chrome(document, &wrap, app)?,
         #[cfg(not(feature = "studio"))]
@@ -690,12 +708,12 @@ fn apply_plan(
             tv.sync(document, app.stage_elements(), camera, layout, zoom_limit)?;
         }
     }
-    // The notes follow the connection problem, so a phone's link line follows them too.
+    // The notes follow the connection problem, so a phone's or TV's link line follows them too.
     if plan.notes {
         match &page.chrome {
             #[cfg(feature = "studio")]
             Chrome::Studio { notes, .. } => fill_notes(document, notes, app)?,
-            Chrome::Phone { link } => {
+            Chrome::Phone { link } | Chrome::Tv { link } => {
                 view::phone::show_link_line(link, app.connection_problem.is_some())?;
             }
         }

@@ -74,6 +74,7 @@ mod studio_page {
     fn page(kept: Option<u64>, versions: Vec<LookVersion>) -> LookPage {
         LookPage {
             studio: Some(LookStudioView {
+                has_hero: true,
                 kept,
                 versions,
                 lock: None,
@@ -209,6 +210,7 @@ mod studio_page {
         };
         let start = LookPage {
             studio: Some(LookStudioView {
+                has_hero: false,
                 kept: None,
                 versions: Vec::new(),
                 lock: None,

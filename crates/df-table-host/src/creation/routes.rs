@@ -15,10 +15,14 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
-use df_playground::pages::creation::{BuildChoose, BuildStep};
+use df_playground::pages::creation::{
+    AccountLinkAsk, BackstoryGenerate, BackstorySave, BuildChoose, BuildStep,
+};
 use df_playground::path::{
-    PLAY_CREATION, PLAY_CREATION_CHOOSE, PLAY_CREATION_REOPEN, PLAY_CREATION_SUBMIT,
-    PLAY_CREATION_SURPRISE,
+    PLAY_CREATION, PLAY_CREATION_ACCOUNT, PLAY_CREATION_BACKSTORY,
+    PLAY_CREATION_BACKSTORY_GENERATE, PLAY_CREATION_BACKSTORY_PROMOTE,
+    PLAY_CREATION_BACKSTORY_RESET, PLAY_CREATION_CHOOSE, PLAY_CREATION_HERO_RESET,
+    PLAY_CREATION_REOPEN, PLAY_CREATION_SUBMIT, PLAY_CREATION_SURPRISE,
 };
 use df_rules::hero::hero_offers;
 use serde::Serialize;
@@ -161,6 +165,72 @@ async fn reopen(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Resp
     answer(&app, "reopen", result)
 }
 
+async fn save_backstory(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
+    let result = async {
+        let ask: BackstorySave = body(&bytes)?;
+        let caller = acting_seat(&app, &headers).await?;
+        let saved = desk::save_backstory(&app, caller.0, ask).await;
+        delivered(&app, caller, true, saved).await
+    }
+    .await;
+    answer(&app, "backstory", result)
+}
+
+async fn generate_backstory(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
+    let result = async {
+        let ask: BackstoryGenerate = body(&bytes)?;
+        let caller = acting_seat(&app, &headers).await?;
+        let generated = desk::generate_backstory(&app, caller.0, ask).await;
+        delivered(&app, caller, true, generated).await
+    }
+    .await;
+    answer(&app, "backstory_generate", result)
+}
+
+async fn reset_backstory(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
+    let result = async {
+        let BuildStep {} = body(&bytes)?;
+        let caller = acting_seat(&app, &headers).await?;
+        let reset = desk::reset_backstory(&app, caller.0).await;
+        delivered(&app, caller, true, reset).await
+    }
+    .await;
+    answer(&app, "backstory_reset", result)
+}
+
+async fn promote_backstory(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
+    let result = async {
+        let BuildStep {} = body(&bytes)?;
+        let caller = acting_seat(&app, &headers).await?;
+        let promoted = desk::promote_backstory(&app, caller.0).await;
+        delivered(&app, caller, true, promoted).await
+    }
+    .await;
+    answer(&app, "backstory_promote", result)
+}
+
+async fn reset_hero(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
+    let result = async {
+        let BuildStep {} = body(&bytes)?;
+        let caller = acting_seat(&app, &headers).await?;
+        let reset = desk::reset_hero_to_base(&app, caller.0).await;
+        delivered(&app, caller, true, reset).await
+    }
+    .await;
+    answer(&app, "hero_reset", result)
+}
+
+async fn link_account(State(app): AppRoutes, headers: HeaderMap, bytes: Bytes) -> Response {
+    let result = async {
+        let ask: AccountLinkAsk = body(&bytes)?;
+        let caller = acting_seat(&app, &headers).await?;
+        let linked = desk::link_account(&app, caller.0, ask).await;
+        delivered(&app, caller, true, linked).await
+    }
+    .await;
+    answer(&app, "account", result)
+}
+
 async fn offers() -> Response {
     reply::<_, CreationRouteError>(Ok(hero_offers()))
 }
@@ -196,6 +266,12 @@ pub(crate) fn player_router(app: Arc<AppState>) -> Router {
         .route(PLAY_CREATION_SURPRISE, post(surprise))
         .route(PLAY_CREATION_SUBMIT, post(submit))
         .route(PLAY_CREATION_REOPEN, post(reopen))
+        .route(PLAY_CREATION_BACKSTORY, post(save_backstory))
+        .route(PLAY_CREATION_BACKSTORY_GENERATE, post(generate_backstory))
+        .route(PLAY_CREATION_BACKSTORY_RESET, post(reset_backstory))
+        .route(PLAY_CREATION_BACKSTORY_PROMOTE, post(promote_backstory))
+        .route(PLAY_CREATION_HERO_RESET, post(reset_hero))
+        .route(PLAY_CREATION_ACCOUNT, post(link_account))
         .with_state(app)
 }
 

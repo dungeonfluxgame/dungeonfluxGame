@@ -253,27 +253,40 @@ fn parent_of(record: &StudioRecord, kept: Option<u64>) -> Result<Option<LookVers
 }
 
 /// What a new version of `hero` with the settled `draft` is made from: a first render of the
-/// whole description on `base_pose`, or an edit of `parent` asking only for what changed, with the
-/// base pose shown as a reference.
+/// whole description on `base_pose`, or an edit of `parent` asking only for what changed (plus
+/// any custom refinement prompt), with the base pose shown as a reference.
 fn plan_version(
     studio: &Studio,
     hero: &PublicHero,
     draft: LookDraft,
     parent: Option<LookVersion>,
     base_pose: &str,
+    custom_prompt: Option<&str>,
 ) -> Result<VersionPlan, LookError> {
+    let custom = custom_prompt
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
     let Some(parent) = parent else {
-        let prompt = studio.first_prompt(&studio.description(hero, &draft)?);
+        let mut description = studio.description(hero, &draft)?;
+        if let Some(extra) = &custom {
+            description.push_str(". ");
+            description.push_str(extra);
+        }
+        let prompt = studio.first_prompt(&description);
         return Ok(VersionPlan {
             parent: None,
             draft,
-            changes: Vec::new(),
+            changes: custom.into_iter().collect(),
             prompt,
             base: base_pose.to_owned(),
             things: Vec::new(),
         });
     };
-    let changes = studio.changes(&hero.species, &parent.draft, &draft)?;
+    let mut changes = studio.changes(&hero.species, &parent.draft, &draft)?;
+    if let Some(extra) = custom {
+        changes.push(extra);
+    }
     if changes.is_empty() {
         return Err(LookError::NothingChanged);
     }
@@ -343,6 +356,11 @@ impl LookStudio {
             poses: tokio::sync::Mutex::new(()),
             followers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The shared text runtime used for hero creation generation and moderation.
+    pub(crate) fn text(&self) -> &Arc<TextRuntime> {
+        &self.text
     }
 
     /// Keeps a follower task until it ends, dropping those already ended.
@@ -435,13 +453,14 @@ impl LookStudio {
         Ok(self.supplied(app, seat, view).await)
     }
 
-    /// `view` with why no picture can be made for the seat's hero now, if none can.
+    /// `view` with whether the seat has a hero and why no picture can be made now, if none can.
     async fn supplied(
         &self,
         app: &AppState,
         seat: u64,
         mut view: LookStudioView,
     ) -> LookStudioView {
+        view.has_hero = Self::seat_hero(app, seat).await.is_ok();
         view.no_picture = self.no_picture(app, seat).await;
         view
     }
@@ -540,7 +559,7 @@ impl LookStudio {
         Ok(LookDetails { values, details })
     }
 
-    /// Makes a new version of the look at `seat` from the phone's draft.
+    /// Makes a new version of the look at `seat` from the phone's draft and optional custom prompt.
     pub(crate) async fn refine(
         self: &Arc<Self>,
         app: &Arc<AppState>,
@@ -555,7 +574,8 @@ impl LookStudio {
             locking: false,
             wait,
         };
-        self.new_version(app, &hero, &ask.draft, call).await
+        self.new_version(app, &hero, &ask.draft, ask.prompt.as_deref(), call)
+            .await
     }
 
     /// Plans, judges and starts one version.
@@ -564,6 +584,7 @@ impl LookStudio {
         app: &Arc<AppState>,
         hero: &SeatHero,
         draft: &LookDraft,
+        custom_prompt: Option<&str>,
         call: VersionCall,
     ) -> Result<LookVersion, LookError> {
         let VersionCall {
@@ -596,12 +617,23 @@ impl LookStudio {
                 parent_of(record, kept)
             })
             .await?;
-        let plan = plan_version(&studio, &hero.public, draft, parent, &base_pose)?;
+        let plan = plan_version(
+            &studio,
+            &hero.public,
+            draft,
+            parent,
+            &base_pose,
+            custom_prompt,
+        )?;
         // Checked once before Jev is asked, so a request the image service cannot take costs no
         // reading; the stand-in name is replaced by the version's below.
         plan.request(&studio, "look-check")?;
-        let category =
-            judge_look(&self.text, &studio.description(&hero.public, &plan.draft)?).await?;
+        let mut judged = studio.description(&hero.public, &plan.draft)?;
+        if let Some(extra) = custom_prompt.map(str::trim).filter(|text| !text.is_empty()) {
+            judged.push_str(". ");
+            judged.push_str(extra);
+        }
+        let category = judge_look(&self.text, &judged).await?;
         if let Some(cause) = held(category) {
             app.record_line(format!(
                 "LOOK held seat={seat} category={} cause={}",
@@ -1051,37 +1083,44 @@ impl LookStudio {
                 let frame = studio
                     .frame_of(&record.species)
                     .map_err(|_| PictureFailure::NoTemplate)?;
-                let template = Self::poses_now(app)
-                    .await
-                    .ok()
-                    .and_then(|poses| {
-                        poses
-                            .frames
-                            .get(&frame)
-                            .and_then(|poses| poses.sheet.clone())
-                    })
-                    .ok_or(PictureFailure::NoTemplate)?;
+                let template = Self::poses_now(app).await.ok().and_then(|poses| {
+                    poses
+                        .frames
+                        .get(&frame)
+                        .and_then(|poses| poses.sheet.clone())
+                });
                 // The template draws a plain figure: the kept look's details (an aura, a scar, its
-                // jewellery) are asked for in every view, as the portrait shows them.
+                // jewellery) are asked for in every view, as the portrait shows them. When no
+                // three-view template exists yet for this frame, generate the three-view sheet
+                // directly from the hero's approved portrait.
                 let details = record
                     .look
                     .as_ref()
                     .and_then(|draft| studio.details_text(draft));
+                let (base_prompt, editing_image, follow_images) = match template {
+                    Some(template) => (&prompts.lock_sheet, template, vec![portrait]),
+                    None => (&prompts.sheet, portrait, Vec::new()),
+                };
                 let prompt = match details {
                     Some(details) => {
-                        format!("{} {SHEET_DETAILS_LEAD}{details}.", prompts.lock_sheet)
+                        format!("{base_prompt} {SHEET_DETAILS_LEAD}{details}.")
                     }
-                    None => prompts.lock_sheet.clone(),
+                    None => base_prompt.clone(),
                 };
-                return ImageRequest::new(
+                let mut req = ImageRequest::new(
                     &prompt,
                     &name,
                     Some(Purpose::Figure),
                     Some(prompts.sheet_aspect),
                 )
-                .and_then(|request| request.editing(&template))
-                .and_then(|request| request.following(&[portrait]))
-                .map_err(|_| PictureFailure::Backend);
+                .and_then(|request| request.editing(&editing_image))
+                .map_err(|_| PictureFailure::Backend)?;
+                if !follow_images.is_empty() {
+                    req = req
+                        .following(&follow_images)
+                        .map_err(|_| PictureFailure::Backend)?;
+                }
+                return Ok(req);
             }
             PackItem::Headshot => (
                 prompts.headshot.clone(),
@@ -1248,7 +1287,7 @@ impl LookStudio {
             locking: true,
             wait: true,
         };
-        match self.new_version(app, hero, draft, call).await {
+        match self.new_version(app, hero, draft, None, call).await {
             Ok(version) if version.state == VersionState::Ready => {
                 let kept = self
                     .with_record(app, seat, |record| {
@@ -1274,6 +1313,25 @@ impl LookStudio {
                 (None, None)
             }
         }
+    }
+
+    /// Reopens the look studio for `seat`'s locked-in hero, preserving all previous versions and
+    /// the kept portrait so the player can refine it further.
+    pub(crate) async fn reopen(
+        &self,
+        app: &Arc<AppState>,
+        seat: u64,
+    ) -> Result<LookStudioView, LookError> {
+        let hero = Self::seat_hero(app, seat).await?;
+        {
+            let mut open = app.seats().open().await?;
+            open.books().unlock_hero(hero.hero)?;
+            open.save(Book::Heroes).await?;
+        }
+        self.unlock(app, seat, hero.hero).await;
+        crate::seat::lobby::show(app).await;
+        app.record_line_and_echo(format!("LOOK reopened seat={seat} hero={}", hero.hero));
+        self.view(app, seat).await
     }
 
     /// Clears the lock-in under way at `seat` for `hero`, when the seat's studio is still that

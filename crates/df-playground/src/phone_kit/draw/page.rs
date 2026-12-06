@@ -134,10 +134,7 @@ fn row(document: &Document, row: &Row) -> Result<Element, JsValue> {
         &text_element(document, "div", "ph-row-label", &row.label)?,
     )?;
     if let Some(value) = &row.value {
-        append(
-            &text,
-            &text_element(document, "div", "ph-row-value", value)?,
-        )?;
+        append(&text, &row_value(document, value)?)?;
     }
     if let Some(because) = &row.because {
         append(
@@ -163,6 +160,35 @@ fn row(document: &Document, row: &Row) -> Result<Element, JsValue> {
         append(&line, &button)?;
     }
     Ok(line)
+}
+
+/// Draws a row's value: one line as `.ph-row-value`, or newline-separated lines as a stacked
+/// `.ph-row-list` where `Label: detail` splits into a subtle key and highlighted value.
+fn row_value(document: &Document, value: &str) -> Result<Element, JsValue> {
+    if !value.contains('\n') {
+        return text_element(document, "div", "ph-row-value", value);
+    }
+    let list = element(document, "div", "ph-row-list")?;
+    for line in value.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let item = element(document, "div", "ph-row-item")?;
+        if let Some((key, detail)) = line.split_once(": ") {
+            append(
+                &item,
+                &text_element(document, "span", "ph-row-item-key", &format!("{key}: "))?,
+            )?;
+            append(
+                &item,
+                &text_element(document, "span", "ph-row-item-val", detail)?,
+            )?;
+        } else {
+            append(
+                &item,
+                &text_element(document, "span", "ph-row-item-val", line)?,
+            )?;
+        }
+        append(&list, &item)?;
+    }
+    Ok(list)
 }
 
 fn chip(document: &Document, chip: &Chip) -> Result<Element, JsValue> {

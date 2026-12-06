@@ -34,7 +34,6 @@ use crate::overlay::NarrationBox;
 use crate::path::media_file;
 use crate::plate_fit::PlateFit;
 use crate::view::bubble_layout::BubbleLayout;
-use crate::view::kit::dwell_note;
 
 /// The parts of the shared screen, in the order they are drawn.
 pub const PARTS: [Part; 17] = [
@@ -500,11 +499,7 @@ fn status_banner(document: &Document, status: Status) -> Result<Option<Element>,
     .map(Some)
 }
 
-fn caption(
-    document: &Document,
-    scene: &TvScene,
-    controls: &Controls,
-) -> Result<Option<Element>, JsValue> {
+fn caption(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValue> {
     if let Some(narration) = &scene.narration {
         return narration_box(document, narration).map(Some);
     }
@@ -522,7 +517,6 @@ fn caption(
         &node,
         &text_element(document, "div", "tv-line", &caption.text)?,
     )?;
-    append(&node, &dwell_note(document, &caption.text, controls.pace)?)?;
     Ok(Some(node))
 }
 
@@ -598,7 +592,7 @@ pub fn build_part(
         Part::TvPanels => crate::view::overlays::panels(document, scene),
         Part::TvStatus => status_banner(document, controls.status_for(&scene.status)),
         Part::TvPills => crate::view::pills::build(document, scene),
-        Part::TvCaption => caption(document, scene, controls),
+        Part::TvCaption => caption(document, scene),
         Part::TvParty => party(document, scene),
         Part::TvClues => crate::view::clues::board(document, scene),
         Part::TvStory => crate::view::story::mark(document, scene),

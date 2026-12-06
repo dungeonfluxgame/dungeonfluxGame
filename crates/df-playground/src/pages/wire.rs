@@ -408,6 +408,18 @@ pub struct HeroSheetView {
     /// The hero's spellcasting, when its class casts spells.
     #[serde(default)]
     pub spellcasting: Option<SheetSpellcasting>,
+    /// The hero's flavour-only quick-hit and detailed backstory.
+    #[serde(default)]
+    pub backstory: super::creation::HeroBackstory,
+    /// Saved base backstory snapshot, revision, account link, and generated photo/ref-sheet pack.
+    #[serde(default)]
+    pub base_backstory: super::creation::HeroBackstory,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub pack: crate::look::wire::HeroPack,
 }
 
 /// A spellcaster's spellcasting as the phone shows it: every number is the server's.
@@ -660,9 +672,15 @@ impl PagesErrorKind {
             }
             Self::ZeroCount => "Choose how many to buy.",
             Self::CoinMismatch => "Those coins can't be counted together. Ask the table.",
-            Self::StoreUnavailable => "The table couldn't save that just now. Nothing changed: try again in a moment.",
-            Self::StoreUnconfirmed => "We couldn't confirm that went through. Check your bag before you try again.",
-            Self::OperationExpired => "That tap is too old to repeat. Check your bag, then try again.",
+            Self::StoreUnavailable => {
+                "The table couldn't save that just now. Nothing changed: try again in a moment."
+            }
+            Self::StoreUnconfirmed => {
+                "We couldn't confirm that went through. Check your bag before you try again."
+            }
+            Self::OperationExpired => {
+                "That tap is too old to repeat. Check your bag, then try again."
+            }
             Self::NotKept => "Your device can't keep this purchase safe. Try again.",
             Self::Seat(kind) => kind.player_words(),
         }

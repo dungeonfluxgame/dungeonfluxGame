@@ -400,6 +400,10 @@ pub enum NoPicture {
 /// picture can be made at all.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookStudioView {
+    /// Whether this seat already has a hero in the studio (so the phone knows whether to load
+    /// controls or open the new-hero start form without a speculative 409).
+    #[serde(default)]
+    pub has_hero: bool,
     pub kept: Option<u64>,
     pub versions: Vec<LookVersion>,
     pub lock: Option<LookLock>,
@@ -425,14 +429,17 @@ pub struct LookDetails {
     pub details: Vec<LookDetail>,
 }
 
-/// The body of the refine route: the draft, and the version the phone shows as kept (none: render
-/// from the base pose). A kept version the host no longer holds as kept is refused.
+/// The body of the refine route: the draft, the version the phone shows as kept (none: render
+/// from the base pose), and an optional free-form refinement prompt that edits the kept portrait
+/// directly. A kept version the host no longer holds as kept is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LookRefineAsk {
     pub draft: LookDraft,
     #[serde(default)]
     pub kept: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// The body of the keep and the discard routes.
@@ -490,6 +497,11 @@ pub struct LookStartAsk {
 pub struct LookLockAsk {
     pub draft: LookDraft,
 }
+
+/// The body of the reopen route: unlocks the seat's locked-in hero to edit its look again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookReopenAsk {}
 
 /// Every refusal of the look routes, by the tag of the host's typed error: the host names each of
 /// its `LookError`s by one of these (`LookError::kind`), so the phone's list cannot drift from it.

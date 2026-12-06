@@ -786,7 +786,7 @@ pub(super) fn draw_build(layer: &Element, scene: Option<&str>) -> Result<(), JsV
         .filter(|_| shown.is_some())
         .map(|body| body.scroll_top());
     let document = crate::dom::document()?;
-    let screen = crate::phone_kit::draw::screen(&document, &panels)?;
+    let screen = crate::phone_kit::draw::docked_screen(&document, &panels, "")?;
     screen.set_attribute(BUILD_MARK, "")?;
     crate::dom::clear(layer);
     crate::dom::append(layer, &screen)?;
@@ -896,6 +896,93 @@ async fn on_build_tap(tap: BuildTap) {
             },
         ),
         BuildTap::Surprise => Call::post(PLAY_CREATION_SURPRISE, &BuildStep {}),
+        BuildTap::EditLook => {
+            with_build(|build| {
+                build.ui.busy = true;
+                build.ui.problem = None;
+            });
+            super::seat::redraw();
+            let answer = seat_call::<
+                crate::look::wire::LookStudioView,
+                crate::look::wire::LookErrorKind,
+            >(Call::post(
+                crate::path::PLAY_LOOK_REOPEN,
+                &crate::look::wire::LookReopenAsk {},
+            ))
+            .await;
+            with_build(|build| build.ui.busy = false);
+            match answer {
+                Ok(_) => {
+                    LAST_BUILD.with(|last| *last.borrow_mut() = None);
+                    super::seat::reopen_look();
+                }
+                Err(CallError::Refused(rejection)) => {
+                    with_build(|build| {
+                        build.ui.problem = Some(if rejection.message.is_empty() {
+                            "Could not reopen the look studio right now.".to_owned()
+                        } else {
+                            rejection.message
+                        });
+                    });
+                    super::seat::redraw();
+                }
+                Err(_) => {
+                    with_build(|build| {
+                        build.ui.problem = Some("The host could not be reached.".to_owned());
+                    });
+                    super::seat::redraw();
+                }
+            }
+            return;
+        }
+        BuildTap::SaveBackstory => {
+            let quick = backstory_field(crate::pages::build::BACKSTORY_QUICK_FIELD_ID);
+            let details = backstory_field(crate::pages::build::BACKSTORY_DETAILS_FIELD_ID);
+            Call::post(
+                crate::path::PLAY_CREATION_BACKSTORY,
+                &crate::pages::creation::BackstorySave { quick, details },
+            )
+        }
+        BuildTap::GenerateBackstory => {
+            let prompt = backstory_field(crate::pages::build::BACKSTORY_PROMPT_FIELD_ID);
+            let prompt = (!prompt.trim().is_empty()).then_some(prompt);
+            Call::post(
+                crate::path::PLAY_CREATION_BACKSTORY_GENERATE,
+                &crate::pages::creation::BackstoryGenerate { prompt },
+            )
+            .within(crate::limits::WORK_REQUEST_TIMEOUT_MS)
+        }
+        BuildTap::ResetBackstory => {
+            Call::post(crate::path::PLAY_CREATION_BACKSTORY_RESET, &BuildStep {})
+        }
+        BuildTap::PromoteBackstory => {
+            Call::post(crate::path::PLAY_CREATION_BACKSTORY_PROMOTE, &BuildStep {})
+        }
+        BuildTap::ResetHeroToBase => {
+            Call::post(crate::path::PLAY_CREATION_HERO_RESET, &BuildStep {})
+        }
+        BuildTap::LinkAccount => {
+            let account_id = backstory_field(crate::pages::build::ACCOUNT_FIELD_ID);
+            Call::post(
+                crate::path::PLAY_CREATION_ACCOUNT,
+                &crate::pages::creation::AccountLinkAsk { account_id },
+            )
+        }
+        BuildTap::GeneratePack => {
+            with_build(|build| build.ui.busy = true);
+            super::seat::redraw();
+            let _ =
+                seat_call::<Vec<crate::look::wire::PackItem>, crate::look::wire::LookErrorKind>(
+                    Call::post(
+                        crate::path::PLAY_LOOK_PACK,
+                        &crate::look::wire::LookPackAsk { item: None },
+                    ),
+                )
+                .await;
+            with_build(|build| build.ui.busy = false);
+            reread_build().await;
+            return;
+        }
         BuildTap::Submit => {
             with_build(|build| build.ui.part = None);
             Call::post(PLAY_CREATION_SUBMIT, &BuildStep {})
@@ -909,6 +996,20 @@ async fn on_build_tap(tap: BuildTap) {
     if taken {
         reread_build().await;
     }
+}
+
+/// Reads a backstory input or textarea by DOM id.
+fn backstory_field(id: &str) -> String {
+    let Ok(document) = crate::dom::document() else {
+        return String::new();
+    };
+    let Some(element) = document.get_element_by_id(id) else {
+        return String::new();
+    };
+    js_sys::Reflect::get(&element, &JsValue::from_str("value"))
+        .ok()
+        .and_then(|value| value.as_string())
+        .unwrap_or_default()
 }
 
 /// Reads the seat's build again and draws the build screen anew from it, as a fresh load does:

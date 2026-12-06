@@ -82,6 +82,11 @@ fn sheet() -> HeroSheetView {
         hit_dice: Some("1 of 1 d10".to_owned()),
         uses: Vec::new(),
         spellcasting: None,
+        backstory: Default::default(),
+        base_backstory: Default::default(),
+        revision: 0,
+        account_id: None,
+        pack: Default::default(),
         marks: vec![SheetMark {
             subject: "Weapon Mastery".to_owned(),
             note: "Fighter: Weapon Mastery is not in play yet.".to_owned(),
@@ -129,6 +134,11 @@ fn view() -> CreationView {
         ],
         issues: Vec::new(),
         sheet: Some(sheet()),
+        backstory: Default::default(),
+        base_backstory: Default::default(),
+        revision: 0,
+        account_id: None,
+        pack: Default::default(),
     }
 }
 
@@ -208,15 +218,31 @@ fn the_review_sheet_shows_the_numbers_each_part_to_change_the_marks_and_ready() 
         block,
         Block::Notice { text, .. } if text.starts_with("Not in play yet: Fighter")
     )));
-    let buttons = blocks
-        .iter()
-        .find_map(|block| match block {
-            Block::Buttons { buttons } => Some(buttons.clone()),
-            _ => None,
-        })
-        .expect("the review ends with its buttons");
-    assert_eq!(buttons[0].action, Some(BuildTap::Submit.action()));
-    assert!(buttons[0].enabled);
+    let panels = build_panels(&BuildInput {
+        scene: None,
+        view: Some(&view()),
+        ui: &BuildUi::default(),
+    });
+    assert_eq!(panels.buttons[0].action, Some(BuildTap::Submit.action()));
+    assert!(panels.buttons[0].enabled);
+}
+
+#[test]
+fn first_load_problem_shows_notice_instead_of_endless_loading() {
+    let ui = BuildUi {
+        problem: Some("The catalog changed.".to_owned()),
+        ..BuildUi::default()
+    };
+    let panels = build_panels(&BuildInput {
+        scene: None,
+        view: None,
+        ui: &ui,
+    });
+    assert!(panels.loading.is_none());
+    assert!(panels.blocks.iter().any(|block| matches!(
+        block,
+        Block::Notice { text, .. } if text == "The catalog changed."
+    )));
 }
 
 #[test]
@@ -703,7 +729,7 @@ fn class_picks_open_as_their_own_part_and_a_spellbook_reads_one_spell_to_a_line(
             _ => None,
         })
         .expect("the class line");
-    assert_eq!(class_line, "spellbook: sleep; prepared-spells: sleep");
+    assert_eq!(class_line, "spellbook: sleep\nprepared-spells: sleep");
     let part = panels_of(
         &view,
         &BuildUi {
@@ -946,4 +972,254 @@ fn a_table_that_cannot_apply_a_cast_lists_spells_without_cast_buttons_and_says_s
             row.label
         );
     }
+}
+
+#[test]
+fn point_buy_shows_live_budget_costs_and_ability_increase_badges_with_sticky_back() {
+    let mut view = view();
+    view.picks
+        .insert("ability-method".to_owned(), "point-buy".to_owned());
+    view.picks.insert("strength".to_owned(), "15".to_owned());
+    view.picks.insert("dexterity".to_owned(), "14".to_owned());
+    view.picks
+        .insert("constitution".to_owned(), "13".to_owned());
+    view.picks
+        .insert("intelligence".to_owned(), "10".to_owned());
+    view.picks.insert("wisdom".to_owned(), "10".to_owned());
+    view.picks.insert("charisma".to_owned(), "8".to_owned());
+    view.picks
+        .insert("increase-two".to_owned(), "strength".to_owned());
+    view.picks
+        .insert("increase-one".to_owned(), "constitution".to_owned());
+    view.groups.retain(|group| group.id != "ability-scores");
+    view.groups.push(group(
+        "ability-scores",
+        &[
+            "strength",
+            "dexterity",
+            "constitution",
+            "intelligence",
+            "wisdom",
+            "charisma",
+        ],
+        vec![
+            option("8", "8"),
+            option("10", "10"),
+            option("13", "13"),
+            option("14", "14"),
+            option("15", "15"),
+        ],
+    ));
+    view.groups.push(BuildGroup {
+        label: "Increase one by 2 and another by 1".to_owned(),
+        ..group(
+            "increases",
+            &["increase-two", "increase-one"],
+            vec![
+                option("strength", "Strength"),
+                option("dexterity", "Dexterity"),
+                option("constitution", "Constitution"),
+            ],
+        )
+    });
+
+    let panels = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi {
+            part: Some(BuildPart::Abilities),
+            ..BuildUi::default()
+        },
+        scene: None,
+    });
+
+    // 9 + 7 + 5 + 2 + 2 + 0 = 25 spent -> 2 of 27 points left.
+    assert!(panels.blocks.iter().any(|block| matches!(
+        block,
+        Block::Notice { text, .. } if text.contains("2 of 27 points left")
+    )));
+    // Point-buy chips include SRD point costs.
+    let str_chips = panels
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Chips { label, chips } if label.starts_with("Strength") => Some(chips),
+            _ => None,
+        })
+        .expect("strength chips");
+    assert!(str_chips.iter().any(|chip| chip.text == "15 (9pt)"));
+    // Background +2 / +1 chips show which bonus each ability holds.
+    let inc_chips = panels
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Chips { label, chips } if label.contains("Increase one by 2") => Some(chips),
+            _ => None,
+        })
+        .expect("increase chips");
+    assert!(inc_chips.iter().any(|chip| chip.text == "Strength (+2)"));
+    assert!(
+        inc_chips
+            .iter()
+            .any(|chip| chip.text == "Constitution (+1)")
+    );
+    // Back to my hero is pinned in the sticky dock (`panels.buttons`).
+    assert_eq!(panels.buttons.len(), 1);
+    assert_eq!(panels.buttons[0].label, "Back to my hero");
+    assert_eq!(
+        panels.buttons[0].action,
+        Some(BuildTap::Open(None).action())
+    );
+}
+
+#[test]
+fn review_sheet_shows_tools_in_skills_and_tools_row() {
+    let mut view = view();
+    view.sheet
+        .as_mut()
+        .expect("sheet")
+        .tools
+        .push("Dragonchess".to_owned());
+    let panels = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi::default(),
+        scene: None,
+    });
+    let skills_row = panels
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Rows { rows } => rows.iter().find(|row| row.label == "Skills and tools"),
+            _ => None,
+        })
+        .expect("skills and tools row");
+    let value = skills_row.value.as_deref().expect("row value");
+    assert!(value.contains("Skills:"), "missing Skills label: {value}");
+    assert!(
+        value.contains("Tools: Dragonchess"),
+        "missing Tools line: {value}"
+    );
+}
+
+#[test]
+fn backstory_part_shows_both_quick_and_detailed_editable_fields_and_dock_actions() {
+    let mut view = view();
+    view.backstory = super::creation::HeroBackstory {
+        quick: "A quick-hit summary of Mara.".to_owned(),
+        details: "Longer manual backstory notes for Mara.".to_owned(),
+    };
+    let review = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi::default(),
+        scene: None,
+    });
+    let backstory_row = review
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Rows { rows } => rows.iter().find(|row| row.label == "Backstory"),
+            _ => None,
+        })
+        .expect("backstory row on review");
+    let summary = backstory_row.value.as_deref().expect("summary");
+    assert!(summary.contains("Quick hit: A quick-hit summary of Mara."));
+    assert!(summary.contains("Details: Longer manual backstory notes for Mara."));
+
+    let editor = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi {
+            part: Some(BuildPart::Backstory),
+            ..BuildUi::default()
+        },
+        scene: None,
+    });
+    let fields: Vec<(&str, &str)> = editor
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Field { id, value, .. } => Some((id.as_deref().unwrap_or(""), value.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(fields.contains(&(
+        super::build::BACKSTORY_QUICK_FIELD_ID,
+        "A quick-hit summary of Mara."
+    )));
+    assert!(fields.contains(&(
+        super::build::BACKSTORY_DETAILS_FIELD_ID,
+        "Longer manual backstory notes for Mara."
+    )));
+    assert_eq!(editor.buttons.len(), 3);
+    assert_eq!(
+        editor.buttons[0].action,
+        Some(BuildTap::SaveBackstory.action())
+    );
+    assert_eq!(
+        editor.buttons[1].action,
+        Some(BuildTap::GenerateBackstory.action())
+    );
+    assert_eq!(
+        editor.buttons[2].action,
+        Some(BuildTap::Open(None).action())
+    );
+}
+
+#[test]
+fn campaign_backstory_diff_offers_reset_and_promote_and_review_shows_account_and_pack() {
+    use crate::look::wire::{HeroPack, PackStatus};
+    let mut view = view();
+    view.revision = 2;
+    view.account_id = Some("cam@dungeonflux.com".to_owned());
+    view.base_backstory = super::creation::HeroBackstory {
+        quick: "Original base quick hit.".to_owned(),
+        details: "Original base details.".to_owned(),
+    };
+    view.backstory = super::creation::HeroBackstory {
+        quick: "Updated after the Ember Roads campaign.".to_owned(),
+        details: "Original base details.".to_owned(),
+    };
+    view.pack = HeroPack {
+        headshot: PackStatus::Ready {
+            picture: "head-1.png".to_owned(),
+        },
+        sheet: PackStatus::Ready {
+            picture: "ref-1.png".to_owned(),
+        },
+        ..HeroPack::default()
+    };
+
+    let editor = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi {
+            part: Some(BuildPart::Backstory),
+            ..BuildUi::default()
+        },
+        scene: None,
+    });
+    let actions: Vec<String> = editor
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Buttons { buttons } => Some(buttons),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|btn| btn.action.clone())
+        .collect();
+    assert!(actions.contains(&BuildTap::ResetBackstory.action()));
+    assert!(actions.contains(&BuildTap::PromoteBackstory.action()));
+
+    let review = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi::default(),
+        scene: None,
+    });
+    assert!(review.blocks.iter().any(|block| matches!(
+        block,
+        Block::Strip { label, items }
+            if label.contains("2 of 4 ready") && items.len() == 4
+    )));
+    assert!(review.blocks.iter().any(|block| matches!(
+        block,
+        Block::Notice { text, .. } if text.contains("cam@dungeonflux.com") && text.contains("rev 2")
+    )));
 }

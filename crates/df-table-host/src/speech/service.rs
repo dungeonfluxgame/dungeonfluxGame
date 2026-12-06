@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use df_content::persona::{BriefScope, PublicPersona};
+use df_playground::controls::ControlsChange;
 use df_playground::scene::{SceneChange, Target};
 use df_types::saturating_millis;
 
@@ -38,8 +39,8 @@ use super::provider::{
 };
 use super::request::{
     CastAnswerCause, CastRequest, ClipPlayed, MissingSetting, QueryCause, SpeakRequest,
-    SpeechError, SpeechFeature, SpeechStatus, Transcript, VoiceCast, VoiceCastError, Voiced,
-    current_limits,
+    SpeechError, SpeechFeature, SpeechStatus, Transcript, TtsState, VoiceCast, VoiceCastError,
+    Voiced, current_limits,
 };
 use super::voices::{
     ResolvedVoice, VoiceBook, VoiceSource, change_voice, check_character, claim_voice, voices_path,
@@ -66,6 +67,74 @@ pub struct Speech {
     /// Held around each cast, so a character is never cast twice (two first lines at once) and
     /// each cast sees the voices the casts before it gave.
     casting: Arc<tokio::sync::Mutex<()>>,
+    /// Monotonic stop generation; bumped by [`Speech::stop_tts`] to cancel in-flight synthesis.
+    tts_stop: tokio::sync::watch::Sender<u64>,
+}
+
+/// Who speaks a [`TtsUtterance`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TtsSpeaker {
+    /// The dungeon master / narrator voice (`"narrator"` in `voices.json`, or default).
+    Narrator,
+    /// A character's voice (using `voices.json` or auto-casting from their persona).
+    Character(String),
+    /// An explicit supplier voice identifier.
+    Voice(String),
+    /// The configured default voice in `voices.json`.
+    Default,
+}
+
+/// A strongly-typed text-to-speech utterance for [`Speech::speak_utterance`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TtsUtterance {
+    pub text: String,
+    pub speaker: TtsSpeaker,
+    pub target: Target,
+}
+
+impl TtsUtterance {
+    /// Narration spoken by the dungeon master on the shared TV screen.
+    pub fn narrator(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            speaker: TtsSpeaker::Narrator,
+            target: Target::Tv,
+        }
+    }
+
+    /// Dialogue spoken in `character`'s voice on the shared TV screen.
+    pub fn character(character: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            speaker: TtsSpeaker::Character(character.into()),
+            target: Target::Tv,
+        }
+    }
+
+    /// Text spoken in an explicit supplier voice id on the shared TV screen.
+    pub fn voice(voice: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            speaker: TtsSpeaker::Voice(voice.into()),
+            target: Target::Tv,
+        }
+    }
+
+    /// Text spoken in the host's default voice on the shared TV screen.
+    pub fn default_voice(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            speaker: TtsSpeaker::Default,
+            target: Target::Tv,
+        }
+    }
+
+    /// Restricts playback to a specific screen target (defaults to `Target::Tv`).
+    #[must_use]
+    pub fn with_target(mut self, target: Target) -> Self {
+        self.target = target;
+        self
+    }
 }
 
 /// Whether a cast may replace the voice a character has.
@@ -102,11 +171,13 @@ impl SpeechVerb {
 
 impl Speech {
     pub fn new(app: Arc<AppState>, port: Arc<dyn SpeechPort>) -> Self {
+        let (tts_stop, _) = tokio::sync::watch::channel(0_u64);
         Self {
             app,
             port,
             text: None,
             casting: Arc::new(tokio::sync::Mutex::new(())),
+            tts_stop,
         }
     }
 
@@ -124,6 +195,55 @@ impl Speech {
             SpeechFeature::Tts => controls.tts_on,
             SpeechFeature::Stt => controls.stt_on,
         }
+    }
+
+    /// Whether the single TTS engine is currently started.
+    pub fn tts_running(&self) -> bool {
+        self.is_on(SpeechFeature::Tts)
+    }
+
+    /// Current live state of the single TTS engine.
+    pub fn tts_state(&self) -> TtsState {
+        let port = self.port.status();
+        TtsState {
+            running: self.tts_running(),
+            configured: port.configured,
+            missing: port.missing,
+            tts_model: port.tts_model.to_owned(),
+            generation: *self.tts_stop.borrow(),
+        }
+    }
+
+    /// Starts the single TTS engine so narration and character lines are voiced via the configured
+    /// supplier (ElevenLabs by default).
+    pub fn start_tts(&self) -> TtsState {
+        let _ = self
+            .app
+            .playground()
+            .change_all(vec![ControlsChange::Tts(true)], &[], 0, |_| {});
+        let state = self.tts_state();
+        self.app.record_line(format!(
+            "SPEECH tts_state running=true configured={} generation={}",
+            state.configured, state.generation
+        ));
+        state
+    }
+
+    /// Stops the single TTS engine immediately, refusing new synthesis and cancelling any
+    /// in-flight provider synthesis call before it can store or cue a clip.
+    pub fn stop_tts(&self) -> TtsState {
+        let _ = self
+            .app
+            .playground()
+            .change_all(vec![ControlsChange::Tts(false)], &[], 0, |_| {});
+        self.tts_stop
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        let state = self.tts_state();
+        self.app.record_line(format!(
+            "SPEECH tts_state running=false configured={} generation={}",
+            state.configured, state.generation
+        ));
+        state
     }
 
     /// Refuses a call of a feature that is turned off.
@@ -296,6 +416,8 @@ impl Speech {
         // The one place the voice supplier is called, so the switch is checked here: nothing that
         // costs money is sent while text to speech is off, whoever asks.
         self.require_on(SpeechFeature::Tts)?;
+        let mut stop_rx = self.tts_stop.subscribe();
+        let start_generation = *stop_rx.borrow_and_update();
         check_text(text)?;
         if let Some(character) = character {
             check_character(character)?;
@@ -314,18 +436,38 @@ impl Speech {
             }
             _ => book.resolve(character, voice)?,
         };
+        if !self.tts_running() || *self.tts_stop.borrow() != start_generation {
+            self.app
+                .record_line("SPEECH cancelled verb=speak reason=tts_stopped".to_owned());
+            return Err(SpeechError::Disabled {
+                feature: SpeechFeature::Tts,
+            });
+        }
         let profile = resolved.profile(self.port.status().tts_model);
         let started = Instant::now();
-        let made = self
-            .port
-            .synthesize(SynthesisCall {
+        let made = tokio::select! {
+            biased;
+            _ = stop_rx.changed() => {
+                self.app.record_line("SPEECH cancelled verb=speak reason=tts_stopped".to_owned());
+                return Err(SpeechError::Disabled {
+                    feature: SpeechFeature::Tts,
+                });
+            }
+            result = self.port.synthesize(SynthesisCall {
                 text: text.to_owned(),
                 voice: resolved.id,
-            })
-            .await;
+            }) => result,
+        };
         let synthesis_ms = saturating_millis(started.elapsed());
         let made =
             made.inspect_err(|error| self.record_failure(SpeechVerb::Speak, error, synthesis_ms))?;
+        if !self.tts_running() || *self.tts_stop.borrow() != start_generation {
+            self.app
+                .record_line("SPEECH cancelled verb=speak reason=tts_stopped".to_owned());
+            return Err(SpeechError::Disabled {
+                feature: SpeechFeature::Tts,
+            });
+        }
         let clip = store_clip(&self.app, &made.audio, made.format).await?;
         self.app.record_line(format!(
             "SPEECH synthesized clip={} bytes={} duration_ms={synthesis_ms} profile={profile}",
@@ -489,20 +631,37 @@ impl Speech {
         }
     }
 
-    /// Voices the operator's text and cues the clip on the scene, as `scene sound` does.
-    pub(super) async fn speak(&self, request: SpeakRequest) -> Result<ClipPlayed, SpeechError> {
-        let made = self
-            .synthesize(
-                &request.text,
-                request.character.as_deref(),
-                request.voice.as_deref(),
-            )
-            .await?;
-        let applied = apply_scene_changes(&self.app, vec![sound_change(&made.clip.name)])
-            .await
-            .map_err(|error| SpeechError::Cue {
-                cause: error.into(),
-            })?;
+    /// Voices a narrator line when TTS is running; returns `None` immediately when TTS is stopped.
+    /// A synthesis failure is returned as `Some(Voiced::Failed { .. })` and never blocks gameplay.
+    pub async fn narrate(&self, text: &str) -> Option<Voiced> {
+        if !self.tts_running() {
+            return None;
+        }
+        Some(self.voice_line("narrator", text).await)
+    }
+
+    /// Voices a strongly-typed [`TtsUtterance`] through the single TTS engine and cues the clip on
+    /// the scene. Refused with `SpeechError::Disabled` when TTS is stopped or stopped mid-flight.
+    pub async fn speak_utterance(
+        &self,
+        utterance: TtsUtterance,
+    ) -> Result<ClipPlayed, SpeechError> {
+        let (character, voice) = match &utterance.speaker {
+            TtsSpeaker::Narrator => (Some("narrator"), None),
+            TtsSpeaker::Character(character) => (Some(character.as_str()), None),
+            TtsSpeaker::Voice(voice) => (None, Some(voice.as_str())),
+            TtsSpeaker::Default => (None, None),
+        };
+        let made = self.synthesize(&utterance.text, character, voice).await?;
+        self.require_on(SpeechFeature::Tts)?;
+        let applied = apply_scene_changes(
+            &self.app,
+            vec![sound_change_for(&made.clip.name, utterance.target)],
+        )
+        .await
+        .map_err(|error| SpeechError::Cue {
+            cause: error.into(),
+        })?;
         Ok(ClipPlayed {
             clip: made.clip.name,
             bytes: made.clip.bytes,
@@ -511,13 +670,33 @@ impl Speech {
             revision: applied.revision,
         })
     }
+
+    /// Voices the operator's text and cues the clip on the scene, as `scene sound` does.
+    pub async fn speak(&self, request: SpeakRequest) -> Result<ClipPlayed, SpeechError> {
+        let speaker = match (request.voice, request.character) {
+            (Some(voice), _) => TtsSpeaker::Voice(voice),
+            (None, Some(character)) => TtsSpeaker::Character(character),
+            (None, None) => TtsSpeaker::Default,
+        };
+        self.speak_utterance(TtsUtterance {
+            text: request.text,
+            speaker,
+            target: Target::Tv,
+        })
+        .await
+    }
 }
 
-/// The scene change that plays `clip` once on every screen, as `scene sound` does.
+/// The scene change that plays `clip` once on the shared TV screen (never doubled on phones).
 pub(crate) fn sound_change(clip: &str) -> SceneChange {
+    sound_change_for(clip, Target::Tv)
+}
+
+/// The scene change that plays `clip` once on `target`.
+pub(crate) fn sound_change_for(clip: &str, target: Target) -> SceneChange {
     SceneChange::Sound {
         media: clip.to_owned(),
-        target: Target::Both,
+        target,
         volume_percent: DEFAULT_VOLUME,
     }
 }

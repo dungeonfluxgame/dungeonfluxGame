@@ -238,8 +238,9 @@ async fn backfill(
         // No fixture words, which may name people (see `line`): the world facts say where they
         // are, with every keeper shown as the character knows them.
         let mut facts = backfill_facts(own, &others, &asked, job.guidance);
-        facts["world"] = handles
-            .world_facts(crate::world::context_for_viewer(app, own.voice_packs(), character)?.facts);
+        facts["world"] = handles.world_facts(
+            crate::world::context_for_viewer(app, own.voice_packs(), character)?.facts,
+        );
         facts["public_note"] = json!(PUBLIC_NOTE);
         // A refused answer is asked again with every reason so far until one reads, as the
         // storyteller's judges are (2026-11-08: one story apply stopped on a second refusal).

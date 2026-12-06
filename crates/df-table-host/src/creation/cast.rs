@@ -137,6 +137,7 @@ impl From<CreationRouteError> for CastError {
             | CreationRouteError::KitNotGiven { .. }
             | CreationRouteError::GearKept { .. }
             | CreationRouteError::HandOffRefused
+            | CreationRouteError::BackstoryFailed { .. }
             | CreationRouteError::Seat(_)) => Self::Creation { cause },
         }
     }

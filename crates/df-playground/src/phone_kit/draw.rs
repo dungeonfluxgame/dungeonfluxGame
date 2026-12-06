@@ -114,6 +114,42 @@ pub fn screen(document: &Document, panels: &PhonePanels) -> Result<Element, JsVa
     Ok(screen)
 }
 
+/// A full phone screen whose primary/secondary `panels.buttons` sit in the sticky bottom dock
+/// under the thumb (matching Look Studio and Join/Seat screens), above any composer or tab bar.
+pub fn docked_screen(
+    document: &Document,
+    panels: &PhonePanels,
+    class: &str,
+) -> Result<Element, JsValue> {
+    let mut body_panels = panels.clone();
+    let dock_buttons = std::mem::take(&mut body_panels.buttons);
+    let body = body(document, &body_panels)?;
+    let dock = element(document, "div", "ph-dock ph-join-dock")?;
+    for spec in &dock_buttons {
+        append(&dock, &shell::button(document, spec)?)?;
+    }
+    if let Some(sample) = &panels.composer {
+        append(
+            &dock,
+            &crate::view::composer::build(document, &sample.view(), &sample.text)?,
+        )?;
+    }
+    if let Some(tabs) = &panels.tabs {
+        append(&dock, &shell::tab_bar(document, tabs)?)?;
+    }
+    let screen = regions(
+        document,
+        class,
+        panels.link_down,
+        panels.header.as_ref(),
+        panels.status.as_ref(),
+        &body,
+        &dock,
+    )?;
+    set_scene(&screen, panels.scene.as_deref())?;
+    Ok(screen)
+}
+
 /// The scrolling body of a screen: every piece `panels` names, in the order of a phone.
 pub fn body(document: &Document, panels: &PhonePanels) -> Result<Element, JsValue> {
     let open = panels.tabs.as_ref().and_then(|tabs| tabs.active);

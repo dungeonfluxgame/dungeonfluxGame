@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "policy": {
+    "inertia_half_life_ms": 14000,
+    "decay_half_life_ms": 45000,
+    "fatigue_half_life_ms": 90000,
+    "fatigue_charge_permille": 140,
+    "fatigue_attenuation_permille": 350,
+    "thresholds": [140, 360, 620],
+    "hysteresis_permille": 35,
+    "rest_permille": 80,
+    "momentum_deadband_permille": 35
+  },
+  "director": {
+    "min_dwell_ms": 12000,
+    "tick_ms": 15000,
+    "hold_margin_permille": 40,
+    "track_prefix": "lobby",
+    "target": "tv"
+  },
+  "impulses": [
+    { "kind": "lobby_open", "impulse_permille": 80, "target_permille": 80 },
+    { "kind": "player_joined", "impulse_permille": 190, "target_permille": 210 },
+    { "kind": "hero_creating", "impulse_permille": 260, "target_permille": 260 },
+    { "kind": "hero_locked", "impulse_permille": 320, "target_permille": 300 },
+    { "kind": "player_ready", "impulse_permille": 420, "target_permille": 420 },
+    { "kind": "party_ready", "impulse_permille": 680, "target_permille": 560 },
+    { "kind": "player_unready", "impulse_permille": -220, "target_permille": 180, "release": true },
+    { "kind": "table_quiet", "impulse_permille": -320, "target_permille": 80, "release": true }
+  ],
+  "base": "gathering",
+  "profiles": [
+    {
+      "id": "ready",
+      "when": {
+        "phases": ["anticipation", "peak"],
+        "recent": { "kinds": ["party_ready", "player_ready"], "within_ms": 600000 }
+      },
+      "prompt": "Instrumental only, no vocals. Atmospheric tabletop fantasy observatory hall score in D minor at 92 BPM: warm cello ostinato, brass horn swells, shimmering harp arpeggios and soft timpani pulse signaling that the party is gathered and ready to embark. Seamless loop, no hard ending.",
+      "length_seconds": 60,
+      "volume_percent": 34,
+      "loop": true,
+      "crossfade_ms": 3500
+    },
+    {
+      "id": "creating",
+      "when": {
+        "intensity_min": 140,
+        "recent": { "kinds": ["hero_creating", "hero_locked", "player_joined"], "within_ms": 300000 }
+      },
+      "prompt": "Instrumental only, no vocals. Atmospheric tabletop fantasy observatory hall score in D minor at 86 BPM: gentle acoustic lute, warm felt piano, soft woodwind motif and sustained strings as heroes take shape around the candlelit table. Seamless loop, no hard ending.",
+      "length_seconds": 60,
+      "volume_percent": 30,
+      "loop": true,
+      "crossfade_ms": 3500
+    },
+    {
+      "id": "gathering",
+      "when": {},
+      "prompt": "Instrumental only, no vocals. Calm candlelit fantasy observatory hall ambient bed in D minor at 76 BPM: hushed sustained strings, soft harp harmonics and distant warm cello drone under moonlit gothic windows while players gather. Seamless loop, no hard ending.",
+      "length_seconds": 60,
+      "volume_percent": 26,
+      "loop": true,
+      "crossfade_ms": 3500
+    }
+  ]
+}

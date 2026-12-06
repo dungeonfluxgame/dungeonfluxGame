@@ -604,11 +604,19 @@ async fn serve_started(
     #[cfg(feature = "dev-surfaces")]
     let address = listened.dev.1;
     #[cfg(feature = "dev-surfaces")]
-    announce(&format!(
-        "df-table canvas on http://{address}/ with {kinds} kinds from {}\n\
-         playground on http://{address}/playground",
-        options.kind_directory.display()
-    ));
+    {
+        let playground_note = if options.dev_playground {
+            format!("playground on http://{address}/playground")
+        } else {
+            "playground disabled (--no-playground)".to_owned()
+        };
+        announce(&format!(
+            "df-table canvas on http://{address}/ with {kinds} kinds from {}\n\
+             tv on http://{address}/tv | phone on http://{address}/play\n\
+             {playground_note}",
+            options.kind_directory.display()
+        ));
+    }
     #[cfg(not(feature = "dev-surfaces"))]
     announce(&format!(
         "df-table host with {kinds} kinds from {}",
@@ -672,20 +680,28 @@ async fn serve_started(
             cut: cut_signal,
         },
     );
-    // The table's lobby opens once the server serves (the table's engine starts with it): its room
-    // code, join link and QR code go on the TV.
+    // Reconcile creation state and open the pre-lobby TV landing page (`ui_home.json`) in front
+    // of the lobby.
     let opening = Arc::clone(&state);
     let mut lobby = StopWhenDropped(tokio::spawn(async move {
-        crate::seat::room::open_lobby(&opening).await;
-        // A catalog reconciliation left pending by a stop is resumed with the lobby.
         crate::creation::reconcile_lobby(&opening).await;
+        if let Err(error) = crate::playground::go_fixture(&opening, "ui_home.json").await {
+            opening.record_line(format!("HOST pre_lobby fixture_refused error={error}"));
+        }
     }));
 
     let mut clock = StopWhenDropped(server::spawn_clock(Arc::clone(&state)));
     let mut files = StopWhenDropped(crate::playground::spawn_files_watch(Arc::clone(&state)));
     let echoing = Arc::clone(&state);
     #[cfg(feature = "dev-surfaces")]
-    let ended = serve_dev_listener(listener, state, &announce, interrupt).await;
+    let ended = serve_dev_listener(
+        listener,
+        state,
+        options.dev_playground,
+        &announce,
+        interrupt,
+    )
+    .await;
     #[cfg(not(feature = "dev-surfaces"))]
     let ended = serve_players_only(
         player_tasks,
@@ -947,14 +963,16 @@ fn start_control(
 async fn serve_dev_listener(
     listener: tokio::net::TcpListener,
     state: Arc<AppState>,
+    dev_playground: bool,
     announce: &impl Fn(&str),
     interrupt: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> Result<(), ServeError> {
     let stop = Arc::new(Notify::new());
     let stopped = Arc::clone(&stop);
-    let serving = server::serve_listener(listener, state, async move {
-        stopped.notified().await;
-    });
+    let serving =
+        server::serve_listener_with_playground(listener, state, dev_playground, async move {
+            stopped.notified().await;
+        });
     tokio::pin!(serving);
     tokio::select! {
         result = &mut serving => result.map_err(|error| ServeError::Serving(error.kind())),

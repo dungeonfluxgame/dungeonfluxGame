@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::controls::Device;
-use crate::path::PLAY;
+use crate::path::{DISPLAY_FRAME, FRAME, PLAY, TV};
 
 /// What a page is for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,15 +19,18 @@ pub enum PageRole {
     Playground,
     /// A real phone at `path::PLAY`: only the phone view, filling the screen.
     Phone,
+    /// A shared TV display at `path::TV`: only the shared screen, filling the window.
+    Tv,
 }
 
 impl PageRole {
-    pub const ALL: [Self; 2] = [Self::Playground, Self::Phone];
+    pub const ALL: [Self; 3] = [Self::Playground, Self::Phone, Self::Tv];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Playground => "playground",
             Self::Phone => "phone",
+            Self::Tv => "tv",
         }
     }
 
@@ -37,10 +40,16 @@ impl PageRole {
 
     /// The role of a page loaded at `pathname` (the address without its query).
     pub fn of_path(pathname: &str) -> Self {
+        let is_tv = pathname
+            .strip_prefix(TV)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        if is_tv {
+            return Self::Tv;
+        }
         let is_play = pathname
             .strip_prefix(PLAY)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-        // The release client is built without the `studio` feature: every address is a phone's.
+        // The release client is built without the `studio` feature: non-TV addresses are phones.
         if is_play || !cfg!(feature = "studio") {
             Self::Phone
         } else {
@@ -53,19 +62,30 @@ impl PageRole {
         match self {
             Self::Playground => chosen,
             Self::Phone => Device::Phone,
+            Self::Tv => Device::Tv,
+        }
+    }
+
+    /// The frame long-poll route this page reads.
+    pub fn frame_path(self) -> &'static str {
+        match self {
+            Self::Tv => DISPLAY_FRAME,
+            Self::Playground | Self::Phone => FRAME,
         }
     }
 
     /// Whether the page reads the live canvas: only the shared screen draws it.
     pub fn reads_canvas(self) -> bool {
-        self == Self::Playground
+        matches!(self, Self::Playground | Self::Tv)
     }
 
-    /// The start of the names this page gives itself (`page-xxxxxxxx`, `phone-xxxxxxxx`).
+    /// The start of the names this page gives itself (`page-xxxxxxxx`, `phone-xxxxxxxx`,
+    /// `tv-xxxxxxxx`).
     fn client_prefix(self) -> &'static str {
         match self {
             Self::Playground => "page",
             Self::Phone => "phone",
+            Self::Tv => "tv",
         }
     }
 

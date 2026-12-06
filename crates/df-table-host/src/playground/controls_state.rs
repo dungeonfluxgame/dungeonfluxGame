@@ -161,6 +161,8 @@ struct Shown {
     /// Rises whenever the fixture shown, or any fixture file, changes. A change that was checked
     /// against the files names the generation it read them at.
     generation: u64,
+    /// Optional runtime override for the scheduled scene-update timer (`POST /dev/persona/frame/every`).
+    plate_every_override_ms: Option<u64>,
 }
 
 /// Milliseconds since this clock was made, from the monotonic system clock: the playground's
@@ -230,6 +232,7 @@ impl PlaygroundState {
                     scene: SceneOverlay::default(),
                 },
                 generation: 0,
+                plate_every_override_ms: None,
             }),
             clients: ClientTable::default(),
             clock: Arc::new(RunClock::new()),
@@ -441,6 +444,27 @@ impl PlaygroundState {
         }
         shown.reply.controls.plate = next;
         shown.reply.revision += 1;
+        true
+    }
+
+    /// Runtime override for the scheduled scene-update interval, in milliseconds (`Some(0)` pauses
+    /// scheduled updates; `None` uses the scenario/settings default).
+    pub fn plate_every_override_ms(&self) -> Option<u64> {
+        self.lock().plate_every_override_ms
+    }
+
+    /// Sets or clears the runtime override for the scheduled scene-update interval and updates
+    /// `controls.plate.every_ms` immediately when a value is given. Returns whether it changed.
+    pub fn set_plate_every_override_ms(&self, every_ms: Option<u64>) -> bool {
+        let mut shown = self.lock();
+        if shown.plate_every_override_ms == every_ms {
+            return false;
+        }
+        shown.plate_every_override_ms = every_ms;
+        if let Some(ms) = every_ms {
+            shown.reply.controls.plate.every_ms = ms;
+            shown.reply.revision += 1;
+        }
         true
     }
 

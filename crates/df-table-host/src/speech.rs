@@ -64,14 +64,16 @@ pub use self::cli::{SPEECH_USAGE, SpeechCommand, parse};
 pub(crate) use self::cli::{SPEECH_USAGE, SpeechCommand, parse};
 pub use self::format::format_voiced;
 pub use self::provider::SpeechPort;
-pub use self::request::{SpeechError, SpeechFeature, Voiced};
+pub use self::request::{
+    ClipPlayed, SpeechError, SpeechFeature, TtsAction, TtsControlRequest, TtsState, Voiced,
+};
 pub(crate) use self::routes::check_content_type;
 #[cfg(feature = "dev-surfaces")]
 pub use self::routes::router_with;
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) use self::routes::router_with;
-pub use self::service::Speech;
 pub(crate) use self::service::sound_change;
+pub use self::service::{Speech, TtsSpeaker, TtsUtterance};
 
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod cast_tests;

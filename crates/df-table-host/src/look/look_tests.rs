@@ -191,6 +191,11 @@ fn the_heros_name_never_reaches_a_look_prompt() {
         legacy_sheet: None,
         legacy_ready: None,
         last_played_ms: None,
+        account_id: None,
+        backstory: Default::default(),
+        base_backstory: Default::default(),
+        base_picks: Default::default(),
+        revision: 0,
     };
     let public = PublicHero::of(&hero);
     let mut draft = studio.settle("dwarf", &LookDraft::default()).unwrap();

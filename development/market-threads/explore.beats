@@ -38,7 +38,7 @@
 @tempo walk walk 300
 @tempo trade trade 1000
 @frames gate=100
-@frames every=0
+@frames every=60
 @frames insert_hold=20
 # The phone's one ask and the default suggestion of each way; the other cards are the scene's.
 @explore_ask What do you do?

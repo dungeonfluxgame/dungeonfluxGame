@@ -294,6 +294,22 @@ pub struct SeatView {
     /// until the seat's next ask.
     #[serde(default)]
     pub answered_by: Option<AnsweredBy>,
+    /// Whether the room is private (streaming mode): the TV lobby hides both the join code and QR.
+    #[serde(default)]
+    pub room_private: bool,
+}
+
+/// Request to toggle room privacy (hiding join code and QR on the TV lobby for streaming).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomPrivacyRequest {
+    pub private: bool,
+}
+
+/// Updated room privacy state after toggling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPrivacyReply {
+    pub private: bool,
 }
 
 /// A party ask answered from another seat: the ask, the seat that answered first, its hero's name

@@ -106,16 +106,20 @@ fn progress_bar(document: &Document, percent: u8) -> Result<Element, JsValue> {
     Ok(bar)
 }
 
-/// The seal at the foot of a card: gold with a check for a hero who is ready, violet for a word
-/// the scene gives to a player still making a character.
+/// The seal at the foot of a card: gold with a check for a hero who is ready, muted amber without
+/// a check when a locked-in hero is not ready or away, and violet for a player still making a
+/// character.
 fn seal(document: &Document, seat: &LobbySeat, words: &str) -> Result<Element, JsValue> {
-    let class = if seat.state == SeatState::LockedIn {
+    let is_ready = seat.state == SeatState::LockedIn && seat.badge.is_none();
+    let class = if is_ready {
         "pl-seal pl-seal-ready"
+    } else if seat.state == SeatState::LockedIn {
+        "pl-seal pl-seal-waiting"
     } else {
         "pl-seal pl-seal-creating"
     };
     let seal = element(document, "div", class)?;
-    if seat.state == SeatState::LockedIn {
+    if is_ready {
         append(&seal, &glyph(document, Glyph::Check, "pl-seal-mark")?)?;
     }
     append(&seal, &text_element(document, "span", "", words)?)?;

@@ -59,7 +59,10 @@ impl std::error::Error for ContentError {}
 /// Whether the content `files` name can stand under the saved `world`.
 #[cfg_attr(
     not(feature = "dev-surfaces"),
-    allow(dead_code, reason = "the production host has no saved world to start over yet")
+    allow(
+        dead_code,
+        reason = "the production host has no saved world to start over yet"
+    )
 )]
 pub(crate) fn check(files: &PlaygroundFiles, world: &WorldDocument) -> Result<(), ContentError> {
     let state = &world.place;

@@ -116,6 +116,7 @@ fn seated_view(ready: bool) -> SeatView {
         pending_roll: None,
         last_roll: None,
         answered_by: None,
+        room_private: false,
     }
 }
 

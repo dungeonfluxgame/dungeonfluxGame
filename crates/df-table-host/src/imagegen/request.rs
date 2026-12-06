@@ -89,6 +89,15 @@ pub enum BackendSwitch {
         #[serde(default)]
         steps: Option<InferenceSteps>,
     },
+    #[serde(rename = "openai")]
+    OpenAi {
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        base_url: Option<String>,
+        #[serde(default)]
+        size: Option<PictureSize>,
+    },
 }
 
 impl BackendSwitch {
@@ -97,6 +106,7 @@ impl BackendSwitch {
         match self {
             Self::CodexCli {} => "codex-cli",
             Self::Forge { .. } => "forge",
+            Self::OpenAi { .. } => df_providers::OPENAI_IMAGE_BACKEND,
         }
     }
 }

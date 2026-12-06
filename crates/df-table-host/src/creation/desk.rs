@@ -104,8 +104,13 @@ async fn seat_hero(app: &AppState, seat: u64) -> Result<(HeroStart, bool), Creat
         name: record.name.clone(),
         species: record.species.clone(),
         class: record.class.clone(),
-        portrait: record.portrait.clone(),
-        public_story: Vec::new(),
+        portrait: record
+            .pack
+            .headshot
+            .picture()
+            .map(str::to_owned)
+            .or_else(|| record.portrait.clone()),
+        public_story: record.backstory.public_story_lines(),
     };
     Ok((hero, builds))
 }
@@ -318,7 +323,7 @@ pub(crate) async fn view(app: &AppState, seat: u64) -> Result<CreationView, Crea
     let table = store::load(app).await?;
     // A read that migrated the record leaves the lobby's flags stale until they are taken back.
     reconcile_lobby(app).await;
-    Ok(creation_view(table.as_ref().and_then(|table| {
+    let mut view = creation_view(table.as_ref().and_then(|table| {
         if table.is_started() && gathering {
             return None;
         }
@@ -328,7 +333,24 @@ pub(crate) async fn view(app: &AppState, seat: u64) -> Result<CreationView, Crea
                 .as_ref()
                 .is_some_and(|known| known.hero == hero.hero)
         })
-    })))
+    }));
+    if let (Some(view_hero), Some(portrait)) = (view.hero.as_mut(), hero.portrait) {
+        view_hero.portrait = Some(portrait);
+    }
+    let meta = hero_meta(app, hero.hero).await;
+    if let Some(sheet) = view.sheet.as_mut() {
+        sheet.backstory = meta.backstory.clone();
+        sheet.base_backstory = meta.base_backstory.clone();
+        sheet.revision = meta.revision;
+        sheet.account_id = meta.account_id.clone();
+        sheet.pack = meta.pack.clone();
+    }
+    view.backstory = meta.backstory;
+    view.base_backstory = meta.base_backstory;
+    view.revision = meta.revision;
+    view.account_id = meta.account_id;
+    view.pack = meta.pack;
+    Ok(view)
 }
 
 /// Sets and clears the picks of `choose`, then fills the rest ("random unless chosen"). With
@@ -421,6 +443,29 @@ pub(crate) async fn submit(
             reason: "build_changed".to_owned(),
         });
     }
+    // Snapshot the saved base character (picks + backstory + revision) and queue any missing
+    // profile photos or 3-view character reference sheet for the UI.
+    {
+        if let Ok(mut open) = app.seats().open().await
+            && open
+                .books()
+                .snapshot_base(hero.hero, submitted.picks.clone())
+                .is_ok()
+        {
+            let _ = open.save(crate::seat::book::Book::Heroes).await;
+        }
+    }
+    if let Some(look) = app.look() {
+        let _ = look
+            .make_pack(app, hero.hero, None, |status| {
+                matches!(
+                    status,
+                    df_playground::look::wire::PackStatus::Missing
+                        | df_playground::look::wire::PackStatus::Failed { .. }
+                )
+            })
+            .await;
+    }
     // One authority: the binding is checked and the lobby's Ready written while the seat book is
     // held, and the Hero action and the look start change the binding only under that same lock
     // (and take the lobby's Ready back there). So no poll or Start can see Ready for a hero the
@@ -461,6 +506,8 @@ pub(crate) async fn submit(
         .await?;
         return Err(error);
     }
+    // Single-player tables need only the player's Ready: skip the multiplayer Start confirmation.
+    let _ = crate::seat::routes::auto_start_if_solo(app, holder, seat, 0).await;
     Ok(submitted)
 }
 
@@ -502,7 +549,21 @@ pub(crate) async fn reopen(app: &AppState, seat: u64) -> Result<CreationView, Cr
 pub(crate) async fn ready_waits(app: &AppState, seat: u64) -> Result<Option<String>, SeatError> {
     let builds = match seat_hero(app, seat).await {
         Ok((_, builds)) => builds,
-        Err(CreationRouteError::NoHero { .. }) => false,
+        Err(CreationRouteError::NoHero { .. }) => {
+            let plays = app
+                .seats()
+                .open()
+                .await?
+                .books()
+                .record_at(seat)
+                .is_some_and(|record| record.persona.is_some());
+            if plays {
+                return Ok(None);
+            }
+            return Ok(Some(
+                "Choose or make a hero first before saying you're ready.".to_owned(),
+            ));
+        }
         Err(error) => return Err(seat_error(error)),
     };
     if !builds {
@@ -879,11 +940,283 @@ pub(crate) async fn hero_sheet(
     };
     let table = store::load(app).await?;
     let live = vitals::hero_vitals(app, hero.hero).await?;
+    let meta = hero_meta(app, hero.hero).await;
     Ok(table
         .as_ref()
         .and_then(|table| table.build_of(hero.hero))
         .and_then(|build| HeroRules::sheet(build.hero.as_ref()?, &build.draft).ok())
-        .map(|sheet| with_vitals(sheet_view(&sheet), live.as_ref())))
+        .map(|sheet| {
+            let mut sheet = with_vitals(sheet_view(&sheet), live.as_ref());
+            sheet.backstory = meta.backstory;
+            sheet.base_backstory = meta.base_backstory;
+            sheet.revision = meta.revision;
+            sheet.account_id = meta.account_id;
+            sheet.pack = meta.pack;
+            sheet
+        }))
+}
+
+#[derive(Default)]
+struct HeroMeta {
+    backstory: df_playground::pages::creation::HeroBackstory,
+    base_backstory: df_playground::pages::creation::HeroBackstory,
+    revision: u64,
+    account_id: Option<String>,
+    pack: df_playground::look::wire::HeroPack,
+}
+
+async fn hero_meta(app: &AppState, hero: u64) -> HeroMeta {
+    let Ok(mut open) = app.seats().open().await else {
+        return HeroMeta::default();
+    };
+    open.books()
+        .hero(hero)
+        .map(|record| HeroMeta {
+            backstory: record.backstory.clone(),
+            base_backstory: record.base_backstory.clone(),
+            revision: record.revision,
+            account_id: record.account_id.clone(),
+            pack: record.pack.clone(),
+        })
+        .unwrap_or_default()
+}
+
+const BACKSTORY_SCOPE: &str = "creation";
+const BACKSTORY_OUTPUT: &str = "hero_backstory";
+const MAX_QUICK_CHARS: usize = 1_500;
+const MAX_DETAILS_CHARS: usize = 4_000;
+const BACKSTORY_INSTRUCTION: &str = concat!(
+    "Write a flavour-only D&D 5e character backstory in two parts as JSON: ",
+    "`quick` (a punchy 2-3 sentence quick-hit summary) and `details` (a richer 1-2 paragraph ",
+    "manual backstory covering origin, personality quirk, and a personal goal or bond). ",
+    "Use the hero's name, species, class, background, alignment, and any player steering prompt. ",
+    "Flavour only: do not invent mechanical bonuses, magic items, or world-altering secrets."
+);
+
+fn trim_chars(text: &str, max: usize) -> String {
+    text.trim().chars().take(max).collect()
+}
+
+async fn hero_backstory(
+    app: &AppState,
+    hero: u64,
+) -> df_playground::pages::creation::HeroBackstory {
+    let Ok(mut open) = app.seats().open().await else {
+        return df_playground::pages::creation::HeroBackstory::default();
+    };
+    open.books()
+        .hero(hero)
+        .map(|record| record.backstory.clone())
+        .unwrap_or_default()
+}
+
+/// Saves the player's edited quick-hit and detailed backstory on the hero record.
+pub(crate) async fn save_backstory(
+    app: &AppState,
+    seat: u64,
+    ask: df_playground::pages::creation::BackstorySave,
+) -> Result<CreationView, CreationRouteError> {
+    let hero = locked_hero_of(app, seat).await?;
+    let backstory = df_playground::pages::creation::HeroBackstory {
+        quick: trim_chars(&ask.quick, MAX_QUICK_CHARS),
+        details: trim_chars(&ask.details, MAX_DETAILS_CHARS),
+    };
+    {
+        let mut open = app.seats().open().await?;
+        open.books().set_backstory(hero.hero, backstory)?;
+        open.save(crate::seat::book::Book::Heroes).await?;
+    }
+    view(app, seat).await
+}
+
+/// Generates a quick-hit backstory (and starter details when the player's detailed notes are
+/// still empty) from the hero's facts and optional steering prompt using the shared TextRuntime.
+pub(crate) async fn generate_backstory(
+    app: &AppState,
+    seat: u64,
+    ask: df_playground::pages::creation::BackstoryGenerate,
+) -> Result<CreationView, CreationRouteError> {
+    let hero = locked_hero_of(app, seat).await?;
+    let current = view(app, seat).await?;
+    let look = app
+        .look()
+        .ok_or_else(|| CreationRouteError::BackstoryFailed {
+            reason: "the text service is not running".to_owned(),
+        })?;
+    let text = look.text();
+    if let Some(missing) = text.missing() {
+        return Err(CreationRouteError::BackstoryFailed {
+            reason: missing.to_owned(),
+        });
+    }
+    let route = text
+        .persona_route(None)
+        .map_err(|cause| CreationRouteError::BackstoryFailed {
+            reason: cause.to_string(),
+        })?;
+    let background = current
+        .sheet
+        .as_ref()
+        .map(|sheet| sheet.background.clone())
+        .or_else(|| current.picks.get("background").cloned())
+        .unwrap_or_default();
+    let alignment = current
+        .sheet
+        .as_ref()
+        .map(|sheet| sheet.alignment.clone())
+        .or_else(|| current.picks.get("alignment").cloned())
+        .unwrap_or_default();
+    let steering = ask
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("");
+    let facts = serde_json::json!({
+        "name": hero.name,
+        "species": hero.species,
+        "class": hero.class,
+        "background": background,
+        "alignment": alignment,
+        "steering_prompt": steering,
+    });
+    let schema = serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["quick", "details"],
+        "properties": {
+            "quick": { "type": "string" },
+            "details": { "type": "string" }
+        }
+    });
+    let key = crate::text::TextRuntime::key(
+        BACKSTORY_SCOPE,
+        &format!("backstory:{}:{}", hero.hero, crate::fixture_host::now_ms()),
+    )
+    .ok_or_else(|| CreationRouteError::BackstoryFailed {
+        reason: "invalid operation key".to_owned(),
+    })?;
+    let question = crate::persona::generate::text_request(
+        route.profile(),
+        BACKSTORY_INSTRUCTION,
+        facts,
+        BACKSTORY_OUTPUT,
+        schema,
+    );
+    let generated = route
+        .ask(
+            &key,
+            &question,
+            |answer| -> Result<(String, String), String> {
+                let quick = answer
+                    .get("quick")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|text| trim_chars(text, MAX_QUICK_CHARS))
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| "missing quick backstory".to_owned())?;
+                let details = answer
+                    .get("details")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|text| trim_chars(text, MAX_DETAILS_CHARS))
+                    .unwrap_or_default();
+                Ok((quick, details))
+            },
+        )
+        .await
+        .map_err(|error| CreationRouteError::BackstoryFailed {
+            reason: format!("{error:?}"),
+        })?
+        .value;
+    let existing = hero_backstory(app, hero.hero).await;
+    let updated = df_playground::pages::creation::HeroBackstory {
+        quick: generated.0,
+        details: if existing.details.trim().is_empty() {
+            generated.1
+        } else {
+            existing.details
+        },
+    };
+    {
+        let mut open = app.seats().open().await?;
+        open.books().set_backstory(hero.hero, updated)?;
+        open.save(crate::seat::book::Book::Heroes).await?;
+    }
+    view(app, seat).await
+}
+
+/// Resets the hero's campaign backstory back to its saved base snapshot.
+pub(crate) async fn reset_backstory(
+    app: &AppState,
+    seat: u64,
+) -> Result<CreationView, CreationRouteError> {
+    let hero = locked_hero_of(app, seat).await?;
+    {
+        let mut open = app.seats().open().await?;
+        open.books().reset_backstory_to_base(hero.hero)?;
+        open.save(crate::seat::book::Book::Heroes).await?;
+    }
+    view(app, seat).await
+}
+
+/// Promotes the hero's current campaign backstory into its permanent base snapshot.
+pub(crate) async fn promote_backstory(
+    app: &AppState,
+    seat: u64,
+) -> Result<CreationView, CreationRouteError> {
+    let hero = locked_hero_of(app, seat).await?;
+    {
+        let mut open = app.seats().open().await?;
+        open.books().promote_backstory_to_base(hero.hero)?;
+        open.save(crate::seat::book::Book::Heroes).await?;
+    }
+    view(app, seat).await
+}
+
+/// Resets the hero's backstory and level-1 build picks back to its saved base snapshot for a fresh
+/// campaign.
+pub(crate) async fn reset_hero_to_base(
+    app: &AppState,
+    seat: u64,
+) -> Result<CreationView, CreationRouteError> {
+    let hero = locked_hero_of(app, seat).await?;
+    let base_picks = {
+        let mut open = app.seats().open().await?;
+        open.books().reset_backstory_to_base(hero.hero)?;
+        let picks = open
+            .books()
+            .hero(hero.hero)
+            .map(|record| record.base_picks.clone())
+            .unwrap_or_default();
+        open.save(crate::seat::book::Book::Heroes).await?;
+        picks
+    };
+    if !base_picks.is_empty() {
+        let ask = df_playground::pages::creation::BuildChoose {
+            picks: base_picks
+                .into_iter()
+                .filter(|(slot, _)| slot != "species" && slot != "class")
+                .map(|(slot, option)| df_playground::pages::creation::BuildPick { slot, option })
+                .collect(),
+            clear: Vec::new(),
+        };
+        let _ = choose(app, seat, ask).await;
+    }
+    view(app, seat).await
+}
+
+/// Ties the saved hero to a DungeonFlux account identifier.
+pub(crate) async fn link_account(
+    app: &AppState,
+    seat: u64,
+    ask: df_playground::pages::creation::AccountLinkAsk,
+) -> Result<CreationView, CreationRouteError> {
+    let hero = locked_hero_of(app, seat).await?;
+    {
+        let mut open = app.seats().open().await?;
+        open.books().link_hero_account(hero.hero, ask.account_id)?;
+        open.save(crate::seat::book::Book::Heroes).await?;
+    }
+    view(app, seat).await
 }
 
 /// A creation refusal as a seat route's: a record that could not be kept is the seat books'

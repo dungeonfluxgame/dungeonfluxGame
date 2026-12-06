@@ -18,13 +18,25 @@ use crate::phone_kit::shell::{ButtonKind, ButtonSpec, LoadingState, PhoneHeader,
 const BUILD_PREFIX: &str = "build:";
 /// The standard array's slots take each score once, so a score taken swaps (SRD p. 21).
 const STANDARD_ARRAY: &str = "standard-array";
+const POINT_BUY: &str = "point-buy";
+const POINT_BUY_BUDGET: i32 = 27;
 const ABILITY_METHOD: &str = "ability-method";
 const ABILITY_SCORES: &str = "ability-scores";
+const INCREASES: &str = "increases";
+const INCREASE_TWO: &str = "increase-two";
+const INCREASE_ONE: &str = "increase-one";
+/// The field ids for the backstory editor (optional steering prompt, quick-hit, and detailed).
+pub const BACKSTORY_PROMPT_FIELD_ID: &str = "ph-build-backstory-prompt";
+pub const BACKSTORY_QUICK_FIELD_ID: &str = "ph-build-backstory-quick";
+pub const BACKSTORY_DETAILS_FIELD_ID: &str = "ph-build-backstory-details";
+/// The field id for tying a saved hero to an account identifier.
+pub const ACCOUNT_FIELD_ID: &str = "ph-build-account-id";
 
 /// A part of the build "Go deeper" opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildPart {
     Background,
+    Backstory,
     Abilities,
     Skills,
     Languages,
@@ -35,8 +47,9 @@ pub enum BuildPart {
 }
 
 impl BuildPart {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Background,
+        Self::Backstory,
         Self::Abilities,
         Self::Skills,
         Self::Languages,
@@ -48,6 +61,7 @@ impl BuildPart {
     pub fn key(self) -> &'static str {
         match self {
             Self::Background => "background",
+            Self::Backstory => "backstory",
             Self::Abilities => "abilities",
             Self::Skills => "skills",
             Self::Languages => "languages",
@@ -60,6 +74,7 @@ impl BuildPart {
     fn title(self) -> &'static str {
         match self {
             Self::Background => "Background",
+            Self::Backstory => "Backstory",
             Self::Abilities => "Ability scores",
             Self::Skills => "Skills and tools",
             Self::Languages => "Languages and outlook",
@@ -82,9 +97,9 @@ impl BuildPart {
             ABILITY_METHOD | ABILITY_SCORES | "ability-increase" | "increases" => Self::Abilities,
             "class-skills" | "instruments" | "monk-tool" => Self::Skills,
             "languages" | "alignment" => Self::Languages,
-            "class-equipment" | "background-equipment" | "fighting-style" => Self::Equipment,
-            "expertise" | "weapon-mastery" | "rogue-language" | "cantrips" | "spellbook"
-            | "prepared-spells" | "divine-order" | "primal-order" | "invocation"
+            "class-equipment" | "background-equipment" => Self::Equipment,
+            "fighting-style" | "expertise" | "weapon-mastery" | "rogue-language" | "cantrips"
+            | "spellbook" | "prepared-spells" | "divine-order" | "primal-order" | "invocation"
             | "tome-cantrips" | "tome-rituals" => Self::Class,
             _ => Self::Species,
         })
@@ -103,6 +118,14 @@ pub enum BuildTap {
     },
     Surprise,
     Submit,
+    EditLook,
+    SaveBackstory,
+    GenerateBackstory,
+    ResetBackstory,
+    PromoteBackstory,
+    ResetHeroToBase,
+    LinkAccount,
+    GeneratePack,
 }
 
 impl BuildTap {
@@ -119,6 +142,14 @@ impl BuildTap {
             }
             Self::Surprise => "surprise".to_owned(),
             Self::Submit => "submit".to_owned(),
+            Self::EditLook => "edit-look".to_owned(),
+            Self::SaveBackstory => "backstory-save".to_owned(),
+            Self::GenerateBackstory => "backstory-generate".to_owned(),
+            Self::ResetBackstory => "backstory-reset".to_owned(),
+            Self::PromoteBackstory => "backstory-promote".to_owned(),
+            Self::ResetHeroToBase => "hero-reset".to_owned(),
+            Self::LinkAccount => "account-link".to_owned(),
+            Self::GeneratePack => "pack-generate".to_owned(),
         };
         format!("{BUILD_PREFIX}{body}")
     }
@@ -130,6 +161,14 @@ impl BuildTap {
             "open" => return Some(Self::Open(None)),
             "surprise" => return Some(Self::Surprise),
             "submit" => return Some(Self::Submit),
+            "edit-look" => return Some(Self::EditLook),
+            "backstory-save" => return Some(Self::SaveBackstory),
+            "backstory-generate" => return Some(Self::GenerateBackstory),
+            "backstory-reset" => return Some(Self::ResetBackstory),
+            "backstory-promote" => return Some(Self::PromoteBackstory),
+            "hero-reset" => return Some(Self::ResetHeroToBase),
+            "account-link" => return Some(Self::LinkAccount),
+            "pack-generate" => return Some(Self::GeneratePack),
             _ => {}
         }
         if let Some(part) = body.strip_prefix("open-") {
@@ -236,6 +275,13 @@ fn picked(view: &CreationView, id: &str) -> Vec<String> {
 /// The screen of the build: loading, the review sheet, or the part open.
 pub fn build_panels(input: &BuildInput<'_>) -> PhonePanels {
     let Some(view) = input.view else {
+        if let Some(problem) = &input.ui.problem {
+            return PhonePanels {
+                scene: input.scene.map(str::to_owned),
+                blocks: vec![notice(PillTone::Warn, problem)],
+                ..PhonePanels::default()
+            };
+        }
         return PhonePanels {
             scene: input.scene.map(str::to_owned),
             loading: Some(LoadingState {
@@ -258,13 +304,15 @@ pub fn build_panels(input: &BuildInput<'_>) -> PhonePanels {
     if let Some(problem) = &input.ui.problem {
         blocks.push(notice(PillTone::Warn, problem));
     }
-    match input.ui.part {
+    let buttons = match input.ui.part {
         None => review(view, input.ui, &mut blocks),
+        Some(BuildPart::Backstory) => backstory_blocks(view, input.ui, &mut blocks),
         Some(part) => part_blocks(view, part, &mut blocks),
-    }
+    };
     PhonePanels {
         scene: input.scene.map(str::to_owned),
         header,
+        buttons,
         blocks,
         ..PhonePanels::default()
     }
@@ -279,24 +327,56 @@ fn line_value(values: Vec<String>) -> String {
     }
 }
 
-/// The review line of a part made of several groups: each group's picks under its own label
-/// ("Spellbook: ...; Prepared spells (four from your spellbook): ..."), so a pick one group makes
-/// from another's (a prepared spell is a spellbook spell) reads as what it is, never as the same
-/// spell listed twice.
+/// Strips an option letter prefix like `"A: "` from an equipment summary and replaces the
+/// placeholder `"the tool you chose"` with the hero's chosen tool when available.
+fn clean_equipment_pick(view: &CreationView, raw: &str) -> String {
+    let trimmed = raw
+        .strip_prefix("A: ")
+        .or_else(|| raw.strip_prefix("B: "))
+        .or_else(|| raw.strip_prefix("C: "))
+        .unwrap_or(raw);
+    if !trimmed.contains("the tool you chose") {
+        return trimmed.to_owned();
+    }
+    let chosen_tool = ["gaming-set", "instruments", "monk-tool"]
+        .into_iter()
+        .flat_map(|id| picked(view, id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if chosen_tool.is_empty() {
+        trimmed.to_owned()
+    } else {
+        trimmed.replace("the tool you chose", &chosen_tool)
+    }
+}
+
+/// The review line of a part made of several groups: each group's picks on its own line under its
+/// own label ("Spellbook: ...\nPrepared spells (four from your spellbook): ..."), so a pick one
+/// group makes from another's (a prepared spell is a spellbook spell) reads as what it is, never
+/// as the same spell listed twice.
 fn groups_line(view: &CreationView, part: BuildPart) -> String {
     let chosen: Vec<String> = view
         .groups
         .iter()
         .filter(|group| BuildPart::of(&group.id) == Some(part))
         .filter_map(|group| {
-            let picks = picked(view, &group.id);
+            let picks: Vec<String> = picked(view, &group.id)
+                .into_iter()
+                .map(|pick| {
+                    if part == BuildPart::Equipment {
+                        clean_equipment_pick(view, &pick)
+                    } else {
+                        pick
+                    }
+                })
+                .collect();
             (!picks.is_empty()).then(|| format!("{}: {}", group.label, picks.join(", ")))
         })
         .collect();
     if chosen.is_empty() {
         line_value(chosen)
     } else {
-        chosen.join("; ")
+        chosen.join("\n")
     }
 }
 
@@ -325,6 +405,56 @@ fn review_row(view: &CreationView, part: BuildPart, value: String, because: &str
     }
 }
 
+/// Background review summary: the chosen background alone when there are no sub-choices, or the
+/// background plus any sub-choices (gaming set, Magic Initiate spells) on separate lines.
+fn background_line(view: &CreationView) -> String {
+    let base = line_value(picked(view, "background"));
+    let extras: Vec<String> = view
+        .groups
+        .iter()
+        .filter(|group| {
+            group.id != "background" && BuildPart::of(&group.id) == Some(BuildPart::Background)
+        })
+        .filter_map(|group| {
+            let picks = picked(view, &group.id);
+            (!picks.is_empty()).then(|| format!("{}: {}", group.label, picks.join(", ")))
+        })
+        .collect();
+    if extras.is_empty() {
+        base
+    } else {
+        let mut lines = Vec::with_capacity(1 + extras.len());
+        lines.push(base);
+        lines.extend(extras);
+        lines.join("\n")
+    }
+}
+
+/// Skills and tools review summary: trained skills, plus tool proficiencies on a second line when
+/// the hero has any.
+fn skills_and_tools_line(view: &CreationView) -> String {
+    let skills = view.sheet.as_ref().map_or_else(Vec::new, |sheet| {
+        sheet
+            .skills
+            .iter()
+            .filter(|skill| skill.source.is_some())
+            .map(|skill| format!("{} {}", skill.name, signed(i64::from(skill.bonus))))
+            .collect()
+    });
+    let tools = view
+        .sheet
+        .as_ref()
+        .map(|sheet| sheet.tools.clone())
+        .unwrap_or_default();
+    if tools.is_empty() {
+        line_value(skills)
+    } else if skills.is_empty() {
+        format!("Tools: {}", tools.join(", "))
+    } else {
+        format!("Skills: {}\nTools: {}", skills.join(", "), tools.join(", "))
+    }
+}
+
 fn scores_line(sheet: Option<&HeroSheetView>) -> String {
     sheet.map_or_else(
         || "Not chosen yet".to_owned(),
@@ -332,7 +462,7 @@ fn scores_line(sheet: Option<&HeroSheetView>) -> String {
             sheet
                 .abilities
                 .iter()
-                .map(|ability| format!("{} {}", ability.key.to_uppercase(), ability.score))
+                .map(|ability| format!("{}\u{00A0}{}", ability.key.to_uppercase(), ability.score))
                 .collect::<Vec<_>>()
                 .join("  ")
         },
@@ -340,8 +470,8 @@ fn scores_line(sheet: Option<&HeroSheetView>) -> String {
 }
 
 /// The review sheet: the numbers, each part as a line to change, what is not in play yet, and
-/// Surprise me and I'm ready.
-fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) {
+/// sticky Surprise me and I'm ready buttons.
+fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
     blocks.push(Block::Heading {
         text: "Your hero".to_owned(),
         caption: Some(
@@ -371,19 +501,11 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) {
     for issue in &view.issues {
         blocks.push(notice(PillTone::Warn, issue));
     }
-    let skills = view.sheet.as_ref().map_or_else(Vec::new, |sheet| {
-        sheet
-            .skills
-            .iter()
-            .filter(|skill| skill.source.is_some())
-            .map(|skill| format!("{} {}", skill.name, signed(i64::from(skill.bonus))))
-            .collect()
-    });
     let mut rows = vec![
         review_row(
             view,
             BuildPart::Background,
-            line_value(picked(view, "background")),
+            background_line(view),
             "Where your hero comes from: skills, a tool, a feat and gear.",
         ),
         review_row(
@@ -395,20 +517,30 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) {
         review_row(
             view,
             BuildPart::Skills,
-            line_value(skills),
+            skills_and_tools_line(view),
             "What your hero is trained in.",
         ),
         review_row(
             view,
             BuildPart::Languages,
-            line_value(picked(view, "languages")),
+            {
+                let mut parts = picked(view, "languages");
+                parts.extend(picked(view, "alignment"));
+                line_value(parts)
+            },
             "Common and two more; and how your hero tends to act.",
         ),
         review_row(
             view,
             BuildPart::Equipment,
-            line_value(picked(view, "class-equipment")),
+            groups_line(view, BuildPart::Equipment),
             "What your hero carries into the day.",
+        ),
+        review_row(
+            view,
+            BuildPart::Backstory,
+            backstory_summary(view),
+            "Your hero's quick-hit summary and detailed story (flavour only).",
         ),
     ];
     for (part, because) in [
@@ -428,6 +560,8 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) {
         rows.push(review_row(view, part, groups_line(view, part), because));
     }
     blocks.push(Block::Rows { rows });
+    pack_gallery_blocks(&view.pack, ui.busy, blocks);
+    account_and_base_blocks(view, ui.busy, blocks);
     if let Some(sheet) = &view.sheet {
         for mark in &sheet.marks {
             blocks.push(notice(
@@ -437,17 +571,269 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) {
         }
     }
     let ready = view.state == BuildState::Reviewing && !ui.busy;
-    blocks.push(Block::Buttons {
-        buttons: vec![
-            button("I'm ready", ButtonKind::Primary, &BuildTap::Submit, ready),
-            button(
-                "Surprise me",
-                ButtonKind::Secondary,
-                &BuildTap::Surprise,
-                !ui.busy,
-            ),
-        ],
+    vec![
+        button("I'm ready", ButtonKind::Primary, &BuildTap::Submit, ready),
+        button(
+            "Surprise me",
+            ButtonKind::Secondary,
+            &BuildTap::Surprise,
+            !ui.busy,
+        ),
+        button(
+            "Edit look",
+            ButtonKind::Secondary,
+            &BuildTap::EditLook,
+            !ui.busy,
+        ),
+    ]
+}
+
+/// Backstory review summary showing both quick-hit and detailed manual notes when present.
+fn backstory_summary(view: &CreationView) -> String {
+    let mut lines = Vec::new();
+    let quick = view.backstory.quick.trim();
+    if !quick.is_empty() {
+        lines.push(format!("Quick hit: {quick}"));
+    }
+    let details = view.backstory.details.trim();
+    if !details.is_empty() {
+        let preview = if details.chars().count() > 160 {
+            let cut: String = details.chars().take(157).collect();
+            format!("{cut}...")
+        } else {
+            details.to_owned()
+        };
+        lines.push(format!("Details: {preview}"));
+    }
+    if lines.is_empty() {
+        "Not written yet — generate a quick hit or write your own.".to_owned()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// The Backstory editor: quick-hit generation with optional steering prompt plus full read/edit
+/// boxes for both the quick-hit summary and detailed manual backstory.
+fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
+    blocks.push(Block::Heading {
+        text: BuildPart::Backstory.title().to_owned(),
+        caption: Some(
+            concat!(
+                "Flavour only — people at the table react to it, and it never changes your stats. ",
+                "Generate a quick hit or edit both sections directly."
+            )
+            .to_owned(),
+        ),
     });
+    blocks.push(Block::Field {
+        label: "Quick generation prompt (optional)".to_owned(),
+        value: String::new(),
+        placeholder: concat!(
+            "Steer the quick generator — e.g. orphan who stole a spellbook from a noble, ",
+            "dry humor, owes a debt"
+        )
+        .to_owned(),
+        message: Some(
+            "Leave blank to generate from your species, class, background, and alignment."
+                .to_owned(),
+        ),
+        tall: false,
+        id: Some(BACKSTORY_PROMPT_FIELD_ID.to_owned()),
+    });
+    blocks.push(Block::Field {
+        label: "Quick-hit backstory".to_owned(),
+        value: view.backstory.quick.clone(),
+        placeholder: "2-3 punchy sentences introducing your hero — generated or written by you."
+            .to_owned(),
+        message: Some(
+            "Tap Generate / Reroll to create or refresh this, then edit any word you like."
+                .to_owned(),
+        ),
+        tall: true,
+        id: Some(BACKSTORY_QUICK_FIELD_ID.to_owned()),
+    });
+    blocks.push(Block::Field {
+        label: "Detailed backstory (manual)".to_owned(),
+        value: view.backstory.details.clone(),
+        placeholder: concat!(
+            "Write their fuller story: origin, personality, quirks, bonds, flaws, ",
+            "and what drives them."
+        )
+        .to_owned(),
+        message: Some("Your manual notes stay untouched when you reroll the quick hit.".to_owned()),
+        tall: true,
+        id: Some(BACKSTORY_DETAILS_FIELD_ID.to_owned()),
+    });
+    if !view.base_backstory.is_empty() && view.backstory != view.base_backstory {
+        blocks.push(notice(
+            PillTone::Neutral,
+            &format!(
+                "Campaign edits differ from your saved base backstory (rev {}). \
+                 Reset for a fresh campaign, or keep these changes as your new base.",
+                view.revision.max(1)
+            ),
+        ));
+        blocks.push(Block::Buttons {
+            buttons: vec![
+                button(
+                    "Reset to base",
+                    ButtonKind::Secondary,
+                    &BuildTap::ResetBackstory,
+                    !ui.busy,
+                ),
+                button(
+                    "Keep for next campaign",
+                    ButtonKind::Secondary,
+                    &BuildTap::PromoteBackstory,
+                    !ui.busy,
+                ),
+            ],
+        });
+    }
+    vec![
+        button(
+            if ui.busy {
+                "Saving..."
+            } else {
+                "Save backstory"
+            },
+            ButtonKind::Primary,
+            &BuildTap::SaveBackstory,
+            !ui.busy,
+        ),
+        button(
+            if ui.busy {
+                "Working..."
+            } else if view.backstory.quick.trim().is_empty() {
+                "Generate quick hit"
+            } else {
+                "Reroll quick hit"
+            },
+            ButtonKind::Secondary,
+            &BuildTap::GenerateBackstory,
+            !ui.busy,
+        ),
+        button(
+            "Back to my hero",
+            ButtonKind::Secondary,
+            &BuildTap::Open(None),
+            !ui.busy,
+        ),
+    ]
+}
+
+/// Shows the hero's generated profile photos and 3-view character reference sheet, with a button
+/// to generate any missing items.
+pub(crate) fn pack_gallery_blocks(
+    pack: &crate::look::wire::HeroPack,
+    busy: bool,
+    blocks: &mut Vec<Block>,
+) {
+    use crate::look::wire::{PackItem, PackStatus};
+    use crate::phone_kit::page::StripItem;
+    let specs = [
+        ("Headshot", PackItem::Headshot),
+        ("Half portrait", PackItem::Portrait),
+        ("Ready stance", PackItem::Ready),
+        ("Reference sheet", PackItem::Sheet),
+    ];
+    let mut ready_count = 0usize;
+    let mut pending_count = 0usize;
+    let mut missing_count = 0usize;
+    let mut items = Vec::new();
+    for (label, item) in specs {
+        match pack.get(item) {
+            PackStatus::Ready { picture } => {
+                ready_count += 1;
+                items.push(StripItem {
+                    label: label.to_owned(),
+                    picture: Some(picture.clone()),
+                    selected: false,
+                    action: None,
+                });
+            }
+            PackStatus::Pending => {
+                pending_count += 1;
+                items.push(StripItem {
+                    label: format!("{label} (making...)"),
+                    picture: None,
+                    selected: false,
+                    action: None,
+                });
+            }
+            PackStatus::Missing | PackStatus::Failed { .. } => {
+                missing_count += 1;
+                items.push(StripItem {
+                    label: format!("{label} (missing)"),
+                    picture: None,
+                    selected: false,
+                    action: None,
+                });
+            }
+        }
+    }
+    if ready_count > 0 || pending_count > 0 {
+        blocks.push(Block::Strip {
+            label: format!("Profile photos & reference sheet ({ready_count} of 4 ready)"),
+            items,
+        });
+    }
+    if missing_count > 0 && pending_count == 0 {
+        blocks.push(Block::Buttons {
+            buttons: vec![button(
+                "Generate ref sheet & profile photos",
+                ButtonKind::Secondary,
+                &BuildTap::GeneratePack,
+                !busy,
+            )],
+        });
+    }
+}
+
+/// Shows the saved character's revision, account link control, and base-reset action for new
+/// campaigns.
+fn account_and_base_blocks(view: &CreationView, busy: bool, blocks: &mut Vec<Block>) {
+    let status = match &view.account_id {
+        Some(account) => format!(
+            "Saved hero (rev {}) — tied to account: {account}",
+            view.revision.max(1)
+        ),
+        None if view.revision > 0 => format!(
+            "Saved hero (rev {}) — tie to an account to keep across devices and campaigns.",
+            view.revision
+        ),
+        None => "Tie this hero to your account to keep their profile photos, reference sheet, \
+                 and base snapshot across campaigns."
+            .to_owned(),
+    };
+    blocks.push(notice(PillTone::Neutral, &status));
+    blocks.push(Block::Field {
+        label: "Account ID or email".to_owned(),
+        value: view.account_id.clone().unwrap_or_default(),
+        placeholder: "e.g. cam@dungeonflux.com".to_owned(),
+        message: None,
+        tall: false,
+        id: Some(ACCOUNT_FIELD_ID.to_owned()),
+    });
+    let mut actions = vec![button(
+        if view.account_id.is_some() {
+            "Update account"
+        } else {
+            "Tie hero to account"
+        },
+        ButtonKind::Secondary,
+        &BuildTap::LinkAccount,
+        !busy,
+    )];
+    if view.revision > 0 {
+        actions.push(button(
+            "Reset hero to base",
+            ButtonKind::Secondary,
+            &BuildTap::ResetHeroToBase,
+            !busy,
+        ));
+    }
+    blocks.push(Block::Buttons { buttons: actions });
 }
 
 fn stat(label: &str, value: String, sub: Option<String>) -> Stat {
@@ -459,8 +845,9 @@ fn stat(label: &str, value: String, sub: Option<String>) -> Stat {
     }
 }
 
-/// A part: each of its groups as cards (one pick of few, long choices) or chips, then back.
-fn part_blocks(view: &CreationView, part: BuildPart, blocks: &mut Vec<Block>) {
+/// A part: each of its groups as cards (one pick of few, long choices) or chips, with a sticky
+/// Back to my hero button in the dock.
+fn part_blocks(view: &CreationView, part: BuildPart, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
     blocks.push(Block::Heading {
         text: part.title().to_owned(),
         caption: Some("Pick what you like; whatever you leave is chosen for you.".to_owned()),
@@ -517,14 +904,12 @@ fn part_blocks(view: &CreationView, part: BuildPart, blocks: &mut Vec<Block>) {
             blocks.push(chips_block(view, group));
         }
     }
-    blocks.push(Block::Buttons {
-        buttons: vec![button(
-            "Back to my hero",
-            ButtonKind::Secondary,
-            &BuildTap::Open(None),
-            true,
-        )],
-    });
+    vec![button(
+        "Back to my hero",
+        ButtonKind::Secondary,
+        &BuildTap::Open(None),
+        true,
+    )]
 }
 
 /// A single pick among long choices: cards.
@@ -589,18 +974,27 @@ fn pick_label(view: &CreationView, group: &BuildGroup) -> String {
     }
 }
 
-/// A choice as chips.
+/// A choice as chips. For Background ability increases (`+2` / `+1`), chosen chips show which
+/// bonus they hold so the player can see and change `+2` vs `+1` directly.
 fn chips_block(view: &CreationView, group: &BuildGroup) -> Block {
     let chips = group
         .options
         .iter()
         .map(|option| {
             let (tap, chosen) = pick_tap(view, group, &option.id);
+            let mut text = match &option.not_in_play {
+                Some(_) => format!("{} (not in play yet)", option.label),
+                None => option.label.clone(),
+            };
+            if group.id == INCREASES {
+                if view.picks.get(INCREASE_TWO) == Some(&option.id) {
+                    text.push_str(" (+2)");
+                } else if view.picks.get(INCREASE_ONE) == Some(&option.id) {
+                    text.push_str(" (+1)");
+                }
+            }
             Chip {
-                text: match &option.not_in_play {
-                    Some(_) => format!("{} (not in play yet)", option.label),
-                    None => option.label.clone(),
-                },
+                text,
                 selected: chosen,
                 removable: false,
                 action: tap.map(|tap| tap.action()),
@@ -648,10 +1042,54 @@ fn rows_block(view: &CreationView, group: &BuildGroup) -> Block {
     Block::Rows { rows }
 }
 
+/// SRD 5.2.1 point-buy cost for a base score from 8 to 15 (SRD p. 21).
+fn point_buy_cost(score: &str) -> Option<i32> {
+    Some(match score {
+        "8" => 0,
+        "9" => 1,
+        "10" => 2,
+        "11" => 3,
+        "12" => 4,
+        "13" => 5,
+        "14" => 7,
+        "15" => 9,
+        _ => return None,
+    })
+}
+
 /// The scores, one ability to a line. Under the standard array a score another ability holds is
-/// swapped with it.
+/// swapped with it. Under point buy, shows the live remaining budget and each score's point cost.
 fn score_blocks(view: &CreationView, group: &BuildGroup, blocks: &mut Vec<Block>) {
-    let swaps = view.picks.get(ABILITY_METHOD).map(String::as_str) == Some(STANDARD_ARRAY);
+    let method = view.picks.get(ABILITY_METHOD).map(String::as_str);
+    let swaps = method == Some(STANDARD_ARRAY);
+    let point_buy = method == Some(POINT_BUY);
+    if point_buy {
+        let spent: i32 = group
+            .slots
+            .iter()
+            .filter_map(|slot| view.picks.get(slot))
+            .filter_map(|value| point_buy_cost(value))
+            .sum();
+        let remaining = POINT_BUY_BUDGET - spent;
+        let (tone, text) = match remaining.cmp(&0) {
+            std::cmp::Ordering::Greater => (
+                PillTone::Neutral,
+                format!("Point buy: {remaining} of {POINT_BUY_BUDGET} points left."),
+            ),
+            std::cmp::Ordering::Equal => (
+                PillTone::Good,
+                format!("Point buy: all {POINT_BUY_BUDGET} points spent."),
+            ),
+            std::cmp::Ordering::Less => (
+                PillTone::Warn,
+                format!(
+                    "Point buy: {} over the {POINT_BUY_BUDGET}-point budget — lower a score.",
+                    -remaining
+                ),
+            ),
+        };
+        blocks.push(notice(tone, &text));
+    }
     for slot in &group.slots {
         let current = view.picks.get(slot);
         let chips = group
@@ -668,8 +1106,13 @@ fn score_blocks(view: &CreationView, group: &BuildGroup, blocks: &mut Vec<Block>
                 {
                     set.push((other.clone(), mine.clone()));
                 }
+                let text = if point_buy && let Some(cost) = point_buy_cost(&option.id) {
+                    format!("{} ({cost}pt)", option.label)
+                } else {
+                    option.label.clone()
+                };
                 Chip {
-                    text: option.label.clone(),
+                    text,
                     selected: current == Some(&option.id),
                     removable: false,
                     action: Some(
@@ -682,9 +1125,26 @@ fn score_blocks(view: &CreationView, group: &BuildGroup, blocks: &mut Vec<Block>
                 }
             })
             .collect();
-        blocks.push(Block::Chips {
-            label: titled(slot),
-            chips,
-        });
+        let label = view
+            .sheet
+            .as_ref()
+            .and_then(|sheet| {
+                sheet
+                    .abilities
+                    .iter()
+                    .find(|ability| ability.key.eq_ignore_ascii_case(slot))
+            })
+            .map_or_else(
+                || titled(slot),
+                |ability| {
+                    format!(
+                        "{} — {} ({})",
+                        titled(slot),
+                        ability.score,
+                        signed(i64::from(ability.modifier))
+                    )
+                },
+            );
+        blocks.push(Block::Chips { label, chips });
     }
 }

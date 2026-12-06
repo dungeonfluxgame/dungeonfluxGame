@@ -166,7 +166,11 @@ const WORLD_INSTRUCTION: &str = concat!(
     "into no place and nowhere else in the deed. world.stance, when given, is the stance the ",
     "hero holds after the deed: tell it. When world.unanswered is true, the hero's words got no ",
     "answer from anyone: tell what happens as they ring out here, from the place and who is there ",
-    "(someone may yet answer, or no one)."
+    "(someone may yet answer, or no one). When world.arrival is true, the hero has just arrived ",
+    "at a new location: describe the place's sights, sounds and atmosphere in two short spoken ",
+    "sentences, and when story_hints is present you may weave in one subtle atmospheric hint or ",
+    "detail from story_hints.hook or its places to gently steer the story without spoiling any ",
+    "secret or deciding what the hero does."
 );
 
 /// The instruction of the hidden judge.
@@ -310,6 +314,10 @@ pub struct Told {
     /// At an act of speech: the hero's words got no answer from anyone there.
     #[serde(default)]
     pub unanswered: bool,
+    /// The hero has just moved to a new location; the DM describes the arrival and may attach a
+    /// subtle narrative hint from the active story to steer play.
+    #[serde(default)]
+    pub arrival: bool,
 }
 
 /// The narrator's word, or none when silence serves better.
@@ -369,6 +377,7 @@ pub(super) fn world_facts(
             "stays": request.told.stays,
             "stance": request.told.stance,
             "unanswered": request.told.unanswered,
+            "arrival": request.told.arrival,
             "carries": carries,
             // Only an act changes anything: a look or an answer tells what is, and nothing
             // happens in it.
@@ -455,7 +464,20 @@ async fn narrate_world(
             .ok(),
         _ => None,
     };
-    let facts = world_facts(request, &scene, &people, &carried(bag.as_ref()));
+    let mut facts = world_facts(request, &scene, &people, &carried(bag.as_ref()));
+    if request.told.arrival {
+        let path = story_path(&routes.app);
+        if let Ok(story) = read_story(&path) {
+            facts["story_hints"] = json!({
+                "title": story.title,
+                "hook": story.hook,
+                "places": story.scenes.iter().map(|s| json!({
+                    "place": s.place,
+                    "dressing": s.dressing,
+                })).collect::<Vec<Value>>(),
+            });
+        }
+    }
     let asked = Asked {
         routes,
         place: &request.place,

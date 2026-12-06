@@ -1331,6 +1331,63 @@ fn the_qr_code_of_a_join_link_is_a_square_of_modules() {
     assert!(qr.width >= 21, "{}", qr.width);
 }
 
+#[tokio::test]
+async fn public_room_always_emits_qr_and_private_room_hides_both_code_and_qr() {
+    let running = start(&STARTER_FILES).await;
+    let phone = key(65);
+    join_as_guest(&running, &phone, "Mara").await;
+    let code = running.state.seats().room_code();
+
+    // Public mode: QR and game code are always emitted even without `--players` links.
+    let public_join = crate::seat::room::join_code(&running.state, &code);
+    assert_eq!(public_join.game_code.as_deref(), Some(code.as_str()));
+    assert!(public_join.join_link.is_some(), "{public_join:?}");
+    assert!(
+        public_join.qr.as_ref().is_some_and(|qr| qr.is_valid()),
+        "{public_join:?}"
+    );
+
+    // Toggle private mode on from the seated phone.
+    let (status, reply) = call(
+        &running,
+        "POST",
+        df_playground::path::PLAY_SEAT_PRIVACY,
+        Some(&phone),
+        Some(r#"{"private":true}"#),
+    )
+    .await;
+    assert_eq!(status, "200", "{reply}");
+    assert_eq!(reply["value"]["private"], true, "{reply}");
+
+    let private_join = crate::seat::room::join_code(&running.state, &code);
+    assert!(private_join.game_code.is_none(), "{private_join:?}");
+    assert!(private_join.join_link.is_none(), "{private_join:?}");
+    assert!(private_join.qr.is_none(), "{private_join:?}");
+    assert!(private_join.hint.is_some(), "{private_join:?}");
+
+    let (_, view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&phone), None).await;
+    assert_eq!(view["value"]["room_private"], true, "{view}");
+
+    // Toggle private mode back off.
+    let (status, reply) = call(
+        &running,
+        "POST",
+        df_playground::path::PLAY_SEAT_PRIVACY,
+        Some(&phone),
+        Some(r#"{"private":false}"#),
+    )
+    .await;
+    assert_eq!(status, "200", "{reply}");
+    assert_eq!(reply["value"]["private"], false, "{reply}");
+
+    let restored_join = crate::seat::room::join_code(&running.state, &code);
+    assert_eq!(restored_join.game_code.as_deref(), Some(code.as_str()));
+    assert!(
+        restored_join.qr.as_ref().is_some_and(|qr| qr.is_valid()),
+        "{restored_join:?}"
+    );
+}
+
 /// Stores a second persona for the tests, `smith`, and binds `seat` to it.
 async fn seat_playing_the_smith(running: &Running, phone: &str, seat: u64) {
     let directory = running.state.playground().files().assets().join("personas");

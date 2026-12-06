@@ -377,9 +377,10 @@ async fn names_given(State(app): State<Arc<AppState>>) -> Response {
         move || {
             let snapshot = reading.world_book().snapshot();
             let mut names = given(reading.world_book());
-            names
-                .names
-                .extend(crate::persona::campaign_names(&reading, snapshot.personas.keys()));
+            names.names.extend(crate::persona::campaign_names(
+                &reading,
+                snapshot.personas.keys(),
+            ));
             names.names.sort();
             names.names.dedup();
             Ok(names)

@@ -563,9 +563,16 @@ pub(crate) async fn apply_scene_changes(
 #[cfg(feature = "dev-surfaces")]
 async fn change_scene(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     let result = match parse_body::<SceneChange>(&body) {
-        Ok(change) => apply_scene_change(&state, change)
-            .await
-            .map_err(PlaygroundChangeError::from),
+        Ok(change) => {
+            let character_spoke = matches!(change, SceneChange::Caption { .. });
+            let applied = apply_scene_change(&state, change)
+                .await
+                .map_err(PlaygroundChangeError::from);
+            if applied.is_ok() && character_spoke {
+                state.on_character_speaking();
+            }
+            applied
+        }
         Err(error) => Err(reject_change_body(&state, error)),
     };
     reply(result)
@@ -754,12 +761,17 @@ async fn remove_fixture_body(
 
 #[cfg(feature = "dev-surfaces")]
 /// The playground's routes: its files, what it is showing, and the fixture commands. The page
-/// reads the canvas from the host's own `/canvas.json`. The phone page is served here too, for
-/// the live phone the playground shows beside the shared screen (`view::live_phone`).
+/// reads the canvas from the host's own `/canvas.json`. The TV and phone pages are served here
+/// too; the `/playground` dev studio page is mounted only when `dev_playground` is true.
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
-        .route(path::PLAYGROUND, get(files::page))
-        .route(path::PLAYGROUND_SLASH, get(files::page))
+    router_with_playground(state, true)
+}
+
+#[cfg(feature = "dev-surfaces")]
+/// Like [`router`], with the `/playground` dev studio page toggled by `dev_playground`.
+pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Router {
+    let routes = Router::new()
+        .route(df_playground::path::TV, get(files::page))
         .route(df_playground::path::PLAY, get(files::page))
         .route(path::PLAYGROUND_THEME, get(files::theme))
         .route(path::PLAYGROUND_BOOT, get(files::boot))
@@ -783,8 +795,15 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(clients::timeline_json),
         )
         .route(path::DEV_FIXTURE_WRITE, post(write_fixture))
-        .route(path::DEV_FIXTURE_REMOVE, post(remove_fixture))
-        .with_state(state)
+        .route(path::DEV_FIXTURE_REMOVE, post(remove_fixture));
+    let routes = if dev_playground {
+        routes
+            .route(path::PLAYGROUND, get(files::page))
+            .route(path::PLAYGROUND_SLASH, get(files::page))
+    } else {
+        routes
+    };
+    routes.with_state(state)
 }
 
 /// Writes the `CLIENT gone` lines of the pages forgotten and the quiet lines of the phones gone
@@ -821,6 +840,7 @@ async fn player_capabilities() -> Json<df_playground::media::HostCapabilities> {
 /// route.
 pub(crate) fn player_router(state: Arc<AppState>) -> Router {
     let routes = Router::new()
+        .route(df_playground::path::TV, get(files::page))
         .route(df_playground::path::PLAY, get(files::page))
         .route(path::PLAYGROUND_THEME, get(files::theme))
         .route(path::PLAYGROUND_BOOT, get(files::boot))

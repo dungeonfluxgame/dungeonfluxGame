@@ -179,7 +179,15 @@ pub fn parse(words: &[String]) -> Result<MemoryCommand, CommandError> {
         ("capture", [owner, kind, picture, title, tail @ ..]) => {
             let taken = pairs(
                 tail,
-                &["place", "tag", "id", "description", "by", "link", "operation"],
+                &[
+                    "place",
+                    "tag",
+                    "id",
+                    "description",
+                    "by",
+                    "link",
+                    "operation",
+                ],
             )?;
             Ok(MemoryCommand::Capture(CaptureRequest {
                 owner: owner.clone(),

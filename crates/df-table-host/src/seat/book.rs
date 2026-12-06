@@ -108,6 +108,21 @@ pub(crate) struct HeroRecord {
     /// made again from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) look: Option<LookDraft>,
+    /// The hero's flavour-only quick-hit and detailed backstory.
+    #[serde(default)]
+    pub(crate) backstory: df_playground::pages::creation::HeroBackstory,
+    /// Canonical base backstory snapshot for resetting or keeping campaign changes.
+    #[serde(default)]
+    pub(crate) base_backstory: df_playground::pages::creation::HeroBackstory,
+    /// Canonical base level-1 build picks saved when the hero is first submitted.
+    #[serde(default)]
+    pub(crate) base_picks: std::collections::BTreeMap<String, String>,
+    /// Saved hero revision number (increments whenever the base character is saved or promoted).
+    #[serde(default)]
+    pub(crate) revision: u64,
+    /// Account identifier this saved hero is tied to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account_id: Option<String>,
     /// A sheet recorded before the pack existed: read into `pack` when the library loads.
     #[serde(default, rename = "sheet", skip_serializing)]
     pub(crate) legacy_sheet: Option<String>,
@@ -605,6 +620,75 @@ impl Books {
         Ok(())
     }
 
+    /// Reopens a locked-in hero for look editing, keeping its portrait, look, and pack intact.
+    pub(crate) fn unlock_hero(&mut self, hero: u64) -> Result<(), SeatError> {
+        let record = self.hero_mut(hero)?;
+        record.locked = false;
+        Ok(())
+    }
+
+    /// Saves the hero's flavour-only quick-hit and detailed backstory. When no base snapshot
+    /// exists yet, seeds `base_backstory` so future campaign edits can reset or promote cleanly.
+    pub(crate) fn set_backstory(
+        &mut self,
+        hero: u64,
+        backstory: df_playground::pages::creation::HeroBackstory,
+    ) -> Result<(), SeatError> {
+        let record = self.hero_mut(hero)?;
+        if record.base_backstory.is_empty() && !backstory.is_empty() {
+            record.base_backstory = backstory.clone();
+            record.revision = record.revision.max(1);
+        }
+        record.backstory = backstory;
+        Ok(())
+    }
+
+    /// Snapshots the hero's base picks and backstory when saved/submitted, bumping `revision`.
+    pub(crate) fn snapshot_base(
+        &mut self,
+        hero: u64,
+        picks: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), SeatError> {
+        let record = self.hero_mut(hero)?;
+        if record.base_picks.is_empty() && !picks.is_empty() {
+            record.base_picks = picks;
+        }
+        if record.base_backstory.is_empty() && !record.backstory.is_empty() {
+            record.base_backstory = record.backstory.clone();
+        }
+        record.revision = record.revision.saturating_add(1);
+        Ok(())
+    }
+
+    /// Resets the hero's active backstory back to its saved base snapshot for a fresh campaign.
+    pub(crate) fn reset_backstory_to_base(&mut self, hero: u64) -> Result<(), SeatError> {
+        let record = self.hero_mut(hero)?;
+        if !record.base_backstory.is_empty() {
+            record.backstory = record.base_backstory.clone();
+        }
+        Ok(())
+    }
+
+    /// Promotes the hero's current campaign backstory changes into its permanent base snapshot.
+    pub(crate) fn promote_backstory_to_base(&mut self, hero: u64) -> Result<(), SeatError> {
+        let record = self.hero_mut(hero)?;
+        record.base_backstory = record.backstory.clone();
+        record.revision = record.revision.saturating_add(1);
+        Ok(())
+    }
+
+    /// Ties a saved hero to a DungeonFlux account identifier.
+    pub(crate) fn link_hero_account(
+        &mut self,
+        hero: u64,
+        account_id: String,
+    ) -> Result<(), SeatError> {
+        let record = self.hero_mut(hero)?;
+        let trimmed = account_id.trim().to_owned();
+        record.account_id = (!trimmed.is_empty()).then_some(trimmed);
+        Ok(())
+    }
+
     /// Claims the pack items of `hero` to make, marking them pending in the same change: `item`
     /// unless it is being made, or every item `unmade` takes. The portrait goes first when the
     /// hero has none, as every other item is made from it.
@@ -678,6 +762,11 @@ impl Books {
             pack: HeroPack::default(),
             locked: false,
             look: None,
+            backstory: Default::default(),
+            base_backstory: Default::default(),
+            base_picks: std::collections::BTreeMap::new(),
+            revision: 0,
+            account_id: None,
             legacy_sheet: None,
             legacy_ready: None,
             last_played_ms: None,

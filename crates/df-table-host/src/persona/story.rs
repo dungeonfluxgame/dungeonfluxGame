@@ -522,7 +522,7 @@ pub(super) fn malformed(reason: impl Into<String>) -> StoryError {
     }
 }
 
-pub(super) fn story_path(app: &AppState) -> PathBuf {
+pub(crate) fn story_path(app: &AppState) -> PathBuf {
     app.playground()
         .files()
         .assets()
@@ -1106,6 +1106,24 @@ pub(super) struct StoryRoutes {
 
 fn bad(cause: StoryError) -> StoryRouteError {
     StoryRouteError::BadRequest { cause }
+}
+
+/// Plots `request` directly from Session Setup using the host's shared `TextRuntime` and stores
+/// the resulting plot at `persona/story.json`.
+pub(crate) async fn plot_from_setup(
+    app: Arc<AppState>,
+    text: Arc<TextRuntime>,
+    request: StoryRequest,
+) -> Result<Story, String> {
+    let routes = StoryRoutes {
+        app,
+        text,
+        story_write: tokio::sync::Mutex::new(()),
+        stretch: std::sync::Mutex::default(),
+    };
+    plot(&routes, &request)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// Plots `request` and keeps the plot.
@@ -1744,7 +1762,7 @@ pub(super) fn write_story(path: &Path, story: &Story) -> Result<(), StoryError> 
     })
 }
 
-pub(super) fn read_story(path: &Path) -> Result<Story, StoryError> {
+pub(crate) fn read_story(path: &Path) -> Result<Story, StoryError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

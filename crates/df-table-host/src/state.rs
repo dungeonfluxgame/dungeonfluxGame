@@ -102,10 +102,6 @@ struct PartyHero {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameAudience {
     /// The shared screen and the developer's pages: all of it.
-    #[cfg_attr(
-        not(feature = "dev-surfaces"),
-        expect(dead_code, reason = "only the dev listener answers a shared frame")
-    )]
     Shared,
     /// A phone on the player listener: what a phone draws, nothing of another seat's.
     Player,
@@ -217,6 +213,9 @@ pub struct AppState {
     /// The pending clearing of the dungeon master's box after its last line (`persona narrate`),
     /// one rest timer like the camera's.
     narration_rest: SpeakerRest,
+    /// Active DM TTS clip name (e.g. `voice-37.mp3`) while a DM narration box is onscreen, so the
+    /// box dwells for [`DM_DONE_DWELL`] (5 s) once the TV reports that clip ended.
+    dm_voice_clip: Mutex<Option<String>>,
     /// The pending fade of the party strip after the party reached a new place
     /// (`world::routes::show_party_strip`).
     party_strip_rest: SpeakerRest,
@@ -248,6 +247,14 @@ pub struct AppState {
     /// The check runner the persona routes started, so a seat's roll on either listener reaches
     /// the same judge, dice and table.
     check_rolls: OnceLock<Arc<crate::persona::check::CheckRoutes>>,
+    /// The tempo engine and music director, once mounted, so the lobby and play phases can post
+    /// context-relevant musical impulses through the single shared conductor.
+    tempo: OnceLock<Arc<crate::tempo::TempoDirector>>,
+    /// The shared text runtime, once services mount, so Session Setup can invoke the narrative
+    /// engine plotter when launching into the lobby.
+    text: OnceLock<Arc<crate::text::TextRuntime>>,
+    /// Single shared Narrative Engine director.
+    narrative: crate::narrative::NarrativeDirector,
     /// The seat actions' work, on tasks of their own that shutdown waits for.
     owned: crate::blocking::OwnedWork,
 }
@@ -283,6 +290,7 @@ impl AppState {
             party_sheets: tokio::sync::Mutex::new(None),
             speaker_rest: SpeakerRest::default(),
             narration_rest: SpeakerRest::default(),
+            dm_voice_clip: Mutex::new(None),
             party_strip_rest: SpeakerRest::default(),
             player_links: OnceLock::new(),
             engine: OnceLock::new(),
@@ -300,6 +308,9 @@ impl AppState {
             speech: OnceLock::new(),
             look: OnceLock::new(),
             check_rolls: OnceLock::new(),
+            tempo: OnceLock::new(),
+            text: OnceLock::new(),
+            narrative: crate::narrative::NarrativeDirector::new(),
             owned: crate::blocking::OwnedWork::default(),
         }
     }
@@ -407,6 +418,17 @@ impl AppState {
         self.check_rolls.get()
     }
 
+    /// Remembers the shared tempo music director once mounted. A second call keeps the first.
+    #[cfg(feature = "dev-surfaces")]
+    pub(crate) fn set_tempo(&self, tempo: Arc<crate::tempo::TempoDirector>) {
+        let _ = self.tempo.set(tempo);
+    }
+
+    /// The shared tempo music director, once mounted.
+    pub(crate) fn tempo(&self) -> Option<&Arc<crate::tempo::TempoDirector>> {
+        self.tempo.get()
+    }
+
     /// Remembers the phone page's addresses once the player listener listens. A second call keeps
     /// the first addresses: the host has one player listener.
     pub(crate) fn set_player_links(&self, links: Vec<String>) {
@@ -427,6 +449,84 @@ impl AppState {
     /// The pending clearing of the dungeon master's box after its last line.
     pub(crate) fn narration_rest(&self) -> &SpeakerRest {
         &self.narration_rest
+    }
+
+    /// How long the DM narration box dwells after the DM finishes speaking (5 s).
+    pub(crate) const DM_DONE_DWELL: Duration = Duration::from_secs(5);
+    /// How long the DM narration box dwells when another character starts speaking (2 s).
+    pub(crate) const DM_SPEAKER_DWELL: Duration = Duration::from_secs(2);
+
+    /// Schedules clearing the DM narration box after `fallback` (reading-time ceiling) and tracks
+    /// `clip` so [`Self::on_dm_clip_ended`] switches to [`Self::DM_DONE_DWELL`] (5 s) as soon as
+    /// the DM's TTS clip finishes playing on `/tv`.
+    pub(crate) fn schedule_dm_narration_clear(
+        self: &Arc<Self>,
+        clip: Option<String>,
+        fallback: Duration,
+    ) {
+        *self
+            .dm_voice_clip
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = clip;
+        self.arm_narration_clear(fallback);
+    }
+
+    /// Called when `/tv` reports that `media` finished playing. If it matches the active DM voice
+    /// clip, dwells the DM narration box for [`Self::DM_DONE_DWELL`] (5 s) and then clears it.
+    pub(crate) fn on_dm_clip_ended(self: &Arc<Self>, media: &str) {
+        let matched = {
+            let mut active = self
+                .dm_voice_clip
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if active.as_deref() == Some(media) {
+                *active = None;
+                true
+            } else {
+                false
+            }
+        };
+        if matched {
+            self.record_line(format!(
+                "PERSONA narration_dwell media={media} dwell_ms={} reason=dm_done",
+                Self::DM_DONE_DWELL.as_millis()
+            ));
+            self.arm_narration_clear(Self::DM_DONE_DWELL);
+        }
+    }
+
+    /// Called when another character speaks: if the DM narration box is currently onscreen,
+    /// shortens its remaining dwell to [`Self::DM_SPEAKER_DWELL`] (2 s).
+    pub(crate) fn on_character_speaking(self: &Arc<Self>) {
+        if !matches!(
+            self.playground().snapshot().scene.narration,
+            df_playground::overlay::Edit::Set(_)
+        ) {
+            return;
+        }
+        *self
+            .dm_voice_clip
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.record_line(format!(
+            "PERSONA narration_dwell dwell_ms={} reason=character_speaking",
+            Self::DM_SPEAKER_DWELL.as_millis()
+        ));
+        self.arm_narration_clear(Self::DM_SPEAKER_DWELL);
+    }
+
+    fn arm_narration_clear(self: &Arc<Self>, dwell: Duration) {
+        let app = Arc::downgrade(self);
+        self.narration_rest.keep(tokio::spawn(async move {
+            tokio::time::sleep(dwell).await;
+            if let Some(app) = app.upgrade() {
+                let _ = crate::playground::apply_scene_changes(
+                    &app,
+                    vec![df_playground::scene::SceneChange::ClearNarration {}],
+                )
+                .await;
+            }
+        }));
     }
 
     pub(crate) fn party_strip_rest(&self) -> &SpeakerRest {
@@ -505,6 +605,21 @@ impl AppState {
     /// How many ticks have taken the canvas lock.
     pub fn tick_count(&self) -> u64 {
         self.ticks.load(Ordering::Relaxed)
+    }
+
+    /// Single shared Narrative Engine director.
+    pub fn narrative(&self) -> &crate::narrative::NarrativeDirector {
+        &self.narrative
+    }
+
+    /// Stores the shared text runtime once services mount.
+    pub(crate) fn set_text(&self, text: Arc<crate::text::TextRuntime>) {
+        let _ = self.text.set(text);
+    }
+
+    /// Returns the shared text runtime if mounted.
+    pub(crate) fn text(&self) -> Option<Arc<crate::text::TextRuntime>> {
+        self.text.get().cloned()
     }
 
     /// How many elements are travelling. It copies the elements under the canvas lock, so it is

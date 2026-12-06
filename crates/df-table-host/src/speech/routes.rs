@@ -22,7 +22,7 @@ use super::limits::MAXIMUM_ADMITTED_AUDIO_BYTES;
 use super::request::SpeechError;
 use super::request::{
     CastRequest, ClipPlayed, ClipRow, ClipsCleared, QueryCause, SpeakRequest, SpeechStatus,
-    Transcript, VoiceCastError, VoiceChanged, VoiceRequest,
+    Transcript, TtsAction, TtsControlRequest, TtsState, VoiceCastError, VoiceChanged, VoiceRequest,
 };
 use super::service::Speech;
 use super::voices::{change_voice, voices_path};
@@ -44,6 +44,12 @@ pub mod path {
     pub const SPEECH_CLIPS: &str = "/dev/speech/clips";
     /// Deletes every voice clip the host made (POST, no body).
     pub const SPEECH_CLEAR: &str = "/dev/speech/clear";
+    /// Live state or start/stop control of the single TTS engine (GET, or POST `TtsControlRequest`).
+    pub const SPEECH_TTS: &str = "/dev/speech/tts";
+    /// Starts the single TTS engine (POST, no body).
+    pub const SPEECH_TTS_START: &str = "/dev/speech/tts/start";
+    /// Stops the single TTS engine and cancels in-flight synthesis (POST, no body).
+    pub const SPEECH_TTS_STOP: &str = "/dev/speech/tts/stop";
 }
 
 /// Answers `result`, recording a refusal first as `SPEECH refused verb=.. error=<key>`.
@@ -200,6 +206,26 @@ async fn clear(State(speech): State<Speech>) -> Response {
     answer::<ClipsCleared>(&speech, "clear", result)
 }
 
+async fn tts_status(State(speech): State<Speech>) -> Response {
+    answer::<TtsState>(&speech, "tts", Ok(speech.tts_state()))
+}
+
+async fn tts_control(State(speech): State<Speech>, bytes: Bytes) -> Response {
+    let result = parse_body::<TtsControlRequest>(&bytes).map(|request| match request.action {
+        TtsAction::Start => speech.start_tts(),
+        TtsAction::Stop => speech.stop_tts(),
+    });
+    answer::<TtsState>(&speech, "tts", result.map_err(Into::into))
+}
+
+async fn tts_start(State(speech): State<Speech>) -> Response {
+    answer::<TtsState>(&speech, "tts_start", Ok(speech.start_tts()))
+}
+
+async fn tts_stop(State(speech): State<Speech>) -> Response {
+    answer::<TtsState>(&speech, "tts_stop", Ok(speech.stop_tts()))
+}
+
 /// The speech routes over `speech`.
 pub fn router_with(speech: Speech) -> Router {
     Router::new()
@@ -213,5 +239,8 @@ pub fn router_with(speech: Speech) -> Router {
         .route(path::SPEECH_CAST, post(cast))
         .route(path::SPEECH_CLIPS, get(list_clips))
         .route(path::SPEECH_CLEAR, post(clear))
+        .route(path::SPEECH_TTS, get(tts_status).post(tts_control))
+        .route(path::SPEECH_TTS_START, post(tts_start))
+        .route(path::SPEECH_TTS_STOP, post(tts_stop))
         .with_state(speech)
 }

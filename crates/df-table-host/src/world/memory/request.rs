@@ -511,8 +511,9 @@ impl fmt::Display for MemoryError {
             Self::NotSaved { cause } => {
                 write!(formatter, "the memory change was not saved: {cause}")
             }
-            Self::OperationRequired => formatter
-                .write_str("this change needs an operation id (1 to 128 characters)"),
+            Self::OperationRequired => {
+                formatter.write_str("this change needs an operation id (1 to 128 characters)")
+            }
             Self::OperationReused => {
                 formatter.write_str("that operation id was used for another request")
             }

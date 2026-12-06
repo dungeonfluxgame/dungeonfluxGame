@@ -156,6 +156,16 @@ impl SeatDesk {
         self.door().code().to_owned()
     }
 
+    /// Whether the room is private (hiding join code and QR on the TV lobby for streaming).
+    pub(crate) fn room_private(&self) -> bool {
+        self.door().is_private()
+    }
+
+    /// Sets whether the room is private (hiding join code and QR on the TV lobby for streaming).
+    pub(crate) fn set_room_private(&self, private: bool) -> bool {
+        self.door().set_private(private)
+    }
+
     /// A new room code: the table's lobby opens again.
     pub(crate) fn renew_code(&self) {
         self.door().renew();

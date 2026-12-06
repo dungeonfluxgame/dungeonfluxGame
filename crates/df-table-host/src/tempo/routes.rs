@@ -19,6 +19,7 @@
 //! `refused verb=.. error=<key>`. The music itself writes its own `MUSIC` and `PLAYGROUND` lines.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -29,6 +30,7 @@ use axum::extract::State;
 use axum::response::Response;
 #[cfg(feature = "dev-surfaces")]
 use axum::routing::{get, post};
+use df_playground::controls::ControlsChange;
 use df_playground::scene::SceneChange;
 use df_types::saturating_millis;
 use serde::Serialize;
@@ -37,10 +39,12 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::cue::{Choice, Playing, decide};
-use super::limits::{FADE_STEPS, ORDER_QUEUE_CAPACITY};
+use super::limits::{
+    FADE_STEPS, ORDER_QUEUE_CAPACITY, PAUSE_MUSIC_CREATION_DEFAULT, PAUSE_MUSIC_CREATION_ENV,
+};
 use super::request::{
-    DecisionAction, DecisionReason, DecisionView, PrepareReport, PrepareStatus, Prepared,
-    TableLoaded, TempoError, TempoView,
+    CreationPauseRequest, CreationPauseView, DecisionAction, DecisionReason, DecisionView,
+    PrepareReport, PrepareStatus, Prepared, TableLoaded, TempoError, TempoView,
 };
 use super::request::{ImpulseRequest, PlayingView, RecentView};
 use super::run::{Moment, TempoRun};
@@ -67,6 +71,8 @@ pub mod path {
     pub const TABLE: &str = "/dev/tempo/table";
     /// Makes or finds every profile's track (POST, no body).
     pub const PREPARE: &str = "/dev/tempo/prepare";
+    /// Pauses or resumes new music composition (POST `{"paused": true|false}`).
+    pub const CREATION: &str = "/dev/tempo/creation";
 }
 
 /// The track that is audible: what the last volume change set.
@@ -176,12 +182,27 @@ enum Step {
     Reset,
 }
 
+/// Reads the startup default for `creation_paused` from `DF_TEMPO_PAUSE_CREATION`, falling back
+/// to [`PAUSE_MUSIC_CREATION_DEFAULT`].
+fn initial_creation_paused() -> bool {
+    match std::env::var(PAUSE_MUSIC_CREATION_ENV) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "no" | "off" => false,
+            "1" | "true" | "yes" | "on" => true,
+            _ => PAUSE_MUSIC_CREATION_DEFAULT,
+        },
+        Err(_) => PAUSE_MUSIC_CREATION_DEFAULT,
+    }
+}
+
 /// The state and the work of the director.
 struct Core {
     app: Arc<AppState>,
     music: MusicService,
     started: Instant,
     session: Mutex<Session>,
+    /// Single switch pausing paid/new music composition while keeping library reuse active.
+    creation_paused: AtomicBool,
 }
 
 impl Core {
@@ -276,7 +297,12 @@ impl Core {
         self.move_run(loaded, &mut session.generation, step, now_ms)?;
         let (switch, decision) = self.choose(loaded, session.generation, &files, now_ms, scheduled);
         let wake_at = self.next_wake(&loaded.table, &decision, now_ms);
-        let view = view_of(loaded, &session.sources, now_ms);
+        let view = view_of(
+            loaded,
+            &session.sources,
+            now_ms,
+            self.creation_paused.load(Ordering::Relaxed),
+        );
         Ok(Boundary {
             view,
             switch,
@@ -422,12 +448,26 @@ impl Core {
         let loaded = guard.loaded.as_ref().ok_or(TempoError::NoTable)?;
         let mut shown = loaded.run.clone();
         shown.advance(now_ms)?;
-        Ok(view_with(loaded, &shown, &guard.sources, now_ms))
+        Ok(view_with(
+            loaded,
+            &shown,
+            &guard.sources,
+            now_ms,
+            self.creation_paused.load(Ordering::Relaxed),
+        ))
     }
 
-    /// Makes or finds every profile's track, one after another.
+    /// Makes or finds every profile's track, one after another. When `creation_paused` is set,
+    /// tracks already in the media library are reused and missing tracks are refused with
+    /// `MusicError::MusicOff` without calling the composer.
     async fn prepare(&self) -> Result<PrepareReport, TempoError> {
         let table = self.table()?;
+        let paused = self.creation_paused.load(Ordering::Relaxed);
+        let ready = if paused {
+            Some(self.ready_files(&table).await)
+        } else {
+            None
+        };
         let mut report = PrepareReport {
             profiles: Vec::new(),
             reused: 0,
@@ -435,8 +475,26 @@ impl Core {
             failed: 0,
             composed_seconds: 0,
         };
-        for profile in &table.profiles {
+        for (index, profile) in table.profiles.iter().enumerate() {
             let request = profile.music_request(&table.director);
+            if paused
+                && ready
+                    .as_ref()
+                    .and_then(|files| files.get(index))
+                    .and_then(Option::as_ref)
+                    .is_none()
+            {
+                report.failed += 1;
+                report.profiles.push(Prepared {
+                    profile: profile.id.clone(),
+                    track: request.name,
+                    length_seconds: profile.length_seconds,
+                    status: PrepareStatus::Failed {
+                        error: crate::music::MusicError::Disabled,
+                    },
+                });
+                continue;
+            }
             let status = match self.music.ensure(&self.app, &request).await {
                 Ok(ensured) => {
                     self.session()
@@ -575,8 +633,13 @@ fn state_fields(moment: &Moment<'_>) -> String {
     )
 }
 
-fn view_of(loaded: &Loaded, sources: &HashMap<String, MusicSource>, now_ms: u64) -> TempoView {
-    view_with(loaded, &loaded.run, sources, now_ms)
+fn view_of(
+    loaded: &Loaded,
+    sources: &HashMap<String, MusicSource>,
+    now_ms: u64,
+    creation_paused: bool,
+) -> TempoView {
+    view_with(loaded, &loaded.run, sources, now_ms, creation_paused)
 }
 
 fn view_with(
@@ -584,6 +647,7 @@ fn view_with(
     run: &TempoRun,
     sources: &HashMap<String, MusicSource>,
     now_ms: u64,
+    creation_paused: bool,
 ) -> TempoView {
     let moment = run.moment(now_ms);
     let table = &loaded.table;
@@ -622,6 +686,7 @@ fn view_with(
             .collect(),
         playing,
         decision: loaded.last.clone(),
+        creation_paused,
     }
 }
 
@@ -703,12 +768,178 @@ impl Core {
     }
 }
 
-struct TempoRoutes {
+/// A closed, strongly-typed gameplay or lobby event that translates to a tempo impulse.
+///
+/// Callers in the host implement this trait for their domain events (such as [`LobbySignal`])
+/// instead of passing raw impulse strings across subsystem boundaries.
+pub trait TempoSignal {
+    /// Converts this typed signal into a validated [`ImpulseRequest`] for [`TempoDirector`].
+    fn into_impulse(self) -> ImpulseRequest;
+}
+
+/// Typed lobby state transitions mapped to the impulses of `lobby.music.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LobbySignal {
+    LobbyOpen,
+    PlayerJoined,
+    HeroCreating,
+    HeroLocked,
+    PlayerReady,
+    PartyReady,
+    PlayerUnready,
+    TableQuiet,
+}
+
+impl LobbySignal {
+    /// The impulse kind key as named in `lobby.music.json`.
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::LobbyOpen => "lobby_open",
+            Self::PlayerJoined => "player_joined",
+            Self::HeroCreating => "hero_creating",
+            Self::HeroLocked => "hero_locked",
+            Self::PlayerReady => "player_ready",
+            Self::PartyReady => "party_ready",
+            Self::PlayerUnready => "player_unready",
+            Self::TableQuiet => "table_quiet",
+        }
+    }
+}
+
+impl TempoSignal for LobbySignal {
+    fn into_impulse(self) -> ImpulseRequest {
+        ImpulseRequest {
+            kind: self.kind().to_owned(),
+            intensity: None,
+            note: None,
+        }
+    }
+}
+
+/// The single shared interface to the host's `df-tempo` engine and music conductor.
+///
+/// Both the `/dev/tempo/*` HTTP routes and in-process callers (such as the TV lobby) drive the
+/// tempo engine exclusively through this handle so there is one clock, one loaded `MusicTable`,
+/// one conductor task, and one audit trail.
+pub struct TempoDirector {
     core: Arc<Core>,
     conductor: OnceLock<Conductor>,
 }
 
-impl TempoRoutes {
+impl TempoDirector {
+    /// Creates a new tempo director over `app` and `music`, initialized with the startup
+    /// `creation_paused` flag (`DF_TEMPO_PAUSE_CREATION` or [`PAUSE_MUSIC_CREATION_DEFAULT`]).
+    #[cfg(feature = "dev-surfaces")]
+    pub fn new(app: Arc<AppState>, music: MusicService) -> Arc<Self> {
+        Arc::new(Self {
+            core: Arc::new(Core {
+                app,
+                music,
+                started: Instant::now(),
+                session: Mutex::new(Session::default()),
+                creation_paused: AtomicBool::new(initial_creation_paused()),
+            }),
+            conductor: OnceLock::new(),
+        })
+    }
+
+    /// Mounts the `/dev/tempo/*` HTTP routes over `director`.
+    #[cfg(feature = "dev-surfaces")]
+    pub fn router_for(director: Arc<Self>) -> Router {
+        Router::new()
+            .route(path::TEMPO, get(show))
+            .route(path::IMPULSE, post(impulse))
+            .route(path::TICK, post(tick))
+            .route(path::RESET, post(restart))
+            .route(path::TABLE, post(load))
+            .route(path::PREPARE, post(prepare))
+            .route(path::CREATION, post(creation))
+            .with_state(director)
+    }
+
+    /// Current state of the loaded tempo run and playing cue.
+    pub fn state(&self) -> Result<TempoView, TempoError> {
+        self.core.state()
+    }
+
+    /// Loads a checked music table (`MusicTable` JSON bytes) and starts a fresh run at rest.
+    pub fn load_table(&self, bytes: &[u8]) -> Result<TableLoaded, TempoError> {
+        MusicTable::from_json(bytes).and_then(|table| self.core.install(table))
+    }
+
+    /// Reads a named music table from the playground assets directory, validates it, resets the
+    /// run to play its base cue, and optionally turns on TV music playback.
+    pub async fn activate_context(
+        &self,
+        table_file: &str,
+        enable_music: bool,
+    ) -> Result<TempoView, TempoError> {
+        let path = self.core.app.playground().files().assets().join(table_file);
+        let bytes = tokio::fs::read(&path)
+            .await
+            .map_err(|_| TempoError::NoTable)?;
+        self.load_table(&bytes)?;
+        let view = self.reset().await?;
+        if enable_music && !self.creation_paused() {
+            let _ = self.core.app.playground().change_all(
+                vec![ControlsChange::Music(true)],
+                &[],
+                0,
+                |_| {},
+            );
+        }
+        Ok(view)
+    }
+
+    /// Finds or composes every profile's track in the loaded table through the shared music
+    /// service.
+    #[cfg(feature = "dev-surfaces")]
+    pub async fn prepare(&self) -> Result<PrepareReport, TempoError> {
+        let core = Arc::clone(&self.core);
+        run_owned(async move { core.prepare().await }, TempoError::Stopped).await
+    }
+
+    /// Posts one validated impulse request to the loaded tempo run and lets the conductor decide.
+    pub async fn impulse(&self, request: ImpulseRequest) -> Result<TempoView, TempoError> {
+        self.step(Step::Impulse(request)).await
+    }
+
+    /// Posts a strongly-typed [`TempoSignal`] to the loaded tempo run.
+    pub async fn signal(&self, signal: impl TempoSignal) -> Result<TempoView, TempoError> {
+        self.impulse(signal.into_impulse()).await
+    }
+
+    /// Advances the tempo engine to now with no impulse and lets the conductor decide.
+    #[cfg(feature = "dev-surfaces")]
+    pub async fn tick(&self) -> Result<TempoView, TempoError> {
+        self.step(Step::Tick).await
+    }
+
+    /// Whether new music composition in [`Self::prepare`] is currently paused.
+    pub fn creation_paused(&self) -> bool {
+        self.core.creation_paused.load(Ordering::Relaxed)
+    }
+
+    /// Pauses (`true`) or resumes (`false`) tempo music creation and TV music playback.
+    pub fn set_creation_paused(&self, paused: bool) -> bool {
+        self.core.creation_paused.store(paused, Ordering::Relaxed);
+        let _ = self.core.app.playground().change_all(
+            vec![ControlsChange::Music(!paused)],
+            &[],
+            0,
+            |_| {},
+        );
+        self.core
+            .app
+            .record_line(format!("TEMPO creation paused={paused}"));
+        paused
+    }
+
+    /// Resets the loaded tempo run and plays the table's base profile.
+    pub async fn reset(&self) -> Result<TempoView, TempoError> {
+        self.step(Step::Reset).await
+    }
+
     /// Runs a boundary and hands its leftover work to the conductor, started with the first.
     async fn step(&self, step: Step) -> Result<TempoView, TempoError> {
         let mut boundary = self.core.boundary(step).await?;
@@ -728,61 +959,52 @@ fn answer<T: Serialize>(app: &AppState, verb: &str, result: Result<T, TempoError
     reply::<T, TempoError>(result)
 }
 
-async fn show(State(routes): State<Arc<TempoRoutes>>) -> Response {
-    answer(&routes.core.app, "state", routes.core.state())
+async fn show(State(routes): State<Arc<TempoDirector>>) -> Response {
+    answer(&routes.core.app, "state", routes.state())
 }
 
-async fn impulse(State(routes): State<Arc<TempoRoutes>>, bytes: Bytes) -> Response {
+async fn impulse(State(routes): State<Arc<TempoDirector>>, bytes: Bytes) -> Response {
     let result = match parse_body::<ImpulseRequest>(&bytes) {
-        Ok(request) => routes.step(Step::Impulse(request)).await,
+        Ok(request) => routes.impulse(request).await,
         Err(error) => Err(TempoError::InvalidBody(error)),
     };
     answer(&routes.core.app, "impulse", result)
 }
 
 #[cfg(feature = "dev-surfaces")]
-async fn tick(State(routes): State<Arc<TempoRoutes>>) -> Response {
-    let result = routes.step(Step::Tick).await;
-    answer(&routes.core.app, "tick", result)
+async fn tick(State(routes): State<Arc<TempoDirector>>) -> Response {
+    answer(&routes.core.app, "tick", routes.tick().await)
 }
 
 #[cfg(feature = "dev-surfaces")]
-async fn restart(State(routes): State<Arc<TempoRoutes>>) -> Response {
-    let result = routes.step(Step::Reset).await;
-    answer(&routes.core.app, "reset", result)
+async fn restart(State(routes): State<Arc<TempoDirector>>) -> Response {
+    answer(&routes.core.app, "reset", routes.reset().await)
 }
 
 #[cfg(feature = "dev-surfaces")]
-async fn load(State(routes): State<Arc<TempoRoutes>>, bytes: Bytes) -> Response {
-    let result = MusicTable::from_json(&bytes).and_then(|table| routes.core.install(table));
-    answer(&routes.core.app, "table", result)
+async fn load(State(routes): State<Arc<TempoDirector>>, bytes: Bytes) -> Response {
+    answer(&routes.core.app, "table", routes.load_table(&bytes))
 }
 
 #[cfg(feature = "dev-surfaces")]
-async fn prepare(State(routes): State<Arc<TempoRoutes>>) -> Response {
-    let core = Arc::clone(&routes.core);
-    let result = run_owned(async move { core.prepare().await }, TempoError::Stopped).await;
-    answer(&routes.core.app, "prepare", result)
+async fn prepare(State(routes): State<Arc<TempoDirector>>) -> Response {
+    answer(&routes.core.app, "prepare", routes.prepare().await)
+}
+
+#[cfg(feature = "dev-surfaces")]
+async fn creation(State(routes): State<Arc<TempoDirector>>, bytes: Bytes) -> Response {
+    let result = parse_body::<CreationPauseRequest>(&bytes)
+        .map(|request| CreationPauseView {
+            paused: routes.set_creation_paused(request.paused),
+        })
+        .map_err(TempoError::InvalidBody);
+    answer(&routes.core.app, "creation", result)
 }
 
 /// The tempo routes over `music`, the music engine's shared composer.
 #[cfg(feature = "dev-surfaces")]
 pub fn router(app: Arc<AppState>, music: MusicService) -> Router {
-    let routes = Arc::new(TempoRoutes {
-        core: Arc::new(Core {
-            app,
-            music,
-            started: Instant::now(),
-            session: Mutex::new(Session::default()),
-        }),
-        conductor: OnceLock::new(),
-    });
-    Router::new()
-        .route(path::TEMPO, get(show))
-        .route(path::IMPULSE, post(impulse))
-        .route(path::TICK, post(tick))
-        .route(path::RESET, post(restart))
-        .route(path::TABLE, post(load))
-        .route(path::PREPARE, post(prepare))
-        .with_state(routes)
+    let director = TempoDirector::new(Arc::clone(&app), music);
+    app.set_tempo(Arc::clone(&director));
+    TempoDirector::router_for(director)
 }

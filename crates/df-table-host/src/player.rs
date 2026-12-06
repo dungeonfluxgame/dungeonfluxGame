@@ -244,6 +244,11 @@ pub(crate) fn routes(
             route::PLAYGROUND_FRAME,
             get(crate::server::player_frame_json),
         )
+        // The TV display reads the shared screen's frame stream.
+        .route(
+            df_playground::path::DISPLAY_FRAME,
+            get(crate::server::display_frame_json),
+        )
         // A phone is served only the media its answers gave it signed links to.
         .route(
             route::PLAYGROUND_MEDIA_FILE,

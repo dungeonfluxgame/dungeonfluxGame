@@ -3,8 +3,8 @@
 
 use super::request::Voiced;
 use super::request::{
-    ClipPlayed, ClipRow, ClipsCleared, MissingSetting, SpeechStatus, Transcript, VoiceCast,
-    VoiceChanged,
+    ClipPlayed, ClipRow, ClipsCleared, MissingSetting, SpeechStatus, Transcript, TtsState,
+    VoiceCast, VoiceChanged,
 };
 
 pub(super) fn format_status(status: &SpeechStatus) -> String {
@@ -97,6 +97,17 @@ pub(super) fn format_clips(clips: &[ClipRow]) -> String {
 
 pub(super) fn format_cleared(cleared: &ClipsCleared) -> String {
     format!("ok removed {} voice clips", cleared.removed)
+}
+
+pub(super) fn format_tts_state(state: &TtsState) -> String {
+    format!(
+        "tts: running={} configured={} missing={} model={} generation={}",
+        state.running,
+        state.configured,
+        state.missing.map_or("-", MissingSetting::variable),
+        state.tts_model,
+        state.generation
+    )
 }
 
 /// The line `persona say` and `persona ask` print about a line's voice.

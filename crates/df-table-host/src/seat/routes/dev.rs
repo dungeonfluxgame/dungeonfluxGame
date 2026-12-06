@@ -114,6 +114,25 @@ async fn set_ask(
                 note,
             },
         );
+        let indicator_label = if seats.len() == 1 {
+            let hero = state
+                .seats()
+                .open()
+                .await
+                .ok()
+                .map(|mut open| super::seat_hero_name(open.books(), seats[0]));
+            hero.map_or_else(
+                || "Waiting for player action".to_owned(),
+                |name| format!("{name}'s turn — Waiting for action"),
+            )
+        } else {
+            "Waiting for party action".to_owned()
+        };
+        super::show_player_action_indicator(
+            &state,
+            Some((indicator_label, df_playground::overlay::Glyph::Sword)),
+        )
+        .await;
         state.record_line(format!(
             "SEAT asked seat={} ask={ask} kind={} cards={card_count} party={}",
             scenario::seats_text(seats.iter().copied()),

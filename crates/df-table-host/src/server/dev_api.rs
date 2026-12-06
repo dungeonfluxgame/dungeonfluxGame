@@ -301,44 +301,56 @@ async fn reload(State(state): State<Arc<AppState>>) -> Response {
 
 /// The routes of the developer API, the viewer and the playground.
 pub fn router(state: Arc<AppState>) -> Router {
+    router_with_playground(state, true)
+}
+
+/// Like [`router`], with the `/playground` dev studio page toggled by `dev_playground`.
+pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Router {
     let api = Router::new()
         .route("/", get(index))
         .route(route::CANVAS, get(canvas_json))
         .route(route::EVENTS, get(events_json))
         .route(route::PLAYGROUND_FRAME, get(frame_json))
+        .route(
+            df_playground::path::DISPLAY_FRAME,
+            get(super::display_frame_json),
+        )
         .route(route::EFFECT, post(apply_effect))
         .route(route::RELOAD, post(reload))
         .route(path::HOST_STATUS, get(host_status))
         .with_state(state.clone());
     // One music service, so the scene route and the tempo director share a composer and its turns.
     let music = crate::music::MusicService::from_environment();
-    api.merge(playground::router(state.clone()))
-        .merge(media_library::router(state.clone()))
-        .merge(crate::engine::router(state.clone()))
-        .merge(crate::scene_builder::router(state.clone()))
-        .merge(crate::director::router(state.clone()))
-        // The services router holds the imagegen and locate routes over one text runtime and one
-        // picture generator.
-        .merge(crate::services::routes::router(state.clone()))
-        .merge(crate::cast::routes::router(state.clone()))
-        .merge(crate::music::routes::router_over(
-            state.clone(),
-            music.clone(),
-        ))
-        .merge(crate::tempo::routes::router(state.clone(), music))
-        .merge(crate::player::dev_router(state.clone()))
-        .merge(crate::fixture_host::routes::router())
-        // A route layer sees the matched route, and the answers of the body and query readers.
-        .route_layer(middleware::from_fn_with_state(state.clone(), record_served))
-        .layer(DefaultBodyLimit::max(MAXIMUM_REQUEST_BYTES))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            announce_changes,
-        ))
-        .layer(middleware::from_fn_with_state(
-            ListenerGuard::new(state, guard::Audience::Developer),
-            guard_requests,
-        ))
+    api.merge(playground::router_with_playground(
+        state.clone(),
+        dev_playground,
+    ))
+    .merge(media_library::router(state.clone()))
+    .merge(crate::engine::router(state.clone()))
+    .merge(crate::scene_builder::router(state.clone()))
+    .merge(crate::director::router(state.clone()))
+    // The services router holds the imagegen and locate routes over one text runtime and one
+    // picture generator.
+    .merge(crate::services::routes::router(state.clone()))
+    .merge(crate::cast::routes::router(state.clone()))
+    .merge(crate::music::routes::router_over(
+        state.clone(),
+        music.clone(),
+    ))
+    .merge(crate::tempo::routes::router(state.clone(), music))
+    .merge(crate::player::dev_router(state.clone()))
+    .merge(crate::fixture_host::routes::router())
+    // A route layer sees the matched route, and the answers of the body and query readers.
+    .route_layer(middleware::from_fn_with_state(state.clone(), record_served))
+    .layer(DefaultBodyLimit::max(MAXIMUM_REQUEST_BYTES))
+    .layer(middleware::from_fn_with_state(
+        state.clone(),
+        announce_changes,
+    ))
+    .layer(middleware::from_fn_with_state(
+        ListenerGuard::new(state, guard::Audience::Developer),
+        guard_requests,
+    ))
 }
 
 /// Binds the loopback address only (port zero picks a free port), so the caller can report the
@@ -353,7 +365,17 @@ pub async fn serve_listener(
     state: Arc<AppState>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router(state))
+    serve_listener_with_playground(listener, state, true, shutdown).await
+}
+
+/// Serves on a bound listener with `/playground` toggled by `dev_playground`.
+pub async fn serve_listener_with_playground(
+    listener: tokio::net::TcpListener,
+    state: Arc<AppState>,
+    dev_playground: bool,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, router_with_playground(state, dev_playground))
         .with_graceful_shutdown(shutdown)
         .await
 }

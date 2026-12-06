@@ -892,3 +892,154 @@ fn a_voice_and_a_clip_cause_each_have_their_own_sentence() {
 fn the_variable_a_missing_setting_names_is_the_first_the_host_reads() {
     assert_eq!(MissingSetting::SpeechKey.variable(), KEY_VARIABLES[0]);
 }
+
+#[tokio::test]
+async fn tts_start_and_stop_api_gates_synthesis_and_exposes_http_controls() {
+    use super::request::{TtsAction, TtsState};
+    use super::service::{TtsSpeaker, TtsUtterance};
+
+    let host = speech_host(FakePort::answering()).await;
+    let speech = speech_over(&host.running.state, &host.fake);
+
+    // Stop via Rust API and verify state + zero provider calls when stopped.
+    let stopped = speech.stop_tts();
+    assert!(!stopped.running);
+    assert!(stopped.configured);
+    assert_eq!(stopped.generation, 1);
+    assert!(!speech.tts_running());
+
+    let blocked = speech
+        .speak_utterance(TtsUtterance::narrator("The storm breaks."))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        blocked,
+        SpeechError::Disabled {
+            feature: SpeechFeature::Tts
+        }
+    ));
+    assert!(host.fake.voices().is_empty());
+    assert!(speech.narrate("Silent while stopped.").await.is_none());
+
+    // Start via HTTP POST /dev/speech/tts/start and speak via typed TtsUtterance.
+    let started: TtsState = done(reply_of(
+        &client::post_json(host.port, path::SPEECH_TTS_START, "{}")
+            .await
+            .unwrap(),
+    ));
+    assert!(started.running);
+    assert!(speech.tts_running());
+
+    let played = speech
+        .speak_utterance(TtsUtterance {
+            text: "Welcome to the square.".to_owned(),
+            speaker: TtsSpeaker::Character("innkeeper".to_owned()),
+            target: df_playground::scene::Target::Both,
+        })
+        .await
+        .unwrap();
+    assert_eq!(played.bytes, u64::try_from(FAKE_MP3.len()).unwrap());
+    assert_eq!(host.fake.voices(), vec!["voice-marta-id".to_owned()]);
+
+    // Stop via HTTP POST /dev/speech/tts {"action":"stop"} and check GET /dev/speech/tts.
+    let stopped_http: TtsState = done(reply_of(
+        &client::post_json(host.port, path::SPEECH_TTS, r#"{"action":"stop"}"#)
+            .await
+            .unwrap(),
+    ));
+    assert!(!stopped_http.running);
+    let polled: TtsState = done(reply_of(
+        &client::get(host.port, path::SPEECH_TTS).await.unwrap(),
+    ));
+    assert!(!polled.running);
+
+    // CLI grammar parses start/stop/status cleanly.
+    assert_eq!(
+        super::cli::parse(&words("tts")).unwrap(),
+        SpeechCommand::Tts { action: None }
+    );
+    assert_eq!(
+        super::cli::parse(&words("tts start")).unwrap(),
+        SpeechCommand::Tts {
+            action: Some(TtsAction::Start)
+        }
+    );
+    assert_eq!(
+        super::cli::parse(&words("tts stop")).unwrap(),
+        SpeechCommand::Tts {
+            action: Some(TtsAction::Stop)
+        }
+    );
+}
+
+#[tokio::test]
+async fn stop_tts_cancels_in_flight_synthesis_before_clip_is_stored() {
+    use super::provider::{
+        PortFuture, PortStatus, SpeechPort, Synthesis, SynthesisCall, Transcription,
+        TranscriptionCall, VoiceListing,
+    };
+    use super::service::TtsUtterance;
+
+    struct SlowPort {
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    impl SpeechPort for SlowPort {
+        fn status(&self) -> PortStatus {
+            PortStatus {
+                configured: true,
+                missing: None,
+                tts_model: "fake-tts",
+                stt_model: "fake-stt",
+            }
+        }
+        fn synthesize(
+            &self,
+            _call: SynthesisCall,
+        ) -> PortFuture<'_, Result<Synthesis, SpeechError>> {
+            let entered = Arc::clone(&self.entered);
+            Box::pin(async move {
+                entered.notify_one();
+                std::future::pending::<Result<Synthesis, SpeechError>>().await
+            })
+        }
+        fn transcribe(
+            &self,
+            _call: TranscriptionCall,
+        ) -> PortFuture<'_, Result<Transcription, SpeechError>> {
+            Box::pin(async { unreachable!() })
+        }
+        fn voices(&self) -> PortFuture<'_, Result<VoiceListing, SpeechError>> {
+            Box::pin(async { Ok(VoiceListing::Unlisted) })
+        }
+    }
+
+    let running = start(&STARTER_FILES).await;
+    running.write_asset("voices.json", VOICES);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let port: Arc<dyn SpeechPort> = Arc::new(SlowPort {
+        entered: Arc::clone(&entered),
+    });
+    let speech = super::service::Speech::new(Arc::clone(&running.state), port);
+    speech.start_tts();
+
+    let speech_call = speech.clone();
+    let task = tokio::spawn(async move {
+        speech_call
+            .speak_utterance(TtsUtterance::default_voice("Hold on..."))
+            .await
+    });
+
+    entered.notified().await;
+    let state = speech.stop_tts();
+    assert!(!state.running);
+    assert_eq!(state.generation, 1);
+
+    let err = task.await.unwrap().unwrap_err();
+    assert!(matches!(
+        err,
+        SpeechError::Disabled {
+            feature: SpeechFeature::Tts
+        }
+    ));
+}

@@ -544,7 +544,10 @@ async fn the_names_a_campaign_has_taken_are_its_own_characters_and_never_the_who
     write_persona(&host.directory(), &other).unwrap();
 
     // Neither has state in this campaign's checkpoint: the library's names are not its names.
-    assert!(crate::persona::campaign_names(&host.running.state, std::iter::empty::<&String>()).is_empty());
+    assert!(
+        crate::persona::campaign_names(&host.running.state, std::iter::empty::<&String>())
+            .is_empty()
+    );
     // The one it has state for is.
     let ids = [CHARACTER.to_owned()];
     assert_eq!(

@@ -301,6 +301,10 @@ impl SeatMachine {
             (SeatState::ChooseHero { seat, .. }, SeatEvent::MakeHero) => {
                 self.go(SeatState::Creation { seat })
             }
+            (SeatState::Seated { mut seat, .. }, SeatEvent::MakeHero) => {
+                seat.hero_locked = false;
+                self.go(SeatState::Creation { seat })
+            }
             (SeatState::Seated { seat, .. }, SeatEvent::ViewLoaded(view)) => {
                 self.state = SeatState::Seated {
                     seat,

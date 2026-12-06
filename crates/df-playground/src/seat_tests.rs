@@ -380,6 +380,7 @@ mod screens {
             pending_roll: None,
             last_roll: None,
             answered_by: None,
+            room_private: false,
         }
     }
 
@@ -407,10 +408,33 @@ mod screens {
             SeatTap::Act(LobbyStep::Leave),
             SeatTap::Retry,
             SeatTap::Roll,
+            SeatTap::RoomPrivacy(true),
+            SeatTap::RoomPrivacy(false),
         ] {
             assert_eq!(SeatTap::from_action(&tap.action()), Some(tap), "{tap:?}");
         }
         assert_eq!(SeatTap::from_action("toggle:sound"), None);
+    }
+
+    #[test]
+    fn lobby_privacy_button_toggles_label_and_tap() {
+        let mut machine = seated();
+        machine.apply(SeatEvent::ViewLoaded(lobby_view(false)));
+        let public_screen = screen_of(&machine).expect("a lobby screen");
+        let public_toggle = public_screen.buttons.last().expect("privacy toggle button");
+        assert_eq!(public_toggle.label, "Hide join code (streaming)");
+        assert_eq!(public_toggle.tap, SeatTap::RoomPrivacy(true));
+
+        let mut private_view = lobby_view(false);
+        private_view.room_private = true;
+        machine.apply(SeatEvent::ViewLoaded(private_view));
+        let private_screen = screen_of(&machine).expect("a lobby screen");
+        let private_toggle = private_screen
+            .buttons
+            .last()
+            .expect("privacy toggle button");
+        assert_eq!(private_toggle.label, "Show join code & QR");
+        assert_eq!(private_toggle.tap, SeatTap::RoomPrivacy(false));
     }
 
     #[test]
@@ -617,6 +641,7 @@ mod play {
             pending_roll: None,
             last_roll: None,
             answered_by: None,
+            room_private: false,
         }
     }
 
@@ -864,6 +889,7 @@ mod hero_header {
             pending_roll: None,
             last_roll: None,
             answered_by: None,
+            room_private: false,
         }
     }
 

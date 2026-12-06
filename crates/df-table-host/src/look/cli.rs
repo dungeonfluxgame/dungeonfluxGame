@@ -419,7 +419,11 @@ pub async fn run(port: u16, command: LookCommand) -> Result<String, DevError> {
                 KeptChoice::Current => studio(port, seat).await?.kept,
                 KeptChoice::Set(kept) => kept,
             };
-            let ask = LookRefineAsk { draft, kept };
+            let ask = LookRefineAsk {
+                draft,
+                kept,
+                prompt: None,
+            };
             let version: LookVersion = post_as(port, (seat, wait), PLAY_LOOK_REFINE, &ask).await?;
             Ok(format_version(&version, kept))
         }

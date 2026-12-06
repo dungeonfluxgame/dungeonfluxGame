@@ -231,6 +231,20 @@ pub struct DecisionView {
     pub until_ms: Option<u64>,
 }
 
+/// `POST /dev/tempo/creation`: pauses or resumes new music composition in `TempoDirector`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreationPauseRequest {
+    pub paused: bool,
+}
+
+/// Answer of `POST /dev/tempo/creation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreationPauseView {
+    pub paused: bool,
+}
+
 /// `GET /dev/tempo` and the answer of every route that moves the run: where the journey's tempo
 /// stands and what the director plays.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +266,9 @@ pub struct TempoView {
     pub playing: Option<PlayingView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<DecisionView>,
+    /// Whether new music composition in `TempoDirector::prepare` is currently paused.
+    #[serde(default)]
+    pub creation_paused: bool,
 }
 
 /// `POST /dev/tempo/table`: what the table holds.

@@ -35,6 +35,7 @@ use crate::limits::{
 use crate::net::{Call, NetError, text};
 #[cfg(feature = "studio")]
 use crate::net::{CallError, call};
+#[cfg(feature = "studio")]
 use crate::path;
 use crate::sound_plan::AudioPrefs;
 use crate::timeline::ErrorSource;
@@ -247,14 +248,17 @@ async fn apply_frame(frame: Frame) {
 /// again.
 async fn follow_frames() {
     loop {
-        let address = with_app(|app| frame_address(path::FRAME, app.frame, app.gate.boot_id()));
+        let (route, address) = with_app(|app| {
+            let route = app.role.frame_path();
+            (route, frame_address(route, app.frame, app.gate.boot_id()))
+        });
         // The host holds a frame request until something changes; a dead connection is given up
         // after the hold, so the loop asks again.
         let answer = text(Call::get(&address).within(FRAME_REQUEST_TIMEOUT_MS))
             .await
             .map_err(PageError::from)
             .and_then(|text| {
-                parse_frame_reply(&text).map_err(PageError::not_read(path::FRAME, "a frame"))
+                parse_frame_reply(&text).map_err(PageError::not_read(route, "a frame"))
             });
         match answer {
             Ok(FrameReply::Frame(frame)) => {

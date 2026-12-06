@@ -14,31 +14,41 @@ fn each_role_key_is_its_serde_name_and_reads_back() {
 
 #[test]
 #[cfg(feature = "studio")]
-fn the_play_address_is_a_phone_and_every_playground_address_is_not() {
+fn the_play_and_tv_addresses_pick_their_roles_and_playground_stays_studio() {
     assert_eq!(PageRole::of_path("/play"), PageRole::Phone);
     assert_eq!(PageRole::of_path("/play/"), PageRole::Phone);
+    assert_eq!(PageRole::of_path("/tv"), PageRole::Tv);
+    assert_eq!(PageRole::of_path("/tv/"), PageRole::Tv);
     assert_eq!(PageRole::of_path("/playground"), PageRole::Playground);
     assert_eq!(PageRole::of_path("/playground/"), PageRole::Playground);
     assert_eq!(PageRole::of_path("/player"), PageRole::Playground);
+    assert_eq!(PageRole::of_path("/tvshow"), PageRole::Playground);
     assert_eq!(PageRole::of_path("/"), PageRole::Playground);
 }
 
 #[test]
 #[cfg(not(feature = "studio"))]
-fn without_the_studio_every_address_is_a_phone() {
-    for address in ["/play", "/playground", "/player", "/"] {
+fn without_the_studio_tv_is_tv_and_every_other_address_is_a_phone() {
+    assert_eq!(PageRole::of_path("/tv"), PageRole::Tv);
+    assert_eq!(PageRole::of_path("/tv/"), PageRole::Tv);
+    for address in ["/play", "/playground", "/player", "/tvshow", "/"] {
         assert_eq!(PageRole::of_path(address), PageRole::Phone, "{address}");
     }
 }
 
 #[test]
-fn a_phone_draws_only_the_phone_whatever_the_control_says() {
+fn a_phone_draws_only_the_phone_and_a_tv_draws_only_the_tv() {
     for chosen in Device::ALL {
         assert_eq!(PageRole::Phone.shown_device(chosen), Device::Phone);
+        assert_eq!(PageRole::Tv.shown_device(chosen), Device::Tv);
         assert_eq!(PageRole::Playground.shown_device(chosen), chosen);
     }
     assert!(!PageRole::Phone.reads_canvas());
+    assert!(PageRole::Tv.reads_canvas());
     assert!(PageRole::Playground.reads_canvas());
+    assert_eq!(PageRole::Tv.frame_path(), crate::path::DISPLAY_FRAME);
+    assert_eq!(PageRole::Phone.frame_path(), crate::path::FRAME);
+    assert_eq!(PageRole::Playground.frame_path(), crate::path::FRAME);
 }
 
 #[test]
@@ -47,6 +57,11 @@ fn a_kept_phone_name_is_used_only_when_it_is_one_the_phone_makes() {
     assert_eq!(name, "phone-00c0ffee");
     assert!(PageRole::Phone.is_client_name(&name));
     assert!(!PageRole::Playground.is_client_name(&name));
+    assert!(!PageRole::Tv.is_client_name(&name));
+    let tv_name = PageRole::Tv.client_name(0x00c0_ffee);
+    assert_eq!(tv_name, "tv-00c0ffee");
+    assert!(PageRole::Tv.is_client_name(&tv_name));
+    assert!(!PageRole::Phone.is_client_name(&tv_name));
     assert!(!PageRole::Phone.is_client_name("phone-00c0ffe"));
     assert!(!PageRole::Phone.is_client_name("phone-00c0ffeg"));
     assert!(!PageRole::Phone.is_client_name("phone-00c0ffee0"));

@@ -32,12 +32,15 @@ use crate::engine::limits::DEV_SEAT_COUNT;
 use crate::engine::report::EngineError;
 use crate::engine::request::AudienceSpec;
 use crate::state::AppState;
+use crate::tempo::LobbySignal;
 
 /// The fixture the TV shows behind the lobby: the clean one a day's runner starts from (no
 /// figures, caption, card, party or title).
 pub(crate) const LOBBY_FIXTURE: &str = "painters_day";
 /// The lobby's picture when the adventure has none.
-pub(crate) const LOBBY_PLATE: &str = "lobby-hall-plate.webp";
+pub(crate) const LOBBY_PLATE: &str = "tv-lobby-hall.png";
+/// The lobby's tempo music table in the playground assets directory.
+const LOBBY_MUSIC_TABLE: &str = "lobby.music.json";
 /// What a seat's card says while its player chooses a hero.
 const CHOOSING_WORDS: &str = "Choosing a hero";
 /// What a seat's card says while its player makes their hero.
@@ -55,17 +58,91 @@ pub(crate) struct LobbyLook {
     pub(crate) picture: Option<String>,
 }
 
+/// Typed summary of the lobby's state used to drive context-relevant tempo music impulses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct LobbyMood {
+    seated: usize,
+    creating: usize,
+    locked: usize,
+    ready: usize,
+}
+
+impl LobbyMood {
+    fn of(seats: &[SeatFacts]) -> Self {
+        let mut mood = Self {
+            seated: seats.len(),
+            ..Self::default()
+        };
+        for facts in seats {
+            if facts.locked && facts.player.hero.is_some() {
+                mood.locked += 1;
+            } else if facts.player.hero.is_some() {
+                mood.creating += 1;
+            }
+            if facts.player.ready {
+                mood.ready += 1;
+            }
+        }
+        mood
+    }
+}
+
+/// Maps a typed lobby state transition to a [`LobbySignal`] for [`crate::tempo::TempoDirector`].
+fn mood_signal(previous: Option<LobbyMood>, current: LobbyMood) -> Option<LobbySignal> {
+    match previous {
+        None => {
+            if current.seated == 0 {
+                None
+            } else if current.ready == current.seated {
+                Some(LobbySignal::PartyReady)
+            } else if current.ready > 0 {
+                Some(LobbySignal::PlayerReady)
+            } else if current.locked > 0 {
+                Some(LobbySignal::HeroLocked)
+            } else if current.creating > 0 {
+                Some(LobbySignal::HeroCreating)
+            } else {
+                Some(LobbySignal::PlayerJoined)
+            }
+        }
+        Some(prev) if prev == current => None,
+        Some(prev) => {
+            if current.seated == 0 {
+                Some(LobbySignal::TableQuiet)
+            } else if current.ready == current.seated
+                && !(prev.seated > 0 && prev.ready == prev.seated)
+            {
+                Some(LobbySignal::PartyReady)
+            } else if current.ready > prev.ready {
+                Some(LobbySignal::PlayerReady)
+            } else if current.ready < prev.ready {
+                Some(LobbySignal::PlayerUnready)
+            } else if current.locked > prev.locked {
+                Some(LobbySignal::HeroLocked)
+            } else if current.creating > prev.creating {
+                Some(LobbySignal::HeroCreating)
+            } else if current.seated > prev.seated {
+                Some(LobbySignal::PlayerJoined)
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// The lobby as last put up, so an unchanged one is not put up again.
 #[derive(Debug, Default)]
 pub(crate) struct LobbyShown {
     pub(crate) look: LobbyLook,
     last: Option<LobbyScreen>,
+    mood: Option<LobbyMood>,
 }
 
 impl LobbyShown {
     /// Forgets the lobby put up: the next look puts it up again.
     pub(crate) fn forget(&mut self) {
         self.last = None;
+        self.mood = None;
     }
 }
 
@@ -76,6 +153,25 @@ pub(crate) struct SeatFacts {
     pub(crate) seat: u64,
     pub(crate) player: TablePlayer,
     pub(crate) locked: bool,
+}
+
+/// Formats a lowercase slug like `"fighter"` or `"wild-magic"` for display on the TV lobby card.
+fn title_label(id: &str) -> String {
+    id.split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut out = first.to_uppercase().to_string();
+                    out.push_str(chars.as_str());
+                    out
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The card of one held seat.
@@ -100,7 +196,7 @@ fn seat_card(facts: &SeatFacts) -> LobbySeat {
         Some(hero) => {
             card.state = SeatState::LockedIn;
             card.name = Some(hero.name.clone());
-            card.class = Some(hero.class.clone());
+            card.class = Some(title_label(&hero.class));
             card.portrait = hero
                 .pack
                 .headshot
@@ -222,10 +318,11 @@ fn screen_edits(screen: &LobbyScreen) -> Vec<SceneChange> {
     edits.push(ScreenEdit::LobbyRemove {
         part: LobbyPart::Begin,
     });
-    edits
-        .into_iter()
-        .map(|edit| SceneChange::Screen { edit })
-        .collect()
+    let mut changes = vec![SceneChange::Home {
+        edit: df_playground::home::change::HomeEdit::Clear {},
+    }];
+    changes.extend(edits.into_iter().map(|edit| SceneChange::Screen { edit }));
+    changes
 }
 
 /// Whether the table gathers now (the lobby, no day started).
@@ -332,20 +429,66 @@ pub(crate) async fn open(state: &Arc<AppState>) -> String {
         layout: None,
         plate: df_playground::fixture::PlateKind::default(),
     };
-    // A picture the media library lacks leaves the lobby on the plain stage, never off the TV.
-    let painted = crate::playground::apply_scene_changes(state, vec![backdrop])
+    let clear_home = SceneChange::Home {
+        edit: df_playground::home::change::HomeEdit::Clear {},
+    };
+    // Clear any Home Configure overlay and paint the lobby backdrop; a picture the media library
+    // lacks leaves the lobby on the plain stage, never off the TV.
+    let painted = crate::playground::apply_scene_changes(state, vec![clear_home, backdrop])
         .await
         .map_or_else(
             |error| error.status.as_u16().to_string(),
             |_| "shown".to_owned(),
         );
     state.record_line(format!("SEAT lobby backdrop tv={painted}"));
+    start_lobby_music(state).await;
     show(state).await
+}
+
+/// Activates the lobby's music table through the single shared [`crate::tempo::TempoDirector`].
+async fn start_lobby_music(state: &AppState) {
+    let Some(tempo) = state.tempo() else {
+        return;
+    };
+    match tempo.activate_context(LOBBY_MUSIC_TABLE, true).await {
+        Ok(_) => state.record_line("SEAT lobby music=started".to_owned()),
+        Err(error) => state.record_line(format!("SEAT lobby music=skipped reason={}", error.key())),
+    }
+}
+
+/// Posts a typed [`LobbySignal`] through [`crate::tempo::TempoDirector`] when the lobby's mood
+/// changes.
+async fn update_lobby_music(state: &AppState, seats: &[SeatFacts]) {
+    let Some(tempo) = state.tempo() else {
+        return;
+    };
+    let current = LobbyMood::of(seats);
+    let signal = {
+        let mut shown = state.seats().lobby();
+        let previous = shown.mood;
+        shown.mood = Some(current);
+        mood_signal(previous, current)
+    };
+    if let Some(signal) = signal
+        && let Err(error) = tempo.signal(signal).await
+    {
+        state.record_line(format!(
+            "SEAT lobby music_impulse_skipped kind={} error={}",
+            signal.kind(),
+            error.key()
+        ));
+    }
 }
 
 /// Puts the lobby up while the table gathers, when it changed since it was last put up. The TV's
 /// answer, for the caller's line; `unchanged` or `playing` when nothing was put up.
 pub(crate) async fn show(state: &AppState) -> String {
+    if matches!(
+        state.playground().snapshot().scene.home,
+        df_playground::overlay::Edit::Set(_)
+    ) {
+        return "configuring".to_owned();
+    }
     if !gathering(state).await {
         return "playing".to_owned();
     }
@@ -371,6 +514,94 @@ pub(crate) async fn show(state: &AppState) -> String {
     state.record_line(format!("SEAT lobby shown seats={} tv={shown}", seats.len()));
     if shown == "shown" {
         state.seats().lobby().last = Some(screen);
+        update_lobby_music(state, &seats).await;
     }
     shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOBBY_MUSIC_TABLE, LobbyMood, LobbySignal, mood_signal};
+
+    #[test]
+    fn mood_signal_tracks_lobby_progression_and_unready() {
+        let empty = LobbyMood::default();
+        let joined = LobbyMood {
+            seated: 1,
+            creating: 0,
+            locked: 0,
+            ready: 0,
+        };
+        let creating = LobbyMood {
+            seated: 1,
+            creating: 1,
+            locked: 0,
+            ready: 0,
+        };
+        let locked = LobbyMood {
+            seated: 1,
+            creating: 0,
+            locked: 1,
+            ready: 0,
+        };
+        let ready = LobbyMood {
+            seated: 1,
+            creating: 0,
+            locked: 1,
+            ready: 1,
+        };
+        assert_eq!(mood_signal(None, empty), None);
+        assert_eq!(
+            mood_signal(Some(empty), joined),
+            Some(LobbySignal::PlayerJoined)
+        );
+        assert_eq!(
+            mood_signal(Some(joined), creating),
+            Some(LobbySignal::HeroCreating)
+        );
+        assert_eq!(
+            mood_signal(Some(creating), locked),
+            Some(LobbySignal::HeroLocked)
+        );
+        assert_eq!(
+            mood_signal(Some(locked), ready),
+            Some(LobbySignal::PartyReady)
+        );
+        assert_eq!(mood_signal(Some(ready), ready), None);
+        assert_eq!(
+            mood_signal(Some(ready), locked),
+            Some(LobbySignal::PlayerUnready)
+        );
+        assert_eq!(
+            mood_signal(Some(locked), empty),
+            Some(LobbySignal::TableQuiet)
+        );
+    }
+
+    #[test]
+    fn lobby_music_table_asset_parses_cleanly_and_covers_all_lobby_signals() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/playground")
+            .join(LOBBY_MUSIC_TABLE);
+        let bytes = std::fs::read(&path).expect("lobby.music.json exists");
+        let table = crate::tempo::table::MusicTable::from_json(&bytes)
+            .expect("lobby.music.json is a valid tempo music table");
+        assert_eq!(table.base, "gathering");
+        assert_eq!(table.profiles.len(), 3);
+        for signal in [
+            LobbySignal::LobbyOpen,
+            LobbySignal::PlayerJoined,
+            LobbySignal::HeroCreating,
+            LobbySignal::HeroLocked,
+            LobbySignal::PlayerReady,
+            LobbySignal::PartyReady,
+            LobbySignal::PlayerUnready,
+            LobbySignal::TableQuiet,
+        ] {
+            assert!(
+                table.impulse(signal.kind()).is_some(),
+                "lobby.music.json is missing impulse for {signal:?}"
+            );
+        }
+    }
 }

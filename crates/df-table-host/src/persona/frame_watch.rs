@@ -80,10 +80,10 @@ use super::declare::{
     DECLARE_PREFIX, NO_DUPLICATES, WatchDeclared, declared_scene, held_by, plan_base,
 };
 use super::frame::{
-    DeclaredRejected, DeclaredTiming, DroppedWhy, FrameAsk, FrameConfig, FrameJudgement,
-    FrameMoment, FrameReason, FrameReply, FrameRequest, FrameScheduleRequest, FrameTimingReply,
-    FrameTimingRequest, PERSONA_FRAME, PERSONA_FRAME_SCHEDULE, PERSONA_FRAME_TIMING, RevealRefusal,
-    RevealedTiming, ShowSettings,
+    DeclaredRejected, DeclaredTiming, DroppedWhy, FrameAsk, FrameConfig, FrameEveryReply,
+    FrameJudgement, FrameMoment, FrameReason, FrameReply, FrameRequest, FrameScheduleRequest,
+    FrameTimingReply, FrameTimingRequest, PERSONA_FRAME, PERSONA_FRAME_EVERY,
+    PERSONA_FRAME_SCHEDULE, PERSONA_FRAME_TIMING, RevealRefusal, RevealedTiming, ShowSettings,
 };
 use super::plate::{
     Attempt, Captioned, InsertRequest, Painting, PlateFailure, Reveal, RoomTurn, SharedScreen,
@@ -127,6 +127,8 @@ const MAXIMUM_SCHEDULE_JUDGES: usize = 2;
 /// How often `persona watch` looks, between lines, for frames that finished, an insert whose hold
 /// is over and a scheduled frame that is due: well inside what a person notices.
 const WATCH_TICK: Duration = Duration::from_millis(250);
+/// How often `persona watch` checks the host for runtime changes to the scene-update interval.
+const RUNTIME_EVERY_POLL: Duration = Duration::from_secs(2);
 /// How a close-up is framed: the item alone, over the whole picture. Never a plain strip left for
 /// the words shown over it: the painter draws that strip as a flat band across the picture file
 /// (roam run 2: a beige band over the bottom quarter of every insert).
@@ -885,6 +887,11 @@ pub(super) struct FrameWatch {
     /// When a room frame was last started on a line's cue: a schedule judge asked before it
     /// judged a picture that frame has replaced (an insert replaces no room picture).
     last_cued: Option<Instant>,
+    /// Runtime override for the scheduled scene-update interval, polled from
+    /// `GET /dev/persona/frame/every`.
+    runtime_every: Option<Duration>,
+    /// When the watch last polled `GET /dev/persona/frame/every`.
+    last_every_poll: Option<Instant>,
 }
 
 /// Whether a room frame should start now, ahead of its slot, so one is ready at each showing slot
@@ -1092,6 +1099,8 @@ impl FrameWatch {
             judging: VecDeque::new(),
             judge_taking: None,
             last_cued: None,
+            runtime_every: None,
+            last_every_poll: None,
         }
     }
 
@@ -1380,7 +1389,7 @@ impl FrameWatch {
             figures.map_or_else(|| "unread".to_owned(), |found| found.to_string()),
             self.characters.len()
         ));
-        if self.in_flight.is_empty() && self.every().is_zero() {
+        if self.in_flight.is_empty() && self.title_before.is_none() {
             match start_spinner(port).await {
                 Ok(before) => self.title_before = Some(before),
                 Err(error) => transcript.push(format!("  spinner not shown: {error}")),
@@ -1660,6 +1669,7 @@ impl FrameWatch {
     /// room frames are being made (or the most are made) is missed, and the transcript, the host's
     /// `frame_schedule` line and the toolbar's timer say so.
     pub(super) async fn on_tick(&mut self, port: u16, turn: u32, transcript: &mut Vec<String>) {
+        self.sync_runtime_every(port, transcript).await;
         self.collect(port, false, transcript).await;
         self.end_insert(port, false, transcript).await;
         self.end_declared(port, false, transcript).await;
@@ -2017,9 +2027,9 @@ impl FrameWatch {
                 |base| format!(", editing {base}")
             )
         ));
-        // A watch on a schedule always has a plate coming, so the spinner would never leave the
-        // screen (dungeon run 5); only frames made on cue show it.
-        if self.in_flight.is_empty() && self.every().is_zero() {
+        // Show the updating spinner whenever any scene update (scheduled or cued) is in flight;
+        // `collect` restores the title once `in_flight` empties.
+        if self.in_flight.is_empty() && self.title_before.is_none() {
             match start_spinner(port).await {
                 Ok(before) => self.title_before = Some(before),
                 Err(error) => transcript.push(format!("  spinner not shown: {error}")),
@@ -2470,11 +2480,49 @@ impl FrameWatch {
             .unwrap_or(Duration::from_secs(self.show.insert_hold_seconds))
     }
 
-    /// How long after the last frame started one starts on the schedule: the command's `every=`,
-    /// or the settings'.
+    /// Polls `GET /dev/persona/frame/every` periodically so runtime adjustments to the scene-update
+    /// timer take effect immediately without restarting the watch.
+    async fn sync_runtime_every(&mut self, port: u16, transcript: &mut Vec<String>) {
+        if self
+            .last_every_poll
+            .is_some_and(|at| at.elapsed() < RUNTIME_EVERY_POLL)
+        {
+            return;
+        }
+        self.last_every_poll = Some(Instant::now());
+        let reply: Result<FrameEveryReply, DevError> = get_json(port, PERSONA_FRAME_EVERY).await;
+        let Ok(state) = reply.and_then(reply_value) else {
+            return;
+        };
+        let next_override = state.override_every_ms.map(Duration::from_millis);
+        if next_override == self.runtime_every {
+            return;
+        }
+        let previous = self.every();
+        self.runtime_every = next_override;
+        let current = self.every();
+        if current != previous {
+            self.began = Instant::now();
+            self.next_slot = 1;
+            if current.is_zero() {
+                transcript.push("  scene-update timer paused at runtime".to_owned());
+            } else {
+                transcript.push(format!(
+                    "  scene-update timer adjusted at runtime to {} s",
+                    current.as_secs()
+                ));
+            }
+            let next = (!current.is_zero()).then(|| slot_due(self.began, current, self.next_slot));
+            self.tell_schedule(port, Schedule::Running { due: next }, transcript)
+                .await;
+        }
+    }
+
+    /// How long after the last frame started one starts on the schedule: the runtime override,
+    /// else the command's `every=`, else the settings'.
     fn every(&self) -> Duration {
-        self.options
-            .every
+        self.runtime_every
+            .or(self.options.every)
             .unwrap_or(Duration::from_secs(self.show.every_seconds))
     }
 

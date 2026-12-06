@@ -113,7 +113,8 @@ pub(crate) fn ingest_upload(
     check_content(&mut file, upload, limits).map_err(AddError::Ingest)?;
     // The bytes are on disk before the name is: a checkpoint that names this file (a gallery
     // sidecar) can then never outlive it.
-    file.sync_all().map_err(|error| AddError::File(error.into()))?;
+    file.sync_all()
+        .map_err(|error| AddError::File(error.into()))?;
     drop(file);
     publish(directory, &staged.path, &envelope.name, limits)?;
     sync_directory(directory).map_err(|error| AddError::File(error.into()))?;

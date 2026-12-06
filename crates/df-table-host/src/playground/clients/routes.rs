@@ -114,6 +114,9 @@ pub(in crate::playground) async fn receive_report(
     for line in recorded.lines {
         state.record_line(line);
     }
+    for media in recorded.ended_sounds {
+        state.on_dm_clip_ended(&media);
+    }
     if let Some(has) = recorded.check_revision {
         let files = playground.files().clone();
         // A revision the host cannot read is said by the files routes; this only compares.

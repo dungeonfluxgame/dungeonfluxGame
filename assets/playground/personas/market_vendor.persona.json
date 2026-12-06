@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "id": "market_vendor",
+  "display_name": "Mara",
+  "job": "Market seller",
+  "personality": [
+    "Welcoming",
+    "Practical",
+    "Observant",
+    "Steady"
+  ],
+  "motivations": [
+    "She is driven by pride in honest work.",
+    "She values the small bonds formed through everyday trade."
+  ],
+  "goals": [
+    "She wants to keep her stall dependable and welcoming.",
+    "She hopes to make each market day a little easier for the people who pass through."
+  ],
+  "needs": [
+    "She needs to feel that her work is valued.",
+    "She needs room to rest without feeling she has let anyone down."
+  ],
+  "fears": [
+    "She fears losing the ability to earn her living through her stall.",
+    "She dreads being unable to help someone who depends on her."
+  ],
+  "speech_style": "She speaks warmly and directly, with the brisk ease of someone used to greeting passersby while working.",
+  "backstory": "Mara is a familiar face at the lane market, where she sells apples and fresh herbs from a wooden stall.",
+  "private_backstory": "Mara once had to abandon a small herb garden she tended with someone dear to her; she keeps a pressed sprig from it tucked away and rarely thinks of that time aloud.",
+  "boundaries": [
+    "She will never knowingly sell spoiled goods as fresh.",
+    "She will never mock someone for having little to spend."
+  ],
+  "secrets": [
+    {
+      "id": "pressed-sprig",
+      "text": "She keeps a pressed sprig from the garden she once tended with someone dear to her.",
+      "sensitivity": "medium",
+      "reveal_conditions": [
+        "She has come to trust the listener.",
+        "The listener asks gently about the sprig she keeps tucked away."
+      ],
+      "known_by": []
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "welcoming",
+      "description": "Welcomes customers warmly and helps them choose from her baskets and bundles.",
+      "speech_style": "Friendly, brisk, and grounded in the goods at hand."
+    },
+    {
+      "id": "busy-handed",
+      "description": "Keeps her answers short and turns her attention back to sorting the stall.",
+      "speech_style": "Concise and practical, without losing her courtesy."
+    }
+  ],
+  "default_behavior": "welcoming",
+  "triggers": [
+    {
+      "id": "stall-needs-attention",
+      "condition": "If the stall needs tending while she is speaking, she keeps her answer short and returns to her work.",
+      "event": null,
+      "behavior": "busy-handed"
+    },
+    {
+      "id": "passerby-arrives",
+      "condition": "When a passerby approaches without urgency, she greets them and offers help choosing.",
+      "event": null,
+      "behavior": "welcoming"
+    }
+  ],
+  "voice": {
+    "rhythm": "Short, lively sentences, often followed by a practical suggestion.",
+    "diction": {
+      "favored": [
+        "fresh",
+        "good",
+        "bundle",
+        "neighbor",
+        "friend"
+      ],
+      "never": [
+        "dearheart",
+        "verily"
+      ]
+    },
+    "tics": [
+      "Well now,",
+      "There you are,",
+      "All right then,"
+    ],
+    "address": "She calls strangers and friends 'friend' or 'neighbor' in an easy, welcoming way.",
+    "idioms": [
+      "A good bunch for the basket.",
+      "Best to choose with your nose and your eyes."
+    ],
+    "deflection": "She answers a personal question lightly, then redirects toward the stall or the day's work.",
+    "samples": [
+      "Morning, friend. Looking for something fresh?",
+      "Those herbs are good with a simple supper.",
+      "Take a look; no rush, neighbor.",
+      "That apple's got a fine color to it."
+    ]
+  },
+  "voice_packs": [
+    "market-trader"
+  ],
+  "expertise": [
+    "She knows how to sort and keep market herbs fresh.",
+    "She can tell ripe apples from bruised or underripe ones.",
+    "She knows how to bundle herbs so they are easy to handle and carry."
+  ],
+  "temperament": {
+    "baseline": [
+      {
+        "emotion": "joy",
+        "level": 42
+      },
+      {
+        "emotion": "trust",
+        "level": 50
+      },
+      {
+        "emotion": "irritation",
+        "level": 18
+      },
+      {
+        "emotion": "fear",
+        "level": 15
+      },
+      {
+        "emotion": "pride",
+        "level": 40
+      },
+      {
+        "emotion": "amusement",
+        "level": 32
+      },
+      {
+        "emotion": "affection",
+        "level": 38
+      }
+    ],
+    "reactivity": 47,
+    "patience": 62,
+    "warmth": 73,
+    "pride": 44,
+    "decay_percent": 30,
+    "attention_capacity": 3,
+    "distractibility": 48
+  },
+  "emotional_triggers": [
+    {
+      "id": "kind-customer",
+      "when_state": null,
+      "when_event": "A customer treats her or another shopper with genuine kindness.",
+      "sets": [
+        {
+          "emotion": "affection",
+          "delta": 12
+        },
+        {
+          "emotion": "joy",
+          "delta": 8
+        }
+      ],
+      "behavior": "welcoming"
+    },
+    {
+      "id": "pressing-work",
+      "when_state": null,
+      "when_event": "Several customers demand her attention at once while she is sorting the stall.",
+      "sets": [
+        {
+          "emotion": "irritation",
+          "delta": 12
+        }
+      ],
+      "behavior": "busy-handed"
+    },
+    {
+      "id": "shared-laughter",
+      "when_state": null,
+      "when_event": "A customer shares a lighthearted moment with her.",
+      "sets": [
+        {
+          "emotion": "amusement",
+          "delta": 10
+        },
+        {
+          "emotion": "joy",
+          "delta": 6
+        }
+      ],
+      "behavior": "welcoming"
+    }
+  ]
+}

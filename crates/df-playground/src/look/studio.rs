@@ -21,6 +21,8 @@ use crate::phone_kit::shell::{ButtonKind, ButtonSpec, PillTone};
 const PREFIX: &str = "look:";
 /// The id of the details box, read when Read details is tapped.
 pub const WORDS_FIELD_ID: &str = "ph-look-words";
+/// The id of the custom refinement prompt box, read when Show the changes is tapped.
+pub const REFINE_PROMPT_FIELD_ID: &str = "ph-look-refine-prompt";
 /// The id of the new hero's name field, read when Start is tapped.
 pub const NAME_FIELD_ID: &str = "ph-look-name";
 
@@ -642,6 +644,28 @@ impl LookPage {
         blocks.extend(self.notice_block());
         blocks.push(self.stage(studio, phase));
         blocks.extend(Self::strip(studio));
+        if studio.kept.is_some()
+            && !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_))
+        {
+            blocks.push(Block::Field {
+                label: "Refine this portrait (custom prompt)".to_owned(),
+                value: String::new(),
+                placeholder: concat!(
+                    "Describe any change to edit this image — ",
+                    "e.g. glowing blue eyes, silver-blue robes, wooden staff"
+                )
+                .to_owned(),
+                message: Some(
+                    concat!(
+                        "Uses your current portrait as the reference image ",
+                        "when you tap Show the changes."
+                    )
+                    .to_owned(),
+                ),
+                tall: true,
+                id: Some(REFINE_PROMPT_FIELD_ID.to_owned()),
+            });
+        }
         blocks.extend(
             controls
                 .controls

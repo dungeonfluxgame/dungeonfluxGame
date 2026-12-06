@@ -1,0 +1,12 @@
+{
+  "frames": {
+    "medium": {
+      "base": "pose-medium.png",
+      "base_from": "pose-medium-1.png",
+      "sheet": null,
+      "sheet_from": null,
+      "next_base": 2,
+      "next_sheet": 0
+    }
+  }
+}

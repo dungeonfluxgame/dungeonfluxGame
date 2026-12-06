@@ -58,10 +58,12 @@ pub(crate) enum Missed {
     TooSoon { retry_after: Duration },
 }
 
-/// The room's code and the misses from each address.
+/// The room's code, privacy mode (hides join code and QR on the TV for streaming), and the misses
+/// from each address.
 #[derive(Debug)]
 pub(crate) struct RoomDoor {
     code: String,
+    private: bool,
     misses: BTreeMap<String, Misses>,
 }
 
@@ -95,12 +97,22 @@ impl RoomDoor {
     pub(crate) fn new() -> Self {
         Self {
             code: new_code(),
+            private: false,
             misses: BTreeMap::new(),
         }
     }
 
     pub(crate) fn code(&self) -> &str {
         &self.code
+    }
+
+    pub(crate) fn is_private(&self) -> bool {
+        self.private
+    }
+
+    pub(crate) fn set_private(&mut self, private: bool) -> bool {
+        self.private = private;
+        self.private
     }
 
     /// A new code, for a lobby that opens again; the misses are forgotten with the old one.
@@ -160,23 +172,38 @@ impl RoomDoor {
     }
 }
 
-/// The join link of `code` on the player listener's first address, when it listens.
-fn join_link(state: &AppState, code: &str) -> Option<String> {
-    state
+/// Fallback local phone URL when the LAN player listener (`--players`) is not enabled, so the TV
+/// lobby still renders a scannable QR code in public mode.
+const DEFAULT_LOCAL_JOIN_LINK: &str = "http://localhost:7878/play";
+
+/// Hint shown in the TV lobby's join panel while the room is private (streaming mode).
+const PRIVATE_ROOM_HINT: &str = "Private room · Code hidden";
+
+/// The join link of `code` on the player listener's first address, or the local fallback URL.
+fn join_link(state: &AppState, code: &str) -> String {
+    let base = state
         .player_links()
         .first()
-        .map(|link| format!("{link}?code={code}"))
+        .map_or(DEFAULT_LOCAL_JOIN_LINK, String::as_str);
+    format!("{base}?code={code}")
 }
 
-/// The TV lobby's join panel for `code`: the code, its join link and the link's QR code.
+/// The TV lobby's join panel for `code`: when public, always includes the code, join link, and QR;
+/// when private (streaming mode), omits the code, link, and QR from the TV payload altogether.
 pub(crate) fn join_code(state: &AppState, code: &str) -> JoinCode {
-    let join_link = join_link(state, code);
-    let qr = join_link
-        .as_deref()
-        .and_then(|link| df_qr::qr_modules(link).ok());
+    if state.seats().room_private() {
+        return JoinCode {
+            hint: Some(PRIVATE_ROOM_HINT.to_owned()),
+            join_link: None,
+            game_code: None,
+            qr: None,
+        };
+    }
+    let link = join_link(state, code);
+    let qr = df_qr::qr_modules(&link).ok();
     JoinCode {
         hint: None,
-        join_link,
+        join_link: Some(link),
         game_code: Some(code.to_owned()),
         qr,
     }

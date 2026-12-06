@@ -2462,6 +2462,15 @@ roam_prepare_hero() {
 # failed: clean: ..` line, when a step is refused.
 prepare_clean_tv() {
   local out
+  # When launched from the live lobby (`DF_RUN_PLAYER` set), `NarrativeDirector::kickoff_story_and_intro`
+  # already switched to `painters_day.json` and put up the DM's opening narration + TTS. Keep that
+  # narration box intact while the opening plate loads instead of wiping it mid-speech.
+  if [ -n "${DF_RUN_PLAYER:-}" ]; then
+    $D dev --port $P world place - >/dev/null 2>&1
+    $D dev --port $P scene clues clear >/dev/null 2>&1
+    printf '[prepare] clean: keeping live DM intro narration on %s\n' "$CLEAN_FIXTURE"
+    return 0
+  fi
   out=$($D dev --port $P playground go "$CLEAN_FIXTURE" 2>&1) ||
     { prepare_failed clean "$out"; return 1; }
   out=$($D dev --port $P scene reset 2>&1) || { prepare_failed clean "$out"; return 1; }
@@ -2730,7 +2739,9 @@ play_roam() {
     $D dev --port $P world inventory set "$ROAM" character "$INVENTORY" | head -1 | sed 's/^/       ~ /'
   fi
   # The TV shows what the traveller holds, supplies going down as they are used up.
-  $D dev --port $P world inventory show "$ROAM" | head -1 | sed 's/^/       ~ /'
+  if [ -z "${DF_RUN_PLAYER:-}" ]; then
+    $D dev --port $P world inventory show "$ROAM" | head -1 | sed 's/^/       ~ /'
+  fi
   # Without the hero the day does not start: the host reads this status (`PREPARE_FAILED_STATUS`).
   if ! roam_prepare_hero; then
     printf '[prepare] the day does not start: the hero could not be made ready\n'
@@ -3496,14 +3507,15 @@ explore_approach() { # number, target, toward, distance, line, [direction]
   APPROACH_DISTANCE=${after:-$APPROACH_DISTANCE}
   roam_tempo "$1" walk
   explore_watch
-  # The dungeon master tells what is newly in view, from the step's place and plate: once. A
-  # step that reaches what the next step of the line looks at is told by that look.
+  # Only narrate when the hero reaches a new stop (not every intermediate approach image),
+  # unless the next step of the line is a look that tells it.
   EXPLORE_SEEN=""
-  if printf '%s\n' "$out" | grep -q '^approach reached ' &&
-    [ "$(intent_field "$((${EXPLORE_STEP_AT:-0} + 1))" kind)" = look ]; then
-    printf '[approach %02d] arrival told by the look that follows\n' "$1"
-  else
-    explore_narrate "$1" look "$HERO_SAID"
+  if printf '%s\n' "$out" | grep -q '^approach reached '; then
+    if [ "$(intent_field "$((${EXPLORE_STEP_AT:-0} + 1))" kind)" = look ]; then
+      printf '[approach %02d] arrival told by the look that follows\n' "$1"
+    else
+      explore_narrate "$1" look "$HERO_SAID" "" arrival=true
+    fi
   fi
   if printf '%s\n' "$out" | grep -q '^approach reached '; then
     # Arrived: the plate is the target up close, the hero beside it; the approach ends.
@@ -3576,7 +3588,7 @@ explore_way() { # number, way, line
 explore_tell_here() { # number, deed
   EXPLORE_SEEN=""
   explore_perceive "$1" "$HERO_SAID"
-  explore_narrate "$1" look "$2"
+  explore_narrate "$1" look "$2" "" arrival=true
 }
 # A move back to a place the hero has been ($2, its plate, as the intent judge read the line from
 # the places offered it): each spoken part of the line is said once (explore_say), and the place is
@@ -4394,7 +4406,9 @@ play_explore() {
     timeout 30 $D dev --port $P persona watch </dev/null 2>&1 | grep -q 'refs_max'; then
     WATCH_REFS="refs_max=$REFS_MAX"
   fi
-  $D dev --port $P world inventory show "$ROAM" | head -1 | sed 's/^/       ~ /'
+  if [ -z "${DF_RUN_PLAYER:-}" ]; then
+    $D dev --port $P world inventory show "$ROAM" | head -1 | sed 's/^/       ~ /'
+  fi
   if ! roam_prepare_hero; then
     printf '[prepare] the roam does not start: the hero could not be made ready\n'
     exit 3
@@ -4745,6 +4759,9 @@ said_caption() { # number, hero, line
   for seat in "${SEATS[@]}"; do
     [ "${HERO_OF[$seat]}" = "$2" ] && name=${HERO_NAME_OF[$seat]:-$2}
   done
+  if [ "$name" = "$2" ] && [ -n "${DF_RUN_HERO_NAME:-}" ] && [ "$2" = "${DF_RUN_ROAM:-}" ]; then
+    name=$DF_RUN_HERO_NAME
+  fi
   out=$($D dev --port $P scene caption "$3" "speaker=$name" 2>&1) && shown=yes
   if [ -n "$shown" ]; then
     printf '[caption %02d] %s: %s (%s)\n' "$1" "$name" "$3" "$(printf '%s\n' "$out" | head -1)"

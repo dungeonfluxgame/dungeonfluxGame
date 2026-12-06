@@ -691,7 +691,9 @@ fn commit_acceptance(
     app.world_book()
         .commit(delta)
         .map_err(|cause| WorldError::NotSaved { cause })?;
-    Ok(StagedAcceptance::Done(Box::new((quest, newly, items, notes))))
+    Ok(StagedAcceptance::Done(Box::new((
+        quest, newly, items, notes,
+    ))))
 }
 
 /// What paying each of `payouts` (hero, gold pieces) does to the inventories of `snapshot`: the
@@ -842,7 +844,9 @@ fn commit_completion(
     app.world_book()
         .commit(delta)
         .map_err(|cause| WorldError::NotSaved { cause })?;
-    Ok(Staged::Done(Box::new((quest, heroes, shares, items, notes))))
+    Ok(Staged::Done(Box::new((
+        quest, heroes, shares, items, notes,
+    ))))
 }
 
 async fn post_complete(State(app): State<Arc<AppState>>, bytes: Bytes) -> Response {

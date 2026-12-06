@@ -415,6 +415,42 @@ fn features(sheet: &HeroSheetView, blocks: &mut Vec<Block>) {
     blocks.push(Block::Paragraph {
         text: format!("Coins: {} GP", sheet.coins_gp),
     });
+    if let Some(account) = &sheet.account_id {
+        blocks.push(Block::Notice {
+            tone: PillTone::Neutral,
+            text: format!(
+                "Saved hero (rev {}) — account: {account}",
+                sheet.revision.max(1)
+            ),
+        });
+    }
+    super::build::pack_gallery_blocks(&sheet.pack, true, blocks);
+    if !sheet.backstory.is_empty() {
+        let mut rows = Vec::new();
+        if !sheet.backstory.quick.trim().is_empty() {
+            rows.push(Row {
+                label: "Quick-hit backstory".to_owned(),
+                value: Some(sheet.backstory.quick.clone()),
+                because: None,
+                change: None,
+                mark: None,
+                picture: None,
+                action: None,
+            });
+        }
+        if !sheet.backstory.details.trim().is_empty() {
+            rows.push(Row {
+                label: "Detailed backstory".to_owned(),
+                value: Some(sheet.backstory.details.clone()),
+                because: None,
+                change: None,
+                mark: None,
+                picture: None,
+                action: None,
+            });
+        }
+        blocks.push(Block::Rows { rows });
+    }
     for mark in &sheet.marks {
         blocks.push(Block::Notice {
             tone: PillTone::Neutral,

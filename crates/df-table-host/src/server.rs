@@ -18,7 +18,9 @@ pub mod request;
 // The loopback listener's entry points: `bind` the loopback address, `router` of the developer API,
 // and `serve_listener` on a bound listener. They exist only with `dev-surfaces`.
 #[cfg(feature = "dev-surfaces")]
-pub use self::dev_api::{bind, router, serve_listener};
+pub use self::dev_api::{
+    bind, router, router_with_playground, serve_listener, serve_listener_with_playground,
+};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -159,6 +161,16 @@ pub(crate) async fn player_frame_json(
     query: Result<Query<FrameQuery>, QueryRejection>,
 ) -> Response {
     frame_route(&state, &headers, query, FrameAudience::Player).await
+}
+
+/// `frame_json` for the shared TV screen at `/tv/frame`: the shared display stream
+/// (`FrameAudience::Shared`).
+pub(crate) async fn display_frame_json(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    query: Result<Query<FrameQuery>, QueryRejection>,
+) -> Response {
+    frame_route(&state, &headers, query, FrameAudience::Shared).await
 }
 
 async fn frame_route(

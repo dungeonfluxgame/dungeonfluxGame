@@ -107,10 +107,6 @@ fn read(
             moved_back,
         })
     };
-    // A build saved under older rules of the same catalog is derived again too.
-    if changed.is_none() {
-        table.revalidate(&HeroRules);
-    }
     // The reconciliation of the lobby's flags is recorded in the record itself, so it survives a
     // restart: set here with the migration, cleared only when every flag is taken back.
     if changed.is_some() {

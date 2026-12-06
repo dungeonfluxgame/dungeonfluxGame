@@ -82,6 +82,9 @@ pub const PLAY_SEAT_PAGES: &str = "/play/seat/pages";
 /// A check of the seat's hero sheet rolled by the host (POST a `seat::wire::SeatRoll`, a
 /// `seat::wire::SeatRolled`): the phone names the check, never a number.
 pub const PLAY_SEAT_ROLL: &str = "/play/seat/roll";
+/// Toggles whether the lobby hides the room's join code and QR on the TV for private viewings or
+/// streaming (POST a `seat::wire::RoomPrivacyRequest`, a `seat::wire::RoomPrivacyReply`).
+pub const PLAY_SEAT_PRIVACY: &str = "/play/seat/privacy";
 /// What a new hero may be started as (GET, a `look::wire::LookStartOptions`), or a new hero for
 /// the seat with its look studio afresh (POST a `look::wire::LookStartAsk`, a
 /// `look::wire::LookStudioView`).
@@ -106,6 +109,10 @@ pub const PLAY_LOOK_DISCARD: &str = "/play/look/discard";
 pub const PLAY_LOOK_AGAIN: &str = "/play/look/again";
 /// Lock the look in (POST a `look::wire::LookLockAsk`, a `look::wire::LookStudioView`).
 pub const PLAY_LOOK_LOCK: &str = "/play/look/lock";
+/// Reopen the look studio for a locked-in hero while gathering (POST `LookReopenAsk`).
+pub const PLAY_LOOK_REOPEN: &str = "/play/look/reopen";
+/// Generate missing reference sheet and profile photos for the seat's hero (POST `LookPackAsk`).
+pub const PLAY_LOOK_PACK: &str = "/play/look/pack";
 /// The seat's hero build (GET, a `pages::creation::CreationView`).
 pub const PLAY_CREATION: &str = "/play/creation";
 /// Set and clear picks, then the rest is filled ("random unless chosen"); with nothing in it, it
@@ -121,6 +128,18 @@ pub const PLAY_CREATION_SUBMIT: &str = "/play/creation/submit";
 /// A ready seat goes back to reviewing and is not ready in the lobby (POST a
 /// `pages::creation::BuildStep`, a `pages::creation::CreationView`).
 pub const PLAY_CREATION_REOPEN: &str = "/play/creation/reopen";
+/// Save the hero's quick-hit and detailed backstory (POST `BackstorySave`, `CreationView`).
+pub const PLAY_CREATION_BACKSTORY: &str = "/play/creation/backstory";
+/// Generate or reroll the hero's backstory (POST `BackstoryGenerate`, `CreationView`).
+pub const PLAY_CREATION_BACKSTORY_GENERATE: &str = "/play/creation/backstory/generate";
+/// Reset the hero's backstory to its saved base snapshot (POST `BuildStep`, `CreationView`).
+pub const PLAY_CREATION_BACKSTORY_RESET: &str = "/play/creation/backstory/reset";
+/// Promote campaign backstory edits to the hero's base (POST `BuildStep`, `CreationView`).
+pub const PLAY_CREATION_BACKSTORY_PROMOTE: &str = "/play/creation/backstory/promote";
+/// Reset the hero's build picks and backstory to its saved base snapshot (POST `BuildStep`).
+pub const PLAY_CREATION_HERO_RESET: &str = "/play/creation/hero/reset";
+/// Tie the saved hero to a DungeonFlux account id (POST `AccountLinkAsk`, `CreationView`).
+pub const PLAY_CREATION_ACCOUNT: &str = "/play/creation/account";
 /// The header that carries a phone's seat key on the `PLAY_*` routes, and never anywhere else:
 /// not in an address, not in a log.
 pub const SEAT_KEY_HEADER: &str = "x-df-seat-key";

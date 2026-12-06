@@ -299,6 +299,38 @@ pub struct ClipsCleared {
     pub removed: u64,
 }
 
+/// Lifecycle command for the host's single TTS engine (`POST /dev/speech/tts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TtsAction {
+    /// Enables text-to-speech synthesis and playback.
+    Start,
+    /// Disables text-to-speech and cancels any in-flight synthesis.
+    Stop,
+}
+
+/// The body of `POST /dev/speech/tts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TtsControlRequest {
+    pub action: TtsAction,
+}
+
+/// Live state of the host's single text-to-speech engine (`GET/POST /dev/speech/tts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtsState {
+    /// Whether TTS is currently started and allowed to synthesize/play clips.
+    pub running: bool,
+    /// Whether the speech provider (e.g. ElevenLabs) has credentials configured.
+    pub configured: bool,
+    /// What setting is missing when `configured` is false.
+    pub missing: Option<MissingSetting>,
+    /// The configured TTS model identifier (e.g. `eleven_flash_v2_5`).
+    pub tts_model: String,
+    /// Monotonic stop/cancel generation incremented each time `stop_tts()` is called.
+    pub generation: u64,
+}
+
 /// Why a call to the speech supplier did not give a usable answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -257,7 +257,7 @@ pub fn start() -> Result<(), JsValue> {
     crate::view::roll::preload_dice()?;
     let client_id = match role {
         PageRole::Phone => kept_phone_name(&window)?,
-        PageRole::Playground => role.client_name(random_bits()),
+        PageRole::Playground | PageRole::Tv => role.client_name(random_bits()),
     };
     crate::net::set_client(&client_id);
     with_app_mut(|app| {

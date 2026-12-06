@@ -59,6 +59,10 @@ pub use self::cli::{TempoCommand, parse};
 #[cfg(not(feature = "dev-surfaces"))]
 pub(crate) use self::cli::{TempoCommand, parse};
 pub use self::request::TempoError;
+#[cfg(not(feature = "dev-surfaces"))]
+pub(crate) use self::routes::{LobbySignal, TempoDirector};
+#[cfg(feature = "dev-surfaces")]
+pub use self::routes::{LobbySignal, TempoDirector, TempoSignal};
 
 #[cfg(test)]
 mod cue_tests;

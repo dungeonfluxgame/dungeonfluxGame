@@ -21,13 +21,14 @@ use df_playground::overlay::Edit;
 use df_playground::pages::wire::{BuyDone, PagesErrorKind};
 use df_playground::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM,
-    PLAY_SEAT_ACTION, PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
+    PLAY_SEAT_ACTION, PLAY_SEAT_PRIVACY, PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
 };
 use df_playground::scene::SceneChange;
 use df_playground::seat::wire::{
     AnsweredBy, CastDone, CodeCheck, CodeTaken, HelloReply, HeroesReply, JoinRequest, JoinStatus,
-    LobbyStep, RoomReply, RoomState, SayKind, SeatAction, SeatCard, SeatIntentReply, SeatOutcome,
-    SeatStory, SeatStt, SeatView, StoryLine, TableHero, TablePlayer, TableStage,
+    LobbyStep, RoomPrivacyReply, RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction,
+    SeatCard, SeatIntentReply, SeatOutcome, SeatStory, SeatStt, SeatView, StoryLine, TableHero,
+    TablePlayer, TableStage,
 };
 use df_rules::local_journey::valid_character_name;
 use df_table::lobby::LobbyAction;
@@ -399,7 +400,10 @@ async fn seat_guest(state: &AppState, key: &KeyHash, name: &str) -> Result<JoinS
     };
     let card = open.books().seat(key, seat, Holder::Guest, name, now_ms());
     open.save(Book::Seats).await?;
+    drop(open);
     record_seated(state, &card);
+    // Update the TV lobby immediately when a guest takes a seat, before they pick a hero.
+    super::lobby::show(state).await;
     // The book now holds the seat whatever the table did, so the answer is withheld as applied.
     table::withheld_gate(engine, seat, true).await?;
     Ok(JoinStatus::Seated { seat: card })
@@ -582,6 +586,7 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 pending_roll: pending_roll.map(Box::new),
                 last_roll,
                 answered_by,
+                room_private: state.seats().room_private(),
             })
         }
         .await;
@@ -898,6 +903,23 @@ async fn say_line(
         line.text.trim().chars().count(),
     );
     let ask = state.seats().say(caller.seat(), line)?;
+    let hero_name = {
+        state
+            .seats()
+            .open()
+            .await
+            .ok()
+            .map(|mut open| seat_hero_name(open.books(), caller.seat()))
+    };
+    let acting_label = hero_name.map_or_else(
+        || "Player is acting...".to_owned(),
+        |name| format!("{name} is acting..."),
+    );
+    show_player_action_indicator(
+        state,
+        Some((acting_label, df_playground::overlay::Glyph::Spinner)),
+    )
+    .await;
     state.record_line(format!(
         "SEAT said seat={} kind={} ask={} card_thing={carded} chars={chars}",
         caller.seat(),
@@ -908,6 +930,40 @@ async fn say_line(
         ask.map_or_else(|| "-".to_owned(), |ask| ask.to_string()),
     ));
     Ok(ask)
+}
+
+/// Shows or clears the on-screen player action indicator on `/tv` (reusing the existing gold
+/// `Roleplay` header banner), without overwriting an active `"Updating the scene..."` spinner.
+pub(super) async fn show_player_action_indicator(
+    state: &AppState,
+    indicator: Option<(String, df_playground::overlay::Glyph)>,
+) {
+    let scene_updating = matches!(
+        state.playground().snapshot().scene.roleplay,
+        Edit::Set(ref card)
+            if card
+                .title
+                .as_ref()
+                .is_some_and(|t| t.text == "Updating the scene...")
+    );
+    if scene_updating {
+        return;
+    }
+    let roleplay = match indicator {
+        Some((title, glyph)) => df_playground::lobby::change::RoleplayEdit {
+            title: Some(title),
+            icon: Some(glyph),
+            ..df_playground::lobby::change::RoleplayEdit::default()
+        },
+        None => df_playground::lobby::change::RoleplayEdit {
+            title_remove: true,
+            ..df_playground::lobby::change::RoleplayEdit::default()
+        },
+    };
+    let change = SceneChange::Screen {
+        edit: df_playground::lobby::change::ScreenEdit::RoleplaySet { roleplay },
+    };
+    let _ = crate::playground::apply_scene_changes(state, vec![change]).await;
 }
 
 /// `POST PLAY_SEAT_ACTION`: everything a seated phone does at the table, one typed action
@@ -1562,21 +1618,21 @@ async fn lobby_step(
         release_claim(state, claimed.is_some()).await;
     }
     // A Ready the lobby took is for the hero the seat is bound to: else it is taken back.
-    if action == LobbyStep::Ready
-        && reply == SeatIntentReply::Applied
-        && !crate::creation::ready_bound(state, seat).await
-    {
-        let _ = table::take_ready_back(state.engine()?, seat).await;
-        return Ok(SeatIntentReply::Declined {
-            reason: "Your hero changed: choose I'm ready again.".to_owned(),
-        });
+    if action == LobbyStep::Ready && reply == SeatIntentReply::Applied {
+        if !crate::creation::ready_bound(state, seat).await {
+            let _ = table::take_ready_back(state.engine()?, seat).await;
+            return Ok(SeatIntentReply::Declined {
+                reason: "Your hero changed: choose I'm ready again.".to_owned(),
+            });
+        }
+        auto_start_if_solo(state, holder, seat, said).await?;
     }
     if action == LobbyStep::Unready && reply == SeatIntentReply::Applied {
         crate::creation::reopen_after_unready(state, seat).await?;
     }
     if action == LobbyStep::Start && reply == SeatIntentReply::Applied {
-        super::room::close_lobby(state).await;
         let scenario = start_scenario(state, seat, party).await;
+        super::room::close_lobby(state).await;
         if scenario.is_ok()
             && let Some(started) = claimed
         {
@@ -1585,6 +1641,28 @@ async fn lobby_step(
         scenario?;
     }
     Ok(reply)
+}
+
+/// Programmatically transitions from the lobby into the adventure as soon as the party is ready
+/// (solo or all seated players ready), without waiting for an extra AI or manual Start tap.
+pub(crate) async fn auto_start_if_solo(
+    state: &Arc<AppState>,
+    holder: &KeyHash,
+    seat: u64,
+    said: u64,
+) -> Result<(), SeatError> {
+    let ready_to_start = match state.engine() {
+        Ok(engine) => engine
+            .intent_view(AudienceSpec::Seat { seat })
+            .await
+            .is_ok_and(|view| table::offers(&view, LobbyAction::Start)),
+        Err(_) => false,
+    };
+    if !ready_to_start {
+        return Ok(());
+    }
+    let _ = Box::pin(lobby_step(state, holder, seat, said, LobbyStep::Start)).await?;
+    Ok(())
 }
 
 /// Launches again the scenario of a Start the lobby committed and creation still holds (the host
@@ -1696,6 +1774,11 @@ async fn start_scenario(
     party: Vec<SeatRecord>,
 ) -> Result<(), SeatError> {
     let Some(scenario) = state.seats().scenario() else {
+        state.narrative().kickoff_story_and_intro(state, "").await;
+        state
+            .narrative()
+            .begin_opening_scene(state, "New Adventure", "The adventure begins.")
+            .await;
         return Ok(());
     };
     let launches = {
@@ -1723,12 +1806,55 @@ async fn start_scenario(
         scenario::not_started(state, &[(seat, None)], "no_party").await;
         return Err(SeatError::NotApplied);
     }
+    let party_summary = {
+        let heroes: Vec<String> = launches
+            .iter()
+            .map(|launch| {
+                format!(
+                    "{} ({} {})",
+                    launch.hero.name, launch.hero.species, launch.hero.class
+                )
+            })
+            .collect();
+        format!(
+            "Party arriving on the market road: {}. Open with an evocative intro and a three-scene arc.",
+            heroes.join(", ")
+        )
+    };
+    // Play the opening stinger + DM intro (with TV-only ElevenLabs TTS) and kick off the
+    // `gpt-6-luna` story plot FIRST, then programmatically launch the opening scene runner.
+    state
+        .narrative()
+        .kickoff_story_and_intro(state, &party_summary)
+        .await;
     // A day that did not start is not an answered Start: the claim stays, to be launched again.
     if scenario::launch(state, scenario, launches).await {
         Ok(())
     } else {
         Err(SeatError::NotApplied)
     }
+}
+
+/// `POST PLAY_SEAT_PRIVACY`: toggles whether the TV lobby hides both the room join code and QR
+/// code for private viewings or streaming.
+async fn room_privacy(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        let ask: RoomPrivacyRequest = read_body(body).map_err(SeatError::from)?;
+        let private = state.seats().set_room_private(ask.private);
+        state.record_line(format!(
+            "SEAT room_privacy seat={} private={private}",
+            record.seat
+        ));
+        super::lobby::show(&state).await;
+        Ok::<_, SeatError>(RoomPrivacyReply { private })
+    }
+    .await;
+    answer_phone(&state, result)
 }
 
 /// The phone's seat routes, for the player listener and the loopback listener.
@@ -1742,6 +1868,7 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(PLAY_HEROES, get(heroes))
         .route(PLAY_SEAT_VIEW, get(seat_view))
         .route(PLAY_SEAT_ACTION, post(seat_action))
+        .route(PLAY_SEAT_PRIVACY, post(room_privacy))
         // A recording is larger than any other body a phone sends: its route takes the speech
         // service's own bound.
         .route(

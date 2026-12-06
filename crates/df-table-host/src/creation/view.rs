@@ -135,6 +135,11 @@ pub fn sheet_view(sheet: &HeroSheet) -> HeroSheetView {
         hit_dice: None,
         uses: Vec::new(),
         spellcasting: sheet.spellcasting.as_ref().map(spellcasting_view),
+        backstory: Default::default(),
+        base_backstory: Default::default(),
+        revision: 0,
+        account_id: None,
+        pack: Default::default(),
         marks: sheet
             .not_in_play
             .iter()
@@ -319,5 +324,10 @@ pub fn creation_view(creation: Option<&SeatCreation>) -> CreationView {
         groups,
         issues,
         sheet,
+        backstory: Default::default(),
+        base_backstory: Default::default(),
+        revision: 0,
+        account_id: None,
+        pack: Default::default(),
     }
 }

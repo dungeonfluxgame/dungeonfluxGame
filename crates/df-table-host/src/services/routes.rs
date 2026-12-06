@@ -200,10 +200,10 @@ pub fn router_with(
             Arc::clone(&app),
             Arc::clone(&text),
         ))
-        .merge(crate::persona::story::router_with(
-            Arc::clone(&app),
-            Arc::clone(&text),
-        ))
+        .merge({
+            app.set_text(Arc::clone(&text));
+            crate::persona::story::router_with(Arc::clone(&app), Arc::clone(&text))
+        })
         .merge({
             app.set_speech(speech.clone());
             crate::speech::router_with(speech)

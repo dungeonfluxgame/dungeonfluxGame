@@ -19,7 +19,20 @@ use super::catalog::{
 };
 use crate::creation_build::{CreationOption, OptionGroup, option_label};
 use crate::listed::listed_enum;
-use crate::local_journey::{ALIGNMENTS, GAMING_SETS, OriginFeat, STANDARD_LANGUAGES};
+use crate::local_journey::{GAMING_SETS, OriginFeat, STANDARD_LANGUAGES};
+
+/// The nine alignments of SRD 5.2.1 p. 21 (including evil alignments, per owner decision).
+pub const HERO_ALIGNMENTS: [&str; 9] = [
+    "lawful-good",
+    "neutral-good",
+    "chaotic-good",
+    "lawful-neutral",
+    "neutral",
+    "chaotic-neutral",
+    "lawful-evil",
+    "neutral-evil",
+    "chaotic-evil",
+];
 use crate::roll::{Ability, Skill};
 use crate::species::{SpeciesOptions, choice_groups};
 use crate::spells::{SpellFacts, cantrips, class_spells, level_one_rituals, spell};
@@ -585,7 +598,7 @@ pub fn build_groups(picks: &BTreeMap<String, String>) -> Vec<OptionGroup> {
         ALIGNMENT,
         "Alignment",
         &[ALIGNMENT],
-        options_of(ALIGNMENTS.iter().map(|id| (*id).to_owned())),
+        options_of(HERO_ALIGNMENTS.iter().map(|id| (*id).to_owned())),
     ));
     if let Some(background) = picks.background().and_then(HeroBackground::srd) {
         groups.push(group(

@@ -17,7 +17,9 @@ use super::frames::wait_ms;
 use super::state::log_error;
 use crate::dom::{append, clear, js_message};
 use crate::limits::{SEAT_POLL_MS, WORK_REQUEST_TIMEOUT_MS};
-use crate::look::studio::{LookPage, LookPhase, LookTap, NAME_FIELD_ID, WORDS_FIELD_ID};
+use crate::look::studio::{
+    LookPage, LookPhase, LookTap, NAME_FIELD_ID, REFINE_PROMPT_FIELD_ID, WORDS_FIELD_ID,
+};
 use crate::look::wire::{
     LookAgainAsk, LookControls, LookDetails, LookDetailsAsk, LookDraft, LookErrorKind, LookLockAsk,
     LookRefineAsk, LookRollAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion,
@@ -187,7 +189,7 @@ async fn open() {
     };
     // A hero of the seat that is not locked in yet reopens its own studio, with or without a
     // version made; with no such hero (or a locked one) the player starts a new one.
-    let open_hero = studio.lock.is_none();
+    let open_hero = studio.has_hero && studio.lock.is_none();
     change(|page| page.studio = Some(studio));
     if open_hero && load_controls().await {
         return;
@@ -263,7 +265,10 @@ async fn ask(tap: LookTap) {
         }
         LookTap::Refine => {
             // A new roll renders a new person from the base pose; otherwise the kept look is
-            // edited with only what changed.
+            // edited with only what changed (plus any custom refinement prompt).
+            let prompt = field_value(REFINE_PROMPT_FIELD_ID)
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty());
             let ask = read(|page| LookRefineAsk {
                 draft: page.draft.clone(),
                 kept: page
@@ -271,10 +276,12 @@ async fn ask(tap: LookTap) {
                     .as_ref()
                     .and_then(|studio| studio.kept)
                     .filter(|_| !page.fresh),
+                prompt,
             });
             let made = value(post::<_, LookVersion>(PLAY_LOOK_REFINE, &ask).await).await;
             if let Some(version) = made {
                 // The version's draft has every control the player left unset rolled: show it.
+                set_field(REFINE_PROMPT_FIELD_ID, "");
                 change(|page| {
                     page.draft = version.draft;
                     page.fresh = false;
@@ -411,11 +418,12 @@ pub(super) fn draw_into(
     scene: Option<&str>,
 ) -> Result<(), JsValue> {
     let words = field_value(WORDS_FIELD_ID);
+    let refine_prompt = field_value(REFINE_PROMPT_FIELD_ID);
     let name = field_value(NAME_FIELD_ID);
     let focused = crate::dom::document()?
         .active_element()
         .map(|element| element.id())
-        .filter(|id| id == NAME_FIELD_ID || id == WORDS_FIELD_ID);
+        .filter(|id| id == NAME_FIELD_ID || id == WORDS_FIELD_ID || id == REFINE_PROMPT_FIELD_ID);
     let scrolled = layer
         .query_selector(".ph-look-body")?
         .map(|body| body.scroll_top());
@@ -432,6 +440,9 @@ pub(super) fn draw_into(
     )?;
     if let Some(words) = words {
         set_field(WORDS_FIELD_ID, &words);
+    }
+    if let Some(refine_prompt) = refine_prompt {
+        set_field(REFINE_PROMPT_FIELD_ID, &refine_prompt);
     }
     if let Some(name) = name {
         set_field(NAME_FIELD_ID, &name);

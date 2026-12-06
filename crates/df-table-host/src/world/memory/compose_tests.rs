@@ -24,14 +24,18 @@ fn prepared(name: &str, picture: &str) -> Prepared {
 }
 
 #[test]
-fn the_sidecar_is_committed_only_over_a_picture_that_exists_and_the_loser_never_touches_the_winners() {
+fn the_sidecar_is_committed_only_over_a_picture_that_exists_and_the_loser_never_touches_the_winners()
+ {
     let media = tempfile::tempdir().expect("a library");
     let book = WorldBook::in_memory();
     // Each picture is stored under the name its bytes give it, before anything is committed.
     std::fs::write(media.path().join("sheet-aaaa.png"), b"winner").unwrap();
     std::fs::write(media.path().join("sheet-bbbb.png"), b"loser").unwrap();
     // Both were planned when the name was free.
-    let (first, second) = (prepared("sheet", "sheet-aaaa.png"), prepared("sheet", "sheet-bbbb.png"));
+    let (first, second) = (
+        prepared("sheet", "sheet-aaaa.png"),
+        prepared("sheet", "sheet-bbbb.png"),
+    );
 
     publish_sheet(media.path(), &book, first).expect("the winner is kept");
     let lost = publish_sheet(media.path(), &book, second);
@@ -51,7 +55,10 @@ fn the_sidecar_is_committed_only_over_a_picture_that_exists_and_the_loser_never_
         b"winner",
         "the metadata points at a file that exists, with the winner's bytes"
     );
-    assert!(!media.path().join("sheet-bbbb.png").exists(), "the loser's picture is removed");
+    assert!(
+        !media.path().join("sheet-bbbb.png").exists(),
+        "the loser's picture is removed"
+    );
 }
 
 #[test]
@@ -90,7 +97,7 @@ fn a_sheet_that_was_not_saved_leaves_no_picture_at_all() {
 #[cfg(feature = "dev-surfaces")]
 #[tokio::test]
 async fn a_sheet_whose_save_was_not_confirmed_keeps_its_picture_and_the_head_names_a_file_that_is_there()
-{
+ {
     use crate::engine::commit::ScriptedCommit;
     use crate::engine::fixtures::{RigOptions, rig_with, story_rig_on};
     use std::time::Duration;
@@ -137,8 +144,14 @@ fn two_campaigns_sharing_a_media_root_never_name_one_picture_so_a_refusal_remove
         gallery_picture_name("campaign-a", "sheet", b"same bytes"),
         gallery_picture_name("campaign-b", "sheet", b"same bytes"),
     );
-    assert_ne!(first, second, "the picture of one campaign is not the other's");
-    assert_eq!(first, gallery_picture_name("campaign-a", "sheet", b"same bytes"));
+    assert_ne!(
+        first, second,
+        "the picture of one campaign is not the other's"
+    );
+    assert_eq!(
+        first,
+        gallery_picture_name("campaign-a", "sheet", b"same bytes")
+    );
 
     // The first keeps its sheet; the second's save is refused for good (a sidecar of the name
     // moved on) and takes away its own file only.
@@ -151,6 +164,12 @@ fn two_campaigns_sharing_a_media_root_never_name_one_picture_so_a_refusal_remove
     let lost = publish_sheet(media.path(), &book_b, stale);
 
     assert!(lost.is_err());
-    assert!(media.path().join(&first).is_file(), "the other campaign's picture stays");
-    assert!(!media.path().join(&second).exists(), "only its own file went");
+    assert!(
+        media.path().join(&first).is_file(),
+        "the other campaign's picture stays"
+    );
+    assert!(
+        !media.path().join(&second).exists(),
+        "only its own file went"
+    );
 }

@@ -105,7 +105,7 @@ const NARRATION_REST_MS: u64 = 12_000;
 /// How long the dungeon master's box stays up for `text` once it is cued. A voiced line's clip
 /// length is not known to the host (a played clip answers its bytes and synthesis time only), so
 /// the rest is the line's reading time.
-pub(super) fn rest_of_narration(text: &str) -> Duration {
+pub(crate) fn rest_of_narration(text: &str) -> Duration {
     Duration::from_millis(crate::cast::routes::line_rest_ms(
         NARRATION_REST_MS,
         text.chars().count(),
@@ -484,6 +484,7 @@ async fn cue_line(
     }
     let applied = crate::playground::apply_scene_changes(&routes.app, changes).await?;
     shot.applied(&routes.app, applied.revision);
+    routes.app.on_character_speaking();
     routes.app.seats().hear(Some(&character), &said.line);
     Ok(Spoken {
         character,
@@ -525,16 +526,11 @@ pub(super) async fn narrate_line(
     let applied = crate::playground::apply_scene_changes(&routes.app, changes).await?;
     routes.app.seats().hear(None, &text);
     let rest = rest_of_narration(&text);
-    let app = Arc::downgrade(&routes.app);
-    routes.app.narration_rest().keep(tokio::spawn(async move {
-        tokio::time::sleep(rest).await;
-        if let Some(app) = app.upgrade() {
-            // A refusal is recorded by the scene path.
-            let _ =
-                crate::playground::apply_scene_changes(&app, vec![SceneChange::ClearNarration {}])
-                    .await;
-        }
-    }));
+    let clip = match &voice {
+        Some(Voiced::Played { clip, .. }) => Some(clip.clone()),
+        _ => None,
+    };
+    routes.app.schedule_dm_narration_clear(clip, rest);
     routes.app.record_line(format!(
         "PERSONA narrated chars={} voiced={} rest_ms={} revision={}",
         text.chars().count(),

@@ -10,12 +10,13 @@ use df_content::persona::MAXIMUM_ID_CHARS;
 
 use super::format::{
     format_cast, format_cleared, format_clips, format_played, format_status, format_transcript,
-    format_voice,
+    format_tts_state, format_voice,
 };
 use super::limits::AUDIO_CONTENT_TYPE;
 use super::request::{
     CastReply, CastRequest, ClipPlayed, ClipRow, ClipsCleared, SpeakRequest, SpeechError,
-    SpeechReply, SpeechStatus, Transcript, VoiceCast, VoiceChanged, VoiceRequest,
+    SpeechReply, SpeechStatus, Transcript, TtsAction, TtsControlRequest, TtsState, VoiceCast,
+    VoiceChanged, VoiceRequest,
 };
 use super::routes::path;
 use super::voices::check_character;
@@ -25,10 +26,12 @@ use crate::dev_client::{self, get_json, post_json};
 
 /// Every `speech` verb, for the unknown-verb refusal and the help.
 pub const SPEECH_USAGE: &str = concat!(
-    "speech [status] | speech speak <character|-> <text...> | ",
+    "speech [status] | speech tts [status|start|stop] | speech speak <character|-> <text...> | ",
     "speech transcribe <file.wav|file.pcm> | speech voice <character> <voice-id|clear> | ",
     "speech cast <character> [model=<name>] | speech clips | speech clear",
 );
+/// `speech tts`: check, start or stop the single TTS engine.
+pub const SPEECH_TTS_USAGE: &str = "speech tts [status|start|stop]";
 /// `speech speak`: voice operator text and play it.
 pub const SPEECH_SPEAK_USAGE: &str = "speech speak <character|-> <text...>";
 /// `speech transcribe`: a recording file to its transcript.
@@ -65,6 +68,8 @@ pub enum SpeechCommand {
     Clips,
     /// Delete every voice clip the host made.
     Clear,
+    /// Read or change the single TTS engine's running state (`None` = status).
+    Tts { action: Option<TtsAction> },
 }
 
 /// `word` as a character id, or the refusal naming the rule.
@@ -117,6 +122,15 @@ pub fn parse(words: &[String]) -> Result<SpeechCommand, CommandError> {
         [verb, ..] if verb == "cast" => Err(CommandError::Usage(SPEECH_CAST_USAGE)),
         [verb] if verb == "clips" => Ok(SpeechCommand::Clips),
         [verb] if verb == "clear" => Ok(SpeechCommand::Clear),
+        [verb] if verb == "tts" => Ok(SpeechCommand::Tts { action: None }),
+        [verb, sub] if verb == "tts" && sub == "status" => Ok(SpeechCommand::Tts { action: None }),
+        [verb, sub] if verb == "tts" && sub == "start" => Ok(SpeechCommand::Tts {
+            action: Some(TtsAction::Start),
+        }),
+        [verb, sub] if verb == "tts" && sub == "stop" => Ok(SpeechCommand::Tts {
+            action: Some(TtsAction::Stop),
+        }),
+        [verb, ..] if verb == "tts" => Err(CommandError::Usage(SPEECH_TTS_USAGE)),
         _ => Err(CommandError::Usage(SPEECH_USAGE)),
     }
 }
@@ -249,6 +263,17 @@ pub async fn run(port: u16, command: SpeechCommand) -> Result<String, DevError> 
             let cleared: ClipsCleared =
                 reply_value(post_json(port, path::SPEECH_CLEAR, &()).await?)?;
             Ok(format_cleared(&cleared))
+        }
+        SpeechCommand::Tts { action: None } => {
+            let state: TtsState = reply_value(get_json(port, path::SPEECH_TTS).await?)?;
+            Ok(format_tts_state(&state))
+        }
+        SpeechCommand::Tts {
+            action: Some(action),
+        } => {
+            let request = TtsControlRequest { action };
+            let state: TtsState = reply_value(post_json(port, path::SPEECH_TTS, &request).await?)?;
+            Ok(format_tts_state(&state))
         }
     }
 }

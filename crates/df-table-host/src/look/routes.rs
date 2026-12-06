@@ -19,12 +19,13 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use df_playground::look::wire::LookPackAsk;
 use df_playground::look::wire::{
-    LookAgainAsk, LookDetailsAsk, LookLockAsk, LookRefineAsk, LookRollAsk, LookStartAsk,
-    LookVersionAsk,
+    LookAgainAsk, LookDetailsAsk, LookLockAsk, LookRefineAsk, LookReopenAsk, LookRollAsk,
+    LookStartAsk, LookVersionAsk,
 };
 use df_playground::path::{
     PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS, PLAY_LOOK_DISCARD,
-    PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_REFINE, PLAY_LOOK_ROLL, PLAY_LOOK_START,
+    PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_PACK, PLAY_LOOK_REFINE, PLAY_LOOK_REOPEN,
+    PLAY_LOOK_ROLL, PLAY_LOOK_START,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -278,6 +279,16 @@ async fn lock(
     studio.lock(&state, seat, ask, wait).await
 }
 
+async fn reopen(
+    studio: Arc<LookStudio>,
+    state: Arc<AppState>,
+    seat: u64,
+    _: LookReopenAsk,
+    _: bool,
+) -> Result<df_playground::look::wire::LookStudioView, LookError> {
+    studio.reopen(&state, seat).await
+}
+
 async fn phone_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
         let caller = seat_of(&state, &headers).await?;
@@ -399,6 +410,22 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
             post(
                 |State(state): State<Arc<AppState>>, headers: HeaderMap, bytes: Bytes| {
                     phone(state, "lock", headers, bytes, lock)
+                },
+            ),
+        )
+        .route(
+            PLAY_LOOK_REOPEN,
+            post(
+                |State(state): State<Arc<AppState>>, headers: HeaderMap, bytes: Bytes| {
+                    phone(state, "reopen", headers, bytes, reopen)
+                },
+            ),
+        )
+        .route(
+            PLAY_LOOK_PACK,
+            post(
+                |State(state): State<Arc<AppState>>, headers: HeaderMap, bytes: Bytes| {
+                    phone(state, "pack", headers, bytes, pack)
                 },
             ),
         )

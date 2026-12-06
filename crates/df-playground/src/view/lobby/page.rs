@@ -84,9 +84,48 @@ fn title_block(document: &Document, lobby: &LobbyScreen) -> Result<Element, JsVa
     Ok(block)
 }
 
+/// Decorative ambient layers behind the lobby slots (drifting window clouds and citadel shimmer,
+/// shooting star, volumetric moonlight shafts, sweeping dust-mist ribbons, flickering candlelight
+/// pools, breathing floor astrolabe with energy ripples, drifting floor mist, and rising embers).
+fn ambient_back(document: &Document) -> Result<Element, JsValue> {
+    let wrap = element(document, "div", "pl-ambient")?;
+    wrap.set_attribute("aria-hidden", "true")?;
+    for part in [
+        "pl-amb-sky",
+        "pl-amb-star",
+        "pl-amb-rays",
+        "pl-amb-sweep",
+        "pl-amb-candles",
+        "pl-amb-astrolabe",
+        "pl-amb-pulse",
+        "pl-amb-mist",
+        "pl-amb-embers",
+    ] {
+        append(&wrap, &element(document, "div", part)?)?;
+    }
+    Ok(wrap)
+}
+
+/// Decorative foreground wisps and weaving arcane fireflies drifting in front of the lobby panels.
+fn ambient_front(document: &Document) -> Result<Element, JsValue> {
+    let wrap = element(document, "div", "pl-ambient-front")?;
+    wrap.set_attribute("aria-hidden", "true")?;
+    append(&wrap, &element(document, "div", "pl-amb-wisps")?)?;
+    let flies = element(document, "div", "pl-amb-fireflies")?;
+    for index in 1..=6 {
+        append(
+            &flies,
+            &element(document, "span", &format!("pl-firefly pl-firefly-{index}"))?,
+        )?;
+    }
+    append(&wrap, &flies)?;
+    Ok(wrap)
+}
+
 /// The player lobby of `lobby`: each component the scene has, in its slot.
 pub fn build(document: &Document, lobby: &LobbyScreen) -> Result<Element, JsValue> {
     let layer = element(document, "div", "pl")?;
+    append(&layer, &ambient_back(document)?)?;
     if !lobby.title.trim().is_empty() {
         put(document, &layer, "title", &title_block(document, lobby)?)?;
     }
@@ -129,6 +168,7 @@ pub fn build(document: &Document, lobby: &LobbyScreen) -> Result<Element, JsValu
             &crate::view::lobby::panels::party(document, party)?,
         )?;
     }
+    append(&layer, &ambient_front(document)?)?;
     mark_focus(&layer, lobby.focus_id().as_deref())?;
     Ok(layer)
 }

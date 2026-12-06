@@ -28,7 +28,7 @@
   background-size: 100% 100%, 100% 100%, cover;
   background-position: center;
   background-color: var(--ph-screen-bottom);
-  color: var(--ui-text); font: 400 var(--ph-t-body)/1.45 var(--ui-font);
+  color: var(--ui-text); font: 400 16px/1.45 var(--ui-font-sans);
   -webkit-text-size-adjust: 100%;
 }
 .ph-live { isolation: isolate; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
@@ -41,7 +41,7 @@
   animation: ph-scene-out 1.2s ease-in-out forwards;
 }
 @keyframes ph-scene-out { to { opacity: 0; } }
-.ph-screen button { font-family: var(--ui-font); }
+.ph-screen button { font-family: var(--ui-font-sans); }
 .ph-screen [hidden], .ph-link[hidden] { display: none; }
 
 /* Glass. The element paints nothing itself: ::before is the luminous rim (a full shape), ::after
@@ -83,8 +83,8 @@
    opens the portrait full screen. */
 .ph-head .ph-portrait .portrait-image { object-position: top; }
 .ph-head[data-action] { cursor: pointer; }
-.ph-name { font: 500 var(--ph-t-title)/1.15 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 0 14px #f1d9a066, 0 1px 3px #000; overflow-wrap: anywhere; }
-.ph-subtitle { margin-top: 2px; font: italic var(--ph-t-small)/1.3 var(--ui-font); color: var(--ui-muted-warm); }
+.ph-name { font: 600 var(--ph-t-title)/1.15 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 0 14px #f1d9a066, 0 1px 3px #000; overflow-wrap: anywhere; }
+.ph-subtitle { margin-top: 2px; font: 400 var(--ph-t-small)/1.35 var(--ui-font-sans); color: var(--ui-muted-warm); }
 .ph-head-hp { grid-column: 1 / -1; }
 
 .ph-portrait, .ph-cast-portrait {
@@ -203,8 +203,8 @@
 .ph-button-wrap { display: flex; flex-direction: column; gap: 6px; }
 .ph-reason { margin: 0; font: italic var(--ph-t-small)/1.3 var(--ui-font); color: var(--ph-off-ink); text-align: center; }
 .ph-btn {
-  --ph-cut: 18px; display: block; width: 100%; min-height: 54px; padding: 10px 28px; border: 0;
-  color: var(--ui-text-strong); font: 400 19px/1.2 var(--ui-font); letter-spacing: .04em; text-align: center; text-shadow: 0 1px 3px #000; cursor: pointer;
+  --ph-cut: 18px; display: block; width: 100%; min-height: 50px; padding: 10px 24px; border: 0;
+  color: var(--ui-text-strong); font: 600 17px/1.2 var(--ui-font-sans); letter-spacing: .03em; text-align: center; text-shadow: 0 1px 3px #000; cursor: pointer;
   transition: transform .12s ease-out, filter .12s;
 }
 .ph-btn:active:not(:disabled) { transform: scale(.98); }
@@ -367,8 +367,8 @@
 /* Page blocks (phone_kit::page): creation, the look studio, the bag, clues, the map, the hero
    sheet, the notebook and battle mode. All of them live in the one scrolling body. */
 .ph-heading { text-align: center; }
-.ph-heading-title { margin: 0; font: 500 var(--ph-t-title)/1.15 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 0 14px #f1d9a066, 0 1px 3px #000; }
-.ph-heading-caption { margin: 4px 0 0; font: italic var(--ph-t-body)/1.4 var(--ui-font); color: var(--ui-muted-warm); }
+.ph-heading-title { margin: 0; font: 600 var(--ph-t-title)/1.15 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 0 14px #f1d9a066, 0 1px 3px #000; }
+.ph-heading-caption { margin: 6px 0 0; font: 400 14px/1.45 var(--ui-font-sans); color: var(--ui-muted-warm); }
 .ph-paragraph { margin: 0; font: var(--ph-t-body)/1.5 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 1px 3px #000; }
 .ph-button-row { display: flex; flex-direction: column; gap: 10px; }
 
@@ -399,14 +399,18 @@
 
 /* List rows: the review sheet, the hero sheet, the notebook, the trade. */
 .ph-rows { display: flex; flex-direction: column; gap: 10px; }
-.ph-row { --ph-cut: 10px; display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+.ph-row { --ph-cut: 10px; display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; }
 .ph-row-art { flex: 0 0 56px; height: 56px; border-radius: 8px; }
-.ph-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ph-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .ph-row-text .ph-pill { align-self: flex-start; margin-top: 4px; }
-.ph-row-label { font: 400 var(--ph-t-body)/1.25 var(--ui-font); color: var(--ui-text-strong); overflow-wrap: anywhere; }
-.ph-row-value { font: 500 var(--ph-t-body)/1.3 var(--ui-font); color: var(--ui-tone-narrator); }
-.ph-row-because { font: italic var(--ph-t-small)/1.35 var(--ui-font); color: var(--ui-muted-warm); }
-.ph-row .ph-btn-small { flex: 0 0 auto; min-height: 44px; padding: 8px 14px; font-size: 15px; }
+.ph-row-label { font: 600 16px/1.25 var(--ui-font-sans); color: var(--ui-text-strong); overflow-wrap: anywhere; }
+.ph-row-value { font: 500 15px/1.45 var(--ui-font-sans); font-variant-numeric: tabular-nums; color: var(--ui-tone-narrator); overflow-wrap: anywhere; }
+.ph-row-list { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+.ph-row-item { font: 400 14px/1.45 var(--ui-font-sans); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ph-row-item-key { font-weight: 600; color: var(--ui-text-strong); }
+.ph-row-item-val { font-weight: 500; color: var(--ui-tone-narrator); }
+.ph-row-because { font: 400 13px/1.4 var(--ui-font-sans); color: var(--ui-muted-warm); margin-top: 2px; }
+.ph-row .ph-btn-small { flex: 0 0 auto; align-self: center; min-height: 40px; padding: 6px 14px; font-size: 14px; }
 
 /* Chips, sliders, swatches and fields of the look studio. */
 .ph-chip-remove { width: 14px; height: 14px; margin-left: 8px; vertical-align: -2px; color: var(--ui-muted-warm); }
@@ -460,10 +464,11 @@
 
 /* Numbers: ability scores, the action economy, the hero sheet. */
 .ph-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.ph-stat { --ph-cut: 10px; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; padding: 12px 4px; text-align: center; }
-.ph-stat-value { font: 500 26px/1.1 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 0 12px #f1d9a066; font-variant-numeric: tabular-nums; }
-.ph-stat-label { max-width: 100%; font: 500 12px/1.2 var(--ui-font); letter-spacing: .02em; text-transform: uppercase; color: var(--ui-tone-narrator); overflow-wrap: anywhere; }
-.ph-stat-sub { font: italic 13px/1.2 var(--ui-font); color: var(--ui-muted-warm); }
+.ph-stats:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ph-stat { --ph-cut: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 0; padding: 12px 10px; text-align: center; }
+.ph-stat-value { font: 600 26px/1.1 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 0 12px #f1d9a066; font-variant-numeric: tabular-nums; }
+.ph-stat-label { max-width: 100%; font: 600 12px/1.25 var(--ui-font-sans); letter-spacing: .07em; text-transform: uppercase; color: var(--ui-tone-narrator); overflow-wrap: anywhere; }
+.ph-stat-sub { font: 400 12.5px/1.3 var(--ui-font-sans); color: var(--ui-muted-warm); }
 .ph-stat-spent { opacity: .55; }
 .ph-meter { display: flex; flex-direction: column; gap: 6px; }
 .ph-meter-label { font: italic var(--ph-t-small)/1.2 var(--ui-font); color: var(--ui-muted-warm); }
@@ -588,7 +593,10 @@
 .ph-join-face-mark { flex-basis: 52px; height: 52px; }
 .ph-join-face { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; object-position: top; }
 .ph-join-cards .ph-pill { flex: 0 0 auto; margin-left: auto; }
-.ph-join-dock { gap: 10px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); }
+.ph-join-dock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); }
+.ph-join-dock > * { grid-column: 1 / -1; }
+.ph-join-dock:has(> :nth-child(3):last-child) > :nth-child(2),
+.ph-join-dock:has(> :nth-child(3):last-child) > :nth-child(3) { grid-column: span 1; }
 .ph-join-dock:empty { display: none; }
 /* A seat that plays a character: what the table asks it, above its suggested lines. */
 .ph-seat-ask { display: flex; flex-direction: column; gap: 10px; }

@@ -786,6 +786,11 @@ mod text_only_tests {
             legacy_sheet: None,
             legacy_ready: None,
             last_played_ms: None,
+            account_id: None,
+            backstory: Default::default(),
+            base_backstory: Default::default(),
+            base_picks: Default::default(),
+            revision: 0,
         };
         // No portrait and no reference sheet (pictures off): the day's look is the hero in words.
         let (sheet, look) = hero_looks(&running.state, "hero-9", &hero)
