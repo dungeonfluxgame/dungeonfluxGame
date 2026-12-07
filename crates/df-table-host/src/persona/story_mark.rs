@@ -8,8 +8,12 @@
 //! The count of places is shown: a story's places are the ground its party walks, and the count
 //! says nothing of what happened, who did it or which clue goes with which.
 //!
+//! When the story ends (`story_narrate`'s epilogue) the mark comes down, and with it the clue
+//! board and the turn cue: [`close_story_screen`].
+//!
 //! Audit lines: `PERSONA story_mark places=.. at=.. way=..` and, when the screen refuses it,
-//! `PERSONA story_mark_refused status=..`; no story text reaches a log line.
+//! `PERSONA story_mark_refused status=..`; `PERSONA story_closed place=.. screen_cleared=..`; no
+//! story text reaches a log line.
 
 use df_playground::overlay::{Progress, StoryMark};
 use df_playground::scene::SceneChange;
@@ -64,4 +68,17 @@ pub(super) async fn show_story_mark(app: &AppState, story: &Story) {
             error.status.as_u16()
         )),
     }
+}
+
+/// The story has ended at `place`: its mark, the clue board and the turn cue come down from the
+/// shared screen, so nothing there says a story is under way or that anyone is asked.
+pub(super) async fn close_story_screen(app: &AppState, place: &str) {
+    let changes = vec![SceneChange::ClearStory {}, SceneChange::ClearClues {}];
+    let cleared = crate::playground::apply_scene_changes(app, changes)
+        .await
+        .is_ok();
+    crate::seat::routes::show_player_action_indicator(app, None).await;
+    app.record_line(format!(
+        "PERSONA story_closed place={place} screen_cleared={cleared}"
+    ));
 }

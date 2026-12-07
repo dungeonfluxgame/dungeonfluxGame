@@ -282,6 +282,7 @@ async fn an_identification_the_text_service_cannot_answer_fails_at_ask_with_its_
         executable: std::path::PathBuf::from("Z:/no/such/codex.exe"),
         work_root: work_root.path().to_path_buf(),
         model: None,
+        gate: crate::text::codex_text::CodexGate::new(1),
     };
     let recorder = std::sync::Arc::clone(&running.state);
     let text = crate::text::TextRuntime::new(

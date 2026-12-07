@@ -318,10 +318,12 @@ async fn find_or_design(
             }),
         };
         let facts = json!({"subject": request.subject, "known": known});
+        // No reading: the subject is taken as no known thing, and gets a sheet of its own.
         judge(route, &question, facts, |answer: &Value| {
             read_which(answer, &ids)
         })
         .await?
+        .flatten()
     };
     let kept = which
         .as_deref()

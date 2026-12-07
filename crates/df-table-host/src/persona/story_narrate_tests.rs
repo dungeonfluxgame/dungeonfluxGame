@@ -9,7 +9,9 @@ use super::story::{
     Story, StoryBeat, StoryCharacter, StoryEvidence, StoryItem, StoryNarration, StoryScene,
 };
 use super::story_clues::{Finding, Findings};
-use super::story_narrate::{Moment, NarrateRequest, known_and_hidden, read_narration};
+use super::story_narrate::{
+    Moment, NarrateRequest, Told, closing_facts, known_and_hidden, read_narration,
+};
 use super::story_way::{PlayPhase, StoryWay, WayStage};
 
 #[test]
@@ -87,6 +89,7 @@ fn story() -> Story {
             new: false,
             part: String::new(),
             role: String::new(),
+            look: String::new(),
             guidance: NarrativeGuidance::default(),
             secrets: vec![
                 serde_json::from_value(json!({"id": "debt", "text": "the keeper's secret"}))
@@ -118,6 +121,7 @@ fn story() -> Story {
             },
         ],
         struck: Vec::new(),
+        served: Vec::new(),
         revealable: None,
         findings: Findings::default(),
         phase: None,
@@ -154,6 +158,107 @@ fn found(mut story: Story, seen: &[&str], worked_out: &[&str]) -> Story {
 
 fn has(value: &Value, text: &str) -> bool {
     value.to_string().contains(text)
+}
+
+/// Live run 4: the arrival line at the first place said the hook again, nearly word for word,
+/// right after Start had read it aloud, and every later arrival restated it.
+#[test]
+fn an_arrival_is_told_the_hook_was_told_but_for_an_unseated_storys_first_place() {
+    let arrival = |place: &str| NarrateRequest {
+        place: place.to_owned(),
+        moment: Moment::Arrival,
+        ..request()
+    };
+    let just_read = |story: &Story, request: &NarrateRequest| {
+        known_and_hidden(story, request).0["known"]["hook_told"].clone()
+    };
+    let mut seated = story();
+    let mut hero = seated.characters[0].clone();
+    hero.id = crate::seat::scenario::persona_of(3);
+    hero.part = super::story_next::PLAYER.to_owned();
+    hero.secrets.clear();
+    seated.characters.push(hero);
+    assert!(seated.seated());
+
+    // Start read the hook to people seated: no arrival says it again, at any place.
+    assert_eq!(just_read(&seated, &arrival("vault")), true);
+    assert_eq!(just_read(&seated, &arrival("library")), true);
+    // A story nobody is seated at tells its hook at the first place, and only there.
+    assert_eq!(just_read(&story(), &arrival("vault")), false);
+    assert_eq!(just_read(&story(), &arrival("library")), true);
+    // The flag is the arrival's: no other moment sets the scene.
+    assert_eq!(just_read(&seated, &request()), false);
+}
+
+/// Live run 4: the party rang the bell against the river and was told a recap of its clues; the
+/// story then ended with no word of what became of anything.
+#[test]
+fn a_stand_and_an_epilogue_are_told_the_danger_and_the_truth_for_the_narrator_alone() {
+    let mut story = story();
+    story.beats[0].turns_on = "whether the seal is broken in time".to_owned();
+    story.characters[0].role = "keeper of the vault".to_owned();
+    story.characters[0].part = "witness".to_owned();
+    let vault = story.scenes[0].clone();
+    let stand = NarrateRequest {
+        moment: Moment::Stand,
+        told: Told {
+            deed: Some("I break the seal.".to_owned()),
+            outcome: Some("The roll came out: success.".to_owned()),
+            ..Told::default()
+        },
+        ..request()
+    };
+    let told = closing_facts(&story, &vault, &stand);
+    assert_eq!(told["danger"], "what lurks in the vault");
+    assert_eq!(
+        told["stand"],
+        json!({
+            "deed": "I break the seal.", "outcome": "The roll came out: success.",
+            "impossible": false
+        })
+    );
+    assert_eq!(
+        told["storyteller_only"],
+        json!({"truth": "the truth of it", "turns_on": ["whether the seal is broken in time"]})
+    );
+
+    let epilogue = NarrateRequest {
+        moment: Moment::Epilogue,
+        ..request()
+    };
+    let told = closing_facts(&story, &vault, &epilogue);
+    assert_eq!(told["danger_struck"], false);
+    assert_eq!(
+        told["people"],
+        json!([{"who": "keeper of the vault", "part": "witness"}]),
+        "the people of the story by their office, never by name"
+    );
+    assert!(!has(&told["people"], "Oda Venn"), "{told}");
+    assert_eq!(told["storyteller_only"]["truth"], "the truth of it");
+    assert_eq!(
+        told["storyteller_only"]["behind_it"]["why"],
+        "the motive of it"
+    );
+    assert!(Moment::Stand.closes() && Moment::Epilogue.closes());
+    assert!(!Moment::Stand.of_the_world() && !Moment::Found.closes());
+
+    // Once the danger has struck at the place the party has met it: it is known there, and
+    // nowhere else.
+    let known = |story: &Story, request: &NarrateRequest| {
+        known_and_hidden(story, request).0["known"]["danger_struck"].clone()
+    };
+    assert_eq!(known(&story, &request()), Value::Null);
+    story.struck.push("vault".to_owned());
+    assert_eq!(known(&story, &request()), "what lurks in the vault");
+    let elsewhere = NarrateRequest {
+        place: "library".to_owned(),
+        ..request()
+    };
+    assert_eq!(known(&story, &elsewhere), Value::Null);
+    assert_eq!(
+        closing_facts(&story, &vault, &epilogue)["danger_struck"],
+        true
+    );
 }
 
 #[test]

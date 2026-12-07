@@ -27,6 +27,11 @@
 //! emergency plate of the scene is made with). The `frame_judged` line says which
 //! (`reason=line|schedule|focus|declared`).
 //!
+//! A judgement of the lines that could start no frame asks no model: at a gate of 100 no change
+//! passes the gate, so a line starts a frame only as a new inspection, and with nothing offered
+//! to look at (or no `inspect_shot`) it cannot. The answer is then "nothing changed", after one
+//! `PERSONA frame_not_judged reason=line gate=100 offered=<n> cause=cannot_start` line.
+//!
 //! The judge also names the items the next picture shows on the people in it (`items_in_view`,
 //! each its owner and its id, checked in code against what the owner holds),
 //! most noticeable first, so a room frame attaches those items' reference sheets in that order.
@@ -1361,6 +1366,42 @@ async fn judge(
             shot_look: config.show.declare_framing.clone(),
             gate_percent,
             triggered: true,
+            inspecting: None,
+            inspection: false,
+            edit_rule: config.edit_rule,
+            show: config.show,
+            ask: request.ask.clone(),
+            items_in_view: Vec::new(),
+            pieces_shown: None,
+        });
+    }
+    // No change passes a gate of 100, so the lines start a frame only as a new inspection; with
+    // nothing to inspect the judgement could start none, and no model is asked for it.
+    let cannot_start = request.ask == (FrameAsk::Line {})
+        && request.count.is_none()
+        && gate_percent == 100
+        && (items.is_empty() || inspect_shot.is_none());
+    // The settings hold a shot besides the inspection's (`FrameConfig::validate`).
+    let stays = config
+        .judged_shots()
+        .next()
+        .filter(|_| cannot_start)
+        .map(|shot| (shot.id.clone(), shot.look.clone()));
+    if let Some((shot, shot_look)) = stays {
+        routes.app.record_line(format!(
+            "PERSONA frame_not_judged reason=line gate={gate_percent} offered={} \
+             cause=cannot_start",
+            items.len()
+        ));
+        return Ok(FrameJudgement {
+            changed_percent: 0,
+            since_percent: request.peak_percent.min(100),
+            changes: Vec::new(),
+            next_picture: request.picture.trim().to_owned(),
+            shot,
+            shot_look,
+            gate_percent,
+            triggered: false,
             inspecting: None,
             inspection: false,
             edit_rule: config.edit_rule,

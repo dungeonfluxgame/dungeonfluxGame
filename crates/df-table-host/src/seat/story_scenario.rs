@@ -8,7 +8,8 @@
 //! story: the shipped sampler, a rolled plot or the host's own): `@flow <first place>`, the frame
 //! watch's options, and for every place its plate's name, what its pictures show and where
 //! everyone is (`@place`, `@place_scene`, `@place_situation`), then one `@story_cast <id> | <name>
-//! | <role>` line for every character that is no player. The runner plays it as the
+//! | <role>[ | <look>]` line for every character that is no player (the look when the story's
+//! author gave one, `StoryCharacter::look`). The runner plays it as the
 //! storyteller's flow from the phones (`play_story` in `development/market-thread.sh`).
 //!
 //! A place's plate is named `<key>-<place>.png`, where the key is made of the plot and the
@@ -17,7 +18,9 @@
 //! library does not hold.
 //!
 //! One line: `SCENARIO story places= characters= players= beats=` (counts and the file, never
-//! story text). A story that cannot be read or has no place is the cause key `no_story`.
+//! story text), and `SCENARIO story_players_removed count= ids=` when the plot had written a
+//! player of its own, who leaves at Start. A story that cannot be read or has no place is the
+//! cause key `no_story`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -70,6 +73,10 @@ pub(crate) fn plates_key(story: &Story, heroes: &[StoryHero]) -> String {
     }
     for character in &story.characters {
         hasher.update(format!("\ncharacter {} {}", character.id, character.role).as_bytes());
+        // Told a look, a character is drawn another way: plates made without it are not theirs.
+        if !character.look.is_empty() {
+            hasher.update(format!("\nlook {}", character.look).as_bytes());
+        }
     }
     for hero in heroes {
         hasher.update(format!("\nhero {} {}", hero.persona, hero.look_key).as_bytes());
@@ -94,6 +101,10 @@ pub(crate) fn beats_of(story: &Story, plates: &str) -> Option<String> {
         format!("@flow {}", first.id),
         format!("@frames frames={plates}"),
         "@frames every=60".to_owned(),
+        // One scheduled plate at a time, a slot apart, and no plate cued by a line (`gate=100`):
+        // a close-up of a found clue still paints beside it.
+        "@frames parallel=1".to_owned(),
+        "@frames gate=100".to_owned(),
         "@frames insert_hold=20".to_owned(),
     ];
     for scene in &story.scenes {
@@ -109,8 +120,14 @@ pub(crate) fn beats_of(story: &Story, plates: &str) -> Option<String> {
         if character.is_player() {
             continue;
         }
+        // The look the author gave them comes last, when they gave one: the runner's plates
+        // describe them by it, ahead of who they are.
+        let look = Some(one_field(&character.look))
+            .filter(|look| !look.is_empty())
+            .map(|look| format!(" | {look}"))
+            .unwrap_or_default();
         lines.push(format!(
-            "@story_cast {} | {} | {}",
+            "@story_cast {} | {} | {}{look}",
             character.id,
             one_field(&character.name),
             one_field(&character.role)
@@ -138,18 +155,31 @@ pub(crate) async fn write(
                 .map(|hero| (hero.persona.clone(), hero.name.clone()))
                 .collect();
             let seated = |id: &str| hero_of_persona(id).is_some();
-            let story = seat_heroes(&story, &players, seated).map_err(|_| NO_STORY)?;
+            let (story, removed) = seat_heroes(&story, &players, seated).map_err(|_| NO_STORY)?;
             let text = beats_of(&story, &plates_key(&story, &heroes)).ok_or(NO_STORY)?;
             let io = |error: std::io::Error| IoCause::from_kind(error.kind()).key();
             std::fs::create_dir_all(SCENARIO_DIRECTORY).map_err(io)?;
             std::fs::write(&file, text).map_err(io)?;
-            Ok((story.scenes.len(), story.characters.len(), players.len()))
+            Ok((
+                story.scenes.len(),
+                story.characters.len(),
+                players.len(),
+                removed,
+            ))
         },
         IoCause::Other.key(),
     )
     .await;
     match written {
-        Ok((places, characters, players)) => {
+        Ok((places, characters, players, removed)) => {
+            // A player the plot wrote is no player of a seated table: it left the story.
+            if !removed.is_empty() {
+                app.record_line(format!(
+                    "SCENARIO story_players_removed count={} ids={}",
+                    removed.len(),
+                    removed.join(",")
+                ));
+            }
             app.record_line(format!(
                 "SCENARIO story places={places} characters={characters} players={players} \
                  beats={}",
@@ -211,6 +241,8 @@ mod tests {
                 "@flow square",
                 "@frames frames=story-ab12cd34",
                 "@frames every=60",
+                "@frames parallel=1",
+                "@frames gate=100",
                 "@frames insert_hold=20",
                 "@place square story-ab12cd34-square.png",
                 "@place_scene square The market square at noon.",
@@ -226,6 +258,28 @@ mod tests {
             beats
                 .lines()
                 .all(|line| line.is_empty() || line.starts_with('@') || line.starts_with('#'))
+        );
+    }
+
+    /// The runner's plate prompt says who is at a place by the fourth field of their
+    /// `@story_cast` line when there is one (`One of the people there: <look>`), and the same
+    /// words find them in the picture.
+    #[test]
+    fn a_character_given_a_look_carries_it_to_the_plates_and_into_their_key() {
+        let mut told = story();
+        let reeve = told
+            .characters
+            .iter_mut()
+            .find(|character| character.id == "reeve")
+            .expect("the reeve");
+        reeve.look = "A tall man | near sixty.".to_owned();
+        let beats = beats_of(&told, "story-ab12cd34").expect("the story has places");
+        let cast = "@story_cast reeve | Oswin / Harrow | The town reeve | A tall man / near sixty.";
+        assert!(beats.lines().any(|line| line == cast), "{beats}");
+        assert_ne!(
+            plates_key(&told, &[hero("aa")]),
+            plates_key(&story(), &[hero("aa")]),
+            "plates made before the look are not kept"
         );
     }
 
@@ -270,5 +324,16 @@ mod tests {
         assert_eq!(count("@place_scene "), story.scenes.len());
         assert_eq!(count("@place_situation "), story.scenes.len());
         assert_eq!(count("@story_cast "), story.characters.len());
+        // Everyone of the sampler has a look, which the plates draw them by.
+        let looks = beats
+            .lines()
+            .filter(|line| line.starts_with("@story_cast ") && line.matches(" | ").count() == 3)
+            .count();
+        assert_eq!(looks, story.characters.len());
+        let elf = beats
+            .lines()
+            .find(|line| line.starts_with("@story_cast elf "))
+            .expect("the mapmaker");
+        assert!(elf.ends_with("a leather map case on a strap."), "{elf}");
     }
 }

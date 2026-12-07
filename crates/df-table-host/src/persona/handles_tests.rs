@@ -176,6 +176,29 @@ fn a_handle_is_put_as_a_look_only_as_a_whole_token() {
     );
 }
 
+/// Live run 4: the accused was `person-1` and the seat's hero `person-11`, and goals were
+/// written to the one as if to the other.
+#[test]
+fn among_ten_or_more_no_storyteller_handle_is_the_start_of_another() {
+    let few = Handles::author(["warrior", "harbour_merchant"]);
+    assert_eq!(few.shown("harbour_merchant"), "person-2");
+    let ids: Vec<String> = (1..=11).map(|n| format!("c{n}")).collect();
+    let handles = Handles::author(ids.iter().map(String::as_str));
+    assert_eq!(handles.shown("c1"), "person-01");
+    assert_eq!(handles.shown("c11"), "person-11");
+    let shown: Vec<String> = ids.iter().map(|id| handles.shown(id)).collect();
+    for (at, handle) in shown.iter().enumerate() {
+        let others = shown.iter().enumerate().filter(|(other, _)| *other != at);
+        for (_, other) in others {
+            assert!(
+                !other.starts_with(handle.as_str()),
+                "{handle} starts {other}"
+            );
+        }
+    }
+    assert_eq!(handles.id_of("person-01").as_deref(), Some("c1"));
+}
+
 #[test]
 fn a_handle_is_carried_only_as_a_whole_token() {
     let handles = Handles::author(["warrior", "harbour_merchant"]);

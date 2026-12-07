@@ -9,6 +9,7 @@ use df_playground::look::wire::{BodyRegion, DetailKind, LookDetail, LookDraft};
 
 use super::declare::{DeclaredAction, declared_scene};
 use super::hero_look::{hero_look, hero_looks};
+use super::story::{Story, story_path, write_story};
 use crate::look::catalog::built_in_studio;
 use crate::movement::brief::LookSheets;
 use crate::seat::book::Holder;
@@ -40,6 +41,48 @@ async fn hero_with_an_aura() -> (Running, String) {
         card.id
     };
     (running, crate::creation::rules::sheet_id(hero))
+}
+
+/// People must look the same in every picture: someone of the stored story whose author gave
+/// them a look is drawn by it, ahead of their job (the frame watch asks this route).
+#[tokio::test]
+async fn someone_of_the_stored_story_is_drawn_by_the_look_its_author_gave_them() {
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let look = "A heavyset bald man in his fifties with a short grey beard.";
+    let story: Story = serde_json::from_value(serde_json::json!({
+        "title": "The Seal", "hook": "h", "truth": "t", "culprit": "rival", "motive": "m",
+        "scenes": [], "evidence": [], "beats": [],
+        "characters": [
+            {"id": "innkeeper", "name": "Aldric", "new": false, "part": "witness", "role": "r",
+             "look": look, "guidance": {}, "secrets": []},
+            {"id": "wizard", "name": "W", "new": false, "part": "ally", "role": "r",
+             "guidance": {}, "secrets": []}
+        ]
+    }))
+    .unwrap();
+    running.write_asset("persona/story.json", "{}");
+    write_story(&story_path(state), &story).unwrap();
+
+    let asked = ["innkeeper".to_owned(), "wizard".to_owned()];
+    let looks = hero_looks(state, &asked).await;
+
+    assert_eq!(looks.get("innkeeper").map(String::as_str), Some(look));
+    assert_eq!(looks.get("wizard"), None, "no look given: their job stands");
+    let logged: Vec<String> = state
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|line| line.text)
+        .filter(|text| text.starts_with("PERSONA story_look "))
+        .collect();
+    assert_eq!(
+        logged,
+        [format!(
+            "PERSONA story_look id=innkeeper chars={}",
+            look.len()
+        )]
+    );
 }
 
 #[tokio::test]

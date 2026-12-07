@@ -590,6 +590,19 @@ impl SeatTalk {
         });
     }
 
+    /// A new adventure starts for `seats`: the lines the table heard in the last one and the
+    /// word each of those seats was left with are forgotten, so their Story pages start clean
+    /// (the lines' ids keep counting, so a phone never takes a new line for an old one). How
+    /// many lines were forgotten.
+    pub(crate) fn start_story_clean(&mut self, seats: &[u64]) -> usize {
+        let forgotten = self.heard.len();
+        self.heard.clear();
+        for seat in seats {
+            self.notices.remove(seat);
+        }
+        forgotten
+    }
+
     /// The lines heard, oldest first, as the seat whose character is `persona` reads them.
     pub(crate) fn story_lines(&self, persona: &str) -> Vec<StoryLine> {
         self.heard
@@ -601,5 +614,33 @@ impl SeatTalk {
                 text: heard.text.clone(),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SeatTalk;
+
+    /// Live run 4b: the last story's closing word stood on the phone's Story page into the next
+    /// adventure.
+    #[test]
+    fn a_new_adventure_forgets_the_lines_heard_and_its_seats_notices() {
+        let mut talk = SeatTalk::default();
+        talk.hear(None, "The bell is gone from its tower.");
+        talk.hear(Some("hero-3"), "I look around.");
+        talk.note(1, "The story has come to its end.");
+        talk.note(2, "A word for another seat.");
+
+        assert_eq!(talk.start_story_clean(&[1]), 2);
+
+        assert!(talk.story_lines("hero-3").is_empty());
+        assert_eq!(talk.notice_of(1), None);
+        assert_eq!(
+            talk.notice_of(2).as_deref(),
+            Some("A word for another seat.")
+        );
+        // A line of the new adventure is never taken for one of the last.
+        talk.hear(None, "A ledger lies under the cliff.");
+        assert_eq!(talk.story_lines("hero-3")[0].id, 3);
     }
 }

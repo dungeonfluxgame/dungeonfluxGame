@@ -13,9 +13,9 @@ use super::request::{GivenGuidance, PersonaReply, PersonaStored};
 use super::routes::path;
 use super::storage::{guidance_file_name, persona_id, read_backfills, read_persona, write_persona};
 use super::story::{
-    Story, StoryError, StoryRequest, StoryRoutes, apply_story, parse_moves, parse_story,
-    plot_story, read_names, read_story, seat_heroes, stored_story, story_path, with_ids,
-    with_scene_moves, write_story,
+    MAXIMUM_OFFERED_OTHERS, Story, StoryError, StoryRequest, StoryRoutes, apply_story,
+    note_story_made, offered_others, parse_moves, parse_story, plot_story, read_names, read_story,
+    seat_heroes, stored_story, story_path, story_schema, with_ids, with_scene_moves, write_story,
 };
 use crate::dev_client::{post_json, reply_value};
 use crate::speech::fixtures::FakePort;
@@ -97,6 +97,31 @@ fn answer() -> Value {
             ]}
         ]
     })
+}
+
+/// People must look the same in every picture: a character's look is the author's one sentence,
+/// read when given, empty when left out and refused when it is no text; the plot writer is
+/// asked for one of every character.
+#[test]
+fn a_characters_look_is_read_when_given_and_asked_of_the_plot_writer() {
+    let cast = ["warrior".to_owned()];
+    let mut given = answer();
+    given["characters"][1]["look"] = json!(" A stout man in a fur-trimmed coat. ");
+    let story = parse_story(&given, (&cast, &[]), &scenes()).unwrap();
+    assert_eq!(story.characters[0].look, "");
+    assert_eq!(story.look_of("warrior"), None);
+    assert_eq!(
+        story.look_of("harbour_merchant"),
+        Some("A stout man in a fur-trimmed coat.")
+    );
+    for no_text in [json!(7), json!("  ")] {
+        given["characters"][1]["look"] = no_text;
+        assert!(parse_story(&given, (&cast, &[]), &scenes()).is_err());
+    }
+    let character = &story_schema(&scenes(), false)["properties"]["characters"]["items"];
+    assert_eq!(character["properties"]["look"]["type"], json!("string"));
+    let required = character["required"].as_array().unwrap();
+    assert!(required.contains(&json!("look")), "{required:?}");
 }
 
 #[test]
@@ -645,6 +670,7 @@ async fn a_players_hero_persona_is_not_offered_to_the_storyteller_as_townsfolk()
         premise: "The town seal is stolen from the counting house.".to_owned(),
         cast: Vec::new(),
         scenes: scenes(),
+        seated: false,
         model: None,
     };
     // The scripted model has no answer, so the plot fails; the question it was asked stands.
@@ -658,6 +684,53 @@ async fn a_players_hero_persona_is_not_offered_to_the_storyteller_as_townsfolk()
         .collect();
     assert!(offered.contains(&"rival_scholar"), "{others}");
     assert!(!offered.contains(&"hero-3"), "{others}");
+    // An id in use that is not offered is still told, so no new character takes it.
+    assert_eq!(host.facts_of(0)["taken_ids"], json!(["hero-3"]));
+}
+
+/// Live run 4b: a rolled plot was cast with the reeve, the captain, the judge and the factor
+/// written for the sampler story.
+#[test]
+fn a_persona_made_for_a_storys_new_character_is_not_offered_to_another_plot() {
+    let mut story = framer_plot();
+    let mut hero = story.characters[0].clone();
+    hero.id = crate::seat::scenario::persona_of(3);
+    hero.part = super::story_next::PLAYER.to_owned();
+    story.characters.push(hero);
+    let mut townsman = story.characters[0].clone();
+    townsman.id = "innkeeper".to_owned();
+    townsman.new = false;
+    story.characters.push(townsman);
+
+    // Only the story's own new people are noted, under its title, and only once.
+    let mut made = std::collections::BTreeMap::new();
+    assert_eq!(note_story_made(&mut made, &story), 1);
+    assert_eq!(
+        made.get("rival_scholar").map(String::as_str),
+        Some("The Vault")
+    );
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(note_story_made(&mut made, &story), 0);
+
+    let stored: Vec<String> = ["hero-3", "innkeeper", "rival_scholar", "wizard"]
+        .map(str::to_owned)
+        .to_vec();
+    assert_eq!(
+        offered_others(&stored, &made, ""),
+        ["innkeeper", "wizard"],
+        "neither a seat's hero nor the vault story's own scholar"
+    );
+
+    // At most a handful are offered, and not the same few for every premise.
+    let many: Vec<String> = (0..10).map(|n| format!("townsman_{n}")).collect();
+    let none = std::collections::BTreeMap::new();
+    let first = offered_others(&many, &none, "");
+    let other = offered_others(&many, &none, "four");
+    assert_eq!(first.len(), MAXIMUM_OFFERED_OTHERS);
+    assert_eq!(first[0], "townsman_0");
+    assert_eq!(other.len(), MAXIMUM_OFFERED_OTHERS);
+    assert_eq!(other[0], "townsman_4");
+    assert!(offered_others(&[], &none, "a premise").is_empty());
 }
 
 #[test]
@@ -671,7 +744,8 @@ fn seating_the_heroes_makes_them_the_storys_players_and_clears_an_earlier_day() 
     write_story(&path, &plot).unwrap();
     let seated = |id: &str| crate::seat::scenario::hero_of_persona(id).is_some();
     let heroes = [("hero-3".to_owned(), "Kaelen".to_owned())];
-    let first = seat_heroes(&path, &heroes, seated).unwrap();
+    let (first, removed) = seat_heroes(&path, &heroes, seated).unwrap();
+    assert!(removed.is_empty(), "the plot wrote no player: {removed:?}");
     assert_eq!(first.characters.len(), plot.characters.len() + 1);
     assert!(first.phase.is_none(), "an earlier day's play is cleared");
     let hero = first.characters.last().unwrap();
@@ -690,6 +764,43 @@ fn seating_the_heroes_makes_them_the_storys_players_and_clears_an_earlier_day() 
         .map(|character| character.id.as_str())
         .collect();
     assert_eq!(players, ["hero-7"]);
+    // Rolled story 1: the plot wrote a player of its own (`player_hero`, with no persona), and
+    // every move of the day was refused. At a seated table the players are the seated heroes:
+    // a plotted player leaves with whatever names them, and the plot writer is asked for none.
+    let mut rolled = kept.clone();
+    let mut written = rolled.characters[0].clone();
+    written.id = "player_hero".to_owned();
+    written.part = "player".to_owned();
+    rolled.characters.push(written);
+    let known = json!({"id": "debt", "text": "a debt", "known_by": ["player_hero"]});
+    rolled.characters[0]
+        .secrets
+        .push(serde_json::from_value(known).unwrap());
+    for beat in &mut rolled.beats {
+        beat.leads = "player_hero".to_owned();
+    }
+    write_story(&path, &rolled).unwrap();
+    let (cleared, removed) = seat_heroes(&path, &heroes, seated).unwrap();
+    assert_eq!(removed, ["player_hero"]);
+    let players: Vec<&str> = cleared
+        .characters
+        .iter()
+        .filter(|character| character.part == "player")
+        .map(|character| character.id.as_str())
+        .collect();
+    assert_eq!(players, ["hero-7"]);
+    let names_them = serde_json::to_string(&cleared).unwrap();
+    assert!(!names_them.contains("player_hero"), "{names_them}");
+    let parts = story_schema(&scenes(), true)["properties"]["characters"]["items"]["properties"]
+        ["part"]["enum"]
+        .clone();
+    assert!(!parts.as_array().unwrap().contains(&json!("player")));
+    assert!(
+        story_schema(&scenes(), false)
+            .to_string()
+            .contains("player"),
+        "a story with no seats may still be given a player"
+    );
     // A hero that is already one of the story's own characters is refused, never doubled.
     let taken = [(plot.characters[0].id.clone(), "Twice".to_owned())];
     assert!(seat_heroes(&path, &taken, seated).is_err());

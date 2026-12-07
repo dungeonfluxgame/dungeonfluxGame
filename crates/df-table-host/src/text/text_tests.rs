@@ -309,23 +309,251 @@ async fn a_codex_backend_with_no_executable_is_unconfigured_and_sends_nothing() 
         executable: std::path::PathBuf::from("Z:/no/such/codex.exe"),
         work_root: work_root.path().to_path_buf(),
         model: None,
+        gate: super::codex_text::CodexGate::new(1),
     };
     let missing = super::codex_text::CodexTextBackend::new(Some(route), record);
     assert_eq!(
         missing.complete(&request()).await.outcome,
         TextOutcome::Unavailable(UnavailableReason::Configuration)
     );
-    // The spawn failure is recorded by its closed error kind, never a Debug form, and the
-    // attempt's folder is removed.
+    // The run passed the gate; the spawn failure is recorded by its closed error kind, never a
+    // Debug form, and the attempt's folder is removed.
     let lines = lines.lock().unwrap();
-    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
-        lines[0].starts_with("TEXT codex_step step=spawn outcome=failed duration_ms=")
-            && lines[0].ends_with(" error_kind=not_found"),
+        lines[0].starts_with("TEXT gated purpose=character_identity ")
+            && lines[0].ends_with(" limit=1 outcome=entered"),
         "{lines:?}"
     );
-    assert!(!lines[0].contains("NotFound"), "{lines:?}");
+    assert!(
+        lines[1].starts_with("TEXT codex_step step=spawn outcome=failed duration_ms=")
+            && lines[1].ends_with(" error_kind=not_found"),
+        "{lines:?}"
+    );
+    assert!(!lines[1].contains("NotFound"), "{lines:?}");
     assert_eq!(std::fs::read_dir(work_root.path()).unwrap().count(), 0);
+}
+
+/// Requests held at a Codex gate by a run that ends only when the test lets it: how many run
+/// now, the most that ran at once, the deadline each run was given, and the gate's lines.
+struct HeldRuns {
+    gate: super::codex_text::CodexGate,
+    running: Arc<std::sync::atomic::AtomicUsize>,
+    most: Arc<std::sync::atomic::AtomicUsize>,
+    given: Arc<Mutex<Vec<Duration>>>,
+    /// The operations whose runs started, in the order they did.
+    ran: Arc<Mutex<Vec<&'static str>>>,
+    lines: Arc<Mutex<Vec<String>>>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl HeldRuns {
+    fn new(limit: usize) -> Self {
+        Self {
+            gate: super::codex_text::CodexGate::new(limit),
+            running: Arc::default(),
+            most: Arc::default(),
+            given: Arc::default(),
+            ran: Arc::default(),
+            lines: Arc::default(),
+            release: Arc::new(tokio::sync::Semaphore::new(0)),
+        }
+    }
+
+    /// One request the player waits on through the gate, as its own task.
+    fn ask(&self) -> tokio::task::JoinHandle<TextOutcome> {
+        self.ask_as("say:1")
+    }
+
+    /// One request of the operation `operation` through the gate, as its own task; it notes
+    /// `operation` in `ran` when its run starts.
+    fn ask_as(&self, operation: &'static str) -> tokio::task::JoinHandle<TextOutcome> {
+        use std::sync::atomic::Ordering;
+        let ran = Arc::clone(&self.ran);
+        let gate = self.gate.clone();
+        let (running, most) = (Arc::clone(&self.running), Arc::clone(&self.most));
+        let (given, lines) = (Arc::clone(&self.given), Arc::clone(&self.lines));
+        let release = Arc::clone(&self.release);
+        tokio::spawn(async move {
+            let record = move |line: String| lines.lock().unwrap().push(line);
+            let run = |deadline: Duration| async move {
+                ran.lock().unwrap().push(operation);
+                given.lock().unwrap().push(deadline);
+                most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                release.acquire().await.unwrap().forget();
+                running.fetch_sub(1, Ordering::SeqCst);
+                TextOutcome::Invalid.into()
+            };
+            let class = super::codex_text::GateClass::of_operation(operation);
+            let asked = request();
+            let passed = super::codex_text::gated(&gate, &asked, &record, run);
+            super::codex_text::in_class(class, passed).await.outcome
+        })
+    }
+
+    fn running(&self) -> usize {
+        self.running.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// What each `TEXT gated` line says after the request's labels.
+    fn waits(&self) -> Vec<String> {
+        let labels = "TEXT gated purpose=character_identity profile=responses:gpt-6-luna \
+                      output=character_matches ";
+        let lines = self.lines.lock().unwrap();
+        lines
+            .iter()
+            .map(|line| line.strip_prefix(labels).unwrap_or(line).to_owned())
+            .collect()
+    }
+}
+
+// The clock is paused: a sleep ends only once every task is waiting, so what the test sees after
+// it is settled, and the waits are exact.
+#[tokio::test(start_paused = true)]
+async fn codex_runs_pass_the_gate_one_at_a_time_by_default_and_two_at_a_time_at_two() {
+    use super::codex_text::{PARALLEL_RUNS_VARIABLE, parallel_runs};
+    assert_eq!(PARALLEL_RUNS_VARIABLE, "DF_TEXT_CODEX_PARALLEL");
+    assert_eq!(parallel_runs(None), 1);
+    assert_eq!(parallel_runs(Some("2")), 2);
+    assert_eq!(parallel_runs(Some("0")), 1);
+    assert_eq!(parallel_runs(Some("many")), 1);
+
+    let one = HeldRuns::new(parallel_runs(None));
+    let (first, second) = (one.ask(), one.ask());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(one.running(), 1, "the second waits while the first runs");
+    assert_eq!(
+        one.waits(),
+        ["class=player waited_ms=0 limit=1 outcome=entered"]
+    );
+    one.release.add_permits(1);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(one.running(), 1, "the second runs once the first ended");
+    one.release.add_permits(1);
+    assert_eq!(first.await.unwrap(), TextOutcome::Invalid);
+    assert_eq!(second.await.unwrap(), TextOutcome::Invalid);
+    assert_eq!(one.most.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        one.waits(),
+        [
+            "class=player waited_ms=0 limit=1 outcome=entered",
+            "class=player waited_ms=5000 limit=1 outcome=entered"
+        ]
+    );
+    // The second run gets what its wait left of the request's 30 seconds.
+    assert_eq!(
+        *one.given.lock().unwrap(),
+        [Duration::from_secs(30), Duration::from_secs(25)]
+    );
+
+    let two = HeldRuns::new(parallel_runs(Some("2")));
+    let (first, second, third) = (two.ask(), two.ask(), two.ask());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(two.running(), 2, "two run side by side and the third waits");
+    two.release.add_permits(3);
+    for asked in [first, second, third] {
+        assert_eq!(asked.await.unwrap(), TextOutcome::Invalid);
+    }
+    assert_eq!(two.most.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(
+        two.waits(),
+        [
+            "class=player waited_ms=0 limit=2 outcome=entered",
+            "class=player waited_ms=0 limit=2 outcome=entered",
+            "class=player waited_ms=5000 limit=2 outcome=entered"
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_codex_request_that_waits_past_its_deadline_or_is_dropped_never_runs_or_keeps_a_place() {
+    let held = HeldRuns::new(1);
+    let first = held.ask();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The second is dropped while it waits; the third waits out its 30 seconds.
+    let (second, third) = (held.ask(), held.ask());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    second.abort();
+    assert_eq!(third.await.unwrap(), TextOutcome::Deadline);
+    assert_eq!(held.running(), 1);
+    assert_eq!(
+        held.waits(),
+        [
+            "class=player waited_ms=0 limit=1 outcome=entered",
+            "class=player waited_ms=30000 limit=1 outcome=deadline"
+        ]
+    );
+    // Neither took a place: the next request runs as soon as the first ends.
+    held.release.add_permits(2);
+    assert_eq!(first.await.unwrap(), TextOutcome::Invalid);
+    assert_eq!(held.ask().await.unwrap(), TextOutcome::Invalid);
+    assert_eq!(held.most.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(held.given.lock().unwrap().len(), 2, "only two requests ran");
+    assert_eq!(
+        held.waits().last().map(String::as_str),
+        Some("class=player waited_ms=0 limit=1 outcome=entered")
+    );
+}
+
+/// Live run 5: the first ask of a story waited 409 s behind 24 persona backfills, four item
+/// sheets and the frame judge, all ahead of the story's own calls at the one-at-a-time gate.
+#[tokio::test(start_paused = true)]
+async fn a_run_the_player_waits_on_passes_the_gate_before_waiting_background_runs() {
+    use super::codex_text::{BACKGROUND_OPERATIONS, GateClass};
+    for background in BACKGROUND_OPERATIONS {
+        let operation = format!("{background}:7");
+        assert_eq!(GateClass::of_operation(&operation), GateClass::Background);
+    }
+    assert_eq!(
+        GateClass::of_operation("identify:0123abcd"),
+        GateClass::Background
+    );
+    for players in ["story_next:3", "say:85", "story_names:4", "coverage:2", "x"] {
+        assert_eq!(GateClass::of_operation(players), GateClass::Player);
+    }
+
+    let held = HeldRuns::new(1);
+    // A backfill is under way; two more, an item sheet and then two of the story's own calls
+    // come to the gate, in that order.
+    let mut asked = vec![held.ask_as("backfill:1")];
+    for operation in [
+        "backfill:2",
+        "story_item:3",
+        "story_next:4",
+        "backfill:5",
+        "story_names:6",
+    ] {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        asked.push(held.ask_as(operation));
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(held.running(), 1, "the run under way is never cut short");
+    held.release.add_permits(asked.len());
+    for asked in asked {
+        assert_eq!(asked.await.unwrap(), TextOutcome::Invalid);
+    }
+    assert_eq!(held.most.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // The player's calls first, in the order they asked; then the background, in theirs.
+    assert_eq!(
+        *held.ran.lock().unwrap(),
+        [
+            "backfill:1",
+            "story_next:4",
+            "story_names:6",
+            "backfill:2",
+            "story_item:3",
+            "backfill:5"
+        ]
+    );
+    let waits = held.waits();
+    assert_eq!(
+        waits[0],
+        "class=background waited_ms=0 limit=1 outcome=entered"
+    );
+    assert_eq!(
+        waits[1],
+        "class=player waited_ms=3000 limit=1 outcome=entered"
+    );
 }
 
 #[test]
@@ -597,6 +825,7 @@ fn a_route_for_a_model_is_built_once_and_a_codex_route_names_the_model_in_its_pr
         executable: std::path::PathBuf::from("codex.exe"),
         work_root: std::path::PathBuf::from("work"),
         model: None,
+        gate: super::codex_text::CodexGate::new(1),
     };
     let codex = TextRuntime::new(
         BackendChoice::Codex(Some(codex_route)),

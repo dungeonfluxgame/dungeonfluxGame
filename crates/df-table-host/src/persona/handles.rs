@@ -112,12 +112,20 @@ impl Handles {
     }
 
     /// What the storyteller calls each of `ids`, in order: everyone by a handle, since an id may
-    /// carry a name or a hidden part (`bought_guard`) the prose it writes must never echo.
+    /// carry a name or a hidden part (`bought_guard`) the prose it writes must never echo. With
+    /// ten or more, every number is written as wide as the last (`person-01` .. `person-11`), so
+    /// no handle is the start of another (live run 4: with the accused `person-1` and the seat's
+    /// hero `person-11`, goals were written to the one as if to the other).
     pub(super) fn author<'a>(ids: impl IntoIterator<Item = &'a str>) -> Self {
+        let ids: Vec<&str> = ids.into_iter().collect();
+        let width = ids.len().to_string().len();
         let shown = ids
-            .into_iter()
+            .iter()
             .enumerate()
-            .map(|(index, id)| (id.to_owned(), format!("{HANDLE_PREFIX}{}", index + 1)))
+            .map(|(index, id)| {
+                let number = index + 1;
+                ((*id).to_owned(), format!("{HANDLE_PREFIX}{number:0width$}"))
+            })
             .collect();
         Self {
             own: String::new(),

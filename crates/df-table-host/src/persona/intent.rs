@@ -104,13 +104,15 @@ impl IntentKind {
     }
 }
 
-/// Where the distance of a move toward something came from: the place design, or the judge for a
-/// target the design gave none (a direction, a person of the opening plate).
+/// Where the distance of a move toward something came from: the place design, the judge for a
+/// target the design gave none (a direction, a person of the opening plate), or neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DistanceSource {
     Design,
     Judge,
+    /// Nobody gave one (the move is toward something out of sight): the farthest is taken.
+    Assumed,
 }
 
 impl DistanceSource {
@@ -118,6 +120,7 @@ impl DistanceSource {
         match self {
             Self::Design => "design",
             Self::Judge => "judge",
+            Self::Assumed => "assumed",
         }
     }
 }
@@ -583,7 +586,9 @@ const INSTRUCTION: &str = concat!(
     "whose sells is true. A line to a seller that is about anything but wares, prices or payment ",
     "(asking her name, the way to the inn, the news, an apology) is talk, not trade. Giving ",
     "something to someone who sells, or handing back what was taken from them, is trade with ",
-    "them: what changes hands is the deal's to move. A threat made with a weapon or a deed ",
+    "them: what changes hands is the deal's to move. Holding out, showing or handing a thing ",
+    "to someone whose sells is false is never trade: it is an act that affects them, then the ",
+    "talk when words are said with it. A threat made with a weapon or a deed ",
     "(levelling a spear at her while demanding an answer) is an act that affects her, then the ",
     "talk; words alone are talk. act when the character does anything else in ",
     "place (climbs, searches, ",
@@ -1149,6 +1154,18 @@ fn step_of(
     bounds: &IntentBounds<'_>,
 ) -> Result<Intent, JudgeMiss> {
     let mut dropped = drop_unused(&mut answer);
+    // With no approach under way, a move that says where it goes is a new move: continue is left
+    // out, never a reason to lose the line (live run 4: "I wade through the arch and go on to
+    // the ferry storehouse" was read as going on, refused three times, and played as a bare act).
+    let goes_somewhere = answer.way.is_some()
+        || answer.revisit.is_some()
+        || answer.enter.is_some()
+        || answer.target.is_some()
+        || answer.toward.is_some();
+    if answer.keep_on && bounds.approaching.is_none() && goes_somewhere {
+        answer.keep_on = false;
+        dropped.push("continue".to_owned());
+    }
     if answer.keep_on {
         return continued(answer, dropped, bounds);
     }
@@ -1208,6 +1225,21 @@ fn step_of(
         answer.target = Some(addressee.to_owned());
         answer.addressees.clear();
     }
+    // A trade is with someone who sells. Read with someone who sells nothing (a thing held out,
+    // shown or handed to them), it is the deed done to them, with the words said with it: no
+    // deal is there to judge, and refusing it lost the line (live run 4: "I hold out your survey
+    // sheet to you ... Who else knew?" was read as a trade three times, each refused, and the
+    // line fell back to an act with its words never said).
+    let sells_nothing = answer
+        .target
+        .as_deref()
+        .and_then(person)
+        .is_some_and(|other| !other.sells);
+    let kind = if kind == IntentKind::Trade && sells_nothing {
+        IntentKind::Act
+    } else {
+        kind
+    };
     let addressees = addressees_of(&mut answer, |id| person(id).is_some())?;
     if let Some(way) = &answer.way
         && !bounds.ways.iter().any(|known| &known.id == way)
@@ -1476,15 +1508,14 @@ fn settle_move(
         .target
         .as_deref()
         .and_then(|target| distance_of(bounds.distances, target));
+    // A move toward something nobody gave a distance for (a place out of sight: "I go on down
+    // the stair toward the river landing") is as far as a move can be: the line stands and the
+    // hero sets off toward it (live run 4: refused three times as `missing_distance`, five
+    // lines were played as bare acts).
     let (distance, source) = match (designed, judged) {
         (Some(distance), _) => (distance, DistanceSource::Design),
         (None, Some(distance)) => (distance, DistanceSource::Judge),
-        (None, None) => {
-            return Err(miss(
-                "missing_distance",
-                "a move toward something needs how far it is (distance)".to_owned(),
-            ));
-        }
+        (None, None) => (Distance::OnTheHorizon, DistanceSource::Assumed),
     };
     intent.distance = Some(distance);
     intent.distance_from = Some(source);

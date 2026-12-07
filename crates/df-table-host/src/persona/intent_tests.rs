@@ -436,13 +436,6 @@ fn a_line_that_does_more_than_one_thing_is_a_bounded_plan_checked_step_by_step()
             json!({"intent": "done", "then": [step("act", json!({}))]}),
             "unclear_plan",
         ),
-        // Each step is checked as an intent of its own.
-        (
-            json!({"intent": "talk", "target": "baker", "then": [
-                step("trade", json!({"target": "guard"}))
-            ]}),
-            "not_a_seller",
-        ),
     ] {
         assert_eq!(judged(plan.clone(), &[]), Err(why.to_owned()), "{plan}");
     }
@@ -466,13 +459,28 @@ fn a_move_names_one_destination() {
     ] {
         assert_eq!(judged(fields, &[]), Err("move_unclear".to_owned()));
     }
+    // A move toward something with no distance from the design or the judge still stands, as
+    // far as a move can be (live run 4: five plain lines of going on were refused three times
+    // each for it and played as bare acts).
+    let far = judged(json!({"intent": "move", "target": "tower"}), &[]).expect("it stands");
     assert_eq!(
-        judged(json!({"intent": "move", "target": "tower"}), &[]),
-        Err("missing_distance".to_owned())
+        (far.distance, far.distance_from),
+        (Some(Distance::OnTheHorizon), Some(DistanceSource::Assumed))
     );
+    // Going on to somewhere named, with no approach under way, is a new move toward it.
+    let onward = judged(
+        json!({"intent": "move", "toward": "the ferry storehouse", "continue": true}),
+        &[],
+    )
+    .expect("it stands");
+    assert_eq!(onward.toward.as_deref(), Some("the ferry storehouse"));
+    assert!(!onward.continues && onward.dropped.contains(&"continue".to_owned()));
+    // A trade read with someone who sells nothing is the deed done to them, never a refusal
+    // (live run 4: a sheet held out to someone, read as a trade three times, lost the line).
+    let held_out = judged(json!({"intent": "trade", "target": "guard"}), &[]).expect("it stands");
     assert_eq!(
-        judged(json!({"intent": "trade", "target": "guard"}), &[]),
-        Err("not_a_seller".to_owned())
+        (held_out.kind, held_out.target.as_deref()),
+        (IntentKind::Act, Some("guard"))
     );
     assert_eq!(
         judged(
@@ -1093,6 +1101,18 @@ fn spoken_words_must_come_from_the_line_and_a_deed_may_set_a_things_state_and_th
     )
     .expect("a talk says the words the line has");
     assert_eq!(asked.spoken.as_deref(), Some("Hello, anyone home?"));
+    // A thing held out to someone who sells nothing, with words: the deed done to them keeps
+    // the words, so both are played (the deed, then the words said to them).
+    let held_out = judged(
+        json!({"intent": "trade", "target": "guard", "spoken": "Hello, anyone home?"}),
+        &[],
+    )
+    .expect("a deed with words stands");
+    assert_eq!(
+        (held_out.kind, held_out.target.as_deref()),
+        (IntentKind::Act, Some("guard"))
+    );
+    assert_eq!(held_out.spoken.as_deref(), Some("Hello, anyone home?"));
     // Opening a door leaves it open; only a thing of the scene has a state.
     let door = judged(
         json!({"intent": "act", "target": "tower", "sets": "open"}),
@@ -1345,7 +1365,7 @@ fn a_talk_or_a_trade_is_put_to_the_addressee_and_a_trade_checks_that_they_sell()
     assert_eq!(
         judged_picked(json!({"intent": "trade", "target": "baker"}), "guard")
             .map(|intent| intent.kind),
-        Err("not_a_seller".to_owned())
+        Ok(IntentKind::Act)
     );
     let deal = judged_picked(json!({"intent": "trade", "target": "guard"}), "baker")
         .expect("a trade with a seller stands");

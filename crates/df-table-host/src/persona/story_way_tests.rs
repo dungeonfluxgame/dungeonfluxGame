@@ -10,8 +10,8 @@ use super::story::{Story, StoryScene, read_story, story_path, write_story};
 use super::story_clues::Findings;
 use super::story_next::parse_move;
 use super::story_way::{
-    MAXIMUM_STAGE_MOVES, PlayPhase, StageTurn, StoryWay, WayStage, current_stage, onward,
-    parse_ways, read_stage_served, set_off, stage_scene, stage_situation, stage_turn,
+    MAXIMUM_STAGE_MOVES, PlayPhase, StageTurn, StoryWay, WayStage, authored_look, current_stage,
+    onward, parse_ways, read_stage_served, set_off, stage_scene, stage_situation, stage_turn,
     way_plate_name, way_plates,
 };
 use crate::test_support::layout_of_cast;
@@ -75,6 +75,16 @@ fn a_way_of_two_or_three_stages_from_each_place_to_the_next_is_read_in_the_scene
         ways[0].stages[1].worth_a_look.as_deref(),
         Some("A drip echoing ahead.")
     );
+}
+
+#[test]
+fn an_authored_look_is_said_as_the_person_in_a_pictures_words() {
+    assert_eq!(
+        authored_look("A broad man in his forties, a sword at his belt."),
+        "the broad man in his forties, a sword at his belt"
+    );
+    assert_eq!(authored_look("An old man."), "the old man");
+    assert_eq!(authored_look("Two guards"), "Two guards");
 }
 
 #[test]
@@ -279,14 +289,15 @@ fn the_stage_judge_answers_true_or_false() {
 fn a_move_on_the_way_never_sets_off_or_ends_the_story() {
     let here = ["person-1".to_owned(), "person-2".to_owned()];
     let next = parse_move(
-        &json!({"speaker": "person-1", "to": "room", "goal": "Point out the scratches."}),
+        &json!({"speaker": "person-1", "to": "room", "kind": "look",
+                "goal": "Point out the scratches."}),
         (&here, &here),
     )
     .unwrap();
     assert_eq!((next.served, next.move_to, next.end), (false, None, false));
     assert!(
         parse_move(
-            &json!({"speaker": "person-9", "to": "room", "goal": "Go on."}),
+            &json!({"speaker": "person-9", "to": "room", "kind": "talk", "goal": "Go on."}),
             (&here, &here)
         )
         .is_err()
@@ -316,6 +327,7 @@ fn story_with_ways() -> Story {
         items: Vec::new(),
         narration: Vec::new(),
         struck: Vec::new(),
+        served: Vec::new(),
         revealable: None,
         findings: Findings::default(),
         phase: None,

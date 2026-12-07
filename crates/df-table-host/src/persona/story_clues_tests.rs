@@ -72,6 +72,7 @@ fn story() -> Story {
             new: false,
             part: PLAYER.to_owned(),
             role: String::new(),
+            look: String::new(),
             guidance: NarrativeGuidance::default(),
             secrets: Vec::new(),
         }],
@@ -85,6 +86,7 @@ fn story() -> Story {
         items: Vec::new(),
         narration: Vec::new(),
         struck: Vec::new(),
+        served: Vec::new(),
         revealable: None,
         findings: Findings::default(),
         phase: None,
@@ -315,6 +317,7 @@ async fn the_clue_route_commits_what_a_line_found_once_and_reads_it_back() {
         line: "warrior: The ink on the record is fresh.".to_owned(),
         spell: None,
         look: false,
+        thing: None,
         model: None,
     };
     let first: CluesReply = post_json(port, PERSONA_STORY_CLUES, &request)
@@ -348,6 +351,54 @@ async fn the_clue_route_commits_what_a_line_found_once_and_reads_it_back() {
         2,
         "each line is judged, the second against the record"
     );
+}
+
+#[tokio::test]
+async fn in_a_story_played_from_seats_only_a_players_line_sees_a_piece() {
+    let mut seated = story();
+    seated.characters[0].id = crate::seat::scenario::persona_of(3);
+    let mut clerk = seated.characters[0].clone();
+    clerk.id = "clerk".to_owned();
+    clerk.part = "witness".to_owned();
+    seated.characters.push(clerk);
+    assert!(seated.seated() && !story().seated());
+    let look = json!({"seen": ["record"], "worked_out": []});
+    let (running, port, asked) = story_host(&seated, vec![look]).await;
+    let line_of = |speaker: &str| CluesRequest {
+        place: "library".to_owned(),
+        line: format!("{speaker}: The ink on the record is fresh."),
+        spell: None,
+        look: false,
+        thing: None,
+        model: None,
+    };
+    let townsfolk: CluesReply = post_json(port, PERSONA_STORY_CLUES, &line_of("clerk"))
+        .await
+        .unwrap();
+    let DevReply::Done { value: townsfolk } = townsfolk else {
+        panic!("townsfolk: {townsfolk:?}");
+    };
+    assert!(townsfolk.seen.is_empty(), "{townsfolk:?}");
+    assert!(stored(&running).findings.seen.is_empty());
+    assert!(asked.lock().unwrap().is_empty(), "no judge is asked");
+    assert!(
+        running
+            .state
+            .log()
+            .after_sequence(0, usize::MAX)
+            .into_iter()
+            .any(|line| line.text
+                == "PERSONA story_clues_not_judged place=library reason=not_a_player")
+    );
+    let player = crate::seat::scenario::persona_of(3);
+    let players: CluesReply = post_json(port, PERSONA_STORY_CLUES, &line_of(&player))
+        .await
+        .unwrap();
+    let DevReply::Done { value: players } = players else {
+        panic!("player: {players:?}");
+    };
+    assert_eq!(ids(&players.seen), ["record"]);
+    assert_eq!(pieces(&stored(&running).findings.seen), ["record"]);
 }
 
 #[tokio::test]
@@ -459,6 +510,7 @@ async fn a_heros_own_look_reaches_a_piece_up_close_whatever_the_words_say_of_it(
         line: "warrior: I wipe the dust off the record and read it closely.".to_owned(),
         spell: None,
         look: true,
+        thing: None,
         model: None,
     };
     let reply: CluesReply = post_json(port, PERSONA_STORY_CLUES, &request)
@@ -476,6 +528,38 @@ async fn a_heros_own_look_reaches_a_piece_up_close_whatever_the_words_say_of_it(
     );
 }
 
+/// The fourth live day: the card "Look: A bundle in sailcloth" found nothing, and the clapper in
+/// it was seen only when the player typed that they unwrapped the bundle. A look card's thing
+/// reaches the judge as the thing looked at, apart from the card's line.
+#[tokio::test]
+async fn a_look_cards_thing_reaches_the_clue_judge_as_the_thing_looked_at() {
+    let reached = json!({"seen": ["record"], "worked_out": []});
+    let (running, port, asked) = story_host(&story(), vec![reached]).await;
+    let request = CluesRequest {
+        place: "library".to_owned(),
+        line: "warrior: I step up and take a close look at this: A dusty shelf.".to_owned(),
+        spell: None,
+        look: true,
+        thing: Some("A dusty shelf".to_owned()),
+        model: None,
+    };
+    let reply: CluesReply = post_json(port, PERSONA_STORY_CLUES, &request)
+        .await
+        .unwrap();
+    let DevReply::Done { value } = reply else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(ids(&value.seen), ["record"]);
+    assert_eq!(pieces(&stored(&running).findings.seen), ["record"]);
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked[0].facts["thing"], "A dusty shelf");
+    assert!(
+        asked[0].instructions.contains("chose on their card"),
+        "{}",
+        asked[0].instructions
+    );
+}
+
 #[tokio::test]
 async fn a_spell_lays_bare_what_it_reads_and_works_nothing_out() {
     // The judge answers the record seen and, wrongly, worked out: a spell finds, players work out.
@@ -486,6 +570,7 @@ async fn a_spell_lays_bare_what_it_reads_and_works_nothing_out() {
         line: "warrior: casts Comprehend Languages".to_owned(),
         spell: Some("You understand the literal meaning of any language you see.".to_owned()),
         look: false,
+        thing: None,
         model: None,
     };
     let reply: CluesReply = post_json(port, PERSONA_STORY_CLUES, &request)

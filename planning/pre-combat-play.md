@@ -237,14 +237,170 @@ them; each names the principle it follows.
     in it. The first place's plate is made before the first move, each next place's while the place
     before is played. A served place leads onto the way and its stages, then the next place with its
     plate and music; the story's end ends the day and every seat is told.
+  - Pace and who finds what (second round, 2026-12-06, after the first live day). The place's frame
+    watch paints one scheduled plate at a time, a slot (60 s) apart at the least, and none cued by a
+    line (`@frames parallel=1`, `gate=100`): the first live day kept four to six plates in the making
+    at once, since the watch starts frames ahead of their slots to cover their making time, and
+    every model call slowed. A close-up of a found clue still paints beside it. Looking at the
+    evidence is the players': the storyteller is told the players are at the table
+    (`players_at_table`), and the clue route judges only a player's line or deed, so nobody of the
+    story finds a piece for them. Every seat's hero knows the story's people by name from the
+    start, so the phone's cards, Talk list and Story log name them as the TV does. Someone of the
+    story whose reference sheet the library holds (`ref-<id>.png`) is painted and named after it; a
+    stored persona holds no look in words, so without a sheet a person is still drawn from who the
+    story says they are.
+  - Pace and who looks, enforced (third round, 2026-12-06, after the second live day). The host's
+    Codex text runs pass one gate, one at a time unless `DF_TEXT_CODEX_PARALLEL` says more (`TEXT
+    gated .. waited_ms= limit= outcome=`): on the second day a call that ran beside no other text
+    call took 8 s on average and one that overlapped another 26 s. A said line asks the frame judge
+    no model when its judgement could start no frame (a gate of 100 and nothing offered to look
+    at: `PERSONA frame_not_judged`); the second day spent 170 s of model time on six such calls.
+    The storyteller's move says its kind (`talk`, `act`, `look`, `work_out`, `set_off`), and a
+    `look` or `work_out` move by anyone who is no player is refused in code and asked again with
+    why (`PERSONA story_next_retried .. why="a look or work_out move by someone who is no player,
+    .."`): told so in words only, the storyteller still sent townsfolk to read the evidence aloud.
+  - A player's move is the player's own (fourth round, 2026-12-07, after the third live day, where
+    that refusal looped 26 times at an opening and no player was ever asked). At a seated table
+    the storyteller is asked for no goal for a seat's hero: when the move is a player's, the host
+    returns it at once (to the room, no kind, a fixed goal the runner never plays; only the pace
+    judge is asked), which the runner turns into an ask on the phone. An ask whose mover must be
+    someone who is no player offers no look: its facts leave out what is unseen, seen and worked
+    out, its instruction speaks of talk and act only, and its answer schema allows `talk | act`
+    (they never lead the party off either). The refusal in code stays as the backstop, bounded
+    (sixth round: after three refused answers in a row, for whatever reason, the move is handed
+    to a seated player present; `PERSONA story_next_handed place= to= after_refusals=
+    why=players_turn|chosen|refused_moves`). Nobody
+    of the story answers the move that opens a place: one scene-setting move, then the players.
+  - No judge is asked one question without end (fifth round, 2026-12-07, after the fourth live
+    day, where the knowledge judge flagged one goal with no detail, was read as giving no
+    answer, and was asked the same question a hundred times, 351 s of one townsperson's move).
+    A knowledge flag with no detail is the judge's refusal in the engine's own words: the move
+    is asked again. A story judge whose answer does not read is asked three times in all, each
+    time told why, and then gives no reading (`PERSONA judge_gave_up operation= after=3`), with
+    a fixed outcome that never stops play and never lets through what was not judged: pace and
+    stage not served, a goal refused and the move asked again, a line that finds no clue, a
+    looked-at thing taken as no known one, a narrator's line not said, nothing more revealable;
+    only the names judge lets its texts stand, having no name to refuse them with. An arrival
+    sets the scene of its place only: the hook is told once (read aloud at Start for a story
+    played from the seats, else at the first place), and every arrival after that is told so
+    (`known.hook_told`) and does not say it again.
+  - Leaving, the way, dice and looks (sixth round, 2026-12-07, after the fourth live day played
+    through scene 1, the way and into scene 2; one townsperson's move there took 1,160 s over
+    about 95 refused answers).
+    - The storyteller's asking has a bound at a seated table: after three refused answers in a
+      row, for whatever reason, the move is the seated player's (`why=refused_moves`); with no
+      seated player present it is asked until a move stands, as before. A townsperson's move is
+      asked for without the story's hidden side (no truth, culprit, motive, secrets, evidence,
+      what a beat turns on, or what play has found), and its instruction builds the goal only
+      on what was said, what is in sight and the speaker's guidance: the goals planned around a
+      secret or a clue nobody had raised were what the knowledge judge kept refusing. The
+      strike and what follows it keep the whole story.
+    - Leaving a place is the player's move. A place judged served stays served (`Story::served`,
+      `PERSONA story_served place= way_on=open`); the storyteller's ask there is made as at a
+      place not left, so no townsperson leads the party off. The seat's ask carries the way on
+      as its first card, the dungeon master says once that the way on is open, and the party
+      leaves when a player's line is read as a move by the intent judge: the runner tells the
+      host (`persona story phase set_off=true`, `PERSONA story_set_off place= to= left=`), which
+      leaves only a place it holds served.
+    - A way is one picture and one ask. The stored story says nothing of who travels with the
+      party and a stage holds only its sight and one thing worth a look (no danger, nothing
+      that needs a player), so the party travels alone: only seated players move on a way, the
+      first stage asks (cards: the way on, a look at the thing worth one), and each later
+      stage passes without a move (`PERSONA story_stage_passed stage= number= moves= set_off=
+      passed=`) while the dungeon master tells it (how the first stage is passed: seventh
+      round, below). The way's plate (`<place plate>-way.png`) is made with
+      the next place's while the place is played and stays up for the whole way; without it
+      the plate of the place left goes back up, never a close-up of it.
+    - A line with a deed and spoken words plays both, the deed and then the words said to the
+      person. A trade read with someone who sells nothing is the deed done to them (it was
+      refused as `not_a_seller` three times and the line fell back to a bare act).
+    - A line worded again after the reveal judge refused it is read again for the secrets it
+      was told to keep back (`PERSONA reveal_told id= secrets= told=`); a deed in the talk (a
+      line between asterisks) counts for a reveal condition as a thing shown. A move whose
+      speaker has no line is no move: the storyteller is asked for another, told the goal that
+      could not be played (`persona story next unplayed=`), three moves at most, then the
+      party is asked.
+    - A hero's act in a story goes to the check judge, on the free roam's own path
+      (`persona check run` with the hero's rules sheet): when the rules call for a roll the
+      player makes it on their phone, the host waits with no deadline and rolls for nobody,
+      and the dungeon master tells the deed by how it came out; a failed or forbidden deed
+      finds no clue.
+    - People look the same in every picture: a story character may carry a `look` (one authored
+      sentence), which the place plates, the frame watch's close-ups and the prompts that find
+      people in a picture use ahead of the persona's job (`@story_cast .. | <look>`, `POST
+      /dev/persona/looks`, `PERSONA story_look id= chars=`). The plot writer gives every
+      character one; the plates' key follows it.
+    - With ten or more people the storyteller's handles are written to one width (`person-01`
+      .. `person-11`), so none is the start of another.
+    - A card is played by what it is, never read by the intent judge (that is for typed lines).
+      Every card of a story ask carries its thing: the way on (`way-on`), a look (`look-<n>`,
+      the n-th thing in sight offered) and a talk (the person's id). The phone sends it back
+      with the line; a look card is a close look at exactly its thing, which the clue judge is
+      told (`persona story clues thing=`, `CluesRequest::thing`); a talk card's line is said to
+      its person.
+    - The intent reader no longer drops a plain line: a move toward something out of sight
+      with no distance given is taken at the horizon (`from=assumed`), and `continue` on a
+      line that names where it goes, with no approach under way, is left out
+      (`unused_field=continue`).
+    - The ending. The strike is asked for with what was said and done at the place, and when
+      the party has already answered the danger the storyteller plays that outcome; the
+      knowledge judge is told the danger strikes with the move (`striking_now`). At the last
+      place there is no way on, and once the danger has struck the seat's ask is what the
+      player does about it. An act there is a stand: checked as any act, then told by the
+      storyteller from the deed, the roll and what the party holds and has done (`persona
+      story narrate <place> stand`). The story closes with the dungeon master's epilogue
+      (`... epilogue`): what became of what the story was about, only from what happened in
+      play and what was found, what the party did not settle left open; one narrator ask (four
+      attempts at most), read by the hidden judge as every line is. With it the host takes the
+      story's mark, the clue board and the turn cue off the TV (`PERSONA story_closed`); then
+      the seats are told.
+    - At a table with seats the players are the seated heroes: the plot writer is told so and
+      writes no player, and a plotted player that is no seated hero leaves the story at Start
+      with whatever names it (`SCENARIO story_players_removed count= ids=`).
+    - A persona written for a story's own new character belongs to that story. When a story is
+      kept its new characters are recorded beside it (`persona/story_made.json`, id and title);
+      the plot writer of another story is offered only stored personas outside that record, at
+      most six, to cast only where they fit the premise (`PERSONA story_offered others=
+      story_made=`), and is told the ids in use that no new character may take.
+    - A Start is a new adventure: the lines the table heard and the party's notices are
+      forgotten before the opening is heard (`SEAT story_log_cleared seats= lines=`).
+  - A party of one, and who waits at the gate (seventh round, 2026-12-07, after the fifth live
+    day, where one seat never got off the first stage of the way).
+    - On the way a party of one is one person, and that is a scene: `persona story next` gives
+      the seated player's own move there with nobody asked (it refused "fewer than two people"
+      three times at every move, and the stage's move count never rose). The first stage is
+      passed when a player goes on, by the way-on card or a line read as a move (`persona
+      story phase set_off=true`; `set_off=true passed=true` on the stage's line); a look there
+      is played and the seat is asked again. The going itself gets no word of the dungeon
+      master's: the next stage or the place the party comes to is what is told.
+    - An answer to a seat's line that the host refused (`answer_refused`: it named an id its
+      speaker does not hold, or the like) is asked for again, three asks in all (`[answer NN]
+      <who>: <answer refused, asked again (n of 3): ..>`); when no answer came the seat is told
+      so. An id that is not one of the speaker's is still refused, never mended: ids are read
+      exactly everywhere.
+    - The text gate has two classes (`TEXT gated .. class=player|background ..`). A call the
+      player waits on passes before every waiting background call, first come first served
+      within a class, still one at a time; a run under way is never interrupted. Background:
+      a persona's backfill and its privacy judge, a looked-at thing's sheet and which known
+      thing it is, the frame watch's judge, and finding who is where in a picture
+      (`backfill`, `privacy`, `story_item`, `story_item_which`, `frame`, `identify`). Every
+      other operation is the player's. The fifth day's first ask came 409 s after the first
+      place: backfills took 295 s of it and item sheets 64 s, ahead of the story's own calls.
   - Logs: `SCENARIO started .. adventure=free_roam|story beats=<file>`, `SCENARIO story places=
     characters= players= beats=`, the host's `PERSONA story_next`, `story_phase at=place|way` and
     `story_present` lines, and in the day's play log `[story NN] place=|stage= .. reached at_ms=
     after_s=`. Host log lines carry ids and counts, never story text.
-  - Not yet: a stage of the way has no plate made ahead for this party (`way-<stage>` plates are not
-    keyed to a party), so a stage keeps the picture of the place just left until its frame watch
-    paints; a hero's deed calls no check or dice roll in a story; a table with pictures off cannot
-    play a story (who is there is read from the plate's scan). Tests owed are listed under DEV-12.
+  - Not yet: a way whose plate is not ready when the party sets off shows the plate of the place
+    left for the whole way; nobody of the story travels with the party, and someone who set off
+    with it is not at the next place unless the presence asked before play put them there; a
+    deed done to someone with no words gets no answer from them until the storyteller's next
+    move; a table with pictures off cannot play a story (who is there is read from the plate's
+    scan); a middle place's danger is never played as an event (it is told to the storyteller
+    as colour and hidden from the narrator); an answering line is not held to what its speaker
+    could know, as a storyteller's goal is; a story has no onward hook for its epilogue to
+    give; there is no ending card on the TV (the host goes back to the lobby when the day
+    ends); personas written for a story before the record existed still count as the world's
+    people. Tests owed are listed under DEV-12.
 - At launch the host's media library is the single resource choke point for generated media; the
   style guide's `Hub` (in `df-rpc-bridge`) takes over when the game moves to the RPC bridge (#1955) (5).
 - A placed but idle table charges nothing; only paid work (text, pictures, voice, music) spends credit

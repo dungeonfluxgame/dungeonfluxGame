@@ -51,6 +51,7 @@ fn story() -> Story {
         }],
         narration: Vec::new(),
         struck: Vec::new(),
+        served: Vec::new(),
         revealable: None,
         findings: super::story_clues::Findings::default(),
         phase: None,

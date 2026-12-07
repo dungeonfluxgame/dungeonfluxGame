@@ -14,20 +14,32 @@
 //! outcome=failed .. error_kind=<closed key>` line (a run that wrote no last message is a read
 //! that failed with `not_found`). Every file step runs on the blocking pool; only
 //! the wait for the child is async.
+//!
+//! Runs pass one gate ([`CodexGate`]), so no more than `DF_TEXT_CODEX_PARALLEL` of them (one,
+//! unless it says more) are under way at once: Codex runs side by side stall one another. The
+//! gate has two classes ([`GateClass`], by the operation's kind): a run the player is waiting on
+//! goes before every background run that waits (a persona backfill, an item sheet, the frame
+//! judge, an identify), and within a class the first to ask goes first. A run under way is never
+//! cut short. A request's wait at the gate is one `TEXT gated .. class=player|background
+//! waited_ms=<n> limit=<n> outcome=entered` line and counts against its deadline; a request that
+//! got no place in time is `outcome=deadline`, runs nothing and ends as `Deadline`.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use df_ai::text::{
     TextBackend, TextOutcome, TextReceipt, TextRequest, TextUsage, UnavailableReason,
 };
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use super::limits::MAXIMUM_CODEX_OUTPUT_BYTES;
+use super::limits::{DEFAULT_CODEX_PARALLEL_RUNS, MAXIMUM_CODEX_OUTPUT_BYTES};
 use super::{facts_text, usage_from};
 use crate::environment;
 
@@ -38,6 +50,9 @@ pub const WORK_DIRECTORY_VARIABLE: &str = "DF_TEXT_CODEX_WORKDIR";
 /// The environment variable of extra `codex exec` arguments (space separated), appended after the
 /// host's own so they win; it tunes the run without a rebuild.
 pub const EXTRA_ARGUMENTS_VARIABLE: &str = "DF_TEXT_CODEX_ARGS";
+/// The environment variable that says how many Codex runs the text service has under way at
+/// once; without it, or when it is not a number above zero, [`DEFAULT_CODEX_PARALLEL_RUNS`].
+pub const PARALLEL_RUNS_VARIABLE: &str = "DF_TEXT_CODEX_PARALLEL";
 /// The file in an attempt's folder that `codex exec -o` writes the run's last message to.
 pub(super) const LAST_MESSAGE_FILE: &str = "last-message.txt";
 /// The file in an attempt's folder that replaces Codex's own agent instructions.
@@ -77,7 +92,256 @@ const CONFIG_OVERRIDES: [&str; 5] = [
 
 static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(0);
 
-/// Where Codex runs.
+/// How many Codex runs `setting` (the value of `PARALLEL_RUNS_VARIABLE`) allows at once: its
+/// number when it is one above zero, else [`DEFAULT_CODEX_PARALLEL_RUNS`].
+pub fn parallel_runs(setting: Option<&str>) -> usize {
+    setting
+        .and_then(|value| value.parse().ok())
+        .filter(|runs| *runs > 0)
+        .unwrap_or(DEFAULT_CODEX_PARALLEL_RUNS)
+}
+
+/// Whose wait a text run is, at the gate: a run of [`GateClass::Player`] goes before every
+/// waiting run of [`GateClass::Background`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateClass {
+    /// The player is waiting on the answer: the story's own calls, a line, a judge of a move.
+    Player,
+    /// Work nobody waits on: it runs when no player's call is waiting.
+    Background,
+}
+
+/// The kinds of operation (the part of an operation id before its `:`) that are background
+/// work: a persona's backfill and the privacy judge inside it, a looked-at thing's reference
+/// sheet and which known thing it is, the frame watch's judge, and finding who is where in a
+/// picture. Every other operation is one the player waits on.
+pub const BACKGROUND_OPERATIONS: [&str; 6] = [
+    "backfill",
+    "privacy",
+    "story_item",
+    "story_item_which",
+    "frame",
+    "identify",
+];
+
+impl GateClass {
+    pub const ALL: [Self; 2] = [Self::Player, Self::Background];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Player => "player",
+            Self::Background => "background",
+        }
+    }
+
+    /// The class of the operation `operation` (an operation key's id, `<kind>:<ordinal>`), by
+    /// its kind: [`BACKGROUND_OPERATIONS`] are background, everything else the player's.
+    pub fn of_operation(operation: &str) -> Self {
+        let kind = operation.split(':').next().unwrap_or(operation);
+        if BACKGROUND_OPERATIONS.contains(&kind) {
+            Self::Background
+        } else {
+            Self::Player
+        }
+    }
+
+    /// The class's place among the gate's queues.
+    fn index(self) -> usize {
+        match self {
+            Self::Player => 0,
+            Self::Background => 1,
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The class of the text request the running task is submitting ([`in_class`]).
+    static SUBMITTING: GateClass;
+}
+
+/// Runs `work` (the submission of one text request) as of `class`: a Codex run it comes to waits
+/// at the gate in that class.
+pub(super) async fn in_class<Work: Future>(class: GateClass, work: Work) -> Work::Output {
+    SUBMITTING.scope(class, work).await
+}
+
+/// The class of the request the running task is submitting: the player's when none was said, so
+/// nothing unlabelled ever waits behind background work.
+fn submitting_class() -> GateClass {
+    SUBMITTING
+        .try_with(|class| *class)
+        .unwrap_or(GateClass::Player)
+}
+
+/// The places free at a gate and who waits for one, each class in the order it asked.
+#[derive(Debug)]
+struct Waiting {
+    free: usize,
+    next_ticket: u64,
+    queues: [VecDeque<u64>; 2],
+}
+
+/// The gate the Codex text runs of one host pass, so no more than its limit are under way at
+/// once. A clone is the same gate (a route for another model keeps it). A place goes to the
+/// first waiting run the player waits on, else to the first waiting background run.
+#[derive(Debug, Clone)]
+pub struct CodexGate {
+    waiting: Arc<Mutex<Waiting>>,
+    changed: Arc<Notify>,
+    limit: usize,
+}
+
+/// One run's turn in a gate's queue, given up when it is dropped before it got a place.
+struct Ticket<'a> {
+    gate: &'a CodexGate,
+    id: u64,
+    class: GateClass,
+    entered: bool,
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        if !self.entered {
+            let mut waiting = self.gate.lock();
+            waiting.queues[self.class.index()].retain(|id| *id != self.id);
+            drop(waiting);
+            self.gate.changed.notify_waiters();
+        }
+    }
+}
+
+/// A place at a gate, held while a run lasts and freed when it is dropped.
+struct Place(CodexGate);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.lock().free += 1;
+        self.0.changed.notify_waiters();
+    }
+}
+
+impl CodexGate {
+    /// A gate that lets `limit` runs through at once, and never fewer than one.
+    pub fn new(limit: usize) -> Self {
+        let limit = limit.max(1);
+        Self {
+            waiting: Arc::new(Mutex::new(Waiting {
+                free: limit,
+                next_ticket: 0,
+                queues: [VecDeque::new(), VecDeque::new()],
+            })),
+            changed: Arc::new(Notify::new()),
+            limit,
+        }
+    }
+
+    /// The gate this process's environment gives (see [`parallel_runs`]).
+    pub fn from_environment() -> Self {
+        Self::new(parallel_runs(
+            environment::text(PARALLEL_RUNS_VARIABLE).as_deref(),
+        ))
+    }
+
+    /// The gate's record; a poisoned lock still holds a true count (each change is one step).
+    fn lock(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for a place as a run of `class`: behind those of its class that asked before it,
+    /// and, for a background run, behind every waiting run the player waits on. Dropped while it
+    /// waits, it gives its turn up.
+    async fn enter(&self, class: GateClass) -> Place {
+        let id = {
+            let mut waiting = self.lock();
+            waiting.next_ticket += 1;
+            let id = waiting.next_ticket;
+            waiting.queues[class.index()].push_back(id);
+            id
+        };
+        let mut ticket = Ticket {
+            gate: self,
+            id,
+            class,
+            entered: false,
+        };
+        loop {
+            // Listening before the look, so a place freed between the two is not missed.
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let mut waiting = self.lock();
+                let first = GateClass::ALL
+                    .iter()
+                    .find_map(|class| waiting.queues[class.index()].front().copied());
+                if waiting.free > 0 && first == Some(id) {
+                    waiting.free -= 1;
+                    waiting.queues[class.index()].pop_front();
+                    ticket.entered = true;
+                    drop(waiting);
+                    // Another place may be free for whoever is first now.
+                    self.changed.notify_waiters();
+                    return Place(self.clone());
+                }
+            }
+            changed.await;
+        }
+    }
+}
+
+/// The line of one request's wait at a gate of `limit`: labels and milliseconds only.
+fn gated_line(
+    request: &TextRequest,
+    class: GateClass,
+    waited: Duration,
+    limit: usize,
+    entered: bool,
+) -> String {
+    format!(
+        "TEXT gated purpose={} profile={} output={} class={} waited_ms={} limit={limit} \
+         outcome={}",
+        request.purpose.key(),
+        request.profile.as_str(),
+        request.output_name,
+        class.key(),
+        waited.as_millis(),
+        if entered { "entered" } else { "deadline" }
+    )
+}
+
+/// One request's pass through `gate`, in the class the running task submits it as
+/// ([`in_class`]): it waits for a place no longer than its deadline, writes the wait as one
+/// `TEXT gated` line through `record`, then runs `work` with what is left of the deadline and
+/// holds its place until `work` ends. A request that got no place in time runs nothing and ends
+/// as `Deadline`. A request dropped while it waits gives its turn up, and one dropped while it
+/// runs frees its place.
+pub(super) async fn gated<Work, Run>(
+    gate: &CodexGate,
+    request: &TextRequest,
+    record: &(dyn Fn(String) + Send + Sync),
+    work: Work,
+) -> TextReceipt
+where
+    Work: FnOnce(Duration) -> Run,
+    Run: Future<Output = TextReceipt>,
+{
+    let asked = Instant::now();
+    let class = submitting_class();
+    // No place means the deadline passed.
+    let place = tokio::time::timeout(request.deadline, gate.enter(class))
+        .await
+        .ok();
+    let waited = asked.elapsed();
+    let left = request.deadline.saturating_sub(waited);
+    let entered = place.is_some() && !left.is_zero();
+    record(gated_line(request, class, waited, gate.limit, entered));
+    if !entered {
+        return TextOutcome::Deadline.into();
+    }
+    work(left).await
+}
+
+/// Where Codex runs, and the gate its runs pass.
 #[derive(Debug, Clone)]
 pub struct CodexRoute {
     /// The Codex executable.
@@ -87,13 +351,16 @@ pub struct CodexRoute {
     pub work_root: PathBuf,
     /// An explicit model, or Codex's own default.
     pub model: Option<String>,
+    /// The gate every run over this route, and over a clone of it, passes.
+    pub gate: CodexGate,
 }
 
 impl CodexRoute {
     /// The route this process's environment gives: the executable named by
     /// `EXECUTABLE_VARIABLE` (or `codex` on the path) and the folder named by
-    /// `WORK_DIRECTORY_VARIABLE` (or `df-codex-text` in the system's temporary folder). `None`
-    /// when no executable is named and none is on the path.
+    /// `WORK_DIRECTORY_VARIABLE` (or `df-codex-text` in the system's temporary folder), behind
+    /// the gate `PARALLEL_RUNS_VARIABLE` sizes. `None` when no executable is named and none is on
+    /// the path.
     pub fn from_environment(model: Option<String>) -> Option<Self> {
         let named = environment::path(EXECUTABLE_VARIABLE).filter(|path| path.is_file());
         let executable = named.or_else(|| on_path("codex"))?;
@@ -103,6 +370,7 @@ impl CodexRoute {
             executable,
             work_root,
             model,
+            gate: CodexGate::from_environment(),
         })
     }
 }
@@ -535,7 +803,14 @@ impl CodexTextBackend {
         (finished.message, read)
     }
 
-    async fn run(&self, route: &CodexRoute, request: &TextRequest) -> TextReceipt {
+    /// One Codex run of `request`, ended at `deadline` (what the request's wait at the gate left
+    /// of its own).
+    async fn run(
+        &self,
+        route: &CodexRoute,
+        request: &TextRequest,
+        deadline: Duration,
+    ) -> TextReceipt {
         let configuration = || TextOutcome::Unavailable(UnavailableReason::Configuration).into();
         let root = route.work_root.clone();
         let schema_text = request.output_schema.to_string();
@@ -569,11 +844,8 @@ impl CodexTextBackend {
         // A child that stops reading cannot hold the write past the request's deadline.
         let written = match child.stdin.take() {
             Some(mut input) => {
-                match tokio::time::timeout(
-                    request.deadline,
-                    input.write_all(prompt(request).as_bytes()),
-                )
-                .await
+                match tokio::time::timeout(deadline, input.write_all(prompt(request).as_bytes()))
+                    .await
                 {
                     Ok(written) => written,
                     Err(_) => Err(std::io::Error::from(std::io::ErrorKind::TimedOut)),
@@ -590,7 +862,7 @@ impl CodexTextBackend {
         // The text service has already bounded the deadline (`df_ai::text::TextLimits`). The child
         // is killed when the timed-out future drops it.
         let waiting = Instant::now();
-        let waited = tokio::time::timeout(request.deadline, child.wait_with_output()).await;
+        let waited = tokio::time::timeout(deadline, child.wait_with_output()).await;
         match &waited {
             Ok(Ok(_)) => self.record_step(RunStep::Wait, waiting, None),
             Ok(Err(error)) => self.record_step(RunStep::Wait, waiting, Some(error)),
@@ -626,6 +898,7 @@ impl TextBackend for CodexTextBackend {
         let Some(route) = &self.route else {
             return TextOutcome::Unavailable(UnavailableReason::Configuration).into();
         };
-        self.run(route, request).await
+        let run = |deadline| self.run(route, request, deadline);
+        gated(&route.gate, request, self.record.as_ref(), run).await
     }
 }

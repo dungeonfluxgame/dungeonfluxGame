@@ -15,7 +15,7 @@ use super::frame::{
 };
 use super::frame_watch::{
     FrameWatch, MAXIMUM_PARALLEL_FRAMES, WatchInput, needs_lead, painted_prompt, picture_target,
-    slot_due, slots_due,
+    single_schedule, slot_due, slots_due,
 };
 use super::plate::{
     InsertRequest, Painting, SharedScreen, claim_room, fit_pictures, insert_request,
@@ -1020,6 +1020,43 @@ async fn a_refused_answer_is_logged_with_its_reason_and_asked_again_once_with_wh
     ));
 }
 
+/// Story play of 2026-12-06 asked the judge after every said line at a gate of 100 with nothing
+/// offered to look at: six model calls a round whose answer could start no frame.
+#[tokio::test]
+async fn lines_that_could_start_no_frame_ask_no_model() {
+    use std::sync::atomic::Ordering;
+
+    use crate::dev_client::post_json;
+    use crate::dev_http::DevReply;
+
+    let (running, port, calls, _asked) = frame_route_scripted(vec![smelly_answer("light")]).await;
+    let at_the_top = FrameRequest {
+        gate_percent: Some(100),
+        peak_percent: 30,
+        ..lamp_request()
+    };
+    let judged: FrameReply = post_json(port, PERSONA_FRAME, &at_the_top).await.unwrap();
+    let DevReply::Done { value } = judged else {
+        panic!("judged: {judged:?}");
+    };
+    assert!(!value.triggered && !value.inspection, "{value:?}");
+    assert_eq!((value.changed_percent, value.since_percent), (0, 30));
+    assert_eq!(value.next_picture, "A flooded scriptorium.");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no model was asked");
+    assert!(logged(
+        &running,
+        "PERSONA frame_not_judged reason=line gate=100 offered=0 cause=cannot_start"
+    ));
+    // Below the top of the gate a line can start a frame, and the schedule's frame always does.
+    let below = FrameRequest {
+        gate_percent: Some(99),
+        ..lamp_request()
+    };
+    let judged: FrameReply = post_json(port, PERSONA_FRAME, &below).await.unwrap();
+    assert!(matches!(judged, DevReply::Done { .. }), "{judged:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn an_answer_refused_twice_is_logged_and_refused_as_typed() {
     use std::sync::atomic::Ordering;
@@ -1079,6 +1116,106 @@ fn room_frames_start_ahead_of_their_slots_to_cover_how_long_one_takes_to_make() 
     assert!(
         !needs_lead(0, slow, Duration::ZERO, Duration::from_secs(60)),
         "no schedule"
+    );
+}
+
+#[test]
+fn a_watch_of_one_frame_at_a_time_starts_its_scheduled_frame_alone_and_a_slot_apart() {
+    let every = Duration::from_secs(60);
+    let long = Duration::from_secs(300);
+    let started = single_schedule((1, false), true, every, every);
+    assert_eq!(
+        (started.start, started.owed, started.missed),
+        (true, false, 0)
+    );
+    let busy = single_schedule((1, false), false, every, long);
+    assert_eq!(
+        (busy.start, busy.owed, busy.missed),
+        (false, true, 0),
+        "never while a room frame is being judged or made: the slot is owed"
+    );
+    let still_busy = single_schedule((1, true), false, every, long);
+    assert_eq!(
+        (still_busy.start, still_busy.owed, still_busy.missed),
+        (false, true, 1),
+        "a slot that comes while one is owed is missed"
+    );
+    let made_up = single_schedule((0, true), true, every, long);
+    assert_eq!((made_up.start, made_up.owed), (true, false), "made up");
+    let early = single_schedule((0, true), true, every, Duration::from_secs(59));
+    assert!(
+        !early.start && early.owed,
+        "a whole slot after the last start"
+    );
+    assert!(
+        !single_schedule((0, false), true, every, long).start,
+        "only for a slot due or owed"
+    );
+    assert!(
+        !single_schedule((1, false), true, Duration::ZERO, long).start,
+        "no schedule"
+    );
+}
+
+/// Twenty minutes of a watch that makes one room frame at a time, on a clock the test steps: a
+/// judge that takes `judge` and a plate that takes `paint` to make, the tick every 250 ms. Gives
+/// when each scheduled plate began to be judged and when it was done.
+fn single_frame_day(judge: u64, paint: u64) -> Vec<(u64, u64)> {
+    let every = Duration::from_secs(60);
+    let tick = 250;
+    let (mut owed, mut next_slot) = (false, 0_u64);
+    // When the plate being judged or made is done, and when the last one started to be painted.
+    let (mut busy_until, mut last_start) = (0_u64, None::<u64>);
+    let mut plates = Vec::new();
+    for now in (0..20 * 60 * 1000_u64).step_by(tick) {
+        let slots: u64 = now / 60_000 + 1;
+        let due = u32::try_from(slots.saturating_sub(next_slot)).expect("a few slots");
+        next_slot += u64::from(due);
+        let free = now >= busy_until;
+        // As the watch counts it: since the last frame started, or its judge was asked while out.
+        let since = if free {
+            now - last_start.unwrap_or(0)
+        } else {
+            0
+        };
+        let slot = single_schedule((due, owed), free, every, Duration::from_millis(since));
+        owed = slot.owed;
+        if slot.start {
+            last_start = Some(now + judge * 1000);
+            busy_until = now + (judge + paint) * 1000;
+            plates.push((now, busy_until));
+        }
+    }
+    plates
+}
+
+#[test]
+fn one_frame_at_a_time_paints_at_most_one_scheduled_plate_a_slot_and_never_two_at_once() {
+    // The making times of live run 1: plates of 75 to 196 s, judges of 4 to 57 s.
+    for (judge, paint) in [(4, 75), (57, 196), (5, 150), (2, 20)] {
+        let plates = single_frame_day(judge, paint);
+        assert!(plates.len() >= 4, "{judge}/{paint}: {plates:?}");
+        assert_eq!(
+            plates[0].0, 60_000,
+            "the first a whole slot after the place's own plate"
+        );
+        for pair in plates.windows(2) {
+            let ((asked, done), (next, _)) = (pair[0], pair[1]);
+            assert!(
+                next >= done,
+                "{judge}/{paint}: started while one was made: {pair:?}"
+            );
+            assert!(
+                next - asked >= 60_000,
+                "{judge}/{paint}: two inside one slot: {pair:?}"
+            );
+        }
+    }
+    // Plates quicker than a slot come a slot after the one before started to be painted.
+    let quick = single_frame_day(2, 20);
+    assert!(
+        quick.windows(2).all(|pair| pair[1].0 - pair[0].0 == 62_000),
+        "{quick:?}"
     );
 }
 

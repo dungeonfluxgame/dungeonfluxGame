@@ -12,6 +12,7 @@ use std::fmt;
 use df_ai::text::{TextOutcome, TextRequest, UnavailableReason};
 use df_ai::text_attempts::{DurableTextError, OperationKey, Qualification, Submission, Verdict};
 
+use super::codex_text::{GateClass, in_class};
 use super::{ServiceReason, TextRoute, TextRuntime, TextServiceCause};
 
 /// What the text service gave for a question: the reader's value, and whether it was a replay of
@@ -144,7 +145,9 @@ impl TextRoute {
             key.operation(),
             request.deadline.as_millis()
         ));
-        self.service.submit(key, request).await
+        // The operation's kind says whose wait the run is at the Codex gate.
+        let class = GateClass::of_operation(key.operation());
+        in_class(class, self.service.submit(key, request)).await
     }
 
     /// Asks the service `request` under `key` and reads its answer with `read`: a fresh answer

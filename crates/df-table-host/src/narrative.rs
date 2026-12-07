@@ -213,6 +213,8 @@ impl NarrativeDirector {
                 "investigation".to_owned(),
                 "confrontation".to_owned(),
             ],
+            // The lobby's plot is for the seats: their heroes are its players, joined at Start.
+            seated: true,
             model: Some(NARRATIVE_PLOT_MODEL.to_owned()),
         };
         tokio::spawn(async move {

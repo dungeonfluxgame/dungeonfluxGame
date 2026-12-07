@@ -972,7 +972,7 @@ async fn say_line(
 
 /// Shows or clears the on-screen player action indicator on `/tv` (reusing the existing gold
 /// `Roleplay` header banner), without overwriting an active `"Updating the scene..."` spinner.
-pub(super) async fn show_player_action_indicator(
+pub(crate) async fn show_player_action_indicator(
     state: &AppState,
     indicator: Option<(String, df_playground::overlay::Glyph)>,
 ) {
@@ -1874,6 +1874,15 @@ async fn start_scenario(
         scenario::not_started(state, &[(seat, None)], "no_party").await;
         return Err(SeatError::NotApplied);
     }
+    // A Start is a new adventure: the party's Story pages start clean before the opening is
+    // heard (live run 4b: the last story's closing word stood on the phone into the next one).
+    // TODO(DEV-12): a Start test that the seat's view has no line or notice of the day before.
+    let seats: Vec<u64> = launches.iter().map(|launch| launch.seat).collect();
+    let forgotten = state.seats().talk().start_story_clean(&seats);
+    state.record_line(format!(
+        "SEAT story_log_cleared seats={} lines={forgotten}",
+        scenario::seats_text(seats.iter().copied())
+    ));
     // Play the opening stinger + DM intro (with TV-only ElevenLabs TTS) of the
     // story written in the lobby FIRST, then programmatically launch the opening scene runner.
     state

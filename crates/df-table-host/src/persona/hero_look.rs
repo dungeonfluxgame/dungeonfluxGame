@@ -6,9 +6,11 @@
 //! name.
 //!
 //! `POST /dev/persona/looks` answers the looks of the characters asked for, by id; a character who
-//! is no seated hero, or whose hero has no locked design, has none. Audit lines: `PERSONA
-//! hero_look id= chars=` for each look given, `PERSONA hero_look_unavailable id= error=` when the
-//! seat books or the look studio cannot be read.
+//! is no seated hero, or whose hero has no locked design, has the look the stored story's author
+//! gave them (`StoryCharacter::look`) when the story has them and gives one, else none. Audit
+//! lines: `PERSONA hero_look id= chars=` for each hero's look given, `PERSONA story_look id=
+//! chars=` for each authored one, `PERSONA hero_look_unavailable id= error=` when the seat books
+//! or the look studio cannot be read.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -78,9 +80,11 @@ pub(crate) async fn seated_hero(
     Ok(books.hero(hero).cloned().map(|hero| (seat, hero)))
 }
 
-/// The looks of the seated heroes among `ids`, by id.
+/// The looks of the characters among `ids`, by id: a seated hero's locked design, and for anyone
+/// else the look the stored story's author gave them.
 pub(super) async fn hero_looks(app: &AppState, ids: &[String]) -> BTreeMap<String, String> {
     let mut looks = BTreeMap::new();
+    let authored = super::story::authored_looks(app).await;
     for id in ids {
         if let Some(look) = hero_look(app, id)
             .await
@@ -92,6 +96,13 @@ pub(super) async fn hero_looks(app: &AppState, ids: &[String]) -> BTreeMap<Strin
                 look.chars().count()
             ));
             looks.insert(id.clone(), look);
+        } else if let Some(look) = authored.get(id) {
+            app.record_line(format!(
+                "PERSONA story_look id={} chars={}",
+                crate::world::logged_id(id),
+                look.chars().count()
+            ));
+            looks.insert(id.clone(), look.clone());
         }
     }
     looks
@@ -105,8 +116,9 @@ pub(super) async fn looks(State(routes): State<Arc<PersonaRoutes>>, bytes: Bytes
     reply(result)
 }
 
-/// The looks of the seated heroes among `ids`, by id, from the host on `port`: what a plate's brief
-/// takes as their look (`LookSheets::from_looks`).
+/// The looks of the characters among `ids` (seated heroes, and those the stored story's author
+/// gave a look), by id, from the host on `port`: what a plate's brief takes as their look
+/// (`LookSheets::from_looks`).
 pub(crate) async fn hero_looks_from(
     port: u16,
     ids: Vec<String>,

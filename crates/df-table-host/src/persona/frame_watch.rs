@@ -25,7 +25,12 @@
 //! left it whatever changed, on a timer beside the lines, so it fires while the talk is slow.
 //! Frames are made `parallel` at once (all of `MAXIMUM_PARALLEL_FRAMES` by default in the watch)
 //! and shown in the order they started; a slot that comes while all are busy is missed, and said
-//! so. Without `max_frames=` the watch makes frames for as long as it runs. A watch input
+//! so. A watch that makes one room frame at a time (`parallel=1`) starts none ahead of its slot:
+//! its scheduled frame is asked for only when no room frame is being judged or made and a whole
+//! `every` has passed since the last frame started, and a slot that came before that is made up
+//! as soon as both hold (`single_schedule`), so two scheduled frames are never made at once nor
+//! started inside one slot. Without `max_frames=` the watch makes frames for as long as it runs.
+//! A watch input
 //! `@focus <text>` (what a close look at a found clue shows, from the narrative engine) cuts to an
 //! insert of it at once, in the inspection shot, with `<text>` on the scene's caption bar (the
 //! readable bar at the foot of the screen, which the page keeps every bubble clear of) for the
@@ -372,10 +377,32 @@ pub(super) async fn watch_lines(port: u16, options: FrameOptions) -> Result<Stri
     let listed: crate::cast::request::CastReply<CastList> = get_json(port, cast_path::CAST).await?;
     let cast = reply_value(listed)?;
     let picture = cast.picture.clone();
-    let speakers = speakers_of(cast);
+    let mut speakers = speakers_of(cast);
+    let mut transcript = Vec::new();
+    // TODO(DEV-12): a watch over a scene with someone of the stored story who has a look: the
+    // insert's prompt and the identify request describe them by it.
+    // Someone of the stored story is drawn and found by the look its author gave them, ahead of
+    // their job, so they look the same in every picture; a seat's hero keeps theirs here (their
+    // locked design is taken where a frame draws them).
+    let others: Vec<String> = speakers
+        .iter()
+        .filter(|speaker| crate::seat::scenario::hero_of_persona(&speaker.id).is_none())
+        .map(|speaker| speaker.id.clone())
+        .collect();
+    match super::hero_look::hero_looks_from(port, others).await {
+        Ok(looks) => {
+            for speaker in &mut speakers {
+                if let Some(look) = looks.get(&speaker.id) {
+                    speaker.job = look.clone();
+                }
+            }
+        }
+        Err(error) => transcript.push(format!(
+            "  the authored looks are not read, so everyone is drawn by their job: {error}"
+        )),
+    }
     let refs_max = options.refs_max;
     let mut watch = FrameWatch::new(options, &speakers, &picture);
-    let mut transcript = Vec::new();
     if let Some(maximum) = refs_max {
         match set_reference_cap(port, maximum).await {
             Ok(()) => transcript.push(format!("  at most {maximum} pictures to a plate request")),
@@ -870,6 +897,9 @@ pub(super) struct FrameWatch {
     /// made (or the most were made), so none could start.
     next_slot: u32,
     missed: u32,
+    /// A slot that came while a watch making one room frame at a time could not start its frame,
+    /// still to be made up (`single_schedule`).
+    owed_slot: bool,
     /// The schedule last told the host (its interval, when the next slot is due and the slots
     /// missed), so it is told only a change.
     told_schedule: Option<(Duration, Option<Instant>, u32)>,
@@ -917,6 +947,42 @@ pub(super) fn needs_lead(
         .unwrap_or(usize::MAX)
         .saturating_add(2);
     in_flight < wanted && since_start >= every / 2
+}
+
+/// What a tick decides for a watch that makes one room frame at a time (`parallel=1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SingleSchedule {
+    /// Its scheduled frame is asked for now.
+    pub start: bool,
+    /// A slot is still to be made up after this tick.
+    pub owed: bool,
+    /// How many of the slots due at this tick get no frame.
+    pub missed: u32,
+}
+
+/// The schedule of a watch that makes one room frame at a time (`parallel=1`), at a tick where
+/// `due` slots have come and one may still be `owed`. Its frame is asked for when a slot is due
+/// or owed, the watch is `free` (no room frame is being judged or made, and the most are not
+/// made) and a whole `every` has passed since the last frame started (`since_start`, from the
+/// watch's start before the first). The first slot that cannot start is owed, not missed, and is
+/// made up at the first tick that can; the slots that come while one is owed are missed.
+///
+/// A story played from the phones runs this way (live run 1 of a lobby story: frames started ahead
+/// of their slots kept four to six plates in the making at once, and every model call slowed).
+pub(super) fn single_schedule(
+    (due, owed): (u32, bool),
+    free: bool,
+    every: Duration,
+    since_start: Duration,
+) -> SingleSchedule {
+    let wanted = due > 0 || owed;
+    let start = wanted && free && !every.is_zero() && since_start >= every;
+    let newly_owed = !start && !owed && due > 0;
+    SingleSchedule {
+        start,
+        owed: wanted && !start,
+        missed: due.saturating_sub(u32::from(start || newly_owed)),
+    }
 }
 
 /// A focus on a found clue: the words it is captioned with, and the story's reference sheet of
@@ -1092,6 +1158,7 @@ impl FrameWatch {
             began: Instant::now(),
             next_slot: 0,
             missed: 0,
+            owed_slot: false,
             told_schedule: None,
             show: ShowSettings::default(),
             focus: None,
@@ -1667,7 +1734,8 @@ impl FrameWatch {
     /// to the room once an insert's hold is over, and when a slot of the schedule comes, asks for
     /// a frame of the room (the last line said was `turn`). A slot that comes while `parallel`
     /// room frames are being made (or the most are made) is missed, and the transcript, the host's
-    /// `frame_schedule` line and the toolbar's timer say so.
+    /// `frame_schedule` line and the toolbar's timer say so. A watch of one room frame at a time
+    /// owes its slot instead and starts none ahead (`single_schedule`).
     pub(super) async fn on_tick(&mut self, port: u16, turn: u32, transcript: &mut Vec<String>) {
         self.sync_runtime_every(port, transcript).await;
         self.collect(port, false, transcript).await;
@@ -1684,12 +1752,25 @@ impl FrameWatch {
             .filter(|judging| judging.reason == FrameReason::Schedule)
             .count()
             < MAXIMUM_SCHEDULE_JUDGES;
-        let may_start = due > 0
-            && judge_free
-            && self.made < self.options.maximum_frames
-            && coming < self.options.parallel;
+        let last_asked = self.judging.back().map(|judging| judging.asked);
+        let since_start = self
+            .last_start
+            .max(last_asked)
+            .unwrap_or(self.began)
+            .elapsed();
+        let more = self.made < self.options.maximum_frames;
+        // One room frame at a time: its slot waits for the frame before it and is then made up.
+        let single = self.options.parallel == 1;
+        let (may_start, missed) = if single {
+            let free = coming == 0 && judge_free && more;
+            let slot = single_schedule((due, self.owed_slot), free, every, since_start);
+            self.owed_slot = slot.owed;
+            (slot.start, slot.missed)
+        } else {
+            let may_start = due > 0 && judge_free && more && coming < self.options.parallel;
+            (may_start, due.saturating_sub(u32::from(may_start)))
+        };
         self.next_slot = self.next_slot.saturating_add(due);
-        let missed = due.saturating_sub(u32::from(may_start));
         if missed > 0 {
             self.missed = self.missed.saturating_add(missed);
             transcript.push(format!(
@@ -1702,16 +1783,11 @@ impl FrameWatch {
         let next = (!every.is_zero()).then(|| slot_due(self.began, every, self.next_slot));
         self.tell_schedule(port, Schedule::Running { due: next }, transcript)
             .await;
-        let last_asked = self.judging.back().map(|judging| judging.asked);
-        let since_start = self
-            .last_start
-            .max(last_asked)
-            .unwrap_or(self.began)
-            .elapsed();
         let taking = self
             .room_making
             .map(|making| making + self.judge_taking.unwrap_or_default());
         let lead = !may_start
+            && !single
             && self.made < self.options.maximum_frames
             && judge_free
             && coming < self.options.parallel

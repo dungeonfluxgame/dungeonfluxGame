@@ -49,7 +49,7 @@ use super::story::{
     read_story, refused, story_path, text_of, write_story,
 };
 use super::story_mark::show_story_mark;
-use super::story_next::{judge, the_look};
+use super::story_next::{judge, next_place, the_look};
 use crate::blocking::{run_blocking, run_owned};
 use crate::command::CommandError;
 use crate::dev::DevError;
@@ -573,7 +573,10 @@ async fn stage_served(
     let facts = json!({
         "sight": stage.sight, "worth_a_look": stage.worth_a_look, "said_here": said_here
     });
-    judge(route, &question, facts, read_stage_served).await
+    // No reading: the stage is not judged served; the next move on it asks again.
+    Ok(judge(route, &question, facts, read_stage_served)
+        .await?
+        .unwrap_or(false))
 }
 
 /// The body of `POST /dev/persona/story/phase`: who is there and what has been said.
@@ -588,6 +591,11 @@ pub struct PhaseRequest {
     /// How many of `recent` were said before play came to where it is (a place or a stage).
     #[serde(default)]
     pub arrived: usize,
+    /// A player's move was read as setting off (the intent judge's `move`, or the way-on card):
+    /// at a place a seated table has been judged served at (`Story::served`), play goes on to
+    /// the way; on the first stage of a seated table's way, the party goes on.
+    #[serde(default)]
+    pub set_off: bool,
     #[serde(default)]
     pub model: Option<String>,
 }
@@ -614,6 +622,8 @@ pub struct StageShown {
     pub scene: String,
     /// Where everyone is, for what they say on this stretch.
     pub situation: String,
+    /// The one thing on this stretch worth a look, for the look card of a player's ask.
+    pub worth_a_look: Option<String>,
     /// Its plate made ahead of play, which the runner puts up at once; none when none was made.
     pub plate: Option<String>,
 }
@@ -653,6 +663,17 @@ pub(super) fn stage_situation(from: &StoryScene, to: &StoryScene, stage: &WaySta
     situation
 }
 
+/// An authored look (a sentence: `A broad man in his forties ... at his belt.`) as someone is
+/// said by it in a picture's words, `the ...` with no full stop.
+pub(super) fn authored_look(look: &str) -> String {
+    let look = look.trim();
+    let look = look.strip_suffix('.').unwrap_or(look);
+    match look.strip_prefix("A ").or_else(|| look.strip_prefix("An ")) {
+        Some(rest) => format!("the {rest}"),
+        None => look.to_owned(),
+    }
+}
+
 /// `phase` as the runner shows it, with the party (`view.present`) by their looks.
 fn shown_phase(view: &AuthorView, phase: Option<PlayPhase>) -> PhaseShown {
     let story = &view.stored;
@@ -663,7 +684,14 @@ fn shown_phase(view: &AuthorView, phase: Option<PlayPhase>) -> PhaseShown {
             .cast
             .iter()
             .filter(|public| view.present.contains(&public.id))
-            .map(|public| the_look(&public.job))
+            // By the look the author gave them, when they gave one, ahead of their job.
+            .map(|public| {
+                let id = view.handles.id_of(&public.id);
+                match id.as_deref().and_then(|id| story.look_of(id)) {
+                    Some(look) => authored_look(look),
+                    None => the_look(&public.job),
+                }
+            })
             .collect();
         Some(StageShown {
             id: stage.id.clone(),
@@ -671,6 +699,7 @@ fn shown_phase(view: &AuthorView, phase: Option<PlayPhase>) -> PhaseShown {
             stages: way.stages.len(),
             scene: stage_scene(stage, &party),
             situation: stage_situation(from, to, stage),
+            worth_a_look: stage.worth_a_look.clone(),
             plate: stage.plate.clone(),
         })
     });
@@ -679,7 +708,13 @@ fn shown_phase(view: &AuthorView, phase: Option<PlayPhase>) -> PhaseShown {
 
 /// What comes next: on the way, once its stage has had a move, whether the stage is served (by
 /// the stage judge, or by its most moves), and so whether play goes on to the next stage or the
-/// place ahead. At a place nothing changes here: the set-off move moves play on (`story_next`).
+/// place ahead; at a table whose players are seated the first stage is passed when the request
+/// says a player goes on (`set_off`) and each later stage at once (`PERSONA story_stage_passed
+/// stage= number= moves= set_off= passed=`). At a place nothing changes here: the set-off move
+/// moves play on (`story_next`),
+/// except at a table whose players are seated, where a served place is left when the request
+/// says a player set off (`set_off`): one `PERSONA story_set_off place= to= left=true|false`
+/// line, `left=false` when the place is not served yet or is the story's last.
 async fn next_phase(
     routes: &StoryRoutes,
     request: &PhaseRequest,
@@ -687,7 +722,22 @@ async fn next_phase(
     let bad = |cause| StoryRouteError::BadRequest { cause };
     let view = author_view(routes, &request.present).await?;
     let stored = view.stored.phase.clone();
-    let Some((_, _, stage)) = current_stage(&view.stored.ways, stored.as_ref()) else {
+    if let (true, Some(PlayPhase::Place { place })) = (request.set_off, &stored) {
+        let story = &view.stored;
+        let places: Vec<String> = story.scenes.iter().map(|scene| scene.id.clone()).collect();
+        let ahead = next_place(place, &places).filter(|_| story.served.contains(place));
+        routes.app.record_line(format!(
+            "PERSONA story_set_off place={place} to={} left={}",
+            ahead.as_deref().unwrap_or("-"),
+            ahead.is_some()
+        ));
+        if let Some(to) = ahead {
+            let after = set_off(&story.ways, place, &to);
+            keep_phase(routes, stored, after.clone()).await?;
+            return Ok(shown_phase(&view, Some(after)));
+        }
+    }
+    let Some((_, at, stage)) = current_stage(&view.stored.ways, stored.as_ref()) else {
         return Ok(shown_phase(&view, stored));
     };
     let moves = match &stored {
@@ -701,7 +751,42 @@ async fn next_phase(
             request.recent.len()
         ))));
     }
-    let served = match stage_turn(moves) {
+    // At a table whose players are seated a way costs one ask: its first stage gives way when
+    // a player there goes on (a look there is played and the stage stays), and each later stage
+    // at once, told by the dungeon master as the party goes on (live run 4: three stages, three
+    // asks, 110 to 200 s each, with nothing at stake on any; a stored stage holds no danger and
+    // touches no evidence. Live run 5: a party of one made no counted move there, and the way
+    // on never passed the stage).
+    let served = if view.stored.seated() {
+        let passed = at > 0 || request.set_off;
+        routes.app.record_line(format!(
+            "PERSONA story_stage_passed stage={} number={} moves={moves} set_off={} \
+             passed={passed}",
+            stage.id,
+            at + 1,
+            request.set_off
+        ));
+        passed
+    } else {
+        stage_served_by(routes, request, &view, (stage, moves)).await?
+    };
+    let Some(phase) = stored.clone().filter(|_| served) else {
+        return Ok(shown_phase(&view, stored));
+    };
+    let after = onward(phase, &view.stored.ways);
+    keep_phase(routes, stored, after.clone()).await?;
+    Ok(shown_phase(&view, Some(after)))
+}
+
+/// Whether `stage`, with `moves` made there, is served in a story the model plays: by the stage
+/// judge once it has had a move, or by its most moves.
+async fn stage_served_by(
+    routes: &StoryRoutes,
+    request: &PhaseRequest,
+    view: &AuthorView,
+    (stage, moves): (&WayStage, usize),
+) -> Result<bool, StoryRouteError> {
+    Ok(match stage_turn(moves) {
         StageTurn::Unplayed => false,
         StageTurn::Served => true,
         StageTurn::Judged => {
@@ -719,13 +804,7 @@ async fn next_phase(
             ));
             served
         }
-    };
-    let Some(phase) = stored.clone().filter(|_| served) else {
-        return Ok(shown_phase(&view, stored));
-    };
-    let after = onward(phase, &view.stored.ways);
-    keep_phase(routes, stored, after.clone()).await?;
-    Ok(shown_phase(&view, Some(after)))
+    })
 }
 
 pub(super) async fn post_phase(State(routes): State<Arc<StoryRoutes>>, bytes: Bytes) -> Response {
@@ -816,6 +895,9 @@ pub(super) async fn story_phase(port: u16, mut request: PhaseRequest) -> Result<
             format!("scene={}", stage.scene),
             format!("situation={}", stage.situation),
         ]);
+        if let Some(thing) = &stage.worth_a_look {
+            text.push(format!("worth_a_look={thing}"));
+        }
         if let Some(plate) = &stage.plate {
             text.push(format!("plate={plate}"));
         }

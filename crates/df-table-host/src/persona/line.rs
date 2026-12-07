@@ -40,7 +40,7 @@ use super::request::{
     BehaviorOverride, LineError, LineIdKind, PersonaError, QuoteBounds, QuoteReport, SaidLine,
     SayExpect,
 };
-use super::reveal::{RevealQuestion, early_reveals, revealable_of};
+use super::reveal::{RevealQuestion, early_reveals, revealable_of, still_told};
 use super::state::{apply_appraisal, crossing_triggers, learn_names, load_state, state_triggers};
 use crate::state::AppState;
 use crate::text::TextRoute;
@@ -1129,6 +1129,9 @@ pub(super) async fn say_line(
     // Whether the line was worded again for a reason of its own (a secret, its intent, a repeat, a
     // price), which is done once.
     let mut line_retried = false;
+    // The secrets a wording let out before their conditions held: the wording made after it is
+    // read for them again, whatever it reports of itself.
+    let mut kept_back: Vec<String> = Vec::new();
     let shown_recent: Vec<String> = occasion
         .recent
         .iter()
@@ -1212,7 +1215,20 @@ pub(super) async fn say_line(
                 asker: asker.as_ref(),
                 situation: occasion.situation,
             };
-            let early = early_reveals(app, route, character, &question).await?;
+            let mut early = early_reveals(app, route, character, &question).await?;
+            // The model that words a line says itself what it reveals: a second wording that
+            // reports nothing but still tells the secret would pass unjudged (live run 4), so it
+            // is read for the secrets it was told to keep back.
+            let unreported: Vec<_> = own
+                .private_secrets()
+                .iter()
+                .filter(|secret| kept_back.contains(&secret.id))
+                .filter(|secret| !early.iter().any(|(id, _)| id == &secret.id))
+                .collect();
+            for told in still_told(app, route, character, (&answer.line, &unreported)).await? {
+                early.push((told, String::new()));
+            }
+            kept_back = early.iter().map(|(id, _)| id.clone()).collect();
             // A second wording that still lets a secret out early is refused, never released.
             if !early.is_empty() && line_retried {
                 return Err(PersonaError::AnswerRefused {

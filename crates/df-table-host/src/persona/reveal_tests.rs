@@ -116,3 +116,43 @@ async fn a_secret_whose_conditions_do_not_hold_is_still_kept_back() {
         "the reveal judge weighs the secret play has not made revealable"
     );
 }
+
+/// Live run 4: worded again after the reveal judge found a secret let out early, the line
+/// reported no secret, was not judged, and told the secret anyway.
+#[tokio::test]
+async fn a_line_worded_again_is_read_for_the_secret_it_was_told_to_keep_back() {
+    let mut early = line_answer("I owe the guild, if you must know.");
+    early["revealed_secrets"] = json!(["old_debt"]);
+    let not_yet = json!({"verdicts": [
+        {"id": "old_debt", "holds": false, "reason": "No ledger was shown."}
+    ]});
+    // The second wording says it reveals nothing.
+    let again = line_answer("Only the guild knows what I owe them.");
+    let told = json!({"told": ["old_debt"]});
+    let host = struck_host(vec![early.clone(), not_yet.clone(), again, told]).await;
+
+    assert!(
+        matches!(say(&host).await, DevReply::Rejected { .. }),
+        "a second wording that still tells the debt is refused"
+    );
+    assert_eq!(host.calls(), 4);
+    let asked = host.facts_of(3);
+    assert_eq!(asked["line"], "Only the guild knows what I owe them.");
+    assert_eq!(asked["secrets"][0]["id"], "old_debt");
+    let lines = host.persona_lines();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("PERSONA reveal_told id=") && line.contains(" told=1 ")),
+        "{lines:?}"
+    );
+
+    // A second wording that keeps it back stands.
+    let kept = line_answer("That is between me and my purse.");
+    let host = struck_host(vec![early, not_yet, kept, json!({"told": []})]).await;
+    let DevReply::Done { value } = say(&host).await else {
+        panic!("a wording that keeps the secret back is refused");
+    };
+    assert_eq!(value.said.line, "That is between me and my purse.");
+    assert!(value.said.revealed_secrets.is_empty());
+}

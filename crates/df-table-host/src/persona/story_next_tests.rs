@@ -2,16 +2,27 @@
 //! for the next of the story's places.
 
 use df_content::persona::PublicPersona;
+use df_content::persona::backfill::NarrativeGuidance;
 use serde_json::{Value, json};
 
+use super::fixtures::{ScriptedHost, scripted_host};
 use super::handles::Handles;
 use super::reveal::verdicts_schema;
-use super::story::{AuthorView, HeldSecret, Revealable, Story, StoryError, with_ids};
-use super::story_next::{
-    Departure, Pace, every_player_said, every_player_spoke, fewest_spoken, next_place, own_part,
-    parse_next, party_found, read_knowledge, read_revealable, read_served, revealable_fact,
-    still_judged, strikes, tell_only_who_is_here, turn_speakers,
+use super::storage::write_persona;
+use super::story::{
+    AuthorView, HeldSecret, Revealable, Story, StoryCharacter, StoryError, story_path, with_ids,
+    write_story,
 };
+use super::story_next::{
+    Departure, JUDGE_ATTEMPTS, KNOWLEDGE_UNREAD, MAXIMUM_REFUSED_MOVES, MoveKind,
+    NOT_A_PLAYERS_LOOK, NextMove, NextReply, NextRequest, PERSONA_STORY_NEXT, PLAYER,
+    PLAYERS_OWN_GOAL, Pace, every_player_said, every_player_spoke, fewest_spoken, next_place,
+    own_part, parse_next, party_found, read_knowledge, read_revealable, read_served,
+    revealable_fact, still_judged, strikes, tell_only_who_is_here, turn_speakers,
+};
+use super::story_way::{PERSONA_STORY_PHASE, PhaseReply, PhaseRequest, PlayPhase};
+use crate::dev_client::post_json;
+use crate::dev_http::DevReply;
 
 fn here() -> Vec<String> {
     ["person-1", "person-2", "person-3"]
@@ -24,8 +35,8 @@ fn places() -> Vec<String> {
 }
 
 fn answer(speaker: &str, to: &str) -> Value {
-    json!({"speaker": speaker, "to": to, "goal": "Ask the stranger where the bell was heard.",
-           "end": false})
+    json!({"speaker": speaker, "to": to, "kind": "talk",
+           "goal": "Ask the stranger where the bell was heard.", "end": false})
 }
 
 fn refused(answer: &Value) -> bool {
@@ -94,8 +105,15 @@ fn a_goal_beyond_its_speakers_knowledge_comes_with_what_it_holds() {
         read_knowledge(&to_self, STAYING).unwrap().as_deref(),
         Some("the goal sends its speaker to themself: the fruit seller")
     );
-    let blank = verdict((true, false, false, false), Value::Null);
-    assert!(read_knowledge(&blank, STAYING).is_err());
+    // A flag with no detail is still the judge's refusal, in the engine's own words (live run
+    // 4: read as no answer, it was asked for a hundred times running).
+    for detail in [Value::Null, json!("  ")] {
+        let blank = verdict((true, false, false, false), detail);
+        assert_eq!(
+            read_knowledge(&blank, STAYING).unwrap().as_deref(),
+            Some("the goal holds what its speaker could not know yet")
+        );
+    }
     assert!(read_knowledge(&json!({"beyond": false, "detail": null}), STAYING).is_err());
     let stays = verdict((false, false, false, false), Value::Null);
     assert_eq!(read_knowledge(&stays, STAYING).unwrap(), None);
@@ -473,4 +491,748 @@ fn a_kept_revealable_judgement_stands_until_the_findings_change() {
     assert!(still_judged(Some(&kept), "vault", 5).is_none());
     assert!(still_judged(Some(&kept), "inn", 4).is_none());
     assert!(still_judged(None, "vault", 4).is_none());
+}
+
+#[test]
+fn a_move_says_its_kind_from_a_closed_list() {
+    for kind in MoveKind::ALL {
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(kind.key()));
+    }
+    let examining: Vec<&str> = MoveKind::ALL
+        .into_iter()
+        .filter(|kind| kind.examines())
+        .map(MoveKind::key)
+        .collect();
+    assert_eq!(examining, ["look", "work_out"]);
+    let with_kind = |kind: Value| {
+        let mut answer = answer("person-1", "room");
+        answer["kind"] = kind;
+        answer
+    };
+    let look = with_kind(json!("look"));
+    let next = parse_next(&look, (&here(), &here()), ("inn", &places()), false).unwrap();
+    assert_eq!(next.kind, Some(MoveKind::Look));
+    assert_eq!(MoveKind::offered(false), MoveKind::ALL);
+    assert_eq!(MoveKind::offered(true), [MoveKind::Talk, MoveKind::Act]);
+    assert!(refused(&with_kind(json!("examine"))));
+    assert!(refused(&with_kind(Value::Null)));
+}
+
+/// A host whose stored story is played at a library, where a record is on show, by `player` and
+/// a clerk who is no player, each with a persona; its text backend answers `answers` in order.
+async fn library_host(player: &str, answers: Vec<Value>) -> ScriptedHost {
+    let host = scripted_host(answers).await;
+    let mut story: Story = serde_json::from_value(json!({
+        "title": "The Seal", "hook": "h", "truth": "t", "culprit": "rival", "motive": "m",
+        "scenes": [
+            {"id": "library", "place": "the library", "dressing": [], "danger": ""},
+            {"id": "vault", "place": "the vault", "dressing": [], "danger": ""}
+        ],
+        "characters": [],
+        "beats": [{"id": "beat_library", "scene": "library", "happens": "", "turns_on": "",
+                   "exhibits": ["record"]}],
+        "evidence": [{"id": "record", "what": "the record", "planted_by": "rival",
+                      "flaw": "what the record gives away",
+                      "up_close": "how the record looks"}]
+    }))
+    .unwrap();
+    for (id, part) in [(player, PLAYER), ("clerk", "witness")] {
+        let persona = serde_json::from_value(json!({
+            "schema": 1, "id": id, "display_name": "Someone", "job": "A reader at the library",
+            "personality": ["quiet"], "fears": ["fire"], "backstory": "Reads here.",
+            "private_backstory": "Keeps to themself."
+        }))
+        .unwrap();
+        write_persona(&host.directory(), &persona).unwrap();
+        story.characters.push(StoryCharacter {
+            id: id.to_owned(),
+            name: String::new(),
+            new: false,
+            part: part.to_owned(),
+            role: String::new(),
+            look: String::new(),
+            guidance: NarrativeGuidance::default(),
+            secrets: Vec::new(),
+        });
+    }
+    host.running.write_asset("persona/story.json", "{}");
+    write_story(&story_path(&host.running.state), &story).unwrap();
+    host
+}
+
+/// The move that opens the library (the clerk's: someone already there opens a place).
+async fn opening_move(host: &ScriptedHost, player: &str) -> NextMove {
+    next_move(host, player, &[]).await
+}
+
+/// The next move at the library: the one that opens it when nothing was `said`, else the move
+/// after the clerk's.
+async fn next_move(host: &ScriptedHost, player: &str, said: &[&str]) -> NextMove {
+    move_after(host, player, said, "clerk").await
+}
+
+/// The next move at the library after `after`'s (the one that opens it when nothing was `said`).
+async fn move_after(host: &ScriptedHost, player: &str, said: &[&str], after: &str) -> NextMove {
+    let reply = move_among(host, &[player, "clerk"], said, after).await;
+    let DevReply::Done { value } = reply else {
+        panic!("next: {reply:?}");
+    };
+    value
+}
+
+/// The host's answer on the next move at the library after `after`'s, with `present` there.
+async fn move_among(
+    host: &ScriptedHost,
+    present: &[&str],
+    said: &[&str],
+    after: &str,
+) -> NextReply {
+    let request = NextRequest {
+        place: "library".to_owned(),
+        present: present.iter().map(|id| (*id).to_owned()).collect(),
+        recent: said.iter().map(|line| (*line).to_owned()).collect(),
+        arrived: 0,
+        opening: said.is_empty(),
+        after: (!said.is_empty()).then(|| after.to_owned()),
+        unplayed: None,
+        model: None,
+    };
+    post_json(host.port, PERSONA_STORY_NEXT, &request)
+        .await
+        .unwrap()
+}
+
+/// The clerk's move of `kind`, as the game master answers it (the clerk is `person-2`).
+fn clerks_move(kind: &str, goal: &str) -> Value {
+    json!({"speaker": "person-2", "to": "room", "kind": kind, "goal": goal, "end": false})
+}
+
+/// The names judge finding no name and the knowledge judge finding nothing against the goal.
+fn goal_stands() -> [Value; 2] {
+    [
+        json!({"naming": []}),
+        verdict((false, false, false, false), Value::Null),
+    ]
+}
+
+/// Live run 2 of a lobby story: told in words that the evidence is the players', the storyteller
+/// still sent the elf and the fruit seller to examine the charge, the ledger and the cloak.
+#[tokio::test]
+async fn in_a_story_played_from_seats_a_look_by_someone_who_is_no_player_is_asked_again() {
+    let player = crate::seat::scenario::persona_of(3);
+    let look = clerks_move(
+        "look",
+        "Look closely at the record and say aloud what you see.",
+    );
+    let talk = clerks_move("talk", "Greet the newcomers and ask what brings them here.");
+    let [no_name, known] = goal_stands();
+    let host = library_host(&player, vec![look, talk, no_name, known]).await;
+
+    let next = opening_move(&host, &player).await;
+
+    assert_eq!(
+        (next.speaker.as_str(), next.kind),
+        ("clerk", Some(MoveKind::Talk))
+    );
+    assert_eq!(next.refused.len(), 1, "{:?}", next.refused);
+    assert!(
+        next.refused[0].contains(NOT_A_PLAYERS_LOOK),
+        "{:?}",
+        next.refused
+    );
+    assert_eq!(host.calls(), 4, "the refused look reached no judge");
+    // The clerk's move is asked with nothing to look at in front of it: no fact a close look
+    // serves, the instruction of someone who is no player, and no kind that examines.
+    let asked = host.facts_of(0);
+    assert_eq!(asked["players_at_table"], true);
+    for only_a_look in ["unseen_here", "seen", "worked_out"] {
+        assert!(asked.get(only_a_look).is_none(), "{only_a_look}: {asked}");
+    }
+    let instruction = host.instructions_of(0);
+    assert!(
+        instruction.contains("made by someone who is no player")
+            && !instruction.contains("unseen_here"),
+        "{instruction}"
+    );
+    assert!(asked["previous_refusal"].is_null());
+    let told = host.facts_of(1)["previous_refusal"].to_string();
+    assert!(
+        told.contains(NOT_A_PLAYERS_LOOK) && told.contains("person-2"),
+        "{told}"
+    );
+    let kinds = host.asked.lock().unwrap()[0].output_schema["properties"]["kind"]["enum"].clone();
+    assert_eq!(kinds, json!(["talk", "act"]));
+    let lines = host.persona_lines();
+    let retried = format!("PERSONA story_next_retried place=library why=\"{NOT_A_PLAYERS_LOOK}\"");
+    assert!(lines.contains(&retried), "{lines:?}");
+    assert!(
+        lines.iter().any(|line| {
+            line.starts_with("PERSONA story_next place=library ") && line.contains(" kind=talk ")
+        }),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn in_a_story_with_no_seats_anyone_may_look() {
+    let look = clerks_move(
+        "look",
+        "Look closely at the record and say aloud what you see.",
+    );
+    let [no_name, known] = goal_stands();
+    let host = library_host("warrior", vec![look, no_name, known]).await;
+
+    let next = opening_move(&host, "warrior").await;
+
+    assert_eq!(
+        (next.speaker.as_str(), next.kind),
+        ("clerk", Some(MoveKind::Look))
+    );
+    assert!(next.refused.is_empty(), "{:?}", next.refused);
+    assert_eq!(host.calls(), 3);
+    // The game master is asked as before: every fact, the players' instruction, every kind.
+    let asked = host.facts_of(0);
+    assert_eq!(asked["players_at_table"], false);
+    assert_eq!(asked["unseen_here"], json!(["how the record looks"]));
+    assert!(host.instructions_of(0).contains("unseen_here"));
+    let kinds = host.asked.lock().unwrap()[0].output_schema["properties"]["kind"]["enum"].clone();
+    assert_eq!(kinds, json!(["talk", "act", "look", "work_out", "set_off"]));
+}
+
+/// Live run 3: the game master answered the move that opens a place with a townsperson's look 26
+/// times running, eight minutes in which no phone was asked. Live run 4: about 95 moves of
+/// townsfolk refused in a row for other reasons, 1,160 s. Whatever the reasons, three refusals
+/// in a row hand the move to a seated player.
+#[tokio::test]
+async fn at_a_seated_table_three_refused_moves_running_hand_the_move_to_a_player() {
+    assert_eq!(MAXIMUM_REFUSED_MOVES, 3);
+    let player = crate::seat::scenario::persona_of(3);
+    let look = || {
+        clerks_move(
+            "look",
+            "Look closely at the record and say aloud what you see.",
+        )
+    };
+    // Refused for another reason, by the knowledge judge: the goal repeats what was done.
+    let again = [
+        clerks_move("talk", "Tell the newcomers again what the reeve wrote."),
+        json!({"naming": []}),
+        verdict((false, false, true, false), Value::Null),
+    ];
+    // A fourth answer of the game master is scripted, and never asked for.
+    let answers = [vec![look()], again.to_vec(), vec![look(), look()]].concat();
+    let host = library_host(&player, answers).await;
+
+    let next = opening_move(&host, &player).await;
+
+    assert_eq!(host.calls(), 5, "the game master is asked no fourth time");
+    assert_eq!((next.speaker.as_str(), next.kind), (player.as_str(), None));
+    assert_eq!(
+        (next.to.as_str(), next.goal.as_str()),
+        ("room", PLAYERS_OWN_GOAL)
+    );
+    assert_eq!(next.refused.len(), 3, "{:?}", next.refused);
+    let lines = host.persona_lines();
+    let handed = format!(
+        "PERSONA story_next_handed place=library to={player} after_refusals=3 why=refused_moves"
+    );
+    assert!(lines.contains(&handed), "{lines:?}");
+    let retried = lines
+        .iter()
+        .filter(|line| line.starts_with("PERSONA story_next_retried "))
+        .count();
+    assert_eq!(
+        retried, 2,
+        "the third refusal is not asked again: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line.starts_with("PERSONA story_next place=library ") && line.contains(" kind=- ")
+        }),
+        "{lines:?}"
+    );
+}
+
+/// Live run 4: the game master planned the townsfolk's moves around secrets and clues nobody had
+/// raised, and the knowledge judge refused about 50 of them in a row. The move of someone who is
+/// no player is asked for without the story's hidden side.
+#[tokio::test]
+async fn at_a_seated_table_a_townspersons_move_is_asked_for_without_the_hidden_side() {
+    let player = crate::seat::scenario::persona_of(3);
+    let answers = [
+        vec![clerks_move("talk", "Greet whoever comes in.")],
+        goal_stands().to_vec(),
+    ]
+    .concat();
+    let host = library_host(&player, answers).await;
+
+    let next = opening_move(&host, &player).await;
+
+    assert_eq!(next.speaker, "clerk");
+    let story = &host.facts_of(0)["story"];
+    assert_eq!(
+        (&story["truth"], &story["culprit"], &story["motive"]),
+        (&json!(""), &json!(""), &json!(""))
+    );
+    assert_eq!(story["evidence"], json!([]));
+    assert_eq!(story["beats"][0]["exhibits"], json!([]));
+    assert_eq!(story["hook"], json!("h"), "what is said in the open stays");
+    assert!(
+        host.instructions_of(0)
+            .contains("nobody has raised in recent")
+    );
+}
+
+/// A line the reveal judge refused leaves its move unplayed: the game master is asked for
+/// another, told the goal nobody could play.
+#[tokio::test]
+async fn a_goal_its_speaker_could_not_play_is_told_as_a_refusal_of_the_next_ask() {
+    let player = crate::seat::scenario::persona_of(3);
+    let answers = [
+        vec![clerks_move("talk", "Greet whoever comes in.")],
+        goal_stands().to_vec(),
+    ]
+    .concat();
+    let host = library_host(&player, answers).await;
+    let request = NextRequest {
+        place: "library".to_owned(),
+        present: vec![player.clone(), "clerk".to_owned()],
+        recent: Vec::new(),
+        arrived: 0,
+        opening: true,
+        after: None,
+        unplayed: Some("Tell the newcomers who took the seal.".to_owned()),
+        model: None,
+    };
+
+    let reply: NextReply = post_json(host.port, PERSONA_STORY_NEXT, &request)
+        .await
+        .unwrap();
+
+    let DevReply::Done { value: next } = reply else {
+        panic!("next: {reply:?}");
+    };
+    assert_eq!(next.goal, "Greet whoever comes in.");
+    let told = host.facts_of(0)["previous_refusal"].clone();
+    let told = told.as_str().unwrap();
+    assert!(
+        told.contains("Tell the newcomers who took the seal."),
+        "{told}"
+    );
+    assert!(told.contains("choose another move"), "{told}");
+}
+
+/// Live run 2: before each ask of a seat the game master wrote a goal nobody plays, and two
+/// judges read it (three model calls, 67 s before the first ask).
+#[tokio::test]
+async fn at_a_seated_table_a_players_turn_asks_the_game_master_for_no_goal() {
+    let player = crate::seat::scenario::persona_of(3);
+    let not_served = json!({"why": "nothing asked yet", "served": false, "struck": false});
+    let host = library_host(&player, vec![not_served]).await;
+
+    let next = next_move(&host, &player, &["clerk: Mind the wet floor."]).await;
+
+    assert_eq!(host.calls(), 1, "the pace judge alone is asked");
+    assert_eq!((next.speaker.as_str(), next.kind), (player.as_str(), None));
+    assert_eq!(
+        (next.served, &next.move_to, next.end),
+        (false, &None, false)
+    );
+    let handed = format!(
+        "PERSONA story_next_handed place=library to={player} after_refusals=0 why=players_turn"
+    );
+    assert!(host.persona_lines().contains(&handed));
+}
+
+/// Live run 4: the knowledge judge flagged one goal with no detail, which read as no answer,
+/// and was asked the same question a hundred times running (351 s of one townsperson's move).
+#[tokio::test]
+async fn a_knowledge_flag_with_no_detail_refuses_the_move_which_is_asked_again() {
+    let player = crate::seat::scenario::persona_of(3);
+    let talk = || clerks_move("talk", "Tell the newcomers again what the reeve wrote.");
+    let no_name = || json!({"naming": []});
+    let repeats = || verdict((false, false, true, false), Value::Null);
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        answers.extend([talk(), no_name(), repeats()]);
+    }
+    let greet = clerks_move("talk", "Greet the newcomers and ask what brings them here.");
+    answers.extend([
+        greet,
+        no_name(),
+        verdict((false, false, false, false), Value::Null),
+    ]);
+    let host = library_host(&player, answers).await;
+
+    let next = opening_move(&host, &player).await;
+
+    // Each refused move cost one ask of each judge: the knowledge judge is never asked twice
+    // about one goal.
+    assert_eq!(host.calls(), 9);
+    let reason = "the goal repeats what was already asked or done";
+    assert_eq!(next.refused.len(), 2, "{:?}", next.refused);
+    assert!(
+        next.refused.iter().all(|why| why.ends_with(reason)),
+        "{:?}",
+        next.refused
+    );
+    assert_eq!(
+        next.goal,
+        "Greet the newcomers and ask what brings them here."
+    );
+    let lines = host.persona_lines();
+    let retried = format!("PERSONA story_next_retried place=library why=\"{reason}\"");
+    assert_eq!(
+        lines.iter().filter(|line| **line == retried).count(),
+        2,
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("judge_gave_up")),
+        "{lines:?}"
+    );
+    // The game master is asked again with why.
+    let told = host.facts_of(3)["previous_refusal"].to_string();
+    assert!(told.contains(reason), "{told}");
+}
+
+/// A judge whose answer does not read is asked a bounded number of times, told why each time,
+/// and then gives no reading: the knowledge judge's goal is refused and the move asked again.
+#[tokio::test]
+async fn a_judge_whose_answer_never_reads_is_asked_three_times_and_gives_up() {
+    assert_eq!(JUDGE_ATTEMPTS, 3);
+    let player = crate::seat::scenario::persona_of(3);
+    let talk = clerks_move("talk", "Tell the newcomers what the reeve wrote.");
+    let greet = clerks_move("talk", "Greet the newcomers and ask what brings them here.");
+    let no_name = || json!({"naming": []});
+    // Not the judge's schema: a flag that is no boolean.
+    let unreadable = || json!({"beyond": "perhaps"});
+    let answers = vec![
+        talk,
+        no_name(),
+        unreadable(),
+        unreadable(),
+        unreadable(),
+        greet,
+        no_name(),
+        verdict((false, false, false, false), Value::Null),
+    ];
+    let host = library_host(&player, answers).await;
+
+    let next = opening_move(&host, &player).await;
+
+    assert_eq!(host.calls(), 8, "the judge is asked three times, no more");
+    assert_eq!(next.refused.len(), 1, "{:?}", next.refused);
+    assert!(
+        next.refused[0].ends_with(KNOWLEDGE_UNREAD),
+        "{:?}",
+        next.refused
+    );
+    assert_eq!(
+        next.goal,
+        "Greet the newcomers and ask what brings them here."
+    );
+    // The same question is never asked twice as it was: the second and third carry why.
+    assert!(host.facts_of(2)["previous_refusal"].is_null());
+    for again in [3, 4] {
+        let told = host.facts_of(again);
+        assert_eq!(told["goal"], host.facts_of(2)["goal"]);
+        assert!(told["previous_refusal"].is_string(), "{told}");
+    }
+    let lines = host.persona_lines();
+    let gave_up = "PERSONA judge_gave_up operation=story_knowledge after=3".to_owned();
+    assert_eq!(
+        lines.iter().filter(|line| **line == gave_up).count(),
+        1,
+        "{lines:?}"
+    );
+    let retried = format!("PERSONA story_next_retried place=library why=\"{KNOWLEDGE_UNREAD}\"");
+    assert!(lines.contains(&retried), "{lines:?}");
+}
+
+/// The names judge has the same bound: with no reading the goal stands as naming nobody.
+#[tokio::test]
+async fn a_names_judge_whose_answer_never_reads_is_asked_three_times_and_names_nobody() {
+    let player = crate::seat::scenario::persona_of(3);
+    let greet = clerks_move("talk", "Greet the newcomers and ask what brings them here.");
+    // An index that is no text.
+    let stray = || json!({"naming": [{"index": 7, "name": "Oda"}]});
+    let known = verdict((false, false, false, false), Value::Null);
+    let host = library_host(&player, vec![greet, stray(), stray(), stray(), known]).await;
+
+    let next = opening_move(&host, &player).await;
+
+    assert_eq!(host.calls(), 5);
+    assert!(next.refused.is_empty(), "{:?}", next.refused);
+    assert!(host.facts_of(1)["previous_refusal"].is_null());
+    assert!(host.facts_of(3)["previous_refusal"].is_string());
+    let gave_up = "PERSONA judge_gave_up operation=story_names after=3".to_owned();
+    assert!(host.persona_lines().contains(&gave_up));
+}
+
+/// Where play is after the phase route is told whether a player set off.
+async fn phase_after(host: &ScriptedHost, player: &str, set_off: bool) -> Option<PlayPhase> {
+    phase_among(host, &[player, "clerk"], set_off).await
+}
+
+/// Where play is after `persona story phase` with `present` there.
+async fn phase_among(host: &ScriptedHost, present: &[&str], set_off: bool) -> Option<PlayPhase> {
+    let request = PhaseRequest {
+        present: present.iter().map(|id| (*id).to_owned()).collect(),
+        recent: Vec::new(),
+        arrived: 0,
+        set_off,
+        model: None,
+    };
+    let reply: PhaseReply = post_json(host.port, PERSONA_STORY_PHASE, &request)
+        .await
+        .unwrap();
+    let DevReply::Done { value } = reply else {
+        panic!("phase: {reply:?}");
+    };
+    value.phase
+}
+
+/// Live run 4: the market was judged served, the game master was refused twice for a goal that
+/// stayed, and then the captain led the party off with the ledger still unread.
+#[tokio::test]
+async fn at_a_seated_table_a_served_place_is_left_only_when_a_player_sets_off() {
+    let player = crate::seat::scenario::persona_of(3);
+    let talk = clerks_move("talk", "Tell the newcomers where the old records are kept.");
+    let [no_name, known] = goal_stands();
+    let host = library_host(&player, vec![talk, no_name, known]).await;
+    let at_library = Some(PlayPhase::Place {
+        place: "library".to_owned(),
+    });
+    // The player has had their turns here: the place is served.
+    let line = |who: &str, said: &str| format!("{who}: {said}");
+    let mut said = Vec::new();
+    for turn in ["one", "two", "three"] {
+        said.push(line("clerk", turn));
+        said.push(line(&player, turn));
+    }
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+
+    // The clerk's move comes round: it is asked as at a place that is not left, and leads nowhere.
+    let clerks = move_after(&host, &player, &said, &player).await;
+    assert_eq!(host.calls(), 3);
+    assert_eq!(clerks.speaker, "clerk");
+    assert_eq!((clerks.served, &clerks.move_to), (true, &None));
+    assert_eq!(host.facts_of(0)["served"], false);
+    assert_eq!(phase_after(&host, &player, false).await, at_library);
+
+    // The player's own move says the place is served and leaves nothing by itself: the phone
+    // offers the way on, and the player may keep looking.
+    let mut after_clerk = said.clone();
+    after_clerk.push("clerk: The old records are in the vault.");
+    let own = move_after(&host, &player, &after_clerk, "clerk").await;
+    assert_eq!(host.calls(), 3, "a place kept served is not judged again");
+    assert_eq!((own.speaker.as_str(), own.kind), (player.as_str(), None));
+    assert_eq!((own.served, &own.move_to), (true, &None));
+    assert_eq!(phase_after(&host, &player, false).await, at_library);
+
+    // A player's move read as setting off leaves it.
+    let left = phase_after(&host, &player, true).await;
+    assert_eq!(
+        left,
+        Some(PlayPhase::Place {
+            place: "vault".to_owned()
+        })
+    );
+    let lines = host.persona_lines();
+    for line in [
+        "PERSONA story_served place=library way_on=open",
+        "PERSONA story_set_off place=library to=vault left=true",
+    ] {
+        assert!(lines.contains(&line.to_owned()), "{line}: {lines:?}");
+    }
+}
+
+/// Live run 4: each of a way's three stages cost a player ask and two to three minutes, the
+/// phone offered the market's people to talk to there, and nothing was at stake on any stage.
+#[tokio::test]
+async fn at_a_seated_table_a_way_costs_one_ask_and_the_party_travels_alone() {
+    let player = crate::seat::scenario::persona_of(3);
+    let host = library_host(&player, Vec::new()).await;
+    let path = story_path(&host.running.state);
+    let mut story = super::story::read_story(&path).unwrap();
+    story.ways = serde_json::from_value(json!([{
+        "from": "library", "to": "vault",
+        "stages": [
+            {"id": "lane", "sight": "a narrow lane", "worth_a_look": "an old iron hook"},
+            {"id": "stair", "sight": "a worn stair"}
+        ]
+    }]))
+    .unwrap();
+    let on_the_way = |stage: usize, moves: usize| PlayPhase::Way {
+        from: "library".to_owned(),
+        to: "vault".to_owned(),
+        stage,
+        moves,
+    };
+    story.phase = Some(on_the_way(0, 0));
+    write_story(&path, &story).unwrap();
+
+    // Nothing has happened on the first stage yet: it asks the player.
+    assert_eq!(
+        phase_after(&host, &player, false).await,
+        Some(on_the_way(0, 0))
+    );
+    // The clerk is in the picture still up, and is given no move: the party travels alone.
+    let own = move_after(&host, &player, &["clerk: Safe roads."], "clerk").await;
+    assert_eq!((own.speaker.as_str(), own.kind), (player.as_str(), None));
+    let again = move_after(&host, &player, &["clerk: Safe roads."], &player).await;
+    assert_eq!(again.speaker, player);
+    assert_eq!(host.calls(), 0, "no model is asked on the way");
+
+    // A move made there does not pass the first stage: the party is asked again.
+    assert_eq!(
+        phase_after(&host, &player, false).await,
+        Some(on_the_way(0, 2))
+    );
+    // The first stage gives way when a player goes on, the next at once, with no stage judge.
+    assert_eq!(
+        phase_after(&host, &player, true).await,
+        Some(on_the_way(1, 0))
+    );
+    assert_eq!(
+        phase_after(&host, &player, false).await,
+        Some(PlayPhase::Place {
+            place: "vault".to_owned()
+        })
+    );
+    assert_eq!(host.calls(), 0);
+    let lines = host.persona_lines();
+    for line in [
+        "PERSONA story_stage_passed stage=lane number=1 moves=2 set_off=false passed=false",
+        "PERSONA story_stage_passed stage=lane number=1 moves=2 set_off=true passed=true",
+        "PERSONA story_stage_passed stage=stair number=2 moves=0 set_off=false passed=true",
+    ] {
+        assert!(lines.contains(&line.to_owned()), "{line}: {lines:?}");
+    }
+}
+
+/// Live run 5: a party of one was alone on the lane, every ask for a move there was refused
+/// ("fewer than two people"), and the way-on card never passed the stage.
+#[tokio::test]
+async fn a_party_of_one_sets_off_looks_goes_on_and_arrives_with_nobody_asked() {
+    let player = crate::seat::scenario::persona_of(3);
+    let host = library_host(&player, Vec::new()).await;
+    let path = story_path(&host.running.state);
+    let mut story = super::story::read_story(&path).unwrap();
+    story.ways = serde_json::from_value(json!([{
+        "from": "library", "to": "vault",
+        "stages": [
+            {"id": "lane", "sight": "a narrow lane", "worth_a_look": "an old iron hook"},
+            {"id": "stair", "sight": "a worn stair"}
+        ]
+    }]))
+    .unwrap();
+    story.served = vec!["library".to_owned()];
+    story.phase = Some(PlayPhase::Place {
+        place: "library".to_owned(),
+    });
+    write_story(&path, &story).unwrap();
+    let on_the_way = |stage: usize, moves: usize| PlayPhase::Way {
+        from: "library".to_owned(),
+        to: "vault".to_owned(),
+        stage,
+        moves,
+    };
+    let alone = [player.as_str()];
+    let own_move = |reply: NextReply| {
+        let DevReply::Done { value } = reply else {
+            panic!("next: {reply:?}");
+        };
+        assert_eq!(
+            (value.speaker.as_str(), value.kind),
+            (player.as_str(), None)
+        );
+        assert_eq!(
+            (value.served, &value.move_to, value.end),
+            (false, &None, false)
+        );
+    };
+
+    // At the place one person is no scene: the ask is refused there, as before.
+    let said = ["clerk: Safe roads."];
+    let refused = move_among(&host, &alone, &said, "clerk").await;
+    assert!(matches!(refused, DevReply::Rejected { .. }), "{refused:?}");
+
+    // The player sets off from the served place: the party of one is on the lane.
+    assert_eq!(
+        phase_among(&host, &alone, true).await,
+        Some(on_the_way(0, 0))
+    );
+    // The move there is the player's own: the seat is asked, the storyteller is not.
+    own_move(move_among(&host, &alone, &said, "clerk").await);
+    // The player looks at the hook: the stage stays, and the move is theirs again.
+    assert_eq!(
+        phase_among(&host, &alone, false).await,
+        Some(on_the_way(0, 1))
+    );
+    own_move(move_among(&host, &alone, &said, &player).await);
+    // The way-on card: the party goes on, the later stage passes at once, and it arrives.
+    assert_eq!(
+        phase_among(&host, &alone, true).await,
+        Some(on_the_way(1, 0))
+    );
+    assert_eq!(
+        phase_among(&host, &alone, false).await,
+        Some(PlayPhase::Place {
+            place: "vault".to_owned()
+        })
+    );
+    assert_eq!(
+        host.calls(),
+        0,
+        "no model is asked from the set-off to the arrival"
+    );
+    let lines = host.persona_lines();
+    for line in [
+        "PERSONA story_set_off place=library to=vault left=true",
+        "PERSONA story_stage_passed stage=lane number=1 moves=1 set_off=false passed=false",
+        "PERSONA story_stage_passed stage=lane number=1 moves=2 set_off=true passed=true",
+        "PERSONA story_stage_passed stage=stair number=2 moves=0 set_off=false passed=true",
+    ] {
+        assert!(lines.contains(&line.to_owned()), "{line}: {lines:?}");
+    }
+}
+
+/// A player who says they set off before the place has given what it offers stays.
+#[tokio::test]
+async fn at_a_seated_table_a_place_not_served_is_not_left_by_setting_off() {
+    let player = crate::seat::scenario::persona_of(3);
+    let not_served = json!({"why": "nothing asked yet", "served": false, "struck": false});
+    let host = library_host(&player, vec![not_served]).await;
+    next_move(&host, &player, &["clerk: Mind the wet floor."]).await;
+
+    let phase = phase_after(&host, &player, true).await;
+
+    assert_eq!(
+        phase,
+        Some(PlayPhase::Place {
+            place: "library".to_owned()
+        })
+    );
+    let refused = "PERSONA story_set_off place=library to=- left=false".to_owned();
+    assert!(host.persona_lines().contains(&refused));
+}
+
+#[tokio::test]
+async fn in_a_story_with_no_seats_the_game_master_sets_a_players_goal() {
+    let not_served = json!({"why": "nothing asked yet", "served": false, "struck": false});
+    let ask = json!({"speaker": "person-1", "to": "person-2", "kind": "talk",
+                     "goal": "Ask the reader at the desk what is kept here.", "end": false});
+    let [no_name, known] = goal_stands();
+    let host = library_host("warrior", vec![not_served, ask, no_name, known]).await;
+
+    let next = next_move(&host, "warrior", &["clerk: Mind the wet floor."]).await;
+
+    assert_eq!(host.calls(), 4);
+    assert_eq!(
+        (next.speaker.as_str(), next.kind),
+        ("warrior", Some(MoveKind::Talk))
+    );
+    assert_eq!(next.goal, "Ask the reader at the desk what is kept here.");
 }

@@ -94,9 +94,11 @@ pub const PERSONA_USAGE: &str = concat!(
     "persona story beats <scene> | persona story ways [model=<name>] | ",
     "persona story present [model=<name>] | ",
     "persona story way-plates party=<id>,<id>... <how the party looks...> | ",
-    "persona story next [opening=true] [after=<id>] [arrived=<n>] [recent=<line>]... ",
+    "persona story next [opening=true] [after=<id>] [unplayed=<goal>] [arrived=<n>] ",
+    "[recent=<line>]... ",
     "[model=<name>] <place> | ",
-    "persona story clues [spell=<what a spell cast there does>] [look=true|false] [model=<name>] ",
+    "persona story clues [spell=<what a spell cast there does>] [look=true|false] ",
+    "[thing=<the thing a look card named>] [model=<name>] ",
     "<place> <line...> | ",
     "persona story item [model=<name>] <place> <what is looked at...> | ",
     "persona story item_picture <item> <picture> | ",
@@ -104,8 +106,9 @@ pub const PERSONA_USAGE: &str = concat!(
     "[scene=<what the plate shows>] [sees=<what the hero sees on it>]... [way=<a way on>]... ",
     "[reads=true] [hero_look=<words>] [looks_into=<what is looked into>] [impossible=true] ",
     "[stays=true] [stance=<words>] [unanswered=true]] ",
-    "[model=<name>] <place> arrival|found|worked_out|stalled|approach|look|act|answer | ",
-    "persona story phase [arrived=<n>] [recent=<line>]... [model=<name>] | ",
+    "[model=<name>] <place> arrival|found|worked_out|stalled|approach|look|act|answer|stand|",
+    "epilogue | ",
+    "persona story phase [arrived=<n>] [set_off=true] [recent=<line>]... [model=<name>] | ",
     "persona narrate [speak=true|false] <text...> | ",
     "persona quest pick [recent=<line>]... [model=<name>] <speaker> <line...> | ",
     "persona riddle ask <riddle> | ",
@@ -249,9 +252,11 @@ pub const PERSONA_STORY_USAGE: &str = concat!(
     "persona story beats <scene> | persona story ways [model=<name>] | ",
     "persona story present [model=<name>] | ",
     "persona story way-plates party=<id>,<id>... <how the party looks...> | ",
-    "persona story next [opening=true] [after=<id>] [arrived=<n>] [recent=<line>]... ",
+    "persona story next [opening=true] [after=<id>] [unplayed=<goal>] [arrived=<n>] ",
+    "[recent=<line>]... ",
     "[model=<name>] <place> | ",
-    "persona story clues [spell=<what a spell cast there does>] [look=true|false] [model=<name>] ",
+    "persona story clues [spell=<what a spell cast there does>] [look=true|false] ",
+    "[thing=<the thing a look card named>] [model=<name>] ",
     "<place> <line...> | ",
     "persona story item [model=<name>] <place> <what is looked at...> | ",
     "persona story item_picture <item> <picture> | ",
@@ -259,8 +264,9 @@ pub const PERSONA_STORY_USAGE: &str = concat!(
     "[scene=<what the plate shows>] [sees=<what the hero sees on it>]... [way=<a way on>]... ",
     "[reads=true] [hero_look=<words>] [looks_into=<what is looked into>] [impossible=true] ",
     "[stays=true] [stance=<words>] [unanswered=true]] ",
-    "[model=<name>] <place> arrival|found|worked_out|stalled|approach|look|act|answer | ",
-    "persona story phase [arrived=<n>] [recent=<line>]... [model=<name>]",
+    "[model=<name>] <place> arrival|found|worked_out|stalled|approach|look|act|answer|stand|",
+    "epilogue | ",
+    "persona story phase [arrived=<n>] [set_off=true] [recent=<line>]... [model=<name>]",
 );
 /// `persona quest pick`: which offered quest a line takes up (Jev).
 pub const PERSONA_QUEST_USAGE: &str =
@@ -442,6 +448,8 @@ pub enum PersonaCommand {
         opening: bool,
         /// Who made the last move.
         after: Option<String>,
+        /// The goal of the move before, when its speaker had no line for it.
+        unplayed: Option<String>,
         /// How many of `recent` were said before play came to this place.
         arrived: usize,
         model: Option<String>,
@@ -466,6 +474,8 @@ pub enum PersonaCommand {
         line: String,
         spell: Option<String>,
         look: bool,
+        /// The thing in sight a look card named.
+        thing: Option<String>,
         model: Option<String>,
     },
     /// The reference sheet of what is looked at at a place: kept, or designed now.
@@ -493,6 +503,8 @@ pub enum PersonaCommand {
         recent: Vec<String>,
         /// How many of `recent` were said before play came where it is.
         arrived: usize,
+        /// A player's move was read as setting off.
+        set_off: bool,
         model: Option<String>,
     },
     /// The dungeon master's word at a moment of play at a place, or none when it keeps silent.
@@ -1087,11 +1099,14 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
             "after",
             "arrived",
             "opening",
+            "set_off",
+            "unplayed",
             "model",
             "party",
             "players",
             "spell",
             "look",
+            "thing",
             "hero",
             "deed",
             "outcome",
@@ -1155,7 +1170,8 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
             model: value("model"),
         }),
         ("next", false)
-            if rest.len() == 1 && only(&["recent", "after", "arrived", "opening", "model"]) =>
+            if rest.len() == 1
+                && only(&["recent", "after", "arrived", "opening", "unplayed", "model"]) =>
         {
             Ok(PersonaCommand::StoryNext {
                 place: plain(&rest[0])?,
@@ -1165,6 +1181,7 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
                     .transpose()?
                     .unwrap_or(false),
                 after: value("after").map(|id| plain(&id)).transpose()?,
+                unplayed: value("unplayed"),
                 arrived: value("arrived")
                     .map(|text| {
                         text.parse::<usize>()
@@ -1181,7 +1198,7 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
                 players: ids("players")?,
             })
         }
-        ("clues", false) if rest.len() >= 2 && only(&["model", "spell", "look"]) => {
+        ("clues", false) if rest.len() >= 2 && only(&["model", "spell", "look", "thing"]) => {
             Ok(PersonaCommand::StoryClues {
                 place: plain(&rest[0])?,
                 line: rest[1..].join(" "),
@@ -1190,6 +1207,7 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
                     .map(|text| flag("look", &text))
                     .transpose()?
                     .unwrap_or(false),
+                thing: value("thing"),
                 model: value("model"),
             })
         }
@@ -1216,9 +1234,13 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
                 looks: rest.join(" "),
             })
         }
-        ("phase", true) if only(&["recent", "arrived", "model"]) => {
+        ("phase", true) if only(&["recent", "arrived", "set_off", "model"]) => {
             Ok(PersonaCommand::StoryPhase {
                 recent: all("recent"),
+                set_off: value("set_off")
+                    .map(|text| flag("set_off", &text))
+                    .transpose()?
+                    .unwrap_or(false),
                 arrived: value("arrived")
                     .map(|text| {
                         text.parse::<usize>()
@@ -1256,7 +1278,8 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
                     bad_choice(
                         "moment",
                         &rest[1],
-                        "arrival, found, worked_out, stalled, approach, look, act or answer",
+                        "arrival, found, worked_out, stalled, approach, look, act, answer, stand \
+                         or epilogue",
                     )
                 })?,
                 recent: all("recent"),
@@ -2048,6 +2071,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
                 premise,
                 cast,
                 scenes,
+                seated: false,
                 model,
             };
             super::story::plot_story(port, request).await
@@ -2060,6 +2084,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
             recent,
             opening,
             after,
+            unplayed,
             arrived,
             model,
         } => {
@@ -2070,6 +2095,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
                 arrived,
                 opening,
                 after,
+                unplayed,
                 model,
             };
             super::story_next::next_story_move(port, request).await
@@ -2119,6 +2145,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
             line,
             spell,
             look,
+            thing,
             model,
         } => {
             let request = super::story_clues::CluesRequest {
@@ -2126,6 +2153,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
                 line,
                 spell,
                 look,
+                thing,
                 model,
             };
             super::story_clues::line_clues(port, request).await
@@ -2159,12 +2187,14 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
         PersonaCommand::StoryPhase {
             recent,
             arrived,
+            set_off,
             model,
         } => {
             let request = super::story_way::PhaseRequest {
                 present: Vec::new(),
                 recent,
                 arrived,
+                set_off,
                 model,
             };
             super::story_way::story_phase(port, request).await

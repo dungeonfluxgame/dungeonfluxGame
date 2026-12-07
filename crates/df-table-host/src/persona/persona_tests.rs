@@ -1176,6 +1176,7 @@ fn the_story_and_addressee_verbs_read_their_scene_and_reply() {
             recent: Vec::new(),
             opening: false,
             after: Some("warrior".to_owned()),
+            unplayed: None,
             arrived: 4,
             model: None,
         }
@@ -1187,6 +1188,7 @@ fn the_story_and_addressee_verbs_read_their_scene_and_reply() {
             line: "warrior: The wax is fresh.".to_owned(),
             spell: None,
             look: false,
+            thing: None,
             model: None,
         }
     );
@@ -1197,6 +1199,7 @@ fn the_story_and_addressee_verbs_read_their_scene_and_reply() {
             line: "warrior: I lift the seal and look closely.".to_owned(),
             spell: None,
             look: true,
+            thing: None,
             model: None,
         }
     );

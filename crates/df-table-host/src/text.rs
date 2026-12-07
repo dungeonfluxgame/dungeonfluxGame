@@ -427,6 +427,13 @@ impl TextRoute {
     pub fn profile(&self) -> &TextProfile {
         &self.profile
     }
+
+    /// Writes `line` through the recorder the route's own `TEXT` lines go through: an audit line
+    /// about the asking itself (a judge that gave no reading), from code that holds only the
+    /// route.
+    pub(crate) fn record_line(&self, line: String) {
+        (self.record)(line);
+    }
 }
 
 /// What every route of a runtime shares: the recorder, the count of calls under way, and the

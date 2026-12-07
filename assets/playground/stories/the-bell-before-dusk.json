@@ -72,6 +72,7 @@
       "name": "Sylvi",
       "part": "accused",
       "role": "Traveling mapmaker, publicly accused of stealing the moon-bell",
+      "look": "A slight elf woman who looks about thirty, long dark hair tied back, pointed ears, ink-stained fingers, a travel-worn green coat and a leather map case on a strap.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -133,6 +134,7 @@
       "name": "Captain Edric Vale",
       "part": "guard",
       "role": "Town guard captain directing the inquiry",
+      "look": "A broad man in his forties with short dark hair and a trimmed beard, a mail shirt under a grey watch cloak, a sword at his belt.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -194,6 +196,7 @@
       "name": "Reeve Oswin Harrow",
       "part": "framer",
       "role": "Town reeve who publicly commissions the search",
+      "look": "A tall, thin, clean-shaven man near sixty with grey hair, a dark wine-red robe with a silver heron clasp and a chain of office.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -243,6 +246,7 @@
       "name": "Tomas Reed",
       "part": "witness",
       "role": "Ferry keeper whose crossing tally records a late passage",
+      "look": "A wiry, sun-browned man in his fifties with grey stubble, an oilcloth cap and sleeves rolled to the elbow.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -291,6 +295,7 @@
       "name": "The Wizard",
       "part": "ally",
       "role": "Traveling wizard and collector of local lore",
+      "look": "An old man with a long white beard, a grey robe and a plain ash staff.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -336,6 +341,7 @@
       "name": "Mara Vell",
       "part": "informant",
       "role": "Fruit vendor whose market ledger includes a long unpaid account",
+      "look": "A stout woman in her fifties with a headscarf, a flour-pale apron and strong forearms.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -382,6 +388,7 @@
       "name": "Aldric Venn",
       "part": "witness",
       "role": "Keeper of the Ember Roads inn, where the mapmaker lodges",
+      "look": "A heavyset bald man in his fifties with a short grey beard, a leather apron over a linen shirt.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -426,6 +433,7 @@
       "name": "The Braided Woman",
       "part": "witness",
       "role": "Traveling mender who saw a covered load carried to the ferry",
+      "look": "A lean woman in her forties with long dark braids, a net-mender's needle in her belt and a faded blue shawl.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -471,6 +479,7 @@
       "name": "Judge Maelin",
       "part": "judge",
       "role": "Town judge hearing the charge",
+      "look": "An upright woman near seventy with silver hair in a knot, a black robe with a white collar.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
@@ -515,6 +524,7 @@
       "name": "Ilse Corran",
       "part": "accomplice",
       "role": "Factor of the river traders, whose barge sails from the river gate at dusk",
+      "look": "A sharp-featured woman in her forties with cropped fair hair, a blue trader's coat and a ledger under her arm.",
       "guidance": {
         "arc": "The Bell Before Dusk",
         "phase": "Before the first scene",
