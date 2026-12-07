@@ -14,6 +14,63 @@ commit into the next block: keep the recorded ending revision as the next
 baseline and capture baseline..HEAD, which includes the bookkeeping commit.
 Do not invent a self-hash or silently discard metadata commits.
 
+## 2026-12-07T05:16:03-05:00 to 2026-12-07T05:16:03-05:00
+
+Range: 50090fc6..1d587602 (one commit; shorter final block)
+
+- 1d587602 - Story play from the phone: the sampler runs to its ending (rounds 2-7)
+
+## 2026-12-06T17:12:44-05:00 to 2026-12-06T22:34:51-05:00
+
+Range: 430910c1..50090fc6 (shorter final block)
+
+- 04b4de2b - Work in progress before host controls: TV page role, room privacy, lobby music, story kickoff
+- 35e57f6f - Host controls: host link, host menu on the phone, New adventure chooser
+- 81e33fa1 - Rewrite the sampler story The Bell Before Dusk: four scenes, real dusk stakes, three routes to each fact
+- 50090fc6 - A story picked in the lobby drives play at Start (first cut)
+
+## 2026-12-03T08:56:42-05:00 to 2026-12-03T08:56:42-05:00
+
+Range: 982f4892..430910c1 (one commit; shorter final block)
+
+- 430910c1 - Live tables admin panel, launcher top layout, checkout and test-path fixes (#2024, #2025, #2021, #2012, #1828, #2023)
+
+## 2026-11-30T19:54:00-05:00 to 2026-12-01T00:42:57-05:00
+
+Range: ef5141ea..982f4892 (shorter final block)
+
+- 95c171d5 - Admin controls phase B2-B4: child deletion, suspension records, money check (#2014)
+- a2f66de8 - Admin controls phase B: console screens and review fixes (#2014)
+- 0a710ba2 - Admin controls phase C: reverse a suspend, unsuspend or staff deletion (#2014)
+- 4da28a49 - Console tables: wrap long ids inside their cell on phones
+- b1f703b4 - Live tables design note: admin phase D (#2014)
+- 982f4892 - Live tables D1 in progress: operator reads of the placement directory (#2024)
+
+## 2026-11-30T13:54:00-05:00 to 2026-11-30T19:54:00-05:00
+
+Range: 0c700fbd..ef5141ea (the bookkeeping commit 25b10fc2 is carried here)
+
+- 25b10fc2 - CHANGELOG: record the 2026-11-30 production-readiness commits (session paused)
+- 863fae42 - Hosted game launcher: Play now opens it in a new tab, with settings and Start (#2021)
+- 7c3f58eb - Game launcher: sound and pictures stay changeable after the start (#2021)
+- a132a16f - Staff access part 1: design note, authenticator codes, sealing, role presets (#2014)
+- f38c3580 - Staff access part 2: two-step store, fake and service (#2014)
+- 1930df62 - Staff access part 3: routes, hosted wiring, staff command, console fixes (#2014)
+- 1e3686b1 - Staff access part 4: staff pages and preview (#2014)
+- 8468afd3 - Staff access: critic fixes to the code throttle, lock recovery and audit (#2014)
+- 339625e5 - Admin controls design (revision 3, after two Opus critic reviews)
+- bf5ecb49 - Admin controls part 1: codes, migration 0087 and the staff roles file (#2014)
+- 70e39795 - Admin controls part 2: the staff action model and suspension (#2014)
+- 393c21a1 - Account app accessibility: named buttons, linked radio errors (#2022)
+- 19b4b180 - Admin controls part 3: console staff actions and the hosted audit log (#2014)
+- 07a59338 - Admin controls part 4: the console's staff actions panel (#2014)
+- 51f4c4ea - Structured logs for customer and campaign actions that logged nothing (#2022)
+- 8c7e2162 - Admin controls phase A: critic fixes (#2014)
+- 4eb244ec - Console notices: fix two long strings mangled into runs of spaces (#2014)
+- edfcce9c - Console confirm step scrolls into view below the top bar when it opens (#2014)
+- d34f8157 - Account app in Spanish, German and French (#2022)
+- ef5141ea - Admin controls phase B1: reset profile, delete and restore (#2014)
+
 ## 2026-11-30T11:20:46-05:00 to 2026-11-30T13:54:00-05:00
 
 Range: 2551917d..0c700fbd (session paused by the owner; this is a shorter final block)
