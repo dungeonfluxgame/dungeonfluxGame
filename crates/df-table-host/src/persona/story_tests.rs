@@ -7,14 +7,15 @@ use serde_json::{Value, json};
 use df_ai::text::TextOutcome;
 use df_ai::text_fixture::ScriptedBackend;
 
-use super::fixtures::{ScriptedHost, coverage_answer, scripted_host_cast};
+use super::fixtures::{ScriptedHost, coverage_answer, scripted_host, scripted_host_cast};
 use super::handles::Handles;
 use super::request::{GivenGuidance, PersonaReply, PersonaStored};
 use super::routes::path;
 use super::storage::{guidance_file_name, persona_id, read_backfills, read_persona, write_persona};
 use super::story::{
-    Story, StoryError, StoryRoutes, apply_story, parse_moves, parse_story, read_names,
-    stored_story, story_path, with_ids, with_scene_moves, write_story,
+    Story, StoryError, StoryRequest, StoryRoutes, apply_story, parse_moves, parse_story,
+    plot_story, read_names, read_story, seat_heroes, stored_story, story_path, with_ids,
+    with_scene_moves, write_story,
 };
 use crate::dev_client::{post_json, reply_value};
 use crate::speech::fixtures::FakePort;
@@ -626,4 +627,70 @@ async fn reading_the_story_waits_for_a_held_story_lock_rather_than_failing() {
 
     let read = reader.await.unwrap().unwrap();
     assert_eq!(read.title, "The Vault");
+}
+
+#[tokio::test]
+async fn a_players_hero_persona_is_not_offered_to_the_storyteller_as_townsfolk() {
+    // Live, 2026-12-06: the storyteller cast the stored `hero-3` from `others`, and the plot was
+    // refused twice ("character id 'hero-3' is not a new plain id").
+    let host = scripted_host(Vec::new()).await;
+    write_persona(&host.directory(), &plain_framer()).unwrap();
+    let hero: df_content::persona::Persona = serde_json::from_value(json!({
+        "schema": 1, "id": crate::seat::scenario::persona_of(3), "display_name": "Kaelen",
+        "job": "Ranger and wanderer"
+    }))
+    .unwrap();
+    write_persona(&host.directory(), &hero).unwrap();
+    let request = StoryRequest {
+        premise: "The town seal is stolen from the counting house.".to_owned(),
+        cast: Vec::new(),
+        scenes: scenes(),
+        model: None,
+    };
+    // The scripted model has no answer, so the plot fails; the question it was asked stands.
+    assert!(plot_story(host.port, request).await.is_err());
+    let others = host.facts_of(0)["others"].clone();
+    let offered: Vec<&str> = others
+        .as_array()
+        .expect("others is a list")
+        .iter()
+        .filter_map(|other| other["id"].as_str())
+        .collect();
+    assert!(offered.contains(&"rival_scholar"), "{others}");
+    assert!(!offered.contains(&"hero-3"), "{others}");
+}
+
+#[test]
+fn seating_the_heroes_makes_them_the_storys_players_and_clears_an_earlier_day() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("story.json");
+    let mut plot = framer_plot();
+    plot.phase = Some(super::story_way::PlayPhase::Place {
+        place: "vault".to_owned(),
+    });
+    write_story(&path, &plot).unwrap();
+    let seated = |id: &str| crate::seat::scenario::hero_of_persona(id).is_some();
+    let heroes = [("hero-3".to_owned(), "Kaelen".to_owned())];
+    let first = seat_heroes(&path, &heroes, seated).unwrap();
+    assert_eq!(first.characters.len(), plot.characters.len() + 1);
+    assert!(first.phase.is_none(), "an earlier day's play is cleared");
+    let hero = first.characters.last().unwrap();
+    assert_eq!(
+        (hero.id.as_str(), hero.name.as_str(), hero.part.as_str()),
+        ("hero-3", "Kaelen", "player")
+    );
+    // Another day, another party: the hero of the day before leaves the story.
+    let heroes = [("hero-7".to_owned(), "Wren".to_owned())];
+    seat_heroes(&path, &heroes, seated).unwrap();
+    let kept = read_story(&path).unwrap();
+    let players: Vec<&str> = kept
+        .characters
+        .iter()
+        .filter(|character| character.part == "player")
+        .map(|character| character.id.as_str())
+        .collect();
+    assert_eq!(players, ["hero-7"]);
+    // A hero that is already one of the story's own characters is refused, never doubled.
+    let taken = [(plot.characters[0].id.clone(), "Twice".to_owned())];
+    assert!(seat_heroes(&path, &taken, seated).is_err());
 }

@@ -20,10 +20,17 @@
 //! single-seat `DF_RUN_HERO_*` variables (and `DF_RUN_ROAM`) mean. Every seat of the party is bound
 //! at Start, unbound and told how the day ended at its end.
 //!
+//! The beats the day is played on follow the adventure picked in the lobby (`adventure`): free
+//! roam plays the table's beats file as before; a story plays the beats `story_scenario` writes
+//! from the stored story at this Start, with the party's heroes seated as its players. A story
+//! that cannot be had does not start the day (`start_failed cause=no_story`); it never falls back
+//! to free roam.
+//!
 //! The runner runs in Git Bash, named by path (`find_shell`): on Windows a bare `bash` is the
 //! System32 WSL launcher, which CreateProcess finds before the PATH.
 //!
-//! Lines: `SCENARIO started seat= seats= hero= persona= log=`, `SCENARIO ended status= seat=
+//! Lines: `SCENARIO started seat= seats= hero= persona= adventure=free_roam|story beats= token=
+//! log=`, `SCENARIO ended status= seat=
 //! seats=`, `SCENARIO start_failed cause= seat= seats=`, `SCENARIO already_running`, `SCENARIO
 //! stopped tree=` (`seat` is the party's first seat).
 //! How the seat's day ended (`DayEnd`) is in its seat view, so its phone says so.
@@ -39,6 +46,7 @@ use std::sync::{Arc, PoisonError};
 use df_playground::seat::wire::DayEnd;
 use tokio::sync::Mutex;
 
+use super::adventure::AdventureMode;
 use super::book::{Book, HeroRecord, SeatRecord};
 use super::request::SeatError;
 use crate::engine::request::ForceRequest;
@@ -49,7 +57,7 @@ use crate::state::AppState;
 /// The runner the scenario runs, relative to the checkout the host is started in.
 const RUNNER: &str = "development/market-thread.sh";
 /// Where a scenario's runner copy and logs go, relative to the checkout.
-const SCENARIO_DIRECTORY: &str = "artifacts/tmp/scenario";
+pub(super) const SCENARIO_DIRECTORY: &str = "artifacts/tmp/scenario";
 
 /// The scenario the table plays, and the run of it going now.
 #[derive(Debug)]
@@ -202,9 +210,20 @@ pub(crate) fn token_prefix(token: &str) -> &str {
     token.get(..8).unwrap_or(token)
 }
 
+/// What the id of a hero's day persona starts with, before the hero's number.
+const HERO_PERSONA_PREFIX: &str = "hero-";
+
 /// The persona id a hero plays the scenario as.
 pub(crate) fn persona_of(hero: u64) -> String {
-    format!("hero-{hero}")
+    format!("{HERO_PERSONA_PREFIX}{hero}")
+}
+
+/// The hero whose day persona `persona` is (`persona_of`), when it is one: a player's hero, never
+/// one of the world's people.
+pub(crate) fn hero_of_persona(persona: &str) -> Option<u64> {
+    let hero = persona.strip_prefix(HERO_PERSONA_PREFIX)?;
+    let number: u64 = hero.parse().ok()?;
+    (persona_of(number) == persona).then_some(number)
 }
 
 impl Scenario {
@@ -370,6 +389,7 @@ fn cause_words(cause: &str) -> &'static str {
         "no_hero" => "a seat has no hero to play",
         "no_party" => "nobody at the table is ready to play",
         "no_bag" => "a hero's bag could not be made",
+        super::story_scenario::NO_STORY => "there is no story to play; pick the adventure again",
         _ => "the table could not prepare the day",
     }
 }
@@ -493,7 +513,7 @@ impl HeroLaunch {
 
 /// A short key of the hero's locked look (its words and its sheet): the runner keys what it makes
 /// once and reuses (the opening plate) to it, so a hero locked again in a new look opens on it.
-fn look_key(sheet: &str, look: &str) -> String {
+pub(super) fn look_key(sheet: &str, look: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(format!("{sheet}\n{look}").as_bytes());
     df_playground::seat::wire::hex_digits(&digest[..4])
@@ -589,11 +609,13 @@ impl Prepared {
     }
 }
 
-/// Starts the day for the party of `launches` (in seat order), unless a run is going already.
+/// Starts the day for the party of `launches` (in seat order), unless a run is going already:
+/// on the table's beats for free roam, on the stored story's (`story_scenario`) for a story.
 pub(crate) async fn launch(
     app: &Arc<AppState>,
     scenario: &Scenario,
     launches: Vec<HeroLaunch>,
+    adventure: AdventureMode,
 ) -> bool {
     let mut running = scenario.running.lock().await;
     if running
@@ -636,6 +658,26 @@ pub(crate) async fn launch(
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
+    let beats = match adventure {
+        AdventureMode::FreeRoam => scenario.beats.clone(),
+        AdventureMode::Story => {
+            let heroes = prepared
+                .iter()
+                .map(|hero| super::story_scenario::StoryHero {
+                    persona: hero.persona.clone(),
+                    name: hero.launch.hero.name.clone(),
+                    look_key: look_key(&hero.sheet, &hero.look),
+                })
+                .collect();
+            match super::story_scenario::write(app, heroes, stamp).await {
+                Ok(beats) => beats,
+                Err(cause) => {
+                    not_started(app, &party, cause).await;
+                    return false;
+                }
+            }
+        }
+    };
     let files =
         crate::blocking::run_blocking(move || prepare(stamp), std::io::ErrorKind::Other.into())
             .await;
@@ -651,7 +693,7 @@ pub(crate) async fn launch(
     let mut command = tokio::process::Command::new(&scenario.shell);
     command
         .arg(&runner)
-        .arg(&scenario.beats)
+        .arg(&beats)
         .env(super::key::RUN_TOKEN_VARIABLE, &token)
         .env("DF_HOST_PID", std::process::id().to_string())
         .env("DF_RUN_PLAYER", first.launch.seat.to_string())
@@ -697,11 +739,14 @@ pub(crate) async fn launch(
     };
     let pid = child.id();
     app.record_line_and_echo(format!(
-        "SCENARIO started seat={} seats={} hero={} persona={} token={} log={}",
+        "SCENARIO started seat={} seats={} hero={} persona={} adventure={} beats={} token={} \
+         log={}",
         first.launch.seat,
         seats_text(party.iter().map(|(seat, _)| *seat)),
         first.launch.hero.id,
         first.persona,
+        adventure.key(),
+        beats.display(),
         token_prefix(&token),
         log_path.display()
     ));

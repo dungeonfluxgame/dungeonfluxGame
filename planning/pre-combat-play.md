@@ -208,6 +208,43 @@ them; each names the principle it follows.
   "The Bell Before Dusk", one of two rolled plots (a setting, a tone and a trouble drawn from content
   lists) or a custom plot the host writes; the lobby shows the story's title and hook, and Start waits
   until the story is written (`opening_not_ready`). Start no longer plots a story.
+- A story picked in the lobby is what Start plays (2026-12-06, owner: "Yes, wire it"). Free roam
+  starts the table's scenario as before. For a story the host seats the party's heroes as the stored
+  story's players (`persona::story::seat_heroes`), writes the story's beats under
+  `artifacts/tmp/scenario/` (`seat::story_scenario`: `@flow`, each place's plate name, words and
+  situation, and one `@story_cast` line for every character that is no player; built from the stored
+  story alone, so the sampler, a rolled plot and a custom plot go the same way) and starts the dev
+  runner on them. A story that was not written, cannot be read or has no place refuses Start
+  (`not_ready`, `SEAT start refused reason=no_story`; a story lost between the check and the launch is
+  `SCENARIO start_failed cause=no_story`): Start never falls back to free roam, and the phone offers
+  no Start while a picked story does not stand.
+  - The loop is the storyteller's (`persona story next`, `clues`, `narrate`, `phase`). The dungeon
+    master's opening is the kickoff's hook, said once. A move whose speaker is a seat's hero is that
+    player's: the seat's phone is asked what the hero does, with a talk card for each person in the
+    picture and a look card for each thing in sight, and the run waits with no deadline. The intent
+    judge reads the line: words spoken are said by the hero as written and voiced, and whom they were
+    put to answers; a deed is never voiced or put in a bubble, the clue judge reads it as a look, and
+    the dungeon master tells what came of it. Nobody speaks, chooses or answers for a seat's hero: a
+    line put to one waits for that player's own move, a line the judge could not be reached for is
+    sent again by the player, a seat that left is passed over for the party, and a move that does
+    not stand is asked of the storyteller again and then of the party. A timeout default is a defect.
+  - Every character of the story that is no player has a persona before the first move (kept, or
+    written from who the story says they are). Who is at each place is the presence judge's reading
+    of the plot (`persona story present`: a model call against the story's own ids, checked in code),
+    never a word list. A place's plate is found by its name in the media library (the name carries
+    the plot and the party's locked looks) and made when there is none: from the place's words, what
+    is in sight there, who is there and the heroes' reference sheets, then scanned and everyone named
+    in it. The first place's plate is made before the first move, each next place's while the place
+    before is played. A served place leads onto the way and its stages, then the next place with its
+    plate and music; the story's end ends the day and every seat is told.
+  - Logs: `SCENARIO started .. adventure=free_roam|story beats=<file>`, `SCENARIO story places=
+    characters= players= beats=`, the host's `PERSONA story_next`, `story_phase at=place|way` and
+    `story_present` lines, and in the day's play log `[story NN] place=|stage= .. reached at_ms=
+    after_s=`. Host log lines carry ids and counts, never story text.
+  - Not yet: a stage of the way has no plate made ahead for this party (`way-<stage>` plates are not
+    keyed to a party), so a stage keeps the picture of the place just left until its frame watch
+    paints; a hero's deed calls no check or dice roll in a story; a table with pictures off cannot
+    play a story (who is there is read from the plate's scan). Tests owed are listed under DEV-12.
 - At launch the host's media library is the single resource choke point for generated media; the
   style guide's `Hub` (in `df-rpc-bridge`) takes over when the game moves to the RPC bridge (#1955) (5).
 - A placed but idle table charges nothing; only paid work (text, pictures, voice, music) spends credit

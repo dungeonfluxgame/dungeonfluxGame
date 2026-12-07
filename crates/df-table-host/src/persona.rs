@@ -200,6 +200,11 @@ mod story_next;
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
+mod story_present;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
 mod story_quest;
 #[cfg_attr(
     not(feature = "dev-surfaces"),

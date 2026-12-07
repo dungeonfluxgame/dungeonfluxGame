@@ -302,6 +302,13 @@ pub struct StoryCharacter {
     pub secrets: Vec<PersonaSecret>,
 }
 
+impl StoryCharacter {
+    /// Whether a player plays them from a seat (the `player` part), not the storyteller.
+    pub(crate) fn is_player(&self) -> bool {
+        self.part == super::story_next::PLAYER
+    }
+}
+
 /// One scene of the story: where it is, what is in sight there and what threatens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1189,9 +1196,14 @@ async fn plot(routes: &StoryRoutes, request: &StoryRequest) -> Result<Story, Sto
         .iter()
         .map(|persona| persona.id().to_string())
         .collect();
-    // Who else lives in the world, as anyone could say of them.
+    // Who else lives in the world, as anyone could say of them. A player's hero is no townsfolk:
+    // its persona (`seat::scenario::persona_of`) stays in `taken`, so no new character takes its
+    // id, and is never offered to the storyteller to cast.
     let others: Vec<Value> = others
         .iter()
+        .filter(|persona| {
+            crate::seat::scenario::hero_of_persona(&persona.id().to_string()).is_none()
+        })
         .map(|persona| {
             let public = persona.brief(BriefScope::Listener).public;
             json!({"id": public.id, "name": public.display_name, "job": public.job})
@@ -1832,6 +1844,45 @@ pub(super) fn without_play(story: Story) -> Story {
     }
 }
 
+/// Seats `heroes` (each a persona id and the name it is shown by) as the players of the story kept
+/// at `path`, for a day played from the phones: each joins in the `player` part, a hero seated on
+/// an earlier day (`seated`, by id) leaves it, and that day's play state and stage plates (made
+/// for its party) are cleared. The plot, its ways and the reference sheets stay. Blocking.
+pub(crate) fn seat_heroes(
+    path: &Path,
+    heroes: &[(String, String)],
+    seated: impl Fn(&str) -> bool,
+) -> Result<Story, StoryError> {
+    let mut story = without_play(read_story(path)?);
+    story
+        .characters
+        .retain(|character| !(character.is_player() && seated(&character.id)));
+    if let Some((twice, _)) = heroes
+        .iter()
+        .find(|(id, _)| story.characters.iter().any(|seen| seen.id == *id))
+    {
+        return Err(malformed(format!(
+            "'{twice}' is a player's hero and a character of the story"
+        )));
+    }
+    story
+        .characters
+        .extend(heroes.iter().map(|(id, name)| StoryCharacter {
+            id: id.clone(),
+            name: name.clone(),
+            new: false,
+            part: super::story_next::PLAYER.to_owned(),
+            role: PLAYER_ROLE.to_owned(),
+            guidance: NarrativeGuidance::default(),
+            secrets: Vec::new(),
+        }));
+    for stage in story.ways.iter_mut().flat_map(|way| &mut way.stages) {
+        stage.plate = None;
+    }
+    write_story(path, &story)?;
+    Ok(story)
+}
+
 /// Clears the stored story's play state and the stuck-party count, for a run to start clean.
 async fn reset_play(routes: &StoryRoutes) -> Result<Story, StoryRouteError> {
     let writing = routes.story_write.lock().await;
@@ -1944,6 +1995,10 @@ pub(crate) fn router_with(app: Arc<AppState>, text: Arc<TextRuntime>) -> Router 
         .route(
             super::story_way::PERSONA_STORY_WAY_PLATE,
             post(super::story_way::post_way_plate),
+        )
+        .route(
+            super::story_present::PERSONA_STORY_PRESENT,
+            post(super::story_present::post_present),
         )
         .with_state(Arc::new(StoryRoutes {
             app,

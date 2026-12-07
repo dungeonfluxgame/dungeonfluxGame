@@ -49,6 +49,11 @@ pub mod scenario;
 #[cfg(not(feature = "dev-surfaces"))]
 #[allow(dead_code, unused_imports, reason = "developer-only code")]
 pub(crate) mod scenario;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
+pub(crate) mod story_scenario;
 pub(crate) mod table;
 #[cfg_attr(
     not(feature = "dev-surfaces"),

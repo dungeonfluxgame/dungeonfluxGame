@@ -2753,3 +2753,76 @@ async fn a_custom_plot_that_cannot_be_written_leaves_the_lobby_open_and_the_host
     let view = seat_view_value(&running, &first).await;
     assert_eq!(view["story_state"], "idle", "{view}");
 }
+
+#[tokio::test]
+async fn start_of_a_story_that_was_not_written_is_refused_and_never_starts_free_roam() {
+    let (first, second) = (key(170), key(171));
+    let running = story_table(SHIPPED_ROLLS, &first, &second).await;
+    host_choice(&running, &first, "new_adventure").await;
+    host_choice(&running, &first, "story").await;
+    let body = action(r#"{"action":"host","choice":"custom","text":"A secret plot about pears"}"#);
+    let (status, picked) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, "200", "{picked}");
+    // The scripted text model has no answers, so the plot fails: a story is picked, none stands.
+    for _ in 0..200 {
+        if !crate::seat::adventure::plotting(&running.state) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let view = seat_view_value(&running, &first).await;
+    assert_eq!(view["story_state"], "failed", "{view}");
+    assert_eq!(view["can_start"], false, "{view}");
+    let (status, refused) = call(
+        &running,
+        "POST",
+        PLAY_SEAT_ACTION,
+        Some(&first),
+        Some(&action(r#"{"action":"lobby","step":"start"}"#)),
+    )
+    .await;
+    assert_eq!(status, "501", "{refused}");
+    assert_eq!(refused["error"]["error"], "not_ready", "{refused}");
+    assert_eq!(
+        tv_screen(&running, &first).await,
+        "lobby",
+        "the lobby stays"
+    );
+    let log = log_text(&running);
+    assert!(
+        log.contains("SEAT start refused reason=no_story seat=1"),
+        "{log}"
+    );
+    assert!(!log.contains("SCENARIO started"), "{log}");
+
+    // A story marked written whose file cannot be read is no story either.
+    running
+        .state
+        .narrative()
+        .set_status(crate::narrative::NarrativePlotStatus::Ready {
+            title: "The Vault".to_owned(),
+            hook: "A seal is stolen.".to_owned(),
+            scenes: 1,
+            characters: 1,
+        });
+    assert!(
+        crate::seat::adventure::require_story(&running.state, 1)
+            .await
+            .is_err()
+    );
+    // Free roam needs none.
+    host_choice(&running, &first, "back").await;
+    host_choice(&running, &first, "free_roam").await;
+    assert!(
+        crate::seat::adventure::require_story(&running.state, 1)
+            .await
+            .is_ok()
+    );
+}

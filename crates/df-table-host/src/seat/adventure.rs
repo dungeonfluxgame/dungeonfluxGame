@@ -13,7 +13,11 @@
 //! Every pick is a host action (`SeatAction::Host`), so another seat's is refused `not_host` before
 //! it gets here. Lines: `SEAT adventure seat= kind=free_roam|sampler|rolled|custom` (a custom
 //! plot's length as `chars=`, never its text), `SEAT adventure rerolled seat=`, `SEAT adventure
-//! refused reason= seat=`, and `SEAT start refused reason=opening_not_ready seat=`.
+//! refused reason= seat=`, and `SEAT start refused reason=opening_not_ready|no_story seat=`.
+//!
+//! Start plays what was picked (`scenario::launch`, by `mode`): a story adventure plays the stored
+//! story from the phones (`story_scenario`), so Start is refused while none stands
+//! (`require_story`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,6 +48,16 @@ pub(crate) enum AdventureMode {
     #[default]
     FreeRoam,
     Story,
+}
+
+impl AdventureMode {
+    /// The mode in a log line.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::FreeRoam => "free_roam",
+            Self::Story => "story",
+        }
+    }
 }
 
 /// One rolled plot: a setting, a tone and a trouble.
@@ -142,6 +156,49 @@ impl Pick {
 /// Whether the adventure picked is a story.
 pub(crate) fn is_story(state: &AppState) -> bool {
     state.seats().adventure().mode == AdventureMode::Story
+}
+
+/// The adventure picked.
+pub(crate) fn mode(state: &AppState) -> AdventureMode {
+    state.seats().adventure().mode
+}
+
+/// Whether what was picked can be started: free roam, or a story that was written.
+pub(crate) fn story_stands(state: &AppState) -> bool {
+    !is_story(state)
+        || matches!(
+            state.narrative().status(),
+            NarrativePlotStatus::Ready { .. }
+        )
+}
+
+/// Start of a story adventure needs its story: refused `not_ready` when none was written (the
+/// plot failed, or none was picked) or the stored one cannot be read or has no place. It never
+/// starts free roam instead. One `SEAT start refused reason=no_story seat=` line.
+pub(crate) async fn require_story(state: &AppState, seat: u64) -> Result<(), SeatError> {
+    if !is_story(state) {
+        return Ok(());
+    }
+    let path = crate::persona::story::story_path(state);
+    let playable = story_stands(state)
+        && run_blocking(
+            move || {
+                crate::persona::story::read_story(&path)
+                    .map(|story| !story.scenes.is_empty())
+                    .map_err(|_| ())
+            },
+            (),
+        )
+        .await
+        .unwrap_or(false);
+    if playable {
+        return Ok(());
+    }
+    state.record_line(format!(
+        "SEAT start refused reason={} seat={seat}",
+        super::story_scenario::NO_STORY
+    ));
+    Err(not_ready())
 }
 
 /// Whether a story is being written now.

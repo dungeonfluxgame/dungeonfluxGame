@@ -92,6 +92,7 @@ pub const PERSONA_USAGE: &str = concat!(
     "persona story show | persona story reset | persona story author players=<id>,.. <file> | ",
     "persona story apply [model=<name>] | persona story moves [model=<name>] <scene> | ",
     "persona story beats <scene> | persona story ways [model=<name>] | ",
+    "persona story present [model=<name>] | ",
     "persona story way-plates party=<id>,<id>... <how the party looks...> | ",
     "persona story next [opening=true] [after=<id>] [arrived=<n>] [recent=<line>]... ",
     "[model=<name>] <place> | ",
@@ -246,6 +247,7 @@ pub const PERSONA_STORY_USAGE: &str = concat!(
     "persona story show | persona story reset | persona story author players=<id>,.. <file> | ",
     "persona story apply [model=<name>] | persona story moves [model=<name>] <scene> | ",
     "persona story beats <scene> | persona story ways [model=<name>] | ",
+    "persona story present [model=<name>] | ",
     "persona story way-plates party=<id>,<id>... <how the party looks...> | ",
     "persona story next [opening=true] [after=<id>] [arrived=<n>] [recent=<line>]... ",
     "[model=<name>] <place> | ",
@@ -476,6 +478,8 @@ pub enum PersonaCommand {
     StoryItemPicture { item: String, picture: String },
     /// Have the storyteller plot the ways between the stored story's places.
     StoryWays { model: Option<String> },
+    /// Ask who of the stored story is at each of its places when the party comes to it.
+    StoryPresent { model: Option<String> },
     /// Make a plate for every stage of the stored story's ways before play, and keep it there.
     StoryWayPlates {
         /// Who goes on the way: persona ids, located and named in each plate.
@@ -1201,6 +1205,9 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
             })
         }
         ("ways", true) if only(&["model"]) => Ok(PersonaCommand::StoryWays {
+            model: value("model"),
+        }),
+        ("present", true) if only(&["model"]) => Ok(PersonaCommand::StoryPresent {
             model: value("model"),
         }),
         ("way-plates", false) if only(&["party"]) && value("party").is_some() => {
@@ -2141,6 +2148,10 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
         }
         PersonaCommand::StoryWays { model } => {
             super::story_way::story_ways(port, super::story_way::WaysRequest { model }).await
+        }
+        PersonaCommand::StoryPresent { model } => {
+            let request = super::story_present::PresentRequest { model };
+            super::story_present::story_present(port, request).await
         }
         PersonaCommand::StoryWayPlates { party, looks } => {
             super::story_way::way_plates(port, &party, &looks).await

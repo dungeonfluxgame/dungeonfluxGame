@@ -599,7 +599,8 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                     || table::is_ready(&view),
                 can_start: is_host
                     && table::offers(&view, LobbyAction::Start)
-                    && !super::adventure::plotting(&state),
+                    && !super::adventure::plotting(&state)
+                    && super::adventure::story_stands(&state),
                 players,
                 ask,
                 story,
@@ -1559,6 +1560,7 @@ async fn lobby_step(
     if action == LobbyStep::Start {
         require_host(state, "start", seat)?;
         super::adventure::require_opening_ready(state, seat)?;
+        super::adventure::require_story(state, seat).await?;
     }
     // A seat gone away leaves the lobby first: it neither blocks the start nor joins the day.
     if action == LobbyStep::Start {
@@ -1879,7 +1881,8 @@ async fn start_scenario(
         .kickoff_story_and_intro(state, story_adventure)
         .await;
     // A day that did not start is not an answered Start: the claim stays, to be launched again.
-    if scenario::launch(state, scenario, launches).await {
+    let adventure = super::adventure::mode(state);
+    if scenario::launch(state, scenario, launches, adventure).await {
         Ok(())
     } else {
         Err(SeatError::NotApplied)
