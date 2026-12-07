@@ -19,19 +19,25 @@ something outside the code), `done`.
 | 5 | Refused answers | When a character's line would give away a secret too early, the re-ask repeats the same request, so the player can get "No answer came to that." | in fix round 8 |
 | 6 | Addressing by role | "Mender, ..." went to the ferryman; the mender is shown only as "the Braided Woman". | in fix round 8 |
 | 7 | After the ending: stale chip | The TV lobby keeps the "Wren's turn" chip after the story closes. | in fix round 8 |
-| 8 | After the ending: no ending card | The TV shows the epilogue line for about 34 s and then the lobby; there is no ending card. | open |
-| 9 | Companions | People who agree to come along do not appear at the next place. | open |
+| 8 | After the ending: no ending card | The TV shows the epilogue line for about 34 s and then the lobby; there is no ending card. | in fix round 8 (added) |
+| 9 | Companions | People who agree to come along do not appear at the next place. | in fix round 8 (added) |
 | 10 | Story does not start without a picture | With the image service out of quota the first place picture failed, the story did not start, and the phone went back to the lobby with no word why. | in fix round 8 |
 | 11 | A spoken question found a thing | Asking the judge whether the bell was in the crate marked the bell as seen, with a close-up, though nobody opened the crate; the judge had no way to know. | in fix round 8 (the clue rule); open (a knowledge check on seat answers) |
+| 12 | The ending leaves the main question open | The epilogue said the charge against Sylvi and the judge's ruling were "still to be decided", though the reeve had confessed before the judge. | in fix round 8 (added) |
 
 ## Not tested
 
 | # | Item | Why | Status |
 |---|------|-----|--------|
-| 12 | Voice and music | Both are switched off in the stored settings. | open |
-| 13 | Two or more players | Every run so far had one seat. | open |
-| 14 | Rolled story B | Only rolled story A was tried; its plot and cast were written, then it stopped at item 10. | open |
-| 15 | New pictures | The image service hit its usage limit near the end of the run: the last seven pictures failed and the existing one stayed up. New places have no pictures until the limit resets. | blocked (image quota) |
+| 13 | Voice and music | Both are switched off in the stored settings. | open (test after round 8) |
+| 14 | Two or more players | Every run so far had one seat. | open (test after round 8) |
+| 15 | Rolled story B | Only rolled story A was tried; its plot and cast were written, then it stopped at item 10. | open |
+| 16 | New pictures | The image service hit its usage limit near the end of the run: the last seven pictures failed and the existing one stayed up. New places have no pictures until the limit resets. | blocked (image quota) |
+| 17 | Spells | Wren is a cleric and no spell was cast in the story. | open (test after round 8) |
+| 18 | Using carried items | The kit is dealt at the start; no item was used in a deed. | open (test after round 8) |
+| 19 | DM hints when the party stalls | The party never stalled, so no hint was given. Hints must nudge and never solve. | open (test after round 8) |
+| 20 | The danger at the river landing | The story writes the river's first wrong turn into the landing; it did not play in this run. | in fix round 8 (added) |
+| 21 | Scheduled picture updates at the last place | All seven failed on the image quota. | blocked (image quota) |
 
 ## Smaller findings
 
