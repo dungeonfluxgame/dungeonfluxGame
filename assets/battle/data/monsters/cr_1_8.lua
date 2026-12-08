@@ -144,7 +144,7 @@ return {
             { id = "rapier", name = "Rapier", weapon = "rapier", melee = true, to_hit = 3, reach = 5,
               damage = { part(1, 8, 1, "piercing") } },
         },
-        reactions = { parry = { ac_bonus = 2 } },
+        traits = { parry = { ac_bonus = 2 } },
     },
     stirge = {
         name = "Stirge", page = 329, size = "tiny", creature_type = "monstrosity", alignment = "unaligned",

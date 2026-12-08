@@ -19,10 +19,13 @@ function K.foe(id, col, row, kind)
 end
 
 --- Start a fight. opts: { spells = { ids }, level = 5, foes = { K.foe(...) }, allies = { {id, col, row} } }.
+--- With no foes a Bandit "bystander" stands at (18, 9), 85 ft away, so the battle is not over.
 function K.start(opts)
     local heroes = { { id = "caster", class = "wizard", level = 5, col = 1, row = 1 } }
     for _, ally in ipairs(opts.allies or {}) do heroes[#heroes + 1] = ally end
-    H.start({ heroes = heroes, monsters = opts.foes or {} })
+    local foes = opts.foes
+    if foes == nil or #foes == 0 then foes = { K.foe("bystander", 18, 9) } end
+    H.start({ heroes = heroes, monsters = foes })
     local view = H.view("caster")
     local data = require("data.spells")
     local cantrips, prepared = {}, {}

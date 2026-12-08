@@ -1,0 +1,4 @@
+-- Challenge Rating 5-8 monster traits. Every trait this band uses with an effect is shared and defined
+-- in a lower or shared file, so there is nothing to define here: parry (Noble, cr_1_8), fire_aura
+-- (rules/features/monsters.lua), magic_resistance, legendary_resistance (rules/features/monsters.lua),
+-- evasion and cunning_action (rogue), sunlight_sensitivity and regeneration (core).

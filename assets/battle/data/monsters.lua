@@ -21,11 +21,12 @@
 
 local BANDS = { cr_0 = { "0" }, cr_1_8 = { "1/8" }, cr_1_4 = { "1/4" }, cr_1_2 = { "1/2" }, cr_1 = { "1" },
     cr_2 = { "2" }, cr_3_4 = { "3", "4" }, cr_5_8 = { "5", "6", "7", "8" }, cr_9_plus = "rest" }
-local ORDER = { "cr_0", "cr_1_8", "cr_1_4", "cr_1_2", "cr_1", "cr_2", "cr_3_4", "cr_5_8", "cr_9_plus" }
+local slices = require("data.slices")
 
 local monsters = {}
-for _, band in ipairs(ORDER) do
-    for id, monster in pairs(require("data.monsters." .. band)) do
+for _, band in ipairs(slices.BANDS) do
+    -- a band that fails to load is skipped and reported (data/slices.lua)
+    for id, monster in pairs(slices.load("data.monsters." .. band) or {}) do
         assert(monsters[id] == nil, "monster " .. id .. " is listed twice")
         local crs = BANDS[band]
         local fits = false

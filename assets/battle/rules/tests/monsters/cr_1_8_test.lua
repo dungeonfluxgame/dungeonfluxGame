@@ -128,12 +128,12 @@ H.test("Goblin Minion: Nimble Escape allows no Dash and no second Bonus Action",
     t.eq(ok, false)
 end)
 
--- Parry (Noble, Reaction; rules/features/monsters/cr_1_8.lua). Two heroes swing at the noble (AC 15): a
+-- Parry (Noble, Reaction; the shared `parry` of rules/features/monsters.lua). Two heroes swing at the noble (AC 15): a
 -- total of 15 hits AC 15 and misses AC 17 once Parry adds 2.
 local function parry_fight()
     H.start({ heroes = { { id = "hero", col = 5, row = 5 }, { id = "hero2", col = 5, row = 6 } },
         monsters = { { id = "n", kind = "noble", col = 4, row = 5 } } })
-    H.feature("n", "noble_parry", { ac_bonus = 2 })
+    H.feature("n", "parry", { ac_bonus = 2 })
 end
 
 -- The first weapon attack of `who` at the noble, rigged to total `total` (its Attack bonus included).
@@ -259,8 +259,6 @@ end)
 -- Giant Crab Claw, R2: the rider's `escape_dc = 11` (apply_riders drops it: the grapple needs its DC).
 -- Blood Hawk Beak, R3: `bloodied_damage` (1d8+2 instead of 1d4+2 while the target is Bloodied).
 -- Flying Snake Flyby, R4: no Opportunity Attack when the snake flies out of an enemy's reach.
--- Noble Parry as a reaction of the stat block, R5: `reactions` are not copied to Stats.features (the tests
---   above grant `noble_parry` by hand, H.feature). The same rule is in cr_3_4 under the id `parry`: one id
---   must own it (lowest band first); until then the ids differ on purpose so the loader stays unbroken.
+-- Noble Parry: the shared trait `parry` (rules/features/monsters.lua), listed in the stat block's `traits`.
 -- Traits not yet in Stats.features (R1): Pack Tactics and Sunlight Sensitivity are core; amphibious,
 --   beast_of_burden and flyby stay data only (flyby in R4).

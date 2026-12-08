@@ -1,8 +1,9 @@
--- The monster tests' setup (not a test file). Three helpers every band test file uses:
+-- The monster tests' setup (not a test file). The helpers every band test file uses:
 --   MK.check_band(band)        -> list of data problems (empty when the band is sound);
 --   MK.attack_tests(band)      registers one test per attack: it hits for the listed damage;
 --   MK.fight(kind, opts)       a battle: the monster "m" at (5, 5) beside a hero "hero" at (4, 5)
---                              (or `hero_at`), every die rigged with H.rig by the caller.
+--                              (or `hero_at`), every die rigged with H.rig by the caller;
+--   MK.lows(d20)               every d20 shows `d20`, every other die 1.
 
 local H = require("rules.tests.helper")
 local util = require("rules.util")
@@ -45,18 +46,24 @@ function MK.check_band(band)
         end
         if not SIZES[m.size] then bad(id, "size " .. tostring(m.size)) end
         if not TYPES[m.creature_type] then bad(id, "creature type " .. tostring(m.creature_type)) end
-        if m.hit_dice and average(m.hit_dice) ~= m.hp then bad(id, "hp is not the average of " .. tostring(m.hit_dice)) end
+        if m.hit_dice and average(m.hit_dice) ~= m.hp then
+            bad(id, "hp is not the average of " .. tostring(m.hit_dice))
+        end
         local ok, pb = pcall(util.proficiency_for_cr, m.cr)
         if not ok then bad(id, "cr " .. tostring(m.cr)) pb = 2 end
         for ability in pairs(ABILITIES) do
             local mod = util.modifier((m.abilities or {})[ability] or 10)
             local save = (m.saves or {})[ability]
-            if save ~= mod and save ~= mod + pb then bad(id, ability .. " save is neither the modifier nor modifier + PB") end
+            if save ~= mod and save ~= mod + pb then
+                bad(id, ability .. " save is neither the modifier nor modifier + PB")
+            end
         end
         for skill, bonus in pairs(m.skills or {}) do
             local ability = require("rules.stats").SKILL_ABILITY[skill]
             if not ability then bad(id, "skill " .. skill) end
-            if ability and bonus < util.modifier(m.abilities[ability]) then bad(id, "skill " .. skill .. " below modifier") end
+            if ability and bonus < util.modifier(m.abilities[ability]) then
+                bad(id, "skill " .. skill .. " below modifier")
+            end
         end
         for _, list in pairs(m.defenses or {}) do
             for _, entry in ipairs(list) do
@@ -69,7 +76,9 @@ function MK.check_band(band)
             if type(attack.id) ~= "string" then bad(where, "no id") else ids[attack.id] = true end
             if attack.weapon and not weapons[attack.weapon] then bad(where, "weapon " .. attack.weapon) end
             if attack.save then
-                if not ABILITIES[attack.save.ability] or math.type(attack.save.dc) ~= "integer" then bad(where, "save") end
+                if not ABILITIES[attack.save.ability] or math.type(attack.save.dc) ~= "integer" then
+                    bad(where, "save")
+                end
             else
                 if math.type(attack.to_hit) ~= "integer" then bad(where, "to_hit") end
                 if not attack.melee and not attack.ranged then bad(where, "melee or ranged") end
@@ -79,6 +88,25 @@ function MK.check_band(band)
             if type(attack.damage) ~= "table" then bad(where, "damage list") end
             for _, part in ipairs(attack.damage or {}) do check_part(bad, where, part) end
         end
+        local traits = m.traits or {}
+        for _, trait in ipairs({ "death_burst", "fire_aura", "corrosive_form" }) do
+            local params = traits[trait]
+            if params ~= nil then
+                if type(params) ~= "table" or type(params.damage) ~= "table" then
+                    bad(id, trait .. " needs { damage = { parts } } (rules/features/monsters.lua)")
+                else
+                    for _, part in ipairs(params.damage) do check_part(bad, id .. "." .. trait, part) end
+                end
+                if trait ~= "corrosive_form" and (type(params) ~= "table" or type(params.area) ~= "table"
+                    or params.area.shape ~= "emanation" or math.type(params.area.size) ~= "integer") then
+                    bad(id, trait .. " needs area = { shape = \"emanation\", size = ft, origin = \"self\" }")
+                end
+            end
+        end
+        if traits.parry ~= nil and (type(traits.parry) ~= "table" or math.type(traits.parry.ac_bonus) ~= "integer") then
+            bad(id, "parry needs { ac_bonus = n }")
+        end
+        if (m.reactions or {}).parry ~= nil then bad(id, "parry goes in traits, not reactions") end
         if m.multiattack then
             if math.type(m.multiattack.count) ~= "integer" then bad(id, "multiattack count") end
             for _, attack_id in ipairs(m.multiattack.attacks or {}) do
@@ -95,7 +123,8 @@ end
 function MK.fight(kind, opts)
     opts = opts or {}
     local at = opts.hero_at or { 4, 5 }
-    H.start({ heroes = { { id = "hero", col = at[1], row = at[2] } }, monsters = { { id = "m", kind = kind, col = 5, row = 5 } } })
+    H.start({ heroes = { { id = "hero", col = at[1], row = at[2] } },
+        monsters = { { id = "m", kind = kind, col = 5, row = 5 } } })
     H.patch("hero", "health", { hp = 500, max = 500 })
     if opts.hero_ac then
         local view = H.view("hero")
@@ -105,7 +134,7 @@ function MK.fight(kind, opts)
     H.activate("m")
 end
 
--- Every die shows its lowest face except the d20s, which show `d20`.
+--- Every die shows its lowest face (1) except the d20s, which show `d20`, until the next rig.
 local function lows(d20)
     local function faces(count, sides)
         local out = {}
@@ -121,6 +150,8 @@ local function lows(d20)
     end
     host.draw_result = function(id) return answers[id] end
 end
+
+MK.lows = lows
 
 -- The damage an attack deals to `target` with every die at 1 (Advantage-only parts left out;
 -- the target's Resistances and Immunities apply).

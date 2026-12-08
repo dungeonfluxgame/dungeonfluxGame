@@ -7,11 +7,6 @@ local grid = require("rules.grid")
 local saves = require("rules.saves")
 local state = require("rules.state")
 
--- Bloodied (p. 16): at or below half of the Hit Point maximum.
-local function bloodied(view)
-    return view.health.hp * 2 <= view.health.max
-end
-
 -- Blurred Form (Steam Mephit, p. 308): attack rolls against the mephit have Disadvantage unless it
 -- has the Incapacitated condition.
 features.define("blurred_form", {
@@ -20,15 +15,6 @@ features.define("blurred_form", {
         if ctx.target.id ~= owner.id or ctx.attacker.id == owner.id then return end
         if conditions.incapacitated(owner) then return end
         ctx.disadvantage[#ctx.disadvantage + 1] = "blurred_form"
-    end,
-})
-
--- Bloodied Fury (Boar, p. 346): while Bloodied, the boar has Advantage on its attack rolls.
-features.define("bloodied_fury", {
-    name = "Bloodied Fury", page = 346,
-    attack_roll = function(ctx, owner)
-        if ctx.attacker.id ~= owner.id or not bloodied(owner) then return end
-        ctx.advantage[#ctx.advantage + 1] = "bloodied_fury"
     end,
 })
 

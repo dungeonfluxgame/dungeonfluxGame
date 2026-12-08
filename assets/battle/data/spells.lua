@@ -42,15 +42,14 @@
 --   duration_rounds without concentration: the effect ends at the start of the caster's turn that
 --            many turns later
 
--- The slices, one file each in data/spells/ (effect code: rules/spells/<slice>.lua; tests:
--- rules/tests/spells/<slice>_test.lua). A level's ids are split by first letter where the level
--- is large.
-local SLICES = { "level0", "level1_a_l", "level1_m_z", "level2_a_l", "level2_m_z", "level3_a_l", "level3_m_z",
-    "level4", "level5", "level6", "level7", "level8", "level9" }
+-- The slices (data/slices.lua SPELLS), one file each in data/spells/ (effect code:
+-- rules/spells/<slice>.lua; tests: rules/tests/spells/<slice>_test.lua).
+local slices = require("data.slices")
 
 local spells = {}
-for _, slice in ipairs(SLICES) do
-    for id, spell in pairs(require("data.spells." .. slice)) do
+for _, slice in ipairs(slices.SPELLS) do
+    -- a slice that fails to load is skipped and reported (data/slices.lua)
+    for id, spell in pairs(slices.load("data.spells." .. slice) or {}) do
         assert(spells[id] == nil, "spell " .. id .. " is listed twice")
         assert(slice:sub(6, 6) == tostring(spell.level), "spell " .. id .. " is not in its level's slice")
         spells[id] = spell
