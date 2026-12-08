@@ -3,6 +3,8 @@
 -- the seeded scenarios wait for C's area and cover API (PENDING until it lands).
 local tactics = require("tactics")
 local H = require("tests.style_helper")
+local K = require("rules.tests.classes.kit")
+local RH = require("rules.tests.helper")
 local T = {}
 
 local function with_cover(fn, body)
@@ -104,8 +106,46 @@ function T.does_not_stand_in_a_line_with_allies_in_front_of_a_foe_caster()
     t.eq(tactics.choose("h", actions, H.world(me, ally, caster), {}).path[1].row, 6)
 end
 
-function T.scenario_area_and_cover_with_the_rules_api()
-    print("PENDING area/cover scenarios: waiting for C's area offers (foes/allies lists) and cover3d")
+local function wizard_with(spell_ids, monsters, allies_extra)
+    local spells = {}
+    for _, id in ipairs(spell_ids) do spells[#spells + 1] = { id = id, level = id == "fireball" and 3 or 1, prepared = true } end
+    local allies = allies_extra or {}
+    K.start{ class = "wizard", level = 5, id = "hero", col = 1, row = 4, hp = 30,
+        spellcasting = { ability = "int", attack_bonus = 6, save_dc = 14,
+            slots = { { level = 1, count = 4 }, { level = 2, count = 3 }, { level = 3, count = 2 } }, spells = spells },
+        allies = allies, monsters = monsters }
+    RH.activate("hero")
+    return require("rules").legal_actions("hero")
+end
+
+local function gob(id, col, row) return { id = id, kind = "goblin", col = col, row = row } end
+
+function T.seeded_fireball_is_placed_to_catch_most_foes_and_no_allies()
+    local actions = wizard_with({ "fireball" }, { gob("g1", 9, 4), gob("g2", 10, 4), gob("g3", 9, 5), gob("far", 3, 0) },
+        { { class = "fighter", level = 3, id = "ally", col = 9, row = 7 } })
+    local pick = tactics.choose("hero", actions, tactics.read_world(), {})
+    RH.restore()
+    t.eq(pick.spell, "fireball")
+    t.ok(#pick.foes >= 3, "the Fireball caught " .. #pick.foes .. " foes")
+    t.eq(#pick.allies, 0)
+end
+
+function T.seeded_fireball_is_not_cast_at_a_lone_foe_beside_an_ally()
+    local actions = wizard_with({ "fireball" }, { gob("g1", 9, 4) },
+        { { class = "fighter", level = 3, id = "ally", col = 9, row = 5 } })
+    local pick = tactics.choose("hero", actions, tactics.read_world(), {})
+    RH.restore()
+    t.ok(pick.spell ~= "fireball" or #(pick.allies or {}) == 0, "Fireball would have caught the ally")
+end
+
+function T.seeded_cone_is_aimed_at_the_foes_and_not_the_ally()
+    local actions = wizard_with({ "burning_hands" }, { gob("g1", 3, 4), gob("g2", 3, 5), gob("g3", 4, 4) },
+        { { class = "fighter", level = 3, id = "ally", col = 1, row = 7 } })
+    local pick = tactics.choose("hero", actions, tactics.read_world(), {})
+    RH.restore()
+    t.eq(pick.spell, "burning_hands")
+    t.ok(#pick.foes >= 2, "the cone caught " .. #pick.foes .. " foes")
+    t.eq(#pick.allies, 0)
 end
 
 return T
