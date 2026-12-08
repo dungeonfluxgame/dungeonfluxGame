@@ -1,15 +1,16 @@
 -- Level 3 spells, M to Z (data/spells/level3_m_z.lua, effects rules/spells/level3_m_z.lua). Caster: spell
 -- attack +6, DC 14, modifier +3, character level 5 (two dice per cantrip). Foes are Bandits (AC 12,
--- 11 HP, WIS +0, DEX +1, CON +1) unless named. Tests that wait on a core capability print PENDING.
+-- 11 HP, WIS +0, DEX +1, CON +1) unless named.
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 local rules = require("rules")
+
 local spells = require("rules.spells")
 
 t.grid({ cols = 40, rows = 10 })
 
 H.test("level3_m_z data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level3_m_z", { "revivify", "protection_from_energy", "plant_growth" }), {})
+    t.eq(K.check_slice("level3_m_z", {}), {})
 end)
 
 H.test("Mass Healing Word: a Bonus Action; each ally heals 2d4 + 3 (one roll each)", function()
@@ -120,8 +121,6 @@ H.test("Vampiric Touch upcast: a 4th-level slot makes it 4d6", function()
 end)
 
 H.test("Vampiric Touch: half the Necrotic damage is regained by the caster", function()
-    local waits = "Vampiric Touch lifesteal: rules/spells.lua custom effects (R3)"
-    if K.pending(K.custom("vampiric_touch"), waits) then return end
     K.start({ spells = { "vampiric_touch" }, foes = { K.foe("foe", 2, 1) } })
     H.patch("caster", "health", { hp = 5 })
     H.rig({ { 15 }, { 2, 3, 4 } })
@@ -139,12 +138,35 @@ H.test("Slow: a 40-ft Cube from its point is 64 squares; 125 ft is out of its 12
     t.eq(H.view("caster").res.action, 1, "nothing spent")
 end)
 
-H.test("Slow: each target makes a WIS save; the slowed effect repeats it at each end of turn", function()
-    if K.pending(K.status_hooks(), "Slow: time_slowed status hooks (R2)") then return end
+H.test("Slow: a failed WIS save slows the creature: no Reactions, and -2 to Dexterity saves", function()
     K.start({ spells = { "slow" }, foes = { K.foe("foe", 6, 1) } })
-    H.rig({ { 3 }, { 15 } })
+    H.rig({ { 3 } })
     t.ok(K.cast("slow", { point = { col = 6, row = 1 } }))
-    t.ok(H.view("foe").conditions.time_slowed)
+    local slowed = H.view("foe").conditions.time_slowed
+    t.ok(slowed, "WIS 3 < DC 14")
+    t.ok(slowed.instances[1].no_reactions, "no Reactions while slowed")
+    H.rig({ { 10 } })
+    local result = require("rules.saves").roll(H.ctx(), H.view("foe"), "dex", 14, { reason = "test" })
+    t.eq(result.total, 10 + 1 - 2, "Bandit DEX +1, and -2 while slowed")
+    t.eq(H.left(), 0)
+end)
+
+H.test("Slow: a successful WIS save leaves the creature unslowed", function()
+    K.start({ spells = { "slow" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 15 } })
+    t.ok(K.cast("slow", { point = { col = 6, row = 1 } }))
+    t.eq(H.view("foe").conditions.time_slowed, nil, "15 >= 14")
+end)
+
+H.test("Slow: the slowed creature repeats its WIS save at the end of each of its turns; a success ends it", function()
+    K.start({ spells = { "slow" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 3 } })
+    t.ok(K.cast("slow", { point = { col = 6, row = 1 } }))
+    H.activate("foe")
+    H.rig({ { 15 } })
+    rules.end_turn("foe")
+    t.eq(H.view("foe").conditions.time_slowed, nil, "the repeat save succeeds (15 >= 14)")
+    t.eq(H.left(), 0)
 end)
 
 H.test("Sleet Storm: a 20-ft-radius Cylinder from an interior point covers 81 squares; 155 ft is refused",
@@ -156,14 +178,28 @@ H.test("Sleet Storm: a 20-ft-radius Cylinder from an interior point covers 81 sq
     t.eq(select(2, K.cast("sleet_storm", { point = { col = 32, row = 1 } })), "out_of_range")
 end)
 
-H.test("Sleet Storm: entering or starting a turn in the Cylinder means a DEX save or Prone", function()
-    if K.pending(K.status_hooks(), "Sleet Storm: zone turn hook (R2/R3)") then return end
+H.test("Sleet Storm: a creature that starts its turn in the Cylinder makes a DEX save or is Prone and loses Concentration",
+    function()
     K.start({ spells = { "sleet_storm" }, foes = { K.foe("foe", 6, 1) } })
     t.ok(K.cast("sleet_storm", { point = { col = 6, row = 1 } }))
+    t.eq(H.view("foe").conditions.prone, nil, "nothing happens at the cast")
+    H.give("foe", "concentrating", { spell = "bless", source = "foe", concentration = "foe" })
     H.rig({ { 3 } })
     H.activate("foe")
-    rules.end_turn("foe")
-    t.ok(H.view("foe").conditions.prone)
+    t.ok(H.view("foe").conditions.prone, "DEX 3 + 1 < 14")
+    t.eq(H.view("foe").conditions.concentrating, nil, "Concentration is lost")
+    t.eq(H.left(), 0)
+end)
+
+H.test("Sleet Storm: a creature that enters the Cylinder and saves stays on its feet", function()
+    K.start({ spells = { "sleet_storm" }, foes = { K.foe("foe", 12, 1) } })
+    t.ok(K.cast("sleet_storm", { point = { col = 6, row = 1 } }))
+    H.activate("foe")
+    H.rig({ { 15 } })
+    local ok, events = rules.apply("foe", { kind = "move", path = { { col = 11, row = 1 }, { col = 10, row = 1 } } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("foe").conditions.prone, nil, "DEX 15 + 1 >= 14: no Prone")
+    t.eq(H.left(), 0)
 end)
 
 H.test("Stinking Cloud: a 20-ft Sphere within 90 ft; 95 ft is out of range, nothing is spent", function()
@@ -173,64 +209,107 @@ H.test("Stinking Cloud: a 20-ft Sphere within 90 ft; 95 ft is out of range, noth
     t.eq(H.view("caster").res.slots[3], 3)
 end)
 
-H.test("Stinking Cloud: a CON save at the start of each turn in the cloud, or Poisoned until its end", function()
-    if K.pending(K.status_hooks(), "Stinking Cloud: zone turn hook (R2/R3)") then return end
+H.test("Stinking Cloud: a CON save at the start of each turn in the cloud; a failure is Poisoned until the end of that turn",
+    function()
     K.start({ spells = { "stinking_cloud" }, foes = { K.foe("foe", 6, 1) } })
     t.ok(K.cast("stinking_cloud", { point = { col = 6, row = 1 } }))
     H.rig({ { 3 } })
     H.activate("foe")
     t.ok(H.view("foe").conditions.poisoned, "CON 3 + 1 < 14")
+    rules.end_turn("foe")
+    t.eq(H.view("foe").conditions.poisoned, nil, "Poisoned ends at the end of the current turn")
 end)
 
-H.test("Wind Wall: a 50-ft wall within 120 ft; 125 ft is out of range", function()
-    if K.pending(K.custom("wind_wall"), "Wind Wall: wall area shape (R3)") then return end
+H.test("Stinking Cloud: a successful CON save at the start of the turn leaves the creature unpoisoned", function()
+    K.start({ spells = { "stinking_cloud" }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("stinking_cloud", { point = { col = 6, row = 1 } }))
+    H.rig({ { 16 } })
+    H.activate("foe")
+    t.eq(H.view("foe").conditions.poisoned, nil, "CON 16 + 1 >= 14")
+end)
+
+H.test("Wind Wall: a 50-ft wall within 120 ft; 125 ft is out of range; a wall needs its direction", function()
     K.start({ spells = { "wind_wall" }, foes = { K.foe("foe", 26, 1) } })
     t.eq(select(2, K.cast("wind_wall", { point = { col = 26, row = 1 } })), "out_of_range")
+    t.eq(select(2, K.cast("wind_wall", { point = { col = 6, row = 1 } })), "no_direction")
+    t.eq(H.view("caster").res.action, 1, "nothing spent")
 end)
 
-H.test("Wind Wall: 4d8 Bludgeoning on a failed STR save, half on a success", function()
-    if K.pending(K.custom("wind_wall"), "Wind Wall: wall area shape (R3)") then return end
-    K.start({ spells = { "wind_wall" }, foes = { K.foe("a", 6, 1) } })
-    H.rig({ { 3 }, { 2, 2, 2, 2 } })
-    t.ok(K.cast("wind_wall", { point = { col = 6, row = 1 } }))
-    t.eq(H.view("a").health.hp, 11 - 8)
+H.test("Wind Wall: 4d8 Bludgeoning on a failed STR save for a creature in the wall, none outside it", function()
+    K.start({ spells = { "wind_wall" }, foes = { K.foe("a", 8, 1), K.foe("b", 8, 3) } })
+    H.rig({ { 2, 2, 2, 2 }, { 3 } })
+    t.ok(K.cast("wind_wall", { point = { col = 6, row = 1 }, toward = { col = 7, row = 1 } }))
+    t.eq(H.view("a").health.hp, 11 - 8, "STR 3 < DC 14: the full 4d8")
+    t.eq(H.view("b").health.hp, 11, "two rows away: outside the wall")
+    t.eq(H.left(), 0)
+end)
+
+H.test("Wind Wall: half the damage on a successful STR save", function()
+    K.start({ spells = { "wind_wall" }, foes = { K.foe("a", 8, 1) } })
+    H.rig({ { 2, 2, 2, 2 }, { 15 } })
+    t.ok(K.cast("wind_wall", { point = { col = 6, row = 1 }, toward = { col = 7, row = 1 } }))
+    t.eq(H.view("a").health.hp, 11 - 4, "saved: half of 8 rounds down to 4")
 end)
 
 H.test("Revivify: a creature that died within the last minute returns with 1 Hit Point", function()
-    if K.pending(K.custom("revivify"), "Revivify: dead-creature targets and death record (R3)") then return end
     K.start({ spells = { "revivify" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
     H.patch("ally", "health", { hp = 0 })
-    H.give("ally", "dead")
+    H.give("ally", "dead", { source = "test", died_round = require("rules.state").turn().round })
     t.ok(K.cast("revivify", { target = "ally" }))
     t.eq(H.view("ally").health.hp, 1)
+    t.eq(H.view("ally").conditions.dead, nil)
 end)
 
 H.test("Revivify: a living creature is refused and no slot or Action is spent", function()
-    if K.pending(K.custom("revivify"), "Revivify: dead-creature targets (R3)") then return end
     K.start({ spells = { "revivify" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
-    t.eq(select(2, K.cast("revivify", { target = "ally" })), "invalid_target")
+    t.eq(select(2, K.cast("revivify", { target = "ally" })), "not_dead")
     t.eq(H.view("caster").res.action, 1)
 end)
 
+H.test("Revivify: a creature dead for more than a minute (10 rounds) is refused", function()
+    K.start({ spells = { "revivify" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
+    H.patch("ally", "health", { hp = 0 })
+    H.give("ally", "dead", { source = "test", died_round = require("rules.state").turn().round })
+    for _ = 1, 11 do K.next_turn() end
+    t.eq(select(2, K.cast("revivify", { target = "ally" })), "too_long_dead")
+end)
+
 H.test("Protection from Energy: Resistance to a chosen type, halving that damage for up to 1 hour", function()
-    local waits = "Protection from Energy: halving resistance (R2/R3)"
-    if K.pending(K.custom("protection_from_energy"), waits) then return end
     K.start({ spells = { "protection_from_energy" }, allies = { { id = "ally", col = 2, row = 1 } },
         foes = { K.foe("foe", 6, 1) } })
     t.ok(K.cast("protection_from_energy", { target = "ally", damage_type = "fire" }))
-    t.ok(H.view("ally").conditions.protection_from_energy)
+    t.eq(H.view("ally").conditions.protection_from_energy.instances[1].resistance, { "fire" })
+    H.patch("ally", "health", { hp = 20 })
+    H.rig({ { 8 } })
+    spells.deal(H.ctx(), H.view("caster"), H.view("ally"), "protection_from_energy",
+        { { dice = { 1, 8 }, type = "fire" } }, {})
+    t.eq(H.view("ally").health.hp, 20 - 4, "8 Fire halved to 4")
 end)
 
 H.test("Protection from Energy: a type off its list is refused", function()
-    local waits = "Protection from Energy: halving resistance (R2/R3)"
-    if K.pending(K.custom("protection_from_energy"), waits) then return end
     K.start({ spells = { "protection_from_energy" }, allies = { { id = "ally", col = 2, row = 1 } },
         foes = { K.foe("foe", 6, 1) } })
     t.eq(select(2, K.cast("protection_from_energy", { target = "ally", damage_type = "psychic" })), "no_damage_type")
 end)
 
-H.test("Plant Growth: a 100-ft Sphere of overgrowth within 150 ft; the Sphere needs its area code", function()
-    if K.pending(K.custom("plant_growth"), "Plant Growth: area without save and difficult terrain (R3)") then return end
+H.test("Plant Growth: a 100-ft Sphere of overgrowth within 150 ft; 175 ft is out of range", function()
     K.start({ spells = { "plant_growth" }, foes = { K.foe("foe", 6, 1) } })
     t.eq(select(2, K.cast("plant_growth", { point = { col = 36, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.action, 1)
+end)
+
+H.test("Plant Growth: the Sphere is Difficult Terrain out to 100 ft and lasts (no Concentration)", function()
+    K.start({ spells = { "plant_growth" }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("plant_growth", { point = { col = 6, row = 1 } }))
+    local zone = H.view("caster").conditions.zone_plant_growth.instances[1]
+    t.ok(zone.difficult, "difficult terrain")
+    local function covers(col, row)
+        for _, square in ipairs(zone.squares) do
+            if square.col == col and square.row == row then return true end
+        end
+        return false
+    end
+    t.ok(covers(26, 1), "100 ft east of the point")
+    t.ok(not covers(27, 1), "105 ft east of the point is outside")
+    t.ok(zone.concentration == nil, "no Concentration")
 end)
