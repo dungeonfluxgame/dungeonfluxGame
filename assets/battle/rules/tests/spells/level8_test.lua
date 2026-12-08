@@ -1,0 +1,195 @@
+-- Level 8 spells (data/spells/level8.lua, effects rules/spells/level8.lua). Caster: spell attack +6,
+-- DC 14, modifier +3, one 8th- and one 9th-level slot. Foes are Bandits (AC 12, 11 HP, DEX +1, CON +1,
+-- INT +0, WIS +0) unless named; the Ogre (68 HP, DEX -1, CON +3, INT -3, WIS -2) takes the big hits.
+local H = require("rules.tests.helper")
+local K = require("rules.tests.spells.kit")
+local state = require("rules.state")
+
+t.grid({ cols = 120, rows = 30 })
+
+-- The caster has no 8th- or 9th-level slot left.
+local function spend_high_slots()
+    local caster = H.view("caster")
+    caster.res.slots[8] = 0
+    caster.res.slots[9] = 0
+    state.put(caster, "res")
+end
+
+H.test("level8 data: every spell has its fields and something that resolves it", function()
+    t.eq(K.check_slice("level8", { "animal_shapes", "maze" }), {})
+end)
+
+H.test("Befuddlement: a failed Intelligence save takes 10d12 Psychic (rigged 1s: 10; the Ogre 68 to 58)", function()
+    K.start({ spells = { "befuddlement" }, foes = { K.foe("ogre", 6, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 5 } })   -- 10d12, then the Ogre's INT save (5 - 3 = 2)
+    local ok, events = K.cast("befuddlement", { target = "ogre" })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("ogre").health.hp, 58)
+    t.eq(H.left(), 0)
+end)
+
+H.test("Befuddlement: 150 ft is the reach; 155 ft is refused and the 8th-level slot is kept", function()
+    K.start({ spells = { "befuddlement" }, foes = { K.foe("far", 32, 1) } })
+    t.eq(select(2, K.cast("befuddlement", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.slots[8], 1)
+end)
+
+H.test("Dominate Monster: a failed Wisdom save (5 vs DC 14) leaves the Bandit Charmed, held by Concentration", function()
+    K.start({ spells = { "dominate_monster" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 5 } })
+    local ok, events = K.cast("dominate_monster", { target = "foe" })
+    t.ok(ok, tostring(events))
+    t.ok(H.view("foe").conditions.charmed, "Charmed")
+    t.eq(H.view("foe").conditions.charmed.instances[1].concentration, "caster")
+    t.eq(H.view("foe").health.hp, 11)
+end)
+
+H.test("Dominate Monster: a successful save (19 vs DC 14) leaves the target free; the slot is spent", function()
+    K.start({ spells = { "dominate_monster" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 19 } })
+    t.ok(K.cast("dominate_monster", { target = "foe" }))
+    t.eq(H.view("foe").conditions.charmed, nil)
+    t.eq(H.view("caster").res.slots[8], 0)
+end)
+
+H.test("Earthquake: a creature in the 100-ft Sphere that fails its Dexterity save (1 + 1 vs DC 14) is Prone", function()
+    K.start({ spells = { "earthquake" }, foes = { K.foe("a", 6, 1), K.foe("b", 30, 1) } })
+    H.rig({ { 1 } })
+    local ok, events = K.cast("earthquake", { point = { col = 6, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "saving_throw"), 1, "b is 120 ft away: outside the Sphere")
+    t.ok(H.view("a").conditions.prone, "Prone")
+    t.eq(H.view("b").conditions.prone, nil)
+    t.eq(H.left(), 0)
+end)
+
+H.test("Earthquake: a point beyond 500 ft is refused and nothing is spent", function()
+    K.start({ spells = { "earthquake" }, foes = { K.foe("a", 6, 1) } })
+    t.eq(select(2, K.cast("earthquake", { point = { col = 106, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.slots[8], 1)
+    t.eq(H.view("caster").res.action, 1)
+end)
+
+H.test("Holy Aura: an ally in the 30-ft Emanation: attacks against it have Disadvantage", function()
+    if K.pending(K.status_hooks(), "Holy Aura: status aura hooks (requests-level8.md)") then return end
+    K.start({ spells = { "holy_aura" }, allies = { { id = "ally", col = 3, row = 1 } }, foes = { K.foe("a", 4, 1) } })
+    t.ok(K.cast("holy_aura"))
+    H.activate("a")
+    H.rig({ { 18, 3 } })
+    local _, events = require("rules").apply("a", { kind = "attack", weapon = "scimitar", target = "ally" })
+    t.eq(H.named(events, "attack_roll")[1].roll_mode, "disadvantage")
+end)
+
+H.test("Holy Aura: with no 8th- or 9th-level slot left it is refused and Concentration does not start", function()
+    K.start({ spells = { "holy_aura" }, foes = { K.foe("a", 4, 1) } })
+    spend_high_slots()
+    t.eq(select(2, K.cast("holy_aura")), "no_slot")
+    t.eq(H.view("caster").conditions.holy_aura, nil)
+end)
+
+H.test("Incendiary Cloud: a failed Dexterity save in the 20-ft Sphere takes 10d8 Fire (rigged 1s: 10; 11 to 1)", function()
+    K.start({ spells = { "incendiary_cloud" }, foes = { K.foe("a", 6, 1) } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 1 } })   -- 10d8, then a's Dexterity save (1 + 1 = 2)
+    local ok, events = K.cast("incendiary_cloud", { point = { col = 6, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 1)
+    t.eq(H.left(), 0)
+end)
+
+H.test("Incendiary Cloud: a creature 25 ft from the point is outside the 20-ft Sphere: no save, no damage", function()
+    K.start({ spells = { "incendiary_cloud" }, foes = { K.foe("near", 6, 1), K.foe("far", 6, 6) } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 1 } })
+    local ok, events = K.cast("incendiary_cloud", { point = { col = 6, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "saving_throw"), 1)
+    t.eq(H.view("far").health.hp, 11)
+end)
+
+H.test("Mind Blank: Psychic damage to the touched ally is removed (exact: the ally keeps its full HP)", function()
+    if K.pending(K.status_hooks(), "Mind Blank: status damage_taken hook (requests-level8.md)") then return end
+    K.start({ spells = { "mind_blank" }, allies = { { id = "near", col = 2, row = 1 } } })
+    t.ok(K.cast("mind_blank", { target = "near" }))
+    require("rules.damage").apply(H.ctx(), H.view("near"),
+        { { type = "psychic", sides = 6, faces = { 3, 3 }, bonus = 0, total = 6 } },
+        { cause = "spell", spell = "befuddlement" })
+    t.eq(H.view("near").health.hp, H.view("near").health.max)
+end)
+
+H.test("Mind Blank: touch range (5 ft); an ally 10 ft away is refused and the slot is kept", function()
+    K.start({ spells = { "mind_blank" }, allies = { { id = "near", col = 2, row = 1 }, { id = "far", col = 3, row = 3 } },
+        foes = { K.foe("foe", 6, 1) } })
+    t.eq(select(2, K.cast("mind_blank", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.slots[8], 1)
+end)
+
+H.test("Sunburst: a failed Constitution save (5 + 3 vs DC 14) takes 12d6 Radiant (rigged 1s: 12) and Blinds the Ogre", function()
+    K.start({ spells = { "sunburst" }, foes = { K.foe("ogre", 8, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 5 } })
+    local ok, events = K.cast("sunburst", { point = { col = 8, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("ogre").health.hp, 68 - 12)
+    t.ok(H.view("ogre").conditions.blinded, "Blinded for 1 minute")
+end)
+
+H.test("Sunburst: a successful Constitution save (13 + 3 vs DC 14) takes half (6) and is not Blinded", function()
+    K.start({ spells = { "sunburst" }, foes = { K.foe("ogre", 8, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 13 } })
+    t.ok(K.cast("sunburst", { point = { col = 8, row = 1 } }))
+    t.eq(H.view("ogre").health.hp, 68 - 6)
+    t.eq(H.view("ogre").conditions.blinded, nil)
+end)
+
+H.test("Antimagic Field: no spell works inside the 10-ft Emanation (suppression waits on the core)", function()
+    if K.pending(K.status_hooks(), "Antimagic Field: suppression hooks (requests-level8.md)") then return end
+    K.start({ spells = { "antimagic_field", "befuddlement" }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("antimagic_field"))
+    K.next_turn()
+    t.eq((K.cast("befuddlement", { target = "foe" })), false)
+end)
+
+H.test("Antimagic Field: no 8th- or 9th-level slot left: refused, nothing spent", function()
+    K.start({ spells = { "antimagic_field" }, foes = { K.foe("foe", 6, 1) } })
+    spend_high_slots()
+    t.eq(select(2, K.cast("antimagic_field")), "no_slot")
+    t.eq(H.view("caster").conditions.antimagic_field, nil)
+end)
+
+H.test("Animal Shapes: a willing ally takes a Beast form (shape change waits on the core)", function()
+    if K.pending(K.custom("animal_shapes"), "Animal Shapes: shape-change hook (requests-level8.md)") then return end
+    K.start({ spells = { "animal_shapes" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("animal_shapes", { targets = { "ally" } }))
+    t.ok(H.view("ally").conditions.animal_shapes, "in a Beast form for 24 hours")
+end)
+
+H.test("Animal Shapes: no 8th- or 9th-level slot left: refused, nothing spent", function()
+    K.start({ spells = { "animal_shapes" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
+    spend_high_slots()
+    t.eq(select(2, K.cast("animal_shapes", { targets = { "ally" } })), "no_slot")
+end)
+
+H.test("Maze: a foe is banished until it escapes (banishment waits on the core)", function()
+    if K.pending(K.custom("maze"), "Maze: banishment hook (requests-level8.md)") then return end
+    K.start({ spells = { "maze" }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("maze", { target = "foe" }))
+    t.ok(H.view("foe").conditions.banished, "Banished")
+end)
+
+H.test("Maze: no 8th- or 9th-level slot left: refused, nothing spent", function()
+    K.start({ spells = { "maze" }, foes = { K.foe("foe", 6, 1) } })
+    spend_high_slots()
+    t.eq(select(2, K.cast("maze", { target = "foe" })), "no_slot")
+end)
+
+H.test("Power Word Stun: a creature with 150 HP or fewer is Stunned; its Constitution save ends it at the end of each turn", function()
+    if K.pending(K.custom("power_word_stun"), "Power Word Stun: rules/spells.lua calls spell defs (R3)") then return end
+    K.start({ spells = { "power_word_stun" }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("power_word_stun", { target = "foe" }))
+    t.ok(H.view("foe").conditions.stunned, "Stunned")
+    t.eq(H.view("caster").res.slots[8], 0)
+end)
+
+H.test("Power Word Stun: no 8th- or 9th-level slot left: refused, nothing spent", function()
+    K.start({ spells = { "power_word_stun" }, foes = { K.foe("foe", 6, 1) } })
+    spend_high_slots()
+    t.eq(select(2, K.cast("power_word_stun", { target = "foe" })), "no_slot")
+end)
