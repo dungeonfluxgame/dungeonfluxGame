@@ -1,6 +1,6 @@
 -- Aiming areas, line of fire, cover and Lightning Bolt lines. Unit tests drive tactics with
 -- offers shaped like C's area offers (`foes` and `allies` id lists) and a stubbed cover query;
--- the seeded scenarios wait for C's area and cover API (PENDING until it lands).
+-- the seeded scenarios use C's area offers; cover scenarios are in cover_style_test.lua.
 local tactics = require("tactics")
 local H = require("tests.style_helper")
 local K = require("rules.tests.classes.kit")
@@ -8,10 +8,11 @@ local RH = require("rules.tests.helper")
 local T = {}
 
 local function with_cover(fn, body)
-    local saved = host.grid.cover
+    local saved, saved3d = host.grid.cover, host.grid.cover3d
     host.grid.cover = fn
+    host.grid.cover3d = function(fc, fr, _, tc, tr) return fn(fc, fr, tc, tr) end
     local ok, err = pcall(body)
-    host.grid.cover = saved
+    host.grid.cover, host.grid.cover3d = saved, saved3d
     if not ok then error(err, 0) end
 end
 

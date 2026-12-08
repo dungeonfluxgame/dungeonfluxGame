@@ -668,7 +668,8 @@ function M.choose(id, actions, world, ctx)
         }
         local pick, pick_score
         for _, action in ipairs(actions) do
-            if action.kind == "feature" and not (ctx.used and ctx.used[action.feature .. ":" .. tostring(action.option)]) then
+            if (action.kind == "feature" or (action.kind == "cast" and action.spell == "spirit_guardians"))
+                and not (ctx.used and ctx.used[(action.feature or action.spell) .. ":" .. tostring(action.option)]) then
                 base.offer = action
                 local score = styles.score(base)
                 if score >= 50 and (pick == nil or score > pick_score) then pick, pick_score = action, score end
@@ -769,10 +770,16 @@ function M.choose(id, actions, world, ctx)
     return idle("nothing useful left")
 end
 
+-- Eye and body heights of a medium figure, metres above its floor (rules/grid.lua eye_m, body_m).
+local EYE_M, BODY_M = 1.35, 0.9
 local COVER_RANK = { none = 0, half = 1, three_quarters = 2, total = 3 }
 
 local function cover_rank(from, to)
     if not (host and host.grid and host.grid.cover) then return 0 end
+    -- The 3D query (eyes of a medium figure to the middle of its body) sees walls and ledges.
+    if host.grid.cover3d then
+        return COVER_RANK[host.grid.cover3d(from.col, from.row, EYE_M, to.col, to.row, BODY_M)] or 0
+    end
     return COVER_RANK[host.grid.cover(from.col, from.row, to.col, to.row)] or 0
 end
 

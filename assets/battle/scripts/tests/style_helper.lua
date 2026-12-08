@@ -30,6 +30,15 @@ function H.has_feature(id)
     return false
 end
 
+--- Whether the spell `id` has its data and effect code (data.spells, rules.spells.all or a named effect).
+function H.has_spell(id)
+    local ok, spells = pcall(require, "data.spells")
+    local entry = ok and type(spells) == "table" and (spells[id] or (spells.spells and spells.spells[id]))
+    if not entry then return false end
+    local good, defs = pcall(require, "rules.spells.all")
+    return entry.effect ~= nil or (good and defs[id] ~= nil)
+end
+
 --- Run `body` when every feature in `ids` exists; otherwise print PENDING and pass.
 function H.has_build(class)
     local ok, heroes = pcall(require, "data.heroes")
@@ -39,10 +48,14 @@ end
 function H.scenario(ids, name, body)
     for _, id in ipairs(ids) do
         local build = id:match("^build:(.+)$")
-        if build and not H.has_build(build) then
+        local spell = id:match("^spell:(.+)$")
+        if spell and not H.has_spell(spell) then
+            print("PENDING " .. name .. ": spell '" .. spell .. "' has no effect code yet")
+            return
+        elseif build and not H.has_build(build) then
             print("PENDING " .. name .. ": no '" .. build .. "' hero build in data/heroes.lua yet")
             return
-        elseif not build and not H.has_feature(id) then
+        elseif not build and not spell and not H.has_feature(id) then
             print("PENDING " .. name .. ": feature '" .. id .. "' is not defined in rules.features yet")
             return
         end

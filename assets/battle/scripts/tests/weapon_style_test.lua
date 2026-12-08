@@ -59,10 +59,11 @@ function T.hurt_archer_stands_behind_cover_from_a_foe_archer()
     local foe = H.unit("g", "enemies", 10, 5, 7, 7, { attacks = { { id = "bow", ranged = true } } })
     local actions = { { kind = "move", path = { { col = 2, row = 6 } } }, { kind = "move", path = { { col = 2, row = 4 } } },
         { kind = "end_turn" } }
-    local saved = host.grid.cover
+    local saved, saved3d = host.grid.cover, host.grid.cover3d
     host.grid.cover = function(_, _, tc, tr) return (tc == 2 and tr == 6) and "three_quarters" or "none" end
+    host.grid.cover3d = function(_, _, _, tc, tr) return host.grid.cover(0, 0, tc, tr) end
     local pick = tactics.choose("a", actions, H.world(me, foe), {})
-    host.grid.cover = saved
+    host.grid.cover, host.grid.cover3d = saved, saved3d
     t.eq(pick.path[1].row, 6)
 end
 

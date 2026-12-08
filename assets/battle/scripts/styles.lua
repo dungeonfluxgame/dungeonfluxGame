@@ -95,7 +95,10 @@ STYLES.hunters_mark = function(c) return (not c.ctx.marked) and 70 or 0 end
 STYLES.hex = STYLES.hunters_mark
 
 -- Cleric: Spirit Guardians once two or more foes are close; Turn Undead when undead are near.
-STYLES.spirit_guardians = function(c) return foes_within(c, 15) >= 2 and 90 or 0 end
+STYLES.spirit_guardians = function(c)
+    if c.me.conditions.concentrating then return 0 end
+    return foes_within(c, 15) >= 2 and 90 or 0
+end
 STYLES.turn_undead = function(c)
     local n = 0
     for _, foe in ipairs(c.foes) do
@@ -131,7 +134,7 @@ STYLES.frightful_presence = function(c) return (not c.ctx.frightened) and foes_w
 --- Score for one offer: 0 when no style knows it.
 function M.score(c)
     local offer = c.offer
-    local key = offer.feature
+    local key = offer.feature or (offer.kind == "cast" and offer.spell) or nil
     if key == nil then return 0 end
     local style = (offer.option and STYLES[key .. ":" .. offer.option]) or STYLES[key]
     return style and style(c) or 0
