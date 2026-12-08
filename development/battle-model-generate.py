@@ -75,9 +75,21 @@ def request(url, key, body=None):
 
 
 def record(entry):
-    ledger = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.is_file() else {"calls": []}
-    ledger["calls"].append(entry)
-    LEDGER.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8", newline="\n")
+    """Append to the ledger under a lock file, so calls running side by side keep every entry."""
+    lock = LEDGER.with_suffix(".lock")
+    while True:
+        try:
+            handle = os.open(lock, os.O_CREAT | os.O_EXCL)
+            break
+        except FileExistsError:
+            time.sleep(0.2)
+    try:
+        ledger = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.is_file() else {"calls": []}
+        ledger["calls"].append(entry)
+        LEDGER.write_text(json.dumps(ledger, indent=2) + "\n", encoding="utf-8", newline="\n")
+    finally:
+        os.close(handle)
+        lock.unlink()
 
 
 def data_uri(path, mime):

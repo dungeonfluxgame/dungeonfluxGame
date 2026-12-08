@@ -44,6 +44,216 @@
       "rig_task_id": "01a25682-3732-751b-9fce-4467b34f8089",
       "outcome": "ok",
       "took_s": 61
+    },
+    {
+      "id": "wren",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "standard",
+        "geometry_quality": "detailed",
+        "face_limit": 60000
+      },
+      "source": "assets/playground/media/ref-4.png, full-body front view, trimmed and padded square",
+      "price_usd": 0.55,
+      "at": "2026-12-08T18:13:59+00:00",
+      "request_id": "01a256dc-d28c-7f71-9131-4c5b2643715f",
+      "files": [],
+      "model_url": "https://v3b.fal.media/files/b/0ab5a0ed/StBkWo3XUwUgbzUiwC7v9_model.glb",
+      "task_id": "c71008b8-9164-4bff-aded-a9551e1ddb5d",
+      "outcome": "ok",
+      "took_s": 96,
+      "turned_degrees": -90,
+      "note": "turned to +Z, rigged, then dropped: assets/battle/models/wren/wren-rigged.glb carries the mesh"
+    },
+    {
+      "id": "kaelen",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "standard",
+        "geometry_quality": "detailed",
+        "face_limit": 60000
+      },
+      "source": "assets/playground/media/ref-3.png, full-body front view, trimmed and padded square",
+      "price_usd": 0.55,
+      "at": "2026-12-08T18:13:59+00:00",
+      "request_id": "01a256dc-d23a-7552-b6b0-df8f50ecce71",
+      "files": [],
+      "model_url": "https://v3b.fal.media/files/b/0ab5a0ed/M6MBrzlJlLPkqUgJv6luu_model.glb",
+      "task_id": "46f78f29-bd1e-45b9-8f55-81dfb46de23f",
+      "outcome": "ok",
+      "took_s": 96,
+      "turned_degrees": -90,
+      "note": "turned to +Z, rigged, then dropped: assets/battle/models/kaelen/kaelen-rigged.glb carries the mesh"
+    },
+    {
+      "id": "vex",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "standard",
+        "geometry_quality": "detailed",
+        "face_limit": 60000
+      },
+      "source": "assets/playground/media/ref-7.png, full-body front view, trimmed and padded square",
+      "price_usd": 0.55,
+      "at": "2026-12-08T18:13:59+00:00",
+      "request_id": "01a256dc-d253-7c51-b4f6-7f0438e13507",
+      "files": [],
+      "model_url": "https://v3b.fal.media/files/b/0ab5a0ed/S5-NWfmb8BSU6xJv8_SQU_model.glb",
+      "task_id": "57806a67-0d81-4e3c-81a9-283a1220b547",
+      "outcome": "ok",
+      "took_s": 96,
+      "turned_degrees": -90,
+      "note": "turned to +Z, rigged, then dropped: assets/battle/models/vex/vex-rigged.glb carries the mesh"
+    },
+    {
+      "id": "bram",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "standard",
+        "geometry_quality": "detailed",
+        "face_limit": 60000
+      },
+      "source": "assets/playground/media/ref-9.png, full-body front view, trimmed and padded square",
+      "price_usd": 0.55,
+      "at": "2026-12-08T18:13:59+00:00",
+      "request_id": "01a256dc-d2a6-76b1-963f-fcbf0c6910a8",
+      "files": [],
+      "model_url": "https://v3b.fal.media/files/b/0ab5a0f0/vMpAEGt4YRsmGJtrgzwq2_model.glb",
+      "task_id": "61d80d20-645b-4b67-a911-cfea17ec4ab3",
+      "outcome": "ok",
+      "took_s": 128,
+      "turned_degrees": -90,
+      "note": "turned to +Z, rigged, then dropped: assets/battle/models/bram/bram-rigged.glb carries the mesh"
+    },
+    {
+      "id": "lyra",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "standard",
+        "geometry_quality": "detailed",
+        "face_limit": 60000
+      },
+      "source": "assets/playground/media/ref-8.png, full-body front view, trimmed and padded square",
+      "price_usd": 0.55,
+      "at": "2026-12-08T18:13:59+00:00",
+      "request_id": "01a256dc-d249-7013-b440-b18f703f9958",
+      "files": [],
+      "model_url": "https://v3b.fal.media/files/b/0ab5a0f0/hSuhlJq6qFkvMeiZWRodc_model.glb",
+      "task_id": "843682e5-d536-4daf-8026-cb13330e808d",
+      "outcome": "ok",
+      "took_s": 128,
+      "turned_degrees": -90,
+      "note": "turned to +Z, rigged, then dropped: assets/battle/models/lyra/lyra-rigged.glb carries the mesh"
+    },
+    {
+      "id": "kaelen",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.8,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/kaelen/kaelen.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-08T18:16:26+00:00",
+      "request_id": "01a256df-1778-7fa2-90b5-5c9e0932c60f",
+      "files": [
+        "assets/battle/models/kaelen/kaelen-rigged.glb",
+        "assets/battle/models/kaelen/kaelen-walking.glb",
+        "assets/battle/models/kaelen/kaelen-running.glb"
+      ],
+      "rig_task_id": "01a256df-1a25-74be-b702-ca35ce890edb",
+      "outcome": "ok",
+      "took_s": 40
+    },
+    {
+      "id": "wren",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.3,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/wren/wren.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-08T18:16:26+00:00",
+      "request_id": "01a256df-188e-71e0-8159-d7e44c224207",
+      "files": [
+        "assets/battle/models/wren/wren-rigged.glb",
+        "assets/battle/models/wren/wren-walking.glb",
+        "assets/battle/models/wren/wren-running.glb"
+      ],
+      "rig_task_id": "01a256df-1b77-77d7-a6fe-258fbda43768",
+      "outcome": "ok",
+      "took_s": 67
+    },
+    {
+      "id": "vex",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.2,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/vex/vex.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-08T18:16:26+00:00",
+      "request_id": "01a256df-1be3-7ad3-ad65-eef72d499848",
+      "files": [
+        "assets/battle/models/vex/vex-rigged.glb",
+        "assets/battle/models/vex/vex-walking.glb",
+        "assets/battle/models/vex/vex-running.glb"
+      ],
+      "rig_task_id": "01a256df-1e65-7657-b08a-ec0b54a95062",
+      "outcome": "ok",
+      "took_s": 66
+    },
+    {
+      "id": "lyra",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.7,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/lyra/lyra.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-08T18:16:26+00:00",
+      "request_id": "01a256df-19a1-7100-bf9d-20d76ef86d37",
+      "files": [
+        "assets/battle/models/lyra/lyra-rigged.glb",
+        "assets/battle/models/lyra/lyra-walking.glb",
+        "assets/battle/models/lyra/lyra-running.glb"
+      ],
+      "rig_task_id": "01a256df-1d07-7757-9d1a-65d1a2a5f8aa",
+      "outcome": "ok",
+      "took_s": 67
+    },
+    {
+      "id": "bram",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.9,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/bram/bram.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-08T18:16:26+00:00",
+      "request_id": "01a256df-1fbd-7c20-931f-5a5ebae014b5",
+      "files": [
+        "assets/battle/models/bram/bram-rigged.glb",
+        "assets/battle/models/bram/bram-walking.glb",
+        "assets/battle/models/bram/bram-running.glb"
+      ],
+      "rig_task_id": "01a256df-2155-754b-8510-dca79f79fbee",
+      "outcome": "ok",
+      "took_s": 70
     }
   ]
 }
