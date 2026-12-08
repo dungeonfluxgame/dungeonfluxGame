@@ -134,6 +134,10 @@ The new application is full-stack Rust, with a native backend and WebAssembly
 browser clients. Do not add Go, JavaScript, or TypeScript application code.
 Generated JavaScript glue for loading WebAssembly and browser API bindings is
 allowed; application logic and UI source must remain Rust.
+Exception (owner decision 2026-12-07): battle gameplay and battle rules are written in Lua on
+CounterSplat's ECS, run on the server only (`df-battle-host`), with scene manifests and stat data as
+data, so they reload without a Rust build. Rust keeps the ECS and Lua host, dice, grid queries,
+routes and logs; browsers only draw. No Lua in the browser.
 
 The server owns game state, rules, action validation, outcomes, and AI/media
 orchestration. Browser clients stay thin: send input, render server-provided views,
