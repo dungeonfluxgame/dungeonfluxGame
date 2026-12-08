@@ -257,16 +257,73 @@ local function weapon_parts(attacker, entry, opts, roll_mode)
     return parts
 end
 
-local function apply_riders(ctx, attacker, target, riders)
+-- How long a condition rider lasts (monster data, rules/features/HOOKS.md "Riders"): the instance
+-- fields for `ends` ("end_of_target_next_turn", "start_of_target_next_turn",
+-- "end_of_source_next_turn", "start_of_source_next_turn", "repeat_save" with the save that applied
+-- it), `rounds` or `minutes` (until the start of the source's turn that many rounds on; a minute
+-- is 10 rounds) and `ends_on_damage`.
+local function rider_duration(attacker, target, rider, save)
+    local out = { ends_on_damage = rider.ends_on_damage }
+    local ends = rider.ends
+    if ends == "end_of_target_next_turn" then out.ends = conditions.next_turn(target, "turn_end")
+    elseif ends == "start_of_target_next_turn" then out.ends = conditions.next_turn(target, "turn_start")
+    elseif ends == "end_of_source_next_turn" then out.ends = conditions.next_turn(attacker, "turn_end")
+    elseif ends == "start_of_source_next_turn" then out.ends = conditions.next_turn(attacker, "turn_start")
+    elseif ends == "repeat_save" and save then out.save = { ability = save.ability, dc = save.dc, at = "turn_end" }
+    end
+    local rounds = rider.rounds or (rider.minutes and rider.minutes * 10)
+    if rounds then
+        out.ends = { at = "turn_start", of = attacker.id, turn = (attacker.res.turn_count or 0) + rounds }
+    end
+    return out
+end
+
+-- Whether a save rider applies to the target's creature type (Darkmantle: not Undead; Wererat: Humanoid only).
+local function rider_fits_type(rider, target)
+    local creature_type = target.stats.creature_type
+    if rider.not_creature_type and creature_type == rider.not_creature_type then return false end
+    if rider.humanoid_only and creature_type ~= "humanoid" then return false end
+    return true
+end
+
+-- Apply an attack's riders to the target it hit (or that failed its save). Rider kinds:
+-- `condition` (`max_size`, duration fields above), `save` ({ ability, dc, fail = riders,
+-- fail_by = n with fail_by_riders replacing `fail` when the save misses by n or more,
+-- repeat_save = { ability, dc, fail = riders }: at the end of the target's next turn it saves
+-- again, ending the effect on a success, taking `fail` on a failure}) and `reduce_max_hp` (by the
+-- damage `dealt`). Any other kind is reported as `rider_not_modelled`. `save` is the save that
+-- applied these riders, for `ends = "repeat_save"`; `extra` fields go on each condition instance.
+function M.apply_riders(ctx, attacker, target, riders, dealt, save, cause, extra)
     for _, rider in ipairs(riders or {}) do
-        if rider.kind == "condition" and not target.conditions.dead then
+        if target.conditions.dead then return end
+        if rider.kind == "condition" then
             local fits = rider.max_size == nil
                 or (util.SIZE_RANK[target.info.size] or 2) <= (util.SIZE_RANK[rider.max_size] or 2)
             if fits then
-                local ends = nil
-                if rider.ends == "end_of_target_next_turn" then ends = conditions.next_turn(target, "turn_end") end
-                conditions.add(ctx, target, rider.condition, { source = attacker.id, ends = ends })
+                local opts = rider_duration(attacker, target, rider, save)
+                opts.source = attacker.id
+                opts.dc = rider.escape_dc
+                for key, value in pairs(extra or {}) do opts[key] = value end
+                conditions.add(ctx, target, rider.condition, opts)
             end
+        elseif rider.kind == "save" then
+            if rider_fits_type(rider, target) then
+                local result = require("rules.saves").roll(ctx, target, rider.ability, rider.dc,
+                    { reason = cause, source = attacker.id })
+                if not result.success then
+                    local missed_by = rider.dc - result.total
+                    local follow = rider.fail
+                    if rider.fail_by and missed_by >= rider.fail_by then follow = rider.fail_by_riders end
+                    local again = rider.repeat_save
+                        and { repeat_save = rider.repeat_save, repeat_turn = (target.res.turn_count or 0) + 1 } or nil
+                    M.apply_riders(ctx, attacker, target, follow, dealt, rider, cause, again)
+                end
+            end
+        elseif rider.kind == "reduce_max_hp" then
+            if (dealt or 0) > 0 then damage.reduce_max(ctx, target, dealt, attacker.id) end
+        else
+            state.emit(ctx, "rider_not_modelled", { who = attacker.id, target = target.id, rider = rider.kind,
+                cause = cause })
         end
     end
 end
@@ -349,7 +406,7 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
         })
         result.damage = event
         M.after_damage(hooked)
-        apply_riders(ctx, attacker, target, entry.riders)
+        M.apply_riders(ctx, attacker, target, entry.riders, event.total, nil, entry.id)
         mastery_on_hit(ctx, attacker, target, entry, opts, event.total)
     elseif entry.mastery == "graze" and opts.mastery ~= false then
         -- Graze (p. 90): on a miss, damage equal to the attack's ability modifier.
@@ -373,12 +430,7 @@ function M.save_action(ctx, attacker, target, entry)
     if not result.success then
         local event = damage.roll_and_apply(ctx, attacker, target, entry.damage, { source = attacker.id, cause = entry.id })
         outcome.damage = event
-        for _, rider in ipairs(entry.riders or {}) do
-            if rider.kind == "reduce_max_hp" and event.total > 0 and not target.conditions.dead then
-                damage.reduce_max(ctx, target, event.total, attacker.id)
-            end
-        end
-        apply_riders(ctx, attacker, target, entry.riders)
+        M.apply_riders(ctx, attacker, target, entry.riders, event.total, entry.save, entry.id)
     end
     return outcome
 end

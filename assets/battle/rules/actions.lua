@@ -401,6 +401,7 @@ function M.feature(ctx, view, action) return features.apply(ctx, view, action) e
 function M.stand(ctx, view) return movement.stand(ctx, view) end
 function M.drop_prone(ctx, view) return movement.drop_prone(ctx, view) end
 function M.cast(ctx, view, action) return spells.cast(ctx, view, action) end
+function M.monster_action(ctx, view, action) return require("rules.monster_actions").take(ctx, view, action) end
 function M.spiritual_weapon(ctx, view, action) return spells.spiritual_weapon(ctx, view, action) end
 function M.move_mark(ctx, view, action) return spells.move_mark(ctx, view, action) end
 
@@ -411,7 +412,7 @@ M.HANDLERS = {
     attack = M.attack, grapple = M.grapple, shove = M.shove, escape = M.escape, move = M.move, dash = M.dash,
     disengage = M.disengage, dodge = M.dodge, help = M.help, stabilize = M.stabilize, medicine = M.stabilize,
     wake = M.wake, hide = M.hide, search = M.search, ready = M.ready, feature = M.feature,
-    stand = M.stand, drop_prone = M.drop_prone, cast = M.cast,
+    stand = M.stand, drop_prone = M.drop_prone, cast = M.cast, monster_action = M.monster_action,
     spiritual_weapon = M.spiritual_weapon, move_mark = M.move_mark,
 }
 
@@ -535,6 +536,7 @@ function M.legal(ctx, view)
         if view.conditions.grappled then out[#out + 1] = { kind = "escape" } end
     end
     features.offers(ctx, view, out)
+    require("rules.monster_actions").offers(ctx, view, out)
     for _, option in ipairs(spells.options(ctx, view)) do out[#out + 1] = option end
     out[#out + 1] = { kind = "end_turn" }
     return out

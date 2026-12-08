@@ -8,8 +8,9 @@
 -- each owner's features sorted by id; then the auras that reach the subjects.
 --
 -- Limited uses live in Resources.uses[id] = { left, max, recharge }, recharge one of "short",
--- "long", "dawn" (not in a fight), "turn" (back to max at the start of the owner's turn) or
--- "recharge_5_6" (a d6 at the start of the owner's turn; 5 or 6 restores it).
+-- "long", "dawn" (not in a fight), "turn" (back to max at the start of the owner's turn) or a
+-- stat block's Recharge X-6 (SRD p. 254): "recharge_4_6", "recharge_5_6", "recharge_6" (a d6 at the
+-- start of the owner's turn; X or higher restores it).
 --
 -- Feature modules are found by name (the battle runtime cannot list a folder): every name in
 -- MODULES is loaded as rules/features/<name>.lua when that file exists.
@@ -27,7 +28,10 @@ M.META = { "name", "page", "uses", "build" }
 M.MODULES = { "barbarian", "bard", "cleric", "druid", "fighter", "monk", "paladin", "ranger", "rogue", "sorcerer",
     "warlock", "wizard", "species", "feats", "monsters" }
 
-M.RECHARGES = { short = true, long = true, dawn = true, turn = true, recharge_5_6 = true }
+-- The lowest d6 face that restores a Recharge use.
+M.RECHARGE_FACE = { recharge_4_6 = 4, recharge_5_6 = 5, recharge_6 = 6 }
+M.RECHARGES = { short = true, long = true, dawn = true, turn = true, recharge_4_6 = true, recharge_5_6 = true,
+    recharge_6 = true }
 
 local allowed = {}
 for _, name in ipairs(M.HOOKS) do allowed[name] = true end
@@ -250,7 +254,7 @@ function M.spend(view, id, count)
     return true
 end
 
---- Recharge at the start of `view`'s turn: "turn" uses refill; "recharge_5_6" rolls a d6.
+--- Recharge at the start of `view`'s turn: "turn" uses refill; a Recharge X-6 use rolls a d6.
 function M.recharge(rules_ctx, view)
     local state = require("rules.state")
     local ids = {}
@@ -262,9 +266,9 @@ function M.recharge(rules_ctx, view)
             if record.recharge == "turn" then
                 record.left = record.max
                 state.put(view, "res")
-            elseif record.recharge == "recharge_5_6" then
+            elseif M.RECHARGE_FACE[record.recharge] then
                 local face = require("rules.dice").faces(nil, "recharge", 1, 6)[1]
-                local back = face >= 5
+                local back = face >= M.RECHARGE_FACE[record.recharge]
                 if back then record.left = record.max end
                 state.put(view, "res")
                 state.emit(rules_ctx, "recharge", { who = view.id, use = id, faces = { face }, recharged = back })

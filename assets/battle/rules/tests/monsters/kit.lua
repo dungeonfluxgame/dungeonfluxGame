@@ -91,6 +91,7 @@ function MK.check_band(band)
         local traits = m.traits or {}
         for _, trait in ipairs({ "death_burst", "fire_aura", "corrosive_form" }) do
             local params = traits[trait]
+            if trait == "corrosive_form" and params == true then params = nil end
             if params ~= nil then
                 if type(params) ~= "table" or type(params.damage) ~= "table" then
                     bad(id, trait .. " needs { damage = { parts } } (rules/features/monsters.lua)")

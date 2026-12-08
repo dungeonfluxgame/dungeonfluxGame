@@ -343,3 +343,109 @@ Guidance, Hunter's Mark, Resistance, Sanctuary, Shield, Spirit Guardians and the
 (`rules/spells.lua`, F's); Potent Cantrip and Disciple of Life (`rules/spells.lua`, E's); Undead
 Fortitude, Regeneration, Pack Tactics, Nimble Escape and Multiattack (monster traits, F's);
 Weapon Mastery properties, Light and Nick, Cleave (core weapon rules, C's).
+
+## Spell engines (G)
+
+Owner: agent G (`rules/spells.lua`, `rules/zones.lua`, `rules/summons.lua`). Spells reach all of this
+from their data and effect code (`rules/spells/<slice>.lua`, merged by `rules/spells/all.lua`).
+
+### Effect code by id (R3)
+
+A spell with a def in `rules/spells/all.lua` always resolves through it (`kind_of` = `"custom"`),
+whatever else its data says. A spell whose data says `custom = true` and that has no def yet is
+refused (`unsupported_spell`, nothing spent): flag every spell whose data alone would resolve wrongly.
+
+```lua
+M.my_spell = {
+  target = "creatures" | "point" | "area" | "self",   -- the engine's check of the cast action
+  count = function(caster, spell, slot) end,    -- target picks (repeats allowed: Eldritch Blast); default spell.targets + upcast
+  area = { shape = "sphere", size = 30, origin = "point" },  -- target "area": the area (default spell.area)
+  max_targets = 6,                              -- target "area": `action.targets` picks inside it
+  plan = function(ctx, caster, spell, slot, action) return plan or nil, reason end,  -- replaces the check
+  resolve = function(ctx, caster, spell, slot, plan) end,    -- after the cast is paid; plan.targets, .point, .area, .inside
+  options = function(ctx, caster, spell, slot) return { cast actions } end,
+  intercept = function(ctx, reactor, event, slot) return stopped end,   -- Counterspell
+  react = function(ctx, reactor, event, slot) return cast end,          -- Hellish Rebuke, Feather Fall
+  reaction_offers = function(event, list, view, slot) end,
+  zone_trigger = function(ctx, rec, target, why, result) end,           -- after a zone of this spell hit `target`
+}
+```
+
+Helpers for effect code (`local spells = require("rules.spells")`): `spell_attack(ctx, caster, target,
+spell_id, spell, slot, from)` (attack, damage, on-hit effects), `spell_attack_roll(ctx, caster, target,
+spell_id, spell, from)` (the roll only: `result.hit`, `result.critical`), `save_against(ctx, caster,
+target, spell_id, spell, rolled, cover, plan)`, `spell_save(ctx, caster, target, spell_id, ability,
+opts)`, `deal(ctx, caster, target, spell_id, parts, { slot, critical, half })`, `heal(ctx, caster, target,
+spell_id, slot)`, `roll_damage(ctx, caster, spell_id, spell, slot, parts, multiplier)`,
+`damage_parts(caster, spell, slot)`, `apply_effects(ctx, caster, target, spell_id, effects, plan)`,
+`halved(rolled)`, `casting_of`, `dc_of(ctx, caster, spell_id)`, `upcast(spell, field, slot)`,
+`reach_of(spell, caster, ctx)`, `valid_target(ctx, caster, spell, target)`, `target_count(ctx, spell, slot)`,
+`revive(ctx, target, hit_points, source)`, `def_of(spell)`, `cast_mods(ctx)`.
+
+New spell data fields: `custom` (needs a def), `persist` (a zone, below), `after_hit` (a smite),
+`revive = rounds` (a dead target is legal within that many rounds), `range = "self"` or `target =
+"caster"` (cast on the caster with no `allies` flag), an `area` with no `save` (damage, `on_fail`
+effects and `effect` land on each creature).
+
+### Casting for features
+
+`spells.cast(ctx, caster, action, how)`; `how` = `{ no_slot = true, level = n }` (no slot spent: Divine
+Intervention), `no_cost = true` (the feature already paid the action), `ignore_known = true`,
+`reaction = true`. `spells.cast_reaction(ctx, caster, spell_id, fields)` casts a Reaction spell.
+Free casts: `action.free = true` uses the sheet's `by_spell[id].free_use` pool (one pool per spell:
+Signature Spells) or `by_spell[id].at_will = true` (Spell Mastery: no limit). `spells.open_hit_window(ctx,
+attacker, target)` (C calls it after a melee weapon hit's damage) lets the attacker cast a spell flagged
+`after_hit` as a Bonus Action on that target this turn; the cast sees `plan.hit_target`.
+
+### Hooks (need names in `features.HOOKS`: requests-G.md)
+
+Run through `features.run(hook, rules_ctx, ctx, { caster })`, for the caster's features only.
+
+| Hook | Runs | Context |
+|---|---|---|
+| `cast_options` `(ctx, me, params, rules_ctx)` | before a cast is planned | read: `caster`, `spell`, `spell_data`, `slot`, `action`, `how`. *May change:* `cost` (`"bonus_action"`: Quickened), `reach` (feet: Distant), `extra_targets` (Twinned), `dc_bonus` (Innate Sorcery), `duration_rounds` (Extended), `max_damage` (Overchannel), `careful` (set of target ids that auto-succeed, no damage), `disadvantage` (set of target ids: Heightened), `subtle`, `refuse` (a reason: refused, nothing spent), `notes` (ids shown in `spell_cast.options`), `data` (free table), `commit` (functions run once the cast is paid: spend Sorcery Points there, never in the hook) |
+| `spell_damage` | once per spell damage roll (once for all targets of a save or area spell; once per attack roll) | read: `caster`, `spell`, `spell_data`, `slot`, `parts`, `critical`, `mods` (the cast's options, `mods.data` is yours). *May change:* `rolled` (list of `{ type, sides, faces, bonus, total }`: reroll dice, add a bonus: Empowered Spell, Agonizing Blast, Elemental Affinity) |
+| `spell_resolved` | after the spell's effect | `caster`, `spell`, `slot`, `plan`, `mods` (Blessed Healer, Potent Spellcasting) |
+
+### Zones (`rules/zones.lua`)
+
+A zone is the status `zone_<spell id>` on its caster (so Concentration and the duration end it, and
+`rules/sight.lua` reads `heavily_obscured` and `squares` from it). A spell makes one from its data:
+
+```lua
+persist = { follows = "caster",            -- an Emanation that moves with its caster
+            drift = { ft = 10 },           -- moves away from the caster at the start of the caster's turn
+            difficult = true, blocks = true, heavily_obscured = true,
+            triggers = { enter = true, turn_start = true, turn_end = true, per_5ft = true },
+            once_per_turn = false,         -- default true: a creature is affected once per turn by one zone
+            affects = "hostile" | "allies" | "all",   -- default hostile
+            on_cast = true,                -- the creatures inside are affected at the cast too
+            parts = { { dice = { 2, 4 }, type = "piercing" } },   -- default spell.damage
+            save = { ability = "con", half = true },              -- default spell.save
+            effects = { ... } }                                   -- default spell.on_fail
+```
+
+The shape is the spell's `area` (a Line or Cone at a point also takes `toward` in the cast action: walls).
+Effect code may call `zones.create(ctx, caster, spell, slot, plan, persist)`. API: `zones.all(ctx)`
+(`{ holder, name, instance, set }`), `zones.trigger`, `zones.move(ctx, rec, origin, toward)`,
+`zones.occupants(ctx, rec)`, `zones.step_cost`. Movement and turns call it through
+`spells.guardian_cost`, `guardian_entered`, `guardian_turn_end` and `follow_command` (no other module).
+A `blocks` zone costs `zones.BLOCKED` feet to enter (nobody can). Disclosed: a `difficult` zone adds 5 ft
+unless the level already makes the square difficult; walls block movement only (not sight or cover).
+
+### Summons (`rules/summons.lua`)
+
+`summons.create(ctx, caster, { kind = <monster id>, count, at = { col, row }, spell, concentration,
+rounds, overrides = { hp, ac, name } })` adds creatures on the caster's side on the nearest free squares,
+turn order right after the caster (2024 initiative), with the status `summoned`. They end with the
+caster's Concentration or after `rounds` of its turns (`summons.sweep`, called at every turn start and
+end; "summon_ended" event, they die with reason `spell_ended`). `summons.of(ctx, caster, spell)`,
+`summons.dismiss(ctx, view, reason)`. Events: `summoned`, `summon_ended`.
+
+### Other
+
+`spells.intercept` asks each other creature's `intercept` code before a cast is paid (Counterspell: the
+spell fails, the slot is kept, the action is spent; event `spell_countered`; the event table is `{ kind =
+"spell_cast", caster, spell, level, cast, components, point }`). `spells.react(ctx, event)` asks each
+creature's `react` code about an event (`{ kind = "damaged", target, source, amount }`, `{ kind =
+"falling", ... }`): C's code calls it.

@@ -73,6 +73,25 @@ local function end_of_turn_saves(ctx, view)
             end
         end
     end
+    -- A monster rider's second save (Cockatrice Petrifying Bite p. 275; rules/attack.lua apply_riders):
+    -- at the end of the target's next turn, a success ends the effect, a failure turns it into the
+    -- rider's `fail` riders.
+    for _, name in ipairs(conditions.present(view)) do
+        local entry = view.conditions[name]
+        for _, instance in ipairs(entry and entry.instances or {}) do
+            local again = instance.repeat_save
+            if again and instance.repeat_turn <= view.res.turn_count then
+                local result = saves.roll(ctx, view, again.ability, again.dc,
+                    { reason = name, source = instance.source })
+                conditions.remove(ctx, view, name, result.success and "saved" or "worsened",
+                    function(i) return i == instance end)
+                if not result.success then
+                    local source = state.get(ctx, instance.source) or view
+                    require("rules.attack").apply_riders(ctx, source, view, again.fail, 0, again, name)
+                end
+            end
+        end
+    end
     -- Sleep: Incapacitated until the end of its next turn, then a second save or Unconscious.
     local incapacitated = view.conditions.incapacitated
     for _, instance in ipairs(incapacitated and incapacitated.instances or {}) do

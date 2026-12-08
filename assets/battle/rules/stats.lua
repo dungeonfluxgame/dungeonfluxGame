@@ -94,7 +94,7 @@ function M.monster(kind)
         shield = source.gear and source.gear.shield or false,
         -- Stat-block traits are features too (rules/features/monsters.lua): a trait the core reads
         -- itself (Pack Tactics, Undead Fortitude, ...) has no feature definition, so it runs once.
-        attacks = {}, features = util.copy(source.traits or {}),
+        attacks = {}, features = util.copy(source.traits or {}), actions = util.copy(source.actions or {}),
     }
     for _, attack in ipairs(source.attacks) do
         stats.attacks[#stats.attacks + 1] = monster_attack(attack, source.multiattack)
@@ -277,6 +277,10 @@ function M.starting_resources(stats, build, class_data, source)
     local pact = stats.spellcasting and stats.spellcasting.pact
     if pact then out.uses.pact_magic = features.use_record(pact.count, "short") end
     if stats.source == "monster" then
+        -- Recharge and X/Day actions (rules/monster_actions.lua).
+        for _, entry in ipairs(stats.actions or {}) do
+            out.uses[entry.id] = out.uses[entry.id] or require("rules.monster_actions").use_record(entry)
+        end
         for piece, count in pairs(source.ammunition or {}) do out.ammunition[piece] = count end
         for _, attack in ipairs(stats.attacks) do
             if attack.count then out.thrown[attack.id] = attack.count end

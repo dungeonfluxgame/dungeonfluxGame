@@ -130,7 +130,7 @@ return {
             { id = "claw", name = "Claw", melee = true, to_hit = 4, reach = 5, damage = { part(1, 4, 2, "slashing") } },
         },
         actions = {
-            { id = "blinding_breath", name = "Blinding Breath", recharge = "recharge_5_6",
+            { id = "blinding_breath", name = "Blinding Breath", recharge = "recharge_6",
                 save = { ability = "dex", dc = 10 }, area = { shape = "cone", size = 15, origin = "self" },
                 riders = { { kind = "condition", condition = "blinded", ends = "end_of_source_next_turn" } } },
             { id = "sleep", name = "Sleep", per_day = 1, spell = "sleep", spell_save_dc = 10 },
@@ -155,7 +155,7 @@ return {
         },
         actions = {
             { id = "fog_cloud", name = "Fog Cloud", per_day = 1, spell = "fog_cloud" },
-            { id = "frost_breath", name = "Frost Breath", recharge = "recharge_5_6",
+            { id = "frost_breath", name = "Frost Breath", recharge = "recharge_6",
                 save = { ability = "con", dc = 10 }, area = { shape = "cone", size = 15, origin = "self" },
                 damage = { part(3, 4, 0, "cold") }, half = true },
         },
@@ -178,7 +178,7 @@ return {
                 damage = { part(1, 4, 1, "slashing"), part(1, 6, 0, "fire") } },
         },
         actions = {
-            { id = "fire_breath", name = "Fire Breath", recharge = "recharge_5_6",
+            { id = "fire_breath", name = "Fire Breath", recharge = "recharge_6",
                 save = { ability = "dex", dc = 11 }, area = { shape = "cone", size = 15, origin = "self" },
                 damage = { part(2, 6, 0, "fire") }, half = true },
         },
@@ -348,7 +348,7 @@ return {
                 damage = { part(1, 4, 3, "bludgeoning") } },
         },
         actions = {
-            { id = "rock", name = "Rock", recharge = "recharge_5_6", ranged = true, to_hit = 5, range = { 25, 50 },
+            { id = "rock", name = "Rock", recharge = "recharge_6", ranged = true, to_hit = 5, range = { 25, 50 },
                 damage = { part(2, 6, 3, "bludgeoning") } },
         },
     },
