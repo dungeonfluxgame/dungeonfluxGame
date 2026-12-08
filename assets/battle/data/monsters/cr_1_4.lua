@@ -217,7 +217,7 @@ return {
             -- Enchanting Bow: Charmed until the start of the sprite's next turn.
             { id = "enchanting_bow", name = "Enchanting Bow", ranged = true, to_hit = 6, range = { 40, 160 },
                 damage = { part(0, 0, 1, "piercing") },
-                riders = { { kind = "condition", condition = "charmed", ends = "end_of_source_next_turn" } } },
+                riders = { { kind = "condition", condition = "charmed", ends = "start_of_source_next_turn" } } },
         },
     },
     zombie = {
@@ -246,7 +246,7 @@ return {
         attacks = {
             -- Gore: an extra 3 (1d6) Piercing damage and Prone after a 20+ ft straight move (Medium or smaller).
             { id = "gore", name = "Gore", melee = true, to_hit = 3, reach = 5, damage = { part(1, 6, 1, "piercing") },
-                charge = { move_ft = 20, extra = true, damage = { part(1, 6, 0, "piercing") },
+                charge = { move_ft = 20, extra_damage = { part(1, 6, 0, "piercing") },
                     riders = { { kind = "condition", condition = "prone", max_size = "medium" } } } },
         },
     },
@@ -289,7 +289,7 @@ return {
         attacks = {
             -- Ram: an extra 3 (1d6) Bludgeoning damage and Prone after a 20+ ft straight move (Large or smaller).
             { id = "ram", name = "Ram", melee = true, to_hit = 5, reach = 5, damage = { part(1, 6, 3, "bludgeoning") },
-                charge = { move_ft = 20, extra = true, damage = { part(1, 6, 0, "bludgeoning") },
+                charge = { move_ft = 20, extra_damage = { part(1, 6, 0, "bludgeoning") },
                     riders = { { kind = "condition", condition = "prone", max_size = "large" } } } },
         },
     },
@@ -326,7 +326,7 @@ return {
         cr = "1/4", xp = 50,
         attacks = {
             { id = "bite", name = "Bite", melee = true, to_hit = 4, reach = 5, damage = { part(1, 4, 2, "piercing") },
-                riders = { { kind = "condition", condition = "poisoned", ends = "end_of_source_next_turn" } } },
+                riders = { { kind = "condition", condition = "poisoned", ends = "start_of_source_next_turn" } } },
         },
     },
     giant_frog = {
@@ -495,7 +495,7 @@ return {
         actions = {
             { id = "cacophony", name = "Cacophony", recharge = "recharge_6", save = { ability = "wis", dc = 10 },
                 target = "one_in_space", riders = { { kind = "condition", condition = "deafened",
-                ends = "end_of_source_next_turn" } } },
+                ends = "start_of_source_next_turn" } } },
         },
         attacks = {
             { id = "beaks", name = "Beaks", melee = true, to_hit = 4, reach = 5, damage = { part(1, 6, 2, "piercing") },

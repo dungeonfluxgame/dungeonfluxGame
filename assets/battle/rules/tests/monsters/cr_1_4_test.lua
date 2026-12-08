@@ -1,17 +1,10 @@
 -- Challenge Rating 1/4 stat blocks (data/monsters/cr_1_4.lua; trait code rules/features/monsters/cr_1_4.lua).
--- PENDING (no test until the core requests in artifacts/tmp/battle-splat/requests-cr_1_4.md land): Blink
--- Dog's Teleport (Recharge 4-6); Steam Mephit's Steam Breath (Recharge 6, cone, Speed penalty) and Death
--- Burst (on death); Swarm bites when Bloodied; Swarm of Ravens' Cacophony (Recharge 6, Deafened
--- Disadvantage); Boar's Gore and Elk's Ram charge (extra damage, Prone); Giant Centipede's Poison until
--- the start of its next turn; Giant Frog's Swallow; Priest Acolyte's Spellcasting and Divine Aid; Giant
--- Owl's Spellcasting; Sprite's Heart Sight, Invisibility and Enchanting Bow's Charmed duration; Pseudodragon's
--- Sting failed by 5 (Unconscious, 1-hour duration); Constrictor Snake's escape DC; Dretch's Poisoned limit
--- on actions; Flyby (Giant Owl, Pteranodon); Amphibious, Standing Leap, Spider Climb and Burrow movement.
 local H = require("rules.tests.helper")
 local MK = require("rules.tests.monsters.kit")
 local rules = require("rules")
 local conditions = require("rules.conditions")
 local damage = require("rules.damage")
+local features = require("rules.features")
 local state = require("rules.state")
 local monsters = require("data.monsters.cr_1_4")
 
@@ -26,6 +19,11 @@ end
 local function take(kind, total)
     local parts = { { type = kind, total = total, faces = { total }, sides = 20 } }
     return damage.apply(H.ctx(), H.view("m"), parts, {}).total
+end
+
+-- A test the core cannot run yet: it passes and says what is waiting (requests-cr_1_4.md).
+local function pending(name, why)
+    H.test(name .. " (PENDING)", function() print("PENDING " .. name .. ": " .. why) end)
 end
 
 H.test("cr_1_4 data: every stat block is complete and consistent (hp = hit dice average, saves, PB)", function()
@@ -421,3 +419,166 @@ H.test("Wolf: a Bite does not knock a Large target Prone", function()
     rules.apply("m", { kind = "attack", attack = "bite", target = "hero" })
     t.ok(not conditions.has(H.view("hero"), "prone"), "not prone")
 end)
+
+-- Stands the monster "m" at (5, 5) and sets where its turn began: `start_col` is 5 ft per square away.
+local function charge_from(start_col)
+    local view = H.view("m")
+    view.res.turn = view.res.turn or {}
+    view.res.turn.start = { col = start_col, row = 5 }
+    state.put(view, "res")
+end
+
+H.test("Boar: Gore adds 1d6 Piercing and Prone after a 20-ft straight move toward a Medium target", function()
+    MK.fight("boar", { hero_ac = 5 })
+    charge_from(9)                                             -- 25 ft away at the turn's start, 5 ft now
+    local before = H.view("hero").health.hp
+    H.rig({ { 15 }, { 4 }, { 3 } })                            -- d20; 1d6+1 = 5; the extra 1d6 = 3
+    rules.apply("m", { kind = "attack", attack = "gore", target = "hero" })
+    t.eq(before - H.view("hero").health.hp, 8)
+    t.ok(conditions.has(H.view("hero"), "prone"), "prone")
+end)
+
+H.test("Boar: Gore without the 20-ft move is the plain 1d6+1 and no Prone", function()
+    MK.fight("boar", { hero_ac = 5 })
+    charge_from(5)                                             -- no move at all
+    local before = H.view("hero").health.hp
+    H.rig({ { 15 }, { 4 } })
+    rules.apply("m", { kind = "attack", attack = "gore", target = "hero" })
+    t.eq(before - H.view("hero").health.hp, 5)
+    t.ok(not conditions.has(H.view("hero"), "prone"), "not prone")
+end)
+
+H.test("Elk: Ram adds 1d6 Bludgeoning and Prone after a 20-ft move toward a Large target", function()
+    MK.fight("elk", { hero_ac = 5 })
+    H.patch("hero", "info", { size = "large" })
+    charge_from(9)
+    local before = H.view("hero").health.hp
+    H.rig({ { 15 }, { 4 }, { 3 } })                            -- d20; 1d6+3 = 7; the extra 1d6 = 3
+    rules.apply("m", { kind = "attack", attack = "ram", target = "hero" })
+    t.eq(before - H.view("hero").health.hp, 10)
+    t.ok(conditions.has(H.view("hero"), "prone"), "prone")
+end)
+
+H.test("Giant Centipede: Poisoned from its bite lasts until the start of the centipede's next turn", function()
+    MK.fight("giant_centipede", { hero_ac = 5 })
+    H.rig({ { 19 }, { 1 } })
+    rules.apply("m", { kind = "attack", attack = "bite", target = "hero" })
+    t.eq(H.view("hero").conditions.poisoned.instances[1].ends, conditions.next_turn(H.view("m"), "turn_start"))
+end)
+
+H.test("Sprite: Enchanting Bow's Charmed lasts until the start of the sprite's next turn", function()
+    MK.fight("sprite", { hero_at = { 9, 5 }, hero_ac = 5 })    -- 20 ft: no Disadvantage at range
+    H.rig({ { 15 } })
+    rules.apply("m", { kind = "attack", attack = "enchanting_bow", target = "hero" })
+    t.eq(H.view("hero").conditions.charmed.instances[1].ends, conditions.next_turn(H.view("m"), "turn_start"))
+end)
+
+H.test("Constrictor Snake: the Grapple's escape DC is 12", function()
+    MK.fight("constrictor_snake")
+    H.rig({ { 1 }, { 1, 1, 1 } })                              -- Constrict: a failed STR save (DC 12)
+    rules.apply("m", { kind = "attack", attack = "constrict", target = "hero" })
+    t.eq(H.view("hero").conditions.grappled.instances[1].dc, 12)
+end)
+
+H.test("Pseudodragon: a failed Sting's Poison lasts 1 hour (600 rounds)", function()
+    MK.fight("pseudodragon", { hero_ac = 5 })
+    H.rig({ { 1 }, { 1, 1 } })
+    rules.apply("m", { kind = "attack", attack = "sting", target = "hero" })
+    t.eq(H.view("hero").conditions.poisoned.instances[1].ends.turn, (H.view("m").res.turn_count or 0) + 600)
+end)
+
+H.test("Giant Owl: Flyby, no Opportunity Attack when it leaves the hero's reach", function()
+    local reactions = require("rules.reactions")
+    MK.fight("giant_owl", { hero_ac = 5 })
+    t.eq(#reactions.opportunity_offers(H.ctx(), H.view("m"), { col = 7, row = 5 }), 0)
+end)
+
+H.test("Priest Acolyte: Spellcasting is WIS, DC 12, +4 to hit; Light and Thaumaturgy have no spell data yet", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "priest_acolyte", col = 5, row = 5 } } })
+    local casting = H.view("m").stats.spellcasting
+    t.eq({ casting.ability, casting.dc, casting.attack }, { "wis", 12, 4 })
+    t.eq(casting.missing, { "light", "thaumaturgy" })
+end)
+
+H.test("Giant Owl: Spellcasting is WIS, DC 12, +4 to hit; its three spells have no spell data yet", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "giant_owl", col = 5, row = 5 } } })
+    local casting = H.view("m").stats.spellcasting
+    t.eq({ casting.ability, casting.dc, casting.attack }, { "wis", 12, 4 })
+    t.eq(casting.missing, { "detect_evil_and_good", "detect_magic", "clairvoyance" })
+end)
+
+H.test("Priest Acolyte: a spell with its own 1/Day pool is a free cast, offered until the use is spent", function()
+    -- Mechanism only: the block's at-will spells have no data yet, so this gives the priest one data spell
+    -- (bless) in the shape stats.monster builds for a 1/Day spell.
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "priest_acolyte", col = 5, row = 5 } } })
+    local view = H.view("m")
+    view.stats.spellcasting.prepared = { "bless" }
+    view.stats.spellcasting.by_spell.bless = { ability = "wis", modifier = 2, attack = 4, dc = 12, level = 1,
+        free_use = "spell_bless" }
+    state.put(view, "stats")
+    view.res.uses.spell_bless = features.use_record(1, "long")
+    state.put(view, "res")
+    H.activate("m")
+    local wanted = { kind = "cast", spell = "bless", free = true }
+    local offer = H.find(rules.legal_actions("m"), wanted)
+    t.ok(offer ~= nil, "the free cast is offered")
+    local ok, events = rules.apply("m", offer)
+    t.ok(ok, tostring(events))
+    local cast = H.named(events, "spell_cast")[1]
+    t.eq({ cast.free_use, cast.uses_left }, { "spell_bless", 0 })
+    t.ok(H.find(rules.legal_actions("m"), wanted) == nil, "spent: not offered again")
+end)
+
+H.test("Steam Mephit: Death Burst, a creature within 5 ft takes 2d4 Fire, half on a DEX save (DC 10)", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "steam_mephit", col = 5, row = 5 } } })
+    local before = H.view("hero").health.hp
+    H.rig({ { 4, 4 }, { 20 } })                                -- 2d4 = 8 rolled first, then the save succeeds: half
+    damage.apply(H.ctx(), H.view("m"), { { type = "slashing", total = 17, faces = { 17 }, sides = 20 } }, {})
+    t.eq(before - H.view("hero").health.hp, 4)
+end)
+
+H.test("Steam Mephit: Death Burst on a failed DEX save (DC 10) takes the full 2d4 Fire", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "steam_mephit", col = 5, row = 5 } } })
+    local before = H.view("hero").health.hp
+    H.rig({ { 4, 4 }, { 1 } })                                 -- 2d4 = 8 rolled first, then the save fails
+    damage.apply(H.ctx(), H.view("m"), { { type = "slashing", total = 17, faces = { 17 }, sides = 20 } }, {})
+    t.eq(before - H.view("hero").health.hp, 8)
+end)
+
+H.test("Steam Mephit: Steam Breath (Recharge 6): 2d4 Fire, half on a CON save, spent until it recharges", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "steam_mephit", col = 5, row = 5 } } })
+    H.activate("m")
+    local before = H.view("hero").health.hp
+    H.rig({ { 4, 4 }, { 20 } })                                -- 2d4 = 8 rolled first, then the save succeeds: half
+    local breath = { kind = "monster_action", action = "steam_breath", toward = { col = 4, row = 5 } }
+    local ok, events = rules.apply("m", breath)
+    t.ok(ok, tostring(events))
+    t.eq(before - H.view("hero").health.hp, 4)
+    t.eq(features.left(H.view("m"), "steam_breath"), 0)
+    t.eq(rules.apply("m", breath), false)
+end)
+
+pending("Pseudodragon: Sting failed by 5 or more also Unconscious until it takes damage",
+    "the attack's own fail_by is not read: the core reads fail_by only on a save rider")
+pending("Blink Dog: Teleport (Recharge 4-6)", "a Bonus Action teleport: the core has no teleport movement")
+pending("Steam Mephit: Steam Breath's Speed -10 ft until the end of its next turn",
+    "monster save actions have no Speed effect (monster_actions.lua ignores speed_penalty)")
+pending("Swarm of Bats, Rats, Ravens: Bloodied bites", "the `bloodied` damage on a bite is not read by the core")
+pending("Swarm of Ravens: Cacophony (Recharge 6, one creature in its space, Deafened)",
+    "no target_in_space shape; Deafened has no Disadvantage in the core (conditions.lua page only)")
+pending("Giant Frog: Swallow (a grappled Small target, Blinded and Restrained, acid each turn)",
+    "no swallow action or Total Cover from a creature")
+pending("Priest Acolyte: Divine Aid (1/Day, one of Bless, Healing Word, Sanctuary)",
+    "one 1/Day pool shared by three spells; per_day gives each spell its own pool")
+pending("Sprite: Heart Sight (auto-fail for Celestials, Fiends and Undead) and Invisibility (self-cast)",
+    "auto_fail and spell-as-action fields are not read by the core")
+pending("Dretch: Fetid Cloud's Poisoned creature takes an action or a Bonus Action, not both",
+    "the core's Poisoned has Disadvantage only")
+pending("Giant Frog, Giant Owl, Giant Lizard: Amphibious, Standing Leap, Spider Climb, Burrow",
+    "movement modes and jumps with no fight effect in the core yet")
