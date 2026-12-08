@@ -1,0 +1,229 @@
+-- Level 3, A to L (data/spells/level3_a_l.lua, effects rules/spells/level3_a_l.lua). Caster: spell
+-- attack +6, DC 14, modifier +3, level 5, three slots of level 3. Foes: Bandits (AC 12, 11 HP, DEX
+-- +1, WIS +0, CON +1) unless named; Ogres (68 HP) where the damage has to show.
+local H = require("rules.tests.helper")
+local K = require("rules.tests.spells.kit")
+
+t.grid({ cols = 40, rows = 10 })
+
+H.test("level3_a_l data: every spell has its fields and something that resolves it", function()
+    t.eq(K.check_slice("level3_a_l", {}), {})
+end)
+
+-- Fireball (p. 131): 20-ft-radius Sphere; DEX save, 8d6 Fire, half on a success; 150 ft range.
+H.test("Fireball: 8d6 rolled once; a failed save takes all, a saved creature half, 25 ft away none", function()
+    K.start({ spells = { "fireball" }, foes = { K.foe("a", 10, 1, "ogre"), K.foe("b", 14, 1, "ogre"),
+        K.foe("c", 15, 1, "ogre") } })
+    H.rig({ { 2, 2, 2, 2, 2, 2, 2, 2 }, { 1 }, { 20 } })
+    local ok, events = K.cast("fireball", { point = { col = 10, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 68 - 16, "a failed the save: 16 in full")
+    t.eq(H.view("b").health.hp, 68 - 8, "b saved: half of 16")
+    t.eq(H.view("c").health.hp, 68, "c is 5 squares out: no damage")
+    t.eq(H.view("caster").res.slots[3], 2, "a 3rd-level slot is spent")
+end)
+
+H.test("Fireball: a point 155 ft away is out of range; nothing is spent", function()
+    K.start({ spells = { "fireball" }, foes = { K.foe("far", 32, 1, "ogre") } })
+    t.eq(select(2, K.cast("fireball", { point = { col = 32, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.slots[3], 3)
+end)
+
+-- Lightning Bolt (p. 144): 100-ft Line, 5 ft wide, from the caster; DEX save, 8d6, half.
+H.test("Lightning Bolt: 8d6 to each creature in the Line; a creature off its axis is spared", function()
+    K.start({ spells = { "lightning_bolt" }, foes = { K.foe("a", 5, 1, "ogre"), K.foe("b", 5, 3, "ogre"),
+        K.foe("c", 25, 1, "ogre") } })
+    H.rig({ { 3, 3, 3, 3, 3, 3, 3, 3 }, { 1 } })
+    local ok, events = K.cast("lightning_bolt", { toward = { col = 21, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 68 - 24, "a failed: 8 x 3")
+    t.eq(H.view("b").health.hp, 68, "b is two squares off the axis")
+    t.eq(H.view("c").health.hp, 68, "c is beyond 100 ft")
+end)
+
+H.test("Lightning Bolt: it needs a direction; nothing is spent", function()
+    K.start({ spells = { "lightning_bolt" }, foes = { K.foe("a", 5, 1) } })
+    t.eq(select(2, K.cast("lightning_bolt", {})), "no_toward")
+    t.eq(H.view("caster").res.slots[3], 3)
+end)
+
+-- Call Lightning (p. 114): concentration; a 5-ft Sphere at the point, DEX save, 3d10 Lightning, half.
+H.test("Call Lightning: 3d10 at the point; a foe 5 ft away saves for half, one 10 ft away is spared", function()
+    K.start({ spells = { "call_lightning" }, foes = { K.foe("a", 10, 1, "ogre"), K.foe("b", 11, 1, "ogre"),
+        K.foe("c", 12, 1, "ogre") } })
+    H.rig({ { 10, 10, 10 }, { 1 }, { 20 } })
+    local ok, events = K.cast("call_lightning", { point = { col = 10, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 68 - 30, "a failed: 30 in full")
+    t.eq(H.view("b").health.hp, 68 - 15, "b saved: half of 30")
+    t.eq(H.view("c").health.hp, 68, "c is 10 ft from the point")
+    t.ok(H.view("caster").conditions.concentrating, "the storm needs Concentration")
+end)
+
+H.test("Call Lightning: a point 125 ft away is out of range", function()
+    K.start({ spells = { "call_lightning" }, foes = { K.foe("far", 26, 1) } })
+    t.eq(select(2, K.cast("call_lightning", { point = { col = 26, row = 1 } })), "out_of_range")
+end)
+
+-- Fear (p. 130): 30-ft Cone from the caster; WIS save or Frightened; Concentration.
+H.test("Fear: a WIS save fails inside the 30-ft Cone and the foe is Frightened of the caster", function()
+    K.start({ spells = { "fear" }, foes = { K.foe("a", 4, 1), K.foe("b", 8, 1) } })
+    H.rig({ { 1 } })
+    local ok, events = K.cast("fear", { toward = { col = 7, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "saving_throw"), 1, "b, 35 ft away, is not in the Cone")
+    t.ok(H.view("a").conditions.frightened, "a failed")
+    t.eq(H.view("a").conditions.frightened.instances[1].source, "caster")
+    t.eq(H.view("b").conditions.frightened, nil)
+end)
+
+H.test("Fear: ending Concentration ends the Frightened condition", function()
+    K.start({ spells = { "fear" }, foes = { K.foe("a", 4, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("fear", { toward = { col = 7, row = 1 } }))
+    require("rules.concentration").stop(H.ctx(), H.view("caster"), "test")
+    t.eq(H.view("a").conditions.frightened, nil)
+end)
+
+-- Hypnotic Pattern (p. 141): 120 ft; 30-ft Cube; WIS save, Charmed and Incapacitated; Concentration.
+H.test("Hypnotic Pattern: a point 125 ft away is out of range; nothing is spent", function()
+    K.start({ spells = { "hypnotic_pattern" }, foes = { K.foe("far", 26, 1) } })
+    t.eq(select(2, K.cast("hypnotic_pattern", { point = { col = 26, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.slots[3], 3)
+end)
+
+H.test("Hypnotic Pattern: a failed WIS save in the Cube is Charmed and Incapacitated", function()
+    -- The Cube has no direction for a point-origin placement in rules/spells.lua area_spec yet
+    -- (requested): the effect cannot be checked until that placement exists.
+    if K.pending(false, "Hypnotic Pattern: a point-origin Cube needs a placement direction (requested)") then return end
+end)
+
+-- Haste (p. 139): a willing creature within 30 ft; Concentration. Speed x2, Advantage on DEX saves.
+H.test("Haste: the ally has the Haste status on Concentration", function()
+    K.start({ spells = { "haste" }, allies = { { id = "ally", col = 3, row = 1 } }, foes = { K.foe("foe", 2, 1) } })
+    t.ok(K.cast("haste", { target = "ally" }))
+    t.ok(H.view("ally").conditions.hasted, "the ally is hasted")
+    t.ok(H.view("caster").conditions.concentrating, "Concentration on Haste")
+    if K.pending(K.status_hooks(), "Haste: doubled Speed, AC +2 and the extra action (R2 status hooks)") then return end
+    t.eq(require("rules.features").speed(H.view("ally"), 30), 60)
+end)
+
+H.test("Haste: a foe is refused; an ally 35 ft away is out of range", function()
+    K.start({ spells = { "haste" }, allies = { { id = "far", col = 8, row = 1 } }, foes = { K.foe("foe", 2, 1) } })
+    t.eq(select(2, K.cast("haste", { target = "foe" })), "not_an_ally")
+    t.eq(select(2, K.cast("haste", { target = "far" })), "out_of_range")
+end)
+
+-- Beacon of Hope (p. 112): up to any number of creatures within 30 ft (capped at six); Concentration.
+H.test("Beacon of Hope: each chosen creature has the status on Concentration", function()
+    K.start({ spells = { "beacon_of_hope" }, allies = { { id = "b1", col = 2, row = 1 }, { id = "b2", col = 3, row = 1 } },
+        foes = { K.foe("foe", 8, 1) } })
+    t.ok(K.cast("beacon_of_hope", { targets = { "b1", "b2" } }))
+    t.ok(H.view("b1").conditions.beacon_of_hope)
+    t.ok(H.view("b2").conditions.beacon_of_hope)
+    if K.pending(K.status_hooks(), "Beacon of Hope: Advantage on WIS saves (R2 status hooks)") then return end
+end)
+
+H.test("Beacon of Hope: a foe is refused; a seventh creature is too many", function()
+    K.start({ spells = { "beacon_of_hope" }, allies = { { id = "b1", col = 2, row = 1 } }, foes = { K.foe("foe", 3, 1) } })
+    t.eq(select(2, K.cast("beacon_of_hope", { targets = { "foe" } })), "not_an_ally")
+    t.eq(select(2, K.cast("beacon_of_hope", { targets = { "b1", "b1", "b1", "b1", "b1", "b1", "b1" } })),
+        "too_many_targets")
+end)
+
+-- Fly (p. 133): touch; Concentration; Fly Speed 60 ft (flight: requested).
+H.test("Fly: the touched ally has the flying status on Concentration", function()
+    K.start({ spells = { "fly" }, allies = { { id = "near", col = 2, row = 1 } }, foes = { K.foe("foe", 8, 1) } })
+    t.ok(K.cast("fly", { target = "near" }))
+    t.ok(H.view("near").conditions.flying, "the ally flies")
+    t.ok(H.view("caster").conditions.concentrating)
+    if K.pending(K.status_hooks(), "Fly: Fly Speed 60 ft and the fall when it ends (R2, movement)") then return end
+end)
+
+H.test("Fly: touch range is 5 ft; a creature 10 ft away is out of reach", function()
+    K.start({ spells = { "fly" }, allies = { { id = "far", col = 3, row = 1 } }, foes = { K.foe("foe", 8, 1) } })
+    t.eq(select(2, K.cast("fly", { target = "far" })), "out_of_range")
+end)
+
+-- Gaseous Form (p. 134): touch, willing; Concentration; resistances and Advantage on STR, DEX, CON saves.
+H.test("Gaseous Form: the willing ally is gaseous on Concentration; a foe is refused", function()
+    K.start({ spells = { "gaseous_form" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 2, 2) } })
+    t.eq(select(2, K.cast("gaseous_form", { target = "foe" })), "not_an_ally")
+    t.ok(K.cast("gaseous_form", { target = "ally" }))
+    t.ok(H.view("ally").conditions.gaseous_form, "the ally is in gaseous form")
+    if K.pending(K.status_hooks(), "Gaseous Form: resistances and the form's limits (R2 status hooks)") then return end
+end)
+
+-- Blink (p. 113): the caster vanishes to the Ethereal Plane on a 4-6 at each end of its turns.
+H.test("Blink: the caster is Blinking for 10 rounds, not Concentration", function()
+    if K.pending(K.custom("blink"), "Blink: rules/spells.lua custom effects (R3)") then return end
+    K.start({ spells = { "blink" } })
+    t.ok(K.cast("blink"))
+    t.ok(H.view("caster").conditions.blinking)
+    t.eq(H.view("caster").conditions.concentrating, nil)
+end)
+
+H.test("Blink: a Bonus-free cast spends an action slot; a second cast the same turn is refused", function()
+    if K.pending(K.custom("blink"), "Blink: rules/spells.lua custom effects (R3)") then return end
+    K.start({ spells = { "blink" } })
+    t.ok(K.cast("blink"))
+    t.eq(select(2, K.cast("blink")), "one_slot_per_turn")
+end)
+
+-- Bestow Curse (p. 112): touch; Wisdom save; the curse; Concentration.
+H.test("Bestow Curse: a failed Wisdom save puts the chosen curse on the foe", function()
+    if K.pending(K.custom("bestow_curse"), "Bestow Curse: rules/spells.lua custom effects (R3)") then return end
+    K.start({ spells = { "bestow_curse" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("bestow_curse", { target = "foe", curse = "ability", ability = "str" }))
+    t.eq(H.view("foe").conditions.cursed.instances[1].ability, "str")
+end)
+
+H.test("Bestow Curse: touch range; a foe 10 ft away is out of reach", function()
+    if K.pending(K.custom("bestow_curse"), "Bestow Curse: rules/spells.lua custom effects (R3)") then return end
+    K.start({ spells = { "bestow_curse" }, foes = { K.foe("foe", 3, 1) } })
+    t.eq(select(2, K.cast("bestow_curse", { target = "foe", curse = "necrotic" })), "out_of_range")
+end)
+
+-- Conjure Animals (p. 117): 60 ft; Concentration; a pack that hits 3d10 Slashing (requested hooks).
+H.test("Conjure Animals: the pack appears at the point on Concentration", function()
+    if K.pending(K.custom("conjure_animals"), "Conjure Animals: rules/spells.lua custom effects (R3)") then return end
+    K.start({ spells = { "conjure_animals" } })
+    t.ok(K.cast("conjure_animals", { point = { col = 5, row = 1 } }))
+    t.ok(H.view("caster").conditions.conjured_animals)
+end)
+
+H.test("Conjure Animals: a point 65 ft away is out of range", function()
+    if K.pending(K.custom("conjure_animals"), "Conjure Animals: rules/spells.lua custom effects (R3)") then return end
+    K.start({ spells = { "conjure_animals" } })
+    t.eq(select(2, K.cast("conjure_animals", { point = { col = 14, row = 1 } })), "out_of_range")
+end)
+
+-- Counterspell (p. 120): a Reaction; the creature casting makes a CON save or its spell is wasted.
+H.test("Counterspell: it is a Reaction, never a Magic action", function()
+    K.start({ spells = { "counterspell" }, foes = { K.foe("foe", 3, 1) } })
+    t.eq(select(2, K.cast("counterspell", { target = "foe" })), "reaction_spell")
+    t.eq(H.view("caster").res.slots[3], 3)
+end)
+
+H.test("Counterspell: a failed CON save wastes the casting creature's spell", function()
+    if K.pending(K.custom("counterspell"), "Counterspell: reaction offers and resolution (R3)") then return end
+    K.start({ spells = { "counterspell" }, foes = { K.foe("foe", 3, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("counterspell", { target = "foe" }))
+end)
+
+-- Dispel Magic (p. 124): 120 ft; a level 3 or lower ongoing spell ends; a higher one needs a check.
+H.test("Dispel Magic: a 3rd-level spell on the target ends", function()
+    if K.pending(K.custom("dispel_magic"), "Dispel Magic: rules/spells.lua custom effects (R3)") then return end
+    K.start({ spells = { "dispel_magic" }, allies = { { id = "ally", col = 2, row = 1 } } })
+    H.give("ally", "hasted", { source = "caster", spell = "haste" })
+    t.ok(K.cast("dispel_magic", { target = "ally" }))
+    t.eq(H.view("ally").conditions.hasted, nil)
+end)
+
+H.test("Dispel Magic: a target 125 ft away is out of range", function()
+    if K.pending(K.custom("dispel_magic"), "Dispel Magic: rules/spells.lua custom effects (R3)") then return end
+    K.start({ spells = { "dispel_magic" }, foes = { K.foe("far", 26, 1) } })
+    t.eq(select(2, K.cast("dispel_magic", { target = "far" })), "out_of_range")
+end)
