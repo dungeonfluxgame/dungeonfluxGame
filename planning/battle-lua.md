@@ -382,3 +382,37 @@ Each of these gets tests with numbers:
 - an Emanation following the caster;
 - Sculpt Spells leaving allies out;
 - a Fireball reaching a creature on a ledge 6 m up only when the Sphere includes it.
+
+## Haiku workers (owner request, 2026-12-07)
+
+The scripting is split over about 32 Haiku agents. Each one gets one narrow slice and owns only
+that slice's files. Leads:
+
+- **C** owns the core and the hooks.
+- **E** leads the classes.
+- **F** leads the spells and the monsters.
+- **D** leads the play styles.
+
+Before any Haiku starts, the leads publish the patterns it copies:
+
+- `rules/features/HOOKS.md` (C);
+- `artifacts/tmp/battle-splat/PATTERN-classes.md` (E);
+- `PATTERN-spells.md` and `PATTERN-monsters.md` (F).
+
+| Slices | Agents | Files per slice |
+|---|---|---|
+| Classes: barbarian, bard, cleric, druid, monk, paladin, ranger, sorcerer, warlock, wizard | 10 | `rules/features/<class>.lua`, `data/classes/<class>.lua`, `rules/tests/classes/<class>_test.lua` |
+| Species, feats | 2 | `rules/features/species.lua` or `feats.lua`, with matching tests |
+| Spells: level 0, 1 a-l, 1 m-z, 2 a-l, 2 m-z, 3 a-l, 3 m-z, 4, 5, 6, 7, 8-9 | 12 | `data/spells/<slice>.lua`, `rules/spells/<slice>.lua`, `rules/tests/spells/<slice>_test.lua` |
+| Monsters by CR: 0, 1/8, 1/4, 1/2, 1, 2, 3-4, 5-8 | 8 | `data/monsters/cr_<band>.lua`, `rules/tests/monsters/cr_<band>_test.lua` |
+
+Monster traits go in `rules/features/monsters.lua`, which belongs to F. A Haiku that needs a new
+trait writes it as a local function in its own monster file, under `-- TRAIT:`, and F moves it
+into `rules/features/monsters.lua`.
+
+Each Haiku:
+
+- runs its own files with `development/battle-lua-test.sh <files>`;
+- runs the whole suite with `development/battle-lua-test.sh` before it hands off;
+- edits nothing outside its own slice;
+- writes a missing hook or field to `artifacts/tmp/battle-splat/requests-<slice>.md` and goes on.
