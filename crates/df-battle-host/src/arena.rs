@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot};
+use df_battlefield::wire::DataFailureView;
+
+use crate::feed::SliceFailures;
 
 fn record(line: String) {
     df_observe::record_audit_line("BATTLE", line);
@@ -40,6 +43,8 @@ pub struct Arena {
     last_tick_error: Mutex<Option<String>>,
     /// The hero sheets the battle started with.
     party: Vec<serde_json::Value>,
+    /// The data files that failed to load and still stand.
+    slice_failures: Mutex<SliceFailures>,
 }
 
 impl Arena {
@@ -60,6 +65,7 @@ impl Arena {
             paused: AtomicBool::new(false),
             tick,
             last_tick_error: Mutex::new(None),
+            slice_failures: Mutex::new(SliceFailures::default()),
             party,
         });
         tokio::spawn(paced_ticks(Arc::downgrade(&arena), tick));
@@ -101,7 +107,20 @@ impl Arena {
 
     /// Starts the battle again from its seed.
     pub async fn reset(&self) -> Result<(), ArenaError> {
-        self.call(|runtime| runtime.reset()).await
+        self.call(|runtime| runtime.reset()).await?;
+        *self
+            .slice_failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = SliceFailures::default();
+        Ok(())
+    }
+
+    /// The data files that failed to load and still stand, after reading `snapshot`.
+    pub fn data_failures(&self, snapshot: &BattleSnapshot) -> Vec<DataFailureView> {
+        self.slice_failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .update(snapshot)
     }
 
     async fn call<T: Send + 'static>(

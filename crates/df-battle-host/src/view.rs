@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use df_battle_script::{BattleGrid, BattleSnapshot, CombatantSnapshot, Cover, FeedEvent};
 use df_battlefield::figures::height_m;
 use df_battlefield::wire::{
-    BattleView, CombatantView, CoverView, CreatureSize, FeedLine, GridView, InspectView,
-    ReloadView, SceneView, ShotView, Side,
+    BattleView, CombatantView, CoverView, CreatureSize, DataFailureView, FeedLine, GridView,
+    InspectView, ReloadView, SceneView, ShotView, Side,
 };
 use serde_json::Value;
 
@@ -31,6 +31,8 @@ pub struct ViewContext<'a> {
     pub scene: Option<SceneView>,
     /// Scene manifests that could not be read, as `scene file: why`.
     pub scene_problems: Vec<String>,
+    /// The data files that failed to load and still stand.
+    pub data_failures: Vec<DataFailureView>,
 }
 
 /// The view of `snapshot`.
@@ -142,6 +144,7 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         paused: context.paused,
         tick_ms: context.tick_ms,
         scene: context.scene,
+        data_failures: context.data_failures,
     }
 }
 

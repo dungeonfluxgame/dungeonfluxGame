@@ -1,7 +1,10 @@
 //! Battle feed events as lines of text for the page. The events and their payloads are the Lua
 //! rules' (`assets/battle/rules/`, emitted through `host.event`); the known ones are written out in
 //! words, any other as its name and fields, so a new event shows before it has its own words.
-use df_battlefield::wire::{AreaView, CoverView};
+use std::collections::BTreeMap;
+
+use df_battle_script::BattleSnapshot;
+use df_battlefield::wire::{AreaView, CoverView, DataFailureView};
 use serde_json::Value;
 
 /// Payload fields that hold a combatant id, shown as the combatant's name.
@@ -57,6 +60,59 @@ pub const ATTACK_EVENT: &str = "attack_roll";
 const SPELL_EVENT: &str = "spell_cast";
 /// The events after which an attack roll no longer belongs to the spell cast before it.
 pub const CAST_ENDS: &[&str] = &[SPELL_EVENT, "turn_start"];
+
+/// The event a data file that failed to load is, with its `file` and `error` in its payload.
+const SLICE_FAILED_EVENT: &str = "data_slice_failed";
+
+/// The data files of one battle that failed to load and still stand. A failure is current from
+/// its `data_slice_failed` event until the battle starts again (its feed counts from 1 again) or a
+/// later live reload ends without an error.
+#[derive(Debug, Default)]
+pub struct SliceFailures {
+    /// The newest feed event read.
+    seen_seq: u64,
+    /// The reload count when the newest failure was read.
+    reloads_at_failure: u64,
+    /// The error of each failed file, by file.
+    failures: BTreeMap<String, String>,
+}
+
+impl SliceFailures {
+    /// Reads `snapshot`'s new events and reload status, and returns the failures that stand.
+    pub fn update(&mut self, snapshot: &BattleSnapshot) -> Vec<DataFailureView> {
+        let newest = snapshot.feed.last().map_or(0, |event| event.seq);
+        if newest < self.seen_seq {
+            *self = Self::default();
+        }
+        for event in snapshot
+            .feed
+            .iter()
+            .filter(|event| event.seq > self.seen_seq && event.name == SLICE_FAILED_EVENT)
+        {
+            let text = |key: &str| {
+                event
+                    .payload
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            self.failures.insert(text("file"), text("error"));
+            self.reloads_at_failure = snapshot.reload.count;
+        }
+        self.seen_seq = self.seen_seq.max(newest);
+        if snapshot.reload.count > self.reloads_at_failure && snapshot.reload.error.is_none() {
+            self.failures.clear();
+        }
+        self.failures
+            .iter()
+            .map(|(file, error)| DataFailureView {
+                file: file.clone(),
+                error: error.clone(),
+            })
+            .collect()
+    }
+}
 
 /// The lines of fire of event `name`: each combatant aimed at, with the cover the payload gives
 /// (`None` when it gives none, for the caller to work out from the grid). An attack roll has its
@@ -266,6 +322,11 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
         ),
         "turn_start" => format!("{}'s turn", who("who")),
         "round_start" => format!("— Round {} —", text("round")),
+        SLICE_FAILED_EVENT => format!(
+            "Data file {} failed to load: {}",
+            text("file"),
+            text("error")
+        ),
         "savage_attacker" => {
             let rolls = |key: &str| field(key).map_or_else(String::new, plain);
             let kept_key = if text("kept") == "second" {

@@ -390,6 +390,7 @@ async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<Str
             tick_ms: arena.tick_ms(),
             scene,
             scene_problems,
+            data_failures: arena.data_failures(&snapshot),
         },
     );
     record(format!(

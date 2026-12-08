@@ -425,6 +425,18 @@ pub struct BattleView {
     pub tick_ms: u32,
     /// The look the level's scene manifest sets, when one names this level.
     pub scene: Option<SceneView>,
+    /// The data files that failed to load and still stand, by file.
+    pub data_failures: Vec<DataFailureView>,
+}
+
+/// A data file of the battle scripts that failed to load (the rules' `data_slice_failed` event):
+/// the battle runs without it.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DataFailureView {
+    /// The file, relative to the battle assets (`data/monsters/cr_1_2.lua`).
+    pub file: String,
+    pub error: String,
 }
 
 /// The look of a scene (`assets/battle/scenes/<id>.json`, `resources.battle`): its roof cutaway

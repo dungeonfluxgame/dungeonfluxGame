@@ -27,6 +27,7 @@ fn context() -> ViewContext<'static> {
         tick_ms: 1200,
         scene: None,
         scene_problems: Vec::new(),
+        data_failures: Vec::new(),
     }
 }
 
@@ -298,4 +299,49 @@ fn an_inspected_square_reads_its_height_cover_and_distance_from_the_active_comba
     assert_eq!(seen.distance_ft, Some(15), "goblin_1 stands on (5, 1)");
     let off = inspect_view(&snapshot(json!([])), &floor, 30, 30);
     assert_eq!((off.open, off.height_m, off.cover), (false, None, None));
+}
+
+#[test]
+fn a_data_file_that_failed_reads_as_a_line_and_stands_until_a_clean_reload_or_restart() {
+    use crate::feed::SliceFailures;
+    let failed = json!({ "seq": 1, "name": "data_slice_failed", "payload": {
+        "kind": "data_slice_failed", "file": "data/monsters/cr_1_2.lua",
+        "error": "cr_1_2.lua:27: unexpected symbol" } });
+    let with = |feed: serde_json::Value, reloads: u64, error: Option<&str>| {
+        let mut snapshot = snapshot(feed);
+        snapshot.reload.count = reloads;
+        snapshot.reload.error = error.map(str::to_owned);
+        snapshot
+    };
+    let view = battle_view(&with(json!([failed]), 3, None), context());
+    assert_eq!(
+        view.feed[0].text,
+        "Data file data/monsters/cr_1_2.lua failed to load: cr_1_2.lua:27: unexpected symbol"
+    );
+    let mut failures = SliceFailures::default();
+    let first = failures.update(&with(json!([failed]), 3, None));
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].file, "data/monsters/cr_1_2.lua");
+    let later = json!([failed, { "seq": 2, "name": "turn_start", "payload": {} }]);
+    assert_eq!(
+        failures
+            .update(&with(later.clone(), 4, Some("still broken")))
+            .len(),
+        1,
+        "a reload with an error leaves it standing"
+    );
+    assert!(
+        failures.update(&with(later, 5, None)).is_empty(),
+        "a clean reload clears it"
+    );
+    let mut failures = SliceFailures::default();
+    failures.update(&with(
+        json!([failed, { "seq": 9, "name": "tick", "payload": {} }]),
+        0,
+        None,
+    ));
+    assert!(
+        failures.update(&with(json!([]), 0, None)).is_empty(),
+        "a restarted battle starts clean"
+    );
 }

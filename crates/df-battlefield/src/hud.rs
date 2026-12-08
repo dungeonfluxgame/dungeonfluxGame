@@ -45,6 +45,8 @@ pub struct Hud {
     /// The inspect mode's square, empty while it is off.
     inspect: HtmlElement,
     feed: HtmlElement,
+    /// The warning that data files failed to load, empty while none does.
+    badge: HtmlElement,
     /// A label per combatant id.
     labels: BTreeMap<String, HtmlElement>,
     /// The level picker's change listener, kept for as long as the picker is on the page.
@@ -64,6 +66,7 @@ impl Hud {
         let keys = element(document, "div", "hud-line hud-keys")?;
         let inspect = element(document, "div", "hud-line hud-inspect")?;
         let feed = element(document, "div", "feed")?;
+        let badge = element(document, "div", "badge")?;
         let picker: HtmlSelectElement = document.create_element("select").ok()?.dyn_into().ok()?;
         for level in levels {
             let option: HtmlOptionElement =
@@ -85,7 +88,9 @@ impl Hud {
         picker
             .add_event_listener_with_callback("change", listener.as_ref().unchecked_ref())
             .ok()?;
-        for part in [&title, &stats, &turn, &status, &problems, &inspect, &keys] {
+        for part in [
+            &title, &badge, &stats, &turn, &status, &problems, &inspect, &keys,
+        ] {
             panel.append_child(part).ok()?;
         }
         panel.append_child(&picker).ok()?;
@@ -102,6 +107,7 @@ impl Hud {
             keys,
             inspect,
             feed,
+            badge,
             labels: BTreeMap::new(),
             _picker_listener: listener,
         })
@@ -203,6 +209,28 @@ impl Hud {
             problems.push(format!("Not drawn: {unreadable}"));
         }
         self.problems.set_text_content(Some(&problems.join("\n")));
+        let failed: Vec<&str> = battle
+            .data_failures
+            .iter()
+            .map(|failure| failure.file.as_str())
+            .collect();
+        let warning = match failed.as_slice() {
+            [] => String::new(),
+            [file] => format!("Data file {file} failed to load"),
+            files => format!(
+                "{} data files failed to load: {}",
+                files.len(),
+                files.join(", ")
+            ),
+        };
+        self.badge.set_text_content(Some(&warning));
+        let errors: Vec<String> = battle
+            .data_failures
+            .iter()
+            .map(|failure| format!("{}: {}", failure.file, failure.error))
+            .collect();
+        // A refused title only loses the hover text.
+        let _ = self.badge.set_attribute("title", &errors.join("\n"));
         self.feed.set_text_content(None);
         for line in &battle.feed {
             if let Some(row) = element(&self.document, "div", &format!("feed-line {}", line.kind)) {
