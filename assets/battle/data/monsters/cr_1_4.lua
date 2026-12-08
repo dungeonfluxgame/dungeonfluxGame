@@ -93,7 +93,6 @@ return {
         skills = { stealth = 6 },
         senses = { darkvision = 60, passive_perception = 9 },
         cr = "1/4", xp = 50,
-        gear = { shield = true },
         attacks = {
             { id = "scimitar", name = "Scimitar", weapon = "scimitar", melee = true, to_hit = 4, reach = 5,
               damage = { part(1, 6, 2, "slashing"), part(1, 4, 0, "slashing", "advantage") } },
