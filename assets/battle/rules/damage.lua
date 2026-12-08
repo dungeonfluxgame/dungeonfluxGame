@@ -4,6 +4,7 @@ local util = require("rules.util")
 local state = require("rules.state")
 local conditions = require("rules.conditions")
 local dice = require("rules.dice")
+local features = require("rules.features")
 
 local M = {}
 
@@ -21,9 +22,12 @@ function M.defense(view, damage_type)
 end
 
 -- Apply defenses to one amount (p. 17 "Order of Application": Resistance second, Vulnerability
--- third; Immunity means no damage).
-function M.defended(view, damage_type, amount)
+-- third; Immunity means no damage). `extra_resist` lists types a feature resists now (Rage).
+function M.defended(view, damage_type, amount, extra_resist)
     local defense = M.defense(view, damage_type)
+    if extra_resist and util.contains(extra_resist, damage_type) then
+        if defense == "normal" then defense = "resistant" elseif defense == "vulnerable" then defense = "resistant_vulnerable" end
+    end
     if defense == "immune" then return 0, defense end
     if defense == "resistant" or defense == "resistant_vulnerable" then amount = amount // 2 end
     if defense == "vulnerable" or defense == "resistant_vulnerable" then amount = amount * 2 end
@@ -114,7 +118,8 @@ local SHOWN_DEFENSE = { immune = "immune", resistant = "resisted", vulnerable = 
 -- Apply rolled damage parts { { type, total, faces, sides, bonus } } to `target`. The event lists
 -- each part as { dice = "2d6", faces, bonus, total (before defenses), type, doubled (Critical
 -- Hit dice), defense = "resisted" | "vulnerable" | "immune" | "resisted_vulnerable" | nil, taken }.
--- opts: { source = attacker id, critical, melee, knockout, cause = "attack" | "spell" | ... }.
+-- opts: { source = attacker id, critical, melee, knockout, cause = "attack" | "spell" | ...,
+-- attack_roll = true when an attack roll that hit dealt it (weapon or spell) }.
 -- Returns the damage event payload.
 function M.apply(ctx, target, parts, opts)
     opts = opts or {}
@@ -122,8 +127,20 @@ function M.apply(ctx, target, parts, opts)
         parts = {}, hp_before = target.health.hp, temp_before = target.health.temp or 0, max = target.health.max }
     local total, before = 0, 0
     local dealt_types = {}
+    -- Hook damage_taken (rules/features/HOOKS.md): parts and extra resisted types before defenses.
+    local source_view = opts.source and require("rules.state").get(ctx, opts.source) or nil
+    local hooked = {}
+    for index, part in ipairs(parts) do
+        hooked[index] = {}
+        for key, value in pairs(part) do hooked[index][key] = value end
+    end
+    local taken = features.run("damage_taken", ctx, { target = target, source = source_view, parts = hooked,
+        resist = {}, critical = opts.critical or false, melee = opts.melee or false, cause = opts.cause,
+        attack_roll = opts.attack_roll or false, spell = opts.spell, notes = {} }, { target, source_view }, { target })
+    parts = taken.parts
+    event.notes = #taken.notes > 0 and taken.notes or nil
     for _, part in ipairs(parts) do
-        local amount, defense = M.defended(target, part.type, part.total)
+        local amount, defense = M.defended(target, part.type, part.total, taken.resist)
         local faces = part.faces or {}
         event.parts[#event.parts + 1] = {
             dice = #faces > 0 and (#faces .. "d" .. part.sides) or nil, faces = faces, bonus = part.bonus or 0,
@@ -187,9 +204,17 @@ function M.apply(ctx, target, parts, opts)
         -- Dropping to 0 Hit Points (p. 17).
         local fortitude = target.stats.traits and target.stats.traits.undead_fortitude
         local saved, blocked_by = false, nil
+        -- Hook reduced_to_zero: a feature may keep the creature at `hp_after` (Relentless Rage).
+        local zero = features.run("reduced_to_zero", ctx, { target = target, source = source_view, total = total,
+            critical = opts.critical or false, melee = opts.melee or false, types = dealt_types, hp_after = 0 },
+            { target })
         if opts.knockout and opts.melee then
             target.health.hp = 1
             result = "knocked_out"
+        elseif zero.hp_after > 0 then
+            target.health.hp = zero.hp_after
+            result = "kept_up"
+            event.kept_up_by = zero.kept_up_by
         elseif fortitude then
             saved, blocked_by = undead_fortitude(ctx, target, fortitude, total, opts.critical, dealt_types)
             event.fortitude_blocked_by = blocked_by

@@ -1,0 +1,263 @@
+-- The feature hook dispatcher (planning/battle-lua.md "Hooks: how features plug into the core";
+-- every hook's exact context is in rules/features/HOOKS.md).
+--
+-- A feature module calls `features.define(id, def)`. A combatant has a feature when
+-- `Stats.features[id]` is set: `true`, or a table of the feature's parameters. The core calls
+-- `features.run(hook, ...)` at fixed points; each hook may change only the context fields
+-- HOOKS.md lists for it. Hooks run in a fixed order: the owners the core names, in that order,
+-- each owner's features sorted by id; then the auras that reach the subjects.
+--
+-- Limited uses live in Resources.uses[id] = { left, max, recharge }, recharge one of "short",
+-- "long", "dawn" (not in a fight), "turn" (back to max at the start of the owner's turn) or
+-- "recharge_5_6" (a d6 at the start of the owner's turn; 5 or 6 restores it).
+--
+-- Feature modules are found by name (the battle runtime cannot list a folder): every name in
+-- MODULES is loaded as rules/features/<name>.lua when that file exists.
+
+local M = {}
+
+M.HOOKS = { "offers", "apply", "attack_roll", "attack_hit", "damage_roll", "damage_taken", "save_roll",
+    "save_result", "check_roll", "turn_start", "turn_end", "round_start", "reaction_offers", "reduced_to_zero",
+    "speed", "aura" }
+-- Fields of a definition that are not hooks: `name`, `page` (SRD page), `uses(stats, params)` (the
+-- starting { max, recharge } of its limited uses, or nil) and `build(stats, params)` (changes the
+-- Stats when a combatant is built: Extra Attack's attacks per action, an AC formula).
+M.META = { "name", "page", "uses", "build" }
+
+M.MODULES = { "barbarian", "bard", "cleric", "druid", "fighter", "monk", "paladin", "ranger", "rogue", "sorcerer",
+    "warlock", "wizard", "species", "feats", "monsters" }
+
+M.RECHARGES = { short = true, long = true, dawn = true, turn = true, recharge_5_6 = true }
+
+local allowed = {}
+for _, name in ipairs(M.HOOKS) do allowed[name] = true end
+for _, name in ipairs(M.META) do allowed[name] = true end
+
+local defs = {}
+local loaded = false
+
+--- Define feature `id`. Defining one id twice is an error.
+function M.define(id, def)
+    assert(type(id) == "string" and id ~= "", "a feature needs a string id")
+    assert(type(def) == "table", "feature " .. id .. " needs a definition table")
+    assert(defs[id] == nil, "feature " .. id .. " is defined twice")
+    for key, value in pairs(def) do
+        assert(allowed[key], "feature " .. id .. ": unknown field " .. tostring(key))
+        if key ~= "name" and key ~= "page" then
+            assert(type(value) == "function", "feature " .. id .. ": " .. key .. " must be a function")
+        end
+    end
+    defs[id] = def
+end
+
+--- Load the feature modules (once per runtime; a file not written yet is skipped).
+function M.load()
+    if loaded then return end
+    loaded = true
+    for _, name in ipairs(M.MODULES) do
+        local module = "rules.features." .. name
+        local ok, err = pcall(require, module)
+        if not ok and not tostring(err):find("module '" .. module .. "' not found", 1, true) then
+            error(err, 0)
+        end
+    end
+end
+
+--- The definition of feature `id`, or nil.
+function M.get(id)
+    M.load()
+    return defs[id]
+end
+
+--- Whether `view` (or Stats) has feature `id`; returns its parameters.
+function M.has(view, id)
+    local features = (view.stats or view).features
+    local params = features and features[id]
+    if params then return params end
+    return nil
+end
+
+-- The defined features `stats` has, sorted.
+local function owned(stats)
+    M.load()
+    local list = {}
+    for id, params in pairs(stats.features or {}) do
+        if params and defs[id] then list[#list + 1] = id end
+    end
+    table.sort(list)
+    return list
+end
+
+local function call_auras(hook, rules_ctx, ctx, subjects)
+    local state = require("rules.state")
+    local grid = require("rules.grid")
+    for _, holder in ipairs(state.all(rules_ctx)) do
+        if not holder.conditions.dead then
+            for _, id in ipairs(owned(holder.stats)) do
+                local def = defs[id]
+                if def.aura then
+                    local params = holder.stats.features[id]
+                    local aura = def.aura(holder, params, rules_ctx)
+                    if aura and aura[hook] then
+                        for _, subject in ipairs(subjects) do
+                            local same = holder.info.side == subject.info.side
+                            local affects = aura.affects or "allies"
+                            local fits = affects == "all" or (affects == "allies" and same)
+                                or (affects == "enemies" and not same)
+                            if fits and (holder.id == subject.id or grid.distance(holder, subject) <= aura.range) then
+                                ctx.feature = id
+                                aura[hook](ctx, holder, params, rules_ctx, subject)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+--- Run a context hook (attack_roll, attack_hit, damage_roll, damage_taken, save_roll, save_result,
+--- check_roll, reduced_to_zero) for the features of each view in `owners`, then for the auras
+--- that reach each view in `subjects`. `ctx.feature` names the feature running.
+function M.run(hook, rules_ctx, ctx, owners, subjects)
+    local seen = {}
+    for _, owner in ipairs(owners) do
+        if owner and not seen[owner.id] then
+            seen[owner.id] = true
+            for _, id in ipairs(owned(owner.stats)) do
+                local fn = defs[id][hook]
+                if fn then
+                    ctx.feature = id
+                    fn(ctx, owner, owner.stats.features[id], rules_ctx)
+                end
+            end
+        end
+    end
+    if subjects and rules_ctx then call_auras(hook, rules_ctx, ctx, subjects) end
+    ctx.feature = nil
+    return ctx
+end
+
+--- turn_start, turn_end and round_start for one combatant's features.
+function M.run_turn(hook, rules_ctx, view)
+    for _, id in ipairs(owned(view.stats)) do
+        local fn = defs[id][hook]
+        if fn then fn(view, view.stats.features[id], rules_ctx) end
+    end
+end
+
+--- The actions `view`'s features offer now (appended to `list`).
+function M.offers(rules_ctx, view, list)
+    for _, id in ipairs(owned(view.stats)) do
+        local fn = defs[id].offers
+        if fn then fn(view, list, view.stats.features[id], rules_ctx) end
+    end
+end
+
+--- Resolve a feature action { kind = "feature", feature = id, ... }. Returns ok, reason.
+function M.apply(rules_ctx, view, action)
+    local id = action.feature
+    local params = type(id) == "string" and M.has(view, id)
+    local def = params and M.get(id)
+    if not def or not def.apply then return false, "unknown_feature" end
+    return def.apply(view, action, params, rules_ctx)
+end
+
+--- Offers of every combatant's features for a reaction `event` (appended to `list`).
+function M.reaction_offers(rules_ctx, event, list)
+    local state = require("rules.state")
+    for _, view in ipairs(state.all(rules_ctx)) do
+        if not view.conditions.dead then
+            for _, id in ipairs(owned(view.stats)) do
+                local fn = defs[id].reaction_offers
+                if fn then fn(event, list, view, view.stats.features[id], rules_ctx) end
+            end
+        end
+    end
+end
+
+--- Speed after the features of `view` (no rules context: a speed hook reads only the view).
+function M.speed(view, speed)
+    local ctx = { speed = speed, base = view.stats.speed }
+    for _, id in ipairs(owned(view.stats)) do
+        local fn = defs[id].speed
+        if fn then fn(view, ctx, view.stats.features[id]) end
+    end
+    return ctx.speed
+end
+
+--- Apply each feature's `build` to freshly built Stats.
+function M.build(stats)
+    for _, id in ipairs(owned(stats)) do
+        if defs[id].build then defs[id].build(stats, stats.features[id]) end
+    end
+end
+
+--- The starting Resources.uses of a combatant's features.
+function M.starting_uses(stats, uses)
+    for _, id in ipairs(owned(stats)) do
+        if defs[id].uses then
+            local spec = defs[id].uses(stats, stats.features[id])
+            if spec and spec.max then uses[id] = M.use_record(spec.max, spec.recharge) end
+        end
+    end
+    return uses
+end
+
+--- A limited-use record.
+function M.use_record(max, recharge)
+    recharge = recharge or "long"
+    assert(M.RECHARGES[recharge], "unknown recharge " .. tostring(recharge))
+    return { left = max, max = max, recharge = recharge }
+end
+
+-- The use record of `id`, or nil. A use that is not a record is a broken contract, not "no uses".
+local function record_of(view, id)
+    local record = view.res.uses and view.res.uses[id]
+    if record ~= nil and (type(record) ~= "table" or math.type(record.left) ~= "integer") then
+        error("Resources.uses." .. tostring(id) .. " of " .. tostring(view.id)
+            .. " must be a record { left, max, recharge } (rules/features/HOOKS.md), got " .. tostring(record), 2)
+    end
+    return record
+end
+
+--- Uses left of `id` (0 when the combatant has none).
+function M.left(view, id)
+    local record = record_of(view, id)
+    return record and record.left or 0
+end
+
+--- Spend `count` (default 1) uses of `id`. Returns false when too few are left.
+function M.spend(view, id, count)
+    count = count or 1
+    local record = record_of(view, id)
+    if not record or record.left < count then return false end
+    record.left = record.left - count
+    require("rules.state").put(view, "res")
+    return true
+end
+
+--- Recharge at the start of `view`'s turn: "turn" uses refill; "recharge_5_6" rolls a d6.
+function M.recharge(rules_ctx, view)
+    local state = require("rules.state")
+    local ids = {}
+    for id in pairs(view.res.uses or {}) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+        local record = view.res.uses[id]
+        if record.left < record.max then
+            if record.recharge == "turn" then
+                record.left = record.max
+                state.put(view, "res")
+            elseif record.recharge == "recharge_5_6" then
+                local face = require("rules.dice").faces(nil, "recharge", 1, 6)[1]
+                local back = face >= 5
+                if back then record.left = record.max end
+                state.put(view, "res")
+                state.emit(rules_ctx, "recharge", { who = view.id, use = id, faces = { face }, recharged = back })
+            end
+        end
+    end
+end
+
+return M

@@ -1,5 +1,5 @@
-//! The Lua test runner: `cargo test -p df-battle-script lua_tests` runs every
-//! `rules/tests/*_test.lua` and `scripts/tests/*_test.lua` under `assets/battle/`, each file in a
+//! The Lua test runner: `cargo test -p df-battle-script lua_tests` runs every `*_test.lua` under
+//! `rules/tests/` and `scripts/tests/` in `assets/battle/`, subfolders included, each file in a
 //! fresh runtime on a flat grid with a fixed seed, and each test in an empty world. A file
 //! registers tests with `t.test(name, function)`, returns a table of named test functions, or
 //! both; returned tests run after registered ones, in name order. `t.grid{...}` at a file's top
@@ -91,22 +91,59 @@ fn battle_root() -> PathBuf {
     crate_root().join("../../assets/battle")
 }
 
-/// Every test file under the test folders, in name order, as (path, name relative to the root).
+/// Every test file under the test folders and their subfolders, in name order, as (path, name
+/// relative to the root). Other files there are helpers and are not run.
 fn discover_test_files(root: &Path) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     for folder in TEST_FOLDERS {
-        let Ok(entries) = std::fs::read_dir(root.join(folder)) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(TEST_FILE_SUFFIX) {
-                files.push((entry.path(), format!("{folder}/{name}")));
-            }
-        }
+        collect_test_files(&root.join(folder), folder, &mut files);
     }
     files.sort_by(|left, right| left.1.cmp(&right.1));
     files
+}
+
+/// A folder that cannot be read (not created yet) holds no tests.
+fn collect_test_files(directory: &Path, relative: &str, files: &mut Vec<(PathBuf, String)>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let relative_name = format!("{relative}/{name}");
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            collect_test_files(&entry.path(), &relative_name, files);
+        } else if name.ends_with(TEST_FILE_SUFFIX) {
+            files.push((entry.path(), relative_name));
+        }
+    }
+}
+
+/// One line per file: its passed and failed counts.
+fn file_summary(outcomes: &[TestOutcome]) -> String {
+    let mut files: Vec<(&str, usize, usize)> = Vec::new();
+    for outcome in outcomes {
+        if files
+            .last()
+            .is_none_or(|(file, _, _)| *file != outcome.file)
+        {
+            files.push((&outcome.file, 0, 0));
+        }
+        if let Some((_, passed, failed)) = files.last_mut() {
+            if outcome.failure.is_some() {
+                *failed += 1;
+            } else {
+                *passed += 1;
+            }
+        }
+    }
+    files
+        .iter()
+        .map(|(file, passed, failed)| {
+            let verdict = if *failed == 0 { "PASS" } else { "FAIL" };
+            format!("{verdict} {file}: {passed} passed, {failed} failed")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn resolve_one_file(root: &Path, requested: &str) -> (PathBuf, String) {
@@ -235,8 +272,9 @@ fn lua_tests() {
         .filter(|outcome| outcome.failure.is_some())
         .count();
     let summary = format!(
-        "{}\nLua tests: {} passed, {failed} failed, in {} files",
+        "{}\n\n{}\nLua tests: {} passed, {failed} failed, in {} files",
         report(&outcomes),
+        file_summary(&outcomes),
         outcomes.len() - failed,
         files.len()
     );
@@ -288,5 +326,29 @@ fn a_test_file_gets_the_heights_missing_floors_and_walls_it_asks_for_with_t_grid
         3,
         "{}",
         report(&outcomes)
+    );
+}
+
+#[test]
+fn test_files_are_found_in_subfolders_and_helpers_beside_them_are_skipped() {
+    let root = crate_root().join("tests/fixtures");
+
+    let names: Vec<String> = discover_test_files(&root)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+
+    assert_eq!(
+        names,
+        [
+            "rules/tests/classes/fighter_test.lua",
+            "rules/tests/grid_test.lua",
+            "rules/tests/sample_test.lua",
+        ]
+    );
+    let nested = run_test_file(&root, &root.join(&names[0]), &names[0]);
+    assert_eq!(
+        file_summary(&nested),
+        "PASS rules/tests/classes/fighter_test.lua: 1 passed, 0 failed"
     );
 }

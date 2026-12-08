@@ -77,12 +77,17 @@ function M.monster(kind)
     local source = monsters[kind]
     assert(source, "unknown monster kind " .. tostring(kind))
     local proficiency = util.proficiency_for_cr(source.cr)
+    -- A stat block lists only the skills the monster is proficient in.
+    local listed_skills = {}
+    for skill in pairs(source.skills or {}) do listed_skills[#listed_skills + 1] = skill end
+    table.sort(listed_skills)
     local stats = {
         source = "monster", ref = kind, name = source.name, page = source.page,
         size = source.size, creature_type = source.creature_type, cr = source.cr, xp = source.xp,
         proficiency = proficiency, ac = source.ac, base_ac = source.ac, speed = source.speed, climb = source.climb,
         initiative = source.initiative, abilities = util.copy(source.abilities), saves = util.copy(source.saves),
-        skills = util.copy(source.skills or {}), senses = util.copy(source.senses or {}),
+        skills = util.copy(source.skills or {}), skill_proficiencies = listed_skills,
+        senses = util.copy(source.senses or {}),
         defenses = defenses_of(source.defenses), traits = util.copy(source.traits or {}),
         bonus_actions = util.copy(source.bonus_actions or {}), multiattack = util.copy(source.multiattack),
         shield = source.gear and source.gear.shield or false,
@@ -96,7 +101,7 @@ function M.monster(kind)
 end
 
 -- The attack entry for a hero's weapon (Attack action, SRD pp. 89-91, 177).
-local function hero_weapon_attack(id, abilities, proficiency, feats, masteries, shield)
+local function hero_weapon_attack(id, abilities, proficiency, masteries, shield)
     local weapon = assert(weapons[id], "unknown weapon " .. tostring(id))
     local props = weapon.properties
     local str, dex = util.modifier(abilities.str), util.modifier(abilities.dex)
@@ -104,7 +109,6 @@ local function hero_weapon_attack(id, abilities, proficiency, feats, masteries, 
     if weapon.kind == "ranged" then ability = "dex" end
     if props.finesse and dex > str then ability = "dex" end
     local mod = ability == "dex" and dex or str
-    local archery = feats.fighting_style == "archery" and weapon.kind == "ranged"
     local dice = weapon.dice
     local two_hands = false
     -- A Versatile weapon held in two hands deals its larger die in melee (p. 89); a hero without
@@ -115,7 +119,7 @@ local function hero_weapon_attack(id, abilities, proficiency, feats, masteries, 
         melee = weapon.kind == "melee", ranged = weapon.kind == "ranged" or props.thrown or false,
         reach = weapon.kind == "melee" and (props.reach and 10 or 5) or nil,
         range = util.copy(weapon.range),
-        to_hit = mod + proficiency + (archery and 2 or 0),
+        to_hit = mod + proficiency,
         damage = { { dice = { dice[1], dice[2] }, bonus = mod + (weapon.flat_damage or 0), type = weapon.damage_type } },
         thrown = props.thrown or false, light = props.light or false, heavy = props.heavy or false,
         finesse = props.finesse or false, two_handed = props.two_handed or false, two_hands = two_hands,
@@ -151,6 +155,7 @@ function M.hero(class, build_id, level)
         species = build.species, size = species.size, creature_type = "humanoid",
         proficiency = proficiency, ac = build.ac[level], base_ac = build.ac[level], speed = species.speed,
         initiative = util.modifier(abilities.dex), abilities = abilities, saves = saves, skills = skills,
+        skill_proficiencies = util.copy(build.skills or {}), bonus_actions = {},
         senses = { darkvision = species.darkvision }, shield = build.shield or false,
         defenses = defenses_of({ resistances = species.resistances }),
         save_advantage_against = util.copy(species.save_advantage_against or {}),
@@ -160,20 +165,23 @@ function M.hero(class, build_id, level)
     for id in pairs(build.weapons or {}) do weapon_ids[#weapon_ids + 1] = id end
     table.sort(weapon_ids)
     for _, id in ipairs(weapon_ids) do
-        stats.attacks[#stats.attacks + 1] = hero_weapon_attack(id, abilities, proficiency, feats, masteries, stats.shield)
+        stats.attacks[#stats.attacks + 1] = hero_weapon_attack(id, abilities, proficiency, masteries, stats.shield)
     end
     stats.attacks[#stats.attacks + 1] = M.unarmed_strike(abilities, proficiency)
 
+    -- Stats.features: feature id = true or its parameters (rules/features/init.lua).
     local f = stats.features
-    f.savage_attacker = feats.savage_attacker or false
-    f.fighting_style = feats.fighting_style
+    if feats.savage_attacker then f.savage_attacker = true end
+    if feats.fighting_style then f["fighting_style_" .. feats.fighting_style] = true end
     if class == "fighter" then
-        f.second_wind = true
-        f.attacks_per_action = class_data.attacks_per_action[level]
-        f.action_surge = class_data.action_surge[level] > 0
-        f.tactical_shift = level >= class_data.tactical_shift_level
+        f.second_wind = { uses = class_data.second_wind[level] }
+        if class_data.attacks_per_action[level] > 1 then
+            f.extra_attack = { attacks = class_data.attacks_per_action[level] }
+        end
+        if class_data.action_surge[level] > 0 then f.action_surge = { uses = class_data.action_surge[level] } end
+        if level >= class_data.tactical_shift_level then f.tactical_shift = true end
         if build.subclass == "champion" and level >= class_data.champion.level then
-            f.critical_range = class_data.champion.critical_range
+            f.improved_critical = { range = class_data.champion.critical_range }
             f.remarkable_athlete = true
         end
     end
@@ -193,32 +201,34 @@ function M.hero(class, build_id, level)
     if class == "wizard" then
         f.potent_cantrip = build.subclass == "evoker" and level >= 3
     end
+    require("rules.features").build(stats)
     return stats, build, class_data
 end
 
--- Uses of limited resources at the start of a fight (all rested).
-function M.starting_uses(stats, build, class_data, source)
-    local uses = { ammunition = {}, thrown = {} }
+-- What a combatant starts a fight with (all rested): Resources.uses (feature uses, as
+-- { left, max, recharge }), spell slots, ammunition pieces and thrown weapons carried.
+function M.starting_resources(stats, build, class_data, source)
+    local features = require("rules.features")
+    local out = { uses = features.starting_uses(stats, {}), slots = {}, ammunition = {}, thrown = {} }
     if stats.source == "monster" then
-        for piece, count in pairs(source.ammunition or {}) do uses.ammunition[piece] = count end
+        for piece, count in pairs(source.ammunition or {}) do out.ammunition[piece] = count end
         for _, attack in ipairs(stats.attacks) do
-            if attack.count then uses.thrown[attack.id] = attack.count end
+            if attack.count then out.thrown[attack.id] = attack.count end
         end
-        return uses, {}
+        return out
     end
-    for piece, count in pairs(build.ammunition or {}) do uses.ammunition[piece] = count end
+    for piece, count in pairs(build.ammunition or {}) do out.ammunition[piece] = count end
     for id, count in pairs(build.weapons or {}) do
-        if weapons[id].properties.thrown then uses.thrown[id] = count end
+        if weapons[id].properties.thrown then out.thrown[id] = count end
     end
     local level = stats.level
-    if class_data.second_wind then uses.second_wind = class_data.second_wind[level] end
-    if class_data.action_surge then uses.action_surge = class_data.action_surge[level] end
-    if class_data.channel_divinity then uses.channel_divinity = class_data.channel_divinity[level] end
-    local slots = {}
-    if stats.spellcasting then
-        for index, count in ipairs(stats.spellcasting.slots_max) do slots[index] = count end
+    if class_data.channel_divinity and class_data.channel_divinity[level] > 0 then
+        out.uses.channel_divinity = features.use_record(class_data.channel_divinity[level], "short")
     end
-    return uses, slots
+    if stats.spellcasting then
+        for index, count in ipairs(stats.spellcasting.slots_max) do out.slots[index] = count end
+    end
+    return out
 end
 
 function M.attack(stats, id)

@@ -1,8 +1,9 @@
 -- What a combatant does on its turn (SRD 5.2.1 p. 13 "Your Turn"; Rules Glossary actions:
 -- Attack p. 177, Dash p. 180, Disengage p. 180, Dodge p. 181, Help p. 183, Hide p. 183, Magic
 -- p. 184, Ready p. 186, Search p. 187; Unarmed Strike Grapple and Shove p. 190; Grappled p. 182;
--- Fighter Second Wind, Action Surge, Extra Attack, Tactical Shift pp. 47-48; weapon properties
--- Light p. 89, mastery Nick and Cleave p. 90; Goblin Nimble Escape p. 284).
+-- Extra Attack and Multiattack; weapon properties Light p. 89, mastery Nick and Cleave p. 90;
+-- Goblin Nimble Escape p. 284). Class features' own actions are `kind = "feature"`
+-- (rules/features/).
 -- Influence, Study and Utilize change nothing in these fights and are not offered.
 --
 -- The Attack action's attacks are tracked in Resources.turn: `attacks_left` (Extra Attack and
@@ -23,6 +24,7 @@ local attack = require("rules.attack")
 local movement = require("rules.movement")
 local death = require("rules.death")
 local spells = require("rules.spells")
+local features = require("rules.features")
 
 local M = {}
 
@@ -38,9 +40,13 @@ end
 
 local function has(view, resource) return (view.res[resource] or 0) > 0 end
 
+-- Whether any entry of Stats.bonus_actions (Nimble Escape, Cunning Action) lets `view` take the
+-- `option` action ("dash", "disengage", "hide") as a Bonus Action.
 local function nimble(view, option)
-    local escape = view.stats.bonus_actions and view.stats.bonus_actions.nimble_escape
-    return escape ~= nil and util.contains(escape.options, option)
+    for _, entry in pairs(view.stats.bonus_actions or {}) do
+        if type(entry) == "table" and util.contains(entry.options or {}, option) then return true end
+    end
+    return false
 end
 
 local function adjacent(a, b) return grid.distance(a, b) <= 5 end
@@ -49,7 +55,7 @@ local function adjacent(a, b) return grid.distance(a, b) <= 5 end
 
 -- How many attacks one Attack action gives with `entry`, and its group.
 local function attack_group(view, entry)
-    if view.stats.source == "hero" then return view.stats.features.attacks_per_action or 1, "attack" end
+    if view.stats.source == "hero" then return view.stats.attacks_per_action or 1, "attack" end
     local multiattack = view.stats.multiattack
     if multiattack and (entry.in_multiattack or entry.replaces_one) then return multiattack.count, "multiattack" end
     return 1, "single"
@@ -119,7 +125,7 @@ function M.attack(ctx, view, action)
     if ward == "turned" then return true end
     local turn = turn_of(view)
     local opts = { mode = mode, knockout = action.knockout, mastery = action.mastery, push = action.push,
-        savage = action.savage }
+        savage = action.savage, action = action }
     if action.cleave then
         -- Cleave (p. 90): after a melee hit, a second creature within 5 ft of the first and within reach.
         if turn.cleave_used or not turn.cleave_from then return false, "no_cleave" end
@@ -232,13 +238,18 @@ function M.move(ctx, view, action)
     return movement.move(ctx, view, action.path)
 end
 
-function M.dash(ctx, view)
-    if not has(view, "action") then return false, "no_action" end
-    spend(view, "action")
+function M.dash(ctx, view, action)
+    local cost = "action"
+    if action and action.bonus_action then
+        if not nimble(view, "dash") then return false, "no_bonus_dash" end
+        cost = "bonus_action"
+    end
+    if not has(view, cost) then return false, "no_" .. cost end
+    spend(view, cost)
     local turn = turn_of(view)
     turn.dashes = (turn.dashes or 0) + 1
     movement.sync(view)
-    state.emit(ctx, "dash", { who = view.id, remaining_ft = movement.remaining(view) })
+    state.emit(ctx, "dash", { who = view.id, cost = cost, remaining_ft = movement.remaining(view) })
     return true
 end
 
@@ -370,35 +381,8 @@ function M.ready(ctx, view, action)
     return true
 end
 
--- Second Wind (p. 47): a Bonus Action, 1d10 + Fighter level; Tactical Shift (p. 48) adds half
--- Speed of movement that provokes no Opportunity Attacks.
-function M.second_wind(ctx, view)
-    local uses = view.res.uses or {}
-    if not view.stats.features.second_wind or (uses.second_wind or 0) <= 0 then return false, "no_uses" end
-    if not has(view, "bonus_action") then return false, "no_bonus_action" end
-    view.res.bonus_action = view.res.bonus_action - 1
-    uses.second_wind = uses.second_wind - 1
-    state.put(view, "res")
-    local faces = dice.faces(view, "heal", 1, 10)
-    damage.heal(ctx, view, faces[1] + view.stats.level, view.id,
-        { reason = "second_wind", faces = faces, bonus = view.stats.level, uses_left = uses.second_wind })
-    if view.stats.features.tactical_shift then movement.grant_free_move(ctx, view, "tactical_shift") end
-    return true
-end
-
--- Action Surge (p. 48): one more action this turn, once per turn.
-function M.action_surge(ctx, view)
-    local uses = view.res.uses or {}
-    local turn = turn_of(view)
-    if turn.surged then return false, "once_per_turn" end
-    if not view.stats.features.action_surge or (uses.action_surge or 0) <= 0 then return false, "no_uses" end
-    uses.action_surge = uses.action_surge - 1
-    turn.surged = true
-    view.res.action = (view.res.action or 0) + 1
-    state.put(view, "res")
-    state.emit(ctx, "action_surge", { who = view.id, uses_left = uses.action_surge })
-    return true
-end
+-- A feature's own action (rules/features/init.lua): { kind = "feature", feature = id, ... }.
+function M.feature(ctx, view, action) return features.apply(ctx, view, action) end
 
 function M.stand(ctx, view) return movement.stand(ctx, view) end
 function M.drop_prone(ctx, view) return movement.drop_prone(ctx, view) end
@@ -412,8 +396,8 @@ M.WHILE_INCAPACITATED = { move = true, stand = true, drop_prone = true }
 M.HANDLERS = {
     attack = M.attack, grapple = M.grapple, shove = M.shove, escape = M.escape, move = M.move, dash = M.dash,
     disengage = M.disengage, dodge = M.dodge, help = M.help, stabilize = M.stabilize, medicine = M.stabilize,
-    wake = M.wake, hide = M.hide, search = M.search, ready = M.ready, second_wind = M.second_wind,
-    action_surge = M.action_surge, stand = M.stand, drop_prone = M.drop_prone, cast = M.cast,
+    wake = M.wake, hide = M.hide, search = M.search, ready = M.ready, feature = M.feature,
+    stand = M.stand, drop_prone = M.drop_prone, cast = M.cast,
     spiritual_weapon = M.spiritual_weapon, move_mark = M.move_mark,
 }
 
@@ -502,6 +486,9 @@ function M.legal(ctx, view)
     attack_options(ctx, view, out)
     local action = has(view, "action")
     if action and movement.speed(view) > 0 then out[#out + 1] = { kind = "dash" } end
+    if nimble(view, "dash") and has(view, "bonus_action") and movement.speed(view) > 0 then
+        out[#out + 1] = { kind = "dash", bonus_action = true }
+    end
     if not turn.disengaged then
         if action then out[#out + 1] = { kind = "disengage" } end
         if nimble(view, "disengage") and has(view, "bonus_action") then
@@ -533,14 +520,7 @@ function M.legal(ctx, view)
         end
         if view.conditions.grappled then out[#out + 1] = { kind = "escape" } end
     end
-    local uses = view.res.uses or {}
-    if view.stats.features.second_wind and (uses.second_wind or 0) > 0 and has(view, "bonus_action")
-        and view.health.hp < view.health.max then
-        out[#out + 1] = { kind = "second_wind", bonus_action = true }
-    end
-    if view.stats.features.action_surge and (uses.action_surge or 0) > 0 and not turn.surged then
-        out[#out + 1] = { kind = "action_surge" }
-    end
+    features.offers(ctx, view, out)
     for _, option in ipairs(spells.options(ctx, view)) do out[#out + 1] = option end
     out[#out + 1] = { kind = "end_turn" }
     return out

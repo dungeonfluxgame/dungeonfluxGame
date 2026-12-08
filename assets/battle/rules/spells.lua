@@ -209,9 +209,10 @@ local function guardian_save(ctx, g, target, why)
     if instance.saved[target.id] == now then return end -- once per turn
     instance.saved[target.id] = now
     state.put(g.caster, "conditions")
-    local result = saves.roll(ctx, target, "wis", instance.dc, { reason = "spirit_guardians", source = g.caster.id })
+    local result = saves.roll(ctx, target, "wis", instance.dc, { reason = "spirit_guardians", source = g.caster.id,
+        spell = "spirit_guardians", half = true })
     local rolled = dice.parts(g.caster, "damage", instance.parts, 1)
-    if result.success then rolled = halved(rolled) end
+    if result.damage_multiplier == 0 then rolled = {} elseif result.damage_multiplier < 1 then rolled = halved(rolled) end
     state.emit(ctx, "spell_effect", { caster = g.caster.id, spell = "spirit_guardians", target = target.id, why = why,
         saved = result.success })
     damage.apply(ctx, target, rolled, { source = g.caster.id, cause = "spell", spell = "spirit_guardians" })
@@ -398,18 +399,17 @@ local function spell_attack(ctx, caster, target, spell_id, spell, slot, from)
     local spec = { to_hit = casting_of(caster, spell_id).attack, mode = spell.attack, name = spell.name,
         attack = spell_id, spell = spell_id, distance = from and distance or nil }
     if spell.attack == "ranged" then spec.range = { reach_of(spell), reach_of(spell) } end
-    local result = attack.roll(ctx, caster, target, spec, info)
+    local result, hooked = attack.roll(ctx, caster, target, spec, info)
     local parts = M.damage_parts(caster, spell, slot)
     if result.hit then
         local mark = M.mark_damage(caster, target)
-        local all = parts
-        if mark then
-            all = util.copy(parts)
-            all[#all + 1] = mark
-        end
+        local all = util.copy(parts)
+        if mark then all[#all + 1] = mark end
+        for _, extra in ipairs(result.extra_damage or {}) do all[#all + 1] = extra end
         local rolled = dice.parts(caster, "damage", all, result.critical and 2 or 1)
         result.damage = damage.apply(ctx, target, rolled, { source = caster.id, critical = result.critical,
-            cause = "spell", spell = spell_id })
+            cause = "spell", spell = spell_id, attack_roll = true })
+        attack.after_damage(hooked)
         apply_effects(ctx, caster, target, spell_id, spell, spell.on_hit)
     elseif spell.level == 0 and caster.stats.features.potent_cantrip and #parts > 0 then
         -- Potent Cantrip (Evoker, p. 80): half damage on a miss, no other effect.
@@ -423,7 +423,8 @@ end
 -- One target's save against a spell, with damage rolled once by the caller (`rolled`).
 local function save_against(ctx, caster, target, spell_id, spell, rolled, cover, plan)
     local dc = casting_of(caster, spell_id).dc
-    local opts = { reason = spell_id, source = caster.id }
+    local opts = { reason = spell_id, source = caster.id, spell = spell_id,
+        half = (spell.save.half and rolled ~= nil and #rolled > 0) or false }
     if spell.save.ability == "dex" and not spell.save.ignore_cover then opts.cover = cover end
     if spell.immune_condition and conditions.immune(target, spell.immune_condition) then
         local result = { who = target.id, ability = spell.save.ability, dc = dc, reason = spell_id, success = true,
@@ -434,9 +435,9 @@ local function save_against(ctx, caster, target, spell_id, spell, rolled, cover,
     local result = saves.roll(ctx, target, spell.save.ability, dc, opts)
     if rolled and #rolled > 0 then
         local taken = nil
-        if not result.success then
+        if result.damage_multiplier == 1 then
             taken = rolled
-        elseif spell.save.half then
+        elseif result.damage_multiplier == 0.5 then
             taken = halved(rolled)
         elseif spell.level == 0 and caster.stats.features.potent_cantrip then
             state.emit(ctx, "potent_cantrip", { caster = caster.id, target = target.id, spell = spell_id })
@@ -727,7 +728,7 @@ end
 local function free_pool(caster, spell_id)
     local own = caster.stats.spellcasting.by_spell and caster.stats.spellcasting.by_spell[spell_id]
     local pool = own and own.free_use
-    if pool and ((caster.res.uses or {})[pool] or 0) > 0 then return pool end
+    if pool and require("rules.features").left(caster, pool) > 0 then return pool end
     return nil
 end
 
@@ -813,8 +814,7 @@ function M.cast(ctx, caster, action)
 
     caster.res[cost] = caster.res[cost] - 1
     if pool then
-        caster.res.uses[pool] = caster.res.uses[pool] - 1
-        state.put(caster, "res")
+        require("rules.features").spend(caster, pool)
     elseif slot > 0 then
         spend_slot(caster, slot)
     else
@@ -824,7 +824,7 @@ function M.cast(ctx, caster, action)
     for _, target in ipairs(plan.targets) do ids[#ids + 1] = target.id end
     state.emit(ctx, "spell_cast", { caster = caster.id, spell = spell_id, name = spell.name, level = slot,
         cast = cost, targets = ids, point = plan.point, slots_left = (slot > 0 and not pool) and caster.res.slots[slot] or nil,
-        free_use = pool, uses_left = pool and caster.res.uses[pool] or nil, command = plan.command,
+        free_use = pool, uses_left = pool and require("rules.features").left(caster, pool) or nil, command = plan.command,
         damage_type = plan.damage_type, skill = plan.skill })
     -- A spell with a Verbal component ends Hide (p. 183); every spell here has one.
     if caster.conditions.hidden then

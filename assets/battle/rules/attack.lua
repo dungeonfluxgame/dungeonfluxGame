@@ -10,6 +10,7 @@ local conditions = require("rules.conditions")
 local dice = require("rules.dice")
 local damage = require("rules.damage")
 local data_conditions = require("data.conditions").conditions
+local features = require("rules.features")
 
 local M = {}
 
@@ -25,7 +26,7 @@ function M.check(ctx, attacker, entry, target, mode, at)
     local col, row = attacker.pos.col, attacker.pos.row
     if at then col, row = at.col, at.row end
     local distance = grid.distance_from(attacker, col, row, target)
-    local thrown = attacker.res.uses and attacker.res.uses.thrown and attacker.res.uses.thrown[entry.id]
+    local thrown = attacker.res.thrown and attacker.res.thrown[entry.id]
     if thrown ~= nil and thrown <= 0 then return false, "no_weapon" end
     if entry.save then
         if distance > (entry.reach or 5) then return false, "out_of_reach" end
@@ -39,7 +40,7 @@ function M.check(ctx, attacker, entry, target, mode, at)
         if not entry.ranged then return false, "not_ranged" end
         if not entry.range or distance > entry.range[2] then return false, "out_of_range" end
         if entry.ammunition then
-            local left = attacker.res.uses and attacker.res.uses.ammunition and attacker.res.uses.ammunition[entry.ammunition]
+            local left = attacker.res.ammunition and attacker.res.ammunition[entry.ammunition]
             if not left or left <= 0 then return false, "no_ammunition" end
         end
     else
@@ -158,10 +159,16 @@ local function shield_reaction(ctx, target, total, ac, natural_twenty)
     return spells.react_shield(ctx, target)
 end
 
--- Roll an attack. spec: { to_hit, mode, range, heavy_ability, crit_range, name, attack, spell }.
--- Returns the roll result (also emitted as "attack_roll").
+-- Roll an attack. spec: { to_hit, mode, range, heavy_ability, crit_range, name, attack, spell, entry,
+-- options (the weapon_attack opts) }. Returns the roll result (also emitted as "attack_roll") and the
+-- attack_hit hook's context, whose `after_damage` list the caller runs once the damage is dealt.
 function M.roll(ctx, attacker, target, spec, info)
     local advantage, disadvantage = M.reasons(ctx, attacker, target, spec)
+    -- Hook attack_roll (rules/features/HOOKS.md): Advantage, Disadvantage, bonus, crit range, notes.
+    local before = features.run("attack_roll", ctx, { attacker = attacker, target = target, mode = spec.mode,
+        spell = spec.spell, entry = spec.entry, options = spec.options, distance = info.distance, cover = info.cover,
+        advantage = advantage, disadvantage = disadvantage, bonus = 0, crit_range = spec.crit_range or 20,
+        notes = {} }, { attacker, target }, { attacker, target })
     local roll = dice.d20(attacker, "attack", #advantage > 0, #disadvantage > 0)
     consume_marks(ctx, attacker, target, advantage)
     local bless = 0
@@ -173,11 +180,11 @@ function M.roll(ctx, attacker, target, spec, info)
         bane = dice.faces(attacker, "bane", penalty[1], penalty[2])[1]
     end
     local exhaustion = 2 * conditions.exhaustion(attacker)
-    local total = roll.kept + spec.to_hit + bless - bane - exhaustion
+    local total = roll.kept + spec.to_hit + before.bonus + bless - bane - exhaustion
     -- Sanctuary (p. 159) ends when the warded creature makes an attack roll.
     require("rules.spells").end_sanctuary(ctx, attacker, "attacked")
     local ac = M.armor_class(target, info.cover)
-    local crit_range = spec.crit_range or 20
+    local crit_range = before.crit_range
     -- A 1 always misses; a 20 (or a Champion's 19) always hits (pp. 7, 16, 49).
     local hit = roll.kept ~= 1 and (roll.kept >= crit_range or total >= ac)
     local shielded = false
@@ -196,6 +203,13 @@ function M.roll(ctx, attacker, target, spec, info)
         end
         critical = auto_critical
     end
+    -- Hook attack_hit: extra damage dice, a miss made a hit, a changed Critical Hit.
+    local after = features.run("attack_hit", ctx, { attacker = attacker, target = target, mode = spec.mode,
+        spell = spec.spell, entry = spec.entry, options = spec.options, total = total, ac = ac, natural = roll.kept,
+        roll_mode = roll.mode, advantage = advantage, disadvantage = disadvantage, hit = hit, critical = critical,
+        extra_damage = {}, after_damage = {} }, { attacker, target }, { attacker, target })
+    hit = after.hit
+    critical = hit and after.critical
     local result = {
         attacker = attacker.id, target = target.id, attack = spec.attack, name = spec.name, mode = spec.mode,
         spell = spec.spell, distance = info.distance, cover = info.cover, ac = ac,
@@ -203,9 +217,16 @@ function M.roll(ctx, attacker, target, spec, info)
         bonus = spec.to_hit, bless = bless, bane = bane, exhaustion_penalty = exhaustion, total = total,
         hit = hit, critical = critical, auto_critical = auto_critical, shield = shielded,
         natural = roll.kept == 20 and "twenty" or (roll.kept == 1 and "one" or nil),
+        bonus_features = before.bonus, crit_range = crit_range, notes = before.notes,
+        extra_damage = hit and after.extra_damage or nil,
     }
     state.emit(ctx, "attack_roll", result)
-    return result
+    return result, after
+end
+
+-- Run the effects attack_hit hooks queued for right after the attack's damage (Cunning Strike).
+function M.after_damage(hooked)
+    for _, fn in ipairs(hooked and hooked.after_damage or {}) do fn() end
 end
 
 -- Push a creature up to `feet` straight away from `from` (rules/movement.lua).
@@ -229,29 +250,6 @@ local function weapon_parts(attacker, entry, opts, roll_mode)
         end
     end
     return parts
-end
-
--- Savage Attacker (p. 87): once per turn on a weapon hit, roll the weapon's damage dice twice and
--- use either roll; the rules keep the higher.
-local function savage(ctx, attacker, rolled, parts, critical, opts)
-    local features = attacker.stats.features or {}
-    if not features.savage_attacker or opts.savage == false then return nil end
-    if attacker.res.turn and attacker.res.turn.savage_used then return nil end
-    local first = parts[1]
-    if not first or (first.dice[1] or 0) == 0 then return nil end
-    local again = dice.parts(attacker, "damage", { first }, critical and 2 or 1)[1]
-    local event = { who = attacker.id, first = rolled[1].faces, second = again.faces }
-    if again.total > rolled[1].total then
-        rolled[1] = again
-        event.kept = "second"
-    else
-        event.kept = "first"
-    end
-    attacker.res.turn = attacker.res.turn or {}
-    attacker.res.turn.savage_used = true
-    state.put(attacker, "res")
-    state.emit(ctx, "savage_attacker", event)
-    return event
 end
 
 local function apply_riders(ctx, attacker, target, riders)
@@ -300,53 +298,52 @@ local function mastery_on_hit(ctx, attacker, target, entry, opts, dealt)
 end
 
 local function spend_pieces(ctx, attacker, entry, opts)
-    local uses = attacker.res.uses or {}
+    local res = attacker.res
     if opts.mode == "ranged" and entry.ammunition then
-        uses.ammunition[entry.ammunition] = uses.ammunition[entry.ammunition] - 1
-        uses.ammunition_used = uses.ammunition_used or {}
-        uses.ammunition_used[entry.ammunition] = (uses.ammunition_used[entry.ammunition] or 0) + 1
-    elseif opts.mode == "ranged" and entry.thrown and uses.thrown and uses.thrown[entry.id] then
-        uses.thrown[entry.id] = uses.thrown[entry.id] - 1
+        res.ammunition[entry.ammunition] = res.ammunition[entry.ammunition] - 1
+        res.ammunition_used = res.ammunition_used or {}
+        res.ammunition_used[entry.ammunition] = (res.ammunition_used[entry.ammunition] or 0) + 1
+    elseif opts.mode == "ranged" and entry.thrown and res.thrown and res.thrown[entry.id] then
+        res.thrown[entry.id] = res.thrown[entry.id] - 1
     else
         return
     end
-    attacker.res.uses = uses
     state.put(attacker, "res")
 end
 
 -- A weapon (or natural weapon) attack. opts: { mode, knockout, mastery, push, savage, no_modifier,
--- spend }. Returns the roll result.
+-- spend, action (the Attack action as given: features read their own fields from it) }. Returns the
+-- roll result.
 function M.weapon_attack(ctx, attacker, target, entry, opts)
     local ok, reason, info = M.check(ctx, attacker, entry, target, opts.mode)
     if not ok then return nil, reason end
     local heavy_ability = nil
     if entry.heavy then heavy_ability = opts.mode == "ranged" and not entry.thrown and "dex" or "str" end
-    local features = attacker.stats.features or {}
     local spec = {
         to_hit = entry.to_hit, mode = opts.mode, range = entry.range, heavy_ability = heavy_ability,
-        crit_range = features.critical_range, name = entry.name, attack = entry.id,
+        name = entry.name, attack = entry.id, entry = entry, options = opts,
     }
-    local result = M.roll(ctx, attacker, target, spec, info)
+    local result, hooked = M.roll(ctx, attacker, target, spec, info)
     spend_pieces(ctx, attacker, entry, opts)
     if result.hit then
         local parts = weapon_parts(attacker, entry, opts, result.roll_mode)
         local mark = require("rules.spells").mark_damage(attacker, target)
         if mark then parts[#parts + 1] = mark end
+        for _, extra in ipairs(result.extra_damage or {}) do parts[#parts + 1] = extra end
         local rolled = dice.parts(attacker, "damage", parts, result.critical and 2 or 1)
-        if not entry.natural then savage(ctx, attacker, rolled, parts, result.critical, opts) end
+        -- Hook damage_roll: a feature may reroll (Savage Attacker).
+        rolled = features.run("damage_roll", ctx, { attacker = attacker, target = target, entry = entry,
+            weapon = not entry.natural, critical = result.critical, parts = parts, rolled = rolled,
+            options = opts }, { attacker }).rolled
         local melee = opts.mode == "melee"
         local event = damage.apply(ctx, target, rolled, {
             source = attacker.id, critical = result.critical, melee = melee, knockout = opts.knockout and melee,
-            cause = "attack",
+            cause = "attack", attack_roll = true,
         })
         result.damage = event
+        M.after_damage(hooked)
         apply_riders(ctx, attacker, target, entry.riders)
         mastery_on_hit(ctx, attacker, target, entry, opts, event.total)
-        -- Remarkable Athlete (p. 49): after a Critical Hit, move up to half Speed without provoking.
-        if result.critical and features.remarkable_athlete then
-            local movement = require("rules.movement")
-            movement.grant_free_move(ctx, attacker, "remarkable_athlete")
-        end
     elseif entry.mastery == "graze" and opts.mastery ~= false then
         -- Graze (p. 90): on a miss, damage equal to the attack's ability modifier.
         local mod = util.modifier(attacker.stats.abilities[entry.ability or "str"])

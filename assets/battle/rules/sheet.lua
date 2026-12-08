@@ -3,7 +3,7 @@
 -- ability scores, Proficiency Bonus, save and skill bonuses, initiative, attack bonus and damage of
 -- each attack, darkvision, limited uses, spell attack and save DC, slots and prepared spells. The
 -- rules add only what the sheet names by id: weapon properties from data/weapons.lua, class
--- features from heroes.sheet_features, species defenses from heroes.species, and the battle
+-- features defined in rules/features/, species defenses from heroes.species, and the battle
 -- version of each prepared spell from data/spells.lua.
 --
 -- Disclosed: a sheet lists ammunition and thrown pieces only as equipment text, so a sheet hero's
@@ -17,6 +17,7 @@ local stats_mod = require("rules.stats")
 local weapons = require("data.weapons")
 local heroes = require("data.heroes")
 local spell_data = require("data.spells")
+local features = require("rules.features")
 
 local M = {}
 
@@ -151,8 +152,8 @@ local function species_defenses(sheet, species_id)
     return resistances, advantage
 end
 
---- A combatant from a character sheet: { stats, hp, uses, slots }, or nil and a reason naming the
---- sheet field that is missing or malformed.
+--- A combatant from a character sheet: { stats, hp, resources = { uses, slots, ammunition, thrown } },
+--- or nil and a reason naming the sheet field that is missing or malformed.
 function M.combatant(sheet)
     if type(sheet) ~= "table" then return nil, "sheet_missing" end
     local class_id = heroes.class_ids[sheet.class]
@@ -177,6 +178,13 @@ function M.combatant(sheet)
     for skill, bonus in pairs(sheet.skills or {}) do
         if stats_mod.SKILL_ABILITY[skill] and integer(bonus) then skills[skill] = bonus end
     end
+    -- The skills the sheet is proficient in (each key of skill_proficiencies names one skill).
+    local skill_proficiencies = {}
+    for skill in pairs(sheet.skill_proficiencies or {}) do
+        local id = rules_id(skill)
+        if stats_mod.SKILL_ABILITY[id] then skill_proficiencies[#skill_proficiencies + 1] = id end
+    end
+    table.sort(skill_proficiencies)
     local masteries, mastery_list = {}, {}
     for _, entry in ipairs(sheet.weapon_masteries or {}) do
         if type(entry.id) == "string" then
@@ -190,7 +198,8 @@ function M.combatant(sheet)
         species = species_id, name = sheet.name, size = sheet.size, creature_type = "humanoid",
         proficiency = sheet.proficiency_bonus, ac = sheet.armor_class.value, base_ac = sheet.armor_class.value,
         speed = sheet.speed_feet, initiative = initiative, abilities = util.copy(sheet.ability_scores),
-        saves = util.copy(sheet.saving_throws), skills = skills,
+        saves = util.copy(sheet.saving_throws), skills = skills, skill_proficiencies = skill_proficiencies,
+        bonus_actions = {},
         senses = { darkvision = integer(sheet.darkvision_feet) and sheet.darkvision_feet or nil },
         defenses = { resistances = resistances, immunities = {}, vulnerabilities = {}, condition_immunities = {} },
         save_advantage_against = save_advantage, traits = {}, attacks = {}, masteries = mastery_list,
@@ -203,15 +212,15 @@ function M.combatant(sheet)
     end
     stats.attacks[#stats.attacks + 1] = stats_mod.unarmed_strike(stats.abilities, stats.proficiency)
 
+    -- A sheet feature is in the battle when a feature module defines its id, or the core reads it
+    -- from the sheet's own numbers (heroes.sheet_features_read).
     local feature_ids = {}
     for id in pairs(sheet.class_features or {}) do feature_ids[#feature_ids + 1] = id end
     table.sort(feature_ids)
     for _, id in ipairs(feature_ids) do
-        local flags = heroes.sheet_features[id]
-        if flags then
-            for key, value in pairs(flags) do stats.features[key] = value end
-        end
-        local list = (flags or heroes.sheet_features_read[id]) and stats.sheet_features.in_battle
+        local defined = features.get(id) ~= nil
+        if defined then stats.features[id] = true end
+        local list = (defined or heroes.sheet_features_read[id]) and stats.sheet_features.in_battle
             or stats.sheet_features.not_in_battle
         list[#list + 1] = id
     end
@@ -225,15 +234,19 @@ function M.combatant(sheet)
     if reason then return nil, reason end
     stats.spellcasting = casting
 
-    local uses = { ammunition = {}, thrown = {} }
+    features.build(stats)
+    local uses = features.starting_uses(stats, {})
     for _, entry in ipairs(sheet.limited_uses or {}) do
         if type(entry.feature) == "string" and integer(entry.maximum) then
-            uses[entry.feature] = integer(entry.current) and entry.current or entry.maximum
+            local recharge = features.RECHARGES[entry.recharge] and entry.recharge or "long"
+            uses[entry.feature] = features.use_record(entry.maximum, recharge)
+            if integer(entry.current) then uses[entry.feature].left = entry.current end
         end
     end
     local slots = {}
     for level, count in ipairs(casting and casting.slots_max or {}) do slots[level] = count end
-    return { stats = stats, hp = sheet.hit_points.maximum, uses = uses, slots = slots }
+    return { stats = stats, hp = sheet.hit_points.maximum,
+        resources = { uses = uses, slots = slots, ammunition = {}, thrown = {} } }
 end
 
 return M

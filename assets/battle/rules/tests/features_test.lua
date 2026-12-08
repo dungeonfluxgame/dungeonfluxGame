@@ -1,0 +1,486 @@
+-- The feature hook dispatcher (rules/features/init.lua, rules/features/HOOKS.md): every hook with
+-- a feature defined only for these tests, the worked Evasion example, limited uses, offers,
+-- reactions and auras.
+local H = require("rules.tests.helper")
+local rules = require("rules")
+local features = require("rules.features")
+local attack = require("rules.attack")
+local saves = require("rules.saves")
+local damage = require("rules.damage")
+local movement = require("rules.movement")
+local stats = require("rules.stats")
+local state = require("rules.state")
+local conditions = require("rules.conditions")
+
+-- The worked example of HOOKS.md, under a test id.
+features.define("example_evasion", {
+    name = "Evasion", page = 63,
+    save_result = function(ctx, me)
+        if ctx.saver.id ~= me.id or ctx.ability ~= "dex" or not ctx.half then return end
+        if conditions.incapacitated(me) then return end
+        ctx.damage_multiplier = ctx.success and 0 or 0.5
+    end,
+})
+
+features.define("test_aim", {
+    attack_roll = function(ctx, me, params)
+        if ctx.attacker.id ~= me.id then return end
+        ctx.bonus = ctx.bonus + params.bonus
+        ctx.crit_range = 18
+        ctx.notes[#ctx.notes + 1] = "test_aim"
+    end,
+})
+
+features.define("test_blur", {
+    attack_roll = function(ctx, me)
+        if ctx.target.id == me.id then ctx.disadvantage[#ctx.disadvantage + 1] = "test_blur" end
+    end,
+})
+
+features.define("test_sure", {
+    attack_hit = function(ctx, me)
+        if ctx.attacker.id ~= me.id then return end
+        ctx.hit = true
+        ctx.extra_damage[#ctx.extra_damage + 1] = { dice = { 1, 4 }, bonus = 0, type = "fire" }
+    end,
+})
+
+features.define("test_max", {
+    damage_roll = function(ctx, me)
+        if ctx.attacker.id ~= me.id then return end
+        for index, part in ipairs(ctx.rolled) do
+            ctx.rolled[index] = { type = part.type, sides = part.sides, faces = part.faces, bonus = part.bonus,
+                total = part.sides * #part.faces + part.bonus }
+        end
+    end,
+})
+
+features.define("test_hide", {
+    damage_taken = function(ctx, me)
+        if ctx.target.id ~= me.id then return end
+        ctx.resist[#ctx.resist + 1] = "slashing"
+        for _, part in ipairs(ctx.parts) do part.total = math.max(0, part.total - 2) end
+        ctx.notes[#ctx.notes + 1] = "test_hide"
+    end,
+})
+
+features.define("test_luck", {
+    save_roll = function(ctx, me)
+        if ctx.saver.id ~= me.id then return end
+        ctx.bonus = ctx.bonus + 3
+        ctx.advantage[#ctx.advantage + 1] = "test_luck"
+    end,
+})
+
+features.define("test_stubborn", {
+    save_result = function(ctx, me)
+        if ctx.saver.id ~= me.id or ctx.success then return end
+        ctx.success = true
+        ctx.changed_by = "test_stubborn"
+    end,
+})
+
+features.define("test_alert", {
+    check_roll = function(ctx, me)
+        if ctx.checker.id == me.id and ctx.initiative then ctx.bonus = ctx.bonus + 5 end
+    end,
+})
+
+features.define("test_tough", {
+    reduced_to_zero = function(ctx, me)
+        if ctx.target.id ~= me.id then return end
+        ctx.hp_after = 1
+        ctx.kept_up_by = "test_tough"
+    end,
+})
+
+local log = {}
+features.define("test_clock", {
+    turn_start = function(me) log[#log + 1] = "turn_start:" .. me.id end,
+    turn_end = function(me) log[#log + 1] = "turn_end:" .. me.id end,
+    round_start = function(me) log[#log + 1] = "round_start:" .. me.id end,
+})
+
+features.define("test_rally", {
+    uses = function(_, params) return { max = params.uses, recharge = "short" } end,
+    offers = function(me, list)
+        if features.left(me, "test_rally") > 0 and (me.res.bonus_action or 0) > 0 then
+            list[#list + 1] = { kind = "feature", feature = "test_rally", bonus_action = true, uses = 1 }
+        end
+    end,
+    apply = function(me, _, _, rules_ctx)
+        if (me.res.bonus_action or 0) <= 0 then return false, "no_bonus_action" end
+        if features.left(me, "test_rally") <= 0 then return false, "no_uses" end
+        me.res.bonus_action = me.res.bonus_action - 1
+        features.spend(me, "test_rally")
+        me.health.temp = 5
+        state.put(me, "health")
+        state.emit(rules_ctx, "test_rally", { who = me.id, temp = 5 })
+        return true
+    end,
+})
+
+features.define("test_breath", {
+    uses = function() return { max = 1, recharge = "recharge_5_6" } end,
+})
+
+features.define("test_reflex", {
+    uses = function() return { max = 1, recharge = "turn" } end,
+})
+
+features.define("test_quick", {
+    speed = function(_, ctx) ctx.speed = ctx.speed + 10 end,
+})
+
+features.define("test_tripwire", {
+    reaction_offers = function(event, list, me)
+        if event.kind ~= "leaving_square" or event.mover.info.side == me.info.side then return end
+        if (me.res.reaction or 0) <= 0 then return end
+        list[#list + 1] = { reactor = me.id, kind = "feature", feature = "test_tripwire", target = event.mover.id }
+    end,
+    apply = function(me, action, _, rules_ctx)
+        if not action.offer then return false, "not_a_reaction" end
+        me.res.reaction = 0
+        state.put(me, "res")
+        state.emit(rules_ctx, "test_tripwire", { who = me.id, target = action.offer.target })
+        return true
+    end,
+})
+
+features.define("test_banner", {
+    aura = function(me)
+        if conditions.incapacitated(me) then return nil end
+        return { range = 10, affects = "allies",
+            save_roll = function(ctx, _, _, _, subject)
+                if ctx.saver.id == subject.id then ctx.bonus = ctx.bonus + 2 end
+            end }
+    end,
+})
+
+local function start(heroes, monsters)
+    H.start({ heroes = heroes, monsters = monsters })
+    H.activate(heroes[1].id)
+end
+
+local function swing(attacker, target)
+    local view = H.view(attacker)
+    return attack.weapon_attack(H.ctx(), view, H.view(target), stats.attack(view.stats, "greatsword"),
+        { mode = "melee", savage = false })
+end
+
+H.test("define refuses an unknown field, a hook that is not a function and a repeated id", function()
+    t.eq((pcall(features.define, "test_bad", { nonsense = function() end })), false)
+    t.eq((pcall(features.define, "test_bad", { attack_roll = 3 })), false)
+    t.eq((pcall(features.define, "test_aim", {})), false)
+    t.eq(features.get("test_bad"), nil)
+end)
+
+H.test("has returns the parameters; a combatant without the feature gets nil", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_aim", { bonus = 4 })
+    t.eq(features.has(H.view("hero"), "test_aim"), { bonus = 4 })
+    t.eq(features.has(H.view("foe"), "test_aim"), nil)
+end)
+
+H.test("Evasion example: a successful Dexterity save against Fireball takes no damage", function()
+    start({ { id = "wizard", class = "wizard", level = 5, col = 1, row = 1 }, { id = "rogue", col = 10, row = 1 } },
+        { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    H.feature("rogue", "example_evasion")
+    H.rig({ { 6, 6, 6, 6, 6, 6, 6, 6 }, { 20 } })
+    local ok, events = rules.apply("wizard", { kind = "cast", spell = "fireball", point = { col = 10, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "saving_throw")[1].damage_multiplier, 0)
+    t.eq(H.view("rogue").health.hp, H.view("rogue").health.max)
+end)
+
+H.test("Evasion example: half on a failed save; nothing changes while Incapacitated", function()
+    start({ { id = "wizard", class = "wizard", level = 5, col = 1, row = 1 }, { id = "rogue", col = 10, row = 1 } },
+        { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    H.feature("rogue", "example_evasion")
+    H.rig({ { 6, 6, 6, 6, 6, 6, 6, 6 }, { 2 } })
+    rules.apply("wizard", { kind = "cast", spell = "fireball", point = { col = 10, row = 1 } })
+    local rogue = H.view("rogue")
+    t.eq(rogue.health.max - rogue.health.hp, 24)
+    H.patch("rogue", "health", { hp = rogue.health.max })
+    H.give("rogue", "incapacitated", { source = "foe" })
+    H.patch("wizard", "res", { action = 1 })
+    H.rig({ { 6, 6, 6, 6, 6, 6, 6, 6 }, { 20 } })
+    local turn = state.turn()
+    turn.round = turn.round + 1
+    state.set_turn(turn)
+    H.activate("wizard")
+    rules.apply("wizard", { kind = "cast", spell = "fireball", point = { col = 10, row = 1 } })
+    rogue = H.view("rogue")
+    t.eq(rogue.health.max - rogue.health.hp, 24, "a success only halves")
+end)
+
+H.test("attack_roll: the attacker's bonus, crit range and notes reach the roll and its event", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_aim", { bonus = 4 })
+    H.rig({ { 18 }, { 1, 1, 1, 1 } })
+    local result = swing("hero", "foe")
+    t.eq(result.bonus_features, 4)
+    t.eq(result.total, 18 + result.bonus + 4)
+    t.eq(result.crit_range, 18)
+    t.eq(result.critical, true)
+    t.eq(result.notes, { "test_aim" })
+end)
+
+H.test("attack_roll: the target's feature gives the attacker Disadvantage", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("foe", "test_blur")
+    H.rig({ { 15, 3 } })
+    local result = swing("hero", "foe")
+    t.eq(result.disadvantage, { "test_blur" })
+    t.eq(result.kept, 3)
+end)
+
+H.test("attack_hit: a miss made a hit, with extra damage dice", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_sure")
+    H.rig({ { 2 }, { 3, 3 }, { 2 } })
+    local result = swing("hero", "foe")
+    t.eq(result.hit, true)
+    t.eq(result.extra_damage, { { dice = { 1, 4 }, bonus = 0, type = "fire" } })
+    t.eq(H.view("foe").health.hp, 68 - (3 + 3 + 3) - 2)
+    t.eq(H.left(), 0)
+end)
+
+H.test("damage_roll: a feature replaces the rolled parts", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_max")
+    H.rig({ { 15 }, { 1, 1 } })
+    swing("hero", "foe")
+    t.eq(H.view("foe").health.hp, 68 - (12 + 3))
+end)
+
+H.test("damage_taken: extra resisted types, changed parts and notes", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("foe", "test_hide")
+    local event = damage.apply(H.ctx(), H.view("foe"), { { type = "slashing", total = 12 },
+        { type = "fire", total = 6 } }, {})
+    t.eq(event.total, (12 - 2) // 2 + (6 - 2))
+    t.eq(event.notes, { "test_hide" })
+end)
+
+H.test("save_roll: Advantage and a bonus before the d20", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 9, row = 5 } })
+    H.feature("hero", "test_luck")
+    H.rig({ { 5, 9 } })
+    local result = saves.roll(H.ctx(), H.view("hero"), "str", 15)
+    t.eq(result.advantage, { "test_luck" })
+    t.eq(result.bonus, H.view("hero").stats.saves.str + 3)
+    t.eq(result.total, 9 + result.bonus)
+end)
+
+H.test("save_result: a failure turned into a success names the feature; half on a halving success", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 9, row = 5 } })
+    H.feature("hero", "test_stubborn")
+    H.rig({ { 2 } })
+    local result = saves.roll(H.ctx(), H.view("hero"), "con", 20, { half = true })
+    t.eq(result.success, true)
+    t.eq(result.changed_by, "test_stubborn")
+    t.eq(result.damage_multiplier, 1, "the share was set before the hook; the hook did not change it")
+    H.rig({ { 20 } })
+    t.eq(saves.roll(H.ctx(), H.view("foe"), "dex", 10, { half = true }).damage_multiplier, 0.5)
+end)
+
+H.test("check_roll: an Initiative-only bonus does not touch other checks", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 9, row = 5 } })
+    H.feature("hero", "test_alert")
+    local hero = H.view("hero")
+    H.rig({ { 10 } })
+    t.eq(saves.check(H.ctx(), hero, "dex", nil, nil).bonus, stats.check_bonus(hero.stats, "dex", nil))
+    H.constant(10)
+    local ctx = H.ctx()
+    require("rules.initiative").roll(ctx, { H.view("hero"), H.view("foe") }, {})
+    local rolled = H.named(ctx.events, "initiative")
+    local mine = rolled[1].who == "hero" and rolled[1] or rolled[2]
+    t.eq(mine.bonus, hero.stats.initiative + 5)
+end)
+
+H.test("reduced_to_zero: the feature keeps the creature at 1 HP", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("foe", "test_tough")
+    local event = damage.apply(H.ctx(), H.view("foe"), { { type = "fire", total = 100 } }, {})
+    t.eq(event.result, "kept_up")
+    t.eq(event.kept_up_by, "test_tough")
+    t.eq(H.view("foe").health.hp, 1)
+end)
+
+H.test("turn_start, turn_end and round_start run for the owner", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    H.feature("hero", "test_clock")
+    for index in pairs(log) do log[index] = nil end
+    H.activate("hero")
+    t.eq(log, { "turn_start:hero" })
+    require("rules.turn").round_start(H.ctx())
+    t.eq(log[2], "round_start:hero")
+    H.constant(10)
+    rules.apply("hero", { kind = "end_turn" })
+    t.eq(log[3], "turn_end:hero")
+end)
+
+H.test("offers and apply: a feature action is offered, spends its use and is refused after", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    H.feature("hero", "test_rally", { uses = 1 })
+    t.eq(H.view("hero").res.uses.test_rally, { left = 1, max = 1, recharge = "short" })
+    local offer = H.find(rules.legal_actions("hero"), { kind = "feature", feature = "test_rally" })
+    t.ok(offer ~= nil, "offered")
+    local ok, events = rules.apply("hero", offer)
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "test_rally")[1].temp, 5)
+    t.eq(H.view("hero").health.temp, 5)
+    t.eq(features.left(H.view("hero"), "test_rally"), 0)
+    t.eq(H.find(rules.legal_actions("hero"), { kind = "feature", feature = "test_rally" }), nil)
+    H.patch("hero", "res", { bonus_action = 1 })
+    local _, reason = rules.apply("hero", offer)
+    t.eq(reason, "no_uses")
+    H.activate("foe")
+    _, reason = rules.apply("foe", { kind = "feature", feature = "test_rally" })
+    t.eq(reason, "unknown_feature")
+end)
+
+H.test("uses: 'turn' refills at the owner's turn; 'recharge_5_6' on a 5 or 6", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    H.feature("hero", "test_reflex")
+    t.ok(features.spend(H.view("hero"), "test_reflex"))
+    t.eq(features.spend(H.view("hero"), "test_reflex"), false)
+    H.activate("hero")
+    t.eq(features.left(H.view("hero"), "test_reflex"), 1)
+    H.feature("foe", "test_breath")
+    features.spend(H.view("foe"), "test_breath")
+    H.rig({ { 4 } })
+    H.activate("foe")
+    t.eq(features.left(H.view("foe"), "test_breath"), 0)
+    H.rig({ { 5 } })
+    local ctx = H.ctx()
+    features.recharge(ctx, H.view("foe"))
+    t.eq(features.left(H.view("foe"), "test_breath"), 1)
+    t.eq(H.named(ctx.events, "recharge")[1], { kind = "recharge", who = "foe", use = "test_breath", faces = { 5 },
+        recharged = true })
+end)
+
+H.test("speed: a feature adds to Speed; Grappled still makes it 0", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    H.feature("hero", "test_quick")
+    t.eq(movement.speed(H.view("hero")), 40)
+    H.give("hero", "grappled", { source = "foe" })
+    t.eq(movement.speed(H.view("hero")), 0)
+end)
+
+H.test("reaction_offers: a feature reaction pauses the move and is answered through apply", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "warden", kind = "bandit", col = 9, row = 5 } })
+    H.feature("warden", "test_tripwire")
+    local ok = rules.apply("hero", { kind = "move", path = { { col = 4, row = 5 }, { col = 3, row = 5 } } })
+    t.ok(ok)
+    t.eq(rules.pending(), { mover = "hero", reactor = "warden", kind = "feature" })
+    local choice = H.find(rules.legal_actions("warden"), { kind = "feature", feature = "test_tripwire" })
+    t.eq(choice, { kind = "feature", feature = "test_tripwire", target = "hero", reaction = true })
+    local answered, events = rules.apply("warden", choice)
+    t.ok(answered, tostring(events))
+    t.eq(H.named(events, "test_tripwire")[1].target, "hero")
+    t.eq(H.view("warden").res.reaction, 0)
+    t.eq(H.view("hero").pos, { col = 3, row = 5 }, "the move goes on; no second offer without a Reaction")
+end)
+
+H.test("aura: allies within range get its bonus; not farther, not enemies, not while Incapacitated", function()
+    start({ { id = "hero", col = 5, row = 5 }, { id = "near", col = 7, row = 5 }, { id = "far", col = 8, row = 5 } },
+        { { id = "foe", kind = "bandit", col = 6, row = 5 } })
+    H.feature("hero", "test_banner")
+    local function bonus(id)
+        H.rig({ { 10 } })
+        return saves.roll(H.ctx(), H.view(id), "wis", 10).bonus - H.view(id).stats.saves.wis
+    end
+    t.eq(bonus("hero"), 2)
+    t.eq(bonus("near"), 2)
+    t.eq(bonus("far"), 0)
+    t.eq(bonus("foe"), 0)
+    H.give("hero", "incapacitated", { source = "foe" })
+    t.eq(bonus("near"), 0)
+end)
+
+local seen_hit = {}
+features.define("test_watch", {
+    attack_hit = function(ctx, me)
+        if ctx.attacker.id ~= me.id then return end
+        seen_hit.roll_mode, seen_hit.advantage = ctx.roll_mode, ctx.advantage
+        seen_hit.choice = ctx.options and ctx.options.action and ctx.options.action.test_choice
+        local target = ctx.target
+        ctx.after_damage[#ctx.after_damage + 1] = function()
+            seen_hit.hp_then = state.get(state.new_ctx(), target.id).health.hp
+        end
+    end,
+    damage_taken = function(ctx, me)
+        if ctx.source and ctx.source.id == me.id then seen_hit.attack_roll = ctx.attack_roll end
+    end,
+})
+
+features.define("test_reliable", {
+    check_roll = function(ctx, me)
+        if ctx.checker.id == me.id and ctx.proficient then ctx.min_d20 = 10 end
+    end,
+})
+
+features.define("test_cunning", {
+    build = function(stats) stats.bonus_actions.test_cunning = { options = { "dash", "disengage", "hide" } } end,
+})
+
+H.test("attack_hit sees the roll mode, the action's own fields; after_damage runs once the damage is dealt", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_watch")
+    H.give("foe", "prone", { source = "hero" })
+    for key in pairs(seen_hit) do seen_hit[key] = nil end
+    H.rig({ { 4, 15 }, { 3, 3 } })
+    local ok = rules.apply("hero", { kind = "attack", weapon = "greatsword", target = "foe", test_choice = "trip",
+        savage = false })
+    t.ok(ok)
+    t.eq(seen_hit.roll_mode, "advantage")
+    t.eq(seen_hit.advantage, { "prone_target" })
+    t.eq(seen_hit.choice, "trip")
+    t.eq(seen_hit.attack_roll, true)
+    t.eq(seen_hit.hp_then, 68 - (3 + 3 + 3), "after the damage")
+end)
+
+H.test("check_roll: proficient comes from the skill proficiencies; min_d20 lifts a low d20", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    H.feature("hero", "test_reliable")
+    local hero = H.view("hero")
+    t.eq(hero.stats.skill_proficiencies, { "athletics", "intimidation", "perception", "survival" })
+    local skill = "perception"
+    local ability = stats.SKILL_ABILITY[skill]
+    H.rig({ { 3 } })
+    local result = saves.check(H.ctx(), hero, ability, skill, 15)
+    t.eq(result.proficient, true)
+    t.eq(result.faces, { 3 })
+    t.eq(result.kept, 10)
+    t.eq(result.min_d20, 10)
+    t.eq(result.total, 10 + result.bonus)
+    H.rig({ { 3 } })
+    result = saves.check(H.ctx(), hero, "cha", nil, 15)
+    t.eq(result.proficient, false)
+    t.eq(result.kept, 3)
+end)
+
+H.test("a Stats.bonus_actions entry opens Dash, Disengage and Hide as Bonus Actions", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    local _, reason = rules.apply("hero", { kind = "dash", bonus_action = true })
+    t.eq(reason, "no_bonus_dash")
+    H.feature("hero", "test_cunning")
+    local list = rules.legal_actions("hero")
+    t.ok(H.find(list, { kind = "dash", bonus_action = true }) ~= nil, "Dash offered")
+    t.ok(H.find(list, { kind = "disengage", bonus_action = true }) ~= nil, "Disengage offered")
+    local ok, events = rules.apply("hero", { kind = "dash", bonus_action = true })
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "dash")[1].cost, "bonus_action")
+    t.eq(H.view("hero").res.bonus_action, 0)
+    t.eq(H.view("hero").res.action, 1)
+end)
+
+H.test("a use that is not a record is an error naming the combatant, not zero uses", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 15, row = 15 } })
+    H.patch("hero", "res", { uses = { test_rally = 0 } })
+    local ok, err = pcall(features.left, H.view("hero"), "test_rally")
+    t.eq(ok, false)
+    t.ok(tostring(err):find("Resources.uses.test_rally of hero must be a record", 1, true) ~= nil, tostring(err))
+end)

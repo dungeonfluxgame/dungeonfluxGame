@@ -6,6 +6,7 @@ local conditions = require("rules.conditions")
 local dice = require("rules.dice")
 local stats = require("rules.stats")
 local data = require("data.conditions")
+local features = require("rules.features")
 
 local M = {}
 
@@ -24,18 +25,36 @@ local function bless(ctx, view, result)
     end
 end
 
--- A saving throw. opts: { reason, source, against = condition id, cover = cover name for DEX,
--- advantage = bool, disadvantage = bool }. Returns the result and emits "saving_throw".
+-- Hook save_result (rules/features/HOOKS.md): a feature may change the success and the share of
+-- the damage taken (Evasion, Legendary Resistance). The default share: all on a failure; half on
+-- a success when the effect halves (`opts.half`), else none.
+local function settle(ctx, view, result, opts, source)
+    local multiplier = 1
+    if result.success then multiplier = opts.half and 0.5 or 0 end
+    local after = features.run("save_result", ctx, { saver = view, ability = result.ability, dc = result.dc,
+        source = source, reason = opts.reason, spell = opts.spell, total = result.total, auto_fail = result.auto_fail,
+        success = result.success, half = opts.half or false, damage_multiplier = multiplier }, { view, source }, { view })
+    if after.success ~= result.success then result.changed_by = after.changed_by or "feature" end
+    result.success = after.success
+    result.damage_multiplier = after.damage_multiplier
+    state.emit(ctx, "saving_throw", result)
+    return result
+end
+
+-- A saving throw. opts: { reason, source, spell, against = condition id, cover = cover name for
+-- DEX, advantage = bool, disadvantage = bool, half = bool (the effect's damage halves on a
+-- success) }. Returns the result (with `success` and `damage_multiplier` 0, 0.5 or 1) and emits
+-- "saving_throw".
 function M.roll(ctx, view, ability, dc, opts)
     opts = opts or {}
     local result = { who = view.id, ability = ability, dc = dc, reason = opts.reason, source = opts.source }
+    local source = opts.source and state.get(ctx, opts.source) or nil
     -- Paralyzed, Petrified, Stunned and Unconscious fail STR and DEX saves automatically.
     for _, name in ipairs(conditions.NAMES) do
         if view.conditions[name] and util.contains(data.conditions[name].auto_fail_saves, ability) then
             result.success = false
             result.auto_fail = name
-            state.emit(ctx, "saving_throw", result)
-            return result
+            return settle(ctx, view, result, opts, source)
         end
     end
     local advantage, disadvantage = {}, {}
@@ -50,8 +69,12 @@ function M.roll(ctx, view, ability, dc, opts)
     if opts.against and util.contains(view.stats.save_advantage_against, opts.against) then
         advantage[#advantage + 1] = "species_" .. opts.against
     end
+    -- Hook save_roll: Advantage, Disadvantage and a bonus before the d20.
+    local before = features.run("save_roll", ctx, { saver = view, ability = ability, dc = dc, source = source,
+        reason = opts.reason, spell = opts.spell, advantage = advantage, disadvantage = disadvantage, bonus = 0 },
+        { view, source }, { view })
     local roll = dice.d20(view, "save", #advantage > 0, #disadvantage > 0)
-    local bonus = view.stats.saves[ability] or 0
+    local bonus = (view.stats.saves[ability] or 0) + before.bonus
     local cover_bonus = 0
     if ability == "dex" and opts.cover then
         local grid = require("rules.grid")
@@ -64,8 +87,7 @@ function M.roll(ctx, view, ability, dc, opts)
     result.total = roll.kept + bonus + cover_bonus - exhaustion
     bless(ctx, view, result)
     result.success = result.total >= dc
-    state.emit(ctx, "saving_throw", result)
-    return result
+    return settle(ctx, view, result, opts, source)
 end
 
 -- An ability check, with a skill when it has one. opts: { reason, dc, advantage, disadvantage }.
@@ -82,15 +104,20 @@ function M.check(ctx, view, ability, skill, dc, opts)
             disadvantage[#disadvantage + 1] = "frightened"
         end
     end
-    if skill == "athletics" and view.stats.features and view.stats.features.remarkable_athlete then
-        advantage[#advantage + 1] = "remarkable_athlete"
-    end
+    -- Hook check_roll: Advantage, Disadvantage, a bonus and a lowest d20 (Reliable Talent) before the d20.
+    local proficient = skill ~= nil and util.contains(view.stats.skill_proficiencies or {}, skill)
+    local before = features.run("check_roll", ctx, { checker = view, ability = ability, skill = skill, dc = dc,
+        reason = opts.reason, initiative = false, proficient = proficient, advantage = advantage,
+        disadvantage = disadvantage, bonus = 0, min_d20 = nil }, { view }, { view })
     local roll = dice.d20(view, "check", #advantage > 0, #disadvantage > 0)
-    local bonus = stats.check_bonus(view.stats, ability, skill)
+    local kept = roll.kept
+    if before.min_d20 and kept < before.min_d20 then kept = before.min_d20 end
+    local bonus = stats.check_bonus(view.stats, ability, skill) + before.bonus
     local exhaustion = 2 * conditions.exhaustion(view)
     local result = { who = view.id, ability = ability, skill = skill, dc = dc, reason = opts.reason,
-        faces = roll.faces, kept = roll.kept, mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
-        bonus = bonus, exhaustion_penalty = exhaustion, total = roll.kept + bonus - exhaustion }
+        faces = roll.faces, kept = kept, mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
+        min_d20 = kept ~= roll.kept and before.min_d20 or nil, proficient = proficient,
+        bonus = bonus, exhaustion_penalty = exhaustion, total = kept + bonus - exhaustion }
     -- Guidance (p. 138): its die on checks with the chosen skill.
     local guidance = view.conditions.guidance
     for _, instance in ipairs(guidance and guidance.instances or {}) do

@@ -16,14 +16,12 @@ H.test("a club is 1d4 bludgeoning, Light, with the Slow mastery (p. 91)", functi
     t.eq(club.mastery, "slow")
 end)
 
-H.test("all 18 monster stat blocks load from data", function()
-    local count = 0
-    for _ in pairs(monsters) do count = count + 1 end
-    t.eq(count, 18)
-    for _, kind in ipairs(KINDS) do
+H.test("the first 18 monster stat blocks, and every other one in data, load", function()
+    for _, kind in ipairs(KINDS) do t.ok(monsters[kind] ~= nil, kind) end
+    for kind in pairs(monsters) do
         local block = stats.monster(kind)
         t.eq(block.ref, kind)
-        t.ok(block.ac > 0 and #block.attacks >= 2, kind .. " has an AC and attacks")
+        t.ok(block.ac > 0 and #block.attacks >= 1, kind .. " has an AC and attacks")
     end
 end)
 
@@ -75,16 +73,16 @@ H.test("the melee fighter's numbers by level", function()
         local hero = stats.hero("fighter", "melee", level)
         hp[level] = require("data.heroes").builds.fighter.melee.hp[level]
         hits[level] = stats.attack(hero, "greatsword").to_hit
-        crits[level] = hero.features.critical_range or 20
+        crits[level] = hero.features.improved_critical and hero.features.improved_critical.range or 20
         t.eq(hero.ac, 17)
     end
     t.eq(hp, { 13, 22, 31, 40, 49 })
     t.eq(hits, { 5, 5, 5, 6, 7 })
     t.eq(crits, { 20, 20, 19, 19, 19 })
-    t.eq(stats.hero("fighter", "melee", 4).features.attacks_per_action, 1)
-    t.eq(stats.hero("fighter", "melee", 5).features.attacks_per_action, 2)
-    t.eq(stats.hero("fighter", "melee", 1).features.action_surge, false)
-    t.eq(stats.hero("fighter", "melee", 2).features.action_surge, true)
+    t.eq(stats.hero("fighter", "melee", 4).attacks_per_action, nil)
+    t.eq(stats.hero("fighter", "melee", 5).attacks_per_action, 2, "Extra Attack's build hook")
+    t.eq(stats.hero("fighter", "melee", 1).features.action_surge, nil)
+    t.eq(stats.hero("fighter", "melee", 2).features.action_surge, { uses = 1 })
     t.eq(stats.hero("fighter", "melee", 5).features.tactical_shift, true)
 end)
 
@@ -96,19 +94,31 @@ H.test("weapon masteries unlock by level (3 at 1, 4 at 4)", function()
     t.eq(stats.attack(l1, "greatsword").mastery, "graze")
 end)
 
-H.test("Archery adds +2 to ranged weapon attacks only", function()
+H.test("Archery adds +2 to ranged weapon attack rolls only (its attack_roll hook)", function()
     local archer = stats.hero("fighter", "longbow", 3)
-    t.eq(stats.attack(archer, "longbow").to_hit, 3 + 2 + 2)
-    t.eq(stats.attack(archer, "scimitar").to_hit, 3 + 2)
+    t.eq(archer.features.fighting_style_archery, true)
+    t.eq(stats.attack(archer, "longbow").to_hit, 3 + 2)
+    H.start({ heroes = { { id = "archer", build = "longbow", col = 5, row = 5 } },
+        monsters = { { id = "foe", kind = "ogre", col = 6, row = 5 }, { id = "far", kind = "ogre", col = 12, row = 5 } } })
+    H.activate("archer")
+    H.rig({ { 2 } })
+    local _, events = require("rules").apply("archer", { kind = "attack", weapon = "scimitar", target = "foe" })
+    t.eq(H.named(events, "attack_roll")[1].bonus_features, 0)
+    H.give("foe", "dead")
+    H.activate("archer")
+    H.rig({ { 2 } })
+    _, events = require("rules").apply("archer", { kind = "attack", weapon = "longbow", target = "far" })
+    local roll = H.named(events, "attack_roll")[1]
+    t.eq({ roll.bonus_features, roll.total }, { 2, 2 + 5 + 2 })
 end)
 
 H.test("a thrown melee weapon keeps its count; arrows come from the build", function()
     local hero, build, class_data = stats.hero("fighter", "melee", 3)
-    local uses = stats.starting_uses(hero, build, class_data)
-    t.eq(uses.thrown.javelin, 8)
-    t.eq(uses.ammunition.arrow, 20)
-    t.eq(uses.second_wind, 2)
-    t.eq(uses.action_surge, 1)
+    local start = stats.starting_resources(hero, build, class_data)
+    t.eq(start.thrown.javelin, 8)
+    t.eq(start.ammunition.arrow, 20)
+    t.eq(start.uses.second_wind, { left = 2, max = 2, recharge = "long" })
+    t.eq(start.uses.action_surge, { left = 1, max = 1, recharge = "short" })
 end)
 
 H.test("spellcasting numbers: attack and save DC from the ability and PB (p. 104)", function()
