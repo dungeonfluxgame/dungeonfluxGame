@@ -1,5 +1,8 @@
 -- Reactions during a move: Opportunity Attacks (SRD 5.2.1 p. 15) and readied attacks (Ready
 -- action, p. 186). A reaction refreshes at the start of the reactor's own turn (p. 186).
+-- Reactions before an action resolves (M.interrupt: an attack about to be rolled, a spell about to
+-- be cast) and the Legendary Action window between turns (rules/legendary.lua) use the same pause,
+-- `turn.pending`.
 
 local util = require("rules.util")
 local state = require("rules.state")
@@ -11,6 +14,14 @@ local M = {}
 
 local function can_react(reactor)
     return not conditions.incapacitated(reactor) and (reactor.res.reaction or 0) > 0
+        and not conditions.any_instance(reactor, "no_reactions")
+end
+
+-- Agile and Flyby (stat-block traits): the mover doesn't provoke Opportunity Attacks. Disclosed:
+-- flight is not modelled, so Flyby always applies.
+local function provokes(mover)
+    local traits = mover.stats.features or {}
+    return not (traits.agile or traits.flyby)
 end
 
 local function order_of(ctx)
@@ -28,7 +39,8 @@ end
 function M.opportunity_offers(ctx, mover, square)
     local offers = {}
     for _, reactor in ipairs(order_of(ctx)) do
-        if reactor.info.side ~= mover.info.side and can_react(reactor) and sight.can_see(ctx, reactor, mover) then
+        if reactor.info.side ~= mover.info.side and can_react(reactor) and provokes(mover)
+            and sight.can_see(ctx, reactor, mover) then
             local now = grid.distance(reactor, mover)
             local after = grid.distance_between(square.col, square.row, grid.width(mover.info.size),
                 reactor.pos.col, reactor.pos.row, grid.width(reactor.info.size))
@@ -80,6 +92,7 @@ function M.choices(ctx, id)
     local offer = pending.offers[1]
     local reactor = state.get(ctx, id)
     local out = {}
+    if offer.kind == "legendary" then out = require("rules.legendary").options(ctx, reactor) end
     if offer.kind == "feature" then
         out[#out + 1] = { kind = "feature", feature = offer.feature, target = offer.target, reaction = true }
     end
@@ -101,6 +114,8 @@ function M.respond(ctx, reactor, action)
     if not pending or not pending.offers or #pending.offers == 0 then return false, "no_pending_reaction" end
     local offer = pending.offers[1]
     if offer.reactor ~= reactor.id then return false, "not_your_reaction" end
+    if pending.between_turns then return M.respond_between_turns(ctx, reactor, action, offer) end
+    if pending.interrupt then return M.respond_interrupt(ctx, reactor, action, offer) end
     local mover = state.get(ctx, offer.target)
     if action.kind == "feature" then
         -- A feature's reaction (rules/features/HOOKS.md): its apply gets the offer as `action.offer`.
@@ -153,6 +168,88 @@ function M.respond(ctx, reactor, action)
         state.set_turn(turn)
         movement.continue(ctx, not after_step)
     end
+    return true
+end
+
+--- Before an action resolves, with nothing spent yet: offer the reactions features make to `event`
+--- (`{ kind = "attack_declared", attacker, target, entry, mode }`; `{ kind = "spell_cast", caster,
+--- spell, level, targets, point }` for G's casts). When any is offered the action pauses
+--- (`turn.pending = { interrupt = { actor, action }, offers }`) and this returns true; after the
+--- last answer the action is applied again with `reacted = true` (a reaction's apply may set
+--- `action.offer.retarget = <id>` to change its target: Redirect Attack). An action that carries
+--- `reacted` is not paused again.
+function M.interrupt(ctx, actor, action, event)
+    if action.reacted then return false end
+    local offers = {}
+    require("rules.features").reaction_offers(ctx, event, offers)
+    local open = {}
+    for _, offer in ipairs(offers) do
+        local reactor = state.get(ctx, offer.reactor)
+        if reactor and can_react(reactor) then open[#open + 1] = offer end
+    end
+    if #open == 0 then return false end
+    local turn = state.turn()
+    turn.pending = { interrupt = { actor = actor.id, action = util.copy(action) }, offers = open }
+    state.set_turn(turn)
+    for _, offer in ipairs(open) do
+        state.emit(ctx, "reaction_offer", { reactor = offer.reactor, reaction = offer.feature or offer.kind,
+            actor = actor.id, event = event.kind })
+    end
+    return true
+end
+
+-- Answer a reaction before an action resolves; after the last answer the action goes on.
+function M.respond_interrupt(ctx, reactor, action, offer)
+    if action.kind == "feature" then
+        if offer.kind ~= "feature" or action.feature ~= offer.feature then return false, "wrong_reaction" end
+        local answer = util.copy(action)
+        answer.offer = offer
+        local ok, reason = require("rules.features").apply(ctx, reactor, answer)
+        if not ok then return false, reason end
+    elseif action.kind == "decline" then
+        state.emit(ctx, "reaction_declined", { reactor = reactor.id, reaction = offer.feature or offer.kind })
+    else
+        return false, "wrong_reaction"
+    end
+    local turn = state.turn()
+    local pending = turn.pending
+    table.remove(pending.offers, 1)
+    if offer.retarget then pending.interrupt.action.target = offer.retarget end
+    if #pending.offers > 0 then
+        state.set_turn(turn)
+        return true
+    end
+    turn.pending = nil
+    state.set_turn(turn)
+    local resume = pending.interrupt
+    local actor = state.get(ctx, resume.actor)
+    if not actor or actor.conditions.dead or require("rules.outcome").decided(ctx) then return true end
+    resume.action.reacted = true
+    local handler = require("rules.actions").HANDLERS[resume.action.kind]
+    local ok, reason = handler(ctx, actor, resume.action)
+    if not ok then state.emit(ctx, "action_refused", { who = actor.id, kind = resume.action.kind, reason = reason }) end
+    return true
+end
+
+-- Answer a Legendary Action window (rules/legendary.lua); after its last offer the next turn starts.
+function M.respond_between_turns(ctx, reactor, action, offer)
+    if action.kind == "legendary" and offer.kind == "legendary" then
+        local ok, reason = require("rules.legendary").take(ctx, reactor, action)
+        if not ok then return false, reason end
+    elseif action.kind == "decline" then
+        state.emit(ctx, "reaction_declined", { reactor = reactor.id, reaction = offer.kind })
+    else
+        return false, "wrong_reaction"
+    end
+    local turn = state.turn()
+    table.remove(turn.pending.offers, 1)
+    if #turn.pending.offers == 0 or require("rules.outcome").decided(ctx) then
+        turn.pending = nil
+        state.set_turn(turn)
+        if not require("rules.outcome").decided(ctx) then require("rules.turn").next(ctx) end
+        return true
+    end
+    state.set_turn(turn)
     return true
 end
 

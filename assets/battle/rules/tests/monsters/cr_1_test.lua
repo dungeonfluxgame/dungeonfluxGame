@@ -266,15 +266,16 @@ H.test("Sphinx of Wonder: Resistance to Radiant damage halves it", function()
     t.eq(damage.apply(H.ctx(), H.view("m"), { { type = "radiant", total = 8, faces = { 8 }, sides = 8 } }, {}).total, 4)
 end)
 
--- Burst of Ingenuity (sphinx p. 327): the sphinx "m" at (5, 5), the hero at `hero_at`, a Dexterity save
--- of the hero with a rigged d20 of 10 and the feature granted by hand (H.feature).
-local function burst_battle(hero_at)
-    H.start({ heroes = { { id = "hero", col = hero_at[1], row = hero_at[2] } },
-        monsters = { { id = "m", kind = "sphinx_of_wonder", col = 5, row = 5 } } })
+-- Burst of Ingenuity (sphinx p. 327): the sphinx "m" at (5, 5), its ally "pal" (a Bandit) at `pal_at`, the
+-- hero at (4, 6); a Dexterity save with a rigged d20 of 10 and the feature granted by hand (H.feature).
+local function burst_battle(pal_at)
+    H.start({ heroes = { { id = "hero", col = 4, row = 6 } },
+        monsters = { { id = "m", kind = "sphinx_of_wonder", col = 5, row = 5 },
+            { id = "pal", kind = "bandit", col = pal_at[1], row = pal_at[2] } } })
 end
 
-local function dex_save()
-    return saves.roll(H.ctx(), H.view("hero"), "dex", 10, { reason = "test" }).total
+local function dex_save(who)
+    return saves.roll(H.ctx(), H.view(who or "pal"), "dex", 10, { reason = "test" }).total
 end
 
 local function burst_feature()
@@ -282,13 +283,14 @@ local function burst_feature()
     H.patch("m", "res", { reaction = 1 })
 end
 
-H.test("Burst of Ingenuity: adds 2 to a save of a creature within 30 feet, once per Reaction", function()
+H.test("Burst of Ingenuity: adds 2 to a save of an ally within 30 feet, once per Reaction", function()
     burst_battle({ 4, 5 })
+    H.patch("m", "res", { reaction = 0 })              -- the Bandit's own save, with no Burst: 10 + 1
     H.rig({ { 10 } })
-    local before = dex_save()
+    t.eq(dex_save(), 11)
     burst_feature()
     H.rig({ { 10 } })
-    t.eq(dex_save(), before + 2)
+    t.eq(dex_save(), 13)
     t.eq(features.left(H.view("m"), "burst_of_ingenuity"), 1)
 end)
 
@@ -311,11 +313,22 @@ H.test("Burst of Ingenuity: no second use before the sphinx's Reaction returns; 
     t.eq(features.left(H.view("m"), "burst_of_ingenuity"), 0)
 end)
 
-H.test("Burst of Ingenuity: no bonus for a roll 40 feet away", function()
+H.test("Burst of Ingenuity: no bonus for an ally's roll 40 feet away", function()
     burst_battle({ 13, 5 })
     burst_feature()
     H.rig({ { 10 } })
     dex_save()
+    t.eq(features.left(H.view("m"), "burst_of_ingenuity"), 2)
+    t.eq(H.view("m").res.reaction, 1)
+end)
+
+H.test("Burst of Ingenuity: never for a foe's save, nor for an Initiative roll", function()
+    burst_battle({ 4, 5 })
+    burst_feature()
+    H.rig({ { 10 } })
+    dex_save("hero")
+    H.rig({ { 10 }, { 10 } })                         -- one Initiative d20 per kind of monster
+    require("rules.initiative").roll(H.ctx(), { H.view("m"), H.view("pal") }, {})
     t.eq(features.left(H.view("m"), "burst_of_ingenuity"), 2)
     t.eq(H.view("m").res.reaction, 1)
 end)

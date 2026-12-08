@@ -21,7 +21,8 @@ local function refresh(view)
     res.action = 1
     res.bonus_action = 1
     res.reaction = 1
-    res.turn = {}
+    -- `start`: where the turn began (a Charge measures the move toward its target from there).
+    res.turn = { start = { col = view.pos.col, row = view.pos.row } }
     view.res = res
     movement.sync(view)
 end
@@ -128,10 +129,15 @@ function M.round_start(ctx)
     end
 end
 
--- End `id`'s turn and start the next combatant's. Dead combatants' turns pass at once (their
--- timed effects still end on schedule), and so do turns a Command ends.
+-- End `id`'s turn and start the next combatant's.
 function M.advance(ctx, id)
     M.finish(ctx, id)
+    return M.next(ctx)
+end
+
+-- Start the next combatant's turn after the active one has finished. Dead combatants' turns pass at
+-- once (their timed effects still end on schedule), and so do turns a Command ends.
+function M.next(ctx)
     local outcome = require("rules.outcome")
     for _ = 1, 1 + #(state.turn().order) do
         local turn = state.turn()

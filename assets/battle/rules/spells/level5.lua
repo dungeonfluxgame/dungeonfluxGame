@@ -12,6 +12,8 @@ local M = {}
 -- (target = "area") plans the Sphere and passes the chosen creatures as plan.targets.
 M.mass_cure_wounds = {
     target = "area",
+    area = { shape = "sphere", size = 30, origin = "point" },
+    max_targets = 6,
     resolve = function(ctx, caster, spell, slot, plan)
         local casting = require("rules.spells").casting_of(caster, spell.id)
         local count = 5 + spell.upcast.dice * math.max(0, slot - spell.level)

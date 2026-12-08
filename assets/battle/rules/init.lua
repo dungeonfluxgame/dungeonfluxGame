@@ -56,6 +56,7 @@ local function spawn(entry, side)
         combatant_stats = stats.monster(entry.kind)
         hp = monsters[entry.kind].hp
         kind = entry.kind
+        combatant_stats.in_lair = entry.in_lair or nil
         start = stats.starting_resources(combatant_stats, nil, nil, monsters[entry.kind])
     end
     local entity = ecs.spawn()
@@ -179,13 +180,21 @@ function M.end_turn(id)
     local ctx = state.new_ctx()
     local current = state.turn()
     if current.active ~= id then return false, "not_your_turn" end
+    -- Between turns (a Legendary Action window), declining every offer starts the next turn.
+    local between = current.pending and current.pending.between_turns
     reactions.decline_all(ctx)
+    if between then
+        actions.release_grapples(ctx)
+        return true, ctx.events
+    end
     current = state.turn()
     if current.pending then
         current.pending = nil
         state.set_turn(current)
     end
-    turn.advance(ctx, id)
+    turn.finish(ctx, id)
+    -- Legendary Actions (rules/legendary.lua) come right after another creature's turn.
+    if not require("rules.legendary").open(ctx, id) then turn.next(ctx) end
     actions.release_grapples(ctx)
     return true, ctx.events
 end

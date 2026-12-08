@@ -81,42 +81,50 @@ local function average(entry)
     return total
 end
 
+--- Append to `out` the ways `view` can aim the runnable action `entry` now, each a copy of `base`
+--- plus `toward` | `point` | `target`, `foes`, `allies`, `damage` and `damage_type` (no economy
+--- check: rules/legendary.lua uses it too).
+function M.aimed(ctx, view, entry, base, out)
+    base = util.copy(base)
+    base.damage = average(entry)
+    base.damage_type = entry.damage and entry.damage[1] and entry.damage[1].type or nil
+    if entry.area then
+        local aim = aim_of(entry)
+        local found = {}
+        if aim == "self" then
+            local template = area.template(ctx, spec_of(view, entry, aim))
+            local affected = template and area.affected(ctx, template, { source = view }) or {}
+            local foes, allies = area.sides(view, affected)
+            if #foes > 0 then found = { { foes = foes, allies = allies } } end
+        else
+            found = area.offers(ctx, view, aim, entry.area.range or 0,
+                function(square) return spec_of(view, entry, aim, square) end)
+        end
+        for _, choice in ipairs(found) do
+            local option = util.copy(base)
+            option[aim] = choice[aim]
+            option.foes, option.allies = choice.foes, choice.allies
+            out[#out + 1] = option
+        end
+    else
+        for _, target in ipairs(state.all(ctx)) do
+            if hostile(view, target) and not target.conditions.dead
+                and grid.distance(view, target) <= entry.range and sight.can_see(ctx, view, target) then
+                local option = util.copy(base)
+                option.target = target.id
+                option.foes, option.allies = { target.id }, {}
+                out[#out + 1] = option
+            end
+        end
+    end
+end
+
 --- Append the offers of `view`'s runnable stat-block actions to `out`.
 function M.offers(ctx, view, out)
     for _, entry in ipairs(view.stats.actions or {}) do
         if M.runnable(entry) and ready(view, entry) then
-            local base = { kind = "monster_action", action = entry.id, name = entry.name, damage = average(entry),
-                damage_type = entry.damage and entry.damage[1] and entry.damage[1].type or nil,
-                bonus_action = entry.bonus_action or nil }
-            if entry.area then
-                local aim = aim_of(entry)
-                local found = {}
-                if aim == "self" then
-                    local template = area.template(ctx, spec_of(view, entry, aim))
-                    local affected = template and area.affected(ctx, template, { source = view }) or {}
-                    local foes, allies = area.sides(view, affected)
-                    if #foes > 0 then found = { { foes = foes, allies = allies } } end
-                else
-                    found = area.offers(ctx, view, aim, entry.area.range or 0,
-                        function(square) return spec_of(view, entry, aim, square) end)
-                end
-                for _, choice in ipairs(found) do
-                    local option = util.copy(base)
-                    option[aim] = choice[aim]
-                    option.foes, option.allies = choice.foes, choice.allies
-                    out[#out + 1] = option
-                end
-            else
-                for _, target in ipairs(state.all(ctx)) do
-                    if hostile(view, target) and not target.conditions.dead
-                        and grid.distance(view, target) <= entry.range and sight.can_see(ctx, view, target) then
-                        local option = util.copy(base)
-                        option.target = target.id
-                        option.foes, option.allies = { target.id }, {}
-                        out[#out + 1] = option
-                    end
-                end
-            end
+            M.aimed(ctx, view, entry, { kind = "monster_action", action = entry.id, name = entry.name,
+                bonus_action = entry.bonus_action or nil }, out)
         end
     end
 end
@@ -153,24 +161,22 @@ local function halved(rolled)
     return out
 end
 
---- Use a stat-block action. action = { action = id, toward | point | target }. Returns true, or
---- false and a reason.
-function M.take(ctx, view, action)
-    local entry = entry_of(view, action.action)
-    if not entry or not M.runnable(entry) then return false, "unknown_action" end
-    local ok, why = ready(view, entry)
-    if not ok then return false, why end
+--- The stat-block action `id` of `view`, or nil.
+M.entry_of = entry_of
+
+--- Resolve the runnable action `entry` aimed by `action` ({ toward | point | target }) with no
+--- economy check; `pay()` runs once the aim is valid, before any roll. `event` fields go on the
+--- `monster_action` event. Returns true, or false and a reason.
+function M.resolve(ctx, view, entry, action, pay, event)
     local affected, template, reason = reached(ctx, view, entry, action)
     if not affected then return false, reason end
-    local cost = cost_of(entry)
-    view.res[cost] = view.res[cost] - 1
-    state.put(view, "res")
-    if M.use_record(entry) then features.spend(view, entry.id) end
+    pay()
     local ids = {}
     for _, hit in ipairs(affected) do ids[#ids + 1] = hit.view.id end
-    state.emit(ctx, "monster_action", { who = view.id, action = entry.id, name = entry.name, cost = cost,
-        area = template and area.event(template) or nil, targets = ids,
-        uses_left = M.use_record(entry) and features.left(view, entry.id) or nil })
+    local shown = { who = view.id, action = entry.id, name = entry.name,
+        area = template and area.event(template) or nil, targets = ids }
+    for key, value in pairs(event or {}) do shown[key] = value end
+    state.emit(ctx, "monster_action", shown)
     local rolled = entry.damage and dice.parts(view, "damage", entry.damage) or nil
     local attack = require("rules.attack")
     for _, hit in ipairs(affected) do
@@ -190,6 +196,25 @@ function M.take(ctx, view, action)
         end
     end
     return true
+end
+
+--- Use a stat-block action. action = { action = id, toward | point | target }. Returns true, or
+--- false and a reason.
+function M.take(ctx, view, action)
+    local entry = entry_of(view, action.action)
+    if not entry or not M.runnable(entry) then return false, "unknown_action" end
+    local ok, why = ready(view, entry)
+    if not ok then return false, why end
+    local cost = cost_of(entry)
+    local event = { cost = cost }
+    return M.resolve(ctx, view, entry, action, function()
+        view.res[cost] = view.res[cost] - 1
+        state.put(view, "res")
+        if M.use_record(entry) then
+            features.spend(view, entry.id)
+            event.uses_left = features.left(view, entry.id)
+        end
+    end, event)
 end
 
 return M

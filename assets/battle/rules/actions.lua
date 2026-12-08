@@ -127,6 +127,11 @@ function M.attack(ctx, view, action)
     local mode = entry.save and "melee" or mode_of(entry, action)
     local ok, reason = attack.check(ctx, view, entry, target, mode)
     if not ok then return false, reason end
+    -- Reactions to the attack before anything is spent (Redirect Attack): the attack waits.
+    if not action.cleave and not action.light and require("rules.reactions").interrupt(ctx, view, action,
+        { kind = "attack_declared", attacker = view, target = target, entry = entry, mode = mode }) then
+        return true
+    end
     -- Sanctuary (p. 159): a failed save turns the attack before anything is spent.
     local ward = spells.sanctuary(ctx, view, target)
     if ward == "refused" then return false, "sanctuary" end

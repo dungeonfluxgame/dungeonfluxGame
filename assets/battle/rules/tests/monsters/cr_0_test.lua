@@ -49,3 +49,19 @@ H.test("Lemure: Fire immunity and Charmed immunity", function()
     t.eq(damage.apply(H.ctx(), H.view("m"), { { type = "fire", total = 9, faces = { 9 }, sides = 10 } }, {}).total, 0)
     t.eq(require("rules.conditions").add(H.ctx(), H.view("m"), "charmed", { source = "hero" }), false)
 end)
+
+H.test("Shrieker Fungus: no attacks; its Shriek is a reaction lasting 10 rounds (data)", function()
+    local fungus = require("data.monsters.cr_0").shrieker_fungus
+    t.eq(#fungus.attacks, 0)
+    t.eq(fungus.reactions.shriek.rounds, 10)
+    MK.fight("shrieker_fungus")
+    t.eq(H.view("m").stats.speed, 5)
+end)
+
+H.test("Seahorse: Bubble Dash is an underwater action at its swim speed (data); no attacks", function()
+    local seahorse = require("data.monsters.cr_0").seahorse
+    t.eq(#seahorse.attacks, 0)
+    t.eq({ seahorse.actions[1].id, seahorse.actions[1].underwater }, { "bubble_dash", true })
+    MK.fight("seahorse")
+    t.eq(H.view("m").health.hp, seahorse.hp)
+end)

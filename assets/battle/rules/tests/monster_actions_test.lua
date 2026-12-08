@@ -136,3 +136,58 @@ H.test("Recharge 6 and Recharge 4-6: the d6 face that restores the use (p. 254)"
     features.recharge(H.ctx(), H.view("m"))
     t.eq(features.left(H.view("m"), "six"), 1)
 end)
+
+local function path(squares)
+    local out = {}
+    for _, square in ipairs(squares) do out[#out + 1] = { col = square[1], row = square[2] } end
+    return out
+end
+
+H.test("Agile (Deer): leaving a hero's reach provokes no Opportunity Attack; a bandit's move still does", function()
+    H.start({ heroes = { { id = "hero", col = 5, row = 5 } },
+        monsters = { { id = "m", kind = "deer", col = 6, row = 5 }, { id = "b", kind = "bandit", col = 5, row = 6 } } })
+    H.activate("m")
+    rules.apply("m", { kind = "move", path = path({ { 7, 5 }, { 8, 5 } }) })
+    t.eq(rules.pending(), nil, "no offer for the deer")
+    t.eq(H.view("m").pos, { col = 8, row = 5 })
+    H.activate("b")
+    rules.apply("b", { kind = "move", path = path({ { 5, 7 }, { 5, 8 } }) })
+    t.eq(rules.pending().reactor, "hero")
+end)
+
+H.test("a status with no_reactions (Shocking Grasp) stops Opportunity Attacks", function()
+    H.start({ heroes = { { id = "hero", col = 5, row = 5 } }, monsters = { { id = "b", kind = "bandit", col = 5, row = 6 } } })
+    H.give("hero", "shocking_grasp", { source = "b", no_reactions = true })
+    H.activate("b")
+    rules.apply("b", { kind = "move", path = path({ { 5, 7 }, { 5, 8 } }) })
+    t.eq(rules.pending(), nil)
+end)
+
+H.test("a status with no_healing (Chill Touch) refuses healing", function()
+    fight("pirate", 8)
+    H.patch("hero", "health", { hp = 10 })
+    H.give("hero", "chill_touch", { source = "m", no_healing = true })
+    local ctx = H.ctx()
+    t.eq(require("rules.damage").heal(ctx, H.view("hero"), 5, "m"), 0)
+    t.eq(H.named(ctx.events, "heal_refused")[1].reason, "no_healing")
+    t.eq(H.view("hero").health.hp, 10)
+end)
+
+H.test("Charge (Goat Ram): 20 ft straight toward the target replaces the damage; less does not", function()
+    H.start({ heroes = { { id = "hero", col = 10, row = 5 } }, monsters = { { id = "m", kind = "goat", col = 5, row = 5 } } })
+    H.activate("m")
+    rules.apply("m", { kind = "move", path = path({ { 6, 5 }, { 7, 5 }, { 8, 5 }, { 9, 5 } }) })
+    H.rig({ { 15 }, { 4 } })
+    local ok, events = rules.apply("m", { kind = "attack", attack = "ram", target = "hero" })
+    t.eq(ok, true)
+    t.eq(#H.named(events, "charge"), 1)
+    t.eq(H.named(events, "damage")[1].total, 4, "1d4 instead of 1")
+    t.eq(H.left(), 0)
+    H.start({ heroes = { { id = "hero", col = 7, row = 5 } }, monsters = { { id = "m", kind = "goat", col = 5, row = 5 } } })
+    H.activate("m")
+    rules.apply("m", { kind = "move", path = path({ { 6, 5 } }) })
+    H.rig({ { 15 } })
+    _, events = rules.apply("m", { kind = "attack", attack = "ram", target = "hero" })
+    t.eq(#H.named(events, "charge"), 0)
+    t.eq(H.named(events, "damage")[1].total, 1)
+end)

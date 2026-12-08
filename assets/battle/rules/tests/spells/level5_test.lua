@@ -180,7 +180,7 @@ H.test("Mass Cure Wounds: the point must be within 60 ft; nothing is spent", fun
     if K.pending(K.custom("mass_cure_wounds"), "Mass Cure Wounds: the core area branch (requests-level5.md R3)") then return end
     K.start({ spells = { "mass_cure_wounds" }, allies = { { id = "ally", col = 14, row = 1 } } })
     t.eq(select(2, K.cast("mass_cure_wounds", { point = { col = 14, row = 1 }, targets = { "ally" } })), "out_of_range")
-    t.eq(H.view("caster").res.slots[5], 2)
+    t.eq(H.view("caster").res.slots[5], 3)
 end)
 
 -- Spells whose effect code waits on the core (R3 and the requests in requests-level5.md).

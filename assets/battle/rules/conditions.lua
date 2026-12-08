@@ -118,6 +118,17 @@ function M.add(ctx, view, name, opts)
     return true
 end
 
+-- Whether any status instance on `view` sets `field` (rules/features/HOOKS.md "Status fields":
+-- `no_reactions` Shocking Grasp, `no_healing` Chill Touch).
+function M.any_instance(view, field)
+    for _, status in pairs(view.conditions or {}) do
+        for _, instance in ipairs(type(status) == "table" and status.instances or {}) do
+            if instance[field] then return true end
+        end
+    end
+    return false
+end
+
 -- Remove a condition entirely, or only the instances for which `keep_if_false(instance)` is true.
 function M.remove(ctx, view, name, reason, predicate)
     local entry = view.conditions[name]

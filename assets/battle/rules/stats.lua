@@ -92,10 +92,13 @@ function M.monster(kind)
         defenses = defenses_of(source.defenses), traits = util.copy(source.traits or {}),
         bonus_actions = util.copy(source.bonus_actions or {}), multiattack = util.copy(source.multiattack),
         shield = source.gear and source.gear.shield or false,
-        -- Stat-block traits are features too (rules/features/monsters.lua): a trait the core reads
-        -- itself (Pack Tactics, Undead Fortitude, ...) has no feature definition, so it runs once.
+        -- Stat-block traits and reactions are features too (rules/features/monsters.lua): a trait the
+        -- core reads itself (Pack Tactics, Undead Fortitude, ...) has no feature definition, so it
+        -- runs once.
         attacks = {}, features = util.copy(source.traits or {}), actions = util.copy(source.actions or {}),
+        legendary = util.copy(source.legendary),
     }
+    for id, params in pairs(source.reactions or {}) do stats.features[id] = util.copy(params) end
     for _, attack in ipairs(source.attacks) do
         stats.attacks[#stats.attacks + 1] = monster_attack(attack, source.multiattack)
     end
@@ -277,9 +280,15 @@ function M.starting_resources(stats, build, class_data, source)
     local pact = stats.spellcasting and stats.spellcasting.pact
     if pact then out.uses.pact_magic = features.use_record(pact.count, "short") end
     if stats.source == "monster" then
-        -- Recharge and X/Day actions (rules/monster_actions.lua).
+        -- Recharge and X/Day actions (rules/monster_actions.lua); Legendary Action uses, more in
+        -- its lair (rules/legendary.lua).
         for _, entry in ipairs(stats.actions or {}) do
             out.uses[entry.id] = out.uses[entry.id] or require("rules.monster_actions").use_record(entry)
+        end
+        local legendary = stats.legendary
+        if legendary then
+            local count = stats.in_lair and legendary.uses_in_lair or legendary.uses
+            out.uses.legendary_actions = features.use_record(count, "turn")
         end
         for piece, count in pairs(source.ammunition or {}) do out.ammunition[piece] = count end
         for _, attack in ipairs(stats.attacks) do

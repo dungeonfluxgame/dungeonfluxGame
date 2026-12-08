@@ -96,6 +96,10 @@ function M.heal(ctx, view, amount, source, detail)
         state.emit(ctx, "heal_refused", { who = view.id, source = source, reason = "dead" })
         return 0
     end
+    if conditions.any_instance(view, "no_healing") then
+        state.emit(ctx, "heal_refused", { who = view.id, source = source, reason = "no_healing" })
+        return 0
+    end
     local before = view.health.hp
     local after = math.min(view.health.max, before + amount)
     view.health.hp = after

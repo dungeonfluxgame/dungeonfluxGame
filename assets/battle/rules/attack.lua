@@ -375,6 +375,17 @@ local function spend_pieces(ctx, attacker, entry, opts)
     state.put(attacker, "res")
 end
 
+-- Charge (Goat Ram, Pony/Camel Hooves, ...): the attacker moved at least `charge.move_ft` straight
+-- toward the target this turn. Disclosed: measured as the distance to the target closing by at least
+-- that much since the turn's start square.
+local function charged(attacker, target, charge)
+    local start = attacker.res.turn and attacker.res.turn.start
+    if not charge or not start then return false end
+    local before = grid.distance_between(start.col, start.row, grid.width(attacker.info.size),
+        target.pos.col, target.pos.row, grid.width(target.info.size))
+    return before - grid.distance(attacker, target) >= charge.move_ft
+end
+
 -- A weapon (or natural weapon) attack. opts: { mode, knockout, mastery, push, savage, no_modifier,
 -- spend, action (the Attack action as given: features read their own fields from it) }. Returns the
 -- roll result.
@@ -389,8 +400,13 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
     }
     local result, hooked = M.roll(ctx, attacker, target, spec, info)
     spend_pieces(ctx, attacker, entry, opts)
+    local charge = charged(attacker, target, entry.charge) and entry.charge or nil
+    if charge then state.emit(ctx, "charge", { who = attacker.id, target = target.id, attack = entry.id }) end
     if result.hit then
         local parts = weapon_parts(attacker, entry, opts, result.roll_mode)
+        -- A Charge replaces the damage (`damage`) or adds to it (`extra_damage`).
+        if charge and charge.damage then parts = util.copy(charge.damage) end
+        for _, extra in ipairs(charge and charge.extra_damage or {}) do parts[#parts + 1] = util.copy(extra) end
         local mark = require("rules.spells").mark_damage(attacker, target)
         if mark then parts[#parts + 1] = mark end
         for _, extra in ipairs(result.extra_damage or {}) do parts[#parts + 1] = extra end
@@ -407,6 +423,7 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
         result.damage = event
         M.after_damage(hooked)
         M.apply_riders(ctx, attacker, target, entry.riders, event.total, nil, entry.id)
+        if charge then M.apply_riders(ctx, attacker, target, charge.riders, event.total, nil, entry.id) end
         mastery_on_hit(ctx, attacker, target, entry, opts, event.total)
     elseif entry.mastery == "graze" and opts.mastery ~= false then
         -- Graze (p. 90): on a miss, damage equal to the attack's ability modifier.

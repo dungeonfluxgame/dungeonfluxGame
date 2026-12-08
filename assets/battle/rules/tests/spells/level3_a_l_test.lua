@@ -167,7 +167,7 @@ H.test("Blink: a Bonus-free cast spends an action slot; a second cast the same t
     if K.pending(K.custom("blink"), "Blink: rules/spells.lua custom effects (R3)") then return end
     K.start({ spells = { "blink" } })
     t.ok(K.cast("blink"))
-    t.eq(select(2, K.cast("blink")), "one_slot_per_turn")
+    t.eq(select(2, K.cast("blink")), "no_action", "the action is spent before the slot rule is asked")
 end)
 
 -- Bestow Curse (p. 112): touch; Wisdom save; the curse; Concentration.
@@ -206,11 +206,23 @@ H.test("Counterspell: it is a Reaction, never a Magic action", function()
     t.eq(H.view("caster").res.slots[3], 3)
 end)
 
-H.test("Counterspell: a failed CON save wastes the casting creature's spell", function()
-    if K.pending(K.custom("counterspell"), "Counterspell: reaction offers and resolution (R3)") then return end
-    K.start({ spells = { "counterspell" }, foes = { K.foe("foe", 3, 1) } })
+H.test("Counterspell: a failed CON save wastes the casting creature's spell; its slot is kept", function()
+    K.start({ spells = { "magic_missile" }, foes = { K.foe("mage", 6, 1) } })
+    local state = require("rules.state")
+    local mage = H.view("mage")
+    mage.stats.spellcasting = { ability = "int", modifier = 3, attack = 6, dc = 14, cantrips = {},
+        prepared = { "counterspell" }, slots_max = { 4, 3, 3 } }
+    state.put(mage, "stats")
+    mage.res.slots = { 4, 3, 3 }
+    state.put(mage, "res")
     H.rig({ { 1 } })
-    t.ok(K.cast("counterspell", { target = "foe" }))
+    local ok, events = K.cast("magic_missile", { targets = { "mage", "mage", "mage" } })
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "spell_countered")[1].by, "mage")
+    t.eq(H.view("mage").health.hp, 11, "the darts did nothing")
+    t.eq(H.view("caster").res.slots[1], 4, "the slot is not expended")
+    t.eq(H.view("mage").res.slots[3], 2)
+    t.eq(H.view("mage").res.reaction, 0)
 end)
 
 -- Dispel Magic (p. 124): 120 ft; a level 3 or lower ongoing spell ends; a higher one needs a check.

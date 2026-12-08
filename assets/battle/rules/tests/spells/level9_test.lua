@@ -77,7 +77,7 @@ end)
 H.test("Meteor Swarm: four 40-ft Spheres; a DEX save halves 20d6 Fire and 20d6 Bludgeoning; a creature in two is hit once", function()
     if K.pending(K.custom("meteor_swarm"), "Meteor Swarm: four points (R3)") then return end
     K.start({ spells = { "meteor_swarm" }, foes = { K.foe("a", 32, 1, "ogre"), K.foe("b", 60, 1, "ogre"),
-        K.foe("c", 100, 1, "ogre") } })
+        K.foe("c", 120, 1, "ogre") } })
     H.rig({ faces(20, 1), faces(20, 1), { 10 }, { 15 } })
     local ok, events = K.cast("meteor_swarm", { points = { { col = 30, row = 1 }, { col = 34, row = 1 },
         { col = 60, row = 1 }, { col = 100, row = 1 } } })

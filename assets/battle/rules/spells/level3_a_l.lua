@@ -158,6 +158,19 @@ M.dispel_magic = {
 -- used is not spent). The core offers it with the casting event (requests-level3_a_l.md).
 M.counterspell = {
     target = "creatures",
+    -- The core asks this before a cast is paid (rules/spells.lua `intercept`): a creature of the other
+    -- side within 60 ft casting with V, S or M components. Returns true when the spell is stopped.
+    intercept = function(ctx, reactor, event, slot)
+        local spells = require("rules.spells")
+        local caster = state.get(ctx, event.caster)
+        if caster.info.side == reactor.info.side or grid.distance(reactor, caster) > 60 then return false end
+        if #(event.components or {}) == 0 then return false end
+        ctx.counterspell_result = nil
+        local ok = spells.cast_reaction(ctx, reactor, "counterspell", { target = caster.id, level = slot })
+        local stopped = ok and ctx.counterspell_result == "countered"
+        ctx.counterspell_result = nil
+        return stopped
+    end,
     reaction_offers = function(event, list, view, slot)
         if not require("rules.spells").known(view, "counterspell") or (view.res.reaction or 0) <= 0 then return end
         list[#list + 1] = { kind = "reaction", spell = "counterspell", level = slot, target = event.caster,
@@ -169,7 +182,7 @@ M.counterspell = {
         local result = saves.roll(ctx, target, "con", dc, { reason = "counterspell", source = caster.id,
             spell = spell.id })
         if result.success then return end
-        state.emit(ctx, "spell_countered", { caster = caster.id, target = target.id })
+        ctx.counterspell_result = "countered"
     end,
 }
 

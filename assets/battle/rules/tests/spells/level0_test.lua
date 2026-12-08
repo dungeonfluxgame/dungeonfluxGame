@@ -52,7 +52,9 @@ H.test("Eldritch Blast: one beam of 1d10 Force at level 1", function()
 end)
 
 H.test("Eldritch Blast: two beams at level 5, each its own attack roll, at two targets", function()
-    if K.pending(K.custom("eldritch_blast"), "Eldritch Blast beams: rules/spells.lua custom effects (R3)") then return end
+    if K.pending(K.custom("eldritch_blast"), "Eldritch Blast beams: rules/spells.lua custom effects (R3)") then
+        return
+    end
     K.start({ spells = { "eldritch_blast" }, foes = { K.foe("a", 6, 1), K.foe("b", 6, 3) } })
     t.eq(select(2, K.cast("eldritch_blast", { targets = { "a", "b", "a" } })), "too_many_targets")
     H.rig({ { 15 }, { 3 }, { 2 } })
@@ -218,8 +220,66 @@ H.test("Produce Flame: the hurl is a ranged spell attack within 60 ft for 2d8 Fi
     K.start({ spells = { "produce_flame" }, foes = { K.foe("foe", 6, 1), K.foe("far", 14, 1) } })
     t.ok(K.cast("produce_flame"))
     local rules = require("rules")
-    t.eq(select(2, rules.apply("caster", { kind = "feature", feature = "produce_flame", target = "far" })), "out_of_range")
+    local refused = select(2, rules.apply("caster", { kind = "feature", feature = "produce_flame", target = "far" }))
+    t.eq(refused, "out_of_range")
     H.rig({ { 15 }, { 3, 3 } })
     t.ok(rules.apply("caster", { kind = "feature", feature = "produce_flame", target = "foe" }))
     t.eq(H.view("foe").health.hp, 5)
+end)
+
+H.test("Guidance: an ally's check with the chosen skill gains 1d4, on Concentration", function()
+    local saves = require("rules.saves")
+    K.start({ spells = { "guidance" }, allies = { { id = "ally", col = 2, row = 1 } } })
+    t.ok(K.cast("guidance", { target = "ally", skill = "acrobatics" }))
+    t.ok(H.view("caster").conditions.concentrating ~= nil, "Concentration")
+    H.rig({ { 8 }, { 2 } })
+    local check = saves.check(H.ctx(), H.view("ally"), "dex", "acrobatics", 10)
+    t.eq(check.guidance, 2)
+end)
+
+H.test("Guidance: Touch range; another skill gets no die", function()
+    local saves = require("rules.saves")
+    K.start({ spells = { "guidance" },
+        allies = { { id = "far", col = 4, row = 1 }, { id = "ally", col = 2, row = 1 } } })
+    t.eq(select(2, K.cast("guidance", { target = "far", skill = "acrobatics" })), "out_of_range")
+    t.ok(K.cast("guidance", { target = "ally", skill = "acrobatics" }))
+    H.rig({ { 8 } })
+    t.eq(saves.check(H.ctx(), H.view("ally"), "dex", "stealth", 10).guidance, nil)
+end)
+
+H.test("Resistance: damage of the chosen type is reduced by 1d4", function()
+    local damage = require("rules.damage")
+    K.start({ spells = { "resistance" }, allies = { { id = "ally", col = 2, row = 1 } } })
+    t.ok(K.cast("resistance", { target = "ally", damage_type = "fire" }))
+    H.rig({ { 3 } })
+    t.eq(damage.apply(H.ctx(), H.view("ally"), { { type = "fire", total = 8 } }, {}).total, 5)
+end)
+
+H.test("Resistance: a damage type is required; another type is not reduced", function()
+    local damage = require("rules.damage")
+    K.start({ spells = { "resistance" }, allies = { { id = "ally", col = 2, row = 1 } } })
+    t.eq(select(2, K.cast("resistance", { target = "ally" })), "no_damage_type")
+    t.ok(K.cast("resistance", { target = "ally", damage_type = "fire" }))
+    t.eq(damage.apply(H.ctx(), H.view("ally"), { { type = "cold", total = 8 } }, {}).total, 8)
+end)
+
+H.test("Shillelagh: a Bonus Action; the Quarterstaff hits with +6 and 1d10 + 3 at level 5", function()
+    local spells = require("rules.spells")
+    K.start({ spells = { "shillelagh" } })
+    t.ok(K.cast("shillelagh"))
+    t.eq(H.view("caster").res.bonus_action, 0)
+    local entry = spells.empowered(H.view("caster"), { weapon = "quarterstaff", to_hit = 2,
+        damage = { { dice = { 1, 6 }, bonus = 0, type = "bludgeoning" } } })
+    t.eq({ entry.to_hit, entry.damage[1].dice, entry.damage[1].bonus }, { 6, { 1, 10 }, 3 })
+end)
+
+H.test("Shillelagh: a Dagger is not changed; at level 1 the die is a d8", function()
+    local spells = require("rules.spells")
+    K.start({ spells = { "shillelagh" }, level = 1 })
+    t.ok(K.cast("shillelagh"))
+    local dagger = { weapon = "dagger", to_hit = 2, damage = { { dice = { 1, 4 }, bonus = 0, type = "piercing" } } }
+    t.eq(spells.empowered(H.view("caster"), dagger).to_hit, 2)
+    local staff = spells.empowered(H.view("caster"), { weapon = "quarterstaff", to_hit = 2,
+        damage = { { dice = { 1, 6 }, bonus = 0, type = "bludgeoning" } } })
+    t.eq(staff.damage[1].dice, { 1, 8 })
 end)

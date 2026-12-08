@@ -35,10 +35,20 @@ A combatant has feature `id` when `Stats.features[id]` is set: `true`, or a tabl
 for example `{ evasion = true, sneak_attack = { dice = 4 }, second_wind = { uses = 2 } }`. Every
 hook receives that value as `params`. `features.has(view, id)` returns it (nil when absent).
 
-Where the value comes from: the class builds in `rules/stats.lua` (`stats.hero`) for test heroes,
-and the character sheet for the party (a key of the sheet's `class_features` becomes
-`Stats.features[key] = true` when a module defines that id). Tests give features with
-`H.feature(id, name, params)` (below).
+Where the value comes from: one shared path, `stats.set_features(stats, ids, params, read)`: every
+id a module defines is set to `params[id]`, else `true` (a module given `true` derives its numbers
+from `data/classes/<class>.lua` at `Stats.level`).
+
+- Builds (`stats.hero(class, build, level)`, levels 1-20): the class features gained by that level,
+  the subclass features when `build.subclass` is the class's subclass, species traits by level,
+  `build.feats` (`fighting_style = "x"` as `fighting_style_x`) and `build.choices[level]`; params
+  from `build.params`. `build.lineage` applies the Elven/Gnomish Lineage (speed, darkvision) or the
+  Fiendish Legacy (resistances).
+- Character sheets (`rules/sheet.lua`): the keys of `class_features` and `species_traits`; params
+  from `feature_choices[id]` (a field the Rust sheet does not have yet).
+- Monsters (`stats.monster`): the stat block's `traits`.
+
+Tests give features with `H.feature(id, name, params)` (below).
 
 ## Hooks
 
@@ -164,8 +174,9 @@ Write a changed component back with `state.put(view, "res")` (`"health"`, `"cond
 ### Limited uses
 
 `Resources.uses[id] = { left, max, recharge }`, recharge one of `"short"`, `"long"`, `"dawn"` (no
-recharge during a fight), `"turn"` (refills at the start of the owner's turn) or `"recharge_5_6"`
-(at the start of the owner's turn a d6 is rolled; 5 or 6 refills it, with a `recharge` event).
+recharge during a fight), `"turn"` (refills at the start of the owner's turn) or a stat block's
+Recharge: `"recharge_4_6"`, `"recharge_5_6"`, `"recharge_6"` (at the start of the owner's turn a d6
+is rolled; `features.RECHARGE_FACE[recharge]` or higher refills it, with a `recharge` event).
 
 - Declare: `uses = function(stats, params) return { max = params.uses, recharge = "short" } end`.
   The combatant starts the fight with them full.
@@ -336,6 +347,48 @@ Run one file: `development/battle-lua-test.sh rules/tests/classes/rogue_test.lua
 `rules/tests/` and `scripts/tests/`, subfolders included; other `.lua` files beside them (a `kit.lua`)
 are helpers it skips.
 
+## Riders, stat-block actions and status fields (C)
+
+**Riders** (`attack.apply_riders(ctx, attacker, target, riders, dealt, save, cause)`; weapon hits,
+save actions and stat-block actions call it). A rider list in data:
+
+| kind | fields |
+|---|---|
+| `condition` | `condition`, `max_size`, `escape_dc` (a grapple's escape DC); how long: `ends` = `"end_of_target_next_turn"`, `"start_of_target_next_turn"`, `"end_of_source_next_turn"`, `"start_of_source_next_turn"`, `"repeat_save"` (the save that applied it is repeated at the end of each of the target's turns); `rounds` or `minutes` (until the start of the source's turn that many rounds on); `ends_on_damage` |
+| `save` | `ability`, `dc`, `fail` (riders on a failure), `fail_by` + `fail_by_riders` (instead of `fail` when the save misses by that much), `repeat_save = { ability, dc, fail }` (at the end of the target's next turn: a success ends the effect, a failure replaces it with `fail`), `not_creature_type`, `humanoid_only` |
+| `reduce_max_hp` | the Hit Point maximum drops by the damage dealt |
+
+Any other kind emits `rider_not_modelled { who, target, rider, cause }`: nothing is dropped silently.
+
+**Stat-block actions** (`rules/monster_actions.lua`): an `actions` entry with a `save` and either an
+`area` (`origin = "self"`: Emanation on itself, Cone/Line/Cube aimed `toward`; `origin = "point"`
+within `area.range`) or a single-target `range`, plus `damage`, `half`, `riders`, `recharge` or
+`per_day`, `bonus_action`. Offered as `{ kind = "monster_action", action, toward | point | target,
+foes, allies, damage, damage_type }`; refusals `recharging`, `no_uses`, `no_action`,
+`no_bonus_action`, `out_of_range`, `unseen_target`, `invalid_target`. Damage is rolled once for all
+targets; event `monster_action { who, action, cost, area, targets, uses_left }`. Entries with a
+`spell`, `move`, `attack` or `forms` field are left to feature code.
+
+**Status fields the core reads** (any status instance, whatever its name):
+- `resistance = { damage types }`: Resistance while it lasts (Protection from Energy);
+  `damage.status_resistance(view)`.
+- `heavily_obscured = true` with `squares` (an area template's) or `col`, `row`, `radius`: the
+  creatures there can't see or be seen (Fog Cloud, Darkness, Stinking Cloud; `rules/sight.lua`).
+- `resisting` with `reduce = { count, sides }` and `damage_type`: the Resistance cantrip's die.
+- `no_reactions = true`: no Reactions, so no Opportunity Attacks (Shocking Grasp);
+  `no_healing = true`: healing is refused, event `heal_refused { reason = "no_healing" }` (Chill
+  Touch). `conditions.any_instance(view, field)` reads any such field.
+
+**Stat-block attack fields**: `charge = { move_ft, damage | extra_damage, riders }` applies when the
+distance to the target closed by at least `move_ft` since the turn's start square
+(`Resources.turn.start`; event `charge`). Traits `agile` and `flyby` (Stats.features): moving out
+of reach provokes no Opportunity Attack (flight is not modelled, so Flyby always applies).
+
+**Weapons**: the Proficiency Bonus is added only for a weapon the class is trained in
+(`data/training.lua`, `stats.weapon_proficient(class, id)`); a hero's Two-Handed weapon is refused
+with a shield (`two_handed_shield`); a Loading weapon fires once per Attack action (`loading`);
+Total Cover refuses an attack (`total_cover`), not seeing the target gives Disadvantage only.
+
 ## Where the core still decides inline
 
 These still live in the core modules until their owner moves them onto hooks: Bless, Bane,
@@ -449,3 +502,13 @@ spell fails, the slot is kept, the action is spent; event `spell_countered`; the
 "spell_cast", caster, spell, level, cast, components, point }`). `spells.react(ctx, event)` asks each
 creature's `react` code about an event (`{ kind = "damaged", target, source, amount }`, `{ kind =
 "falling", ... }`): C's code calls it.
+
+### Shapes and extra turns
+
+`rules/forms.lua`: `forms.assume(ctx, view, monster_kind, { spell, source, concentration, rounds, keep = {
+"features" }, hit_points })` swaps the Stats and size for the stat block's, with its Hit Points as
+Temporary Hit Points (original in `Resources.form`, status `shapechanged`); `forms.revert(ctx, view,
+reason)`; `forms.sweep(ctx)` (called at every turn start and end) reverts when the status is gone
+(Concentration, duration) or the form's Temporary Hit Points are used up. Wild Shape can call it with
+`keep = { "features" }`. `spells.extra_turns(ctx, caster, count)` gives the caster `count` more turns in a row
+right after the current one (Time Stop; the spell rolls 1d4 + 1 and ends itself when it affects another).
