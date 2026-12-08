@@ -175,7 +175,13 @@ pub struct AttackSummary {
     pub hit: bool,
     pub critical: bool,
     pub damage_faces: Vec<u32>,
+    /// Die size of each `damage_faces` entry, in the same order.
+    pub damage_sides: Vec<u32>,
     pub damage_modifier: i16,
+    /// `damage` and `necrotic_damage` before the target's Resistance, Vulnerability and Immunity
+    /// (SRD 5.2.1 p. 17).
+    pub damage_before_defenses: u16,
+    pub necrotic_before_defenses: u16,
     pub damage: u16,
     pub damage_type: DamageType,
     pub necrotic_damage: u16,
@@ -1480,6 +1486,7 @@ fn attack(
     };
     let mut necrotic_damage = 0;
     let mut damage_faces = Vec::new();
+    let mut damage_sides = Vec::new();
     if hit {
         let mut weapon_damage = if usage.weapon == Weapon::UnarmedStrike {
             1_u16
@@ -1489,6 +1496,7 @@ fn attack(
         for _ in 0..count * multiplier {
             let face = draws.take(sides)?;
             damage_faces.push(face);
+            damage_sides.push(sides);
             weapon_damage += face as u16;
         }
         if usage.savage_attacker {
@@ -1496,6 +1504,7 @@ fn attack(
             for _ in 0..count * multiplier {
                 let face = draws.take(sides)?;
                 damage_faces.push(face);
+                damage_sides.push(sides);
                 second += face as u16;
             }
             weapon_damage = weapon_damage.max(second);
@@ -1508,6 +1517,7 @@ fn attack(
             for _ in 0..multiplier {
                 let face = draws.take(4)?;
                 damage_faces.push(face);
+                damage_sides.push(4);
                 damage += face as u16;
             }
         }
@@ -1522,10 +1532,12 @@ fn attack(
             for _ in 0..multiplier {
                 let face = draws.take(8)?;
                 damage_faces.push(face);
+                damage_sides.push(8);
                 necrotic_damage += face as u16;
             }
         }
     }
+    let (damage_before_defenses, necrotic_before_defenses) = (damage, necrotic_damage);
     [damage, necrotic_damage] = apply_typed_defenses(
         [
             (usage.weapon.damage_type(), damage),
@@ -1671,7 +1683,10 @@ fn attack(
         hit,
         critical,
         damage_faces,
+        damage_sides,
         damage_modifier,
+        damage_before_defenses,
+        necrotic_before_defenses,
         damage,
         damage_type: usage.weapon.damage_type(),
         necrotic_damage,
@@ -1683,10 +1698,18 @@ fn attack(
         mastery,
     })
 }
-struct DamageDefenses<'a> {
-    resistances: &'a [DamageType],
-    immunities: &'a [DamageType],
-    vulnerabilities: &'a [DamageType],
+/// The damage types a creature resists, is immune to or is vulnerable to (SRD 5.2.1 p. 17).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DamageDefenses<'a> {
+    pub resistances: &'a [DamageType],
+    pub immunities: &'a [DamageType],
+    pub vulnerabilities: &'a [DamageType],
+}
+impl CombatantSpec {
+    /// The source damage defenses attacks against this combatant apply.
+    pub fn damage_defenses(&self) -> DamageDefenses<'static> {
+        source_damage_defenses(self)
+    }
 }
 
 fn source_damage_defenses(spec: &CombatantSpec) -> DamageDefenses<'static> {

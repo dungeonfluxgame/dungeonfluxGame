@@ -979,6 +979,19 @@ impl Battle {
     pub fn initiative_order(&self) -> &[u32] {
         &self.order
     }
+    /// The kept Initiative d20 face and the modifier added to it, whose sum ordered the turns
+    /// (SRD 5.2.1 p. 13); none when this snapshot revision carries no committed totals.
+    pub fn initiative_roll(&self, id: u32) -> Result<Option<(u32, i32)>, RuleError> {
+        let modifier = self.actor(id)?.spec.initiative_modifier();
+        self.initiatives
+            .get(&id)
+            .map(|total| {
+                u32::try_from(total - modifier)
+                    .map(|face| (face, modifier))
+                    .map_err(|_| RuleError::InvalidDraw)
+            })
+            .transpose()
+    }
     pub fn round(&self) -> u32 {
         self.round
     }

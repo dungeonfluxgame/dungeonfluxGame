@@ -21,9 +21,9 @@ pub use map::{
 };
 pub use resolve::{
     Action, AttackReason, AttackSpend, AttackSummary, AttackUse, D20Reroll, D20Test,
-    DeathSaveResult, DeathSaveSummary, DrawBinding, HelpPurpose, HelpSummary, MoveSummary,
-    RecoverySummary, Resolution, SpeciesAction, StabilizationOutcome, StabilizationSummary,
-    resolve, resolve_species,
+    DamageDefenses, DeathSaveResult, DeathSaveSummary, DrawBinding, HelpPurpose, HelpSummary,
+    MoveSummary, RecoverySummary, Resolution, SpeciesAction, StabilizationOutcome,
+    StabilizationSummary, resolve, resolve_species,
 };
 pub use species::{BreathDirection, BreathShape, SavingThrowSummary, SpeciesReaction};
 pub use state::{
