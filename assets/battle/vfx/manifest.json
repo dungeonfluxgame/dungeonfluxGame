@@ -355,6 +355,9 @@
       "kaelen": {"file": "sprites/kaelen.webp", "faces": "front", "source": "assets/playground/media/ref-3.png, front view, background keyed"},
       "wren": {"file": "sprites/wren.webp", "faces": "front", "source": "assets/playground/media/ref-4.png, front view, background keyed"},
       "maren": {"file": "sprites/maren.webp", "faces": "front", "source": "assets/playground/media/ref-6.png, front view, background keyed"},
+      "vex": {"file": "sprites/vex.webp", "faces": "front", "source": "assets/playground/media/ref-7.png, front view, background keyed"},
+      "lyra": {"file": "sprites/lyra.webp", "faces": "front", "source": "assets/playground/media/ref-8.png, front view, background keyed"},
+      "bram": {"file": "sprites/bram.webp", "faces": "front", "source": "assets/playground/media/ref-9.png, front view, background keyed"},
       "silhouette-biped": {"file": "sprites/silhouette-biped.webp", "faces": "front", "source": "assets/playground/media/pose-medium.png, outline only", "silhouette": true},
       "silhouette-beast": {"file": "sprites/silhouette-beast.webp", "faces": "front", "source": "drawn: a four-legged beast's outline", "silhouette": true}
     },
@@ -364,7 +367,10 @@
       "hero-3": "kaelen",
       "hero-4": "wren",
       "hero-5": "tamsin",
-      "hero-6": "maren"
+      "hero-6": "maren",
+      "hero-7": "vex",
+      "hero-8": "lyra",
+      "hero-9": "bram"
     },
     "kinds": {
       "fighter_melee": "hero-1",
