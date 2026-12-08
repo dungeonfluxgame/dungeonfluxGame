@@ -177,3 +177,12 @@ H.test("long range gives Disadvantage; beyond long range the attack is not offer
     t.eq(H.find(list, { kind = "attack", weapon = "javelin", target = "foe" }).disadvantage, true, "65 ft: long range")
     t.eq(H.find(list, { kind = "attack", weapon = "spear", target = "foe" }), nil, "a 20/60 spear can't reach 65 ft")
 end)
+
+H.test("a Cube placed at a point (no aim) is centred on it and covers size/5 squares a side", function()
+    start({ wizard(1, 8) }, { bandit("foe", 19, 0) })
+    local cube = area.template(H.ctx(), { shape = "cube", size = 30, origin = { col = 5, row = 8 } })
+    t.eq(#cube.squares, 36)
+    local inside = set(cube.squares)
+    t.ok(inside["3,6"] and inside["8,11"] and not inside["2,8"] and not inside["9,8"], "columns 3-8, rows 6-11")
+    t.eq(#area.template(H.ctx(), { shape = "cube", size = 40, origin = { col = 5, row = 8 } }).squares, 64)
+end)

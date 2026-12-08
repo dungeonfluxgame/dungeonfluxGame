@@ -34,6 +34,30 @@ function M.defended(view, damage_type, amount, extra_resist)
     return amount, defense
 end
 
+-- Damage types the creature resists through its statuses: every status instance may carry
+-- `resistance = { damage type, ... }` (Protection from Energy, p. 157), sorted and listed once.
+function M.status_resistance(view)
+    local seen, out = {}, {}
+    for _, status in pairs(view.conditions or {}) do
+        for _, instance in ipairs(type(status) == "table" and status.instances or {}) do
+            for _, damage_type in ipairs(instance.resistance or {}) do
+                if not seen[damage_type] then seen[damage_type] = true; out[#out + 1] = damage_type end
+            end
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+-- The first `resisting` instance that reduces damage of `damage_type` by a die (Resistance, p. 158).
+local function reducing_ward(view, damage_type)
+    local resisting = view.conditions.resisting
+    for _, instance in ipairs(resisting and resisting.instances or {}) do
+        if instance.reduce and instance.damage_type == damage_type then return instance end
+    end
+    return nil
+end
+
 -- The creature dies (p. 17).
 function M.die(ctx, view, reason)
     if view.conditions.dead then return end
@@ -135,7 +159,7 @@ function M.apply(ctx, target, parts, opts)
         for key, value in pairs(part) do hooked[index][key] = value end
     end
     local taken = features.run("damage_taken", ctx, { target = target, source = source_view, parts = hooked,
-        resist = {}, critical = opts.critical or false, melee = opts.melee or false, cause = opts.cause,
+        resist = M.status_resistance(target), critical = opts.critical or false, melee = opts.melee or false, cause = opts.cause,
         attack_roll = opts.attack_roll or false, spell = opts.spell, notes = {} }, { target, source_view }, { target })
     parts = taken.parts
     event.notes = #taken.notes > 0 and taken.notes or nil
@@ -153,12 +177,11 @@ function M.apply(ctx, target, parts, opts)
     end
     event.before_defenses = before
     -- Resistance (p. 158): damage of the chosen type is reduced by its die, once per turn.
-    local resisting = target.conditions.resisting
-    local ward = resisting and resisting.instances[1]
     local now = state.turn() and (state.turn().round .. ":" .. state.turn().index) or "setup"
-    if ward and ward.used ~= now and not target.conditions.dead then
+    if not target.conditions.dead then
         for _, shown in ipairs(event.parts) do
-            if shown.type == ward.damage_type and shown.taken > 0 and ward.used ~= now then
+            local ward = reducing_ward(target, shown.type)
+            if ward and shown.taken > 0 and ward.used ~= now then
                 local face = dice.faces(target, "resistance", ward.reduce[1], ward.reduce[2])[1]
                 local reduced = math.min(face, shown.taken)
                 shown.taken = shown.taken - reduced

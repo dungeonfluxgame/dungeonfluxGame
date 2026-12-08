@@ -9,7 +9,8 @@
 -- The Attack action's attacks are tracked in Resources.turn: `attacks_left` (Extra Attack and
 -- Multiattack), `attack_group` ("attack" for heroes, "multiattack" or "single" for monsters),
 -- `replaced` (Multiattack's "replace one attack"), `light_weapon` / `light_used` / `nick_used`
--- (the Light extra attack), `cleave_from` / `cleave_used`.
+-- (the Light extra attack), `cleave_from` / `cleave_used`, `loaded` (Loading weapons already fired
+-- during this Attack action).
 
 local util = require("rules.util")
 local state = require("rules.state")
@@ -89,11 +90,18 @@ local function take_attack(view, entry, economy)
         turn.attacks_left = count
         turn.attack_group = group
         turn.replaced = false
+        turn.loaded = {}
     end
     turn.attacks_left = turn.attacks_left - 1
     if entry.replaces_one then turn.replaced = true end
     if entry.light and not turn.light_weapon then turn.light_weapon = entry.id end
     state.put(view, "res")
+end
+
+-- Loading (p. 89): one piece of ammunition from a Loading weapon per Action, Bonus Action or
+-- Reaction, however many attacks the Action allows.
+local function fired_loading(turn, entry, mode)
+    return entry.loading and mode == "ranged" and (turn.loaded or {})[entry.id] == true
 end
 
 local function weapon_of(view, action)
@@ -154,7 +162,13 @@ function M.attack(ctx, view, action)
     else
         local economy, why = attack_economy(view, entry)
         if not economy then return false, why end
+        if economy == "continue" and fired_loading(turn, entry, mode) then return false, "loading" end
         take_attack(view, entry, economy)
+        if entry.loading and mode == "ranged" then
+            turn.loaded = turn.loaded or {}
+            turn.loaded[entry.id] = true
+            state.put(view, "res")
+        end
     end
     if entry.save then
         attack.save_action(ctx, view, target, entry)
@@ -434,7 +448,7 @@ local function attack_options(ctx, view, out)
         for _, target in ipairs(everyone) do
             if hostile(view, target) and not target.conditions.dead then
                 for _, mode in ipairs(modes) do
-                    if economy then
+                    if economy and not (economy == "continue" and fired_loading(turn, entry, mode)) then
                         out[#out + 1] = attack_option(ctx, view, entry, target, mode)
                     end
                     if turn.light_weapon and not turn.light_used and entry.light and entry.id ~= turn.light_weapon

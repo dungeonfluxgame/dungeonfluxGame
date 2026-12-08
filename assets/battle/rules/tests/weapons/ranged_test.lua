@@ -35,7 +35,8 @@ local function ranged_build(fields)
 end
 
 -- The grid is wide enough for the 320 ft shot (66 squares); squares off the grid answer Total Cover.
-t.grid({ cols = 70, rows = 10 })
+-- A solid wall stands between columns 2 and 3 on row 8 (and its diagonal neighbours).
+t.grid({ cols = 70, rows = 10, walls = { { 2, 8, 3, 8 }, { 2, 7, 3, 8 }, { 2, 9, 3, 8 } } })
 
 heroes.builds.fighter.ranged = ranged_build()
 heroes.builds.fighter.ranged_shield = ranged_build({ shield = true, weapons = { hand_crossbow = 1, longbow = 1 } })
@@ -258,14 +259,19 @@ H.test("Extra Attack gives a second bow shot in one Attack action (longbow, p. 4
     t.eq(H.left(), 0)
 end)
 
-pending_core("Loading: one piece of ammunition per Action with Extra Attack (hand crossbow, p. 89)", function()
+H.test("Loading: one piece of ammunition per Action with Extra Attack (hand crossbow, p. 89)", function()
     start({ archer("archer", 1, 1, "ranged", 5) }, { { id = "foe", kind = "bandit", col = 3, row = 1 } })
     H.activate("archer")
+    H.patch("foe", "stats", { ac = 30 })
+    H.rig({ { 2 }, { 2 } })
     local ok, reason = rules.apply("archer", { kind = "attack", attack = "hand_crossbow", target = "foe" })
     t.eq(ok, true, "first bolt")
     ok, reason = rules.apply("archer", { kind = "attack", attack = "hand_crossbow", target = "foe" })
     t.eq(ok, false, "the Loading weapon fires one piece per Action")
     t.eq(reason, "loading", "loading refuses the second bolt")
+    t.eq(rules.apply("archer", { kind = "attack", attack = "shortbow", target = "foe" }), true,
+        "the Action's second attack may use another weapon")
+    t.eq(H.left(), 0)
 end)
 
 pending_core("Crossbow Expert: Loading does not limit the shots (feat, p. 89 Loading)", function()
@@ -284,7 +290,7 @@ H.test("a Light ranged weapon (hand crossbow) can be fired with a shield (p. 89)
     t.eq(result.damage.total, 3 + DEX_MOD, "hand crossbow 1d6 + DEX")
 end)
 
-pending_core("Two-Handed ranged weapon (longbow) cannot be fired with a shield (p. 89)", function()
+H.test("Two-Handed ranged weapon (longbow) cannot be fired with a shield (p. 89)", function()
     start({ archer("archer", 1, 1, "ranged_shield") }, { { id = "foe", kind = "bandit", col = 3, row = 1 } })
     local _, reason = shoot("archer", "foe", "longbow")
     t.eq(reason, "two_handed_shield", "a shield cannot be held while firing a Two-Handed weapon")
@@ -402,23 +408,31 @@ H.test("a creature in the way gives the target Half Cover (p. 15)", function()
     t.eq(H.left(), 0)
 end)
 
-pending_core("a wall between attacker and target gives cover (p. 15, planning/battle-lua.md Line of fire)", function()
-    -- The core's cover reads host.grid.cover only; a wall (host.grid.wall) gives no cover, and the
-    -- test grid answers no cover for every pair of squares.
-    start({ archer("archer", 1, 1) }, { { id = "foe", kind = "bandit", col = 3, row = 1 } })
-    H.grid({ wall = function() return true end })
-    local result = shoot("archer", "foe", "longbow")
-    t.ok(result.cover ~= "none", "a wall between the squares gives cover")
+H.test("a wall between attacker and target gives cover (p. 15, planning/battle-lua.md Line of fire)", function()
+    -- The wall of this file's grid (host.grid.cover3d) is solid to above head height: Total Cover,
+    -- so the target can't be targeted. Partial walls are the host grid's answer (Half,
+    -- Three-Quarters); the test grid answers only none or total.
+    start({ archer("archer", 1, 8) }, { { id = "foe", kind = "bandit", col = 3, row = 8 } })
+    local result, reason = shoot("archer", "foe", "longbow")
+    t.eq(result, nil, "no attack through the wall")
+    t.eq(reason, "total_cover")
 end)
 
 ---------------------------------------------------------------- line of fire
 
-pending_core("line of fire: no line of sight refuses the attack (p. 15)", function()
+H.test("line of fire: a target out of sight but not behind Total Cover is attacked with Disadvantage (p. 15)", function()
+    -- Unseen Attackers and Targets (p. 15): attacking a target you can't see has Disadvantage; only
+    -- Total Cover (p. 15) refuses the attack (the test above).
     start({ archer("archer", 1, 1) }, { { id = "foe", kind = "bandit", col = 3, row = 1 } })
-    H.grid({ line_of_sight = function() return false end })
-    local result, reason = shoot("archer", "foe", "longbow")
-    t.eq(result, nil, "no attack without a line of sight")
-    t.eq(reason, "no_line_of_sight", "refused")
+    H.grid({ line_of_sight = function() return false end, cover = function() return "none" end })
+    H.patch("foe", "stats", { ac = 10 })
+    -- Neither sees the other: unseen_target (Disadvantage) and unseen_attacker (Advantage) cancel.
+    H.rig({ { 15 }, { 4 } })
+    local result = shoot("archer", "foe", "longbow")
+    t.ok(result ~= nil, "the attack is made")
+    t.ok(require("rules.util").contains(result.disadvantage, "unseen_target"), "unseen_target Disadvantage")
+    t.ok(require("rules.util").contains(result.advantage, "unseen_attacker"), "unseen_attacker Advantage")
+    t.eq(H.left(), 0)
 end)
 
 ---------------------------------------------------------------- unseen, invisible, prone

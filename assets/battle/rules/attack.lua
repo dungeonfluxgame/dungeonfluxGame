@@ -23,6 +23,11 @@ function M.check(ctx, attacker, entry, target, mode, at)
     if target.id == attacker.id or not hostile(attacker, target) then return false, "invalid_target" end
     if target.conditions.dead then return false, "target_dead" end
     if conditions.from(attacker, "charmed", target.id) then return false, "charmed" end
+    -- Two-Handed (p. 89): a hero's weapon needs both hands, so not with a shield in one. A stat
+    -- block's actions are used as written (a Hobgoblin's Longbow with its Shield in its AC).
+    if entry.two_handed and attacker.stats.shield and attacker.stats.source == "hero" then
+        return false, "two_handed_shield"
+    end
     local col, row = attacker.pos.col, attacker.pos.row
     if at then col, row = at.col, at.row end
     local distance = grid.distance_from(attacker, col, row, target)
@@ -268,7 +273,9 @@ end
 
 local function mastery_on_hit(ctx, attacker, target, entry, opts, dealt)
     local mastery = entry.mastery
-    if not mastery or opts.mastery == false or target.conditions.dead then return end
+    if not mastery or opts.mastery == false then return end
+    -- Cleave (p. 90) needs only the hit, so it still applies when the hit kills the first creature.
+    if target.conditions.dead and mastery ~= "cleave" then return end
     local event = { who = attacker.id, target = target.id, mastery = mastery }
     if mastery == "vex" and dealt > 0 then
         conditions.add(ctx, target, "vexed", { source = attacker.id, ends = conditions.next_turn(attacker, "turn_end") })

@@ -76,7 +76,8 @@ H.test("Kaelen: a level 1 Ranger with free Hunter's Marks and Magic Initiate can
     t.eq({ casting.by_spell.resistance.ability, casting.by_spell.resistance.attack, casting.by_spell.resistance.dc },
         { "int", 1, 9 }, "Magic Initiate casts with Intelligence")
     t.eq(casting.not_in_battle, { "detect_poison_and_disease" })
-    t.eq(s.sheet_features, { in_battle = { "favored_enemy", "spellcasting", "weapon_mastery" }, not_in_battle = {} })
+    t.eq(s.sheet_features, { in_battle = { "favored_enemy", "resourceful", "spellcasting", "weapon_mastery" },
+        not_in_battle = {} })
     local built = rules.combatant_from_sheet(sheets["hero-3"])
     t.eq(built.resources.uses.favored_enemy, { left = 2, max = 2, recharge = "long" })
     t.eq(built.resources.uses.magic_initiate_versatile, { left = 1, max = 1, recharge = "long" })
@@ -93,7 +94,8 @@ H.test("Wren, Tamsin and Maren: Clerics with their species defenses and feat spe
         free_use = "magic_initiate_background" })
     t.eq(wren.spellcasting.by_spell.spare_the_dying.ability, "wis", "the better of class and feat")
     t.eq(wren.spellcasting.not_in_battle, { "create_or_destroy_water", "light", "mending", "thaumaturgy" })
-    t.eq(wren.sheet_features.in_battle, { "divine_order", "spellcasting" })
+    t.eq(wren.sheet_features.in_battle, { "damage_resistance", "darkvision", "divine_order", "hit_point_bonus", "spellcasting",
+        "stonecunning" })
 
     local tamsin = rules.combatant_from_sheet(sheets["hero-5"]).stats
     t.eq(tamsin.defenses.resistances, {})
@@ -420,4 +422,46 @@ H.test("each party hero takes full turns through the live turn loop (turns.tick)
     end
     for _, id in ipairs({ "hero-3", "hero-4", "hero-5", "hero-6" }) do t.ok(ended[id], id .. " ended a turn") end
     t.eq(refused, {})
+end)
+
+H.test("a sheet's species traits reach Stats.features when a module defines them", function()
+    local built = assert(rules.combatant_from_sheet(sheets["hero-4"]))
+    for _, id in ipairs({ "damage_resistance", "darkvision", "hit_point_bonus", "stonecunning" }) do
+        t.eq(built.stats.features[id], true, id)
+    end
+    t.eq(assert(rules.combatant_from_sheet(sheets["hero-3"])).stats.features.resourceful, true)
+end)
+
+H.test("a sheet's feature choices are the features' parameters", function()
+    local sheet = require("rules.util").copy(sheets["hero-4"])
+    sheet.class_features.primal_order = "Warden."
+    sheet.species_traits.draconic_ancestry = "Red dragon."
+    sheet.feature_choices = { primal_order = { order = "warden" }, draconic_ancestry = { ancestry = "red" } }
+    local built = assert(rules.combatant_from_sheet(sheet))
+    t.eq(built.stats.features.primal_order, { order = "warden" })
+    t.eq(built.stats.features.draconic_ancestry, { ancestry = "red" })
+    t.eq(built.stats.features.darkvision, true, "no choice: true")
+end)
+
+H.test("Pact Magic: a Warlock sheet's slots are a short-rest pool; a cast spends it at the pact level", function()
+    local warlock = require("rules.util").copy(sheets["hero-4"])
+    warlock.class = "Warlock"
+    local built = assert(rules.combatant_from_sheet(warlock))
+    t.eq(built.stats.spellcasting.pact, { count = 2, level = 1 })
+    t.eq(built.resources.slots, {})
+    t.eq(built.resources.uses.pact_magic, { left = 2, max = 2, recharge = "short" })
+    H.start({ heroes = { { sheet = warlock, col = 1, row = 1 } }, monsters = { monster("ogre", "ogre", 8, 1) } })
+    H.activate("hero-4")
+    H.rig({ { 15 }, { 2, 3, 4, 5 } })
+    local ok, events = cast("hero-4", { spell = "guiding_bolt", target = "ogre" })
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "spell_cast")[1].free_use, "pact_magic")
+    t.eq(H.view("hero-4").res.uses.pact_magic.left, 1)
+    local _, reason = cast("hero-4", { spell = "guiding_bolt", target = "ogre" })
+    t.ok(reason == "one_slot_per_turn" or reason == "no_action", tostring(reason))
+end)
+
+H.test("Pact Magic: a level 3 Warlock's pact slots are 2 of level 2", function()
+    t.eq(stats.pact_slots("warlock", 3), { count = 2, level = 2 })
+    t.eq(stats.pact_slots("wizard", 3), nil)
 end)

@@ -3,6 +3,7 @@
 
 local util = require("rules.util")
 local weapons = require("data.weapons")
+local training = require("data.training")
 local monsters = require("data.monsters")
 local heroes = require("data.heroes")
 
@@ -91,17 +92,36 @@ function M.monster(kind)
         defenses = defenses_of(source.defenses), traits = util.copy(source.traits or {}),
         bonus_actions = util.copy(source.bonus_actions or {}), multiattack = util.copy(source.multiattack),
         shield = source.gear and source.gear.shield or false,
-        attacks = {}, features = {},
+        -- Stat-block traits are features too (rules/features/monsters.lua): a trait the core reads
+        -- itself (Pack Tactics, Undead Fortitude, ...) has no feature definition, so it runs once.
+        attacks = {}, features = util.copy(source.traits or {}),
     }
     for _, attack in ipairs(source.attacks) do
         stats.attacks[#stats.attacks + 1] = monster_attack(attack, source.multiattack)
     end
     stats.attacks[#stats.attacks + 1] = M.unarmed_strike(stats.abilities, proficiency)
+    require("rules.features").build(stats)
     return stats
 end
 
--- The attack entry for a hero's weapon (Attack action, SRD pp. 89-91, 177).
-local function hero_weapon_attack(id, abilities, proficiency, masteries, shield)
+-- Whether a hero of `class` is proficient with weapon `id` (data/training.lua): its category, or
+-- its category with one of the listed properties.
+function M.weapon_proficient(class, id)
+    local weapon = weapons[id]
+    for _, entry in ipairs(training[class] or {}) do
+        if entry == weapon.category then return true end
+        if type(entry) == "table" and entry.category == weapon.category then
+            for _, property in ipairs(entry.properties) do
+                if weapon.properties[property] then return true end
+            end
+        end
+    end
+    return false
+end
+
+-- The attack entry for a hero's weapon (Attack action, SRD pp. 89-91, 177). The Proficiency Bonus
+-- is added only for a weapon the class is proficient with (Weapon Proficiency, p. 89).
+local function hero_weapon_attack(id, abilities, proficiency, masteries, shield, class)
     local weapon = assert(weapons[id], "unknown weapon " .. tostring(id))
     local props = weapon.properties
     local str, dex = util.modifier(abilities.str), util.modifier(abilities.dex)
@@ -119,10 +139,11 @@ local function hero_weapon_attack(id, abilities, proficiency, masteries, shield)
         melee = weapon.kind == "melee", ranged = weapon.kind == "ranged" or props.thrown or false,
         reach = weapon.kind == "melee" and (props.reach and 10 or 5) or nil,
         range = util.copy(weapon.range),
-        to_hit = mod + proficiency,
+        to_hit = mod + (M.weapon_proficient(class, id) and proficiency or 0),
         damage = { { dice = { dice[1], dice[2] }, bonus = mod + (weapon.flat_damage or 0), type = weapon.damage_type } },
         thrown = props.thrown or false, light = props.light or false, heavy = props.heavy or false,
         finesse = props.finesse or false, two_handed = props.two_handed or false, two_hands = two_hands,
+        loading = props.loading or false,
         ammunition = weapon.ammunition, natural = false,
         mastery = util.contains(masteries, id) and weapon.mastery or nil,
     }
@@ -165,7 +186,7 @@ function M.hero(class, build_id, level)
     for id in pairs(build.weapons or {}) do weapon_ids[#weapon_ids + 1] = id end
     table.sort(weapon_ids)
     for _, id in ipairs(weapon_ids) do
-        stats.attacks[#stats.attacks + 1] = hero_weapon_attack(id, abilities, proficiency, masteries, stats.shield)
+        stats.attacks[#stats.attacks + 1] = hero_weapon_attack(id, abilities, proficiency, masteries, stats.shield, class)
     end
     stats.attacks[#stats.attacks + 1] = M.unarmed_strike(abilities, proficiency)
 
@@ -191,8 +212,11 @@ function M.hero(class, build_id, level)
         stats.spellcasting = {
             ability = ability, modifier = mod, attack = mod + proficiency, dc = 8 + mod + proficiency,
             cantrips = util.copy(build.cantrips or {}), prepared = util.copy(build.prepared[level] or {}),
-            slots_max = util.copy(class_data.slots[level]),
+            slots_max = util.copy(class_data.slots and class_data.slots[level] or {}),
+            pact = M.pact_slots(class, level),
         }
+        -- Pact Magic slots are the `pact_magic` pool, not ordinary spell slots (p. 71).
+        if stats.spellcasting.pact then stats.spellcasting.slots_max = {} end
     end
     if class == "cleric" then
         f.channel_divinity = class_data.channel_divinity[level] > 0
@@ -210,6 +234,8 @@ end
 function M.starting_resources(stats, build, class_data, source)
     local features = require("rules.features")
     local out = { uses = features.starting_uses(stats, {}), slots = {}, ammunition = {}, thrown = {} }
+    local pact = stats.spellcasting and stats.spellcasting.pact
+    if pact then out.uses.pact_magic = features.use_record(pact.count, "short") end
     if stats.source == "monster" then
         for piece, count in pairs(source.ammunition or {}) do out.ammunition[piece] = count end
         for _, attack in ipairs(stats.attacks) do
@@ -229,6 +255,16 @@ function M.starting_resources(stats, build, class_data, source)
         for index, count in ipairs(stats.spellcasting.slots_max) do out.slots[index] = count end
     end
     return out
+end
+
+-- Pact Magic (Warlock, p. 71): { count, level } of a class's pact slots at `level`, or nil for a
+-- class without them (data/classes/<class>.lua `columns.pact_slots`, entries { count, level }).
+function M.pact_slots(class, level)
+    local ok, class_data = pcall(require, "data.classes." .. class)
+    local column = ok and type(class_data) == "table" and class_data.columns and class_data.columns.pact_slots
+    local entry = column and column[level]
+    if not entry then return nil end
+    return { count = entry[1], level = entry[2] }
 end
 
 function M.attack(stats, id)

@@ -484,3 +484,38 @@ H.test("a use that is not a record is an error naming the combatant, not zero us
     t.eq(ok, false)
     t.ok(tostring(err):find("Resources.uses.test_rally of hero must be a record", 1, true) ~= nil, tostring(err))
 end)
+
+H.test("a live reload of a feature file defines its features again without error", function()
+    features.load()
+    t.ok(features.get("second_wind") ~= nil, "loaded")
+    package.loaded["rules.features.fighter"] = nil
+    t.ok(pcall(require, "rules.features.fighter"), "the fighter file loads a second time")
+    t.ok(features.get("second_wind") ~= nil, "still defined")
+end)
+
+H.test("the same id from two files is an error naming both", function()
+    local chunk = load('require("rules.features").define("test_aim", {})', "@rules/features/elsewhere.lua", "t")
+    local ok, err = pcall(chunk)
+    t.eq(ok, false)
+    t.ok(tostring(err):find("defined twice", 1, true) ~= nil, tostring(err))
+    t.ok(tostring(err):find("elsewhere.lua", 1, true) ~= nil, tostring(err))
+end)
+
+features.define("test_trait", {
+    uses = function() return { max = 3, recharge = "long" } end,
+    build = function(stats) stats.trait_built = true end,
+})
+
+H.test("a monster's stat-block traits are its features: build runs and uses start full", function()
+    local monsters = require("data.monsters")
+    monsters.test_beast = require("rules.util").copy(monsters.bandit)
+    monsters.test_beast.traits = { test_trait = true }
+    local ok, err = pcall(function()
+        start({ { id = "hero", col = 5, row = 5 } }, { { id = "beast", kind = "test_beast", col = 15, row = 15 } })
+        t.eq(H.view("beast").stats.features.test_trait, true)
+        t.eq(H.view("beast").stats.trait_built, true)
+        t.eq(H.view("beast").res.uses.test_trait, { left = 3, max = 3, recharge = "long" })
+    end)
+    monsters.test_beast = nil
+    if not ok then error(err, 0) end
+end)

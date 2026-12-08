@@ -69,7 +69,8 @@ local function attack_entry(sheet_attack, masteries)
         melee = melee, ranged = ranged, reach = melee and (props.reach and 10 or 5) or nil, range = range,
         to_hit = sheet_attack.attack_bonus, damage = parts,
         thrown = kind == "melee_or_thrown", light = props.light or false, heavy = props.heavy or false,
-        finesse = props.finesse or false, two_handed = props.two_handed or false, natural = weapon == nil,
+        finesse = props.finesse or false, two_handed = props.two_handed or false, loading = props.loading or false,
+        natural = weapon == nil,
         mastery = (weapon and masteries[id]) and weapon.mastery or nil,
     }
     if kind == "melee_or_thrown" then entry.thrown_damage = util.copy(parts) end
@@ -88,7 +89,7 @@ local function casting_numbers(sheet, ability)
     return { ability = ability, modifier = modifier, attack = modifier + proficiency, dc = 8 + modifier + proficiency }
 end
 
-local function spellcasting_of(sheet)
+local function spellcasting_of(sheet, class_id)
     local casting = sheet.spellcasting
     if type(casting) ~= "table" then return nil end
     if not integer(sheet.ability_modifiers[casting.ability]) or not integer(casting.attack_bonus)
@@ -104,6 +105,11 @@ local function spellcasting_of(sheet)
         top = math.max(top, slot.level)
     end
     for level = 1, top do out.slots_max[level] = out.slots_max[level] or 0 end
+    -- Pact Magic (p. 71): the sheet's slots are the pact slots, spent from the `pact_magic` pool.
+    if stats_mod.pact_slots(class_id, sheet.level) and top > 0 then
+        out.pact = { count = out.slots_max[top], level = top }
+        out.slots_max = {}
+    end
     for _, entry in ipairs(casting.spells or {}) do
         if type(entry.id) ~= "string" then return nil, "sheet_spell" end
         local id = rules_id(entry.id)
@@ -212,14 +218,28 @@ function M.combatant(sheet)
     end
     stats.attacks[#stats.attacks + 1] = stats_mod.unarmed_strike(stats.abilities, stats.proficiency)
 
-    -- A sheet feature is in the battle when a feature module defines its id, or the core reads it
-    -- from the sheet's own numbers (heroes.sheet_features_read).
-    local feature_ids = {}
-    for id in pairs(sheet.class_features or {}) do feature_ids[#feature_ids + 1] = id end
+    -- A sheet's class feature or species trait is in the battle when a feature module defines its
+    -- id, or the core reads it from the sheet's own numbers (heroes.sheet_features_read). Its
+    -- parameters are the sheet's choice for it, `feature_choices[id]` (Wild Shape forms, a Primal
+    -- Order, a Draconic Ancestry, invocations: any value, given to the feature as `params`), else true.
+    local feature_ids, seen = {}, {}
+    for _, field in ipairs({ "class_features", "species_traits" }) do
+        for id in pairs(sheet[field] or {}) do
+            if not seen[id] then
+                seen[id] = true
+                feature_ids[#feature_ids + 1] = id
+            end
+        end
+    end
     table.sort(feature_ids)
+    local choices = type(sheet.feature_choices) == "table" and sheet.feature_choices or {}
     for _, id in ipairs(feature_ids) do
         local defined = features.get(id) ~= nil
-        if defined then stats.features[id] = true end
+        if defined then
+            local choice = choices[id]
+            if choice == nil then choice = true end
+            stats.features[id] = choice
+        end
         local list = (defined or heroes.sheet_features_read[id]) and stats.sheet_features.in_battle
             or stats.sheet_features.not_in_battle
         list[#list + 1] = id
@@ -230,7 +250,7 @@ function M.combatant(sheet)
     end
     if lowest < 20 then stats.features.critical_range = lowest end
 
-    local casting, reason = spellcasting_of(sheet)
+    local casting, reason = spellcasting_of(sheet, class_id)
     if reason then return nil, reason end
     stats.spellcasting = casting
 
@@ -243,6 +263,7 @@ function M.combatant(sheet)
             if integer(entry.current) then uses[entry.feature].left = entry.current end
         end
     end
+    if casting and casting.pact then uses.pact_magic = features.use_record(casting.pact.count, "short") end
     local slots = {}
     for level, count in ipairs(casting and casting.slots_max or {}) do slots[level] = count end
     return { stats = stats, hp = sheet.hit_points.maximum,

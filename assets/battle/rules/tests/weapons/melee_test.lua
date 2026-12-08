@@ -5,7 +5,6 @@
 -- builds live in), so each test states the weapons, ability scores and shield it needs.
 -- Hero: level 3, Proficiency Bonus +2, no subclass (no Champion crit range). Target: an Ogre
 -- (AC 11, 68 HP). Every die is rigged. Mastery effects are off unless a test is about them.
--- PENDING core: marks a rule the core does not have yet; see artifacts/tmp/battle-splat/requests-weapons-melee.md.
 local H = require("rules.tests.helper")
 local rules = require("rules")
 local attack = require("rules.attack")
@@ -83,12 +82,6 @@ local function dice_of(id, shield)
     return dice[1], dice[2]
 end
 
--- A pending test: the core lacks the rule. The body holds the assertions that will apply once it does;
--- it is not run until then (switch the call to body()).
-local function pending_core(what, body)
-    print("PENDING core: " .. what)
-end
-
 ---------------------------------------------------------------- every weapon
 
 H.test("every melee weapon hits for its dice plus STR and the Proficiency Bonus (pp. 89-91)", function()
@@ -134,12 +127,17 @@ H.test("a natural 1 always misses and a natural 20 always hits (p. 7)", function
 end)
 
 H.test("a weapon without Proficiency: no Proficiency Bonus on the attack (p. 89)", function()
-    pending_core("a weapon the hero is not proficient with adds no Proficiency Bonus (p. 89)", function()
-        start(register(carrying({ "greatsword" }, 1), 16, 14))
-        H.rig({ { 15 }, tops(2, 6) })
-        local result = swing("greatsword")
-        t.eq(result.bonus, 3, "STR only")
-    end)
+    -- A Wizard is proficient with Simple weapons only (data/training.lua), not a greatsword.
+    local build_id = register(carrying({ "greatsword", "mace" }, 1), 16, 14)
+    heroes.builds.wizard[build_id] = util.copy(heroes.builds.fighter[build_id])
+    heroes.builds.wizard[build_id].prepared = {}
+    H.start({ heroes = { { id = "hero", class = "wizard", col = 5, row = 5, build = build_id } },
+        monsters = { { id = "foe", kind = "ogre", col = 6, row = 5 } } })
+    H.activate("hero")
+    H.rig({ { 15 }, tops(2, 6) })
+    t.eq(swing("greatsword").bonus, 3, "STR only")
+    H.rig({ { 15 }, tops(1, 6) })
+    t.eq(swing("mace").bonus, 3 + PB, "a Simple weapon keeps the Proficiency Bonus")
 end)
 
 ---------------------------------------------------------------- Finesse
@@ -186,12 +184,10 @@ H.test("Versatile: the one-handed die with a shield in hand (p. 89)", function()
 end)
 
 H.test("Two-Handed: a Two-Handed weapon cannot be used with a shield (p. 90)", function()
-    pending_core("a Two-Handed melee weapon is refused with a shield in hand (p. 90)", function()
-        start(register(carrying({ "greatsword" }, 1), 16, 14, true))
-        local result, _, reason = swing("greatsword")
-        t.eq(result, nil, "refused")
-        t.ok(reason ~= nil, "with a reason")
-    end)
+    start(register(carrying({ "greatsword" }, 1), 16, 14, true))
+    local result, _, reason = swing("greatsword")
+    t.eq(result, nil, "refused")
+    t.eq(reason, "two_handed_shield")
 end)
 
 ---------------------------------------------------------------- Heavy

@@ -12,9 +12,11 @@
 --   size up and down.
 -- - Cone and Line are measured in straight lines from the origin, in 3D: a Cone's width at any
 --   point equals that point's distance from the origin; a Line covers its width around its axis.
--- - A Cube's origin lies on a face: the cube starts beside the origin and extends `size` away,
---   centred on it sideways (a corner block on a diagonal); its height is centred on the origin's
---   floor.
+-- - A Cube's origin lies on a face. Aimed (`toward`): the cube starts beside the origin and
+--   extends `size` away, centred on it sideways (a corner block on a diagonal), its height centred
+--   on the origin's floor. Placed at a point with no aim (Hypnotic Pattern, Slow): the origin is
+--   the centre of its bottom face, so the cube is centred on the origin's square and rises `size`
+--   from the floor (from half a square below it).
 -- A square is left out when every line from the origin to it is blocked: Total Cover between the
 -- origin and the square (host.grid.cover3d from a point 0.9 m above the origin's floor, the middle
 -- of a Medium figure, to the same height above the square's floor). A Cone's, Cube's or Line's
@@ -88,6 +90,12 @@ local function includes(shape, spec, origin, o, axis, p, col, row)
         if shape == "cylinder" then return up >= -2.5 and up <= (spec.height or size) end
         return math.abs(up) <= size + EPSILON
     end
+    if shape == "cube" and not axis then
+        local n = size // 5
+        local low_col, low_row = origin.col - (n - 1) // 2, origin.row - (n - 1) // 2
+        if col < low_col or col > low_col + n - 1 or row < low_row or row > low_row + n - 1 then return false end
+        return up >= -2.5 and up <= size
+    end
     if shape == "cube" then
         local n = size // 5
         local function span(u, start, width)
@@ -126,7 +134,7 @@ function M.template(ctx, spec)
     local origin = origin_of(ctx, spec)
     local o = origin_point(origin)
     local axis = nil
-    if shape == "cone" or shape == "line" or shape == "cube" then
+    if shape == "cone" or shape == "line" or (shape == "cube" and (spec.toward or not spec.origin)) then
         local toward = spec.toward
         if not toward then return nil, "no_direction" end
         if in_space(origin, toward.col, toward.row) then return nil, "no_direction" end
@@ -151,7 +159,7 @@ function M.template(ctx, spec)
         for col = math.max(0, origin.col - reach), math.min(cols - 1, origin.col + reach) do
             local own = in_space(origin, col, row)
             local keep = true
-            if own and (shape == "cone" or shape == "line" or shape == "cube" or shape == "emanation") then
+            if own and (shape == "cone" or shape == "line" or (shape == "cube" and axis) or shape == "emanation") then
                 keep = spec.include_origin == true
             end
             local p = keep and centre(ctx, col, row)

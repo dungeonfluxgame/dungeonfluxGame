@@ -34,13 +34,25 @@ for _, name in ipairs(M.HOOKS) do allowed[name] = true end
 for _, name in ipairs(M.META) do allowed[name] = true end
 
 local defs = {}
+local files = {} -- files[id] = the file that defined it
 local loaded = false
 
---- Define feature `id`. Defining one id twice is an error.
+-- The file of the function that called `define` (the battle runtime has no debug library: an
+-- error raised two levels up carries that file's chunk name and line).
+local function caller_file()
+    local _, where = pcall(error, "", 4)
+    return (tostring(where):match("^(.-):%d+:")) or "?"
+end
+
+--- Define feature `id`. The same file defining it again replaces it (a live reload of that file);
+--- another file defining the same id is an error.
 function M.define(id, def)
     assert(type(id) == "string" and id ~= "", "a feature needs a string id")
     assert(type(def) == "table", "feature " .. id .. " needs a definition table")
-    assert(defs[id] == nil, "feature " .. id .. " is defined twice")
+    local file = caller_file()
+    if defs[id] ~= nil and files[id] ~= file then
+        error("feature " .. id .. " is defined twice: in " .. files[id] .. " and in " .. file, 2)
+    end
     for key, value in pairs(def) do
         assert(allowed[key], "feature " .. id .. ": unknown field " .. tostring(key))
         if key ~= "name" and key ~= "page" then
@@ -48,6 +60,7 @@ function M.define(id, def)
         end
     end
     defs[id] = def
+    files[id] = file
 end
 
 --- Load the feature modules (once per runtime; a file not written yet is skipped).
