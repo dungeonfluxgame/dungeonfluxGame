@@ -2,6 +2,9 @@
 -- fights that turn on when the features land in rules.features (PENDING until then).
 local tactics = require("tactics")
 local H = require("tests.style_helper")
+local K = require("rules.tests.classes.kit")
+local RH = require("rules.tests.helper")
+t.grid{ cols = 12, rows = 9 }
 local T = {}
 
 function T.smites_after_a_critical_hit()
@@ -20,8 +23,62 @@ function T.lays_on_hands_on_a_dying_ally()
     t.eq(tactics.choose("p", actions, H.world(me, down, foe), {}).feature, "lay_on_hands")
 end
 
-function T.scenario_smite_on_a_crit_and_aura_of_protection()
-    print("PENDING paladin scenario: Divine Smite has spell data but no after-hit offer or effect code yet")
+local SMITER = { ability = "cha", attack_bonus = 6, save_dc = 14, slots = { { level = 1, count = 4 }, { level = 2, count = 2 } },
+    spells = { { id = "divine_smite", level = 1, prepared = true } } }
+
+local function paladin_turn(kind, roll)
+    K.start{ class = "paladin", level = 5, id = "hero", col = 2, row = 4, spellcasting = SMITER,
+        monsters = { { id = "g1", kind = kind, col = 3, row = 4 } } }
+    RH.activate("hero")
+    if roll == 20 then
+        -- a natural 20 on the first d20, then the lowest of every die: the goblin survives to be smitten
+        RH.constant(1)
+        local plain_roll, plain_request, plain_result, first, forced = host.roll, host.request_draw, host.draw_result, true, {}
+        host.roll = function(count, sides)
+            if first and sides == 20 then
+                first = false
+                return { 20 }
+            end
+            return plain_roll(count, sides)
+        end
+        host.request_draw = function(a, b, spec)
+            local id = plain_request(a, b, spec)
+            if first and spec.sides == 20 then
+                first = false
+                forced[id] = { 20 }
+            end
+            return id
+        end
+        host.draw_result = function(id) return forced[id] or plain_result(id) end
+    else
+        RH.constant(roll)
+    end
+    local events = H.run_turn("hero")
+    RH.restore()
+    return events
+end
+
+local function smited(events)
+    for _, e in ipairs(H.named(events, "spell_cast")) do
+        if e.payload.spell == "divine_smite" then return true end
+    end
+    return false
+end
+
+function T.seeded_paladin_smites_on_a_critical_hit()
+    local events = paladin_turn("goblin", 20)
+    t.ok(H.named(events, "attack_roll")[1] ~= nil, "no attack")
+    t.ok(smited(events), "no Divine Smite on a critical hit")
+end
+
+function T.seeded_paladin_smites_a_dangerous_foe()
+    t.ok(smited(paladin_turn("ogre", 18)), "no Divine Smite on an ogre")
+end
+
+function T.seeded_paladin_saves_slots_on_trash()
+    local events = paladin_turn("goblin", 15)
+    t.ok(#H.named(events, "attack_roll") >= 1, "the paladin did not attack")
+    t.ok(not smited(events), "smote a goblin")
 end
 
 return T

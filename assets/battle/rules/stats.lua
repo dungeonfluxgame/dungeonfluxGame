@@ -130,13 +130,14 @@ function M.monster(kind)
         source = "monster", ref = kind, name = source.name, page = source.page,
         size = source.size, creature_type = source.creature_type, cr = source.cr, xp = source.xp,
         proficiency = proficiency, ac = source.ac, base_ac = source.ac, speed = source.speed, climb = source.climb,
+        fly = source.fly, swim = source.swim, burrow = source.burrow, hover = source.hover or nil,
         initiative = source.initiative, abilities = util.copy(source.abilities), saves = util.copy(source.saves),
         skills = util.copy(source.skills or {}), skill_proficiencies = listed_skills,
         senses = util.copy(source.senses or {}),
         defenses = defenses_of(source.defenses), traits = util.copy(source.traits or {}),
         bonus_actions = util.copy(source.bonus_actions or {}), multiattack = util.copy(source.multiattack),
         shield = source.gear and source.gear.shield or false,
-        armored = source.gear and source.gear.armor or false,
+        armor = source.gear and source.gear.armor or false,
         -- Stat-block traits and reactions are features too (rules/features/monsters.lua): a trait the
         -- core reads itself (Pack Tactics, Undead Fortitude, ...) has no feature definition, so it
         -- runs once.
@@ -287,7 +288,7 @@ function M.hero(class, build_id, level)
         initiative = util.modifier(abilities.dex), abilities = abilities, saves = saves, skills = skills,
         skill_proficiencies = util.copy(build.skills or {}), bonus_actions = {},
         senses = { darkvision = lineage.darkvision or species.darkvision }, shield = build.shield or false,
-        armored = build.armored or false,
+        armor = build.armor or false,
         defenses = defenses_of({ resistances = resistances }),
         save_advantage_against = util.copy(species.save_advantage_against or {}),
         traits = {}, attacks = {}, masteries = util.copy(masteries), features = {},

@@ -410,6 +410,20 @@ function M.monster_action(ctx, view, action) return require("rules.monster_actio
 function M.spiritual_weapon(ctx, view, action) return spells.spiritual_weapon(ctx, view, action) end
 function M.move_mark(ctx, view, action) return spells.move_mark(ctx, view, action) end
 
+-- Detach a creature attached to you or to a creature within 5 ft (an action).
+function M.detach(ctx, view, action)
+    local other = type(action.target) == "string" and state.get(ctx, action.target)
+    local attached = other and attack.attachment(other)
+    local held = attached and state.get(ctx, attached.target)
+    if not held then return false, "not_attached" end
+    if held.id ~= view.id and grid.distance(view, held) > 5 then return false, "out_of_reach" end
+    if not has(view, "action") then return false, "no_action" end
+    view.res.action = view.res.action - 1
+    state.put(view, "res")
+    attack.detach(ctx, other, "pulled_off", view.id)
+    return true
+end
+
 -- What an Incapacitated creature may still do (p. 183): move.
 M.WHILE_INCAPACITATED = { move = true, stand = true, drop_prone = true }
 
@@ -418,7 +432,7 @@ M.HANDLERS = {
     disengage = M.disengage, dodge = M.dodge, help = M.help, stabilize = M.stabilize, medicine = M.stabilize,
     wake = M.wake, hide = M.hide, search = M.search, ready = M.ready, feature = M.feature,
     stand = M.stand, drop_prone = M.drop_prone, cast = M.cast, monster_action = M.monster_action,
-    spiritual_weapon = M.spiritual_weapon, move_mark = M.move_mark,
+    spiritual_weapon = M.spiritual_weapon, move_mark = M.move_mark, detach = M.detach,
 }
 
 ---------------------------------------------------------------- legal actions
@@ -538,6 +552,14 @@ function M.legal(ctx, view)
             end
         end
         if view.conditions.grappled then out[#out + 1] = { kind = "escape" } end
+        -- Detach an attached creature from yourself or from a creature within 5 ft (Stirge, p. 329).
+        for _, other in ipairs(everyone) do
+            local attached = attack.attachment(other)
+            local held = attached and state.get(ctx, attached.target)
+            if held and (held.id == view.id or grid.distance(view, held) <= 5) then
+                out[#out + 1] = { kind = "detach", target = other.id }
+            end
+        end
     end
     features.offers(ctx, view, out)
     require("rules.monster_actions").offers(ctx, view, out)

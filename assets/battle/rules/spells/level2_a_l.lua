@@ -274,8 +274,8 @@ M.flame_blade = {
 
 -- Flaming Sphere (p. 132): a 5-ft-radius sphere placed within 60 ft, kept as a zone on the caster.
 -- A creature ending its turn within 5 ft of the sphere saves (Dexterity, half on a success); its
--- Bonus Action moves it up to 30 ft. The zone covers the squares within 10 ft of the centre, which is
--- the 5 ft from the sphere's surface. Stopping at (and striking) a creature is not modelled yet.
+-- Bonus Action moves it up to 30 ft and stops at the first creature's space, which saves at once. The
+-- sphere fills its own square; the zone covers the squares within 5 ft of it.
 M.flaming_sphere = {
     target = "point",
     plan = function(ctx, caster, spell, _, action)
@@ -290,13 +290,13 @@ M.flaming_sphere = {
     resolve = function(ctx, caster, spell, slot, plan)
         local spells = require("rules.spells")
         -- zones.create reads the area and the duration from the spell it is given: the sphere's
-        -- reach for its turn-end check (10 ft from the centre), with the data's concentration and duration.
+        -- reach for its turn-end check (5 ft from the sphere), with the data's concentration and duration.
         local reach = { id = spell.id, concentration = spell.concentration, duration_rounds = spell.duration_rounds,
-            area = { shape = "sphere", size = 10, origin = "point" } }
-        plan.area = area.template(ctx, { shape = "sphere", size = 10, origin = plan.point })
+            area = { shape = "sphere", size = 5, origin = "point" } }
+        plan.area = area.template(ctx, { shape = "sphere", size = 5, origin = plan.point })
         require("rules.zones").create(ctx, caster, reach, slot, plan, {
             triggers = { turn_end = true }, parts = spells.damage_parts(caster, spell, slot), save = spell.save,
-            move = { cost = "bonus_action", ft = 30 } })
+            move = { cost = "bonus_action", ft = 30, ram = true } })
     end,
 }
 

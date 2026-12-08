@@ -20,6 +20,7 @@ return {
     hunters_prey_options = { "colossus_slayer", "horde_breaker" },
     defensive_tactics_options = { "escape_the_horde", "multiattack_defense" },
     colossus_slayer_dice = { 1, 8 },
+    foe_slayer_dice = { 1, 10 },
     roving_ft = 10,
     feral_senses_blindsight_ft = 30,
     superior_hunters_prey_ft = 30,

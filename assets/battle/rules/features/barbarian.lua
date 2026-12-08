@@ -11,11 +11,9 @@
 -- a Long Rest). Relentless Rage's massive-damage test uses the whole damage (temporary Hit Points
 -- are not subtracted yet).
 --
--- PENDING, see artifacts/tmp/battle-splat/requests-barbarian.md: heavy armour (R1, Rage entry and
--- end, Fast Movement), no spellcasting while raging (R2), Brutal Strike and its effects (R3),
--- Retaliation (R4), Instinctive Pounce (R5), Primal Knowledge and Strength checks (R6), Mindless
--- Rage immunity (R7), the temporary Hit Points in Relentless Rage (R8). Those features are defined
--- with their names so the sheet shows them, and they have no effect yet.
+-- PENDING, see artifacts/tmp/battle-splat/requests-barbarian.md: Retaliation (R4), the approach
+-- move of Forceful Blow and the Opportunity Attack part of Staggering Blow (R3), and Relentless
+-- Rage's remaining-HP test (R8).
 --
 -- Not defined here: Extra Attack (fighter.lua, granted by id); Weapon Mastery (the core reads the
 -- sheet's masteries); Ability Score Improvement (the feats).
@@ -25,6 +23,7 @@ local state = require("rules.state")
 local util = require("rules.util")
 local conditions = require("rules.conditions")
 local concentration = require("rules.concentration")
+local movement = require("rules.movement")
 local saves = require("rules.saves")
 local grid = require("rules.grid")
 local barbarian = require("data.classes.barbarian")
@@ -36,9 +35,8 @@ end
 
 local function column(stats, name) return barbarian.columns[name][stats.level] end
 
--- Heavy armour (p. 28): the sheet's worn armour is not in Stats yet (request R1); until the core
--- sets Stats.heavy_armor from the sheet, no armour counts as heavy.
-local function heavy_armor(view) return view.stats.heavy_armor == true end
+-- Heavy armour (p. 28, p. 29, p. 30): the worn armour category from the sheet (Stats.armor).
+local function heavy_armor(view) return view.stats.armor == "heavy" end
 
 local function raging(view) return conditions.has(view, "raging") end
 
@@ -112,7 +110,15 @@ features.define("rage", {
         if not features.has(view, "persistent_rage") then ends = conditions.next_turn(view, "turn_end") end
         conditions.add(rules_ctx, view, "raging", { source = view.id, ends = ends })
         state.emit(rules_ctx, "rage", { who = view.id, uses_left = features.left(view, "rage"), persistent = ends == nil })
+        -- Instinctive Pounce (p. 29): as part of this Bonus Action, move up to half Speed; it provokes.
+        if features.has(view, "instinctive_pounce") then
+            movement.grant_free_move(rules_ctx, view, "instinctive_pounce", { provokes = true })
+        end
         return true
+    end,
+    -- No spellcasting while raging (p. 28): a cast by the Barbarian is refused.
+    cast_options = function(ctx, me)
+        if ctx.caster.id == me.id and raging(me) then ctx.refuse = ctx.refuse or "raging" end
     end,
     turn_start = function(view, _, rules_ctx) end_rage_if_unfit(rules_ctx, view) end,
     attack_roll = function(ctx, me, _, rules_ctx)
@@ -214,14 +220,126 @@ features.define("feral_instinct", {
     end,
 })
 
--- PENDING (R5): Instinctive Pounce (p. 29) moves half Speed as part of the Rage Bonus Action,
--- provoking Opportunity Attacks as normal, which the free movement of the core does not.
+-- Instinctive Pounce (p. 29): its movement is granted by the Rage entry above (grant_free_move
+-- with provokes).
 features.define("instinctive_pounce", { name = "Instinctive Pounce", page = 29 })
 
--- PENDING (R3): Brutal Strike (p. 29) and Improved Brutal Strike (p. 30): the attack option and
--- the forgone Advantage need the core's attack options.
-features.define("brutal_strike", { name = "Brutal Strike", page = 29 })
+-- Brutal Strike (p. 29), Improved Brutal Strike (p. 30): with Reckless Attack on, one Strength
+-- attack roll forgoes its Advantage (not with Disadvantage). On a hit: 1d10 of the weapon's type
+-- and one effect; from level 17 (the column's 2), 2d10 and two different effects. The choice is
+-- the attack option `action.brutal_strike` (a list of effect ids), once per turn.
+local function brutal_choice(view, chosen)
+    local turn = view.res.turn or {}
+    if turn.brutal_used or not conditions.has(view, "reckless") then return nil, "brutal_strike_unavailable" end
+    if #chosen > column(view.stats, "brutal_strike_dice") then return nil, "too_many_brutal_strike_effects" end
+    local seen = {}
+    for _, id in ipairs(chosen) do
+        local level = barbarian.brutal_strike_effects[id]
+        if not level or view.stats.level < level or seen[id] then return nil, "brutal_strike_effect" end
+        seen[id] = true
+    end
+    return chosen
+end
+
+-- The effects, run after the hit's damage (p. 29-30). Each lasts until the start of the
+-- Barbarian's next turn; a target has only the most recent one of each.
+local BRUTAL_EFFECTS = {
+    forceful_blow = function(ctx, me, target)
+        movement.push(ctx, me, target, barbarian.forceful_blow_ft)
+        state.emit(ctx, "brutal_strike_effect", { who = me.id, target = target.id, effect = "forceful_blow" })
+    end,
+    hamstring_blow = function(ctx, me, target)
+        conditions.remove(ctx, target, "hamstrung", "replaced")
+        conditions.add(ctx, target, "hamstrung", { source = me.id, ends = conditions.next_turn(me, "turn_start") })
+        state.emit(ctx, "brutal_strike_effect", { who = me.id, target = target.id, effect = "hamstring_blow" })
+    end,
+    staggering_blow = function(ctx, me, target)
+        conditions.remove(ctx, target, "staggered", "replaced")
+        conditions.add(ctx, target, "staggered", { source = me.id, ends = conditions.next_turn(me, "turn_start") })
+        state.emit(ctx, "brutal_strike_effect", { who = me.id, target = target.id, effect = "staggering_blow" })
+    end,
+    sundering_blow = function(ctx, me, target)
+        conditions.remove(ctx, target, "sundered", "replaced")
+        conditions.add(ctx, target, "sundered", { source = me.id, ends = conditions.next_turn(me, "turn_start") })
+        state.emit(ctx, "brutal_strike_effect", { who = me.id, target = target.id, effect = "sundering_blow" })
+    end,
+}
+
+features.define("brutal_strike", {
+    name = "Brutal Strike", page = 29,
+    attack_roll = function(ctx, me, _, rules_ctx)
+        if ctx.attacker.id ~= me.id or not ctx.entry or ctx.entry.ability ~= "str" then return end
+        local chosen = ctx.options and ctx.options.action and ctx.options.action.brutal_strike
+        if not chosen or #chosen == 0 then return end
+        if #ctx.disadvantage > 0 then
+            state.emit(rules_ctx, "brutal_strike_refused", { who = me.id, reason = "disadvantage" })
+            return
+        end
+        local effects, reason = brutal_choice(me, chosen)
+        if not effects then
+            state.emit(rules_ctx, "brutal_strike_refused", { who = me.id, reason = reason })
+            return
+        end
+        ctx.forgo_advantage = true
+        local turn = me.res.turn or {}
+        turn.brutal_used = true
+        turn.brutal_pending = effects
+        me.res.turn = turn
+        state.put(me, "res")
+    end,
+    attack_hit = function(ctx, me, _, rules_ctx)
+        if ctx.attacker.id ~= me.id then return end
+        local turn = me.res.turn or {}
+        local effects = turn.brutal_pending
+        if not effects then return end
+        turn.brutal_pending = nil
+        me.res.turn = turn
+        state.put(me, "res")
+        if not ctx.hit then return end
+        ctx.extra_damage[#ctx.extra_damage + 1] = { dice = { column(me.stats, "brutal_strike_dice"), 10 }, bonus = 0,
+            type = ctx.entry.damage_type }
+        local target = ctx.target
+        ctx.after_damage[#ctx.after_damage + 1] = function()
+            if target.conditions.dead then return end
+            for _, id in ipairs(effects) do BRUTAL_EFFECTS[id](rules_ctx, me, target) end
+        end
+    end,
+})
 features.define("improved_brutal_strike", { name = "Improved Brutal Strike", page = 30 })
+
+-- Brutal Strike statuses (p. 29-30), carried by the target while they last.
+features.define("hamstrung", {
+    name = "Hamstring Blow", page = 29, status = true,
+    speed = function(me, ctx) ctx.speed = ctx.speed - barbarian.hamstring_blow_ft end,
+})
+
+-- Staggering Blow (p. 30): Disadvantage on the next saving throw the target makes.
+-- PENDING (R3): it can't make Opportunity Attacks until the start of the Barbarian's next turn.
+features.define("staggered", {
+    name = "Staggering Blow", page = 30, status = true,
+    save_roll = function(ctx, me, entry)
+        local instance = entry.instances[1]
+        if ctx.saver.id == me.id and instance and not instance.saved then
+            ctx.disadvantage[#ctx.disadvantage + 1] = "staggering_blow"
+        end
+    end,
+    save_result = function(ctx, me, entry)
+        local instance = entry.instances[1]
+        if ctx.saver.id ~= me.id or not instance or instance.saved then return end
+        instance.saved = true
+        state.put(me, "conditions")
+    end,
+})
+
+-- Sundering Blow (p. 30): the next attack roll by another creature against the target gains +5.
+features.define("sundered", {
+    name = "Sundering Blow", page = 30, status = true,
+    attack_roll = function(ctx, me, _, rules_ctx)
+        if ctx.target.id ~= me.id or ctx.attacker.id == me.id then return end
+        ctx.bonus = ctx.bonus + barbarian.sundering_blow_bonus
+        conditions.remove(rules_ctx, me, "sundered", "used")
+    end,
+})
 
 -- Relentless Rage (p. 30): at 0 Hit Points while raging, and not dying outright, a DC 10
 -- Constitution save (+5 for each use after the first) keeps the Barbarian up at twice its level.
@@ -270,6 +388,15 @@ features.define("indomitable_might", {
         ctx.changed_by = me.id
         state.emit(rules_ctx, "indomitable_might", { who = me.id, total = ctx.total, strength = score, dc = ctx.dc })
     end,
+    -- The same for a Strength check with a DC (the total moves; the success follows it).
+    check_result = function(ctx, me, _, rules_ctx)
+        if ctx.checker.id ~= me.id or ctx.ability ~= "str" or ctx.dc == nil or ctx.success or ctx.total == nil then return end
+        local score = me.stats.abilities.str
+        if ctx.total >= score or ctx.dc > score then return end
+        ctx.total = score
+        ctx.notes[#ctx.notes + 1] = "indomitable_might"
+        state.emit(rules_ctx, "indomitable_might", { who = me.id, check = true, strength = score, dc = ctx.dc })
+    end,
 })
 
 -- In the sheet's numbers (p. 30): Primal Champion raises Strength and Constitution by 4 (to 25);
@@ -277,8 +404,17 @@ features.define("indomitable_might", {
 features.define("primal_champion", { name = "Primal Champion", page = 30 })
 features.define("epic_boon", { name = "Epic Boon", page = 30 })
 
--- PENDING (R6): Primal Knowledge (p. 29) lets a check of five skills use Strength while raging.
-features.define("primal_knowledge", { name = "Primal Knowledge", page = 29 })
+-- Primal Knowledge (p. 29): while raging, a check of one of five skills may use Strength. Disclosed
+-- policy: Strength is used when its modifier is the higher (the player's choice is not modelled).
+features.define("primal_knowledge", {
+    name = "Primal Knowledge", page = 29,
+    check_roll = function(ctx, me)
+        if ctx.checker.id ~= me.id or not ctx.skill or not raging(me) then return end
+        if not util.contains(barbarian.primal_knowledge_skills, ctx.skill) then return end
+        if util.modifier(me.stats.abilities.str) <= util.modifier(me.stats.abilities[ctx.ability]) then return end
+        ctx.ability = "str"
+    end,
+})
 
 -- Frenzy (Berserker 3, p. 30): with Reckless Attack while raging, the first target hit by a
 -- Strength attack takes extra damage: d6s equal to the Rage Damage bonus.
@@ -298,9 +434,15 @@ features.define("frenzy", {
     end,
 })
 
--- Mindless Rage (Berserker 6, p. 30): entering the Rage ends Charmed and Frightened (in rage apply).
--- PENDING (R7): the immunity to both while raging.
-features.define("mindless_rage", { name = "Mindless Rage", page = 30 })
+-- Mindless Rage (Berserker 6, p. 30): entering the Rage ends Charmed and Frightened (in rage apply),
+-- and the Rage gives Immunity to both while it lasts.
+features.define("mindless_rage", {
+    name = "Mindless Rage", page = 30,
+    condition_immunity = function(ctx, me)
+        if ctx.target.id ~= me.id or not raging(me) then return end
+        if ctx.condition == "charmed" or ctx.condition == "frightened" then ctx.immune = true end
+    end,
+})
 
 -- PENDING (R4): Retaliation (p. 30) is a Reaction to damage taken, which the core cannot pause yet.
 features.define("retaliation", { name = "Retaliation", page = 30 })

@@ -23,6 +23,8 @@ function M.check(ctx, attacker, entry, target, mode, at)
     if target.id == attacker.id or not hostile(attacker, target) then return false, "invalid_target" end
     if target.conditions.dead then return false, "target_dead" end
     if conditions.from(attacker, "charmed", target.id) then return false, "charmed" end
+    local attached = M.attachment(attacker)
+    if attached and attached.attack == entry.id then return false, "attached" end
     -- Two-Handed (p. 89): a hero's weapon needs both hands, so not with a shield in one. A stat
     -- block's actions are used as written (a Hobgoblin's Longbow with its Shield in its AC).
     if entry.two_handed and attacker.stats.shield and attacker.stats.source == "hero" then
@@ -58,6 +60,33 @@ end
 
 local function add(list, reason) list[#list + 1] = reason end
 
+--- The status marks that change an attack from `attacker` at `target`: an iterator of (status name,
+--- instance) for the attacker's `attacks_made` and the target's `attacks_against` instances.
+function M.marks(attacker, target)
+    local found = {}
+    local function scan(view, field, other)
+        local names = {}
+        for name in pairs(view.conditions or {}) do names[#names + 1] = name end
+        table.sort(names)
+        for _, name in ipairs(names) do
+            local status = view.conditions[name]
+            for _, instance in ipairs(type(status) == "table" and status.instances or {}) do
+                if instance[field] and (field ~= "attacks_against" or not instance.against_by or instance.against_by == other.id) then
+                    found[#found + 1] = { name, instance, view }
+                end
+            end
+        end
+    end
+    scan(attacker, "attacks_made", target)
+    scan(target, "attacks_against", attacker)
+    local index = 0
+    return function()
+        index = index + 1
+        local item = found[index]
+        if item then return item[1], item[2], item[3] end
+    end
+end
+
 -- Sources of Advantage and Disadvantage on an attack roll (they cancel, p. 8). No marks consumed.
 -- spec: { mode, range = {normal, long}, heavy_ability, spell, distance (from a Spiritual Weapon) }
 function M.reasons(ctx, attacker, target, spec)
@@ -81,6 +110,17 @@ function M.reasons(ctx, attacker, target, spec)
         add(disadvantage, "grappled")
     end
     if attacker.conditions.sapped then add(disadvantage, "sapped") end
+    -- Status fields (rules/features/HOOKS.md): `attacks_made` on the attacker, `attacks_against` on
+    -- the target (only the `against_by` creature's attacks when set), `disadvantage_ability` when the
+    -- attack uses that ability.
+    for name, instance in M.marks(attacker, target) do
+        local list = (instance.attacks_made or instance.attacks_against) == "advantage" and advantage or disadvantage
+        add(list, name)
+    end
+    local ability = spec.entry and spec.entry.ability
+    for _, instance in ipairs(conditions.instances_with(attacker, "disadvantage_ability")) do
+        if ability and instance.disadvantage_ability == ability then add(disadvantage, "disadvantage_" .. ability) end
+    end
     -- Conditions on the target.
     for _, name in ipairs(conditions.NAMES) do
         if target.conditions[name] and data_conditions[name].attacks_against == "advantage" then add(advantage, name) end
@@ -141,12 +181,13 @@ function M.armor_class(target, cover)
     local ac = stats.ac
     for _, instance in ipairs(conditions.instances_with(target, "base_ac")) do
         local formula = instance.base_ac
-        if not (formula.unarmored and stats.armored) then
+        if not (formula.unarmored and stats.armor) then
             local by_formula = formula.base + (formula.ability and util.modifier(stats.abilities[formula.ability]) or 0)
                 + (stats.shield and 2 or 0)
             if by_formula > ac then ac = by_formula end
         end
     end
+    for _, instance in ipairs(conditions.instances_with(target, "ac_penalty")) do ac = ac - instance.ac_penalty end
     for _, instance in ipairs(conditions.instances_with(target, "ac_floor")) do
         if instance.ac_floor > ac then ac = instance.ac_floor end
     end
@@ -158,6 +199,10 @@ end
 
 local function consume_marks(ctx, attacker, target, advantage)
     conditions.remove(ctx, attacker, "sapped", "used")
+    -- A mark with `once = true` is spent by the attack roll it changed.
+    for name, instance, holder in M.marks(attacker, target) do
+        if instance.once then conditions.remove(ctx, holder, name, "used", function(i) return i == instance end) end
+    end
     conditions.remove(ctx, target, "vexed", "used", function(i) return i.source == attacker.id end)
     if util.contains(advantage, "help") then
         conditions.remove(ctx, target, "helped", "used", function(i)
@@ -190,7 +235,12 @@ function M.roll(ctx, attacker, target, spec, info)
     local before = features.run("attack_roll", ctx, { attacker = attacker, target = target, mode = spec.mode,
         spell = spec.spell, entry = spec.entry, options = spec.options, distance = info.distance, cover = info.cover,
         advantage = advantage, disadvantage = disadvantage, bonus = 0, crit_range = spec.crit_range or 20,
-        notes = {} }, { attacker, target }, { attacker, target })
+        notes = {}, forgo_advantage = false }, { attacker, target }, { attacker, target })
+    -- A feature may give up the roll's Advantage for its effect (Brutal Strike, p. 29).
+    if before.forgo_advantage and #advantage > 0 then
+        for index = #advantage, 1, -1 do advantage[index] = nil end
+        before.notes[#before.notes + 1] = "forgo_advantage"
+    end
     local roll = dice.d20(attacker, "attack", #advantage > 0, #disadvantage > 0)
     consume_marks(ctx, attacker, target, advantage)
     local bless = 0
@@ -256,9 +306,11 @@ function M.push(ctx, from, target, feet)
     return require("rules.movement").push(ctx, from, target, feet)
 end
 
-local function weapon_parts(attacker, entry, opts, roll_mode)
+local function weapon_parts(attacker, entry, opts, roll_mode, target)
     local source = entry.damage
     if opts.mode == "ranged" and entry.thrown_damage then source = entry.thrown_damage end
+    -- A stat block's damage against a Bloodied target (half its Hit Points or fewer: Blood Hawk).
+    if entry.bloodied_damage and target and target.health.hp <= target.health.max // 2 then source = entry.bloodied_damage end
     local parts = {}
     for index, part in ipairs(source) do
         if part.requires == nil or (part.requires == "advantage" and roll_mode == "advantage") then
@@ -272,6 +324,56 @@ local function weapon_parts(attacker, entry, opts, roll_mode)
         end
     end
     return parts
+end
+
+---------------------------------------------------------------- attach riders
+
+--- The attachment `view` holds (its `attached` status instance: { target, attack, drain, covers }),
+--- or nil.
+function M.attachment(view)
+    local entry = view.conditions.attached
+    return entry and entry.instances[1] or nil
+end
+
+--- A creature attaches to `target` (Stirge Proboscis p. 329, Darkmantle Crush): while attached it
+--- can't use that attack again, the target takes `drain` damage at the start of each of the
+--- attacher's turns, and the target has the `covers` condition (Blinded). It detaches by spending
+--- 5 ft of its movement (rules/movement.lua), when the target or a creature within 5 ft of it
+--- takes the `detach` action, or when either dies. Altitude and carried movement are not modelled:
+--- the attacher keeps its square.
+function M.attach(ctx, attacker, target, rider, attack_id)
+    conditions.add(ctx, attacker, "attached", { source = attacker.id, target = target.id, attack = attack_id,
+        drain = rider.drain, covers = rider.covers, quiet = true })
+    if rider.covers then conditions.add(ctx, target, rider.covers, { source = attacker.id, attached = true }) end
+    state.emit(ctx, "attached", { who = attacker.id, target = target.id, attack = attack_id, covers = rider.covers })
+end
+
+--- End `attacher`'s attachment. Returns true when it was attached.
+function M.detach(ctx, attacker, reason, by)
+    local attached = M.attachment(attacker)
+    if not attached then return false end
+    conditions.remove(ctx, attacker, "attached", reason)
+    local target = state.get(ctx, attached.target)
+    if target and attached.covers then
+        conditions.remove(ctx, target, attached.covers, "detached", function(i) return i.attached and i.source == attacker.id end)
+    end
+    state.emit(ctx, "detached", { who = attacker.id, target = attached.target, reason = reason, by = by })
+    return true
+end
+
+--- At the start of the attacher's turn: the attached target takes the drain, or the attachment
+--- ends when the target is gone.
+function M.attached_turn_start(ctx, view)
+    local attached = M.attachment(view)
+    if not attached then return end
+    local target = state.get(ctx, attached.target)
+    if not target or target.conditions.dead then
+        M.detach(ctx, view, "target_gone")
+        return
+    end
+    if attached.drain then
+        damage.roll_and_apply(ctx, view, target, { util.copy(attached.drain) }, { source = view.id, cause = "attach_drain" })
+    end
 end
 
 -- How long a condition rider lasts (monster data, rules/features/HOOKS.md "Riders"): the instance
@@ -295,22 +397,44 @@ local function rider_duration(attacker, target, rider, save)
     return out
 end
 
--- Whether a save rider applies to the target's creature type (Darkmantle: not Undead; Wererat: Humanoid only).
+-- Whether a save rider applies to the target's creature type or species (Darkmantle: not Undead;
+-- Wererat: Humanoid only; Ghoul Claw: not an Elf).
 local function rider_fits_type(rider, target)
     local creature_type = target.stats.creature_type
     if rider.not_creature_type and creature_type == rider.not_creature_type then return false end
+    if rider.not_species and target.stats.species == rider.not_species then return false end
     if rider.humanoid_only and creature_type ~= "humanoid" then return false end
     return true
 end
+
+-- Rider kinds that give the target a status of the same name carrying these core fields (the
+-- status's duration comes from the rider's `ends`, `rounds` or `minutes`).
+local STATUS_RIDERS = {
+    no_reactions = function() return { no_reactions = true } end,
+    speed_halved = function() return { speed_halved = true } end,
+    speed_zero = function() return { speed_zero = true } end,
+    speed_reduced = function(rider) return { speed_penalty = rider.feet } end,
+    one_action_or_bonus_action = function() return { one_thing = { "action", "bonus_action" } } end,
+    one_action_or_move = function() return { one_thing = { "action", "movement_ft" } } end,
+    no_bonus_action_or_reaction = function() return { no_bonus_action = true, no_reactions = true } end,
+    ac_penalty = function(rider) return { ac_penalty = rider.amount } end,
+    concentration_disadvantage = function() return { concentration_disadvantage = true } end,
+    strength_tests_disadvantage = function() return { disadvantage_ability = "str" } end,
+    damage_reduction = function(rider) return { damage_penalty = rider.dice } end,
+    disadvantage_next_attack = function() return { attacks_made = "disadvantage", once = true } end,
+    grant_advantage = function() return { attacks_against = "advantage", once = true } end,
+}
 
 -- Apply an attack's riders to the target it hit (or that failed its save). Rider kinds:
 -- `condition` (`max_size`, duration fields above), `save` ({ ability, dc, fail = riders,
 -- fail_by = n with fail_by_riders replacing `fail` when the save misses by n or more,
 -- repeat_save = { ability, dc, fail = riders }: at the end of the target's next turn it saves
 -- again, ending the effect on a success, taking `fail` on a failure}) and `reduce_max_hp` (by the
--- damage `dealt`). Any other kind is reported as `rider_not_modelled`. `save` is the save that
--- applied these riders, for `ends = "repeat_save"`; `extra` fields go on each condition instance.
-function M.apply_riders(ctx, attacker, target, riders, dealt, save, cause, extra)
+-- damage `dealt`), `attach` (`drain`, `covers`, `max_size`, `needs = "advantage"`: M.attach) and
+-- `bloodied` handled by the damage (`bloodied_damage` on the attack). Any other kind is reported as
+-- `rider_not_modelled`. `save` is the save that applied these riders, for `ends = "repeat_save"`;
+-- `extra` fields go on each condition instance; `roll_mode` is the attack roll's.
+function M.apply_riders(ctx, attacker, target, riders, dealt, save, cause, extra, roll_mode)
     for _, rider in ipairs(riders or {}) do
         if target.conditions.dead then return end
         if rider.kind == "condition" then
@@ -333,9 +457,26 @@ function M.apply_riders(ctx, attacker, target, riders, dealt, save, cause, extra
                     if rider.fail_by and missed_by >= rider.fail_by then follow = rider.fail_by_riders end
                     local again = rider.repeat_save
                         and { repeat_save = rider.repeat_save, repeat_turn = (target.res.turn_count or 0) + 1 } or nil
-                    M.apply_riders(ctx, attacker, target, follow, dealt, rider, cause, again)
+                    M.apply_riders(ctx, attacker, target, follow, dealt, rider, cause, again, roll_mode)
                 end
             end
+        elseif rider.kind == "attach" then
+            local fits = rider.max_size == nil
+                or (util.SIZE_RANK[target.info.size] or 2) <= (util.SIZE_RANK[rider.max_size] or 2)
+            local needs = rider.needs == nil or (rider.needs == "advantage" and roll_mode == "advantage")
+            if fits and needs and not M.attachment(attacker) then M.attach(ctx, attacker, target, rider, cause) end
+        elseif STATUS_RIDERS[rider.kind] then
+            local opts = rider_duration(attacker, target, rider, save)
+            opts.source = attacker.id
+            for key, value in pairs(STATUS_RIDERS[rider.kind](rider)) do opts[key] = value end
+            for key, value in pairs(extra or {}) do opts[key] = value end
+            conditions.add(ctx, target, rider.kind, opts)
+        elseif rider.kind == "push" or rider.kind == "pull" then
+            local fits = rider.max_size == nil
+                or (util.SIZE_RANK[target.info.size] or 2) <= (util.SIZE_RANK[rider.max_size] or 2)
+            if fits then M.push(ctx, attacker, target, rider.feet, rider.kind == "pull") end
+        elseif rider.kind == "exhaustion" then
+            conditions.add(ctx, target, "exhaustion", { source = attacker.id, levels = rider.levels or 1 })
         elseif rider.kind == "reduce_max_hp" then
             if (dealt or 0) > 0 then damage.reduce_max(ctx, target, dealt, attacker.id) end
         else
@@ -417,6 +558,8 @@ end
 function M.weapon_attack(ctx, attacker, target, entry, opts)
     local ok, reason, info = M.check(ctx, attacker, entry, target, opts.mode)
     if not ok then return nil, reason end
+    -- Time Stop (p. 170) ends when an attack affects another creature.
+    require("rules.spells").break_time_stop(ctx, attacker.id, "affected_other")
     local heavy_ability = M.heavy_ability(attacker, entry, opts.mode)
     local spec = {
         to_hit = entry.to_hit, mode = opts.mode, range = entry.range, heavy_ability = heavy_ability,
@@ -427,7 +570,12 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
     local charge = charged(attacker, target, entry.charge) and entry.charge or nil
     if charge then state.emit(ctx, "charge", { who = attacker.id, target = target.id, attack = entry.id }) end
     if result.hit then
-        local parts = weapon_parts(attacker, entry, opts, result.roll_mode)
+        local parts = weapon_parts(attacker, entry, opts, result.roll_mode, target)
+        -- Hook damage_dice: before the dice are rolled a feature may change the weapon's parts
+        -- (Martial Arts replaces the die with its Martial Arts die).
+        parts = features.run("damage_dice", ctx, { attacker = attacker, target = target, entry = entry,
+            weapon = not entry.natural, mode = opts.mode, critical = result.critical, options = opts, parts = parts },
+            { attacker }).parts
         -- A Charge replaces the damage (`damage`) or adds to it (`extra_damage`).
         if charge and charge.damage then parts = util.copy(charge.damage) end
         for _, extra in ipairs(charge and charge.extra_damage or {}) do parts[#parts + 1] = util.copy(extra) end
@@ -435,6 +583,18 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
         if mark then parts[#parts + 1] = mark end
         for _, extra in ipairs(result.extra_damage or {}) do parts[#parts + 1] = extra end
         local rolled = dice.parts(attacker, "damage", parts, result.critical and 2 or 1)
+        -- A status with `damage_penalty = { count, sides }` (Weakening Breath) lowers the damage.
+        for _, instance in ipairs(conditions.instances_with(attacker, "damage_penalty")) do
+            local penalty = 0
+            for _, face in ipairs(dice.faces(attacker, "damage_penalty", instance.damage_penalty[1], instance.damage_penalty[2])) do
+                penalty = penalty + face
+            end
+            local first = rolled[1]
+            if first then
+                local cut = math.min(penalty, first.total)
+                first.total, first.penalty = first.total - cut, cut
+            end
+        end
         -- Hook damage_roll: a feature may reroll (Savage Attacker).
         rolled = features.run("damage_roll", ctx, { attacker = attacker, target = target, entry = entry,
             weapon = not entry.natural, critical = result.critical, parts = parts, rolled = rolled,
@@ -446,8 +606,8 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
         })
         result.damage = event
         M.after_damage(hooked)
-        M.apply_riders(ctx, attacker, target, entry.riders, event.total, nil, entry.id)
-        if charge then M.apply_riders(ctx, attacker, target, charge.riders, event.total, nil, entry.id) end
+        M.apply_riders(ctx, attacker, target, entry.riders, event.total, nil, entry.id, nil, result.roll_mode)
+        if charge then M.apply_riders(ctx, attacker, target, charge.riders, event.total, nil, entry.id, nil, result.roll_mode) end
         mastery_on_hit(ctx, attacker, target, entry, opts, event.total)
         -- A smite may follow a melee hit (spells flagged `after_hit`, rules/spells.lua).
         if melee then require("rules.spells").open_hit_window(ctx, attacker, target) end

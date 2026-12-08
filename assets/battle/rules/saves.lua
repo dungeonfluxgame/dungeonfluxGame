@@ -32,7 +32,8 @@ local function settle(ctx, view, result, opts, source)
     local multiplier = 1
     if result.success then multiplier = opts.half and 0.5 or 0 end
     local after = features.run("save_result", ctx, { saver = view, ability = result.ability, dc = result.dc,
-        source = source, reason = opts.reason, spell = opts.spell, total = result.total, auto_fail = result.auto_fail,
+        source = source, reason = opts.reason, spell = opts.spell, against = opts.against, natural = result.kept,
+        total = result.total, auto_fail = result.auto_fail,
         success = result.success, half = opts.half or false, damage_multiplier = multiplier }, { view, source }, { view })
     if after.success ~= result.success then result.changed_by = after.changed_by or "feature" end
     result.success = after.success
@@ -66,6 +67,9 @@ function M.roll(ctx, view, ability, dc, opts)
         advantage[#advantage + 1] = "dodging"
     end
     if ability == "dex" and view.conditions.restrained then disadvantage[#disadvantage + 1] = "restrained" end
+    for _, instance in ipairs(conditions.instances_with(view, "disadvantage_ability")) do
+        if instance.disadvantage_ability == ability then disadvantage[#disadvantage + 1] = "disadvantage_" .. ability end
+    end
     if opts.against and util.contains(view.stats.save_advantage_against, opts.against) then
         advantage[#advantage + 1] = "species_" .. opts.against
     end
@@ -97,6 +101,9 @@ function M.check(ctx, view, ability, skill, dc, opts)
     if opts.advantage then advantage[#advantage + 1] = opts.advantage end
     if opts.disadvantage then disadvantage[#disadvantage + 1] = opts.disadvantage end
     if view.conditions.poisoned then disadvantage[#disadvantage + 1] = "poisoned" end
+    for _, instance in ipairs(conditions.instances_with(view, "disadvantage_ability")) do
+        if instance.disadvantage_ability == ability then disadvantage[#disadvantage + 1] = "disadvantage_" .. ability end
+    end
     if view.conditions.frightened then
         local source = view.conditions.frightened.source
         local feared = source and state.get(ctx, source)
@@ -112,6 +119,8 @@ function M.check(ctx, view, ability, skill, dc, opts)
     local roll = dice.d20(view, "check", #advantage > 0, #disadvantage > 0)
     local kept = roll.kept
     if before.min_d20 and kept < before.min_d20 then kept = before.min_d20 end
+    -- A feature may have the check use another ability (Primal Knowledge: Strength).
+    ability = before.ability
     local bonus = stats.check_bonus(view.stats, ability, skill) + before.bonus
     local exhaustion = 2 * conditions.exhaustion(view)
     local result = { who = view.id, ability = ability, skill = skill, dc = dc, reason = opts.reason,
@@ -127,6 +136,17 @@ function M.check(ctx, view, ability, skill, dc, opts)
         end
     end
     if dc then result.success = result.total >= dc end
+    -- Hook check_result: after the roll, a feature may add to the total (Bardic Inspiration, Tactical
+    -- Mind) or treat the d20 as another face (Stroke of Luck: `natural = 20`); the success follows.
+    local after = features.run("check_result", ctx, { checker = view, ability = ability, skill = skill, dc = dc,
+        reason = opts.reason, natural = kept, total = result.total, success = result.success, notes = {} },
+        { view }, { view })
+    if after.natural ~= kept or after.total ~= result.total then
+        result.total = after.total + (after.natural - kept)
+        result.natural = after.natural ~= kept and after.natural or nil
+        result.changed_by = after.notes
+        if dc then result.success = result.total >= dc end
+    end
     state.emit(ctx, "ability_check", result)
     return result
 end

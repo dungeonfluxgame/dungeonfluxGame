@@ -35,6 +35,8 @@ end
 -- Extra feet a willing step from one square to the next costs `mover` for the height change, or
 -- nil and a reason when it can't take the step.
 function M.height_cost(ctx, mover, from_col, from_row, to_col, to_row)
+    -- A flier is not held to the floor: any height, and squares with no floor.
+    if M.flying(mover) then return 0 end
     local change = M.height_change(ctx, from_col, from_row, to_col, to_row)
     if change == nil then return nil, "no_floor" end
     local climber = (mover.stats.climb or 0) > 0
@@ -55,11 +57,35 @@ function M.height_cost(ctx, mover, from_col, from_row, to_col, to_row)
     return 0
 end
 
--- Speed after conditions and effects (Exhaustion p. 181, Slow p. 90, Ray of Frost p. 157).
+--- The creature's Fly Speed: its Stats' `fly`, or a status instance's `fly_speed` (the Fly spell),
+--- whichever is higher; 0 without one.
+function M.fly_speed(view)
+    local fly = view.stats.fly or 0
+    for _, instance in ipairs(conditions.instances_with(view, "fly_speed")) do
+        if instance.fly_speed > fly then fly = instance.fly_speed end
+    end
+    return fly
+end
+
+--- Whether the creature moves by flying now: it has a Fly Speed and is not Prone (a Prone creature
+--- crawls or stands, p. 186). A flier flies over any floor height and ignores the ground's
+--- Difficult Terrain. Altitude is not tracked, so a flier knocked Prone is on the ground.
+function M.flying(view)
+    return M.fly_speed(view) > 0 and not view.conditions.prone
+end
+
+-- Speed after conditions and effects (Exhaustion p. 181, Slow p. 90, Ray of Frost p. 157): the
+-- walking Speed, or the Fly Speed when higher and the creature flies (switching speeds, p. 14).
 -- Incapacitated alone doesn't stop movement (p. 183); the conditions with Speed 0 do.
 function M.speed(view)
     if conditions.speed_zero(view) or view.conditions.dead then return 0 end
-    local speed = require("rules.features").speed(view, view.stats.speed)
+    local base = view.stats.speed
+    if M.flying(view) and M.fly_speed(view) > base then base = M.fly_speed(view) end
+    local speed = require("rules.features").speed(view, base)
+    -- Status fields: `speed_zero`, `speed_halved`, `speed_penalty = feet` (monster riders, Slow).
+    if conditions.any_instance(view, "speed_zero") then return 0 end
+    for _, instance in ipairs(conditions.instances_with(view, "speed_penalty")) do speed = speed - instance.speed_penalty end
+    if conditions.any_instance(view, "speed_halved") then speed = speed // 2 end
     speed = speed - 5 * conditions.exhaustion(view)
     if view.conditions.slowed then speed = speed - 10 end
     if view.conditions.chilled then speed = speed - 10 end
@@ -84,13 +110,18 @@ function M.sync(view)
     state.put(view, "res")
 end
 
-function M.grant_free_move(ctx, view, source)
+--- Movement a feature grants at once: half the Speed, used before the turn's own movement and
+--- lost when the creature does anything other than move. It provokes no Opportunity Attacks unless
+--- `opts.provokes` (Instinctive Pounce, p. 29); `opts.feet` replaces the half Speed.
+function M.grant_free_move(ctx, view, source, opts)
+    opts = opts or {}
     local turn = turn_of(view)
-    turn.free_move_ft = M.speed(view) // 2
+    turn.free_move_ft = opts.feet or (M.speed(view) // 2)
     turn.free_move_source = source
+    turn.free_move_provokes = opts.provokes or nil
     turn.free_move_new = true
     M.sync(view)
-    state.emit(ctx, "free_move", { who = view.id, feet = turn.free_move_ft, source = source })
+    state.emit(ctx, "free_move", { who = view.id, feet = turn.free_move_ft, source = source, provokes = opts.provokes })
 end
 
 function M.clear_free_move(view)
@@ -99,18 +130,37 @@ function M.clear_free_move(view)
     if (turn.free_move_ft or 0) > 0 then
         turn.free_move_ft = 0
         turn.free_move_source = nil
+        turn.free_move_provokes = nil
         M.sync(view)
     end
 end
 
 local function hostile(a, b) return a.info.side ~= b.info.side end
 
+--- How many feet each foot of a step into (col, row) costs `mover` in zones (`move_multiplier`:
+--- Wall of Thorns and Plant Growth 4); 1 outside them. Replaces Difficult Terrain's 2 when higher.
+function M.zone_multiplier(ctx, mover, col, row)
+    local width = grid.width(mover.info.size)
+    local factor = 1
+    for _, rec in ipairs(require("rules.zones").all(ctx)) do
+        local multiplier = rec.instance.move_multiplier
+        if multiplier and multiplier > factor then
+            for _, cell in ipairs(grid.cells(col, row, width)) do
+                if rec.set[grid.key(cell.col, cell.row)] then factor = multiplier end
+            end
+        end
+    end
+    return factor
+end
+
 function M.options(ctx, mover)
     return {
         crawling = mover.conditions.prone ~= nil,
+        flying = M.flying(mover),
         hostile = function(other) return hostile(mover, other) end,
         incapacitated = conditions.incapacitated,
         extra = function(col, row) return require("rules.spells").guardian_cost(ctx, mover, col, row) end,
+        multiplier = function(col, row) return M.zone_multiplier(ctx, mover, col, row) end,
         height = function(from_col, from_row, to_col, to_row)
             return (M.height_cost(ctx, mover, from_col, from_row, to_col, to_row))
         end,
@@ -219,7 +269,7 @@ function M.continue(ctx, skip_trigger)
             state.emit(ctx, "move_stopped", { who = mover.id, at = mover.pos, reason = cost and "movement" or "blocked" })
             break
         end
-        local free = (turn_of(mover).free_move_ft or 0) >= cost
+        local free = (turn_of(mover).free_move_ft or 0) >= cost and not turn_of(mover).free_move_provokes
         if not skip_trigger and not turn_of(mover).disengaged and not free then
             local offers = reactions.opportunity_offers(ctx, mover, square)
             if #offers > 0 then
@@ -272,6 +322,13 @@ function M.move(ctx, mover, path)
     path = M.normalize(path)
     local cost, reason = M.validate(ctx, mover, path)
     if not cost then return false, reason end
+    -- An attached creature detaches by spending 5 feet of its movement (Stirge, p. 329).
+    if mover.conditions.attached then
+        if cost + 5 > M.remaining(mover) then return false, "movement" end
+        turn_of(mover).moved_ft = (turn_of(mover).moved_ft or 0) + 5
+        M.sync(mover)
+        require("rules.attack").detach(ctx, mover, "moved")
+    end
     local turn = state.turn()
     turn.pending = { kind = "move", mover = mover.id, path = path, next = 1, from = { col = mover.pos.col, row = mover.pos.row } }
     state.set_turn(turn)
@@ -323,11 +380,13 @@ end
 -- Forced movement (Push mastery p. 90, Thunderwave, Shove): up to `feet` straight away from
 -- `from`. It stops at a wall, a cut corner, a creature, a missing floor or a rise above a step;
 -- pushed over a drop of more than 3 m the creature falls and stops there.
-function M.push(ctx, from, target, feet)
+function M.push(ctx, from, target, feet, pull)
     local dc = target.pos.col - from.pos.col
     local dr = target.pos.row - from.pos.row
     dc = dc > 0 and 1 or (dc < 0 and -1 or 0)
     dr = dr > 0 and 1 or (dr < 0 and -1 or 0)
+    -- A pull (Merrow Harpoon, Roper Reel) moves the target straight toward `from` instead.
+    if pull then dc, dr = -dc, -dr end
     if dc == 0 and dr == 0 then return 0 end
     local width = grid.width(target.info.size)
     local occupants = grid.occupants(target, state.all(ctx))
@@ -336,6 +395,7 @@ function M.push(ctx, from, target, feet)
     for _ = 1, feet // 5 do
         local col, row = target.pos.col + dc, target.pos.row + dr
         if grid.occupied(col, row, width, occupants) then break end
+        if pull and grid.overlaps(col, row, width, from) then break end
         local rise, drop, clear = -math.huge, 0, true
         for _, cell in ipairs(grid.cells(target.pos.col, target.pos.row, width)) do
             local to_col, to_row = cell.col + dc, cell.row + dr
@@ -358,7 +418,8 @@ function M.push(ctx, from, target, feet)
     end
     if moved > 0 then
         state.put(target, "pos")
-        state.emit(ctx, "pushed", { who = target.id, by = from.id, from = start, to = target.pos, feet = moved })
+        state.emit(ctx, pull and "pulled" or "pushed", { who = target.id, by = from.id, from = start, to = target.pos,
+            feet = moved })
     end
     if fall then M.fall(ctx, target, fall, from.id) end
     return moved

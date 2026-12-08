@@ -19,7 +19,8 @@ local M = {}
 
 M.HOOKS = { "offers", "apply", "attack_roll", "attack_hit", "damage_roll", "damage_taken", "save_roll",
     "save_result", "check_roll", "turn_start", "turn_end", "round_start", "reaction_offers", "reduced_to_zero",
-    "speed", "aura", "cast_options", "spell_damage", "spell_resolved" }
+    "speed", "aura", "cast_options", "spell_damage", "spell_resolved", "check_result", "death_save",
+    "condition_immunity", "action_done", "damage_dice" }
 -- Fields of a definition that are not hooks: `name`, `page` (SRD page), `uses(stats, params)` (the
 -- starting { max, recharge } of its limited uses, or nil) and `build(stats, params)` (changes the
 -- Stats when a combatant is built: Extra Attack's attacks per action, an AC formula) and
@@ -132,15 +133,30 @@ local function carried(view)
     return list
 end
 
+-- What `view` holds now: { id, params } for each feature it owns, then each status that carries
+-- hooks (params = the status entry, read live: a status removed by an earlier hook is skipped).
+local function held(view)
+    local out = {}
+    for _, id in ipairs(owned(view.stats)) do out[#out + 1] = { id = id, params = view.stats.features[id] } end
+    for _, name in ipairs(carried(view)) do out[#out + 1] = { id = name, status = true } end
+    return out
+end
+
+local function params_of(view, item)
+    if item.status then return view.conditions[item.id] end
+    return item.params
+end
+
 local function call_auras(hook, rules_ctx, ctx, subjects)
     local state = require("rules.state")
     local grid = require("rules.grid")
     for _, holder in ipairs(state.all(rules_ctx)) do
         if not holder.conditions.dead then
-            for _, id in ipairs(owned(holder.stats)) do
+            for _, item in ipairs(held(holder)) do
+                local id = item.id
                 local def = defs[id]
-                if def.aura then
-                    local params = holder.stats.features[id]
+                local params = params_of(holder, item)
+                if def.aura and params then
                     local aura = def.aura(holder, params, rules_ctx)
                     if aura and aura[hook] then
                         for _, subject in ipairs(subjects) do
@@ -168,18 +184,12 @@ function M.run(hook, rules_ctx, ctx, owners, subjects)
     for _, owner in ipairs(owners) do
         if owner and not seen[owner.id] then
             seen[owner.id] = true
-            for _, id in ipairs(owned(owner.stats)) do
-                local fn = defs[id][hook]
-                if fn then
-                    ctx.feature = id
-                    fn(ctx, owner, owner.stats.features[id], rules_ctx)
-                end
-            end
-            for _, name in ipairs(carried(owner)) do
-                local fn = defs[name][hook]
-                if fn then
-                    ctx.feature = name
-                    fn(ctx, owner, owner.conditions[name], rules_ctx)
+            for _, item in ipairs(held(owner)) do
+                local fn = defs[item.id][hook]
+                local params = params_of(owner, item)
+                if fn and params then
+                    ctx.feature = item.id
+                    fn(ctx, owner, params, rules_ctx)
                 end
             end
         end
@@ -191,28 +201,30 @@ end
 
 --- turn_start, turn_end and round_start for one combatant's features.
 function M.run_turn(hook, rules_ctx, view)
-    for _, id in ipairs(owned(view.stats)) do
-        local fn = defs[id][hook]
-        if fn then fn(view, view.stats.features[id], rules_ctx) end
-    end
-    for _, name in ipairs(carried(view)) do
-        local fn = defs[name][hook]
-        if fn and view.conditions[name] then fn(view, view.conditions[name], rules_ctx) end
+    for _, item in ipairs(held(view)) do
+        local fn = defs[item.id][hook]
+        local params = params_of(view, item)
+        if fn and params then fn(view, params, rules_ctx) end
     end
 end
 
---- The actions `view`'s features offer now (appended to `list`).
+--- The actions `view`'s features and hook-carrying statuses offer now (appended to `list`).
 function M.offers(rules_ctx, view, list)
-    for _, id in ipairs(owned(view.stats)) do
-        local fn = defs[id].offers
-        if fn then fn(view, list, view.stats.features[id], rules_ctx) end
+    for _, item in ipairs(held(view)) do
+        local fn = defs[item.id].offers
+        local params = params_of(view, item)
+        if fn and params then fn(view, list, params, rules_ctx) end
     end
 end
 
---- Resolve a feature action { kind = "feature", feature = id, ... }. Returns ok, reason.
+--- Resolve a feature action { kind = "feature", feature = id, ... } of a feature `view` has or of a
+--- hook-carrying status it bears (Flame Blade). Returns ok, reason.
 function M.apply(rules_ctx, view, action)
     local id = action.feature
     local params = type(id) == "string" and M.has(view, id)
+    if not params and type(id) == "string" and status_defs[id] and type(view.conditions[id]) == "table" then
+        params = view.conditions[id]
+    end
     local def = params and M.get(id)
     if not def or not def.apply then return false, "unknown_feature" end
     return def.apply(view, action, params, rules_ctx)
@@ -223,9 +235,10 @@ function M.reaction_offers(rules_ctx, event, list)
     local state = require("rules.state")
     for _, view in ipairs(state.all(rules_ctx)) do
         if not view.conditions.dead then
-            for _, id in ipairs(owned(view.stats)) do
-                local fn = defs[id].reaction_offers
-                if fn then fn(event, list, view, view.stats.features[id], rules_ctx) end
+            for _, item in ipairs(held(view)) do
+                local fn = defs[item.id].reaction_offers
+                local params = params_of(view, item)
+                if fn and params then fn(event, list, view, params, rules_ctx) end
             end
         end
     end
@@ -234,9 +247,10 @@ end
 --- Speed after the features of `view` (no rules context: a speed hook reads only the view).
 function M.speed(view, speed)
     local ctx = { speed = speed, base = view.stats.speed }
-    for _, id in ipairs(owned(view.stats)) do
-        local fn = defs[id].speed
-        if fn then fn(view, ctx, view.stats.features[id]) end
+    for _, item in ipairs(held(view)) do
+        local fn = defs[item.id].speed
+        local params = params_of(view, item)
+        if fn and params then fn(view, ctx, params) end
     end
     return ctx.speed
 end

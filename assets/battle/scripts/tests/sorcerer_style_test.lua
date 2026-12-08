@@ -42,7 +42,7 @@ function T.seeded_sorcerer_enters_innate_sorcery_with_a_foe_near_and_not_alone()
 end
 
 function T.scenario_quickened_spell_two_spells_in_a_turn()
-    print("PENDING quickened spell: Metamagic needs the cast-time hook (requests-sorcerer.md)")
+    print("PENDING quickened spell: the cast_options hook exists but no Metamagic feature (Quickened Spell) uses it yet (rules/features/sorcerer.lua)")
 end
 
 return T

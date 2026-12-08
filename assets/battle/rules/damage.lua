@@ -23,10 +23,14 @@ end
 
 -- Apply defenses to one amount (p. 17 "Order of Application": Resistance second, Vulnerability
 -- third; Immunity means no damage). `extra_resist` lists types a feature resists now (Rage).
-function M.defended(view, damage_type, amount, extra_resist)
+function M.defended(view, damage_type, amount, extra_resist, ignore_resistance)
     local defense = M.defense(view, damage_type)
     if extra_resist and util.contains(extra_resist, damage_type) then
         if defense == "normal" then defense = "resistant" elseif defense == "vulnerable" then defense = "resistant_vulnerable" end
+    end
+    -- The source's damage of this type ignores Resistance (Elemental Adept, Overcome Defenses).
+    if ignore_resistance and util.contains(ignore_resistance, damage_type) then
+        if defense == "resistant" then defense = "normal" elseif defense == "resistant_vulnerable" then defense = "vulnerable" end
     end
     if defense == "immune" then return 0, defense end
     if defense == "resistant" or defense == "resistant_vulnerable" then amount = amount // 2 end
@@ -71,6 +75,7 @@ function M.die(ctx, view, reason)
         conditions.add(ctx, view, "unconscious", { source = reason, quiet = true })
     end
     require("rules.concentration").stop(ctx, view, "died")
+    require("rules.attack").detach(ctx, view, "died")
     state.emit(ctx, "died", { who = view.id, reason = reason })
 end
 
@@ -166,11 +171,12 @@ function M.apply(ctx, target, parts, opts)
     end
     local taken = features.run("damage_taken", ctx, { target = target, source = source_view, parts = hooked,
         resist = M.status_resistance(target), critical = opts.critical or false, melee = opts.melee or false, cause = opts.cause,
-        attack_roll = opts.attack_roll or false, spell = opts.spell, notes = {} }, { target, source_view }, { target })
+        attack_roll = opts.attack_roll or false, spell = opts.spell, notes = {}, ignore_resistance = {} },
+        { target, source_view }, { target })
     parts = taken.parts
     event.notes = #taken.notes > 0 and taken.notes or nil
     for _, part in ipairs(parts) do
-        local amount, defense = M.defended(target, part.type, part.total, taken.resist)
+        local amount, defense = M.defended(target, part.type, part.total, taken.resist, taken.ignore_resistance)
         local faces = part.faces or {}
         event.parts[#event.parts + 1] = {
             dice = #faces > 0 and (#faces .. "d" .. part.sides) or nil, faces = faces, bonus = part.bonus or 0,
@@ -314,6 +320,10 @@ function M.apply(ctx, target, parts, opts)
     -- Concentration (p. 179): a CON save, DC 10 or half the damage, whichever is higher, up to 30.
     if not target.conditions.dead and target.conditions.concentrating then
         require("rules.concentration").damaged(ctx, target, total)
+    end
+    -- Time Stop (p. 170) ends when its caster's damage affects another creature.
+    if opts.source and opts.source ~= target.id then
+        require("rules.spells").break_time_stop(ctx, opts.source, "affected_other")
     end
     -- Reactions to taking damage (Hellish Rebuke): spell code decides (rules/spells.lua react).
     require("rules.spells").react(ctx, { kind = "damaged", target = target.id, source = opts.source, amount = total })

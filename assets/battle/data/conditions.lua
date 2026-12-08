@@ -65,6 +65,7 @@ M.statuses = {
     resisting = "Resistance (p. 158)",
     sanctuary = "Sanctuary (p. 159), on the warded creature",
     shillelagh = "Shillelagh (p. 162), on the caster",
+    dazed = "Cunning Strike Daze (p. 63): with `one_thing = true`, only one of move, action, Bonus Action",
 }
 
 return M

@@ -60,6 +60,14 @@ function M.get(ctx, id)
     return view
 end
 
+--- Make `view` the one `ctx` hands out for its id (a caller holding a view read through another
+--- context), so hooks run inside `ctx` change the same tables.
+function M.adopt(ctx, view)
+    if ctx.views[view.id] == view then return end
+    ctx.views[view.id] = view
+    ctx.list = nil
+end
+
 -- Write one component of a view back to the ECS. `field` is a view field name ("health", ...).
 function M.put(view, field)
     local component = assert(COMPONENTS[field], "unknown view field " .. tostring(field))

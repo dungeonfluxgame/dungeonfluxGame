@@ -7,10 +7,11 @@ local features = require("rules.features")
 local state = require("rules.state")
 local damage = require("rules.damage")
 local rules = require("rules")
+local util = require("rules.util")
 
 local BAND = "cr_9_plus"
 
--- Gives combatant `id` a trait by hand until the core reads stat block traits (requests-F.md R1).
+-- Gives combatant `id` a trait by hand (the Greater Magic Resistance tests use a foe that is not a stat block).
 local function grant(id, trait, params)
     local view = H.view(id)
     view.stats.features[trait] = params or true
@@ -100,11 +101,10 @@ H.test("cr_9_plus: the Legendary Resistance uses of the traits are the SRD's (3/
     t.eq(monsters().adult_blue_dragon.traits.legendary_resistance.uses_in_lair, 4)
 end)
 
--- Traits with effects (granted by hand until R1 lands).
+-- Traits with effects (on the stat blocks: R1 copies them into Stats.features).
 H.test("Acid Absorption: acid damage is taken as Hit Points, and Hit Points stop at the maximum", function()
     H.start({ heroes = { { id = "hero", col = 1, row = 1 } }, monsters = { { id = "golem", kind = "clay_golem",
         col = 10, row = 10 } } })
-    grant("golem", "acid_absorption")
     H.patch("golem", "health", { hp = 100 })
     damage.apply(H.ctx(), H.view("golem"), { { type = "acid", total = 6, faces = { 6 }, sides = 12 } }, {})
     t.eq(H.view("golem").health.hp, 106)
@@ -116,7 +116,6 @@ end)
 H.test("Acid Absorption: other damage is not absorbed", function()
     H.start({ heroes = { { id = "hero", col = 1, row = 1 } }, monsters = { { id = "golem", kind = "clay_golem",
         col = 10, row = 10 } } })
-    grant("golem", "acid_absorption")
     H.patch("golem", "health", { hp = 100 })
     damage.apply(H.ctx(), H.view("golem"), { { type = "force", total = 6, faces = { 6 }, sides = 10 } }, {})
     t.eq(H.view("golem").health.hp, 94)
@@ -125,7 +124,6 @@ end)
 H.test("Fire Absorption: fire damage is taken as Hit Points, not below the maximum or above it", function()
     H.start({ heroes = { { id = "hero", col = 1, row = 1 } }, monsters = { { id = "golem", kind = "iron_golem",
         col = 10, row = 10 } } })
-    grant("golem", "fire_absorption")
     H.patch("golem", "health", { hp = 200 })
     damage.apply(H.ctx(), H.view("golem"), { { type = "fire", total = 10, faces = { 10 }, sides = 10 } }, {})
     t.eq(H.view("golem").health.hp, 210)
@@ -136,7 +134,6 @@ end)
 H.test("Fire Aura: Balor's 3d8 Fire reaches a creature 5 feet away at the end of its turn", function()
     H.start({ heroes = { { id = "hero", col = 7, row = 5 } }, monsters = { { id = "m", kind = "balor", col = 5,
         row = 5 } } })
-    grant("m", "fire_aura", monsters().balor.traits.fire_aura)
     H.activate("m")
     local before = H.view("hero").health.hp
     H.rig({ { 3, 3, 3 } })
@@ -148,7 +145,6 @@ end)
 H.test("Fire Aura: limit, Remorhaz's aura takes nothing from a creature 20 feet away", function()
     H.start({ heroes = { { id = "hero", col = 10, row = 5 } }, monsters = { { id = "m", kind = "remorhaz", col = 5,
         row = 5 } } })
-    grant("m", "fire_aura", monsters().remorhaz.traits.fire_aura)
     H.activate("m")
     local before = H.view("hero").health.hp
     local _, events = rules.apply("m", { kind = "end_turn" })
@@ -192,7 +188,6 @@ end
 local function parry_miss(kind, bonus)
     H.start({ heroes = { { id = "hero", col = 5, row = 5 } }, monsters = { { id = "m", kind = kind, col = 4,
         row = 5 } } })
-    grant("m", "parry", { ac_bonus = bonus })
     H.activate("hero")
     local attack = first_melee("hero")
     H.rig({ { monsters()[kind].ac + bonus - 1 - attack.to_hit } })
@@ -214,17 +209,226 @@ H.test("Marilith: Parry (trait, +5 AC) turns a hit one short of AC + 5 into a mi
     parry_miss("marilith", 5)
 end)
 
--- PENDING (no test until the core requests in artifacts/tmp/battle-splat/requests-cr_9_plus.md land):
---   R1 monster traits reach Stats.features (every trait by hand until then).
---   R2 monster actions, legendary actions, reactions and spellcasting are offered and resolved by the core:
---      each action's effect, its recharge roll, its per-day and per-round limits, its save DC and range.
---   R3 riders the core does not know yet: no_reactions, speed_halved, speed_zero, one_action_or_move,
---      one_action_or_bonus_action, no_bonus_action_or_reaction, concentration_disadvantage, d20_penalty,
---      disadvantage_next_attack, strength_tests_disadvantage, damage_reduction, ac_penalty, infernal_wound,
---      curse (rest benefit and max HP loss), exhaustion, repeat_save, second_failure, auto_success_after.
---   R4 move and teleport on a monster action (teleport_feet, move = half_speed, half_fly_speed, speed,
---      half_speed with an attack, and no-Opportunity-Attack moves), pull and push (pull, push_feet).
---   R5 area shapes: emanation and cylinder with height, sphere with origin point, line with width.
---   R6 traits with a hook: Fire Aura, Heat Aura, Death Throes, Fear Aura, Reflective Carapace, Divine
---      Awareness, the Restoration traits, Misty Escape, Wishes, Inscrutable, Tunneler, Greater Magic
---      Resistance against a save that names a spell by reason only, Siege Monster (object damage).
+-- Status (wave 2). Tested live: R1 (stat-block traits reach Stats.features), R2 (monster actions, legendary
+-- actions, Spellcasting, Reactions through the core), R3 for the riders the core models (condition, save,
+-- reduce_max_hp). Still PENDING, each named in requests-cr_9_plus.md (W-numbers):
+--   W1 spell engines: NOT_CAST below lists the spells with data that the core cannot cast yet.
+--   W2 Protective Magic (lich, archmage): a Reaction spell offer (Counterspell, Shield) for a monster.
+--   W3 Pursuit (nalfeshnee): a Reaction teleport within 10 ft of the mover.
+--   W4 swallow and fling (requires_grappled, swallows): a grappled target and the swallow state.
+--   W5 move and teleport on a legendary action or a Reaction (Cloaked Flight, Deathly Teleport, Teleport).
+--   W6 Whirlwind of Sand's teleport and Blinded creatures; the rider kinds the core does not model
+--      (no_reactions, speed_halved, d20_penalty, ...) emit rider_not_modelled and are not tested.
+--   W7 traits with a hook not in the core: Death Throes, Heat Aura, Divine Awareness, the Restoration traits,
+--      Reflective Carapace, Fear Aura, Misty Escape, Wishes, Inscrutable, Tunneler, Siege Monster.
+
+-- Wave 2 (R1 and R2 have landed): Spellcasting, Legendary Actions, a Reaction and condition riders.
+local function fight_at(id)
+    local width = util.SIZE_SQUARES[monsters()[id].size] or 1
+    MK.fight(id, { hero_at = { 5 + width, 5 }, hero_ac = 5 })
+end
+
+local function ids_where(field)
+    local out = {}
+    for _, id in ipairs(ids()) do
+        if monsters()[id][field] then out[#out + 1] = id end
+    end
+    return out
+end
+
+local function kinds(list, kind)
+    local out = {}
+    for _, option in ipairs(list) do
+        if option.kind == kind then out[#out + 1] = option end
+    end
+    return out
+end
+
+local function free_casts(who)
+    local out = {}
+    for _, option in ipairs(rules.legal_actions(who)) do
+        if option.kind == "cast" and option.free then out[option.spell] = option end
+    end
+    return out
+end
+
+-- Spells with data that the core cannot cast yet (no spell effect engine in rules/spells): not offered to a
+-- monster, so these pools are not tested until the engines land (requests-cr_9_plus.md W1).
+local NOT_CAST = {
+    animate_dead = true, clairvoyance = true, commune = true, control_weather = true, create_food_and_water = true,
+    create_undead = true, detect_magic = true, detect_thoughts = true, geas = true, greater_restoration = true,
+    legend_lore = true, major_image = true, scrying = true, shapechange = true, speak_with_dead = true,
+    word_of_recall = true, zone_of_truth = true, control_water = true, cure_wounds = true, dimension_door = true,
+    heroes_feast = true, locate_object = true, plane_shift = true, project_image = true, raise_dead = true,
+    resurrection = true, sending = true, telekinesis = true, teleport = true, tongues = true, water_breathing = true,
+    chain_lightning = true, creation = true, remove_curse = true, true_seeing = true, wall_of_fire = true,
+    wind_walk = true,
+}
+
+-- Spellcasting (p. 254): every at-will spell with data is a free cast; an X/Day spell is offered while its pool
+-- has a use, and casting it spends that use.
+for _, id in ipairs(ids_where("spellcasting")) do
+    H.test(id .. ": Spellcasting: at-will and X/Day spells are offered, and an X/Day use is spent", function()
+        fight_at(id)
+        local casting = H.view("m").stats.spellcasting
+        local offered = free_casts("m")
+        for _, spell in ipairs(casting.at_will) do
+            if not util.contains(casting.missing, spell) and not NOT_CAST[spell] then
+                t.ok(offered[spell] ~= nil, id .. ": " .. spell .. " is offered")
+            end
+        end
+        local spend = nil
+        for _, entry in ipairs(monsters()[id].spellcasting.per_day or {}) do
+            for _, listed in ipairs(entry.spells) do
+                local spell = type(listed) == "table" and listed.id or listed
+                if NOT_CAST[spell] == nil then
+                    t.ok(offered[spell] ~= nil, id .. ": " .. spell .. " is offered")
+                    spend = spend or spell
+                end
+            end
+        end
+        if spend == nil then return end
+        local pool = "spell_" .. spend
+        local before = features.left(H.view("m"), pool)
+        t.eq(before, casting.per_day[pool], id .. ": " .. spend .. " pool is full")
+        H.constant(10)
+        local ok, events = rules.apply("m", offered[spend])
+        t.eq(ok, true, tostring(events))
+        t.eq(features.left(H.view("m"), pool), before - 1, id .. ": " .. spend .. " spends one use")
+        t.eq(free_casts("m")[spend], nil, "not offered again once its use is spent")
+    end)
+end
+
+-- Legendary Actions (p. 255): after another creature's turn the monster may take one legendary action; its cost
+-- comes off its uses; the window closes after that answer.
+for _, id in ipairs(ids_where("legendary")) do
+    H.test(id .. ": Legendary Actions: the window follows the hero's turn, and its cost is spent", function()
+        fight_at(id)
+        H.activate("hero")
+        local uses = monsters()[id].legendary.uses
+        t.eq(features.left(H.view("m"), "legendary_actions"), uses)
+        H.constant(10)
+        t.eq(rules.end_turn("hero"), true)
+        t.eq(rules.pending().kind, "legendary")
+        local option = nil
+        for _, candidate in ipairs(kinds(rules.legal_actions("m"), "legendary")) do
+            option = option or candidate
+        end
+        t.ok(option ~= nil, "a legendary action is offered")
+        local ok, events = rules.apply("m", option)
+        t.eq(ok, true, tostring(events))
+        local spent = H.named(events, "legendary_action")[1]
+        t.eq(spent.cost, option.cost or 1)
+        t.eq(spent.uses_left, uses - (option.cost or 1), "the cost comes off the uses")
+        t.eq(rules.pending(), nil, "one legendary action per window")
+    end)
+end
+
+-- Reaction (p. 309): Whirlwind of Sand turns a hit one short of AC + 2 into a miss, and spends the Reaction.
+H.test("Whirlwind of Sand (mummy_lord): a hit one short of AC + 2 misses, Reaction spent", function()
+    H.start({ heroes = { { id = "hero", col = 5, row = 5 } }, monsters = { { id = "m", kind = "mummy_lord", col = 4,
+        row = 5 } } })
+    H.activate("hero")
+    local attack = first_melee("hero")
+    H.rig({ { monsters().mummy_lord.ac + 2 - 1 - attack.to_hit } })
+    local ok, events = rules.apply("hero", { kind = "attack", weapon = attack.id, target = "m", mode = "melee",
+        savage = false })
+    t.ok(ok)
+    t.eq(#H.named(events, "whirlwind_of_sand"), 1)
+    t.eq(#H.named(events, "damage"), 0)
+    t.eq(H.view("m").res.reaction, 0)
+end)
+
+H.test("PENDING W2 lich, archmage: Protective Magic casts Counterspell or Shield for the monster", function() end)
+H.test("PENDING W3 nalfeshnee: Pursuit teleports it within 10 ft of a creature ending its move", function() end)
+
+-- Condition riders (p. 254): a hit (or a failed save) applies each Condition rider whose size limit the hero meets.
+local function condition_riders(riders)
+    local out = {}
+    for _, rider in ipairs(riders or {}) do
+        local fits = rider.max_size == nil or (util.SIZE_RANK[rider.max_size] or 2) >= 2
+        if rider.kind == "condition" and fits then out[#out + 1] = rider end
+    end
+    return out
+end
+
+for _, id in ipairs(ids()) do
+    for _, attack in ipairs(monsters()[id].attacks or {}) do
+        local riders = condition_riders(attack.riders)
+        if #riders > 0 then
+            H.test(id .. ": " .. attack.id .. " applies its Condition rider to the hero", function()
+                local width = util.SIZE_SQUARES[monsters()[id].size] or 1
+                local ranged_only = not attack.save and not attack.melee
+                MK.fight(id, { hero_at = { 5 + width + (ranged_only and 2 or 0), 5 }, hero_ac = 5 })
+                MK.lows(attack.save and 1 or 19)
+                local mode = attack.save and nil or (attack.melee and "melee" or "ranged")
+                local ok, events = rules.apply("m", { kind = "attack", attack = attack.id, target = "hero",
+                    mode = mode })
+                t.ok(ok, tostring(events))
+                for _, rider in ipairs(riders) do
+                    t.ok(H.view("hero").conditions[rider.condition] ~= nil, rider.condition)
+                end
+            end)
+        end
+    end
+end
+
+-- Stat-block actions with a Condition rider (a saving throw action, p. 254): a failed save applies it.
+for _, id in ipairs(ids()) do
+    for _, action in ipairs(monsters()[id].actions or {}) do
+        local riders = condition_riders(action.riders)
+        if action.save and #riders > 0 and (action.requires_grappled or action.swallows) then
+            H.test("PENDING W4 " .. id .. ": " .. action.id .. " needs a grappled target", function() end)
+        elseif action.save and #riders > 0 then
+            H.test(id .. ": " .. action.id .. " applies its Condition rider on a failed save", function()
+                fight_at(id)
+                MK.lows(1)
+                local option = nil
+                local offers = require("rules.actions").legal(H.ctx(), H.view("m"))
+                for _, candidate in ipairs(kinds(offers, "monster_action")) do
+                    option = option or (candidate.action == action.id and candidate or nil)
+                end
+                t.ok(option ~= nil, "the action is offered")
+                local ok, events = rules.apply("m", option)
+                t.ok(ok, tostring(events))
+                for _, rider in ipairs(riders) do
+                    t.ok(H.view("hero").conditions[rider.condition] ~= nil, rider.condition)
+                end
+            end)
+        end
+    end
+end
+
+-- Legendary Actions with a Condition rider (p. 255): the chosen legendary action applies it on a failed save.
+for _, id in ipairs(ids_where("legendary")) do
+    for _, entry in ipairs(monsters()[id].legendary.actions or {}) do
+        local riders = condition_riders(entry.riders)
+        if #riders > 0 then
+            if entry.requires_grappled or entry.swallows then
+                H.test("PENDING W4 " .. id .. ": legendary " .. entry.id .. " needs a grappled target", function() end)
+            elseif entry.move then
+                H.test("PENDING W5 " .. id .. ": legendary " .. entry.id .. " moves the monster",
+                    function() end)
+            else
+                H.test(id .. ": legendary " .. entry.id .. " applies its Condition rider on a failed save", function()
+                    fight_at(id)
+                    H.activate("hero")
+                    H.constant(10)
+                    t.eq(rules.end_turn("hero"), true)
+                    MK.lows(1)
+                    local option = nil
+                    for _, candidate in ipairs(kinds(rules.legal_actions("m"), "legendary")) do
+                        option = option or (candidate.legendary == entry.id and candidate or nil)
+                    end
+                    t.ok(option ~= nil, "the legendary action is offered")
+                    local ok, events = rules.apply("m", option)
+                    t.ok(ok, tostring(events))
+                    -- Its turn starts right after the answer, so the rider may already be over: read the event.
+                    local added = {}
+                    for _, event in ipairs(H.named(events, "condition_added")) do added[event.condition] = true end
+                    for _, rider in ipairs(riders) do t.ok(added[rider.condition], rider.condition) end
+                end)
+            end
+        end
+    end
+end

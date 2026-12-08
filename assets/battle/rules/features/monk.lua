@@ -69,9 +69,9 @@ local function monk_strike(entry)
 end
 
 -- Martial Arts applies to a monk strike while the Monk is unarmored and not using a Shield (p. 50).
--- Armour worn is not in Stats (requests-monk.md R4), so only the Shield is read here.
+-- Worn armour is Stats.armor (a build's `armor`, a stat block's gear).
 local function martial_strike(view, entry)
-    return monk_strike(entry) and not view.stats.shield
+    return monk_strike(entry) and not view.stats.shield and not view.stats.armor
 end
 
 -- Takes up to `amount` off `parts`, from the last part forward. Returns the amount taken off.
@@ -226,7 +226,26 @@ features.define("patient_defense", {
 
 -- Step of the Wind (p. 50): the Dash action as a Bonus Action; with 1 Focus Point, Disengage and Dash,
 -- and the jump distance is doubled (no jump is modelled in the battle rules yet). Heightened Focus
--- (p. 51) moves a creature with the Monk: requests-monk.md R3.
+-- (p. 51) moves a creature with the Monk: requests-monk.md R3. `free` (Fleet Step, p. 52) takes it
+-- without a Bonus Action; the Focus Point cost stays.
+local function step_of_the_wind(me, option, rules_ctx, free)
+    if option ~= "dash" and option ~= "dash_disengage" then return false, "unknown_option" end
+    if not free and (me.res.bonus_action or 0) <= 0 then return false, "no_bonus_action" end
+    if option == "dash_disengage" and focus(me) <= 0 then return false, "no_focus" end
+    if movement.speed(me) <= 0 then return false, "no_speed" end
+    if not free then me.res.bonus_action = me.res.bonus_action - 1 end
+    local turn = turn_of(me)
+    turn.dashes = (turn.dashes or 0) + 1
+    if option == "dash_disengage" then
+        features.spend(me, "monks_focus")
+        turn.disengaged = true
+    end
+    movement.sync(me)
+    state.emit(rules_ctx, "step_of_the_wind", { who = me.id, option = option, remaining_ft = movement.remaining(me),
+        focus_left = focus(me), free = free == true })
+    return true
+end
+
 features.define("step_of_the_wind", {
     name = "Step of the Wind", page = 50,
     offers = function(me, list)
@@ -237,22 +256,7 @@ features.define("step_of_the_wind", {
         end
     end,
     apply = function(me, action, _, rules_ctx)
-        local option = action.option
-        if option ~= "dash" and option ~= "dash_disengage" then return false, "unknown_option" end
-        if (me.res.bonus_action or 0) <= 0 then return false, "no_bonus_action" end
-        if option == "dash_disengage" and focus(me) <= 0 then return false, "no_focus" end
-        if movement.speed(me) <= 0 then return false, "no_speed" end
-        me.res.bonus_action = me.res.bonus_action - 1
-        local turn = turn_of(me)
-        turn.dashes = (turn.dashes or 0) + 1
-        if option == "dash_disengage" then
-            features.spend(me, "monks_focus")
-            turn.disengaged = true
-        end
-        movement.sync(me)
-        state.emit(rules_ctx, "step_of_the_wind", { who = me.id, option = option, remaining_ft = movement.remaining(me),
-            focus_left = focus(me) })
-        return true
+        return step_of_the_wind(me, action.option, rules_ctx, false)
     end,
 })
 
@@ -261,7 +265,7 @@ features.define("step_of_the_wind", {
 features.define("unarmored_movement", {
     name = "Unarmored Movement", page = 51,
     speed = function(me, ctx, params)
-        if me.stats.shield then return end
+        if me.stats.shield or me.stats.armor then return end
         ctx.speed = ctx.speed + scaled(me.stats, params, "feet", "unarmored_movement")
     end,
 })
@@ -503,9 +507,28 @@ features.define("self_restoration", {
 
 ---------------------------------------------------------------- Level 11
 
--- Fleet Step (Open Hand p. 52): after a Bonus Action other than Step of the Wind, Step of the Wind
--- may follow at once. Needs a hook after a Bonus Action (requests-monk.md R6); sheet entry only.
-features.define("fleet_step", { name = "Fleet Step", page = 52 })
+-- Fleet Step (Open Hand p. 52): when a Bonus Action other than Step of the Wind is taken, Step of the
+-- Wind may follow at once, without a Bonus Action. `action_done` opens the window after that Bonus
+-- Action and closes it after any other action (including the Step of the Wind it allows).
+features.define("fleet_step", {
+    name = "Fleet Step", page = 52,
+    action_done = function(ctx, me)
+        local step = ctx.action.kind == "feature" and ctx.action.feature == "step_of_the_wind"
+        turn_of(me).fleet_step = (util.contains(ctx.used, "bonus_action") and not step) or nil
+        state.put(me, "res")
+    end,
+    offers = function(me, list)
+        if not turn_of(me).fleet_step then return end
+        list[#list + 1] = { kind = "feature", feature = "fleet_step", option = "dash" }
+        if focus(me) > 0 then
+            list[#list + 1] = { kind = "feature", feature = "fleet_step", uses = 1, option = "dash_disengage" }
+        end
+    end,
+    apply = function(me, action, _, rules_ctx)
+        if not turn_of(me).fleet_step then return false, "no_fleet_step" end
+        return step_of_the_wind(me, action.option, rules_ctx, true)
+    end,
+})
 
 ---------------------------------------------------------------- Level 13
 

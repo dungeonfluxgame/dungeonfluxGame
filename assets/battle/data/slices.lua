@@ -11,8 +11,9 @@ local M = {}
 M.SPELLS = { "level0", "level1_a_l", "level1_m_z", "level2_a_l", "level2_m_z", "level3_a_l", "level3_m_z",
     "level4", "level5", "level6", "level7", "level8", "level9" }
 
--- The monster bands by Challenge Rating (data/monsters/<band>.lua, rules/features/monsters/<band>.lua).
-M.BANDS = { "cr_0", "cr_1_8", "cr_1_4", "cr_1_2", "cr_1", "cr_2", "cr_3_4", "cr_5_8", "cr_9_plus" }
+-- The monster bands by Challenge Rating (data/monsters/<band>.lua, rules/features/monsters/<band>.lua),
+-- and `summons`: the stat blocks printed inside spells (no Challenge Rating).
+M.BANDS = { "cr_0", "cr_1_8", "cr_1_4", "cr_1_2", "cr_1", "cr_2", "cr_3_4", "cr_5_8", "cr_9_plus", "summons" }
 
 -- failed[module] = { module, file, error }; a later clean load of the module clears it.
 local failed = {}

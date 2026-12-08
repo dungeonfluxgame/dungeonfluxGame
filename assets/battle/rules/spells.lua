@@ -120,9 +120,11 @@ end
 function M.damage_parts(caster, spell, slot)
     local extra = upcast(spell, "dice", slot)
     if spell.cantrip_dice then extra = extra + cantrip_dice(caster) end
+    local scales = {}
+    for _, index in ipairs(spell.upcast and spell.upcast.parts or { 1 }) do scales[index] = true end
     local parts = {}
     for index, part in ipairs(spell.damage or {}) do
-        local copy = { dice = { part.dice[1] + (index == 1 and extra or 0), part.dice[2] }, bonus = part.bonus or 0,
+        local copy = { dice = { part.dice[1] + (scales[index] and extra or 0), part.dice[2] }, bonus = part.bonus or 0,
             type = part.type }
         if part.add_modifier then copy.bonus = copy.bonus + casting_of(caster, spell.id).modifier end
         parts[#parts + 1] = copy
@@ -332,7 +334,7 @@ end
 -- The area spec (rules/area.lua) of `spell` aimed by `action` ({ point } or { toward }).
 local function area_spec(spell, caster, action)
     local spec = { shape = spell.area.shape, size = spell.area.size, height = spell.area.height,
-        width = spell.area.width }
+        width = spell.area.width, include_origin = spell.area.include_origin or (spell.persist and spell.persist.include_origin) }
     local aim = M.area_aim(spell)
     if aim == "point" then spec.origin = action.point else spec.source = caster end
     if aim == "toward" then
@@ -375,6 +377,7 @@ M.reach_of = reach_of
 -- Whether `target` is a valid single target of `spell` for `caster` now.
 local function valid_target(ctx, caster, spell, target)
     if not target then return false, "unknown_target" end
+    if target.info.token then return false, "not_targetable" end
     if target.conditions.dead and not spell.revive then return false, "target_dead" end
     if spell.revive and not target.conditions.dead then return false, "not_dead" end
     if spell.revive then
@@ -550,14 +553,19 @@ function RESOLVE.heal(ctx, caster, _, spell, slot, targets)
     end
 end
 
+-- Fields of a data buff the status instance carries for the rules that read it (stats, damage, conditions).
+local BUFF_FIELDS = { "condition_immunity", "resistance", "ac_floor", "base_ac" }
+
 function RESOLVE.buff(ctx, caster, spell_id, spell, _, targets, plan)
     local ends = nil
     if not spell.concentration and spell.duration_rounds then ends = duration_ends(caster, rounds_of(ctx, spell)) end
     for _, target in ipairs(targets) do
-        conditions.add(ctx, target, spell.effect, { source = caster.id, spell = spell_id, ac_bonus = spell.ac_bonus,
+        local instance = { source = caster.id, spell = spell_id, ac_bonus = spell.ac_bonus,
             concentration = spell.concentration and caster.id or nil, ends = ends, damage_type = plan.damage_type,
             skill = plan.skill, reduce = spell.reduce, check_bonus = spell.check_bonus,
-            dc = spell.ward_save and dc_of(ctx, caster, spell_id) or nil, ward_save = spell.ward_save })
+            dc = spell.ward_save and dc_of(ctx, caster, spell_id) or nil, ward_save = spell.ward_save }
+        for _, field in ipairs(BUFF_FIELDS) do instance[field] = util.copy(spell[field]) end
+        conditions.add(ctx, target, spell.effect, instance)
     end
 end
 
@@ -828,10 +836,15 @@ local function custom_plan(ctx, caster, spell, slot, action, def)
         plan.point = point
         return plan
     elseif target == "area" then
-        local area_spell = def.area and setmetatable({ area = def.area }, { __index = spell }) or spell
+        -- A cast-time form (`action.form`) picks one of the code's `area_forms` (Blade Barrier's ring).
+        local form = def.area_forms and action.form and def.area_forms[action.form]
+        if action.form and def.area_forms and not form then return nil, "unknown_form" end
+        local shape = form or def.area
+        local area_spell = shape and setmetatable({ area = shape }, { __index = spell }) or spell
         if not area_spell.area then return nil, "no_area" end
         local planned, reason = area_plan(ctx, caster, area_spell, action, plan)
         if not planned then return nil, reason end
+        planned.area_form = form
         -- Creatures chosen inside the area (Mass Cure Wounds' six): `action.targets` ids, each caught
         -- by the area, at most `def.max_targets` (default the spell's `targets`).
         if action.targets then
@@ -1004,6 +1017,7 @@ local function cast_inner(ctx, caster, action, how)
     if not how.ignore_known and not M.known(caster, spell_id) then return false, "spell_not_prepared" end
     if conditions.incapacitated(caster) then return false, "incapacitated" end
     if spell.cast == "reaction" and not how.reaction then return false, "reaction_spell" end
+    if action.token_command then return M.command_token(ctx, caster, action, spell) end
     local blocked = require("rules.zones").cast_blocked(ctx, caster, spell)
     if blocked then return false, blocked end
     if action.move then return M.move_zone(ctx, caster, action, spell) end
@@ -1053,6 +1067,20 @@ local function cast_inner(ctx, caster, action, how)
     local ward = ward_check(ctx, caster, spell, plan)
     if ward == "refused" then return false, "sanctuary" end
     if ward == "turned" then return true end
+    local event = { kind = "spell_cast", caster = caster.id, spell = spell_id, level = slot, cast = cost,
+        components = spell.components, point = plan.point }
+    local counter = caster.res.countered
+    if counter then
+        -- Counterspell (p. 120) was cast and its save failed: the spell fails, no slot is expended.
+        caster.res.countered = nil
+        state.put(caster, "res")
+        if not how.no_cost then caster.res[cost] = caster.res[cost] - 1 end
+        state.put(caster, "res")
+        state.emit(ctx, "spell_countered", { caster = caster.id, spell = spell_id, level = slot, by = counter.by })
+        return true
+    end
+    -- Reactions that may interrupt the cast (Counterspell): offered to their casters, who choose.
+    if next(how) == nil and require("rules.reactions").interrupt(ctx, caster, action, event) then return true end
     local countered_by = M.intercept(ctx, caster, spell_id, spell, slot, plan, cost)
     if countered_by then
         -- Counterspell (p. 120): the spell fails and no slot is expended; the action is.
@@ -1252,7 +1280,43 @@ function M.move_zone(ctx, caster, action, spell)
     if grid.distance_between(from.col, from.row, 1, point.col, point.row, 1) > move.ft then return false, "too_far" end
     caster.res[move.cost] = caster.res[move.cost] - 1
     state.put(caster, "res")
-    zones.move(ctx, rec, point, rec.instance.toward)
+    local at, rammed = point, nil
+    if move.ram then at, rammed = zones.ram_path(ctx, rec, from, point) end
+    zones.move(ctx, rec, at, rec.instance.toward)
+    if rammed then zones.ram(ctx, rec, rammed) end
+    return true
+end
+
+--- Command the spell token `caster` made with `spell` (Spiritual Weapon, Arcane Sword): action { kind =
+--- "cast", spell, token_command = true, target }. The token's `spell.token` = { cost = "bonus_action", move = ft }
+--- is spent from the caster, the token moves up to `move` ft to a free square beside the target, and it
+--- makes the spell's attack from there with the caster's numbers at the slot it was made with.
+function M.command_token(ctx, caster, action, spell)
+    local summons = require("rules.summons")
+    local rules = spell.token
+    if not rules then return false, "not_a_token_spell" end
+    local token = nil
+    for _, view in ipairs(summons.of(ctx, caster, spell.id)) do
+        if view.info.token then token = view end
+    end
+    if not token then return false, "no_token" end
+    local cost = rules.cost or "bonus_action"
+    if (caster.res[cost] or 0) <= 0 then return false, "no_" .. cost end
+    local target = state.get(ctx, action.target)
+    if not target or target.conditions.dead or target.info.token or not hostile(caster, target) then
+        return false, "no_target"
+    end
+    local col, row = summons.free_square(ctx, target.pos.col, target.pos.row, 1, {}, token)
+    if not col or grid.distance_between(token.pos.col, token.pos.row, 1, col, row, 1) > rules.move then
+        return false, "too_far"
+    end
+    caster.res[cost] = caster.res[cost] - 1
+    state.put(caster, "res")
+    token.pos.col, token.pos.row = col, row
+    state.put(token, "pos")
+    state.emit(ctx, "token_moved", { who = token.id, spell = spell.id, to = { col = col, row = row } })
+    spell_attack(ctx, caster, target, spell.id, spell, token.conditions.summoned.instances[1].slot or spell.level,
+        { col = col, row = row })
     return true
 end
 

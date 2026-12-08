@@ -9,11 +9,16 @@
 -- the same pool for a Warlock's spell casts (artifacts/tmp/battle-splat/requests-warlock.md W1).
 --
 -- Disclosed policies, like Indomitable and Shield:
--- - Dark One's Own Luck (p. 76) is decided after the d20: on the first failed saving throw it can
---   turn into a success, the d10 is rolled then and spent. Ability checks have no such hook yet (W4).
+-- - Dark One's Own Luck (p. 76) is decided after the d20: on a failed saving throw or ability check it
+--   can turn into a success; the d10 is rolled then and spent (check_result for checks, save_result
+--   for saves).
 -- - Hurl Through Hell (p. 76) is used on the first hit each turn while it has a use; with none left,
---   one Pact Magic slot restores it, as the feature says. The target's displacement and return are
---   not modelled yet (W5); it is Incapacitated until the end of the Warlock's next turn.
+--   one Pact Magic slot restores it, as the feature says. The target is taken off the grid with
+--   banish.send and comes back when the Warlock's next turn starts (the core's turn_start end; SRD says
+--   the end of that turn, a core gap the requests file names). It is Incapacitated until the end of the
+--   Warlock's next turn.
+-- - Repelling Blast (p. 74) pushes on the hit of its beam, after the damage: attack_hit's after_damage
+--   (spell_damage and spell_resolved carry no target or hit per beam, see requests-warlock.md).
 -- - Pact of the Blade (p. 74): the bond covers the melee weapon the Warlock attacks with; Charisma
 --   replaces Strength or Dexterity only when it gives the higher modifier, and the damage type is
 --   the one the attack chose (`options.pact_damage`, one of the Pact Weapon types) or the weapon's.
@@ -27,7 +32,7 @@ local damage = require("rules.damage")
 local conditions = require("rules.conditions")
 local movement = require("rules.movement")
 local weapons = require("data.weapons")
-local spell_data = require("data.spells")
+local banish = require("rules.banish")
 local warlock = require("data.classes.warlock")
 
 -- Pact Magic (p. 71): { count, slot level } at a Warlock level.
@@ -74,20 +79,36 @@ local function cantrip_of(params)
     return "eldritch_blast"
 end
 
--- Agonizing Blast (p. 72): add Charisma to the damage of the chosen cantrip.
+-- Agonizing Blast (p. 72): add Charisma to each damage roll of the chosen cantrip. spell_damage runs
+-- once per roll (once per beam that hits), so a critical hit doubles the dice and not this bonus.
 features.define("agonizing_blast", {
     name = "Agonizing Blast", page = 72,
-    attack_hit = function(ctx, me, params, rules_ctx)
-        if ctx.attacker.id ~= me.id or not ctx.hit or ctx.spell ~= cantrip_of(params) then return end
+    spell_damage = function(ctx, me, params, rules_ctx)
+        if ctx.spell ~= cantrip_of(params) then return end
+        local part = ctx.rolled[1]
+        if not part then return end
         local bonus = util.modifier(me.stats.abilities.cha)
-        ctx.extra_damage[#ctx.extra_damage + 1] = { bonus = bonus, type = spell_data[ctx.spell].damage[1].type,
-            source = "agonizing_blast" }
+        ctx.rolled[1] = { type = part.type, sides = part.sides, faces = part.faces, bonus = part.bonus + bonus,
+            total = part.total + bonus }
         state.emit(rules_ctx, "agonizing_blast", { who = me.id, spell = ctx.spell, bonus = bonus })
+    end,
+})
+
+-- Eldritch Spear (p. 73): the chosen cantrip's range grows by 30 feet per Warlock level (a cast option,
+-- so the reach check and the attack's range use it). Only a cantrip whose range is 10 feet or more.
+features.define("eldritch_spear", {
+    name = "Eldritch Spear", page = 73,
+    cast_options = function(ctx, me, params, rules_ctx)
+        if ctx.spell ~= cantrip_of(params) then return end
+        if type(ctx.spell_data.range) ~= "number" or ctx.spell_data.range < 10 then return end
+        ctx.reach = ctx.reach + warlock.eldritch_spear_ft_per_level * me.stats.level
+        state.emit(rules_ctx, "eldritch_spear", { who = me.id, spell = ctx.spell, reach = ctx.reach })
     end,
 })
 
 -- Repelling Blast (p. 74): on a hit with the chosen cantrip against a Large or smaller target, push
 -- it up to 10 feet straight away after the damage (the core's push: a drop is the core's fall).
+-- It stays on attack_hit: the beam's target and hit are only known there (requests-warlock.md).
 features.define("repelling_blast", {
     name = "Repelling Blast", page = 74,
     attack_hit = function(ctx, me, params, rules_ctx)
@@ -245,6 +266,18 @@ features.define("dark_ones_own_luck", {
         state.emit(rules_ctx, "dark_ones_own_luck", { who = me.id, ability = ctx.ability, faces = { face },
             total = total, dc = ctx.dc, success = ctx.success })
     end,
+    -- The same d10 on a failed ability check (check_result: the total moves, the core recomputes success).
+    check_result = function(ctx, me, _, rules_ctx)
+        if ctx.checker.id ~= me.id or ctx.success ~= false then return end
+        if features.left(me, "dark_ones_own_luck") <= 0 then return end
+        features.spend(me, "dark_ones_own_luck")
+        local face = dice.faces(me, "dark_ones_own_luck", warlock.dark_ones_own_luck_dice[1],
+            warlock.dark_ones_own_luck_dice[2])[1]
+        ctx.total = ctx.total + face
+        ctx.notes[#ctx.notes + 1] = "dark_ones_own_luck"
+        state.emit(rules_ctx, "dark_ones_own_luck", { who = me.id, ability = ctx.ability, faces = { face },
+            total = ctx.total, dc = ctx.dc, success = ctx.total >= ctx.dc })
+    end,
 })
 
 -- Fiendish Resilience (Fiend, p. 76): Resistance to the damage type chosen at a rest (the parameter;
@@ -290,6 +323,9 @@ features.define("hurl_through_hell", {
                     { { dice = warlock.hurl_through_hell.dice, type = warlock.hurl_through_hell.type } },
                     { cause = "feature" })
             end
+            if target.conditions.dead then return end
+            -- Off the grid until the Warlock's next turn starts (banish.send's rounds; see the header).
+            banish.send(rules_ctx, target, { spell = "hurl_through_hell", source = me.id, rounds = 1 })
             conditions.add(rules_ctx, target, "incapacitated",
                 { source = me.id, ends = conditions.next_turn(me, "turn_end") })
             state.emit(rules_ctx, "hurl_through_hell", { who = me.id, target = target.id, dc = dc,
@@ -302,11 +338,11 @@ features.define("hurl_through_hell", {
 -- Eldritch Invocations (the choice), Magical Cunning and Eldritch Master (a 1-minute rite, p. 72),
 -- Contact Patron (p. 72), Fiend Spells (the sheet's always-prepared list, p. 76), and the invocations
 -- that cast a spell without a slot or grant a feat or a familiar (their spell is the sheet's
--- entry). Eldritch Spear's range (W3), Thirsting Blade and Devouring Blade's Extra Attack (W7) and
--- Gift of the Protectors' death save (W8) need core hooks and are listed in requests-warlock.md.
+-- entry). Thirsting Blade and Devouring Blade's Extra Attack (W7) and Gift of the Protectors' death
+-- save (W8) need core hooks and are listed in requests-warlock.md.
 local SHEET_ONLY = {
     eldritch_invocations = 71, magical_cunning = 72, contact_patron = 72, eldritch_master = 72,
-    fiend_spells = 76, armor_of_shadows = 72, ascendant_step = 72, devouring_blade = 72, eldritch_spear = 73,
+    fiend_spells = 76, armor_of_shadows = 72, ascendant_step = 72, devouring_blade = 72,
     fiendish_vigor = 73, gaze_of_two_minds = 73, gift_of_the_depths = 73, gift_of_the_protectors = 73,
     investment_of_the_chain_master = 73, lessons_of_the_first_ones = 73, mask_of_many_faces = 73,
     master_of_myriad_forms = 73, misty_visions = 74, one_with_shadows = 74, otherworldly_leap = 74,

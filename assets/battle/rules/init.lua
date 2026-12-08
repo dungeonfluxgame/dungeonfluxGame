@@ -140,6 +140,50 @@ function M.legal_actions(id)
     return actions.legal(ctx, view)
 end
 
+-- A status instance with `one_thing = true` (Cunning Strike's Daze p. 63, Abjure Foes p. 81): on
+-- its turn the creature can move, take an action or take a Bonus Action, only one of them. Once it
+-- has used one, the other two are gone (event `one_thing_used`).
+local ALL_THREE = { "action", "bonus_action", "movement_ft" }
+local function one_thing_only(ctx, view, before, action)
+    local limits = conditions.instances_with(view, "one_thing")
+    if #limits == 0 then return end
+    -- `one_thing = true` limits all three; a list limits only those (`{ "action", "bonus_action" }`).
+    local keys = {}
+    for _, instance in ipairs(limits) do
+        for _, key in ipairs(instance.one_thing == true and ALL_THREE or instance.one_thing) do
+            if not util.contains(keys, key) then keys[#keys + 1] = key end
+        end
+    end
+    local used = nil
+    for _, key in ipairs(keys) do
+        if (view.res[key] or 0) < (before[key] or 0) then used = used or key end
+    end
+    if not used then return end
+    local lost = {}
+    for _, key in ipairs(keys) do
+        if key ~= used and (view.res[key] or 0) > 0 then
+            view.res[key] = 0
+            lost[#lost + 1] = key
+        end
+    end
+    if #lost == 0 then return end
+    state.put(view, "res")
+    state.emit(ctx, "one_thing_used", { who = view.id, used = used, lost = lost, action_kind = action.kind })
+end
+
+-- Hook action_done: after an action is resolved, the actor's features learn what it spent
+-- (`used`: "action", "bonus_action", "reaction"): Blink Steps after the Attack or Magic action,
+-- Merge with Shadows ending, Fleet Step after a Bonus Action.
+local function action_done(ctx, id, before, action)
+    local view = state.get(ctx, id)
+    if not view or view.conditions.dead then return end
+    local used = {}
+    for _, key in ipairs({ "action", "bonus_action", "reaction" }) do
+        if (view.res[key] or 0) < (before[key] or 0) then used[#used + 1] = key end
+    end
+    require("rules.features").run("action_done", ctx, { actor = view, action = action, used = used }, { view })
+end
+
 --- Resolve an action. Returns true, events or false, reason.
 function M.apply(id, action)
     if not running() then return false, "not_running" end
@@ -152,8 +196,10 @@ function M.apply(id, action)
     local pending = current.pending
     if pending and pending.offers and #pending.offers > 0 then
         if pending.offers[1].reactor ~= id then return false, "pending_reaction" end
+        local spent = { reaction = view.res.reaction }
         local ok, reason = reactions.respond(ctx, view, action)
         if not ok then return false, reason end
+        action_done(ctx, id, spent, action)
         actions.release_grapples(ctx)
         return true, ctx.events
     end
@@ -166,8 +212,12 @@ function M.apply(id, action)
     if conditions.incapacitated(view) and not actions.WHILE_INCAPACITATED[action.kind] then
         return false, "incapacitated"
     end
+    local before = { action = view.res.action, bonus_action = view.res.bonus_action, movement_ft = view.res.movement_ft,
+        reaction = view.res.reaction }
     local ok, reason = handler(ctx, view, action)
     if not ok then return false, reason end
+    action_done(ctx, id, before, action)
+    one_thing_only(ctx, view, before, action)
     -- Movement a feature grants "immediately" (Tactical Shift, Remarkable Athlete) lasts until the
     -- combatant does something other than move.
     local turn_state = movement.turn_of(view)

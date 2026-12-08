@@ -18,6 +18,7 @@ local weapons = require("data.weapons")
 local heroes = require("data.heroes")
 local spell_data = require("data.spells")
 local features = require("rules.features")
+local armor = require("data.armor")
 
 local M = {}
 
@@ -217,6 +218,13 @@ function M.combatant(sheet)
         stats.attacks[#stats.attacks + 1] = entry
     end
     stats.attacks[#stats.attacks + 1] = stats_mod.unarmed_strike(stats.abilities, stats.proficiency)
+    -- Worn armor and a Shield from the equipment lines (data/armor.lua, by exact name).
+    stats.armor, stats.shield = false, false
+    for _, line in ipairs(sheet.equipment or {}) do
+        local worn = armor.by_name[line]
+        if worn then stats.armor = worn.category end
+        if line == armor.SHIELD then stats.shield = true end
+    end
 
     -- A sheet's class feature or species trait is in the battle when a feature module defines its
     -- id, or the core reads it from the sheet's own numbers (heroes.sheet_features_read). Its

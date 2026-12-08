@@ -82,7 +82,8 @@ STYLES.innate_sorcery = function(c) return (c.me.stats.spellcasting and foes_wit
 STYLES.divine_smite = function(c)
     local t = target_of(c)
     if c.ctx.last_critical then return 95 end
-    return (t and t.hp >= t.max * 0.5 and c.ctx.attacked) and 55 or 0
+    -- Slots are for dangerous foes (a big creature still standing well), not for trash.
+    return (t and t.max >= 30 and t.hp >= t.max * 0.5 and c.ctx.attacked) and 70 or 0
 end
 STYLES.lay_on_hands = function(c)
     local t = target_of(c)

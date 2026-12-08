@@ -21,6 +21,7 @@ local saves = require("rules.saves")
 local conditions = require("rules.conditions")
 local classes = require("data.classes")
 local spells = require("data.spells")
+local cast_engine = require("rules.spells")
 
 -- A level-scaled number: the feature's own parameter, else the class column at Stats.level.
 local function scaled(stats, params, key, column)
@@ -238,19 +239,75 @@ features.define("potent_spellcasting", {
 features.define("blessed_strikes", { name = "Blessed Strikes", page = 37 })
 
 -- Improved Blessed Strikes (p. 38, level 14): Divine Strike grows to 2d8 (divine_strike_dice column).
--- Its Potent Spellcasting Temporary Hit Points need a post-damage hook: see requests-cleric.md.
-features.define("improved_blessed_strikes", { name = "Improved Blessed Strikes", page = 38 })
+-- Potent Spellcasting: a Cleric cantrip that deals damage to a creature can give Temporary Hit Points
+-- equal to twice the Wisdom modifier to yourself or another creature within 60 ft. The chosen creature
+-- is `action.temp_hp_to` (absent: none). `cast_options` records each target's Hit Points before the
+-- cast, `spell_resolved` checks that one of them lost Hit Points (Temporary Hit Points included).
+features.define("improved_blessed_strikes", {
+    name = "Improved Blessed Strikes", page = 38,
+    cast_options = function(ctx, me, _, rules_ctx)
+        if ctx.caster.id ~= me.id or ctx.spell_data.level ~= 0 or not ctx.spell_data.damage then return end
+        if not features.has(me, "potent_spellcasting") then return end
+        local before = {}
+        for _, id in ipairs(ctx.action.targets or { ctx.action.target }) do
+            local target = state.get(rules_ctx, id)
+            if target then before[id] = target.health.hp + (target.health.temp or 0) end
+        end
+        ctx.data.improved_blessed_strikes = { before = before, to = ctx.action.temp_hp_to }
+    end,
+    spell_resolved = function(ctx, me, _, rules_ctx)
+        local record = ctx.mods.data.improved_blessed_strikes
+        if ctx.caster.id ~= me.id or not record or not record.to then return end
+        local hit = false
+        for id, before in pairs(record.before) do
+            local target = state.get(rules_ctx, id)
+            if target and target.health.hp + (target.health.temp or 0) < before then hit = true end
+        end
+        if not hit then return end
+        local receiver = state.get(rules_ctx, record.to)
+        if not receiver or receiver.conditions.dead or grid.distance(me, receiver) > 60 then return end
+        local amount = 2 * wisdom_modifier(me)
+        if amount <= 0 then return end
+        damage.grant_temp(rules_ctx, receiver, amount, me.id)
+        state.emit(rules_ctx, "improved_blessed_strikes", { who = me.id, target = receiver.id, amount = amount })
+    end,
+})
 
--- Divine Intervention (p. 38, level 10): once per Long Rest, a Cleric spell of level 5 or lower
--- that needs no Reaction is cast without a spell slot. The use is recorded; the free cast needs a
--- core hook: see requests-cleric.md.
+-- Divine Intervention (p. 38, level 10): a Magic action. Cast a Cleric spell of level 5 or lower that
+-- needs no Reaction, with no spell slot and no Material components (the action is the Magic action,
+-- so the cast costs nothing more). `action = { spell = id, target | targets | point | toward }`.
+-- Once per Long Rest. The Cleric spell list is the sheet's: data/spells has no class lists yet.
+-- Greater Divine Intervention (p. 38, level 20): Wish may be chosen; its basic use duplicates a
+-- spell from `action.duplicate` (rules/spells/level9.lua). The 2d4 Long Rests wait is not modelled
+-- yet (requests-cleric.md).
 features.define("divine_intervention", {
     name = "Divine Intervention", page = 38,
     uses = function() return { max = 1, recharge = "long" } end,
+    apply = function(view, action, _, rules_ctx)
+        if (view.res.action or 0) <= 0 then return false, "no_action" end
+        if features.left(view, "divine_intervention") <= 0 then return false, "no_uses" end
+        local spell = spells[action.spell]
+        if not spell then return false, "unknown_spell" end
+        if action.spell == "wish" then
+            if not features.has(view, "greater_divine_intervention") then return false, "spell_level" end
+        elseif spell.level > 5 then
+            return false, "spell_level"
+        end
+        local cast = util.copy(action)
+        cast.feature = nil
+        cast.kind = "cast"
+        local ok, reason = cast_engine.cast(rules_ctx, view, cast,
+            { no_slot = true, no_cost = true, ignore_known = true })
+        if not ok then return false, reason end
+        view.res.action = view.res.action - 1
+        state.put(view, "res")
+        features.spend(view, "divine_intervention")
+        return true
+    end,
 })
 
--- Greater Divine Intervention (p. 38, level 20): the Wish spell may be chosen. Needs the free cast
--- and the 2d4 Long Rests wait; see requests-cleric.md.
+-- Greater Divine Intervention (p. 38, level 20): the Wish spell may be chosen (the apply above). Its
+-- 2d4 Long Rests wait is not modelled: requests-cleric.md.
 features.define("greater_divine_intervention", { name = "Greater Divine Intervention", page = 38 })
 
 -- Life Domain (p. 40). Disciple of Life (level 3) is in rules/spells.lua (heal_amount): +2 + the slot
@@ -304,9 +361,25 @@ features.define("preserve_life", {
     end,
 })
 
--- Blessed Healer (p. 40, level 6): after a healing spell with a slot on another creature, the caster
--- regains 2 + the slot level. Needs a post-cast hook: see requests-cleric.md.
-features.define("blessed_healer", { name = "Blessed Healer", page = 40 })
+-- Blessed Healer (p. 40, level 6): immediately after a healing spell cast with a spell slot (not a
+-- feature's free cast, not a free use) that restores Hit Points to a creature other than the caster,
+-- the caster regains 2 + the slot level. `cast_options` records whether the cast used a slot.
+features.define("blessed_healer", {
+    name = "Blessed Healer", page = 40,
+    cast_options = function(ctx, me)
+        if ctx.caster.id ~= me.id then return end
+        ctx.data.blessed_healer = ctx.slot > 0 and not ctx.how.no_slot and not ctx.action.free
+    end,
+    spell_resolved = function(ctx, me, _, rules_ctx)
+        if ctx.caster.id ~= me.id or not ctx.mods.data.blessed_healer or not ctx.spell_data.heal then return end
+        local others = false
+        for _, target in ipairs(ctx.plan.targets or {}) do
+            if target.id ~= me.id then others = true end
+        end
+        if not others then return end
+        damage.heal(rules_ctx, me, 2 + ctx.slot, me.id, { reason = "blessed_healer" })
+    end,
+})
 
 -- Supreme Healing (p. 40, level 17): the healing dice of Divine Spark take their maximum (the spell
 -- healing dice are the core's: see requests-cleric.md).

@@ -110,16 +110,21 @@ M.harm = {
 -- save when the wall appears, and again when it enters the space or ends its turn there (once per
 -- turn): 6d10 Force on a failed save, half on a success.
 local BLADE_WALL = { shape = "line", size = 100, width = 5, origin = "point" }
+-- The ringed form (`form = "ring"`): up to 60 ft across, 20 ft high, a ring of squares at the edge.
+local BLADE_RING = { shape = "sphere", size = 30, origin = "point" }
 
 M.blade_barrier = {
     target = "area",
     area = BLADE_WALL,
+    area_forms = { wall = BLADE_WALL, ring = BLADE_RING },
     resolve = function(ctx, caster, spell, slot, plan)
-        local wall = setmetatable({ area = BLADE_WALL }, { __index = spell })
+        local wall = setmetatable({ area = plan.area_form or BLADE_WALL }, { __index = spell })
         local rec = zones.create(ctx, caster, wall, slot, plan, { parts = spells.damage_parts(caster, spell, slot),
             save = { ability = "dex", half = true }, triggers = { enter = true, turn_end = true }, affects = "all",
-            difficult = true })
-        for _, entry in ipairs(plan.inside) do zones.trigger(ctx, rec, entry.view, "cast") end
+            difficult = true, shell = plan.area_form == BLADE_RING or nil })
+        for _, view in ipairs(zones.occupants(ctx, rec)) do
+            if view.id ~= caster.id then zones.trigger(ctx, rec, view, "cast") end
+        end
     end,
 }
 

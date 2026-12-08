@@ -22,13 +22,17 @@ end
 
 -- At the start of a dying hero's turn (p. 17). Returns the event payload.
 function M.death_save(ctx, view)
-    local roll = dice.d20(view, "death_save", false, false)
+    -- Hook death_save: Advantage or Disadvantage, and the lowest face that counts as a 20 (Defy
+    -- Death, p. 49: 18).
+    local before = require("rules.features").run("death_save", ctx, { saver = view, advantage = {},
+        disadvantage = {}, revive_min = 20 }, { view }, { view })
+    local roll = dice.d20(view, "death_save", #before.advantage > 0, #before.disadvantage > 0)
     local face = roll.kept
     local death = view.death
     death.successes = death.successes or 0
     death.failures = death.failures or 0
     local result
-    if face == 20 then
+    if face >= before.revive_min then
         result = "revived"
     elseif face == 1 then
         death.failures = math.min(3, death.failures + 2)
@@ -41,7 +45,9 @@ function M.death_save(ctx, view)
         result = "success"
     end
     local event = { who = view.id, faces = roll.faces, kept = face, dc = 10, result = result,
-        successes = death.successes, failures = death.failures }
+        successes = death.successes, failures = death.failures, mode = roll.mode,
+        advantage = before.advantage, disadvantage = before.disadvantage,
+        revive_min = before.revive_min ~= 20 and before.revive_min or nil }
     if result == "revived" then
         state.emit(ctx, "death_save", event)
         damage.heal(ctx, view, 1, view.id, { reason = "death_save_20" })

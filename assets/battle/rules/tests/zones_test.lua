@@ -259,3 +259,84 @@ H.test("zone: a Flaming Sphere style zone is moved by a Bonus Action up to its l
         t.eq(select(2, K.cast("t_orb", { move = true, point = { col = 10, row = 1 } })), "no_bonus_action")
     end)
 end)
+
+local FIELD = { t_field2 = { level = 8, range = "self", concentration = true, duration_rounds = 100,
+    area = { shape = "emanation", size = 10, origin = "self" },
+    persist = { follows = "caster", antimagic = true, include_origin = true } } }
+
+H.test("zone: an emanation can include the caster's own square, and an Antimagic Field refuses its caster", function()
+    with_spells(FIELD, function()
+        K.start({ spells = { "t_field2", "fire_bolt" }, foes = { K.foe("a", 20, 3) } })
+        t.ok(K.cast("t_field2"))
+        local rec = zones.all(H.ctx())[1]
+        t.ok(rec.set[require("rules.grid").key(H.view("caster").pos.col, H.view("caster").pos.row)],
+            "the caster's square is in")
+        K.next_turn()
+        t.eq(select(2, K.cast("fire_bolt", { target = "a" })), "antimagic_field")
+    end)
+end)
+
+local ANTILIFE = { t_shell = { level = 5, range = "self", concentration = true, duration_rounds = 100,
+    area = { shape = "emanation", size = 10, origin = "self" },
+    persist = { follows = "caster", blocks = true, blocks_except_types = { "construct", "undead" } } } }
+
+H.test("zone: a blocking zone can spare some creature types (Antilife Shell)", function()
+    run(ANTILIFE, { foes = { K.foe("a", 4, 3) } }, function()
+        t.ok(K.cast("t_shell"))
+        local ctx = H.ctx()
+        local mover = H.view("a")
+        t.eq(zones.step_cost(ctx, mover, 3, 3), zones.BLOCKED, "a humanoid is stopped")
+        mover.stats.creature_type = "undead"
+        t.eq(zones.step_cost(ctx, mover, 3, 3), 0, "an undead walks through")
+    end)
+end)
+
+local STRIKE = { t_strike = { level = 5, range = 60, save = { ability = "dex", half = true },
+    damage = { { dice = { 4, 6 }, type = "fire" }, { dice = { 4, 6 }, type = "radiant" } },
+    upcast = { dice = 1, parts = { 1, 2 } } } }
+
+H.test("spell data: every part listed in upcast.parts gains the upcast dice", function()
+    with_spells(STRIKE, function()
+        local spells = require("rules.spells")
+        local parts = spells.damage_parts(nil, data.t_strike, 7)
+        t.eq(parts[1].dice[1], 6)
+        t.eq(parts[2].dice[1], 6)
+        data.t_strike.upcast.parts = nil
+        parts = spells.damage_parts(nil, data.t_strike, 7)
+        t.eq(parts[2].dice[1], 4, "by default only the first part scales")
+    end)
+end)
+
+H.test("Flaming Sphere: a 5-ft sphere with a 3x3 trigger area; moved, it stops at the first creature and it saves", function()
+    K.start({ spells = { "flaming_sphere" }, foes = { K.foe("a", 8, 1) } })
+    t.ok(K.cast("flaming_sphere", { point = { col = 4, row = 1 } }))
+    local rec = zones.all(H.ctx())[1]
+    t.eq(#rec.instance.squares, 9, "the squares within 5 ft of the sphere")
+    H.rig({ { 4, 3 }, { 5 } })
+    t.ok(K.cast("flaming_sphere", { move = true, point = { col = 10, row = 1 } }))
+    t.eq(H.view("caster").conditions.zone_flaming_sphere.instances[1].origin, { col = 8, row = 1 }, "stopped at a")
+    t.eq(H.view("a").health.hp, 11 - 7, "rammed: the save failed")
+end)
+
+H.test("Blade Barrier: the ring form is a band at the edge of a 60-ft circle", function()
+    K.start({ spells = { "blade_barrier" }, foes = { K.foe("edge", 16, 7), K.foe("mid", 10, 7) } })
+    t.eq(select(2, K.cast("blade_barrier", { point = { col = 10, row = 7 }, form = "cube" })), "unknown_form")
+    H.rig({ { 5, 5, 5, 5, 5, 5 }, { 2 } })
+    local ok, events = K.cast("blade_barrier", { point = { col = 10, row = 7 }, form = "ring" })
+    t.ok(ok, tostring(events))
+    t.ok(H.view("edge").health.hp < 11, "the edge is the wall")
+    t.eq(H.view("mid").health.hp, 11, "the middle is open")
+end)
+
+local BUFF = { t_hero = { level = 1, range = "touch", allies = true, effect = "t_hero", duration_rounds = 10,
+    condition_immunity = { "frightened" }, resistance = { "fire" }, ac_floor = 17 } }
+
+H.test("buff data: condition_immunity, resistance and ac_floor reach the status", function()
+    run(BUFF, { foes = {} }, function()
+        t.ok(K.cast("t_hero", { target = "caster" }))
+        local status = H.view("caster").conditions.t_hero.instances[1]
+        t.eq(status.condition_immunity, { "frightened" })
+        t.eq(status.resistance, { "fire" })
+        t.eq(status.ac_floor, 17)
+    end)
+end)

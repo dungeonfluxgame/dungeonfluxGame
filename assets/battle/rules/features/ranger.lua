@@ -45,12 +45,13 @@ features.define("favored_enemy", {
     uses = function(stats, params) return { max = scaled(stats, params, "uses", "favored_enemy"), recharge = "long" } end,
 })
 
--- Roving (p. 59): the +10 feet of Speed is in the sheet's Speed; a Climb Speed equal to the Speed
--- (Swim Speed needs a core swim field: requests-ranger.md).
+-- Roving (p. 59): the +10 feet of Speed is in the sheet's Speed; a Climb Speed and a Swim Speed equal
+-- to the Speed (movement does not read Swim Speed yet: requests-ranger.md).
 features.define("roving", {
     name = "Roving", page = 59,
     build = function(stats)
         stats.climb = math.max(stats.climb or 0, stats.speed)
+        stats.swim = math.max(stats.swim or 0, stats.speed)
     end,
 })
 
@@ -114,12 +115,37 @@ features.define("precise_hunter", {
     end,
 })
 
--- Feral Senses (p. 59): Blindsight 30 feet. Needs a core sense field (requests-ranger.md).
-features.define("feral_senses", { name = "Feral Senses", page = 59 })
+-- Feral Senses (p. 59): Blindsight 30 feet (rules/sight.lua reads Stats.senses).
+features.define("feral_senses", {
+    name = "Feral Senses", page = 59,
+    build = function(stats)
+        stats.senses = stats.senses or {}
+        stats.senses.blindsight = ranger.feral_senses_blindsight_ft
+    end,
+})
 
--- Foe Slayer (p. 59): the damage die of Hunter's Mark is a d10. The mark's die is set in the core
--- (rules/spells.lua mark_damage; requests-ranger.md).
-features.define("foe_slayer", { name = "Foe Slayer", page = 59 })
+-- Foe Slayer (p. 59): the damage die of Hunter's Mark is a d10 rather than a d6. The mark's part is
+-- rolled again with the larger die, the same count and bonus (the damage_roll and spell_damage hooks).
+local function foe_slayer_reroll(me, parts, rolled, critical)
+    for index, part in ipairs(parts) do
+        if part.source == "hunters_mark" and (part.dice[1] or 0) > 0 then
+            local die = { dice = { part.dice[1], ranger.foe_slayer_dice[2] }, bonus = part.bonus or 0, type = part.type }
+            rolled[index] = dice.parts(me, "damage", { die }, critical and 2 or 1)[1]
+        end
+    end
+end
+
+features.define("foe_slayer", {
+    name = "Foe Slayer", page = 59,
+    damage_roll = function(ctx, me)
+        if ctx.attacker.id ~= me.id then return end
+        foe_slayer_reroll(me, ctx.parts, ctx.rolled, ctx.critical)
+    end,
+    spell_damage = function(ctx, me)
+        if ctx.caster.id ~= me.id then return end
+        foe_slayer_reroll(me, ctx.parts, ctx.rolled, ctx.critical)
+    end,
+})
 
 -- Hunter's Lore (Hunter p. 61): knowing the marked creature's Immunities, Resistances and
 -- Vulnerabilities is information for the sheet only.

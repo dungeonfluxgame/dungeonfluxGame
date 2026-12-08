@@ -2,6 +2,7 @@
 local H = require("rules.tests.helper")
 local MK = require("rules.tests.monsters.kit")
 local rules = require("rules")
+local actions = require("rules.actions")
 local damage = require("rules.damage")
 local conditions = require("rules.conditions")
 local features = require("rules.features")
@@ -203,43 +204,215 @@ H.test("Hydra: immune to Blinded", function()
     t.eq(conditions.add(H.ctx(), H.view("m"), "blinded"), false)
 end)
 
--- Limited actions: PENDING. The core has no area or recharge actions yet, so each row checks only that
--- the stat block carries its limit (recharge, per day, reaction uses) and the effect is not run.
-local function action_of(monster, id)
-    for _, action in ipairs(BAND[monster].actions or {}) do
-        if action.id == id then return action end
+-- Stat-block actions the core runs (rules/monster_actions.lua): the offer aimed at the hero (10 ft away),
+-- one use spent, refused while recharging, and the monster's d6 at the start of its turn refills it.
+local function hits_hero(foes)
+    for _, foe in ipairs(foes or {}) do
+        if foe == "hero" then return true end
     end
-    return (BAND[monster].reactions or {})[id]
+    return false
 end
 
-local LIMITS = {
-    { "air_elemental", "whirlwind", "recharge", "recharge_4_6" },
-    { "young_black_dragon", "acid_breath", "recharge", "recharge_5_6" },
-    { "young_brass_dragon", "fire_breath", "recharge", "recharge_5_6" },
-    { "young_bronze_dragon", "lightning_breath", "recharge", "recharge_5_6" },
-    { "chimera", "fire_breath", "recharge", "recharge_5_6" },
-    { "young_copper_dragon", "acid_breath", "recharge", "recharge_5_6" },
-    { "drider", "magic_of_the_spider_queen", "recharge", "recharge_5_6" },
-    { "young_green_dragon", "poison_breath", "recharge", "recharge_5_6" },
-    { "half_dragon", "dragons_breath", "recharge", "recharge_5_6" },
-    { "frost_giant", "war_cry", "recharge", "recharge_5_6" },
-    { "gorgon", "petrifying_breath", "recharge", "recharge_5_6" },
-    { "giant_ape", "boulder_toss", "recharge", "recharge_6" },
-    { "medusa", "petrifying_gaze", "recharge", "recharge_5_6" },
-    { "vrock", "spores", "recharge", "recharge_6" },
-    { "vrock", "stunning_screech", "per_day", 1 },
-    { "water_elemental", "whelm", "recharge", "recharge_4_6" },
-    { "young_white_dragon", "cold_breath", "recharge", "recharge_5_6" },
-    { "stone_giant", "deflect_missile", "recharge", "recharge_5_6" },
-    { "mage", "misty_step", "per_day", 3 },
+local function offer_at_hero(kind, id)
+    H.start({ heroes = { { id = "hero", col = 7, row = 5 } }, monsters = { { id = "m", kind = kind, col = 5,
+        row = 5 } } })
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.activate("m")
+    for _, option in ipairs(actions.legal(H.ctx(), H.view("m"))) do
+        if option.kind == "monster_action" and option.action == id and hits_hero(option.foes) then return option end
+    end
+    return nil
+end
+
+-- Recharge: `stay` on the d6 leaves the use spent, `refill` restores it.
+local function recharge_limit(kind, id, stay, refill)
+    local option = offer_at_hero(kind, id)
+    t.ok(option ~= nil, kind .. ": " .. id .. " is offered at the hero")
+    if option == nil then return end
+    H.constant(6)
+    t.eq(rules.apply("m", option), true)
+    t.eq(features.left(H.view("m"), id), 0, "the use is spent")
+    t.eq(select(2, rules.apply("m", option)), "recharging")
+    H.rig({ { stay } })
+    H.activate("m")
+    t.eq(features.left(H.view("m"), id), 0, "a " .. stay .. " on the Recharge die does not refill it")
+    H.rig({ { refill } })
+    H.activate("m")
+    t.eq(features.left(H.view("m"), id), 1, "a " .. refill .. " on the Recharge die refills it")
+end
+
+local RECHARGE = {
+    { "young_black_dragon", "acid_breath", 4, 5 }, { "young_brass_dragon", "fire_breath", 4, 5 },
+    { "young_bronze_dragon", "lightning_breath", 4, 5 }, { "chimera", "fire_breath", 4, 5 },
+    { "young_copper_dragon", "acid_breath", 4, 5 }, { "young_green_dragon", "poison_breath", 4, 5 },
+    { "half_dragon", "dragons_breath", 4, 5 }, { "gorgon", "petrifying_breath", 4, 5 },
+    { "medusa", "petrifying_gaze", 4, 5 }, { "young_white_dragon", "cold_breath", 4, 5 },
+    { "giant_ape", "boulder_toss", 5, 6 }, { "vrock", "spores", 5, 6 }, { "water_elemental", "whelm", 3, 4 },
 }
 
-for _, row in ipairs(LIMITS) do
-    H.test("PENDING (core has no area or recharge actions yet): " .. row[1] .. " " .. row[2] .. " limit is data",
-        function()
-        t.eq(action_of(row[1], row[2])[row[3]], row[4])
+for _, row in ipairs(RECHARGE) do
+    H.test(row[1] .. ": " .. row[2] .. " (Recharge) is spent, refused while recharging, refilled by its die", function()
+        recharge_limit(row[1], row[2], row[3], row[4])
     end)
 end
+
+H.test("Vrock: Stunning Screech (1/Day) is spent for the day and refused after", function()
+    local option = offer_at_hero("vrock", "stunning_screech")
+    t.ok(option ~= nil, "offered at the hero")
+    if option == nil then return end
+    H.constant(6)
+    t.eq(rules.apply("m", option), true)
+    t.eq(features.left(H.view("m"), "stunning_screech"), 0)
+    t.eq(select(2, rules.apply("m", option)), "no_uses")
+end)
+
+H.test("Young Brass Dragon: a failed Sleep Breath save leaves the target Incapacitated (repeats each turn)",
+    function()
+    local option = offer_at_hero("young_brass_dragon", "sleep_breath")
+    t.ok(option ~= nil, "offered at the hero")
+    if option == nil then return end
+    H.constant(1)
+    t.eq(rules.apply("m", option), true)
+    t.ok(H.view("hero").conditions.incapacitated ~= nil, "Incapacitated after a failed CON save")
+end)
+
+H.test("Triceratops: Gore after a 20-ft charge is a charge: Prone and 2d8 extra", function()
+    H.start({ heroes = { { id = "hero", col = 8, row = 5 } }, monsters = { { id = "m", kind = "triceratops", col = 5,
+        row = 5 } } })
+    H.activate("m")
+    H.patch("m", "res", { turn = { start = { col = 1, row = 5 } } })
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.constant(20)
+    local ok, events = rules.apply("m", { kind = "attack", attack = "gore", target = "hero" })
+    t.eq(ok, true)
+    t.eq(#H.named(events, "charge"), 1)
+    t.ok(H.view("hero").conditions.prone ~= nil, "Prone after the charge")
+end)
+
+H.test("Triceratops: Gore without the 20-ft move is a plain hit: no Prone", function()
+    H.start({ heroes = { { id = "hero", col = 8, row = 5 } }, monsters = { { id = "m", kind = "triceratops", col = 5,
+        row = 5 } } })
+    H.activate("m")
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.constant(20)
+    local ok, events = rules.apply("m", { kind = "attack", attack = "gore", target = "hero" })
+    t.eq(ok, true)
+    t.eq(#H.named(events, "charge"), 0, "no charge without the move")
+    t.eq(H.view("hero").conditions.prone, nil, "no Prone without the charge")
+end)
+
+H.test("Gorgon and Medusa: Petrifying breath and gaze are Restrained, repeating the save each turn", function()
+    t.eq(BAND.gorgon.actions[1].riders[1].ends, "repeat_save")
+    t.eq(BAND.medusa.actions[1].riders[1].ends, "repeat_save")
+end)
+
+-- Spellcasting (Stats.spellcasting, rules/spells.lua free casts): an X/Day spell is offered as a free
+-- cast and spends one use of its own pool.
+local function cast_offer(kind, spell_id)
+    H.start({ heroes = { { id = "hero", col = 6, row = 5 } }, monsters = { { id = "m", kind = kind, col = 5,
+        row = 5 } } })
+    H.activate("m")
+    for _, option in ipairs(actions.legal(H.ctx(), H.view("m"))) do
+        if option.kind == "cast" and option.spell == spell_id then return option end
+    end
+    return nil
+end
+
+local function free_cast_spends(kind, spell_id, uses)
+    local option = cast_offer(kind, spell_id)
+    t.ok(option ~= nil, kind .. ": " .. spell_id .. " is offered as a free cast")
+    if option == nil then return end
+    H.constant(6)
+    t.eq(rules.apply("m", option), true)
+    t.eq(features.left(H.view("m"), "spell_" .. spell_id), uses - 1, spell_id .. " spends one of its uses")
+end
+
+H.test("Mage: Invisibility is a free cast from its 2/Day pool, and one use is spent", function()
+    free_cast_spends("mage", "invisibility", 2)
+end)
+
+H.test("Night Hag: Phantasmal Killer is a free cast from its 2/Day pool, and one use is spent", function()
+    free_cast_spends("night_hag", "phantasmal_killer", 2)
+end)
+
+H.test("Oni: Charm Person (level 2) is a free cast from its 1/Day pool, and the use is spent", function()
+    free_cast_spends("oni", "charm_person", 1)
+end)
+
+H.test("Spirit Naga: Hold Person (level 3) is a free cast from its 2/Day pool, and one use is spent", function()
+    free_cast_spends("spirit_naga", "hold_person", 2)
+end)
+
+H.test("Unicorn: Calm Emotions is a free cast from its 1/Day pool, and the use is spent", function()
+    free_cast_spends("unicorn", "calm_emotions", 1)
+end)
+
+-- Legendary Actions (rules/legendary.lua): the Unicorn's offer appears between turns and spends a use.
+H.test("Unicorn: after another creature's turn, Charging Horn is offered and spends one of its 3 uses", function()
+    H.start({ heroes = { { id = "hero", col = 6, row = 5 } }, monsters = { { id = "m", kind = "unicorn", col = 5,
+        row = 5 } } })
+    H.activate("hero")
+    t.eq(features.left(H.view("m"), "legendary_actions"), 3)
+    rules.end_turn("hero")
+    t.eq(rules.pending().kind, "legendary")
+    local horn = nil
+    for _, option in ipairs(rules.legal_actions("m")) do
+        if option.kind == "legendary" and option.legendary == "charging_horn" and option.target == "hero" then
+            horn = option
+        end
+    end
+    t.ok(horn ~= nil, "Charging Horn at the hero")
+    H.constant(6)
+    local ok, events = rules.apply("m", horn)
+    t.eq(ok, true)
+    t.eq(H.named(events, "legendary_action")[1].uses_left, 2)
+    t.eq(rules.pending(), nil, "one legendary action per window")
+end)
+
+-- Reactions: the Pirate Captain's Parry (+3) is the shared trait, live on the stat block.
+H.test("Pirate Captain: Riposte's +3 AC is the Parry trait, live on the stat block", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } }, monsters = { { id = "m", kind = "pirate_captain",
+        col = 5, row = 5 } } })
+    t.eq(H.view("m").stats.features.parry.ac_bonus, 3)
+end)
+
+-- PENDING: each names the core piece it waits for. The data is checked so the stat block stays right.
+H.test("PENDING (no whirlwind area in the data: single-target only, not runnable): Air Elemental Whirlwind", function()
+    t.eq(BAND.air_elemental.actions[1].recharge, "recharge_4_6")
+end)
+
+H.test("PENDING (spell entry, left to spell code): Drider Magic of the Spider Queen",
+    function()
+        t.eq(BAND.drider.actions[1].recharge, "recharge_5_6")
+    end)
+
+H.test("PENDING (temp_hp grant is not offered: no legendary-style buff action): Frost Giant War Cry", function()
+    t.eq(BAND.frost_giant.actions[1].temp_hp.bonus, 5)
+end)
+
+H.test("PENDING (spell entry, left to spell code): Mage Misty Step 3/Day as a bonus action", function()
+    t.eq(BAND.mage.actions[1].per_day, 3)
+end)
+
+H.test("PENDING (no reaction offer for a monster's damage reaction yet): Stone Giant Deflect Missile", function()
+    t.eq(BAND.stone_giant.reactions.deflect_missile.recharge, "recharge_5_6")
+end)
+
+H.test("PENDING (no reaction offer yet, on a creature's turn start): Chain Devil Unnerving Gaze", function()
+    t.eq(BAND.chain_devil.reactions.unnerving_gaze.range, 30)
+end)
+
+H.test("PENDING (no reaction redirect of a hit on another creature yet): Shield Guardian Protection", function()
+    t.eq(BAND.shield_guardian.reactions.protection.ac_bonus, 5)
+end)
+
+H.test("PENDING (spell reaction for a monster not offered yet): Mage Protective Magic 3/Day", function()
+    t.eq(BAND.mage.reactions.protective_magic.per_day, 3)
+end)
+
+H.test("PENDING (buffs in legendary windows not offered): Unicorn Shimmering Shield", function()
+    t.eq(BAND.unicorn.legendary.actions[2].temp_hp[1], 3)
+end)
 
 -- Traits with no effect hook yet: PENDING. The data lists the trait; the effect is not run (see the hand-off).
 local GAP_TRAITS = {

@@ -117,8 +117,12 @@ end)
 
 H.test("roving_swim_speed_equals_speed", function()
     start({ level = 6, speed = 40 })
-    if P.pending(H.view("hero").stats.swim ~= nil, "roving_swim: a Swim Speed needs a core swim field") then return end
     t.eq(H.view("hero").stats.swim, 40)
+end)
+
+H.test("roving_no_swim_speed_before_level_6", function()
+    start({ level = 5, speed = 40 })
+    t.eq(H.view("hero").stats.swim or 0, 0)
 end)
 
 ---------------------------------------------------------------- Tireless (p. 59)
@@ -220,23 +224,34 @@ H.test("precise_hunter_needs_the_mark", function()
     t.eq(first(swing(), "attack_roll").roll_mode, "normal")
 end)
 
----------------------------------------------------------------- Feral Senses (p. 59), Foe Slayer (p. 59): PENDING
+---------------------------------------------------------------- Feral Senses (p. 59), Foe Slayer (p. 59)
 
 H.test("feral_senses_blindsight_30_feet", function()
     start({ level = 18 })
-    if P.pending((H.view("hero").stats.senses or {}).blindsight ~= nil,
-        "feral_senses: Blindsight 30 ft needs a core sense field") then return end
     t.eq(H.view("hero").stats.senses.blindsight, 30)
 end)
 
+H.test("feral_senses_not_before_level_18", function()
+    start({ level = 17 })
+    t.eq((H.view("hero").stats.senses or {}).blindsight, nil)
+end)
+
+-- Precise Hunter (17) gives Advantage on the mark's target: two d20s, 15 kept. The mark rolls its d6
+-- (the rig's 6); Foe Slayer rolls that one die again as a d10 (the rig's 7).
 H.test("foe_slayer_hunters_mark_die_is_a_d10", function()
     start({ level = 20 })
-    if P.pending((features.get("foe_slayer") or {}).mark_die ~= nil,
-        "foe_slayer: the Hunter's Mark die needs a core hook in mark_damage (requests-ranger.md)") then return end
-    mark("ogre", { 1, 10 })
-    H.rig({ { 15 }, { 4 }, { 7 } })
+    mark("ogre")
+    H.rig({ { 2, 15 }, { 4 }, { 6 }, { 7 } })
     swing()
     t.eq(H.view("ogre").health.hp, H.view("ogre").health.max - 7 - 7)
+end)
+
+H.test("foe_slayer_not_before_level_20_the_mark_stays_a_d6", function()
+    start({ level = 19 })
+    mark("ogre")
+    H.rig({ { 2, 15 }, { 4 }, { 6 } })
+    swing()
+    t.eq(H.view("ogre").health.hp, H.view("ogre").health.max - 7 - 6)
 end)
 
 ---------------------------------------------------------------- Colossus Slayer (Hunter's Prey, p. 61)

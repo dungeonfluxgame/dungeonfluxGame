@@ -15,6 +15,9 @@ local conditions = require("rules.conditions")
 local common = require("data.classes.common")
 local pending = require("rules.tests.spells.kit").pending
 
+-- A grid wide enough for Eldritch Spear's reach (the Ogre 125 feet away).
+t.grid({ cols = 30, rows = 4 })
+
 local ABILITIES = { str = 10, dex = 14, con = 14, int = 10, wis = 12, cha = 16 }
 -- The Ogre 5 squares away: a ranged cantrip with no foe within 5 ft (no Disadvantage).
 local FAR_OGRE = { { id = "ogre", kind = "ogre", col = 5, row = 0 } }
@@ -43,23 +46,10 @@ local function swing()
     return ctx
 end
 
--- An Eldritch Blast through the spell attack path (spells.lua spell_attack): the attack roll, then
--- the blast's 1d10 Force and the attack's extra damage, when it hits. Returns the attack result.
+-- An Eldritch Blast cast through the spell path (rules.apply cast): the attack roll, then, on a hit, the
+-- blast's 1d10 Force through the spell_damage hook, then the on-hit steps. Returns the rules result.
 local function blast(target)
-    local ctx = H.ctx()
-    local view = H.view("hero")
-    local spec = { to_hit = view.stats.spellcasting.attack, mode = "ranged", name = "Eldritch Blast",
-        attack = "eldritch_blast", spell = "eldritch_blast", range = { 120, 120 } }
-    local result, hooked = attack.roll(ctx, view, H.view(target), spec, { distance = 25, cover = "none" })
-    if result.hit then
-        local parts = { { dice = { 1, 10 }, type = "force" } }
-        for _, extra in ipairs(result.extra_damage or {}) do parts[#parts + 1] = extra end
-        local rolled = dice.parts(view, "damage", parts, result.critical and 2 or 1)
-        damage.apply(ctx, H.view(target), rolled, { source = view.id, critical = result.critical, cause = "spell",
-            spell = "eldritch_blast", attack_roll = true })
-    end
-    attack.after_damage(hooked)
-    return result
+    return rules.apply("hero", { kind = "cast", spell = "eldritch_blast", target = target })
 end
 
 ---------------------------------------------------------------- Pact Magic (p. 71)
@@ -88,14 +78,41 @@ end)
 H.test("agonizing_blast_adds_charisma_to_the_blast", function()
     start({ level = 2, features = { "agonizing_blast", "pact_magic" }, monsters = FAR_OGRE })
     H.rig({ { 15 }, { 6 } })                             -- 15 + 5 = 20 hits AC 11; 1d10 = 6
-    t.ok(blast("ogre").hit)
+    t.ok(blast("ogre"))
     t.eq(hp("ogre"), 68 - (6 + 3))                       -- the blast plus Charisma +3
+end)
+
+H.test("agonizing_blast_is_not_doubled_on_a_critical_hit", function()
+    start({ level = 2, features = { "agonizing_blast", "pact_magic" }, monsters = FAR_OGRE })
+    H.rig({ { 20 }, { 6, 6 } })                          -- a natural 20: the dice double, Charisma once
+    t.ok(blast("ogre"))
+    t.eq(hp("ogre"), 68 - (12 + 3))
 end)
 
 H.test("agonizing_blast_needs_a_hit", function()
     start({ level = 2, features = { "agonizing_blast", "pact_magic" }, monsters = FAR_OGRE })
     H.rig({ { 2 } })                                     -- 2 + 5 = 7 misses AC 11: no dice rolled
-    t.eq(blast("ogre").hit, false)
+    t.ok(blast("ogre"))
+    t.eq(hp("ogre"), 68)
+end)
+
+---------------------------------------------------------------- Eldritch Spear (p. 73)
+
+-- An Ogre 125 feet away: past the Eldritch Blast's 120 feet, within 180 (Warlock level 2: +60 feet).
+local FAR_SPEAR = { { id = "ogre", kind = "ogre", col = 25, row = 0 } }
+
+H.test("eldritch_spear_adds_30_feet_per_level_to_the_blast_range", function()
+    start({ level = 2, features = { "eldritch_spear", "pact_magic" }, monsters = FAR_SPEAR })
+    H.rig({ { 15 }, { 6 } })
+    t.ok(blast("ogre"))
+    t.eq(hp("ogre"), 68 - 6)
+end)
+
+H.test("eldritch_spear_needs_the_invocation", function()
+    start({ level = 2, features = { "pact_magic" }, monsters = FAR_SPEAR })
+    local ok, reason = blast("ogre")
+    t.eq(ok, false)
+    t.eq(reason, "out_of_range")
     t.eq(hp("ogre"), 68)
 end)
 
@@ -104,7 +121,7 @@ end)
 H.test("repelling_blast_pushes_the_target_10_feet_after_the_hit", function()
     start({ level = 2, features = { "repelling_blast", "pact_magic" }, monsters = FAR_OGRE })
     H.rig({ { 15 }, { 6 } })
-    t.ok(blast("ogre").hit)
+    t.ok(blast("ogre"))
     t.eq(H.view("ogre").pos.col, 7)                      -- 5 + 2 squares (10 ft) straight away
     t.eq(hp("ogre"), 68 - 6)
 end)
@@ -112,7 +129,7 @@ end)
 H.test("repelling_blast_needs_a_hit", function()
     start({ level = 2, features = { "repelling_blast", "pact_magic" }, monsters = FAR_OGRE })
     H.rig({ { 2 } })
-    t.eq(blast("ogre").hit, false)
+    t.ok(blast("ogre"))
     t.eq(H.view("ogre").pos.col, 5)
 end)
 
@@ -268,6 +285,31 @@ H.test("dark_ones_own_luck_needs_a_use_and_a_failure", function()
     t.eq(result.success, false)
 end)
 
+H.test("dark_ones_own_luck_turns_a_failed_ability_check_with_1d10", function()
+    start({ level = 6 })
+    H.rig({ { 8 }, { 7 } })                              -- STR check: 8 + 0 = 8 fails DC 15; the 1d10 7 makes 15
+    local result = require("rules.saves").check(H.ctx(), H.view("hero"), "str", nil, 15, { reason = "test" })
+    t.eq(result.total, 15)
+    t.eq(result.success, true)
+    t.eq(H.view("hero").res.uses.dark_ones_own_luck.left, 2)
+end)
+
+H.test("dark_ones_own_luck_not_spent_on_a_passed_ability_check", function()
+    start({ level = 6 })
+    H.rig({ { 18 } })                                    -- STR check 18 passes DC 15: no d10 rolled, no use spent
+    local result = require("rules.saves").check(H.ctx(), H.view("hero"), "str", nil, 15, { reason = "test" })
+    t.eq(result.success, true)
+    t.eq(H.view("hero").res.uses.dark_ones_own_luck.left, 3)
+end)
+
+H.test("dark_ones_own_luck_check_needs_a_use", function()
+    start({ level = 6 })
+    H.patch("hero", "res", { uses = { dark_ones_own_luck = { left = 0, max = 3, recharge = "long" } } })
+    H.rig({ { 8 } })                                     -- no use left: the check stays 8, a failure
+    local result = require("rules.saves").check(H.ctx(), H.view("hero"), "str", nil, 15, { reason = "test" })
+    t.eq(result.success, false)
+end)
+
 
 ---------------------------------------------------------------- Fiendish Resilience (Fiend, p. 76)
 
@@ -299,7 +341,26 @@ H.test("hurl_through_hell_on_a_hit_deals_8d10_psychic_and_incapacitates", functi
     swing()
     t.eq(hp("ogre"), 68 - (4 + 2) - 40)
     t.ok(conditions.has(H.view("ogre"), "incapacitated"))
+    t.ok(require("rules.banish").away(H.view("ogre")), "the Ogre is taken off the grid")
     t.eq(H.view("hero").res.uses.hurl_through_hell.left, 0)
+end)
+
+H.test("hurl_through_hell_returns_the_target_when_the_warlocks_next_turn_starts", function()
+    start({ level = 14, features = { "hurl_through_hell" } })
+    H.rig({ { 15 }, { 4 }, { 1 }, { 5, 5, 5, 5, 5, 5, 5, 5 } })
+    swing()
+    t.ok(require("rules.banish").away(H.view("ogre")))
+    -- The Ogre's turns pass while it is away; the next turn of the Warlock brings it back to its square.
+    local state = require("rules.state")
+    rules.end_turn("hero")
+    for _ = 1, 4 do
+        if state.turn().active == "hero" then break end
+        rules.end_turn(state.turn().active)
+    end
+    t.eq(state.turn().active, "hero")
+    t.eq(require("rules.banish").away(H.view("ogre")), false)
+    t.eq(H.view("ogre").pos, { col = 1, row = 0 })
+    t.ok(conditions.has(H.view("ogre"), "incapacitated"), "still Incapacitated until the end of that turn")
 end)
 
 H.test("hurl_through_hell_needs_a_use_or_a_pact_slot", function()
@@ -354,15 +415,6 @@ end)
 -- Each PENDING test prints its missing piece and asserts nothing: the blocker is not built yet.
 H.test("PENDING W2: dark_ones_blessing runs when the Warlock reduces a foe to 0 (core owners)", function()
     pending(false, "W2: reduced_to_zero runs only for the target; Dark One's Blessing needs the reducer as an owner (requests-warlock.md W2)")
-end)
-H.test("PENDING W3: eldritch_spear adds 30 ft per Warlock level to the cantrip's range", function()
-    pending(false, "W3: no cantrip range hook; Eldritch Spear's 30 ft per level is not modelled (requests-warlock.md W3)")
-end)
-H.test("PENDING W4: dark_ones_own_luck adds 1d10 to ability checks", function()
-    pending(false, "W4: the core has the check_result hook, but warlock.lua defines no check_result for Dark One's Own Luck (requests-warlock.md W4)")
-end)
-H.test("PENDING W5: hurl_through_hell moves the target out of its space until the Warlock's next turn ends", function()
-    pending(false, "W5: no displacement and return in the core; the target is only Incapacitated (requests-warlock.md W5)")
 end)
 H.test("PENDING W6: lifedrinker's Hit Point regain (a Hit Dice spend)", function()
     pending(false, "W6: no per-combatant Hit Dice to spend (requests-warlock.md W6)")

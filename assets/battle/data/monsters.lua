@@ -20,7 +20,7 @@
 --   cast }, per_day = { { uses, spells = { ids } } } }: "2/Day Each" is one group; every spell gets
 --   its own pool of `uses` (Stats.spellcasting, rules/features/HOOKS.md "Monster spellcasting").
 --   dc and attack may be left out only when the block gives none (8 + mod + PB, mod + PB).
--- gear = { shield = true, armor = true } (armor: worn armor, so Mage Armor-like base AC can't apply).
+-- gear = { shield = true, armor = "light" | "medium" | "heavy" } (the worn armor's category).
 -- traits: pack_tactics, sunlight_sensitivity, undead_fortitude, regeneration, nimble_escape.
 -- ammunition: pieces carried for an Ammunition weapon. The Gear lines name the bow but not the
 --   arrows; 20 is the encounter default these stat blocks are admitted with (Rust df-rules
@@ -28,10 +28,12 @@
 --
 -- The stat blocks live in data/monsters/cr_<band>.lua, one file per Challenge Rating band (trait
 -- code: rules/features/monsters.lua; tests: rules/tests/monsters/cr_<band>_test.lua). This module
--- merges them into one table by id.
+-- merges them into one table by id. data/monsters/summons.lua holds the stat blocks printed inside
+-- spells (Animate Objects, Find Steed, Giant Insect, Summon Dragon): no Challenge Rating, a `summon`
+-- block with the slot-level scaling (fields in that file's header; tests rules/tests/monsters/summons_test.lua).
 
 local BANDS = { cr_0 = { "0" }, cr_1_8 = { "1/8" }, cr_1_4 = { "1/4" }, cr_1_2 = { "1/2" }, cr_1 = { "1" },
-    cr_2 = { "2" }, cr_3_4 = { "3", "4" }, cr_5_8 = { "5", "6", "7", "8" }, cr_9_plus = "rest" }
+    cr_2 = { "2" }, cr_3_4 = { "3", "4" }, cr_5_8 = { "5", "6", "7", "8" }, cr_9_plus = "rest", summons = "summon" }
 local slices = require("data.slices")
 
 local monsters = {}
@@ -41,7 +43,9 @@ for _, band in ipairs(slices.BANDS) do
         assert(monsters[id] == nil, "monster " .. id .. " is listed twice")
         local crs = BANDS[band]
         local fits = false
-        if crs == "rest" then
+        if crs == "summon" then
+            fits = monster.summon ~= nil
+        elseif crs == "rest" then
             fits = tonumber(monster.cr) ~= nil and tonumber(monster.cr) >= 9
         else
             for _, cr in ipairs(crs) do fits = fits or monster.cr == cr end

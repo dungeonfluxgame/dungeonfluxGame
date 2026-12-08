@@ -5,6 +5,7 @@
 
 local features = require("rules.features")
 local state = require("rules.state")
+local conditions = require("rules.conditions")
 
 -- Greater Magic Resistance (Rakshasa p. 317): automatic success on a saving throw against a spell or other
 -- magical effect, and a spell's attack roll automatically misses. Disclosed: spells only (`ctx.spell`).
@@ -48,3 +49,22 @@ end
 
 absorption("acid_absorption", "Acid Absorption", 274, "acid")
 absorption("fire_absorption", "Fire Absorption", 302, "fire")
+
+-- Whirlwind of Sand (Mummy Lord p. 309): a Reaction when the mummy is hit by an attack roll, +2 AC against
+-- that attack (possibly a miss). Disclosed: its teleport and the Blinded creatures around the destination are
+-- not modelled yet (requests-cr_9_plus.md R5); only the AC part and the Reaction are here.
+features.define("whirlwind_of_sand", {
+    name = "Whirlwind of Sand",
+    page = 309,
+    attack_hit = function(ctx, me, params, rules_ctx)
+        if ctx.target.id ~= me.id or not ctx.hit or ctx.natural == 20 then return end
+        if (me.res.reaction or 0) < 1 or conditions.incapacitated(me) then return end
+        local bonus = type(params) == "table" and params.ac_bonus or 2
+        if ctx.total >= ctx.ac + bonus then return end
+        ctx.hit = false
+        me.res.reaction = me.res.reaction - 1
+        state.put(me, "res")
+        state.emit(rules_ctx, "whirlwind_of_sand", { who = me.id, attacker = ctx.attacker.id, total = ctx.total,
+            ac = ctx.ac + bonus })
+    end,
+})

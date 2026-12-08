@@ -5,19 +5,21 @@
 -- Spellcasting (p. 64) is read by the core and is not defined here. Every spell the Sorcerer casts from
 -- its sheet counts as a Sorcerer spell: the sheet does not yet mark a feat's spell apart (requests-sorcerer.md).
 --
--- Disclosed policy: Seeking Spell rerolls the first missed spell attack roll of a caster who has a
--- Sorcery Point to spend, and spends it; the reroll counts 20 as the crit (the attack_hit context
--- has no crit range). Dragon Wings' restored use costs 3 Sorcery Points when no use is left.
+-- Disclosed policy: Seeking Spell rerolls the first missed spell attack roll of a cast that names it
+-- (action.metamagic) while the caster has a Sorcery Point, and spends that point then; the reroll
+-- counts 20 as the crit (the attack_hit context has no crit range). Dragon Wings' restored use costs 3 Sorcery Points when no use is left.
+-- Innate Sorcery's +1 save DC and Advantage apply to every spell the Sorcerer casts, since the sheet
+-- does not mark a feat's spell apart (requests-sorcerer.md item 7). Arcane Apotheosis's free option is
+-- the first option named on a cast. Extended Spell's Advantage on Concentration saves waits on the core
+-- (requests-sorcerer.md item 8).
 --
--- Waiting on the core (requests-sorcerer.md): the cast-time Metamagic options (Careful, Distant,
--- Empowered, Extended, Heightened, Quickened, Subtle, Transmuted, Twinned, and Arcane Apotheosis's
--- free option), Innate Sorcery's +1 save DC, Empowered Spell's damage rerolls, Elemental Affinity's
--- +CHA to spell damage, and Dragon Wings' flight movement. Their tests are PENDING.
+-- Metamagic (the cast_options hook of `metamagic`): a cast names its options in `action.metamagic`
+-- (a list of option ids) and their choices as action fields: `careful_targets` (ids, up to the
+-- Charisma modifier), `heightened_target` (an id), `transmute_to` (a damage type).
 --
 -- In the sheet's numbers, or outside a fight: Draconic Resilience (Hit Point maximum and base AC),
 -- Draconic Spells (always prepared), Dragon Companion (Summon Dragon, a free cast), Sorcerous
--- Restoration (a Short Rest), Sorcery Incarnate's second option, Arcane Apotheosis (waits on the
--- cast hook above), and the Metamagic option names.
+-- Restoration (a Short Rest), Sorcery Incarnate's second option, and the Metamagic option names.
 
 local features = require("rules.features")
 local state = require("rules.state")
@@ -59,8 +61,8 @@ local function innate_cost(view)
     return nil
 end
 
--- Innate Sorcery (p. 65): a Bonus Action for 1 minute: +1 spell save DC (waits on the core) and
--- Advantage on the attack rolls of the Sorcerer's spells. Two uses per Long Rest.
+-- Innate Sorcery (p. 65): a Bonus Action for 1 minute: +1 spell save DC and Advantage on the attack
+-- rolls of the Sorcerer's spells. Two uses per Long Rest.
 features.define("innate_sorcery", {
     name = "Innate Sorcery", page = 65,
     uses = function(_, params)
@@ -93,6 +95,10 @@ features.define("innate_sorcery", {
     attack_roll = function(ctx, me)
         if ctx.attacker.id ~= me.id or not ctx.spell or not innate_active(me) or not me.stats.spellcasting then return end
         ctx.advantage[#ctx.advantage + 1] = "innate_sorcery"
+    end,
+    cast_options = function(mods, me)
+        if mods.caster.id ~= me.id or not innate_active(me) then return end
+        mods.dc_bonus = mods.dc_bonus + 1
     end,
 })
 
@@ -146,15 +152,21 @@ features.define("font_of_magic", {
     end,
 })
 
--- Metamagic (p. 66): the chosen options are sheet features (each its own id below). The cast
--- itself is the core's (requests-sorcerer.md).
-features.define("metamagic", { name = "Metamagic", page = 66 })
+-- Metamagic (p. 66): the chosen options are sheet features (each its own id below). A cast names
+-- them in `action.metamagic` (see the header); `metamagic_cast_options` validates them, sets the
+-- cast's options and pays the Sorcery Points at commit. Seeking Spell is paid when its reroll is used.
+local MAX_DURATION_ROUNDS = 8640 -- 24 hours at 10 rounds a minute (p. 67)
+
+-- Whether the cast under way (`mods`, the cast's options) has Metamagic option `id`.
+local function chose(mods, id)
+    return mods ~= nil and mods.data ~= nil and mods.data.metamagic ~= nil and mods.data.metamagic[id] == true
+end
 
 -- The Sorcery Points that the Metamagic options `chosen` (ids) cost on one spell, or nil and a
--- reason. Each must be known and cost no more than the points left; one option per spell unless it
--- stacks (Empowered and Seeking), with two allowed while Innate Sorcery is active and the Sorcerer
--- has Sorcery Incarnate (pp. 66-67).
-function M.metamagic_cost(view, chosen)
+-- reason. Each must be known and cost no more than the points left; `free` (an id) costs nothing
+-- (Arcane Apotheosis). One option per spell unless it stacks (Empowered and Seeking), with two
+-- allowed while Innate Sorcery is active and the Sorcerer has Sorcery Incarnate (pp. 66-67).
+function M.metamagic_cost(view, chosen, free)
     local limit = (features.has(view, "sorcery_incarnate") and innate_active(view)) and 2 or 1
     local cost, counted, seen = 0, 0, {}
     for _, id in ipairs(chosen) do
@@ -162,7 +174,7 @@ function M.metamagic_cost(view, chosen)
         if not option or not features.has(view, id) then return nil, "unknown_metamagic" end
         if seen[id] then return nil, "metamagic_twice" end
         seen[id] = true
-        cost = cost + option.cost
+        if id ~= free then cost = cost + option.cost end
         if not option.stacks then counted = counted + 1 end
     end
     if counted > limit then return nil, "too_many_metamagic" end
@@ -170,22 +182,179 @@ function M.metamagic_cost(view, chosen)
     return cost
 end
 
+-- Whether the spell deals damage of a type that Transmuted Spell can change to `to` (p. 67).
+local function deals_transmutable(spell, to)
+    for _, part in ipairs(spell.damage or {}) do
+        if part.type ~= to and util.contains(sorcerer.transmuted_types, part.type) then return true end
+    end
+    return false
+end
+
+-- One option's cast-time check and its effect on this cast (`mods`). Returns false and a reason.
+local function apply_option(mods, me, id, action)
+    local spell = mods.spell_data
+    if id == "quickened_spell" then
+        if spell.cast ~= "action" then return false, "not_an_action_spell" end
+        if (me.res.turn or {}).leveled_cast then return false, "quickened_after_leveled" end
+        mods.cost = "bonus_action"
+    elseif id == "careful_spell" then
+        if not spell.save then return false, "no_save" end
+        local targets = action.careful_targets or {}
+        if #targets > math.max(1, util.modifier(me.stats.abilities.cha)) then return false, "too_many_careful" end
+        for _, target in ipairs(targets) do mods.careful[target] = true end
+    elseif id == "distant_spell" then
+        if (mods.reach or 0) <= 0 then return false, "no_range" end
+        mods.reach = spell.range == "touch" and 30 or mods.reach * 2
+    elseif id == "extended_spell" then
+        local rounds = mods.duration_rounds or 0
+        if rounds < 10 then return false, "no_long_duration" end
+        mods.duration_rounds = math.min(rounds * 2, MAX_DURATION_ROUNDS)
+    elseif id == "heightened_spell" then
+        if not spell.save then return false, "no_save" end
+        if not action.heightened_target then return false, "no_target" end
+        mods.disadvantage[action.heightened_target] = true
+    elseif id == "subtle_spell" then
+        mods.subtle = true
+    elseif id == "twinned_spell" then
+        local extra = spell.upcast and spell.upcast.targets
+        if not extra then return false, "not_twinnable" end
+        mods.extra_targets = mods.extra_targets + extra
+    elseif id == "transmuted_spell" then
+        if not util.contains(sorcerer.transmuted_types, action.transmute_to) then return false, "bad_transmute" end
+        if not deals_transmutable(spell, action.transmute_to) then return false, "not_transmutable" end
+        mods.data.transmute = action.transmute_to
+    end
+    return true
+end
+
+-- The cast_options hook of `metamagic`: refuses a level 1+ spell after a Quickened Spell this turn
+-- (p. 67), and validates and pays for the options a cast names.
+local function metamagic_cast_options(mods, me)
+    if mods.caster.id ~= me.id then return end
+    local turn = me.res.turn or {}
+    if turn.quickened and (mods.spell_data.level or 0) >= 1 then
+        mods.refuse = "quickened_this_turn"
+        return
+    end
+    local action = mods.action
+    local chosen = action.metamagic
+    if chosen == nil then return end
+    if type(chosen) ~= "table" then
+        mods.refuse = "bad_metamagic"
+        return
+    end
+    -- Seeking Spell is paid on its reroll; the other options are paid now.
+    local upfront, seeking = {}, false
+    for _, id in ipairs(chosen) do
+        if id == "seeking_spell" then seeking = true else upfront[#upfront + 1] = id end
+    end
+    if seeking and not features.has(me, "seeking_spell") then
+        mods.refuse = "unknown_metamagic"
+        return
+    end
+    local free = nil
+    if features.has(me, "arcane_apotheosis") and innate_active(me) and not turn.apotheosis_used then free = upfront[1] end
+    local cost, reason = M.metamagic_cost(me, upfront, free)
+    if not cost then
+        mods.refuse = reason
+        return
+    end
+    local set = {}
+    for _, id in ipairs(chosen) do
+        set[id] = true
+        mods.notes[#mods.notes + 1] = id
+    end
+    mods.data.metamagic = set
+    for _, id in ipairs(upfront) do
+        local ok, why = apply_option(mods, me, id, action)
+        if not ok then
+            mods.refuse = why
+            return
+        end
+    end
+    mods.commit[#mods.commit + 1] = function()
+        if cost > 0 then spend_points(me, cost) end
+        if free then
+            turn.apotheosis_used = true
+            me.res.turn = turn
+            state.put(me, "res")
+        end
+    end
+end
+
+-- After a cast resolves: a level 1+ spell and a Quickened Spell are noted for the rest of the turn.
+local function metamagic_spell_resolved(ctx, me)
+    if ctx.caster.id ~= me.id then return end
+    local turn = me.res.turn or {}
+    me.res.turn = turn
+    if (ctx.spell_data.level or 0) >= 1 then turn.leveled_cast = true end
+    if chose(ctx.mods, "quickened_spell") then turn.quickened = true end
+    state.put(me, "res")
+end
+
+features.define("metamagic", {
+    name = "Metamagic", page = 66,
+    cast_options = metamagic_cast_options,
+    spell_resolved = metamagic_spell_resolved,
+})
+
 local OPTION_PAGES = {
     careful_spell = { "Careful Spell", 66 }, distant_spell = { "Distant Spell", 67 },
-    empowered_spell = { "Empowered Spell", 67 }, extended_spell = { "Extended Spell", 67 },
-    heightened_spell = { "Heightened Spell", 67 }, quickened_spell = { "Quickened Spell", 67 },
-    subtle_spell = { "Subtle Spell", 67 }, transmuted_spell = { "Transmuted Spell", 67 },
+    extended_spell = { "Extended Spell", 67 }, heightened_spell = { "Heightened Spell", 67 },
+    quickened_spell = { "Quickened Spell", 67 }, subtle_spell = { "Subtle Spell", 67 },
     twinned_spell = { "Twinned Spell", 67 },
 }
 for id, option in pairs(OPTION_PAGES) do
     features.define(id, { name = option[1], page = option[2] })
 end
 
+-- Empowered Spell (p. 67): reroll up to the Charisma modifier (at least one) of the cast's damage
+-- dice, across the roll; the new rolls stand. The lowest dice are rerolled first (disclosed policy).
+features.define("empowered_spell", {
+    name = "Empowered Spell", page = 67,
+    spell_damage = function(ctx, me, _, rules_ctx)
+        if ctx.caster.id ~= me.id or not chose(ctx.mods, "empowered_spell") then return end
+        local dice_list = {}
+        for _, part in ipairs(ctx.rolled) do
+            for index, face in ipairs(part.faces) do
+                dice_list[#dice_list + 1] = { part = part, index = index, face = face }
+            end
+        end
+        table.sort(dice_list, function(a, b) return a.face < b.face end)
+        local count = math.min(math.max(1, util.modifier(me.stats.abilities.cha)), #dice_list)
+        for n = 1, count do
+            local die = dice_list[n]
+            die.part.faces[die.index] = dice.faces(me, "damage", 1, die.part.sides)[1]
+        end
+        for _, part in ipairs(ctx.rolled) do
+            if count > 0 then
+                local total = part.bonus
+                for _, face in ipairs(part.faces) do total = total + face end
+                part.total = math.max(0, total)
+            end
+        end
+        if count > 0 then state.emit(rules_ctx, "empowered_spell", { who = me.id, rerolled = count }) end
+    end,
+})
+
+-- Transmuted Spell (p. 67): damage of a type from the list becomes the type chosen with the cast.
+features.define("transmuted_spell", {
+    name = "Transmuted Spell", page = 67,
+    spell_damage = function(ctx, me)
+        if ctx.caster.id ~= me.id or not chose(ctx.mods, "transmuted_spell") then return end
+        local to = ctx.mods.data.transmute
+        for _, part in ipairs(ctx.rolled) do
+            if util.contains(sorcerer.transmuted_types, part.type) then part.type = to end
+        end
+    end,
+})
+
 -- Seeking Spell (p. 67): a missed spell attack roll is rerolled, and the new roll stands.
 features.define("seeking_spell", {
     name = "Seeking Spell", page = 67,
     attack_hit = function(ctx, me, _, rules_ctx)
         if ctx.attacker.id ~= me.id or not ctx.spell or ctx.hit then return end
+        if not chose(rules_ctx.cast_mods, "seeking_spell") then return end
         if not spend_points(me, sorcerer.metamagic.seeking_spell.cost) then return end
         local roll = dice.d20(me, "attack", false, false)
         local total = ctx.total - ctx.natural + roll.kept
@@ -197,8 +366,8 @@ features.define("seeking_spell", {
     end,
 })
 
--- Elemental Affinity (p. 70): Resistance to the chosen type (the feature's parameter `type`).
--- The +CHA on spell damage waits on the core.
+-- Elemental Affinity (p. 70): Resistance to the chosen type (the feature's parameter `type`), and
+-- the Charisma modifier added to one damage roll of a spell of that type (once per cast).
 features.define("elemental_affinity", {
     name = "Elemental Affinity", page = 70,
     damage_taken = function(ctx, me, params)
@@ -213,10 +382,24 @@ features.define("elemental_affinity", {
             end
         end
     end,
+    spell_damage = function(ctx, me, params)
+        if ctx.caster.id ~= me.id or type(params) ~= "table" then return end
+        local data = ctx.mods.data or {}
+        if data.affinity_used then return end
+        for _, part in ipairs(ctx.rolled) do
+            if part.type == params.type then
+                local charisma = util.modifier(me.stats.abilities.cha)
+                part.bonus = part.bonus + charisma
+                part.total = math.max(0, part.total + charisma)
+                data.affinity_used = true
+                return
+            end
+        end
+    end,
 })
 
 -- Dragon Wings (p. 70): a Bonus Action for 1 hour, Fly Speed 60 ft. One use per Long Rest, or 3
--- Sorcery Points to restore it. The flight itself waits on the core's movement (requests).
+-- Sorcery Points to restore it. The Fly Speed is `stats.fly`, which the core's movement reads.
 local function wings_fly(view, active)
     if active then
         view.stats.fly = sorcerer.dragon_wings.fly_ft

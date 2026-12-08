@@ -58,7 +58,7 @@ local M = {}
 M.antimagic_field = {
     target = "area",
     resolve = function(ctx, caster, spell, slot, plan)
-        require("rules.zones").create(ctx, caster, spell, slot, plan, { follows = "caster", antimagic = true })
+        require("rules.zones").create(ctx, caster, spell, slot, plan, { follows = "caster", antimagic = true, include_origin = true })
     end,
 }
 

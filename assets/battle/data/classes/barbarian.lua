@@ -23,4 +23,11 @@ return {
     relentless_rage = { dc = 10, step = 5 },
     fast_movement_ft = 10,
     intimidating_presence_ft = 30,
+    -- Brutal Strike effect numbers (p. 29-30): Forceful Blow pushes, Hamstring Blow cuts Speed,
+    -- Sundering Blow adds to the next attack roll against the target.
+    forceful_blow_ft = 15,
+    hamstring_blow_ft = 15,
+    sundering_blow_bonus = 5,
+    -- Primal Knowledge (p. 29): these skills may use Strength while the Rage is active.
+    primal_knowledge_skills = { "acrobatics", "intimidation", "perception", "stealth", "survival" },
 }

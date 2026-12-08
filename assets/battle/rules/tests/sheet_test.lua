@@ -465,3 +465,12 @@ H.test("Pact Magic: a level 3 Warlock's pact slots are 2 of level 2", function()
     t.eq(stats.pact_slots("warlock", 3), { count = 2, level = 2 })
     t.eq(stats.pact_slots("wizard", 3), nil)
 end)
+
+H.test("worn armor and a Shield come from the sheet's equipment lines (data/armor.lua)", function()
+    local function worn(id)
+        local built = assert(rules.combatant_from_sheet(sheets[id]))
+        return { built.stats.armor, built.stats.shield }
+    end
+    t.eq(worn("hero-3"), { "light", false }, "Studded Leather Armor")
+    t.eq(worn("hero-4"), { "medium", true }, "Chain Shirt and Shield")
+end)

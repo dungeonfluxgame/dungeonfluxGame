@@ -76,7 +76,7 @@ end
 local function spec_of(rec, holder, at)
     local instance = rec.instance or rec
     local spec = { shape = instance.shape.shape, size = instance.shape.size, height = instance.shape.height,
-        width = instance.shape.width }
+        width = instance.shape.width, include_origin = instance.include_origin }
     if instance.follows then
         spec.source = { pos = at or holder.pos, info = holder.info }
     else
@@ -127,10 +127,11 @@ function M.create(ctx, caster, spell, slot, plan, persist)
             width = spell.area.width },
         origin = plan.point and { col = plan.point.col, row = plan.point.row } or nil,
         toward = template.toward, follows = persist.follows and true or nil,
-        shell = persist.shell, move = persist.move, silence = persist.silence, antimagic = persist.antimagic,
+        shell = persist.shell, include_origin = persist.include_origin, move = persist.move, silence = persist.silence, antimagic = persist.antimagic,
         blocks_sight = persist.blocks_sight, blocks_effects = persist.blocks_effects,
         squares = template.squares, heavily_obscured = persist.heavily_obscured, difficult = persist.difficult,
-        blocks = persist.blocks, triggers = persist.triggers or {}, once_per_turn = persist.once_per_turn,
+        blocks = persist.blocks, blocks_types = persist.blocks_types, blocks_except_types = persist.blocks_except_types,
+        triggers = persist.triggers or {}, once_per_turn = persist.once_per_turn,
         affects = persist.affects or "hostile", parts = persist.parts, save = persist.save, dc = persist.dc,
         effects = persist.effects, drift = persist.drift, half_cover = persist.half_cover,
         concentration = spell.concentration and caster.id or nil,
@@ -138,7 +139,7 @@ function M.create(ctx, caster, spell, slot, plan, persist)
             { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spell.duration_rounds } or nil,
     }
     local name = status_name(spell.id)
-    if persist.shell then instance.squares = squares_of(ctx, { instance = instance }, caster) end
+    if persist.shell or persist.include_origin then instance.squares = squares_of(ctx, { instance = instance }, caster) end
     if persist.panel then
         -- A wall of panels with Hit Points (Wall of Stone: 10-ft panels, AC and HP each): a panel is
         -- `squares_per` squares of the wall in order from its origin.
@@ -207,6 +208,15 @@ function M.trigger(ctx, rec, target, why)
     return result
 end
 
+-- Whether a `blocks` zone stops `mover`: every creature, or only `blocks_types`, or all but
+-- `blocks_except_types` (Antilife Shell stops the living, not Constructs or Undead).
+local function blocks_mover(instance, mover)
+    local kind = mover.stats.creature_type
+    if instance.blocks_types and not util.contains(instance.blocks_types, kind) then return false end
+    if instance.blocks_except_types and util.contains(instance.blocks_except_types, kind) then return false end
+    return true
+end
+
 --- Extra feet a step into (col, row) costs `mover`: +5 in a `difficult` zone (unless the level already
 --- makes the square difficult), and M.BLOCKED in a `blocks` zone (a wall nobody steps into). A hook of rules/movement.lua through spells.guardian_cost.
 function M.step_cost(ctx, mover, col, row)
@@ -214,7 +224,7 @@ function M.step_cost(ctx, mover, col, row)
     local width = grid.width(mover.info.size)
     for _, rec in ipairs(M.all(ctx)) do
         if inside_at(rec.set, col, row, width) then
-            if rec.instance.blocks then return M.BLOCKED end
+            if rec.instance.blocks and blocks_mover(rec.instance, mover) then return M.BLOCKED end
             if rec.instance.difficult and extra == 0 and not grid.difficult(ctx, col, row) then extra = 5 end
         end
     end
@@ -266,6 +276,28 @@ function M.move(ctx, rec, origin, toward)
 end
 
 local function sign(n) return n > 0 and 1 or (n < 0 and -1 or 0) end
+
+--- The square a zone moving from `from` toward `to` reaches when it stops at the first creature's
+--- space (Flaming Sphere's ram): the end square, and the creature it ran into (nil when none).
+function M.ram_path(ctx, rec, from, to)
+    local col, row = from.col, from.row
+    while col ~= to.col or row ~= to.row do
+        col, row = col + sign(to.col - col), row + sign(to.row - row)
+        for _, other in ipairs(state.all(ctx)) do
+            if not other.conditions.dead and inside_at(set_of({ { col = col, row = row } }), other.pos.col,
+                other.pos.row, grid.width(other.info.size)) then
+                return { col = col, row = row }, other
+            end
+        end
+    end
+    return { col = col, row = row }, nil
+end
+
+--- A zone that ran into `target` affects it at once, whatever it already did this turn.
+function M.ram(ctx, rec, target)
+    if rec.instance.once then rec.instance.once[target.id] = nil end
+    return M.trigger(ctx, rec, target, "rammed")
+end
 
 -- A drifting zone (Cloudkill) moves away from its caster at the start of the caster's turn.
 local function drift(ctx, rec)

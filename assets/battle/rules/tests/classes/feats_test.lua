@@ -3,9 +3,7 @@
 -- 68 HP, Large). Feats whose effect is in the sheet's numbers (Ability Score Improvement, Skilled,
 -- Magic Initiate, Defense) have no fight effect to test here.
 -- PENDING (no core hook yet; requests in artifacts/tmp/battle-splat/requests-feats.md): Initiative
--- Swap (Alert), Punch and Grab and Fast Wrestler (Grappler), Boon of Dimensional Travel, Boon of
--- Fate, Boon of Spell Recall, Boon of the Night Spirit's Merge with Shadows, Boon of Truesight, Boon
--- of Irresistible Offense's Overcome Defenses.
+-- Swap (Alert), Punch and Grab and Fast Wrestler (Grappler), Boon of Fate, Boon of Spell Recall.
 
 local H = require("rules.tests.helper")
 local K = require("rules.tests.classes.kit")
@@ -14,6 +12,7 @@ local attack = require("rules.attack")
 local damage = require("rules.damage")
 local features = require("rules.features")
 local initiative = require("rules.initiative")
+local sight = require("rules.sight")
 local stats = require("rules.stats")
 
 local OGRE = { id = "ogre", kind = "ogre", col = 1, row = 0 }
@@ -199,4 +198,117 @@ H.test("boon_of_the_night_spirit_inactive_in_bright_light", function()
     damage.apply(H.ctx(), H.view("hero"), { { type = "slashing", total = 9, faces = {}, sides = 0, bonus = 0 } },
         { cause = "attack" })
     t.eq(hp("hero"), 100 - 9)
+end)
+
+---------------------------------------------------------------- Archery (Fighting Style, p. 87)
+
+H.test("archery_adds_2_to_a_ranged_attack_roll", function()
+    start({ class = "fighter", level = 4, features = { "fighting_style_archery" },
+        monsters = { { id = "ogre", kind = "ogre", col = 4, row = 0 } } }) -- 20 ft: no Disadvantage from a foe within 5 ft
+    H.rig({ { 4 }, { 4 } }) -- shortbow: 4 + DEX 3 + PB 2 + Archery 2 = 11 hits AC 11; 1d6 shows 4, + 3
+    local _, events = strike("ogre", "shortbow")
+    t.eq(first(events, "attack_roll").hit, true)
+    t.eq(first(events, "damage").total, 4 + 3)
+    t.eq(hp("ogre"), 68 - 7)
+end)
+
+H.test("archery_needs_a_ranged_weapon_attack", function()
+    start({ class = "fighter", level = 4, features = { "fighting_style_archery" } }) -- Ogre adjacent: melee
+    H.rig({ { 4 } }) -- shortsword: 4 + DEX 3 + PB 2 = 9 misses AC 11; Archery adds nothing to melee
+    local _, events = strike()
+    t.eq(first(events, "attack_roll").hit, false)
+    t.eq(hp("ogre"), 68)
+end)
+
+---------------------------------------------------------------- Overcome Defenses (Boon of Irresistible Offense, p. 88)
+
+H.test("boon_of_irresistible_offense_overcomes_resistance_to_physical_damage", function()
+    start({ class = "fighter", level = 19, abilities = STRONG, features = { "boon_of_irresistible_offense" },
+        attacks = { K.attack("greatsword", "melee", 5, "2d6+3", "slashing", "str") } })
+    H.patch("ogre", "stats", { defenses = { resistances = { "slashing" }, vulnerabilities = {}, immunities = {} } })
+    H.rig({ { 15 }, { 4, 3 } }) -- 15 + 5 hits; 2d6 shows 4 and 3 = 7, + STR 3 = 10, Resistance ignored
+    strike("ogre", "greatsword")
+    t.eq(hp("ogre"), 68 - 10)
+end)
+
+H.test("boon_of_irresistible_offense_keeps_resistance_to_other_damage", function()
+    start({ class = "fighter", level = 19, abilities = STRONG, features = { "boon_of_irresistible_offense" },
+        attacks = { K.attack("greatsword", "melee", 5, "2d6+3", "fire", "str") } })
+    H.patch("ogre", "stats", { defenses = { resistances = { "fire" }, vulnerabilities = {}, immunities = {} } })
+    H.rig({ { 15 }, { 4, 3 } }) -- Fire is not Bludgeoning, Piercing or Slashing: 10 is halved to 5
+    strike("ogre", "greatsword")
+    t.eq(hp("ogre"), 68 - 5)
+end)
+
+---------------------------------------------------------------- Boon of Truesight (Epic, p. 88)
+
+H.test("boon_of_truesight_sees_an_invisible_creature_within_60_feet", function()
+    start({ class = "fighter", level = 19, monsters = { { id = "ogre", kind = "ogre", col = 12, row = 0 } } }) -- 60 ft
+    H.feature("hero", "boon_of_truesight")
+    H.give("ogre", "invisible", { source = "test" })
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("ogre")), true)
+end)
+
+H.test("boon_of_truesight_ends_at_60_feet", function()
+    start({ class = "fighter", level = 19, monsters = { { id = "ogre", kind = "ogre", col = 13, row = 0 } } }) -- 65 ft
+    H.feature("hero", "boon_of_truesight")
+    H.give("ogre", "invisible", { source = "test" })
+    t.eq(sight.can_see(H.ctx(), H.view("hero"), H.view("ogre")), false)
+end)
+
+---------------------------------------------------------------- Merge with Shadows (Boon of the Night Spirit, p. 88)
+
+H.test("merge_with_shadows_is_invisible_until_the_creature_acts", function()
+    start({ class = "fighter", level = 19, lighting = "dim", features = { "boon_of_the_night_spirit" } })
+    t.ok(rules.apply("hero", { kind = "feature", feature = "boon_of_the_night_spirit" }))
+    t.ok(H.view("hero").conditions.invisible, "Invisible after the Bonus Action")
+    t.eq(H.view("hero").res.bonus_action, 0)
+    t.ok(rules.apply("hero", { kind = "dash" })) -- an action ends the condition
+    t.eq(H.view("hero").conditions.invisible, nil)
+end)
+
+H.test("merge_with_shadows_needs_dim_light_or_darkness", function()
+    start({ class = "fighter", level = 19, lighting = "bright", features = { "boon_of_the_night_spirit" } })
+    local ok, reason = rules.apply("hero", { kind = "feature", feature = "boon_of_the_night_spirit" })
+    t.eq(ok, false)
+    t.eq(reason, "not_in_dim_light_or_darkness")
+    t.eq(H.view("hero").conditions.invisible, nil)
+    t.eq(H.view("hero").res.bonus_action, 1)
+end)
+
+H.test("merge_with_shadows_uses_the_bonus_action", function()
+    start({ class = "fighter", level = 19, lighting = "dim", features = { "boon_of_the_night_spirit" } })
+    t.ok(rules.apply("hero", { kind = "feature", feature = "boon_of_the_night_spirit" }))
+    local ok, reason = rules.apply("hero", { kind = "feature", feature = "boon_of_the_night_spirit" })
+    t.eq(ok, false)
+    t.eq(reason, "no_bonus_action")
+end)
+
+---------------------------------------------------------------- Blink Steps (Boon of Dimensional Travel, p. 88)
+
+H.test("blink_steps_teleports_up_to_30_feet_after_the_attack_action", function()
+    start({ class = "fighter", level = 19, features = { "boon_of_dimensional_travel" } })
+    H.rig({ { 10 }, { 4 } }) -- shortsword: 10 + 9 hits AC 11; 1d6 shows 4, + 3
+    strike()
+    t.ok(rules.apply("hero", { kind = "feature", feature = "boon_of_dimensional_travel", point = { col = 3, row = 0 } }))
+    t.eq(H.view("hero").pos.col, 3)
+end)
+
+H.test("blink_steps_needs_the_attack_or_magic_action", function()
+    start({ class = "fighter", level = 19, features = { "boon_of_dimensional_travel" } })
+    t.ok(rules.apply("hero", { kind = "dash" })) -- Dash is not the Attack or Magic action
+    local ok, reason = rules.apply("hero", { kind = "feature", feature = "boon_of_dimensional_travel", point = { col = 3, row = 0 } })
+    t.eq(ok, false)
+    t.eq(reason, "no_blink_steps")
+    t.eq(H.view("hero").pos.col, 0)
+end)
+
+H.test("blink_steps_stops_at_30_feet", function()
+    start({ class = "fighter", level = 19, features = { "boon_of_dimensional_travel" } })
+    H.rig({ { 10 }, { 4 } })
+    strike()
+    local ok, reason = rules.apply("hero", { kind = "feature", feature = "boon_of_dimensional_travel", point = { col = 7, row = 0 } })
+    t.eq(ok, false)
+    t.eq(reason, "out_of_range") -- 35 ft
+    t.eq(H.view("hero").pos.col, 0)
 end)

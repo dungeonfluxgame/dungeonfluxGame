@@ -20,6 +20,7 @@ local function fresh_turn(state, id)
     state.attacked, state.moved, state.dashed, state.disengaged = false, false, false, false
     state.left_reach = false
     state.used, state.hid, state.marked, state.inspired, state.flurried = {}, false, false, false, false
+    state.last_critical = false
     state.steps = 0
 end
 
@@ -101,7 +102,12 @@ function M.tick()
             host.log("action_refused", { id = id, kind = action.kind, reason = tostring(result) })
             end_turn(rules, state, id, "refused")
         else
-            if action.kind == "attack" or action.kind == "multiattack" then state.attacked = true end
+            if action.kind == "attack" or action.kind == "multiattack" then
+                state.attacked = true
+                for _, e in ipairs(type(result) == "table" and result or {}) do
+                    if e.name == "attack_roll" and e.payload.attacker == id and e.payload.critical then state.last_critical = true end
+                end
+            end
             if action.kind == "move" then
                 state.moved = true
                 if tactics.beside_foe(id, world) then state.left_reach = true end

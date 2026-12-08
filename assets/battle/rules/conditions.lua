@@ -68,10 +68,24 @@ function M.speed_zero(view)
     return false
 end
 
-function M.immune(view, name)
+-- Whether `view` is immune to condition `name`: its stat block or sheet, Petrified (Poisoned), a
+-- status instance with `condition_immunity = { names }` (Mindless Rage while it lasts), or, with a
+-- rules context, a feature or aura in the hook condition_immunity (Aura of Courage).
+function M.immune(view, name, ctx, source)
     local immune = view.stats.defenses and view.stats.defenses.condition_immunities or {}
     if util.contains(immune, name) then return true end
     if name == "poisoned" and view.conditions.petrified then return true end
+    for _, status in pairs(view.conditions or {}) do
+        for _, instance in ipairs(type(status) == "table" and status.instances or {}) do
+            if util.contains(instance.condition_immunity or {}, name) then return true end
+        end
+    end
+    if ctx then
+        state.adopt(ctx, view)
+        local hooked = require("rules.features").run("condition_immunity", ctx, { target = view, condition = name,
+            source = source, immune = false }, { view }, { view })
+        if hooked.immune then return true end
+    end
     return false
 end
 
@@ -85,7 +99,7 @@ end
 -- opts: { source, ends, concentration, save, quiet, ... (extra fields kept on the instance) }.
 function M.add(ctx, view, name, opts)
     opts = opts or {}
-    if data.conditions[name] and M.immune(view, name) then
+    if data.conditions[name] and M.immune(view, name, ctx, opts.source and state.get(ctx, opts.source) or nil) then
         state.emit(ctx, "condition_immune", { who = view.id, condition = name, source = opts.source })
         return false
     end

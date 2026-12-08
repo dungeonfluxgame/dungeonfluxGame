@@ -1,14 +1,14 @@
 -- Barbarian features (SRD 5.2.1 pp. 28-30) and the Path of the Berserker (p. 30): each with its
 -- effect in numbers and its limit. The hero is a sheet Barbarian (STR 16, DEX 16, CON 14) with a
 -- Greataxe (1d12+3, PB to hit); the target is an Ogre (AC 11, 68 HP, WIS save -2).
--- PENDING (see artifacts/tmp/battle-splat/requests-barbarian.md, no test yet): heavy armour (R1),
--- no spellcasting while raging (R2), Brutal Strike and Improved Brutal Strike (R3), Retaliation
--- (R4), Instinctive Pounce (R5), Primal Knowledge and Strength checks in Indomitable Might (R6),
--- Mindless Rage immunity (R7).
+-- PENDING (printed; see artifacts/tmp/battle-splat/requests-barbarian.md): Retaliation (R4), the
+-- approach move of Forceful Blow and the Opportunity Attack part of Staggering Blow (R3), and the
+-- massive-damage test of Relentless Rage on the damage left after temporary Hit Points (R8).
 local H = require("rules.tests.helper")
 local K = require("rules.tests.classes.kit")
 local rules = require("rules")
 local attack = require("rules.attack")
+local conditions = require("rules.conditions")
 local damage = require("rules.damage")
 local features = require("rules.features")
 local movement = require("rules.movement")
@@ -548,9 +548,245 @@ H.test("intimidating_presence_not_at_level_13", function()
     t.eq(reason, "unknown_feature")
 end)
 
--- PENDING tests (no test until the core requests in requests-barbarian.md land):
---   R1 heavy armour: Rage cannot be entered in Heavy armour and ends on it; Fast Movement is lost.
---   R2 no spellcasting while raging.
---   R3 Brutal Strike (1d10 and one effect; 2d10 and two from 17) and Improved Brutal Strike.
---   R4 Retaliation. R5 Instinctive Pounce. R6 Primal Knowledge; Indomitable Might on checks.
---   R7 Mindless Rage immunity while raging.
+---------------------------------------------------------------- Heavy armour (p. 28-29)
+
+H.test("rage_cannot_be_entered_in_heavy_armor", function()
+    start({ level = 1 })
+    H.patch("hero", "stats", { armor = "heavy" })
+    local ok, reason = rules.apply("hero", { kind = "feature", feature = "rage" })
+    t.eq(ok, false)
+    t.eq(reason, "heavy_armor")
+end)
+
+H.test("rage_ends_at_a_turn_start_in_heavy_armor", function()
+    start({ level = 1 })
+    t.ok(rules.apply("hero", { kind = "feature", feature = "rage" }))
+    H.patch("hero", "stats", { armor = "heavy" })
+    H.activate("hero")
+    t.eq(H.view("hero").conditions.raging, nil)
+end)
+
+H.test("fast_movement_lost_in_heavy_armor", function()
+    start({ level = 5 })
+    H.patch("hero", "stats", { armor = "heavy" })
+    t.eq(movement.speed(H.view("hero")), 30)
+end)
+
+---------------------------------------------------------------- Instinctive Pounce (p. 29)
+
+H.test("instinctive_pounce_moves_half_speed_with_the_rage_and_provokes", function()
+    start({ level = 7 })
+    t.ok(rules.apply("hero", { kind = "feature", feature = "rage" }))
+    local view = H.view("hero")
+    t.eq(movement.speed(view), 40)
+    t.eq(movement.remaining(view), 40 + 20)
+    t.eq(H.view("hero").res.turn.free_move_provokes, true)
+end)
+
+H.test("instinctive_pounce_not_at_level_6", function()
+    start({ level = 6 })
+    t.ok(rules.apply("hero", { kind = "feature", feature = "rage" }))
+    t.eq((H.view("hero").res.turn or {}).free_move_ft or 0, 0)
+end)
+
+---------------------------------------------------------------- No spellcasting while raging (p. 28)
+
+H.test("rage_refuses_a_cast", function()
+    start({ level = 3 })
+    t.ok(rules.apply("hero", { kind = "feature", feature = "rage" }))
+    local view = H.view("hero")
+    local ctx = features.run("cast_options", H.ctx(), { caster = view, refuse = nil }, { view }, { view })
+    t.eq(ctx.refuse, "raging")
+end)
+
+H.test("no_cast_refusal_outside_the_rage", function()
+    start({ level = 3 })
+    local view = H.view("hero")
+    local ctx = features.run("cast_options", H.ctx(), { caster = view, refuse = nil }, { view }, { view })
+    t.eq(ctx.refuse, nil)
+end)
+
+---------------------------------------------------------------- Primal Knowledge (p. 29)
+
+local WEAK_DEX = { str = 16, dex = 8, con = 14, int = 10, wis = 10, cha = 10 }
+
+H.test("primal_knowledge_uses_strength_for_a_survival_check_while_raging", function()
+    start({ level = 3, abilities = WEAK_DEX })
+    t.ok(rules.apply("hero", { kind = "feature", feature = "rage" }))
+    H.rig({ { 15, 3 } }) -- Rage's Advantage on the Strength check
+    local result = saves.check(H.ctx(), H.view("hero"), "wis", "survival", 10, {})
+    t.eq(result.ability, "str")
+end)
+
+H.test("primal_knowledge_not_outside_the_rage_or_for_other_skills", function()
+    start({ level = 3, abilities = WEAK_DEX })
+    H.rig({ { 10 } })
+    t.eq(saves.check(H.ctx(), H.view("hero"), "dex", "acrobatics", 10, {}).ability, "dex")
+    t.ok(rules.apply("hero", { kind = "feature", feature = "rage" }))
+    H.rig({ { 10 } })
+    t.eq(saves.check(H.ctx(), H.view("hero"), "int", "investigation", 10, {}).ability, "int")
+end)
+
+---------------------------------------------------------------- Indomitable Might on checks (p. 30)
+
+H.test("indomitable_might_raises_a_strength_check_to_the_score", function()
+    start({ level = 18, hp = 144 })
+    H.rig({ { 1 } }) -- 1 + STR 3 = 4, under DC 15 and under the score 16
+    local result = saves.check(H.ctx(), H.view("hero"), "str", nil, 15, {})
+    t.eq(result.total, 16)
+    t.eq(result.success, true)
+end)
+
+H.test("indomitable_might_not_for_a_dexterity_check", function()
+    start({ level = 18, hp = 144 })
+    H.rig({ { 1 } })
+    local result = saves.check(H.ctx(), H.view("hero"), "dex", nil, 15, {})
+    t.eq(result.total, 4)
+    t.eq(result.success, false)
+end)
+
+---------------------------------------------------------------- Mindless Rage (p. 30)
+
+H.test("mindless_rage_immune_to_charmed_and_frightened_while_raging", function()
+    start({ level = 6 })
+    t.ok(rules.apply("hero", { kind = "feature", feature = "rage" }))
+    t.eq(conditions.add(H.ctx(), H.view("hero"), "frightened", { source = "ogre" }), false)
+    t.eq(conditions.add(H.ctx(), H.view("hero"), "charmed", { source = "ogre" }), false)
+end)
+
+H.test("mindless_rage_no_immunity_outside_the_rage", function()
+    start({ level = 6 })
+    t.ok(conditions.add(H.ctx(), H.view("hero"), "frightened", { source = "ogre" }) ~= false)
+end)
+
+---------------------------------------------------------------- Brutal Strike (p. 29-30)
+
+-- A Greataxe attack by the Attack action with an optional Brutal Strike choice.
+local function brutal(target, effects)
+    return rules.apply("hero", { kind = "attack", attack = "greataxe", target = target or "ogre",
+        brutal_strike = effects })
+end
+
+-- A second Greataxe attack in the turn (outside the action economy) with an optional choice.
+local function brutal_swing(target, effects)
+    local ctx = H.ctx()
+    local view = H.view("hero")
+    local result = attack.weapon_attack(ctx, view, H.view(target), stats.attack(view.stats, "greataxe"),
+        { mode = "melee", action = { brutal_strike = effects } })
+    return ctx.events, result
+end
+
+local function reckless()
+    t.ok(rules.apply("hero", { kind = "feature", feature = "reckless_attack" }))
+end
+
+H.test("brutal_strike_forgoes_advantage_and_adds_1d10_and_an_effect", function()
+    start({ level = 9, hp = 72 })
+    reckless()
+    H.rig({ { 15 }, { 7 }, { 4 } }) -- one d20 (Advantage forgone); greataxe 7 + 3; Brutal Strike 1d10 = 4
+    local _, events = brutal("ogre", { "hamstring_blow" })
+    t.eq(first(events, "attack_roll").roll_mode, "normal")
+    t.eq(hp("ogre"), 68 - (7 + 3 + 4))
+    t.ok(H.view("ogre").conditions.hamstrung ~= nil)
+end)
+
+H.test("hamstring_blow_cuts_speed_by_15_feet", function()
+    start({ level = 9, hp = 72 })
+    reckless()
+    H.rig({ { 15 }, { 7 }, { 4 } })
+    brutal("ogre", { "hamstring_blow" })
+    local ogre = H.view("ogre")
+    t.eq(movement.speed(ogre), ogre.stats.speed - 15)
+end)
+
+H.test("brutal_strike_needs_reckless_attack", function()
+    start({ level = 9, hp = 72 })
+    H.rig({ { 15 }, { 7 } }) -- no Brutal Strike die
+    brutal("ogre", { "hamstring_blow" })
+    t.eq(hp("ogre"), 68 - 10)
+    t.eq(H.view("ogre").conditions.hamstrung, nil)
+end)
+
+H.test("brutal_strike_refused_for_an_effect_not_yet_known", function()
+    start({ level = 9, hp = 72 })
+    reckless()
+    H.rig({ { 15, 3 }, { 7 } }) -- Staggering Blow is level 13: refused, the Advantage stays
+    local _, events = brutal("ogre", { "staggering_blow" })
+    t.eq(first(events, "attack_roll").roll_mode, "advantage")
+    t.eq(hp("ogre"), 68 - 10)
+    t.eq(H.view("ogre").conditions.staggered, nil)
+end)
+
+H.test("brutal_strike_one_effect_before_level_17", function()
+    start({ level = 13, hp = 88 })
+    reckless()
+    H.rig({ { 15, 3 }, { 7 } }) -- two effects are refused below level 17
+    local _, events = brutal("ogre", { "hamstring_blow", "sundering_blow" })
+    t.eq(first(events, "attack_roll").roll_mode, "advantage")
+    t.eq(hp("ogre"), 68 - 10)
+end)
+
+H.test("brutal_strike_not_with_disadvantage", function()
+    start({ level = 9, hp = 72 })
+    reckless()
+    H.give("hero", "poisoned")
+    H.rig({ { 15 }, { 7 } }) -- Advantage and Disadvantage cancel; the choice is refused
+    brutal("ogre", { "hamstring_blow" })
+    t.eq(hp("ogre"), 68 - 10)
+end)
+
+H.test("brutal_strike_once_per_turn", function()
+    start({ level = 9, hp = 72 })
+    reckless()
+    H.rig({ { 15 }, { 7 }, { 4 } })
+    brutal("ogre", { "hamstring_blow" })
+    H.rig({ { 15, 3 }, { 7 } }) -- the second choice is refused: its Advantage stays
+    local _, result = brutal_swing("ogre", { "hamstring_blow" })
+    t.eq(result.roll_mode, "advantage")
+    t.eq(hp("ogre"), 68 - 14 - 10)
+end)
+
+H.test("forceful_blow_pushes_the_target_15_feet", function()
+    start({ level = 9, hp = 72, monsters = { { id = "ogre", kind = "ogre", col = 3, row = 0 } } })
+    reckless()
+    H.place("hero", 2, 0)
+    H.rig({ { 15 }, { 7 }, { 4 } })
+    brutal("ogre", { "forceful_blow" })
+    t.eq(H.view("ogre").pos.col, 6)
+end)
+
+H.test("staggering_blow_gives_disadvantage_on_the_next_save_only", function()
+    start({ level = 13, hp = 88 })
+    reckless()
+    H.rig({ { 15 }, { 7 }, { 4 } })
+    brutal("ogre", { "staggering_blow" })
+    H.rig({ { 18, 3 } })
+    t.eq(saves.roll(H.ctx(), H.view("ogre"), "wis", 15, {}).mode, "disadvantage")
+    H.rig({ { 10 } })
+    t.eq(saves.roll(H.ctx(), H.view("ogre"), "wis", 15, {}).mode, "normal")
+end)
+
+H.test("sundering_blow_adds_5_to_the_next_attack_on_the_target", function()
+    start({ level = 13, hp = 88 })
+    reckless()
+    H.rig({ { 15 }, { 7 }, { 4 } })
+    brutal("ogre", { "sundering_blow" })
+    t.ok(H.view("ogre").conditions.sundered ~= nil)
+    H.rig({ { 15, 3 }, { 7 } })
+    local _, result = brutal_swing("ogre", nil)
+    t.eq(result.bonus_features, 5)
+    t.eq(H.view("ogre").conditions.sundered, nil)
+end)
+
+-- PENDING tests (printed until the core requests in requests-barbarian.md land):
+H.test("PENDING_retaliation_needs_core", function()
+    print("PENDING Retaliation (R4): a Reaction to damage taken needs a pause on damage")
+end)
+
+H.test("PENDING_brutal_strike_approach_and_opportunity_attacks_need_core", function()
+    print("PENDING Forceful Blow approach move and Staggering Blow no Opportunity Attacks (R3)")
+end)
+
+H.test("PENDING_relentless_rage_remaining_hit_points_need_core", function()
+    print("PENDING Relentless Rage massive-damage test on the damage after temporary HP (R8)")
+end)

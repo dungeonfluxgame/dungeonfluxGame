@@ -30,7 +30,9 @@ end
 function M.damaged(ctx, caster, damage)
     local dc = math.min(M.MAX_DC, math.max(10, damage // 2))
     local saves = require("rules.saves")
-    local result = saves.roll(ctx, caster, "con", dc, { reason = "concentration", damage = damage })
+    -- A status with `concentration_disadvantage` (a monster rider) gives the save Disadvantage.
+    local result = saves.roll(ctx, caster, "con", dc, { reason = "concentration", damage = damage,
+        disadvantage = require("rules.conditions").any_instance(caster, "concentration_disadvantage") })
     if not result.success then M.stop(ctx, caster, "failed_save") end
     return result
 end

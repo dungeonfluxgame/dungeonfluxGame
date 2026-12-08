@@ -229,6 +229,16 @@ end
 
 ---------------------------------------------------------------- control actions
 
+--- The condition a non-damaging save spell puts on a failed save (Hold Person: paralyzed), or nil.
+local function spell_condition(action)
+    if action.kind ~= "cast" or (action.damage or 0) > 0 then return nil end
+    local data = spell_data(action)
+    for _, effect in ipairs(data.on_fail or {}) do
+        if effect.kind == "condition" then return effect.condition, data end
+    end
+    return nil
+end
+
 -- What a condition on a foe is worth (frightened and charmed foes cannot or will not attack us).
 local CONDITION_VALUE = { frightened = 45, charmed = 45, paralyzed = 70, stunned = 70, restrained = 40, grappled = 35,
     incapacitated = 60, blinded = 30, poisoned = 15, prone = 10 }
@@ -237,6 +247,8 @@ local ACTION_CONDITION = { scare = "frightened" }
 
 --- The condition a non-damaging stat-block action puts on a foe, or nil.
 local function control_condition(me, action)
+    local from_spell = spell_condition(action)
+    if from_spell then return from_spell end
     for _, entry in ipairs(me.stats.actions or {}) do
         if entry.id == action.action then
             for _, rider in ipairs(entry.riders or {}) do
@@ -253,7 +265,12 @@ local function control_score(me, action, world)
     local condition = control_condition(me, action)
     local value = condition and CONDITION_VALUE[condition]
     local target = world.by_id[cast_target(action)]
-    if not (value and target) or target.conditions[condition] then return nil end
+    if not (value and target) or target.conditions[condition] or target.side == me.side then return nil end
+    if action.kind == "cast" then
+        local data = spell_data(action)
+        if data.concentration and me.conditions.concentrating then return nil end
+        if data.creature_types and not util_contains(data.creature_types, target.stats.creature_type) then return nil end
+    end
     local strongest = 0
     for _, attack in ipairs(target.stats.attacks or {}) do
         if (attack.damage_avg or 0) > strongest then strongest = attack.damage_avg end
@@ -265,7 +282,9 @@ end
 ---------------------------------------------------------------- scoring attacks
 
 local function score_attack(me, action, world, foes, ctx)
-    if action.kind == "monster_action" and (action.damage or 0) == 0 then return control_score(me, action, world) or -1000 end
+    if (action.kind == "monster_action" or spell_condition(action)) and (action.damage or 0) == 0 then
+        return control_score(me, action, world) or -1000
+    end
     local target = world.by_id[cast_target(action)]
     if not target then return -1000 end
     local weapon = find_weapon(me, action)
@@ -361,8 +380,16 @@ local function score_attack(me, action, world, foes, ctx)
     end
     -- A condition the attack puts on a hit (a grapple, a paralysing claw) is worth half its value.
     for _, rider in ipairs(weapon.riders or {}) do
-        local worth = rider.kind == "condition" and CONDITION_VALUE[rider.condition]
-        if worth and not target.conditions[rider.condition] then score = score + worth / 2 end
+        if rider.kind == "condition" then
+            local worth = CONDITION_VALUE[rider.condition]
+            if worth and not target.conditions[rider.condition] then score = score + worth / 2 end
+        elseif rider.kind == "save" and rider.not_creature_type ~= (target.stats.creature_type or false) then
+            -- A save rider (the ghoul's paralysing claw): its failed-save conditions count the same.
+            for _, effect in ipairs(rider.fail or {}) do
+                local worth = effect.kind == "condition" and CONDITION_VALUE[effect.condition]
+                if worth and not target.conditions[effect.condition] then score = score + worth / 2 end
+            end
+        end
     end
     -- Repelling Blast: push a foe off a ledge (the square beyond it has no floor).
     if (action.spell == "eldritch_blast" or action.spell == "eldritch-blast") and host and host.grid and host.grid.height then
@@ -532,6 +559,9 @@ function M.choose(id, actions, world, ctx)
     for _, action in ipairs(actions) do
         if action.reaction then
             if action.kind == "decline" then decline = action else reaction_attacks[#reaction_attacks + 1] = action end
+        elseif action.kind == "legendary" and world.by_id[cast_target(action)] then
+            -- A legendary action between turns: take it like a free attack on a foe.
+            reaction_attacks[#reaction_attacks + 1] = action
         end
     end
     if decline then
@@ -621,7 +651,7 @@ function M.choose(id, actions, world, ctx)
     local can_move = #by_kind(actions, "move") > 0
     local dash_offered = has(actions, "dash") ~= nil
     for _, action in ipairs(actions) do
-        if action.kind == "monster_action" and (action.damage or 0) == 0 then
+        if (action.kind == "monster_action" or spell_condition(action)) and (action.damage or 0) == 0 then
             if control_score(me, action, world) then attacks[#attacks + 1] = action end
         elseif (action.kind == "cast" or action.kind == "monster_action") and not damaging_cast(action, world, me) then
             -- a heal, buff or area spell that would hit an ally is not an attack
@@ -734,7 +764,7 @@ function M.choose(id, actions, world, ctx)
         }
         local pick, pick_score
         for _, action in ipairs(actions) do
-            if (action.kind == "feature" or (action.kind == "cast" and action.spell == "spirit_guardians"))
+            if (action.kind == "feature" or (action.kind == "cast" and (action.spell == "spirit_guardians" or action.spell == "divine_smite")))
                 and not (ctx.used and ctx.used[(action.feature or action.spell) .. ":" .. tostring(action.option)]) then
                 base.offer = action
                 local score = styles.score(base)

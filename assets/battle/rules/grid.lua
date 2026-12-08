@@ -236,9 +236,20 @@ local function covers_half(creature, target)
     return (HEIGHT[creature.info.size] or 18) * 2 >= (HEIGHT[target.info.size] or 18)
 end
 
+-- The cover a zone between two squares gives (rules/zones.lua): a zone with `total_cover`,
+-- `three_quarters_cover` or `half_cover` that the line crosses (Wall of Stone, Wall of Thorns,
+-- Blade Barrier). Returns a COVER_RANK.
+local function zone_cover(ctx, from, to)
+    local zones = require("rules.zones")
+    for rank, field in ipairs({ "total_cover", "three_quarters_cover", "half_cover" }) do
+        if zones.blocks_line(ctx, from.col, from.row, to.col, to.row, field) then return 4 - rank end
+    end
+    return 0
+end
+
 -- Cover of `target` against an attack from `attacker` (p. 15): the best of the attacker's square
--- pairs; terrain from host.grid.cover, intervening living creatures give Half Cover. A creature
--- lying Prone or dead gives none.
+-- pairs; terrain from host.grid.cover and zones, intervening living creatures give Half Cover. A
+-- creature lying Prone or dead gives none.
 function M.cover(ctx, attacker, target, everyone, from_col, from_row)
     from_col = from_col or attacker.pos.col
     from_row = from_row or attacker.pos.row
@@ -256,6 +267,7 @@ function M.cover(ctx, attacker, target, everyone, from_col, from_row)
     for _, from in ipairs(attacker_cells) do
         for _, to in ipairs(target_cells) do
             local rank = M.COVER_RANK[M.terrain_cover(from.col, from.row, eye, to.col, to.row, body)] or 3
+            if rank < 3 then rank = math.max(rank, zone_cover(ctx, from, to)) end
             if rank < 1 and creature_cover(from, to, blockers) then rank = 1 end
             if rank < best then best = rank end
             if best == 0 then return "none" end
@@ -347,7 +359,8 @@ end
 M.overlaps = overlaps
 
 -- Cost in feet for `mover` to step its space to (to_col, to_row), or nil when it can't.
--- opts: { crawling, incapacitated = fn(view), hostile = fn(view), extra = fn(col,row)->feet,
+-- opts: { crawling, flying, incapacitated = fn(view), hostile = fn(view), extra = fn(col,row)->feet,
+-- multiplier = fn(col,row)->feet per foot,
 -- height = fn(from_col, from_row, to_col, to_row) -> extra feet or nil (rules/movement.lua) }.
 -- Difficult Terrain and any other creature's space cost 5 extra feet; crawling 5 more (p. 14,
 -- p. 179 "Crawling"). A hostile creature's space can be crossed only if it is Incapacitated or
@@ -369,10 +382,11 @@ function M.step_cost(ctx, mover, from_col, from_row, to_col, to_row, occupants, 
             end
         end
     end
+    -- The ground's Difficult Terrain does not slow a flier (`opts.flying`).
     local difficult = false
     for dc = 0, width - 1 do
         for dr = 0, width - 1 do
-            if M.difficult(ctx, to_col + dc, to_row + dr) then difficult = true end
+            if not opts.flying and M.difficult(ctx, to_col + dc, to_row + dr) then difficult = true end
         end
     end
     for _, other in ipairs(occupants) do
@@ -386,6 +400,9 @@ function M.step_cost(ctx, mover, from_col, from_row, to_col, to_row, occupants, 
     end
     local cost = 5 + climb
     if difficult then cost = cost + 5 end
+    -- A zone where each foot costs more feet (Wall of Thorns: 4) replaces Difficult Terrain's 2.
+    local factor = opts.multiplier and opts.multiplier(to_col, to_row) or 1
+    if factor > (difficult and 2 or 1) then cost = cost + 5 * (factor - (difficult and 2 or 1)) end
     if opts.crawling then cost = cost + 5 end
     if opts.extra then cost = cost + opts.extra(to_col, to_row) end
     return cost

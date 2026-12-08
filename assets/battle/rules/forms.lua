@@ -26,7 +26,9 @@ M.STATUS = STATUS
 function M.assume(ctx, view, kind, spec)
     spec = spec or {}
     if view.res.form then return false, "already_in_form" end
-    if not require("data.monsters")[kind] then return false, "unknown_form" end
+    local entry = require("data.monsters")[kind]
+    if not entry then return false, "unknown_form" end
+    if entry.summon then return false, "not_a_shape" end
     local form = stats.monster(kind)
     for _, field in ipairs(spec.keep or {}) do form[field] = util.copy(view.stats[field]) end
     local source = spec.source or view.id

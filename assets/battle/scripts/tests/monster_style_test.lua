@@ -121,12 +121,72 @@ function T.seeded_constrictor_snake_keeps_squeezing_a_hero_it_already_holds()
     t.eq(pick.attack, "constrict") -- the bigger damage, with no grapple bonus left to chase
 end
 
-function T.scenario_ghoul_claw_paralysis()
-    print("PENDING ghoul scenario: the claw's Paralyzed save rider is not in data/monsters/cr_1.lua (requests-cr_1.md)")
+local function caster_picks(kind, distance)
+    K.start{ class = "fighter", level = 5, id = "h1", col = 2, row = 4,
+        monsters = { { id = "m", kind = kind, col = 2 + distance, row = 4 } } }
+    RH.activate("m")
+    local pick = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
+    RH.restore()
+    return pick
 end
 
-function T.scenario_dragon_legendary_actions()
-    print("PENDING dragon scenario: the core offers no legendary actions yet")
+function T.seeded_mage_casts_a_spell_rather_than_swinging_a_weapon()
+    local pick = caster_picks("mage", 2)
+    t.eq(pick.kind, "cast")
 end
+
+function T.seeded_cultist_fanatic_holds_a_hero_rather_than_stabbing_it()
+    local pick = caster_picks("cultist_fanatic", 1)
+    t.eq(pick.kind, "cast")
+    t.eq(pick.spell, "hold_person")
+end
+
+function T.seeded_dryad_charms_a_hero_beside_it()
+    local pick = caster_picks("dryad", 1)
+    t.eq(pick.kind, "cast")
+end
+
+local function ghoul_picks(target_class)
+    K.start{ class = target_class, level = 5, id = "h1", col = 4, row = 4, monsters = { { id = "m", kind = "ghoul", col = 5, row = 4 } } }
+    RH.activate("m")
+    local pick = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
+    RH.restore()
+    return pick
+end
+
+function T.seeded_ghoul_claws_a_hero_to_paralyse_it()
+    t.eq(ghoul_picks("fighter").attack, "claw")
+end
+
+function T.seeded_ghoul_does_not_claw_a_hero_already_paralysed()
+    K.start{ class = "fighter", level = 5, id = "h1", col = 4, row = 4, monsters = { { id = "m", kind = "ghoul", col = 5, row = 4 } } }
+    RH.give("h1", "paralyzed", { source = "m" })
+    RH.activate("m")
+    local pick = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
+    RH.restore()
+    t.eq(pick.kind, "attack")
+    t.eq(pick.attack, "bite")
+end
+
+
+function T.seeded_dragon_uses_a_legendary_action_after_a_heros_turn()
+    K.start{ class = "fighter", level = 5, id = "hero", col = 4, row = 4,
+        monsters = { { id = "d", kind = "adult_red_dragon", col = 7, row = 4 } } }
+    RH.activate("hero")
+    RH.constant(10)
+    local turns = require("turns")
+    local used
+    for _ = 1, 40 do
+        for _, e in ipairs(ecs.get_resource("battle.feed") or {}) do
+            if e.name == "legendary_action" then used = e end
+        end
+        if used then break end
+        turns.tick()
+    end
+    RH.restore()
+    t.ok(used ~= nil, "the dragon never used a legendary action")
+    t.eq(used.payload.who, "d")
+end
+
 
 return T

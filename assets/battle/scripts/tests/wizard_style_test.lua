@@ -2,6 +2,9 @@
 -- fights that turn on when the features land in rules.features (PENDING until then).
 local tactics = require("tactics")
 local H = require("tests.style_helper")
+local K = require("rules.tests.classes.kit")
+local RH = require("rules.tests.helper")
+t.grid{ cols = 12, rows = 9 }
 local T = {}
 
 function T.shield_and_counterspell_reactions_are_taken_a_cleric_can_decline_others()
@@ -27,8 +30,36 @@ function T.sculpt_spells_lets_a_fireball_ignore_nearby_allies()
     t.eq(tactics.choose("w", actions, H.world(me, ally, foe), {}).kind, "end_turn")
 end
 
-function T.scenario_counterspell_and_sculpt_wait_on_the_core()
-    print("PENDING wizard scenario: the core does not yet offer Counterspell when a foe casts, and Sculpt Spells needs the chosen creatures on the cast (requests-wizard.md R1)")
+local function foe_mage_casts(spell, level)
+    local slots = { { level = 1, count = 4 }, { level = 2, count = 3 }, { level = 3, count = 2 } }
+    K.start{ class = "wizard", level = 5, id = "hero", col = 4, row = 4, hp = 40,
+        spellcasting = { ability = "int", attack_bonus = 6, save_dc = 14, slots = slots,
+            spells = { { id = "counterspell", level = 3, prepared = true } } },
+        allies = { { class = "wizard", level = 5, id = "mage", col = 1, row = 4,
+            spellcasting = { ability = "int", attack_bonus = 6, save_dc = 14, slots = slots,
+                spells = { { id = spell, level = level, prepared = true } } } } } }
+    RH.patch("mage", "info", { side = "enemies" })
+    RH.activate("mage")
+    RH.constant(1)
+    local events = H.run_turn("mage")
+    RH.restore()
+    return events
+end
+
+function T.seeded_wizard_counterspells_a_foes_fireball()
+    local events = foe_mage_casts("fireball", 3)
+    t.ok(#H.named(events, "spell_cast") >= 1, "the foe mage cast nothing")
+    t.ok(#H.named(events, "spell_countered") >= 1, "the Fireball was not countered")
+end
+
+function T.scenario_counterspell_of_a_cantrip()
+    -- The core answers a cast with Counterspell by itself, cantrips included (a Level 0 spell is
+    -- countered too), and never offers the reaction to tactics, so the wizard cannot choose.
+    print("PENDING wizard scenario: Counterspell is automatic in the core and counters a cantrip; tactics get no offer to decline")
+end
+
+function T.scenario_sculpt_spells_waits_on_the_core()
+    print("PENDING wizard scenario: Sculpt Spells needs the chosen creatures on the cast (requests-wizard.md R1)")
 end
 
 return T

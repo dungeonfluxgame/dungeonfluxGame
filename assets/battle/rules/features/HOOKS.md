@@ -79,6 +79,10 @@ A hook runs for every owner listed, so check who you are: `if ctx.attacker.id ~=
 | `save_roll` | `(ctx, me, params, rules_ctx)` | before the d20 of a saving throw | saver, source; auras on the saver |
 | `save_result` | `(ctx, me, params, rules_ctx)` | after the save's success is known, before its effects | saver, source; auras on the saver |
 | `check_roll` | `(ctx, me, params, rules_ctx)` | before the d20 of an ability check, and of Initiative | checker; auras on the checker |
+| `check_result` | `(ctx, me, params, rules_ctx)` | after an ability check's total and success are known (not Initiative) | checker; auras on the checker |
+| `death_save` | `(ctx, me, params, rules_ctx)` | before the d20 of a Death Saving Throw | the dying creature; auras on it |
+| `condition_immunity` | `(ctx, me, params, rules_ctx)` | before one of the 15 conditions is added | the target; auras on it |
+| `action_done` | `(ctx, me, params, rules_ctx)` | after `rules.apply` resolves an action or a reaction answer | the actor |
 | `reduced_to_zero` | `(ctx, me, params, rules_ctx)` | when damage would drop the creature from above 0 to 0 HP | target |
 | `turn_start` | `(me, params, rules_ctx)` | start of the owner's turn: after actions refresh, timed effects end, Regeneration and uses recharge; before a Death Saving Throw | the creature |
 | `turn_end` | `(me, params, rules_ctx)` | end of the owner's turn, after repeated saves (living creatures) | the creature |
@@ -98,7 +102,9 @@ id, `entry.natural` true for natural weapons); `options` (a weapon attack's opti
 fields there, e.g. `options.action.cunning_strike`; `options.mode`, `options.savage`, ...);
 `distance` (feet); `cover` (`"none"`, `"half"`, `"three_quarters"`). *May change:* `advantage` and `disadvantage` (lists of reason ids: append),
 `bonus` (number added to the roll, starts 0), `crit_range` (lowest d20 face that crits, starts 20),
-`notes` (list of ids shown in the `attack_roll` event).
+`notes` (list of ids shown in the `attack_roll` event), `forgo_advantage` (true: the roll gives up
+its Advantage, e.g. Brutal Strike; the list is emptied and `forgo_advantage` is noted). Removing
+your own reason from `advantage` or `disadvantage` is allowed too.
 
 **attack_hit** — `attacker`, `target`, `mode`, `spell`, `entry`, `options` (as in attack_roll),
 `total` (the roll's total), `ac`, `natural` (the kept d20 face), `roll_mode` (`"advantage"`,
@@ -119,22 +125,44 @@ replace an entry to reroll it).
 (`"attack"`, `"spell"`, `"fall"`, ...), `attack_roll` (true when an attack roll that hit dealt it,
 weapon or spell: Uncanny Dodge, Deflect Attacks), `spell`. *May change:* `parts` (list of `{ type, total, faces,
 sides, bonus }`: change `total` or `type`, add or remove parts), `resist` (list of damage types the
-target resists for this damage: append, e.g. Rage), `notes` (ids shown in the `damage` event).
+target resists for this damage: append, e.g. Rage), `ignore_resistance` (damage types whose
+Resistance this damage ignores: Elemental Adept, Overcome Defenses; Immunity still applies),
+`notes` (ids shown in the `damage` event).
 
 **save_roll** — `saver`, `ability`, `dc`, `source` (view or nil), `reason` (spell or effect id),
 `spell`. *May change:* `advantage`, `disadvantage`, `bonus`.
 
-**save_result** — `saver`, `ability`, `dc`, `source`, `reason`, `spell`, `total` (nil when the save
-failed automatically), `auto_fail` (the condition that failed it, or nil), `half` (true when the
+**save_result** — `saver`, `ability`, `dc`, `source`, `reason`, `spell`, `against` (the condition
+the save is against, or nil), `natural` (the kept d20, nil when the save failed automatically),
+`total` (nil when the save failed automatically), `auto_fail` (the condition that failed it, or nil), `half` (true when the
 effect's damage halves on a success). *May change:* `success`, `damage_multiplier` (0, 0.5 or 1:
 the share of the effect's damage taken; default 1 on a failure, 0.5 on a halving success, 0 on any
 other success), `changed_by` (your id, when you change `success`).
 
 **check_roll** — `checker`, `ability`, `skill` (or nil), `dc` (or nil), `reason`, `initiative` (true
 for an Initiative roll), `proficient` (true when the skill is in `Stats.skill_proficiencies`).
-*May change:* `advantage`, `disadvantage`, `bonus`, `min_d20` (a kept d20 below it counts as it:
+*May change:* `ability` (the check uses another ability: Primal Knowledge), `advantage`,
+`disadvantage`, `bonus`, `min_d20` (a kept d20 below it counts as it:
 Reliable Talent sets 10; the check event shows `min_d20` when it applied; ability checks only,
 not Initiative).
+
+**check_result** — `checker`, `ability`, `skill`, `dc`, `reason`, `success` (nil without a DC).
+*May change:* `total` (add a die after the roll: Bardic Inspiration, Tactical Mind), `natural` (the
+kept d20; set it to treat the roll as another face: Stroke of Luck sets 20; the total moves with
+it), `notes` (ids, shown as the check event's `changed_by`). The success is recomputed from the
+new total.
+
+**death_save** — `saver`. *May change:* `advantage`, `disadvantage` (lists), `revive_min` (the
+lowest face that counts as a 20, starts 20: Defy Death sets 18). The `death_save` event shows
+`mode`, the lists and `revive_min` when it changed.
+
+**condition_immunity** — `target`, `condition`, `source` (view or nil). *May change:* `immune`
+(true refuses the condition: event `condition_immune`). A status instance with
+`condition_immunity = { condition ids }` also grants it while it lasts (Mindless Rage).
+
+**action_done** — `actor`, `action` (as given), `used` (list of `"action"`, `"bonus_action"`,
+`"reaction"` the action spent; empty for a move). Read-only: start your effect from here (Blink
+Steps offers, Merge with Shadows ends, Fleet Step).
 
 **reduced_to_zero** — `target`, `source`, `total` (the damage), `critical`, `melee`, `types` (damage
 types that got through). *May change:* `hp_after` (starts 0; set it above 0 to keep the creature up),
@@ -144,6 +172,11 @@ types that got through). *May change:* `hp_after` (starts 0; set it above 0 to k
 Conditions with Speed 0, Exhaustion, Slow and the like apply after the hook.
 
 ### Feature actions: `offers` and `apply`
+
+An offer costs nothing by itself: `apply` spends what the feature's rule spends (an action, a Bonus
+Action, a use, a slot), so a free action is an offer whose `apply` spends nothing.
+`movement.grant_free_move(ctx, view, source, { provokes, feet })` gives movement at once (half
+Speed by default); it provokes Opportunity Attacks only with `provokes = true`.
 
 `offers` appends entries to `list` while the creature can use the feature now:
 
@@ -378,8 +411,9 @@ save actions and stat-block actions call it). A rider list in data:
 | kind | fields |
 |---|---|
 | `condition` | `condition`, `max_size`, `escape_dc` (a grapple's escape DC); how long: `ends` = `"end_of_target_next_turn"`, `"start_of_target_next_turn"`, `"end_of_source_next_turn"`, `"start_of_source_next_turn"`, `"repeat_save"` (the save that applied it is repeated at the end of each of the target's turns); `rounds` or `minutes` (until the start of the source's turn that many rounds on); `ends_on_damage` |
-| `save` | `ability`, `dc`, `fail` (riders on a failure), `fail_by` + `fail_by_riders` (instead of `fail` when the save misses by that much), `repeat_save = { ability, dc, fail }` (at the end of the target's next turn: a success ends the effect, a failure replaces it with `fail`), `not_creature_type`, `humanoid_only` |
+| `save` | `ability`, `dc`, `fail` (riders on a failure), `fail_by` + `fail_by_riders` (instead of `fail` when the save misses by that much), `repeat_save = { ability, dc, fail }` (at the end of the target's next turn: a success ends the effect, a failure replaces it with `fail`), `not_creature_type`, `not_species`, `humanoid_only` |
 | `reduce_max_hp` | the Hit Point maximum drops by the damage dealt |
+| `attach` | `drain` (damage parts at the start of the attacher's turns), `covers` (a condition on the target while attached), `max_size`, `needs = "advantage"`; see `attack.attach` |
 
 Any other kind emits `rider_not_modelled { who, target, rider, cause }`: nothing is dropped silently.
 
@@ -402,11 +436,17 @@ targets; event `monster_action { who, action, cost, area, targets, uses_left }`.
   `no_healing = true`: healing is refused, event `heal_refused { reason = "no_healing" }` (Chill
   Touch). `conditions.any_instance(view, field)` says whether any instance has a field;
   `conditions.instances_with(view, field)` lists them.
+- `one_thing = true`: on its turn the creature can move, take an action or take a Bonus Action,
+  only one; the first one used removes the other two (event `one_thing_used { who, used, lost,
+  action_kind }`; Cunning Strike's Daze, Abjure Foes).
 - `base_ac = { base, ability, unarmored }`: another base AC calculation, used when higher (Mage
-  Armor `{ base = 13, ability = "dex", unarmored = true }`: not while `Stats.armored`; a shield still
+  Armor `{ base = 13, ability = "dex", unarmored = true }`: not while wearing armor; a shield still
   adds +2). `ac_floor = n`: the AC can't be less than n before cover (Barkskin 17).
-  `attack.armor_class(view, cover)`. `Stats.armored` is a build's `armored` or a stat block's
-  `gear.armor` (false when absent).
+  `attack.armor_class(view, cover)`.
+
+**Worn armor**: `Stats.armor` is the worn armor's category, `"light"`, `"medium"` or `"heavy"`, or
+false (a build's `armor`, E's data; a stat block's `gear.armor`). Rage, Unarmored Defense and
+Unarmored Movement read it.
 
 **Legendary Actions** (`rules/legendary.lua`): stat block `legendary = { uses, uses_in_lair,
 actions = { { id, name, cost, attack = <attack id> | uses_action = <action id> | own save fields } }
@@ -426,7 +466,8 @@ each X/Day spell has its own pool `Resources.uses["spell_<id>"]` (recharge `"lon
 no slots: they cast with `{ kind = "cast", spell, free = true }` (rules/spells.lua free casts). A
 listed spell with no data in `data/spells/` is in `missing` and not offered.
 
-**Stat-block attack fields**: `charge = { move_ft, damage | extra_damage, riders }` applies when the
+**Stat-block attack fields**: `bloodied_damage` (parts used instead of `damage` against a target at
+half its Hit Points or fewer: Blood Hawk). `charge = { move_ft, damage | extra_damage, riders }` applies when the
 distance to the target closed by at least `move_ft` since the turn's start square
 (`Resources.turn.start`; event `charge`). Traits `agile` and `flyby` (Stats.features): moving out
 of reach provokes no Opportunity Attack (flight is not modelled, so Flyby always applies).

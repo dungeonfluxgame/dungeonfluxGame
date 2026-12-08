@@ -5,6 +5,7 @@ local H = require("rules.tests.helper")
 local K = require("rules.tests.classes.kit")
 local rules = require("rules")
 local features = require("rules.features")
+local state = require("rules.state")
 
 local OGRE = { id = "ogre", kind = "ogre", col = 6, row = 0 }
 
@@ -111,18 +112,249 @@ H.test("potent_cantrip_is_for_cantrips_only", function()
     t.eq(hp("ogre"), 68)
 end)
 
----------------------------------------------------------------- Pending core capabilities
+---------------------------------------------------------------- Casting options and free casts
 
--- A pending test passes and prints why (the core capability is requested in requests-wizard.md).
-local function pending(name, request)
-    H.test(name, function() print("PENDING " .. request) end)
+-- The spells the Evoker and the feature tests cast, with slots for levels 1-5.
+local SPELLS = {
+    { id = "fire-bolt" }, { id = "guiding-bolt" }, { id = "magic-missile" }, { id = "web" }, { id = "fireball" },
+    { id = "lightning-bolt" },
+}
+local SLOTS = {
+    { level = 1, count = 4 }, { level = 2, count = 3 }, { level = 3, count = 2 }, { level = 4, count = 1 },
+    { level = 5, count = 1 },
+}
+local FULL = { ability = "int", attack_bonus = 2, save_dc = 10, slots = SLOTS, spells = SPELLS }
+local OGRE2 = { id = "ogre2", kind = "ogre", col = 7, row = 0 }
+local INT18 = { str = 10, dex = 16, con = 14, int = 18, wis = 12, cha = 10 }
+local DICE8 = { 1, 1, 1, 1, 1, 1, 1, 1 }
+
+-- A second action in the same turn: the action is refreshed and the one-slot-per-turn stamp cleared.
+local function next_action()
+    H.activate("hero")
+    H.patch("hero", "res", { slot_turn = false })
 end
 
-pending("sculpt_spells_chosen_creatures_auto_succeed", "sculpt_spells: needs the chosen creatures on the cast and the area list in the save context (requests-wizard.md R1)")
-pending("empowered_evocation_adds_intelligence_to_one_roll", "empowered_evocation: needs a damage-roll hook for spell damage (requests-wizard.md R2)")
-pending("overchannel_max_damage_then_necrotic_repeat_cost", "overchannel: needs max damage and the necrotic repeat cost on a spell cast (requests-wizard.md R2)")
-pending("spell_mastery_at_will_lowest_level", "spell_mastery: needs an at-will free cast (requests-wizard.md R3)")
-pending("signature_spells_once_per_short_rest_at_level_3", "signature_spells: needs a free-cast pool per spell (requests-wizard.md R4)")
+-- The feature's chosen spells, with its one-use pools made as a sheet makes them at the start.
+local function signature(spells)
+    H.feature("hero", "signature_spells", { spells = spells })
+    local view = H.view("hero")
+    features.starting_uses(view.stats, view.res.uses)
+    state.put(view, "res")
+end
+
+---------------------------------------------------------------- Sculpt Spells (Evoker p. 82)
+
+-- The Fireball at the point between two Ogres (the second is at 1 square east of the first).
+local function sculpt_cast(fields)
+    local action = { kind = "cast", spell = "fireball", level = 3, point = { col = 6, row = 0 } }
+    for key, value in pairs(fields) do action[key] = value end
+    return rules.apply("hero", action)
+end
+
+H.test("sculpt_spells_chosen_creature_succeeds_and_takes_no_damage", function()
+    start({ class = "wizard", subclass = "evoker", level = 6, spellcasting = FULL, monsters = { OGRE, OGRE2 } })
+    -- 8d6 = 8. The chosen Ogre makes no save; the other's DEX save of 2 (-1) fails and takes all 8.
+    H.rig({ DICE8, { 2 } })
+    local ok, events = sculpt_cast({ sculpt = { "ogre" } })
+    t.eq(ok, true)
+    t.ok(first(events, "spell_cast"), "the cast")
+    t.eq(H.left(), 0)
+    t.eq(hp("ogre"), 68)
+    t.eq(hp("ogre2"), 68 - 8)
+end)
+
+H.test("sculpt_spells_takes_at_most_one_plus_the_spell_level", function()
+    start({ class = "wizard", subclass = "evoker", level = 6, spellcasting = FULL, monsters = { OGRE, OGRE2 } })
+    local slots = H.view("hero").res.slots[3]
+    -- Fireball is level 3: at most 4 creatures; 5 are refused, and nothing is spent.
+    local ok, reason = sculpt_cast({ sculpt = { "ogre", "ogre2", "a", "b", "c" } })
+    t.eq(ok, false)
+    t.eq(reason, "too_many_sculpted")
+    t.eq(H.view("hero").res.slots[3], slots)
+    t.eq(hp("ogre2"), 68)
+end)
+
+H.test("sculpt_spells_needs_an_evocation_spell", function()
+    start({ class = "wizard", subclass = "evoker", level = 6, spellcasting = FULL, monsters = { OGRE, OGRE2 } })
+    local ok, reason = rules.apply("hero", { kind = "cast", spell = "web", level = 2, point = { col = 6, row = 0 },
+        sculpt = { "ogre" } })
+    t.eq(ok, false)
+    t.eq(reason, "sculpt_not_evocation")
+end)
+
+H.test("sculpt_spells_needs_level_6", function()
+    start({ class = "wizard", subclass = "evoker", level = 5, spellcasting = FULL, monsters = { OGRE, OGRE2 } })
+    -- No Sculpt Spells: the Ogre rolls its save like the other and fails (2 - 1).
+    H.rig({ DICE8, { 2 }, { 2 } })
+    local ok = sculpt_cast({ sculpt = { "ogre" } })
+    t.eq(ok, true)
+    t.eq(H.left(), 0)
+    t.eq(hp("ogre"), 68 - 8)
+    t.eq(hp("ogre2"), 68 - 8)
+end)
+
+---------------------------------------------------------------- Empowered Evocation (Evoker p. 82, level 10)
+
+H.test("empowered_evocation_adds_intelligence_to_one_roll", function()
+    start({ class = "wizard", subclass = "evoker", level = 10, spellcasting = FULL, abilities = INT18,
+        monsters = { OGRE } })
+    -- Attack 9 + 2 hits AC 11; 4d6 = 4, plus Intelligence +4.
+    H.rig({ { 9 }, { 1, 1, 1, 1 } })
+    local ok, events = rules.apply("hero", { kind = "cast", spell = "guiding_bolt", level = 1, target = "ogre",
+        empowered = true })
+    t.eq(ok, true)
+    t.eq(first(events, "empowered_evocation").bonus, 4)
+    t.eq(hp("ogre"), 68 - 8)
+end)
+
+H.test("empowered_evocation_takes_its_bonus_once_per_cast", function()
+    start({ class = "wizard", subclass = "evoker", level = 10, spellcasting = FULL, abilities = INT18,
+        monsters = { OGRE } })
+    local ok, events = rules.apply("hero", { kind = "cast", spell = "magic_missile", level = 1, target = "ogre",
+        empowered = true })
+    t.eq(ok, true)
+    t.eq(#H.named(events, "empowered_evocation"), 1)
+end)
+
+H.test("empowered_evocation_needs_level_10_and_an_evocation_spell", function()
+    start({ class = "wizard", subclass = "evoker", level = 9, spellcasting = FULL, abilities = INT18,
+        monsters = { OGRE } })
+    H.rig({ { 9 }, { 1, 1, 1, 1 } })
+    local _, events = rules.apply("hero", { kind = "cast", spell = "guiding_bolt", level = 1, target = "ogre",
+        empowered = true })
+    t.eq(#H.named(events, "empowered_evocation"), 0)
+    t.eq(hp("ogre"), 68 - 4)
+    start({ class = "wizard", subclass = "evoker", level = 10, spellcasting = FULL, abilities = INT18,
+        monsters = { OGRE } })
+    local ok, reason = rules.apply("hero", { kind = "cast", spell = "web", level = 2, point = { col = 6, row = 0 },
+        empowered = true })
+    t.eq(ok, false)
+    t.eq(reason, "empowered_not_evocation")
+end)
+
+---------------------------------------------------------------- Overchannel (Evoker p. 82, level 14)
+
+local function overchannel_cast(level)
+    return rules.apply("hero", { kind = "cast", spell = "guiding_bolt", level = level or 1, target = "ogre",
+        max_damage = true })
+end
+
+H.test("overchannel_first_use_deals_maximum_damage_at_no_cost", function()
+    start({ class = "wizard", subclass = "evoker", level = 14, spellcasting = FULL, monsters = { OGRE } })
+    -- Attack 9 + 2 hits AC 11; the 4d6 is maximum (24), not rolled.
+    H.rig({ { 9 } })
+    local ok = overchannel_cast()
+    t.eq(ok, true)
+    t.eq(hp("ogre"), 68 - 24)
+    t.eq(H.view("hero").health.hp, H.view("hero").health.max)
+    t.eq(features.left(H.view("hero"), "overchannel"), 98)
+end)
+
+H.test("overchannel_repeat_use_costs_necrotic_damage_that_ignores_resistance", function()
+    start({ class = "wizard", subclass = "evoker", level = 14, spellcasting = FULL, monsters = { OGRE } })
+    local view = H.view("hero")
+    view.stats.defenses.resistances = { "necrotic" }
+    state.put(view, "stats")
+    H.rig({ { 9 } })
+    t.eq(overchannel_cast(), true)
+    next_action()
+    -- The first hit marked the Ogre (Guiding Bolt): the attack has Advantage, so two d20s, and the
+    -- kept 9 hits. Second use: 2d12 necrotic per slot level (1): 24 on the caster, Resistance ignored.
+    H.rig({ { 9, 2 }, { 12, 12 } })
+    local ok, events = overchannel_cast()
+    t.eq(ok, true)
+    t.ok(first(events, "overchannel"), "the Overchannel event")
+    t.eq(H.view("hero").health.hp, H.view("hero").health.max - 24)
+    t.eq(hp("ogre"), 68 - 48)
+end)
+
+H.test("overchannel_needs_a_slot_spell_that_deals_damage", function()
+    start({ class = "wizard", subclass = "evoker", level = 14, spellcasting = FULL, monsters = { OGRE } })
+    local ok, reason = rules.apply("hero", { kind = "cast", spell = "fire_bolt", target = "ogre", max_damage = true })
+    t.eq(ok, false)
+    t.eq(reason, "overchannel_spell")
+    t.eq(features.left(H.view("hero"), "overchannel"), 99)
+    t.eq(hp("ogre"), 68)
+end)
+
+H.test("overchannel_needs_level_14", function()
+    start({ class = "wizard", subclass = "evoker", level = 13, spellcasting = FULL, monsters = { OGRE } })
+    H.rig({ { 9 }, { 1, 1, 1, 1 } })
+    local ok = overchannel_cast()
+    t.eq(ok, true)
+    t.eq(H.left(), 0)
+    t.eq(hp("ogre"), 68 - 4)
+end)
+
+---------------------------------------------------------------- Spell Mastery (p. 79, level 18)
+
+H.test("spell_mastery_casts_the_chosen_spell_at_its_level_with_no_slot_or_limit", function()
+    start({ class = "wizard", subclass = "evoker", level = 18, spellcasting = FULL, monsters = { OGRE } })
+    H.feature("hero", "spell_mastery", { spells = { "magic_missile", "web" } })
+    local slots = H.view("hero").res.slots[1]
+    local ok, events = rules.apply("hero", { kind = "cast", spell = "magic_missile", free = true, target = "ogre" })
+    t.eq(ok, true)
+    t.eq(first(events, "spell_cast").level, 1)
+    t.eq(first(events, "spell_cast").free_use, "at_will")
+    t.eq(H.view("hero").res.slots[1], slots)
+    next_action()
+    t.eq(rules.apply("hero", { kind = "cast", spell = "magic_missile", free = true, target = "ogre" }), true)
+end)
+
+H.test("spell_mastery_refuses_an_unchosen_spell_as_a_free_cast", function()
+    start({ class = "wizard", subclass = "evoker", level = 18, spellcasting = FULL, monsters = { OGRE } })
+    H.feature("hero", "spell_mastery", { spells = { "magic_missile", "web" } })
+    local ok, reason = rules.apply("hero", { kind = "cast", spell = "guiding_bolt", free = true, target = "ogre" })
+    t.eq(ok, false)
+    t.eq(reason, "no_free_use")
+end)
+
+H.test("spell_mastery_higher_level_needs_a_slot", function()
+    start({ class = "wizard", subclass = "evoker", level = 18, spellcasting = FULL, monsters = { OGRE } })
+    H.feature("hero", "spell_mastery", { spells = { "magic_missile", "web" } })
+    local slots = H.view("hero").res.slots[2]
+    local ok, events = rules.apply("hero", { kind = "cast", spell = "magic_missile", level = 2, target = "ogre" })
+    t.eq(ok, true)
+    t.eq(first(events, "spell_cast").level, 2)
+    t.eq(H.view("hero").res.slots[2], slots - 1)
+end)
+
+H.test("spell_mastery_needs_level_18", function()
+    start({ class = "wizard", subclass = "evoker", level = 17, spellcasting = FULL, monsters = { OGRE } })
+    local ok, reason = rules.apply("hero", { kind = "cast", spell = "magic_missile", free = true, target = "ogre" })
+    t.eq(ok, false)
+    t.eq(reason, "no_free_use")
+end)
+
+---------------------------------------------------------------- Signature Spells (p. 79, level 20)
+
+H.test("signature_spells_each_once_per_short_rest_at_level_3_with_no_slot", function()
+    start({ class = "wizard", subclass = "evoker", level = 20, spellcasting = FULL, monsters = { OGRE, OGRE2 } })
+    signature({ "fireball", "lightning_bolt" })
+    local view = H.view("hero")
+    t.eq(view.res.uses.signature_spells_fireball.recharge, "short")
+    local slots = view.res.slots[3]
+    -- Fireball: 8d6 = 8, then both Ogres' DEX saves of 20 succeed (half: 4 each).
+    H.rig({ DICE8, { 20 }, { 20 } })
+    local ok = rules.apply("hero", { kind = "cast", spell = "fireball", free = true, point = { col = 6, row = 0 } })
+    t.eq(ok, true)
+    t.eq(H.view("hero").res.slots[3], slots)
+    t.eq(features.left(H.view("hero"), "signature_spells_fireball"), 0)
+    t.eq(features.left(H.view("hero"), "signature_spells_lightning_bolt"), 1)
+    next_action()
+    local again, reason = rules.apply("hero", { kind = "cast", spell = "fireball", free = true,
+        point = { col = 6, row = 0 } })
+    t.eq(again, false)
+    t.eq(reason, "no_free_use")
+end)
+
+H.test("signature_spells_needs_level_20", function()
+    start({ class = "wizard", subclass = "evoker", level = 19, spellcasting = FULL, monsters = { OGRE } })
+    local ok, reason = rules.apply("hero", { kind = "cast", spell = "fireball", free = true,
+        point = { col = 6, row = 0 } })
+    t.eq(ok, false)
+    t.eq(reason, "no_free_use")
+end)
 
 ---------------------------------------------------------------- Sheet-only entries
 

@@ -21,6 +21,8 @@ local function refresh(view)
     res.action = 1
     res.bonus_action = 1
     res.reaction = 1
+    -- A status with `no_bonus_action` (Ice Devil Ice Spear) takes the Bonus Action away.
+    if conditions.any_instance(view, "no_bonus_action") then res.bonus_action = 0 end
     -- `start`: where the turn began (a Charge measures the move toward its target from there).
     res.turn = { start = { col = view.pos.col, row = view.pos.row } }
     view.res = res
@@ -52,6 +54,7 @@ function M.begin(ctx, id)
     conditions.expire(ctx, "turn_start", id, view.res.turn_count)
     concentration.sweep(ctx)
     regenerate(ctx, view)
+    require("rules.attack").attached_turn_start(ctx, view)
     features.recharge(ctx, view)
     features.run_turn("turn_start", ctx, view)
     movement.sync(view)

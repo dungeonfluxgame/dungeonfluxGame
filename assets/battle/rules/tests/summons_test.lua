@@ -114,3 +114,69 @@ H.test("summons: on its turn a summon can attack the caster's foe", function()
         t.ok(attack, "the boar can attack the foe")
     end)
 end)
+
+H.test("summons: a spell stat block scales with the slot, form and the caster's numbers", function()
+    with_conjure({ kind = "giant_insect", slot = 6, form = "spider", spell = "g_conjure" }, function()
+        local ok, events = K.cast("g_conjure", { point = { col = 5, row = 5 } })
+        t.ok(ok, tostring(events))
+        local view = H.view(H.named(events, "summoned")[1].who)
+        local casting = H.view("caster").stats.spellcasting
+        t.eq(view.stats.ac, 11 + 6)
+        t.eq(view.health.max, 30 + 10 * (6 - 4))
+        t.eq(view.stats.multiattack.count, 3)
+        t.eq(view.stats.proficiency, H.view("caster").stats.proficiency)
+        local jab, bolt
+        for _, attack in ipairs(view.stats.attacks) do
+            if attack.id == "poison_jab" then jab = attack end
+            if attack.id == "web_bolt" then bolt = attack end
+        end
+        t.eq(jab.to_hit, casting.attack, "the summoner's spell attack")
+        t.eq(jab.damage[1].bonus, 3 + 6, "+ the spell's level")
+        t.ok(bolt, "the spider's Web Bolt was added")
+    end)
+    with_conjure({ kind = "giant_insect", slot = 4, form = "dog", spell = "g_conjure" }, function()
+        local ok, events = K.cast("g_conjure", { point = { col = 5, row = 5 } })
+        t.ok(ok, tostring(events))
+        t.eq(#H.named(events, "summoned"), 0, "an unknown form makes nothing")
+    end)
+end)
+
+H.test("forms: a spell's summon stat block is not a shape", function()
+    K.start({ foes = { K.foe("a", 5, 1) } })
+    local ctx = H.ctx()
+    t.eq(select(2, require("rules.forms").assume(ctx, state.get(ctx, "caster"), "animated_object", {})), "not_a_shape")
+end)
+
+H.test("summons: a spell token cannot be targeted and takes no turn; the caster commands it", function()
+    local monsters = require("data.monsters")
+    monsters.g_blade = { name = "Blade", size = "medium", creature_type = "construct", ac = 10, speed = 0,
+        initiative = 0, abilities = { str = 10, dex = 10, con = 10, int = 1, wis = 1, cha = 1 },
+        saves = { str = 0, dex = 0, con = 0, int = 0, wis = 0, cha = 0 }, cr = "0", xp = 0, attacks = {},
+        token = { cost = "bonus_action" } }
+    data.g_weapon = { id = "g_weapon", name = "Weapon", level = 2, school = "evocation", page = 1, cast = "bonus_action",
+        components = { "v", "s" }, duration = "1_minute", range = 60, duration_rounds = 10, attack = "melee",
+        damage = { { dice = { 1, 8 }, type = "force", add_modifier = true } },
+        token = { cost = "bonus_action", move = 20 } }
+    effects.g_weapon = { target = "point", resolve = function(ctx, caster, spell, slot, plan)
+        summons.create(ctx, caster, { kind = "g_blade", at = plan.point, spell = spell.id, slot = slot, rounds = 10 })
+    end }
+    local ok, err = pcall(function()
+        K.start({ spells = { "g_weapon" }, foes = { K.foe("a", 6, 1) } })
+        local ok2, events = K.cast("g_weapon", { point = { col = 3, row = 1 } })
+        t.ok(ok2, tostring(events))
+        local token = H.named(events, "summoned")[1].who
+        local order = state.turn().order
+        for _, id in ipairs(order) do t.ok(id ~= token, "no turn of its own") end
+        local ctx = H.ctx()
+        t.eq(select(2, require("rules.spells").valid_target(ctx, state.get(ctx, "caster"), data.g_weapon, state.get(ctx, token))), "not_targetable")
+        K.next_turn()
+        H.rig({ { 15 }, { 4 } })
+        local ok3, why = K.cast("g_weapon", { token_command = true, target = "a" })
+        t.ok(ok3, tostring(why))
+        t.ok(H.view("a").health.hp < 11, "the token hit")
+        t.eq(H.view("caster").res.bonus_action, 0)
+        t.eq(select(2, K.cast("g_weapon", { token_command = true, target = "a" })), "no_bonus_action")
+    end)
+    monsters.g_blade, data.g_weapon, effects.g_weapon = nil, nil, nil
+    if not ok then error(err, 0) end
+end)

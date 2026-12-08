@@ -72,6 +72,74 @@ local function enter_turn_order(ctx, caster, id)
     state.set_turn(turn)
 end
 
+-- The stat block of a `summon` entry (data/monsters/summons.lua) at the cast's slot level and form, with
+-- the caster's numbers in place of "spell_attack", "spell_dc", add_level, add_modifier, upcast_dice and
+-- the chosen damage type. An ordinary monster entry comes back as it is.
+local function by_id(list, entry)
+    for index, other in ipairs(list) do
+        if other.id == entry.id then
+            list[index] = entry
+            return
+        end
+    end
+    list[#list + 1] = entry
+end
+
+local function resolve_parts(parts, level, block, casting, chosen)
+    for _, part in ipairs(parts or {}) do
+        part.bonus = (part.bonus or 0) + (part.add_level and level or 0) + (part.add_modifier and casting.modifier or 0)
+        part.dice = { part.dice[1] + (part.upcast_dice or 0) * math.max(0, level - block.level), part.dice[2] }
+        if part.type == "chosen" then part.type = chosen end
+        part.add_level, part.add_modifier, part.upcast_dice = nil, nil, nil
+    end
+end
+
+local function resolve_entries(list, level, block, casting, chosen)
+    for _, entry in ipairs(list or {}) do
+        if entry.to_hit == "spell_attack" then entry.to_hit = casting.attack end
+        if entry.save and entry.save.dc == "spell_dc" then entry.save.dc = casting.dc end
+        resolve_parts(entry.damage, level, block, casting, chosen)
+        if entry.heal then resolve_parts({ entry.heal }, level, block, casting, chosen) end
+    end
+end
+
+local function resolve_source(source, caster, spec)
+    local block = source.summon
+    if not block then return source end
+    local out = util.copy(source)
+    local level = spec.slot or block.level
+    local casting = require("rules.spells").casting_of(caster, spec.spell)
+    local form = spec.form and source.forms and source.forms[spec.form]
+    if spec.form and not form then return nil, "unknown_form" end
+    for key, value in pairs(util.copy(form or {})) do
+        if key == "attacks" or key == "actions" then
+            out[key] = out[key] or {}
+            for _, entry in ipairs(value) do by_id(out[key], entry) end
+        else
+            out[key] = value
+        end
+    end
+    out.forms = nil
+    if block.ac then out.ac = block.ac.base + block.ac.per_level * (level - block.ac.above) end
+    if block.hp then out.hp = block.hp.base + block.hp.per_level * (level - block.hp.above) end
+    if block.multiattack == "half_level" and out.multiattack then out.multiattack.count = level // 2 end
+    if block.fly and level >= block.fly.from_level then out.fly = block.fly.ft end
+    local chosen = spec.damage_type or (out.damage_types and out.damage_types[1])
+    resolve_entries(out.attacks, level, block, casting, chosen)
+    resolve_entries(out.actions, level, block, casting, chosen)
+    return out
+end
+
+-- stats.monster reads its stat block by id: hand it the resolved block for the one call.
+local function build_stats(kind, resolved)
+    local original = monsters[kind]
+    monsters[kind] = resolved
+    local ok, result = pcall(stats.monster, kind)
+    monsters[kind] = original
+    if not ok then error(result, 0) end
+    return result
+end
+
 --- Summon creatures for `caster`. spec:
 ---   kind      a monster id of data/monsters.lua (required);
 ---   count     how many (default 1);
@@ -79,10 +147,16 @@ end
 ---   spell     the spell id (the status and the ending name it);
 ---   concentration  true: they end with the caster's Concentration;
 ---   rounds    they end after that many of the caster's turns (a duration without Concentration);
----   overrides { hp, ac, name }: a stat block the spell adjusts (a spirit's AC and Hit Points).
---- Returns the list of the new combatants' ids (fewer than `count` when the grid has no room).
+---   overrides { hp, ac, name }: a stat block the spell adjusts (a spirit's AC and Hit Points);
+---   slot, form, damage_type  for a stat block with a `summon` block: the slot level, the form chosen at
+---            the cast and the damage type the block leaves "chosen" (see data/monsters/summons.lua).
+--- A stat block with `token = { ... }` makes a spell token (Spiritual Weapon, Arcane Sword): see M.token.
+--- Returns the list of the new combatants' ids (fewer than `count` when the grid has no room), or an empty
+--- list and "unknown_form".
 function M.create(ctx, caster, spec)
-    local source = assert(monsters[spec.kind], "unknown monster kind " .. tostring(spec.kind))
+    assert(monsters[spec.kind], "unknown monster kind " .. tostring(spec.kind))
+    local source, reason = resolve_source(monsters[spec.kind], caster, spec)
+    if not source then return {}, reason end
     local at = spec.at or caster.pos
     local overrides = spec.overrides or {}
     local width = grid.width(source.size)
@@ -91,15 +165,18 @@ function M.create(ctx, caster, spec)
         local col, row = free_square(ctx, at.col, at.row, width, taken)
         if not col then break end
         for _, cell in ipairs(grid.cells(col, row, width)) do taken[grid.key(cell.col, cell.row)] = true end
-        local combatant_stats = stats.monster(spec.kind)
+        local combatant_stats = build_stats(spec.kind, source)
+        if source.summon and source.summon.proficiency == "summoner" then
+            combatant_stats.proficiency = caster.stats.proficiency
+        end
         if overrides.ac then combatant_stats.ac, combatant_stats.base_ac = overrides.ac, overrides.ac end
-        local hp = overrides.hp or source.hp
+        local hp = overrides.hp or source.hp or 1
         local id = next_id(ctx, caster, spec.kind)
         local start = stats.starting_resources(combatant_stats, nil, nil, source)
         local entity = ecs.spawn()
         ecs.set(entity, "Combatant", { id = id, name = overrides.name or combatant_stats.name or id,
             side = caster.info.side, kind = spec.kind, level = nil, size = combatant_stats.size, player = false,
-            summoner = caster.id, spell = spec.spell })
+            summoner = caster.id, spell = spec.spell, token = source.token and true or nil })
         ecs.set(entity, "Position", { col = col, row = row })
         ecs.set(entity, "Health", { hp = hp, max = hp, temp = 0 })
         ecs.set(entity, "Stats", combatant_stats)
@@ -114,11 +191,11 @@ function M.create(ctx, caster, spec)
         state.set_rules_resource(rules)
         ctx.list, ctx.views[id] = nil, nil
         local view = state.get(ctx, id)
-        conditions.add(ctx, view, STATUS, { source = caster.id, spell = spec.spell,
+        conditions.add(ctx, view, STATUS, { source = caster.id, spell = spec.spell, slot = spec.slot,
             concentration = spec.concentration and caster.id or nil, quiet = true,
             ends = spec.rounds and { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spec.rounds }
                 or nil })
-        enter_turn_order(ctx, caster, id)
+        if not source.token then enter_turn_order(ctx, caster, id) end
         state.emit(ctx, "summoned", { who = id, kind = spec.kind, summoner = caster.id, spell = spec.spell,
             at = { col = col, row = row }, hp = hp })
         made[#made + 1] = id

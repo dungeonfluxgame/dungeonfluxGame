@@ -10,6 +10,8 @@ local dice = require("rules.dice")
 local util = require("rules.util")
 local sight = require("rules.sight")
 local conditions = require("rules.conditions")
+local area = require("rules.area")
+local movement = require("rules.movement")
 local weapons = require("data.weapons")
 
 -- Great Weapon Fighting applies to a melee weapon held in two hands (p. 88): a 1 or 2 on a weapon's
@@ -149,9 +151,33 @@ features.define("boon_of_combat_prowess", {
     end,
 })
 
--- Boon of Dimensional Travel (Epic Boon, p. 88): Blink Steps after the Attack or Magic action needs
--- a hook after an action is taken: PENDING, see artifacts/tmp/battle-splat/requests-feats.md.
-features.define("boon_of_dimensional_travel", { name = "Boon of Dimensional Travel", page = 88 })
+-- Boon of Dimensional Travel (Epic Boon, p. 88): Blink Steps. The Attack or Magic action (an action
+-- spent) opens one teleport up to 30 feet to an unoccupied space the creature can see; it costs
+-- nothing and is used at once. `action_done` is read-only, so it only sets the turn's flag.
+local BLINK_ACTIONS = { attack = true, cast = true }
+features.define("boon_of_dimensional_travel", {
+    name = "Boon of Dimensional Travel", page = 88,
+    action_done = function(ctx, me)
+        if ctx.actor.id ~= me.id or not util.contains(ctx.used, "action") or not BLINK_ACTIONS[ctx.action.kind] then return end
+        me.res.turn = me.res.turn or {}
+        me.res.turn.blink_ready = true
+        state.put(me, "res")
+    end,
+    offers = function(view, list)
+        if (view.res.turn or {}).blink_ready then list[#list + 1] = { kind = "feature", feature = "boon_of_dimensional_travel" } end
+    end,
+    apply = function(me, action, _, rules_ctx)
+        if not (me.res.turn or {}).blink_ready then return false, "no_blink_steps" end
+        if not action.point then return false, "no_point" end
+        local ok, reason = area.point_in_range(rules_ctx, me, action.point, 30)
+        if not ok then return false, reason end
+        ok, reason = movement.teleport(rules_ctx, me, action.point.col, action.point.row, "blink_steps")
+        if not ok then return false, reason end
+        me.res.turn.blink_ready = nil
+        state.put(me, "res")
+        return true
+    end,
+})
 
 -- Boon of Fate (Epic Boon, p. 88): Improve Fate adds 2d4 to a D20 Test after its roll: needs a
 -- hook after a d20 is rolled: PENDING, see artifacts/tmp/battle-splat/requests-feats.md.
@@ -159,10 +185,17 @@ features.define("boon_of_fate", { name = "Boon of Fate", page = 88 })
 
 -- Boon of Irresistible Offense (Epic Boon, p. 88): Overwhelming Strike, a natural 20 on an attack
 -- roll adds extra damage equal to the score of the ability it raised (params `ability`, "str" or
--- "dex"), of the attack's damage type. Overcome Defenses (B/P/S damage ignores Resistance) needs a
--- damage hook field: PENDING, see artifacts/tmp/battle-splat/requests-feats.md.
+-- "dex"), of the attack's damage type. Overcome Defenses: the Bludgeoning, Piercing and Slashing
+-- damage the creature deals ignores Resistance (damage_taken `ignore_resistance`, read by damage.lua).
+local PHYSICAL = { bludgeoning = true, piercing = true, slashing = true }
 features.define("boon_of_irresistible_offense", {
     name = "Boon of Irresistible Offense", page = 88,
+    damage_taken = function(ctx, me)
+        if not ctx.source or ctx.source.id ~= me.id then return end
+        for _, part in ipairs(ctx.parts) do
+            if PHYSICAL[part.type] then ctx.ignore_resistance[#ctx.ignore_resistance + 1] = part.type end
+        end
+    end,
     attack_hit = function(ctx, me, params, rules_ctx)
         if ctx.attacker.id ~= me.id or not ctx.hit or ctx.spell or not ctx.entry or ctx.natural ~= 20 then return end
         local ability = type(params) == "table" and params.ability
@@ -179,20 +212,49 @@ features.define("boon_of_irresistible_offense", {
 features.define("boon_of_spell_recall", { name = "Boon of Spell Recall", page = 88 })
 
 -- Boon of the Night Spirit (Epic Boon, p. 88): Shadowy Form, Resistance to all damage except Psychic
--- and Radiant in Dim Light or Darkness. Disclosed: the lighting is the encounter's (rules/sight.lua).
--- Merge with Shadows (Invisible until the next action) needs a hook after an action: PENDING.
+-- and Radiant in Dim Light or Darkness; Merge with Shadows, Invisible as a Bonus Action in that light,
+-- ending right after the creature takes an action, Bonus Action or Reaction (the Merge itself is
+-- its Bonus Action, so it does not end the condition). Disclosed: the lighting is the encounter's
+-- (rules/sight.lua).
+local SHADOW_LIGHTS = { dim = true, darkness = true }
 features.define("boon_of_the_night_spirit", {
     name = "Boon of the Night Spirit", page = 88,
     damage_taken = function(ctx, me)
         if ctx.target.id ~= me.id then return end
-        local light = sight.lighting()
-        if light ~= "dim" and light ~= "darkness" then return end
+        if not SHADOW_LIGHTS[sight.lighting()] then return end
         for _, part in ipairs(ctx.parts) do
             if part.type ~= "psychic" and part.type ~= "radiant" then ctx.resist[#ctx.resist + 1] = part.type end
         end
     end,
+    offers = function(view, list)
+        if (view.res.bonus_action or 0) > 0 and SHADOW_LIGHTS[sight.lighting()] and not view.conditions.invisible then
+            list[#list + 1] = { kind = "feature", feature = "boon_of_the_night_spirit", bonus_action = true }
+        end
+    end,
+    apply = function(me, _, _, rules_ctx)
+        if (me.res.bonus_action or 0) <= 0 then return false, "no_bonus_action" end
+        if not SHADOW_LIGHTS[sight.lighting()] then return false, "not_in_dim_light_or_darkness" end
+        if me.conditions.invisible then return false, "already_invisible" end
+        me.res.bonus_action = me.res.bonus_action - 1
+        state.put(me, "res")
+        conditions.add(rules_ctx, me, "invisible", { source = "merge_with_shadows" })
+        state.emit(rules_ctx, "merge_with_shadows", { who = me.id })
+        return true
+    end,
+    action_done = function(ctx, me, _, rules_ctx)
+        if ctx.actor.id ~= me.id or #ctx.used == 0 or ctx.action.feature == "boon_of_the_night_spirit" then return end
+        conditions.remove(rules_ctx, me, "invisible", "acted", function(instance)
+            return instance.source == "merge_with_shadows"
+        end)
+    end,
 })
 
--- Boon of Truesight (Epic Boon, p. 88): Truesight 60 ft needs a sight field the core does not read
--- yet: PENDING, see artifacts/tmp/battle-splat/requests-feats.md.
-features.define("boon_of_truesight", { name = "Boon of Truesight", page = 88 })
+-- Boon of Truesight (Epic Boon, p. 88): Truesight 60 ft. The sight rules (rules/sight.lua) read
+-- `stats.senses.truesight` for invisible creatures and darkness within its range.
+features.define("boon_of_truesight", {
+    name = "Boon of Truesight", page = 88,
+    build = function(stats)
+        stats.senses = stats.senses or {}
+        stats.senses.truesight = 60
+    end,
+})

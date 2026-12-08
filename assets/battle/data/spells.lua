@@ -6,6 +6,9 @@
 --
 -- Fields (ids and enums only):
 --   level, school, page, cast = "action" | "bonus_action" | "reaction"
+--   classes = the class spell lists that include it, sorted ids from the SRD header line ("Level 2
+--            Illusion (Bard, Sorcerer, Warlock, Wizard)"): bard, cleric, druid, paladin, ranger,
+--            sorcerer, warlock, wizard (Divine Intervention, Magical Discoveries, class spell lists)
 --   range = feet, or "touch", or "self"
 --   attack = "ranged" | "melee"   (a spell attack roll per target or per ray)
 --   save = { ability, half = bool, ignore_cover = bool }
@@ -51,7 +54,10 @@
 --            "Zones"); its shape is the spell's `area`:
 --            { follows = "caster" (an Emanation that moves with the caster), drift = { ft = n } (moves
 --              away from the caster at the start of the caster's turn), difficult = true,
---              blocks = true (a wall), heavily_obscured = true,
+--              blocks = true (a wall), heavily_obscured = true, blocks_sight = true,
+--              blocks_effects = true (spells aimed through it are refused), half_cover = true,
+--              shell = true (a ring or dome: only the shape's edge), panel = { hp, ac, squares_per,
+--              immune } (a wall of panels with Hit Points), move = { cost, ft } (the zone moved again),
 --              triggers = { enter = true, turn_start = true, turn_end = true, per_5ft = true },
 --              once_per_turn = false (default true), affects = "hostile" (default) | "allies" | "all",
 --              on_cast = true (the creatures inside are affected at the cast too),

@@ -553,3 +553,195 @@ H.test("a monster's stat-block traits are its features: build runs and uses star
     monsters.test_beast = nil
     if not ok then error(err, 0) end
 end)
+
+-- check_result (Stroke of Luck's shape: a failed check's d20 counts as a 20; a +3 after the roll).
+features.define("test_lucky", {
+    check_result = function(ctx, me)
+        if ctx.checker.id ~= me.id or ctx.success ~= false then return end
+        if ctx.ability == "str" then ctx.natural = 20 else ctx.total = ctx.total + 3 end
+        ctx.notes[#ctx.notes + 1] = "test_lucky"
+    end,
+})
+
+H.test("check_result: after the roll a feature changes the total or the d20; the success follows", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 9, row = 5 } })
+    H.feature("hero", "test_lucky")
+    local hero = H.view("hero")
+    H.rig({ { 2 } })
+    local result = saves.check(H.ctx(), hero, "str", nil, 25)
+    t.eq({ result.kept, result.natural }, { 2, 20 })
+    t.eq(result.total, 20 + stats.check_bonus(hero.stats, "str", nil))
+    t.eq(result.success, result.total >= 25)
+    t.eq(result.changed_by, { "test_lucky" })
+    local base = stats.check_bonus(hero.stats, "cha", nil)
+    H.rig({ { 10 } })
+    result = saves.check(H.ctx(), hero, "cha", nil, 14 + base)
+    t.eq({ result.total, result.success }, { 13 + base, false }, "+3 is not enough")
+    H.rig({ { 12 } })
+    result = saves.check(H.ctx(), hero, "cha", nil, 14 + base)
+    t.eq({ result.total, result.success, result.changed_by }, { 15 + base, true, { "test_lucky" } })
+    H.rig({ { 19 } })
+    t.eq(saves.check(H.ctx(), hero, "cha", nil, 14 + base).changed_by, nil, "a success is left alone")
+end)
+
+-- save_result sees the natural d20 and the condition the save is against.
+local seen_save = nil
+features.define("test_save_seen", {
+    save_result = function(ctx, me)
+        if ctx.saver.id == me.id then seen_save = { natural = ctx.natural, against = ctx.against } end
+    end,
+})
+
+H.test("save_result: the natural d20 and the condition the save is against", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 9, row = 5 } })
+    H.feature("hero", "test_save_seen")
+    H.rig({ { 1 } })
+    saves.roll(H.ctx(), H.view("hero"), "wis", 10, { against = "frightened" })
+    t.eq(seen_save, { natural = 1, against = "frightened" })
+end)
+
+-- death_save (Defy Death's shape, p. 49: Advantage, and 18-20 count as a 20).
+features.define("test_defy", {
+    death_save = function(ctx, me)
+        if ctx.saver.id ~= me.id then return end
+        ctx.advantage[#ctx.advantage + 1] = "test_defy"
+        ctx.revive_min = 18
+    end,
+})
+
+H.test("death_save: Advantage and a lower face that counts as a 20", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 9, row = 5 } })
+    H.feature("hero", "test_defy")
+    damage.apply(H.ctx(), H.view("hero"), { { type = "fire", total = H.view("hero").health.hp } }, {})
+    H.rig({ { 4, 18 } })
+    local ctx = H.ctx()
+    require("rules.turn").begin(ctx, "hero")
+    local save = H.named(ctx.events, "death_save")[1]
+    t.eq({ save.mode, save.kept, save.result, save.revive_min }, { "advantage", 18, "revived", 18 })
+    t.eq(H.view("hero").health.hp, 1)
+end)
+
+-- condition_immunity (Aura of Courage's shape) and a status that grants immunity (Mindless Rage).
+features.define("test_brave", {
+    condition_immunity = function(ctx, me)
+        if ctx.target.id == me.id and ctx.condition == "frightened" then ctx.immune = true end
+    end,
+})
+
+H.test("condition immunity from a feature hook or a status instance's condition_immunity", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_brave")
+    local ctx = H.ctx()
+    t.eq(conditions.add(ctx, H.view("hero"), "frightened", { source = "foe" }), false)
+    t.eq(H.named(ctx.events, "condition_immune")[1].condition, "frightened")
+    t.ok(conditions.add(H.ctx(), H.view("hero"), "poisoned", { source = "foe" }) ~= false, "other conditions land")
+    H.give("foe", "test_rage", { source = "foe", condition_immunity = { "charmed", "frightened" } })
+    t.eq(conditions.add(H.ctx(), H.view("foe"), "charmed", { source = "hero" }), false)
+    H.drop("foe", "test_rage")
+    t.ok(conditions.add(H.ctx(), H.view("foe"), "charmed", { source = "hero" }) ~= false, "gone with the status")
+end)
+
+-- damage_taken's ignore_resistance (Overcome Defenses' shape).
+features.define("test_overcome", {
+    damage_taken = function(ctx, me)
+        if ctx.source and ctx.source.id == me.id then ctx.ignore_resistance[#ctx.ignore_resistance + 1] = "bludgeoning" end
+    end,
+})
+
+H.test("damage_taken: ignore_resistance makes the source's damage of a type ignore Resistance", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.patch("foe", "stats", { defenses = { resistances = { "bludgeoning", "fire" }, immunities = {}, vulnerabilities = {},
+        condition_immunities = {} } })
+    H.feature("hero", "test_overcome")
+    local event = damage.apply(H.ctx(), H.view("foe"), { { type = "bludgeoning", total = 10 }, { type = "fire", total = 10 } },
+        { source = "hero" })
+    t.eq(event.total, 15)
+    t.eq(damage.apply(H.ctx(), H.view("foe"), { { type = "bludgeoning", total = 10 } }, { source = "foe" }).total, 5,
+        "only the feature owner's damage")
+end)
+
+-- action_done (Merge with Shadows' shape: a status ends after an action, Bonus Action or Reaction).
+local done_seen = {}
+features.define("test_after", {
+    action_done = function(ctx, me)
+        if ctx.actor.id == me.id then done_seen[#done_seen + 1] = { kind = ctx.action.kind, used = ctx.used } end
+    end,
+})
+
+H.test("action_done: after an action resolves the actor's features learn what it spent", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 9, row = 5 } })
+    H.feature("hero", "test_after")
+    t.ok(rules.apply("hero", { kind = "dodge" }))
+    t.ok(rules.apply("hero", { kind = "move", path = { { col = 4, row = 5 } } }))
+    t.eq(done_seen, { { kind = "dodge", used = { "action" } }, { kind = "move", used = {} } })
+end)
+
+-- check_roll may change the ability (Primal Knowledge); attack_roll may forgo Advantage (Brutal Strike).
+features.define("test_primal", {
+    check_roll = function(ctx, me) if ctx.checker.id == me.id and ctx.skill == "stealth" then ctx.ability = "str" end end,
+    attack_roll = function(ctx, me) if ctx.attacker.id == me.id then ctx.forgo_advantage = true end end,
+})
+
+H.test("check_roll may change the ability; attack_roll may forgo Advantage", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_primal")
+    local hero = H.view("hero")
+    H.rig({ { 10 } })
+    local result = saves.check(H.ctx(), hero, "dex", "stealth", 10)
+    t.eq(result.ability, "str")
+    t.eq(result.bonus, stats.check_bonus(hero.stats, "str", "stealth"))
+    H.give("foe", "prone")
+    H.rig({ { 1 } })
+    local swing_result = swing("hero", "foe")
+    t.eq(swing_result.advantage, {})
+    t.eq(swing_result.roll_mode, "normal")
+end)
+
+-- A hook-carrying status offers and applies its own action and holds an aura (Flame Blade, Holy Aura).
+local status_auras = {}
+features.define("test_blade", {
+    status = true,
+    offers = function(view, list, entry)
+        list[#list + 1] = { kind = "feature", feature = "test_blade", source = entry.instances[1].source }
+    end,
+    apply = function(view, action, entry)
+        status_auras[#status_auras + 1] = "applied:" .. entry.instances[1].source
+        return true
+    end,
+    aura = function(holder)
+        return { range = 30, affects = "allies", save_roll = function(ctx, _, _, _, subject)
+            if subject.id == ctx.saver.id then ctx.bonus = ctx.bonus + 1 end
+        end }
+    end,
+})
+
+H.test("a status carries offers, apply and an aura like a feature", function()
+    start({ { id = "hero", col = 5, row = 5 }, { id = "ally", col = 6, row = 6 } }, { { id = "foe", kind = "ogre", col = 12, row = 5 } })
+    H.give("hero", "test_blade", { source = "hero" })
+    local option = H.find(rules.legal_actions("hero"), { kind = "feature", feature = "test_blade" })
+    t.ok(option ~= nil, "offered")
+    t.ok(rules.apply("hero", option))
+    t.eq(status_auras, { "applied:hero" })
+    H.rig({ { 10 } })
+    t.eq(saves.roll(H.ctx(), H.view("ally"), "wis", 10).bonus, H.view("ally").stats.saves.wis + 1)
+    H.drop("hero", "test_blade")
+    t.eq(select(2, rules.apply("hero", { kind = "feature", feature = "test_blade" })), "unknown_feature")
+end)
+
+-- damage_dice (Martial Arts' shape): the weapon's die is replaced before the roll.
+features.define("test_martial", {
+    damage_dice = function(ctx, me)
+        if ctx.attacker.id ~= me.id then return end
+        ctx.parts[1].dice = { 1, 10 }
+    end,
+})
+
+H.test("damage_dice: a feature changes a weapon's dice before they are rolled", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_martial")
+    H.patch("foe", "stats", { ac = 1 })
+    H.rig({ { 15 }, { 7 } })
+    local result = swing("hero", "foe")
+    t.eq(result.damage.parts[1].dice, "1d10")
+    t.eq(result.damage.parts[1].faces, { 7 })
+end)

@@ -7,12 +7,16 @@
 --  - The holder's die is rolled on its first failed attack roll or saving throw that the Bard's aura
 --    can see; the die is expended when rolled, whether or not it turns the result.
 --  - "A creature you can see or hear within 60 feet" is taken as range only (no sight check).
---  - Cutting Words is taken by the rules, with the Bard's Reaction and one use, when it helps: an
---    enemy's attack that hits, or an enemy's damage roll that deals damage, within 60 feet of the Bard.
---    A natural 1 or 20 is never changed, and the Bard's own rolls are never reduced.
+--  - Cutting Words is eligible on any creature within 60 feet of the Bard (SRD p. 35: "a creature that
+--    you can see"; the Bard and allies included). Until a player or tactics choice pause exists, the
+--    rules take it automatically, and only against a creature hostile to the Bard: never on the Bard's
+--    own roll or an ally's. It applies to a successful attack roll, a successful ability check, or a
+--    damage roll that deals damage. The die is taken from the attack or check total, or from the damage
+--    dealt (a weapon's or a spell's), and is rolled when the roll happens. A natural 1 or 20 is never changed.
 --  - Peerless Skill spends a use only when the die turns the Bard's failed attack roll into a hit.
--- Ability checks cannot yet take Bardic Inspiration, Cutting Words or Peerless Skill: the check_roll
--- hook runs before the d20 and no hook sees the result (requests-bard.md).
+-- Ability checks take Bardic Inspiration, Cutting Words and Peerless Skill through `check_result`
+-- (the check's total and DC are known there). Countercharm is taken by the rules when a Charmed or
+-- Frightened save fails within 30 feet of the Bard (it needs the save's `against`).
 
 local features = require("rules.features")
 local state = require("rules.state")
@@ -94,6 +98,17 @@ features.define("bardic_inspiration", {
                 state.emit(hook_ctx, "bardic_inspiration_roll", { who = subject.id, from = holder.id,
                     faces = faces, total = total, dc = ctx.dc, success = ctx.success })
             end,
+            check_result = function(ctx, holder, _, hook_ctx, subject)
+                if ctx.checker.id ~= subject.id or ctx.dc == nil or ctx.success then return end
+                local die = conditions.from(subject, "bardic_inspiration", holder.id)
+                if not die then return end
+                conditions.remove(hook_ctx, subject, "bardic_inspiration", "rolled")
+                local faces = dice.faces(subject, "bardic_inspiration", 1, die.sides)
+                ctx.total = ctx.total + faces[1]
+                ctx.notes[#ctx.notes + 1] = "bardic_inspiration"
+                state.emit(hook_ctx, "bardic_inspiration_roll", { who = subject.id, from = holder.id,
+                    faces = faces, total = ctx.total, dc = ctx.dc, success = ctx.total >= ctx.dc })
+            end,
         }
     end,
 })
@@ -112,10 +127,36 @@ features.define("jack_of_all_trades", {
     end,
 })
 
--- Countercharm (p. 33): a Reaction; a save against Charmed or Frightened, by the Bard or a creature
--- within 30 feet, is rerolled with Advantage. Waits for the save result to name the condition (the
--- save_result context has no `against` yet): requests-bard.md.
-features.define("countercharm", { name = "Countercharm", page = 33 })
+-- Countercharm (p. 33): a Reaction; a failed save against Charmed or Frightened, by the Bard or a
+-- creature within 30 feet, is rerolled with Advantage (the new roll is kept, even when lower). Taken by
+-- the aura when the save fails; an Incapacitated Bard takes no Reaction.
+local COUNTERCHARM_CONDITIONS = { charmed = true, frightened = true }
+
+features.define("countercharm", {
+    name = "Countercharm", page = 33,
+    aura = function(me)
+        if conditions.incapacitated(me) then return nil end
+        return {
+            range = bard.countercharm_range_ft, affects = "all",
+            save_result = function(ctx, holder, _, hook_ctx, subject)
+                if ctx.saver.id ~= subject.id or ctx.success or ctx.total == nil then return end
+                if not COUNTERCHARM_CONDITIONS[ctx.against] then return end
+                if (holder.res.reaction or 0) <= 0 then return end
+                holder.res.reaction = holder.res.reaction - 1
+                state.put(holder, "res")
+                local roll = dice.d20(subject, "countercharm", true, false)
+                -- The save's modifiers (bonus, Cover, Exhaustion, Bless) stay: only the d20 is rolled again.
+                local total = roll.kept + (ctx.total - ctx.natural)
+                ctx.natural = roll.kept
+                ctx.total = total
+                ctx.success = total >= ctx.dc
+                ctx.changed_by = holder.id
+                state.emit(hook_ctx, "countercharm", { who = subject.id, from = holder.id, against = ctx.against,
+                    faces = roll.faces, kept = roll.kept, total = total, dc = ctx.dc, success = ctx.success })
+            end,
+        }
+    end,
+})
 
 -- Magical Secrets (p. 33): spells from the Bard, Cleric, Druid and Wizard lists are chosen on the
 -- sheet (the spell lists are another agent's): out of the fight.
@@ -146,20 +187,27 @@ features.define("bonus_proficiencies", { name = "Bonus Proficiencies", page = 35
 
 -- Cutting Words (p. 35): a Reaction; a creature within 60 feet that the Bard can see makes a damage
 -- roll or a successful attack roll or ability check; the Bard expends a Bardic Inspiration use, rolls
--- the die and subtracts it. Enemies only; the policy is in the module header.
+-- the die and subtracts it. Eligibility is any creature in range (the Bard's own and allies'
+-- rolls included); the automatic trigger below takes only hostile creatures (module header).
+local function cutting_words_eligible(me, roller)
+    return grid.distance(me, roller) <= bard.inspiration_range_ft
+end
+
 local function cutting_words_open(me, roller)
-    if roller.id == me.id or roller.info.side == me.info.side then return false end
-    if grid.distance(me, roller) > bard.inspiration_range_ft then return false end
+    if roller.info.side == me.info.side or not cutting_words_eligible(me, roller) then return false end
     return (me.res.reaction or 0) > 0 and features.left(me, "bardic_inspiration") > 0
 end
 
--- Spend the Reaction and one use, and roll the Bard's die: the faces (or nil when not open).
-local function cutting_words_roll(me, roller, rules_ctx)
+-- Spend the Reaction and one use, and roll the Bard's die: the faces (or nil when not open). `needed`
+-- is the least subtraction that changes the outcome (the margin over the AC or DC, plus one; 1 for
+-- damage): when the die cannot reach it, the Bard keeps the Reaction and the use.
+local function cutting_words_roll(me, roller, rules_ctx, needed)
     if not cutting_words_open(me, roller) then return nil end
+    local sides = die_sides(me.stats.level)
+    if needed > sides then return nil end
     me.res.reaction = me.res.reaction - 1
     state.put(me, "res")
     features.spend(me, "bardic_inspiration")
-    local sides = die_sides(me.stats.level)
     local faces = dice.faces(me, "cutting_words", 1, sides)
     state.emit(rules_ctx, "cutting_words", { who = me.id, target = roller.id, sides = sides, faces = faces,
         uses_left = features.left(me, "bardic_inspiration") })
@@ -173,7 +221,7 @@ features.define("cutting_words", {
             range = math.huge, affects = "all",
             attack_hit = function(ctx, me, _, rules_ctx, subject)
                 if ctx.attacker.id ~= subject.id or not ctx.hit or ctx.natural == 1 or ctx.natural == 20 then return end
-                local cut = cutting_words_roll(me, subject, rules_ctx)
+                local cut = cutting_words_roll(me, subject, rules_ctx, ctx.total - ctx.ac + 1)
                 if cut and ctx.total - cut < ctx.ac then ctx.hit = false end
             end,
             damage_taken = function(ctx, me, _, rules_ctx)
@@ -182,13 +230,20 @@ features.define("cutting_words", {
                 local total = 0
                 for _, part in ipairs(ctx.parts) do total = total + part.total end
                 if total <= 0 then return end
-                local cut = cutting_words_roll(me, roller, rules_ctx)
+                local cut = cutting_words_roll(me, roller, rules_ctx, 1)
                 if not cut then return end
                 for _, part in ipairs(ctx.parts) do
                     local taken = math.min(part.total, cut)
                     part.total = part.total - taken
                     cut = cut - taken
                 end
+            end,
+            check_result = function(ctx, me, _, rules_ctx, subject)
+                if ctx.checker.id ~= subject.id or not ctx.success or ctx.natural == 1 or ctx.natural == 20 then return end
+                local cut = cutting_words_roll(me, subject, rules_ctx, ctx.total - ctx.dc + 1)
+                if not cut then return end
+                ctx.total = ctx.total - cut
+                ctx.notes[#ctx.notes + 1] = "cutting_words"
             end,
         }
     end,
@@ -199,7 +254,8 @@ features.define("cutting_words", {
 features.define("magical_discoveries", { name = "Magical Discoveries", page = 35 })
 
 -- Peerless Skill (p. 35): on the Bard's failed attack roll, a use of Bardic Inspiration (not expended
--- when the die does not turn the failure) adds its die to the d20. Ability checks: requests-bard.md.
+-- when the die does not turn the failure) adds its die to the d20; an ability check that fails is
+-- taken the same way through `check_result`.
 features.define("peerless_skill", {
     name = "Peerless Skill", page = 35,
     attack_hit = function(ctx, me, _, rules_ctx)
@@ -212,5 +268,17 @@ features.define("peerless_skill", {
         if total < ctx.ac then return end
         features.spend(me, "bardic_inspiration")
         ctx.hit = true
+    end,
+    check_result = function(ctx, me, _, rules_ctx)
+        if ctx.checker.id ~= me.id or ctx.success ~= false then return end
+        if features.left(me, "bardic_inspiration") <= 0 then return end
+        local faces = dice.faces(me, "peerless_skill", 1, die_sides(me.stats.level))
+        local total = ctx.total + faces[1]
+        state.emit(rules_ctx, "peerless_skill", { who = me.id, faces = faces, total = total, dc = ctx.dc,
+            success = total >= ctx.dc })
+        if total < ctx.dc then return end
+        features.spend(me, "bardic_inspiration")
+        ctx.total = total
+        ctx.notes[#ctx.notes + 1] = "peerless_skill"
     end,
 })

@@ -87,9 +87,7 @@ function T.thrower_throws_at_a_foe_beyond_reach_and_melees_one_in_reach()
     start("wc_thrower", 5, { foe("g", 8) })
     local far = pick()
     t.eq(far.kind, "attack")
-    if far.mode ~= "ranged" then
-        print("PENDING hobgoblin shoots from afar: its longbow offer carries disadvantage at every distance (rules, not tactics)")
-    end
+    t.eq(far.mode, "ranged")
     start("wc_thrower", 5, { foe("g", 6) })
     local near = pick()
     t.eq(near.kind, "attack")
@@ -192,9 +190,7 @@ function T.ranged_and_melee_monster_picks_its_weapon_by_distance()
     H.activate("m")
     local far = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
     H.restore()
-    if far.mode ~= "ranged" then
-        print("PENDING hobgoblin shoots from afar: its longbow offer carries disadvantage at every distance (rules, not tactics)")
-    end
+    t.eq(far.mode, "ranged")
     H.start({ heroes = { { id = "h", class = "fighter", build = "wc_archer", level = 3, col = 5, row = 4 } },
         monsters = { { id = "m", kind = "hobgoblin_warrior", col = 6, row = 4 } } })
     H.activate("m")

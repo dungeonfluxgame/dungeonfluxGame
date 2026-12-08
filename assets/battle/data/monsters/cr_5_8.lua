@@ -119,7 +119,8 @@ return {
             { id = "fire_breath", name = "Fire Breath", recharge = "recharge_5_6", save = { ability = "dex", dc = 14 },
               area = { shape = "line", size = 40, origin = "self" }, damage = { part(11, 6, 0, "fire") }, half = true },
             { id = "sleep_breath", name = "Sleep Breath", save = { ability = "con", dc = 14 },
-              area = { shape = "cone", size = 30, origin = "self" } },
+              area = { shape = "cone", size = 30, origin = "self" },
+              riders = { { kind = "condition", condition = "incapacitated", ends = "repeat_save" } } },
         },
     },
     young_bronze_dragon = {
@@ -400,12 +401,13 @@ return {
         cr = "5", xp = 1800,
         attacks = {
             { id = "gore", name = "Gore", melee = true, to_hit = 8, reach = 5, damage = { part(2, 12, 5,
-                "piercing") } },
+                "piercing") },
+              charge = { move_ft = 20, riders = { { kind = "condition", condition = "prone", max_size = "large" } } } },
         },
         actions = {
             { id = "petrifying_breath", name = "Petrifying Breath", recharge = "recharge_5_6",
               save = { ability = "con", dc = 15 }, area = { shape = "cone", size = 30, origin = "self" },
-              riders = { { kind = "condition", condition = "restrained" } } },
+              riders = { { kind = "condition", condition = "restrained", ends = "repeat_save" } } },
             { id = "trample", name = "Trample", bonus_action = true, save = { ability = "dex", dc = 16 },
               reach = 5, damage = { part(2, 10, 5, "bludgeoning") }, half = true },
         },
@@ -584,7 +586,8 @@ return {
         },
         actions = {
             { id = "petrifying_gaze", name = "Petrifying Gaze", bonus_action = true, recharge = "recharge_5_6",
-              save = { ability = "con", dc = 13 }, area = { shape = "cone", size = 30, origin = "self" } },
+              save = { ability = "con", dc = 13 }, area = { shape = "cone", size = 30, origin = "self" },
+              riders = { { kind = "condition", condition = "restrained", ends = "repeat_save" } } },
         },
     },
     night_hag = {
@@ -1116,7 +1119,7 @@ return {
         attacks = {
             { id = "gore", name = "Gore", melee = true, to_hit = 10, reach = 10, damage = { part(2, 10, 7,
                 "piercing") },
-              riders = { { kind = "condition", condition = "prone", max_size = "huge" } } },
+              charge = { move_ft = 20, riders = { { kind = "condition", condition = "prone", max_size = "huge" } } } },
         },
         actions = {
             { id = "trample", name = "Trample", bonus_action = true, save = { ability = "dex", dc = 18 }, reach = 5,
@@ -1134,7 +1137,9 @@ return {
         multiattack = { count = 2, attacks = { "gore" } },
         attacks = {
             { id = "gore", name = "Gore", melee = true, to_hit = 9, reach = 5, damage = { part(2, 12, 6,
-                "piercing") } },
+                "piercing") },
+              charge = { move_ft = 20, extra_damage = { part(2, 8, 0, "piercing") },
+                  riders = { { kind = "condition", condition = "prone", max_size = "huge" } } } },
         },
     },
     tyrannosaurus_rex = {

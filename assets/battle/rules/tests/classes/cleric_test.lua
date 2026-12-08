@@ -295,31 +295,139 @@ H.test("divine_intervention_not_before_level_10", function()
     t.eq(features.left(H.view("hero"), "divine_intervention"), 0)
 end)
 
--- PENDING (needs core): a free cast of a chosen Cleric spell (level 5 or lower, no Reaction, no slot)
--- by a feature's use. See artifacts/tmp/battle-splat/requests-cleric.md (divine_intervention).
-H.test("PENDING_divine_intervention_free_cast_needs_core", function()
-    t.ok(features.get("divine_intervention") ~= nil)
+H.test("divine_intervention_casts_a_cleric_spell_without_a_slot", function()
+    start({ level = 10, features = { "divine_intervention" }, allies = {
+        { id = "ally", class = "fighter", level = 1, hp = 30, col = 0, row = 1 } } })
+    H.patch("ally", "health", { hp = 5 })
+    H.rig({ { 4, 4 } })                                  -- cure wounds 2d8 = 8, +3 Wisdom: 11
+    local slots = H.view("hero").res.slots[1]
+    local ok, events = feature("divine_intervention", { spell = "cure_wounds", target = "ally" })
+    t.eq(ok, true)
+    t.eq(hp("ally"), 16)
+    t.eq(H.view("hero").res.slots[1], slots)             -- no slot spent
+    t.eq(H.view("hero").res.action, 0)                   -- the Magic action
+    t.eq(features.left(H.view("hero"), "divine_intervention"), 0)
+    t.ok(first(events, "spell_cast") ~= nil)
 end)
 
--- PENDING (needs core): Greater Divine Intervention (Wish, then 2d4 Long Rests). requests-cleric.md.
-H.test("PENDING_greater_divine_intervention_needs_core", function()
+H.test("divine_intervention_refuses_a_spell_above_level_5_and_a_reaction", function()
+    start({ level = 10, features = { "divine_intervention" }, allies = {
+        { id = "ally", class = "fighter", level = 1, hp = 30, col = 0, row = 1 } } })
+    local ok, reason = feature("divine_intervention", { spell = "heal", target = "ally" })
+    t.eq(ok, false)
+    t.eq(reason, "spell_level")
+    ok, reason = feature("divine_intervention", { spell = "shield", target = "hero" })
+    t.eq(ok, false)
+    t.eq(reason, "reaction_spell")
+    t.eq(features.left(H.view("hero"), "divine_intervention"), 1)   -- nothing spent
+    t.eq(H.view("hero").res.action, 1)
+end)
+
+H.test("divine_intervention_once_until_a_long_rest_and_needs_the_action", function()
+    start({ level = 10, features = { "divine_intervention" }, allies = {
+        { id = "ally", class = "fighter", level = 1, hp = 30, col = 0, row = 1 } } })
+    H.patch("ally", "health", { hp = 5 })
+    H.rig({ { 4, 4 } })
+    t.eq(feature("divine_intervention", { spell = "cure_wounds", target = "ally" }), true)
+    H.activate("hero")
+    local ok, reason = feature("divine_intervention", { spell = "cure_wounds", target = "ally" })
+    t.eq(ok, false)
+    t.eq(reason, "no_uses")
+    H.patch("hero", "res", { action = 0 })
+    ok, reason = feature("divine_intervention", { spell = "cure_wounds", target = "ally" })
+    t.eq(ok, false)
+    t.eq(reason, "no_action")
+end)
+
+-- Greater Divine Intervention (level 20): Wish, here duplicating a level 1 spell with no slot.
+H.test("greater_divine_intervention_wish_duplicates_a_spell_for_the_use", function()
+    start({ level = 20, features = { "divine_intervention", "greater_divine_intervention" }, allies = {
+        { id = "ally", class = "fighter", level = 1, hp = 30, col = 0, row = 1 } } })
+    H.patch("ally", "health", { hp = 5 })
+    H.rig({ { 4, 4 } })
+    local ok = feature("divine_intervention", { spell = "wish", duplicate = { spell = "cure_wounds", target = "ally" } })
+    t.eq(ok, true)
+    t.eq(hp("ally"), 16)
+    t.eq(features.left(H.view("hero"), "divine_intervention"), 0)
+end)
+
+H.test("wish_needs_greater_divine_intervention", function()
+    start({ level = 10, features = { "divine_intervention" } })
+    local ok, reason = feature("divine_intervention", { spell = "wish", duplicate = { spell = "cure_wounds", target = "hero" } })
+    t.eq(ok, false)
+    t.eq(reason, "spell_level")
+end)
+
+-- PENDING (needs core): Greater Divine Intervention's 2d4 Long Rests wait. The use refills at the
+-- next Long Rest until a rest counter exists. requests-cleric.md.
+H.test("PENDING_greater_divine_intervention_2d4_long_rests_need_core", function()
     t.ok(features.get("greater_divine_intervention") ~= nil)
 end)
 
--- PENDING (needs core): Blessed Healer (a healing spell with a slot on another creature heals the caster).
-H.test("PENDING_blessed_healer_needs_core", function()
-    t.ok(features.get("blessed_healer") ~= nil)
+H.test("blessed_healer_regains_2_plus_slot_after_a_slotted_heal_on_another", function()
+    start({ level = 6, features = { "blessed_healer" }, allies = { { id = "ally", class = "fighter", level = 1, hp = 30, col = 0, row = 1 } },
+        spellcasting = casting(6, { { id = "cure-wounds", prepared = true } }) })
+    H.patch("hero", "health", { hp = 10 })
+    H.patch("ally", "health", { hp = 5 })
+    H.rig({ { 4, 4 } })                                  -- cure wounds 8 + 3 = 11 to the ally; slot 1: +3 to the caster
+    rules.apply("hero", { kind = "cast", spell = "cure_wounds", target = "ally" })
+    t.eq(hp("ally"), 16)
+    t.eq(hp("hero"), 13)
 end)
 
--- PENDING (needs core): Supreme Healing on spell healing dice (rules/spells.lua heal_amount).
+H.test("blessed_healer_not_for_a_heal_on_self_a_free_cast_or_without_the_feature", function()
+    local spellcasting = casting(6, { { id = "cure-wounds", prepared = true } })
+    start({ level = 6, features = { "blessed_healer" }, spellcasting = spellcasting })
+    H.patch("hero", "health", { hp = 10 })
+    H.rig({ { 4, 4 } })
+    rules.apply("hero", { kind = "cast", spell = "cure_wounds", target = "hero" })
+    t.eq(hp("hero"), 21)                                 -- 11 healed, no Blessed Healer on oneself
+    start({ level = 10, features = { "divine_intervention", "blessed_healer" },
+        allies = { { id = "ally", class = "fighter", level = 1, hp = 30, col = 0, row = 1 } } })
+    H.patch("hero", "health", { hp = 10 })
+    H.patch("ally", "health", { hp = 5 })
+    H.rig({ { 4, 4 } })
+    feature("divine_intervention", { spell = "cure_wounds", target = "ally" })
+    t.eq(hp("hero"), 10)                                 -- a free cast has no slot
+    start({ level = 6, features = {}, allies = { { id = "ally", class = "fighter", level = 1, hp = 30, col = 0, row = 1 } },
+        spellcasting = spellcasting })
+    H.patch("hero", "health", { hp = 10 })
+    H.patch("ally", "health", { hp = 5 })
+    H.rig({ { 4, 4 } })
+    rules.apply("hero", { kind = "cast", spell = "cure_wounds", target = "ally" })
+    t.eq(hp("hero"), 10)
+end)
+
+-- PENDING (needs core): Supreme Healing on spell healing dice (rules/spells.lua heal_amount: spell
+-- heals are not a dice hook yet). requests-cleric.md.
 H.test("PENDING_supreme_healing_spells_need_core", function()
     t.ok(features.get("supreme_healing") ~= nil)
 end)
 
--- PENDING (needs core): Improved Blessed Strikes' Potent Spellcasting Temporary Hit Points (needs a
--- post-damage hook for a cantrip). The 2d8 Divine Strike is tested above through its dice column.
-H.test("PENDING_improved_blessed_strikes_temp_hp_needs_core", function()
-    t.ok(features.get("improved_blessed_strikes") ~= nil)
+H.test("improved_blessed_strikes_potent_temp_hp_to_a_chosen_creature", function()
+    start({ level = 7, features = { "potent_spellcasting", "improved_blessed_strikes" }, allies = {
+        { id = "ally", class = "fighter", level = 1, hp = 20, col = 4, row = 0 } },
+        spellcasting = casting(7, { { id = "sacred-flame", prepared = true } }) })
+    H.rig({ { 4, 4 }, { 3 } })                           -- Sacred Flame 2d8 = 8, +3 Wisdom; the Ogre's DEX save fails
+    rules.apply("hero", { kind = "cast", spell = "sacred_flame", target = "ogre", temp_hp_to = "ally" })
+    t.eq(hp("ogre"), 68 - 11)
+    t.eq(H.view("ally").health.temp, 6)                  -- 2 x Wisdom modifier
+end)
+
+H.test("improved_blessed_strikes_needs_damage_and_the_option", function()
+    start({ level = 7, features = { "potent_spellcasting", "improved_blessed_strikes" }, allies = {
+        { id = "ally", class = "fighter", level = 1, hp = 20, col = 4, row = 0 } },
+        spellcasting = casting(7, { { id = "sacred-flame", prepared = true } }) })
+    H.rig({ { 4, 4 }, { 20 } })                          -- the Ogre's DEX save succeeds: no damage, no Temporary Hit Points
+    rules.apply("hero", { kind = "cast", spell = "sacred_flame", target = "ogre", temp_hp_to = "ally" })
+    t.eq(hp("ogre"), 68)
+    t.eq(H.view("ally").health.temp or 0, 0)
+    start({ level = 7, features = { "potent_spellcasting" }, allies = {
+        { id = "ally", class = "fighter", level = 1, hp = 20, col = 4, row = 0 } },
+        spellcasting = casting(7, { { id = "sacred-flame", prepared = true } }) })
+    H.rig({ { 4, 4 }, { 3 } })                           -- no Improved Blessed Strikes: no Temporary Hit Points
+    rules.apply("hero", { kind = "cast", spell = "sacred_flame", target = "ogre", temp_hp_to = "ally" })
+    t.eq(H.view("ally").health.temp or 0, 0)
 end)
 
 -- PENDING (needs core): Channel Divinity regains one use on a Short Rest (the core recharge refills all).

@@ -42,14 +42,31 @@ function M.obscured(ctx, view)
     return false
 end
 
+-- Whether a zone that blocks sight (`blocks_sight`: Wall of Stone, Prismatic Wall) stands between
+-- the two creatures' squares.
+local function zone_blocks_sight(ctx, observer, target)
+    return require("rules.zones").blocks_line(ctx, observer.pos.col, observer.pos.row, target.pos.col, target.pos.row,
+        "blocks_sight")
+end
+
+-- Senses (Rules Glossary): within its range Blindsight perceives without sight (through darkness,
+-- invisibility, obscurement and Blindness), Truesight sees in any darkness and sees invisible
+-- creatures. Both still need a line not blocked by Total Cover. Tremorsense does not let a
+-- creature see.
 function M.can_see(ctx, observer, target)
     if observer.id == target.id then return true end
-    if M.obscured(ctx, observer) or M.obscured(ctx, target) then return false end
     if observer.conditions.dead or observer.conditions.unconscious then return false end
+    local senses = observer.stats.senses or {}
+    local distance = grid.distance(observer, target)
+    local blindsight = senses.blindsight and distance <= senses.blindsight
+    local truesight = senses.truesight and distance <= senses.truesight
+    if blindsight then return grid.line_of_sight(observer, target) and not zone_blocks_sight(ctx, observer, target) end
+    if M.obscured(ctx, observer) or M.obscured(ctx, target) then return false end
     if observer.conditions.blinded then return false end
-    if target.conditions.invisible then return false end
+    if target.conditions.invisible and not truesight then return false end
     if not grid.line_of_sight(observer, target) then return false end
-    if M.lighting() == "darkness" then
+    if zone_blocks_sight(ctx, observer, target) then return false end
+    if M.lighting() == "darkness" and not truesight then
         local range = observer.stats.senses and observer.stats.senses.darkvision
         if not range or grid.distance(observer, target) > range then return false end
     end

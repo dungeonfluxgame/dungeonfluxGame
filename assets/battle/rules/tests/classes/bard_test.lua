@@ -168,8 +168,34 @@ H.test("bardic_inspiration_is_not_rolled_on_a_hit", function()
     t.ok(die_of("ally") ~= nil, "the die stays with the ally")
 end)
 
-H.test("bardic_inspiration_ability_checks_are_pending", function()
-    pending("Bardic Inspiration on an ability check: no hook sees a check's result (requests-bard.md)")
+H.test("bardic_inspiration_adds_to_a_failed_ability_check", function()
+    start({ level = 5, allies = { ALLY } })
+    t.ok(inspire("ally"))
+    H.rig({ { 9 }, { 4 } }) -- 9 + DEX 3 = 12 against DC 15; the d8 adds 4: 16
+    local result = saves.check(H.ctx(), H.view("ally"), "dex", nil, 15, { reason = "test" })
+    t.eq(result.total, 16)
+    t.ok(result.success)
+    t.eq(result.changed_by, { "bardic_inspiration" })
+    t.eq(die_of("ally"), nil)
+end)
+
+H.test("bardic_inspiration_is_not_rolled_on_a_passed_ability_check", function()
+    start({ level = 5, allies = { ALLY } })
+    t.ok(inspire("ally"))
+    H.rig({ { 14 } }) -- 14 + 3 = 17 passes DC 15: no die is rolled
+    local result = saves.check(H.ctx(), H.view("ally"), "dex", nil, 15, { reason = "test" })
+    t.ok(result.success)
+    t.ok(die_of("ally") ~= nil, "the die stays with the ally")
+    t.eq(H.left(), 0)
+end)
+
+H.test("bardic_inspiration_is_spent_when_it_cannot_pass_a_failed_check", function()
+    start({ level = 5, allies = { ALLY } })
+    t.ok(inspire("ally"))
+    H.rig({ { 2 }, { 1 } }) -- 2 + 3 = 5, + the d8's 1 = 6: still fails DC 15; the die is spent
+    local result = saves.check(H.ctx(), H.view("ally"), "dex", nil, 15, { reason = "test" })
+    t.eq(result.success, false)
+    t.eq(die_of("ally"), nil)
 end)
 
 ---------------------------------------------------------------- Font of Inspiration (p. 32)
@@ -201,8 +227,73 @@ end)
 
 ---------------------------------------------------------------- Countercharm (p. 33)
 
-H.test("countercharm_rerolls_a_charm_or_fright_save_pending", function()
-    pending("Countercharm: save_result has no `against` condition (requests-bard.md)")
+H.test("countercharm_rerolls_a_failed_charm_save_with_advantage", function()
+    start({ level = 7, allies = { ALLY } })
+    H.place("hero", 0, 0)
+    H.place("ally", 6, 0) -- 30 feet: in range
+    local bonus = H.view("ally").stats.saves.wis
+    H.rig({ { 5 }, { 9, 17 } }) -- 5 + bonus fails DC 12 + bonus; the reroll with Advantage keeps 17
+    local result = saves.roll(H.ctx(), H.view("ally"), "wis", 12 + bonus, { reason = "test", against = "charmed" })
+    t.ok(result.success)
+    t.eq(result.changed_by, "hero")
+    t.eq(H.view("hero").res.reaction, 0)
+    t.eq(H.left(), 0)
+end)
+
+H.test("countercharm_rerolls_the_bards_own_failed_fright_save", function()
+    start({ level = 7 })
+    local bonus = H.view("hero").stats.saves.wis
+    H.rig({ { 5 }, { 9, 17 } })
+    local result = saves.roll(H.ctx(), H.view("hero"), "wis", 12 + bonus, { reason = "test", against = "frightened" })
+    t.ok(result.success)
+    t.eq(result.changed_by, "hero")
+end)
+
+H.test("countercharm_needs_a_failed_charm_or_fright_save", function()
+    start({ level = 7, allies = { ALLY } })
+    H.place("hero", 0, 0)
+    H.place("ally", 6, 0)
+    local bonus = H.view("ally").stats.saves.wis
+    H.rig({ { 5 } }) -- a save against another effect: no reroll
+    local result = saves.roll(H.ctx(), H.view("ally"), "wis", 12 + bonus, { reason = "test", against = "poisoned" })
+    t.eq(result.success, false)
+    H.rig({ { 14 } }) -- a passed save against Charmed: no reroll either
+    t.ok(saves.roll(H.ctx(), H.view("ally"), "wis", 10 + bonus, { reason = "test", against = "charmed" }).success)
+    t.eq(H.view("hero").res.reaction, 1)
+    t.eq(H.left(), 0)
+end)
+
+H.test("countercharm_is_not_taken_beyond_30_feet", function()
+    start({ level = 7, allies = { ALLY } })
+    H.place("hero", 0, 0)
+    H.place("ally", 7, 0) -- 35 feet
+    t.ok(require("rules.grid").distance(H.view("hero"), H.view("ally")) > 30)
+    local bonus = H.view("ally").stats.saves.wis
+    H.rig({ { 5 } })
+    local result = saves.roll(H.ctx(), H.view("ally"), "wis", 12 + bonus, { reason = "test", against = "charmed" })
+    t.eq(result.success, false)
+    t.eq(H.view("hero").res.reaction, 1)
+    t.eq(H.left(), 0)
+end)
+
+H.test("countercharm_takes_one_reaction_per_round", function()
+    start({ level = 7 })
+    local bonus = H.view("hero").stats.saves.wis
+    H.rig({ { 5 }, { 9, 17 } })
+    t.ok(saves.roll(H.ctx(), H.view("hero"), "wis", 12 + bonus, { reason = "test", against = "charmed" }).success)
+    H.rig({ { 5 } }) -- no Reaction left: no reroll
+    t.eq(saves.roll(H.ctx(), H.view("hero"), "wis", 12 + bonus, { reason = "test", against = "charmed" }).success, false)
+    t.eq(H.left(), 0)
+end)
+
+H.test("countercharm_is_not_taken_while_the_bard_is_incapacitated", function()
+    start({ level = 7 })
+    H.give("hero", "stunned", { source = "ogre" })
+    local bonus = H.view("hero").stats.saves.wis
+    H.rig({ { 5 } })
+    t.eq(saves.roll(H.ctx(), H.view("hero"), "wis", 12 + bonus, { reason = "test", against = "charmed" }).success, false)
+    t.eq(H.view("hero").res.reaction, 1)
+    t.eq(H.left(), 0)
 end)
 
 ---------------------------------------------------------------- Superior Inspiration (p. 33)
@@ -295,8 +386,82 @@ H.test("cutting_words_never_changes_a_natural_twenty", function()
     t.eq(#H.named(rules_ctx.events, "cutting_words"), 0)
 end)
 
-H.test("cutting_words_ability_checks_are_pending", function()
-    pending("Cutting Words on an ability check: no hook sees a check's result (requests-bard.md)")
+H.test("cutting_words_takes_the_die_off_an_enemy_ability_check", function()
+    start({ level = 3 })
+    local bonus = stats.check_bonus(H.view("ogre").stats, "str", nil)
+    H.rig({ { 14 }, { 6 } }) -- 14 + bonus passes DC 13 + bonus; the Bard's d6 takes 6: 8 + bonus fails
+    local rules_ctx = H.ctx()
+    local result = saves.check(rules_ctx, H.view("ogre"), "str", nil, 13 + bonus, { reason = "test" })
+    t.eq(result.success, false)
+    t.eq(result.total, 8 + bonus)
+    t.eq(H.named(rules_ctx.events, "cutting_words")[1].faces[1], 6)
+    t.eq(features.left(H.view("hero"), "bardic_inspiration"), 1)
+    t.eq(H.view("hero").res.reaction, 0)
+end)
+
+H.test("cutting_words_does_not_reach_an_ability_check_beyond_60_feet", function()
+    start({ level = 3, monsters = { { id = "ogre", kind = "ogre", col = 13, row = 0 } } })
+    local bonus = stats.check_bonus(H.view("ogre").stats, "str", nil)
+    H.rig({ { 14 } })
+    local rules_ctx = H.ctx()
+    local result = saves.check(rules_ctx, H.view("ogre"), "str", nil, 13 + bonus, { reason = "test" })
+    t.ok(result.success, "the Ogre at 65 feet is not cut")
+    t.eq(#H.named(rules_ctx.events, "cutting_words"), 0)
+end)
+
+H.test("cutting_words_leaves_an_allys_successful_attack_alone", function()
+    start({ level = 3, allies = { ALLY } })
+    H.rig({ { 7 }, { 4 } }) -- 7 + 5 = 12 hits AC 11 (the die would have turned it): no Cutting Words; 4 + 3 = 7 dealt
+    local events = swing("ally", "ogre")
+    t.eq(#H.named(events, "cutting_words"), 0)
+    t.eq(hp("ogre"), 61)
+    t.eq(H.view("hero").res.reaction, 1)
+    t.eq(H.left(), 0)
+end)
+
+H.test("cutting_words_leaves_an_allys_damage_roll_alone", function()
+    start({ level = 3, allies = { ALLY } })
+    local parts = { { type = "piercing", total = 10, faces = { 5, 5 }, sides = 6, bonus = 0 } }
+    local rules_ctx = H.ctx()
+    features.run("damage_taken", rules_ctx, { target = H.view("hero"), source = H.view("ally"), critical = false,
+        melee = true, cause = "attack", attack_roll = true, parts = parts, resist = {}, notes = {} },
+        { H.view("hero"), H.view("ally") }, { H.view("hero") })
+    t.eq(parts[1].total, 10)
+    t.eq(#H.named(rules_ctx.events, "cutting_words"), 0)
+    t.eq(H.view("hero").res.reaction, 1)
+end)
+
+H.test("cutting_words_leaves_an_allys_passed_ability_check_alone", function()
+    start({ level = 3, allies = { ALLY } })
+    H.rig({ { 14 } }) -- 14 + 3 = 17 passes DC 15: no die is rolled
+    local rules_ctx = H.ctx()
+    local result = saves.check(rules_ctx, H.view("ally"), "dex", nil, 15, { reason = "test" })
+    t.ok(result.success)
+    t.eq(result.total, 17)
+    t.eq(#H.named(rules_ctx.events, "cutting_words"), 0)
+    t.eq(H.view("hero").res.reaction, 1)
+end)
+
+H.test("cutting_words_is_kept_when_the_die_cannot_change_the_outcome", function()
+    start({ level = 3, allies = { ALLY } })
+    local rules_ctx = H.ctx()
+    -- A hit of 20 against AC 11: a d6 cannot make it a miss, so no die is rolled.
+    local ctx = { attacker = H.view("ally"), target = H.view("ogre"), mode = "melee", total = 20, ac = 11,
+        natural = 15, roll_mode = "normal", hit = true, critical = false, advantage = {}, disadvantage = {},
+        extra_damage = {}, after_damage = {}, notes = {} }
+    features.run("attack_hit", rules_ctx, ctx, { ctx.attacker, ctx.target }, { ctx.attacker, ctx.target })
+    t.ok(ctx.hit)
+    t.eq(#H.named(rules_ctx.events, "cutting_words"), 0)
+    t.eq(H.view("hero").res.reaction, 1)
+end)
+
+H.test("cutting_words_leaves_the_bards_own_successful_attack_alone", function()
+    start({ level = 3 })
+    H.rig({ { 15 }, { 3 } }) -- 15 + 5 hits AC 11; the d6 deals 3 + 3 = 6
+    local events = swing("hero", "ogre")
+    t.eq(#H.named(events, "cutting_words"), 0)
+    t.eq(hp("ogre"), 62)
+    t.eq(H.view("hero").res.reaction, 1)
 end)
 
 ---------------------------------------------------------------- Peerless Skill (p. 35)
@@ -332,6 +497,30 @@ H.test("peerless_skill_needs_a_use_of_bardic_inspiration", function()
     local events = swing("hero", "ogre")
     t.eq(#H.named(events, "peerless_skill"), 0)
     t.eq(hp("ogre"), 68)
+end)
+
+H.test("peerless_skill_turns_a_failed_ability_check_into_a_pass", function()
+    start({ level = 14 })
+    H.rig({ { 2 }, { 7 } }) -- 2 + DEX 3 = 5 fails DC 12; the d10 adds 7: 12 passes
+    local result = saves.check(H.ctx(), H.view("hero"), "dex", nil, 12, { reason = "test" })
+    t.ok(result.success)
+    t.eq(result.total, 12)
+    t.eq(features.left(H.view("hero"), "bardic_inspiration"), 1)
+end)
+
+H.test("peerless_skill_is_not_spent_on_a_check_the_die_does_not_turn", function()
+    start({ level = 14 })
+    H.rig({ { 2 }, { 1 } }) -- 2 + 3 + 1 = 6 still fails DC 12: the use is kept
+    t.eq(saves.check(H.ctx(), H.view("hero"), "dex", nil, 12, { reason = "test" }).success, false)
+    t.eq(features.left(H.view("hero"), "bardic_inspiration"), 2)
+end)
+
+H.test("peerless_skill_does_not_roll_on_a_passed_check", function()
+    start({ level = 14 })
+    H.rig({ { 14 } }) -- 14 + 3 = 17 passes: no die is rolled
+    t.ok(saves.check(H.ctx(), H.view("hero"), "dex", nil, 12, { reason = "test" }).success)
+    t.eq(H.left(), 0)
+    t.eq(features.left(H.view("hero"), "bardic_inspiration"), 2)
 end)
 
 ---------------------------------------------------------------- Sheet features (p. 33, p. 35)
