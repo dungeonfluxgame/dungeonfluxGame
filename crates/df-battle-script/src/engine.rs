@@ -5,7 +5,7 @@ use crate::{
     checkpoint::{self, BattleCheckpoint},
     dice::SeededDice,
     grid::BattleGrid,
-    host_api::{Draws, HostState, install_host_api},
+    host_api::{Draws, HostState, SightLines, install_host_api},
     limits::{INSTRUCTION_BUDGET, MEMORY_LIMIT_BYTES},
     modules::{MODULE_PATHS, find_module},
     snapshot::Feed,
@@ -63,6 +63,7 @@ impl Engine {
             feed: RefCell::new(Feed::default()),
             tape: RefCell::new(Tape::default()),
             grid: RefCell::new(grid),
+            sight_lines: RefCell::new(SightLines::default()),
         });
         let options = ScriptOptions {
             memory_limit_bytes: Some(MEMORY_LIMIT_BYTES),
@@ -170,6 +171,7 @@ impl Engine {
     #[cfg(test)]
     pub(crate) fn replace_grid(&self, grid: Arc<dyn BattleGrid>) {
         *self.state.grid.borrow_mut() = grid;
+        *self.state.sight_lines.borrow_mut() = SightLines::default();
     }
 
     /// Calls a Lua function with a fresh instruction budget.

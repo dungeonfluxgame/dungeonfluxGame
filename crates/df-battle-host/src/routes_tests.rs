@@ -8,7 +8,9 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
-use crate::routes::{BattleHost, BattleSettings, router};
+use crate::hand::seats::OpenSeats;
+use crate::routes::{BattleHost, BattleHostError, BattleOutcome, BattleSettings, play_router};
+use crate::serve::dev_server_router;
 
 /// Scripts for the runtime's protocol: two combatants taking turns; on the hero's turn it steps
 /// east.
@@ -49,21 +51,37 @@ function turns.tick()
 end
 return turns"#;
 
+const LEVEL: &str = "aaaaaaaa";
+
 fn write(directory: &Path, file: &str, text: &str) {
     let path = directory.join(file);
     std::fs::create_dir_all(path.parent().expect("a parent")).expect("folder");
     std::fs::write(path, text).expect("written");
 }
 
-/// A host over the test catalog and scripts on a free loopback port; ticks every `tick`.
+/// A host over the test catalog and scripts on a free loopback port, with the development routes;
+/// ticks every `tick`.
 async fn serve(tick: Duration) -> (std::net::SocketAddr, [tempfile::TempDir; 3]) {
+    let (host, folders) = host(tick, TURNS);
+    (listen(dev_server_router(Arc::new(host))).await, folders)
+}
+
+async fn listen(router: axum::Router) -> std::net::SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    address
+}
+
+/// A host over the test catalog with `turns` as its turn script; ticks every `tick`.
+fn host(tick: Duration, turns: &str) -> (BattleHost, [tempfile::TempDir; 3]) {
     let levels = catalog_directory();
     let package = tempfile::tempdir().expect("temporary folder");
     write(package.path(), "index.html", "<!doctype html>page");
     write(package.path(), "df_battlefield_bg.wasm", "\0asm");
     let assets = tempfile::tempdir().expect("temporary folder");
     write(assets.path(), "scripts/encounter.lua", ENCOUNTER);
-    write(assets.path(), "scripts/turns.lua", TURNS);
+    write(assets.path(), "scripts/turns.lua", turns);
     let catalog = LevelCatalog::load(levels.path()).expect("a catalog");
     let settings = BattleSettings {
         assets_directory: assets.path().to_owned(),
@@ -72,11 +90,14 @@ async fn serve(tick: Duration) -> (std::net::SocketAddr, [tempfile::TempDir; 3])
         party: None,
         replays_directory: package.path().join("replays"),
     };
-    let host = BattleHost::new(catalog, settings, package.path().to_owned(), Vec::new());
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-    let address = listener.local_addr().expect("an address");
-    tokio::spawn(async move { axum::serve(listener, router(Arc::new(host))).await });
-    (address, [levels, package, assets])
+    let host = BattleHost::new(
+        catalog,
+        settings,
+        package.path().to_owned(),
+        Vec::new(),
+        Arc::new(OpenSeats),
+    );
+    (host, [levels, package, assets])
 }
 
 /// The status, content type and body of `method path`.
@@ -243,4 +264,67 @@ async fn paced_ticks_advance_the_battle_until_paused() {
         moved > first + 1,
         "ticks moved the hero from {first} to {moved}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_play_routes_serve_the_battle_without_the_development_controls() {
+    let (host, _folders) = host(Duration::from_secs(3600), TURNS);
+    let address = listen(play_router(Arc::new(host))).await;
+    assert_eq!(state(address).await.level, "aaaaaaaa");
+    for control in ["step", "pause", "reset", "resume", "load"] {
+        let path = format!("/dev/battle/{control}?level=aaaaaaaa");
+        assert_eq!(request(address, "POST", &path).await.0, 404, "{path}");
+    }
+    assert_eq!(get(address, "/dev/battle/replays").await.0, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_table_starts_reads_and_stops_a_battle() {
+    // The hero's second step ends the battle in the heroes' favour.
+    let turns = TURNS.replace(
+        "    turn.active = turn.active",
+        r#"    if turn.active == "hero" and ecs.get(index["hero"], "Position").col == 2 then
+        ecs.set_resource("battle.state",
+            { phase = "ended", winner = "heroes", reason = "enemies_defeated" })
+    end
+    turn.active = turn.active"#,
+    );
+    let (host, _folders) = host(Duration::from_millis(10), &turns);
+    assert_eq!(
+        (host.outcome(LEVEL).await.ok(), host.stop(LEVEL).await),
+        (Some(None), false)
+    );
+    assert!(matches!(
+        host.start("cccccccc", Vec::new()).await,
+        Err(BattleHostError::UnknownLevel)
+    ));
+
+    host.start(LEVEL, Vec::new()).await.expect("started");
+    let mut outcome = None;
+    for _ in 0..500 {
+        outcome = host.outcome(LEVEL).await.expect("an outcome");
+        if outcome.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        outcome,
+        Some(BattleOutcome {
+            winner: "heroes".to_owned(),
+            reason: "enemies_defeated".to_owned(),
+            round: 1,
+        })
+    );
+    let events = host.events(LEVEL, 0).await.expect("events");
+    assert!(
+        events.iter().any(|event| event.name == "move"),
+        "{events:?}"
+    );
+    let last = events.last().map(|event| event.seq).expect("a last event");
+    assert!(host.events(LEVEL, last).await.expect("events").is_empty());
+
+    assert!(host.stop(LEVEL).await);
+    assert_eq!(host.outcome(LEVEL).await.expect("no battle"), None);
+    assert!(host.events(LEVEL, 0).await.expect("no battle").is_empty());
 }

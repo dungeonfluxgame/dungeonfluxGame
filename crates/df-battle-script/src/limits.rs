@@ -22,5 +22,9 @@ pub(crate) const INSTRUCTION_BUDGET: u64 = 200_000_000;
 /// Most memory the Lua allocator may hold.
 pub(crate) const MEMORY_LIMIT_BYTES: usize = 512 * 1024 * 1024;
 
+/// Most `cover3d` (and, apart, `sight3d`) answers remembered; all are forgotten when one more
+/// comes. A 40-by-40 battlefield's creatures ask a few thousand lines a fight.
+pub(crate) const MAXIMUM_REMEMBERED_SIGHT_LINES: usize = 100_000;
+
 /// Calls waiting for the owner thread before a caller is told it is busy.
 pub(crate) const COMMAND_QUEUE_CAPACITY: usize = 64;

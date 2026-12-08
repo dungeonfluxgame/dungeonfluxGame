@@ -84,16 +84,26 @@ impl BattleGrid for FloorGrid {
             [[near, near], [far, near], [near, far], [far, far]]
                 .map(|[dx, dz]| self.point(col, row, x + dx, z + dz, height_m))
         };
-        let fewest_blocked = corners(from, from_h)
-            .into_iter()
-            .map(|eye| {
-                corners(to, to_h)
-                    .into_iter()
-                    .filter(|&corner| self.ray_blocked(eye, corner, from, to))
-                    .count()
-            })
-            .min()
-            .unwrap_or(0);
+        // The fewest lines blocked from any eye. An eye stops counting once it cannot beat the
+        // best so far, and none can beat an eye with every line clear: an unblocked line samples
+        // its whole length, a third of a tick on a large voxel floor (measured 2026-12-08).
+        let targets = corners(to, to_h);
+        let mut fewest_blocked = targets.len();
+        for eye in corners(from, from_h) {
+            let mut blocked = 0;
+            for &corner in &targets {
+                if blocked >= fewest_blocked {
+                    break;
+                }
+                if self.ray_blocked(eye, corner, from, to) {
+                    blocked += 1;
+                }
+            }
+            fewest_blocked = fewest_blocked.min(blocked);
+            if fewest_blocked == 0 {
+                break;
+            }
+        }
         cover_of(fewest_blocked)
     }
 

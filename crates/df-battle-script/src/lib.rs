@@ -26,4 +26,3 @@ pub use grid::{BattleGrid, Cover, FlatGrid, GridSquare};
 pub use runtime::{BattleConfig, BattleError, BattleRuntime};
 pub use snapshot::{BattleSnapshot, CombatantSnapshot, FeedEvent, GridSnapshot, ReloadStatus};
 pub use trace::{Decision, DiceRoll, TickTrace};
-pub use watch::script_revision;

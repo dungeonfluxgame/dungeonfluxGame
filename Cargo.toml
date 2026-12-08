@@ -62,3 +62,24 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.image-webp]
 opt-level = 3
+# The battle host (df-battle) runs its Lua rules and voxel sight lines in debug builds: unoptimized
+# Lua C code, mlua, the ECS bridge and the voxel octree tripled the cost of a battle tick
+# (planning/battle-integration.md, measured 2026-12-08). Only the battle crates depend on these.
+[profile.dev.package.countersplat-assets]
+opt-level = 3
+[profile.dev.package.mlua-sys]
+opt-level = 3
+[profile.dev.package.mlua]
+opt-level = 3
+[profile.dev.package.countersplat-ecs]
+opt-level = 3
+[profile.dev.package.countersplat-scripting-lua]
+opt-level = 3
+
+# The battle pages (df-battlefield, df-battle-hand; development/battle.sh): link-time optimization
+# in one unit cut the battlefield's module from 2.93 MB to 2.39 MB (planning/battle-integration.md,
+# measured 2026-12-08).
+[profile.battle-wasm]
+inherits = "release"
+lto = true
+codegen-units = 1

@@ -15,6 +15,8 @@ PACKAGE_DIRECTORY=${DF_BATTLE_PACKAGE_DIR:-$ROOT/artifacts/battle/pkg}
 export DF_BATTLE_ASSETS_DIR=${DF_BATTLE_ASSETS_DIR:-$ROOT/assets/battle}
 # The levels folder (catalog.json and one folder per level id); set it to use another checkout.
 export DF_BATTLE_LEVELS_DIR=${DF_BATTLE_LEVELS_DIR:-$HOME/Desktop/CounterSplat/assets/levels}
+# The pages' build profile (root Cargo.toml): release with link-time optimization, for size.
+PAGE_PROFILE=battle-wasm
 # The generator must match the wasm-bindgen crate in Cargo.lock.
 WASM_BINDGEN_VERSION=0.2.129
 GENERATOR=${WASM_BINDGEN:-$ROOT/artifacts/cache/wasm-bindgen-$WASM_BINDGEN_VERSION/bin/wasm-bindgen}
@@ -48,15 +50,15 @@ build() {
     exit 1
   fi
   cargo build -p df-battle-host --bin df-battle --locked
-  cargo build -p df-battlefield --lib --target wasm32-unknown-unknown --release --locked
+  cargo build -p df-battlefield --lib --target wasm32-unknown-unknown --profile "$PAGE_PROFILE" --locked
   mkdir -p "$PACKAGE_DIRECTORY"
   "$GENERATOR" --target web --no-typescript --out-dir "$PACKAGE_DIRECTORY" \
-    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/df_battlefield.wasm"
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/$PAGE_PROFILE/df_battlefield.wasm"
   cp crates/df-battlefield/static/* "$PACKAGE_DIRECTORY/"
   # The battle hand: the phone page at /hand (crates/df-battle-hand).
-  cargo build -p df-battle-hand --lib --target wasm32-unknown-unknown --release --locked
+  cargo build -p df-battle-hand --lib --target wasm32-unknown-unknown --profile "$PAGE_PROFILE" --locked
   "$GENERATOR" --target web --no-typescript --out-dir "$PACKAGE_DIRECTORY" \
-    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/df_battle_hand.wasm"
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/$PAGE_PROFILE/df_battle_hand.wasm"
   cp crates/df-battle-hand/static/* "$PACKAGE_DIRECTORY/"
 }
 

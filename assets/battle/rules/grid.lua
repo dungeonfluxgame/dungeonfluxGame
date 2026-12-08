@@ -433,10 +433,28 @@ function M.occupied(col, row, width, occupants)
     return false
 end
 
+-- `price(col, row)` remembered per square: the world does not change during one search, and each
+-- square is stepped into from up to 8 neighbours (measured: most of a tick's time, 2026-12-08).
+local function per_square(price)
+    if not price then return nil end
+    local known = {}
+    return function(col, row)
+        local k = key(col, row)
+        local value = known[k]
+        if value == nil then
+            value = price(col, row)
+            known[k] = value
+        end
+        return value
+    end
+end
+
 -- Cheapest paths from the mover's square over move cost in feet: A* toward `goal_key` (the
 -- heuristic is 5 ft per square of grid distance, never more than the true cost), or every square
 -- within `max_cost` when there is no goal. Returns nodes[key] = { cost, col, row, parent }.
 function M.search(ctx, mover, occupants, opts, max_cost, goal_key)
+    opts = setmetatable({ extra = per_square(opts.extra), multiplier = per_square(opts.multiplier) },
+        { __index = opts })
     local cols, rows = host.grid.size()
     local width = M.width(mover.info.size)
     local start = key(mover.pos.col, mover.pos.row)

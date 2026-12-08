@@ -1,14 +1,16 @@
-//! `df-battle serve`: loads the catalog, lays each level's grid and serves the routes on loopback
-//! until Ctrl-C. Battles start when the page first asks for a level's state.
+//! `df-battle serve`, the development host: loads the catalog, lays each level's grid and serves
+//! the play and dev routes on loopback until Ctrl-C, with open seats (any phone plays any hero).
+//! Battles start when the page first asks for a level's state.
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::catalog::{CatalogError, LevelCatalog};
+use crate::hand::seats::OpenSeats;
 use crate::options::ServeOptions;
 use crate::party::{PartyError, hero_names, read_party};
-use crate::routes::{BattleHost, BattleSettings, router};
+use crate::routes::{BattleHost, BattleSettings, dev_router, play_router};
 
 /// Why the host could not serve.
 #[derive(Debug)]
@@ -46,6 +48,11 @@ pub fn log_party(heroes: &[serde_json::Value]) {
     );
 }
 
+/// Every route of the development host: the play routes and the dev controls.
+pub fn dev_server_router(host: Arc<BattleHost>) -> axum::Router {
+    play_router(Arc::clone(&host)).merge(dev_router(host))
+}
+
 /// Serves until Ctrl-C.
 pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     let ServeOptions {
@@ -79,6 +86,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
             settings,
             package_directory,
             heroes,
+            Arc::new(OpenSeats),
         ))
     })
     .await
@@ -95,7 +103,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
             replays_directory.display().to_string()
         ),
     );
-    axum::serve(listener, router(Arc::new(host)))
+    axum::serve(listener, dev_server_router(Arc::new(host)))
         .with_graceful_shutdown(async {
             // A failed signal registration ends the wait at once, which stops the host.
             let _ = tokio::signal::ctrl_c().await;

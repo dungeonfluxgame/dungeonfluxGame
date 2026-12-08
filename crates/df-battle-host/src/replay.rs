@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use df_battle_script::{BattleCheckpoint, BattleError, BattleRuntime, TickTrace, script_revision};
+use df_battle_script::{BattleCheckpoint, BattleError, BattleRuntime, TickTrace};
 use df_battlefield::timeline::{
     DivergenceView, ReplayEntry, ReplayList, SeekTarget, TimelineMode, TimelineStep, TimelineView,
 };
@@ -130,7 +130,7 @@ pub struct ReplayHeader {
     pub seed: u64,
     /// The hero sheets the battle started with.
     pub party: Vec<serde_json::Value>,
-    /// [`script_revision`] of the battle scripts when the recording began.
+    /// [`BattleRuntime::script_revision`] when the recording began.
     pub script_revision: String,
     pub recorded_at_ms: u64,
     /// The turn at step 0.
@@ -263,8 +263,6 @@ pub struct ReplaySource {
     pub scene: String,
     pub seed: u64,
     pub party: Vec<serde_json::Value>,
-    /// The battle assets folder, whose revision is recorded.
-    pub assets_directory: PathBuf,
     /// Where replay files are written.
     pub directory: PathBuf,
 }
@@ -338,7 +336,7 @@ impl Timeline {
     pub fn begin(runtime: &BattleRuntime, source: ReplaySource) -> Result<Self, ReplayError> {
         let checkpoint = runtime.checkpoint()?;
         let opening = TurnMark::of(runtime.snapshot()?.turn.as_ref());
-        let revision = script_revision(&source.assets_directory);
+        let revision = runtime.script_revision()?;
         let header = ReplayHeader {
             version: REPLAY_FORMAT_VERSION,
             id: new_replay_id(&source.level),
@@ -386,7 +384,7 @@ impl Timeline {
                 reason: "it has no checkpoint at step 0".to_owned(),
             })?;
         runtime.restore(opening)?;
-        let current_revision = script_revision(&source.assets_directory);
+        let current_revision = runtime.script_revision()?;
         Ok(Self {
             recording,
             file: None,
@@ -761,7 +759,7 @@ scripts_changed={}",
     fn checkpoint(&mut self, runtime: &BattleRuntime, step: u32) -> Result<(), ReplayError> {
         let started = Instant::now();
         let checkpoint = runtime.checkpoint()?;
-        let revision = script_revision(&self.source.assets_directory);
+        let revision = runtime.script_revision()?;
         if revision != self.recording.revision() {
             self.write(&ReplayLine::Revision {
                 step,

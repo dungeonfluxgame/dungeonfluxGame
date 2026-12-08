@@ -17,6 +17,8 @@ struct Stamp {
 pub(crate) struct SourceWatch {
     root: PathBuf,
     seen: BTreeMap<String, Stamp>,
+    /// The files' revision since the last scan that found a change; worked out when first asked.
+    revision: Option<String>,
 }
 
 impl SourceWatch {
@@ -24,6 +26,7 @@ impl SourceWatch {
         let mut watch = Self {
             root: root.to_path_buf(),
             seen: BTreeMap::new(),
+            revision: None,
         };
         watch.seen = watch.scan();
         watch
@@ -32,13 +35,24 @@ impl SourceWatch {
     /// Files added or changed since the last call, relative to the root with `/` separators.
     pub(crate) fn changed_files(&mut self) -> Vec<String> {
         let current = self.scan();
-        let changed = current
+        let changed: Vec<String> = current
             .iter()
             .filter(|(file, stamp)| self.seen.get(*file) != Some(stamp))
             .map(|(file, _)| file.clone())
             .collect();
+        if !changed.is_empty() || current.len() != self.seen.len() {
+            self.revision = None;
+        }
         self.seen = current;
         changed
+    }
+
+    /// [`script_revision`] of the files as the last scan found them. Hashing every file is the
+    /// costly part of a turn start (measured 2026-12-08: 17 ms of a 43 ms tick), so it is done
+    /// again only after a scan finds a file added, changed or removed.
+    pub(crate) fn revision(&mut self) -> &str {
+        self.revision
+            .get_or_insert_with(|| script_revision(&self.root))
     }
 
     fn scan(&self) -> BTreeMap<String, Stamp> {
@@ -53,7 +67,7 @@ impl SourceWatch {
 /// The revision of the battle scripts and data under `root`: an FNV-1a 64 hash of every watched
 /// `.lua` and `.json` file's path and bytes, in path order, as 16 hex digits. Two roots with the
 /// same files have the same revision; a replay records it to tell when the scripts changed since.
-pub fn script_revision(root: &Path) -> String {
+fn script_revision(root: &Path) -> String {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut files = BTreeMap::new();

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::HeaderMap;
 use df_battle_hand::wire::{
     ActRequest, HandError, HandPhase, HandReply, HandView, HeroRequest, OptionGroupKind, OptionId,
 };
@@ -14,8 +15,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
-use crate::routes::{BattleHost, BattleSettings, router};
+use crate::hand::seats::{HeroSeats, OpenSeats, SeatCheck};
+use crate::routes::{BattleHost, BattleSettings};
 use crate::routes_tests::request;
+use crate::serve::dev_server_router;
 
 const LEVEL: &str = "aaaaaaaa";
 const HAND: &str = include_str!("../../../assets/battle/scripts/hand.lua");
@@ -92,6 +95,14 @@ fn write(directory: &Path, file: &str, text: &str) {
 
 /// A host whose paced ticks run every `tick`.
 async fn serve(tick: Duration) -> (std::net::SocketAddr, [tempfile::TempDir; 3]) {
+    serve_seated(tick, Arc::new(OpenSeats)).await
+}
+
+/// A host whose paced ticks run every `tick` and whose phones are checked by `seats`.
+async fn serve_seated(
+    tick: Duration,
+    seats: Arc<dyn HeroSeats>,
+) -> (std::net::SocketAddr, [tempfile::TempDir; 3]) {
     let levels = catalog_directory();
     let package = tempfile::tempdir().expect("temporary folder");
     write(package.path(), "hand.html", "<!doctype html>hand");
@@ -107,10 +118,16 @@ async fn serve(tick: Duration) -> (std::net::SocketAddr, [tempfile::TempDir; 3])
         party: None,
         replays_directory: package.path().join("replays"),
     };
-    let host = BattleHost::new(catalog, settings, package.path().to_owned(), Vec::new());
+    let host = BattleHost::new(
+        catalog,
+        settings,
+        package.path().to_owned(),
+        Vec::new(),
+        seats,
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let address = listener.local_addr().expect("an address");
-    tokio::spawn(async move { axum::serve(listener, router(Arc::new(host))).await });
+    tokio::spawn(async move { axum::serve(listener, dev_server_router(Arc::new(host))).await });
     (address, [levels, package, assets])
 }
 
@@ -301,6 +318,37 @@ async fn a_choice_for_an_unclaimed_hero_is_refused() {
             ..
         }
     ));
+}
+
+/// A table's seats where no phone plays any hero.
+struct NoSeats;
+
+impl HeroSeats for NoSeats {
+    fn check<'a>(&'a self, _: &'a HeaderMap, _: &'a str, _: &'a str) -> SeatCheck<'a> {
+        Box::pin(std::future::ready(Err(HandError::NotYourHero)))
+    }
+}
+
+#[tokio::test]
+async fn a_phone_whose_seat_does_not_play_the_hero_is_refused_before_the_battle() {
+    let (address, _folders) = serve_seated(STILL, Arc::new(NoSeats)).await;
+    let body = serde_json::to_string(&HeroRequest {
+        hero: "hero".to_owned(),
+    })
+    .expect("json");
+    let (status, reply) = post_json(address, "/battle/hand/aaaaaaaa/claim", &body).await;
+    assert_eq!(status, 403);
+    assert!(matches!(
+        serde_json::from_slice(&reply).expect("a reply"),
+        HandReply::Rejected {
+            error: HandError::NotYourHero,
+            ..
+        }
+    ));
+    let (status, _, _) = request(address, "GET", "/battle/hand/aaaaaaaa?hero=hero").await;
+    assert_eq!(status, 403, "its view is refused too");
+    let (status, _, _) = request(address, "GET", "/battle/hand/aaaaaaaa").await;
+    assert_eq!(status, 200, "the hero list names no hero");
 }
 
 #[tokio::test]

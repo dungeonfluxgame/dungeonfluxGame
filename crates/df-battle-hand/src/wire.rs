@@ -355,10 +355,12 @@ pub enum HandError {
     BattleOver,
     /// The battle could not be reached or failed.
     BattleFailed,
+    /// Another seat plays the hero (the table's seat binding).
+    NotYourHero,
 }
 
 impl HandError {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::UnknownHero,
         Self::NotClaimed,
         Self::NotWaiting,
@@ -369,6 +371,7 @@ impl HandError {
         Self::Reviewing,
         Self::BattleOver,
         Self::BattleFailed,
+        Self::NotYourHero,
     ];
 
     /// The stable key of this error, as it is serialized.
@@ -384,6 +387,7 @@ impl HandError {
             Self::Reviewing => "reviewing",
             Self::BattleOver => "battle_over",
             Self::BattleFailed => "battle_failed",
+            Self::NotYourHero => "not_your_hero",
         }
     }
 
@@ -403,6 +407,7 @@ impl HandError {
             Self::Reviewing => "The table is reviewing the replay. Wait until it plays live.",
             Self::BattleOver => "The battle is over.",
             Self::BattleFailed => "The battle is not answering.",
+            Self::NotYourHero => "Another player plays this hero.",
         }
     }
 }

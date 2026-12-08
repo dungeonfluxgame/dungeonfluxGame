@@ -7,8 +7,10 @@ use tokio::net::TcpListener;
 
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
-use crate::routes::{BattleHost, BattleSettings, router};
+use crate::hand::seats::OpenSeats;
+use crate::routes::{BattleHost, BattleSettings};
 use crate::routes_tests::request;
+use crate::serve::dev_server_router;
 
 use crate::replay::{ReplayError, ReplayLine, ReplaySource, Timeline, list_replays, read_replay};
 
@@ -86,20 +88,19 @@ fn real_assets() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/battle")
 }
 
-fn source(assets: &Path, replays: &Path) -> ReplaySource {
+fn source(replays: &Path) -> ReplaySource {
     ReplaySource {
         level: "aaaaaaaa".to_owned(),
         scene: "test".to_owned(),
         seed: 7,
         party: Vec::new(),
-        assets_directory: assets.to_owned(),
         directory: replays.to_owned(),
     }
 }
 
-fn runtime(source: &ReplaySource) -> BattleRuntime {
+fn runtime(assets: impl AsRef<Path>, source: &ReplaySource) -> BattleRuntime {
     BattleRuntime::new(BattleConfig {
-        assets_root: source.assets_directory.clone(),
+        assets_root: assets.as_ref().to_owned(),
         seed: source.seed,
         grid: Arc::new(FlatGrid::new(20, 14)),
         level_id: source.level.clone(),
@@ -133,8 +134,8 @@ fn view(timeline: &Timeline) -> TimelineView {
 #[test]
 fn seeking_back_and_forward_re_simulates_the_recorded_fight_on_the_real_scripts() {
     let replays = tempfile::tempdir().expect("temporary folder");
-    let source = source(&real_assets(), replays.path());
-    let runtime = runtime(&source);
+    let (assets, source) = (real_assets(), source(replays.path()));
+    let runtime = runtime(&assets, &source);
     let mut timeline = Timeline::begin(&runtime, source).expect("recording");
     play(&mut timeline, &runtime, 30);
     let end = timeline.position();
@@ -197,8 +198,8 @@ fn playing_while_reviewing_re_simulates_one_step_a_tick_and_then_plays_on_live()
         duel_assets(),
         tempfile::tempdir().expect("temporary folder"),
     );
-    let source = source(assets.path(), replays.path());
-    let runtime = runtime(&source);
+    let source = source(replays.path());
+    let runtime = runtime(&assets, &source);
     let mut timeline = Timeline::begin(&runtime, source).expect("recording");
     play(&mut timeline, &runtime, 6);
     timeline.seek(&runtime, SeekTarget::Step(4)).expect("seeks");
@@ -216,8 +217,8 @@ fn a_changed_script_is_reported_at_the_first_step_that_differs() {
         duel_assets(),
         tempfile::tempdir().expect("temporary folder"),
     );
-    let source = source(assets.path(), replays.path());
-    let runtime = runtime(&source);
+    let source = source(replays.path());
+    let runtime = runtime(&assets, &source);
     let mut timeline = Timeline::begin(&runtime, source).expect("recording");
     play(&mut timeline, &runtime, 6);
     timeline.seek(&runtime, SeekTarget::Step(2)).expect("seeks");
@@ -245,8 +246,8 @@ fn a_recording_that_differs_from_what_the_scripts_do_is_reported_when_loaded() {
         duel_assets(),
         tempfile::tempdir().expect("temporary folder"),
     );
-    let source = source(assets.path(), replays.path());
-    let recorder = runtime(&source);
+    let source = source(replays.path());
+    let recorder = runtime(&assets, &source);
     let mut timeline = Timeline::begin(&recorder, source.clone()).expect("recording");
     play(&mut timeline, &recorder, 5);
     let id = timeline.id().to_owned();
@@ -272,7 +273,7 @@ fn a_recording_that_differs_from_what_the_scripts_do_is_reported_when_loaded() {
     std::fs::write(&path, tampered).expect("written");
 
     let loaded = read_replay(replays.path(), &id).expect("the file reads back");
-    let fresh = runtime(&source);
+    let fresh = runtime(&assets, &source);
     let mut replay = Timeline::open(&fresh, loaded, source).expect("opens");
     assert_eq!(replay.seek(&fresh, SeekTarget::End).ok(), Some(4));
     let divergence = view(&replay).divergence.expect("a divergence");
@@ -282,8 +283,8 @@ fn a_recording_that_differs_from_what_the_scripts_do_is_reported_when_loaded() {
 #[test]
 fn a_loaded_replay_plays_back_in_a_new_runtime_and_live_play_past_its_end_branches() {
     let replays = tempfile::tempdir().expect("temporary folder");
-    let source = source(&real_assets(), replays.path());
-    let first = runtime(&source);
+    let (assets, source) = (real_assets(), source(replays.path()));
+    let first = runtime(&assets, &source);
     let mut recorded = Timeline::begin(&first, source.clone()).expect("recording");
     play(&mut recorded, &first, 12);
     let end = recorded.position();
@@ -294,7 +295,7 @@ fn a_loaded_replay_plays_back_in_a_new_runtime_and_live_play_past_its_end_branch
     let bytes = std::fs::read(&file).expect("the file");
 
     let loaded = read_replay(replays.path(), &id).expect("the file reads back");
-    let second = runtime(&source);
+    let second = runtime(&assets, &source);
     let mut replay = Timeline::open(&second, loaded, source).expect("opens");
     assert_eq!(
         (replay.position(), view(&replay).mode),
@@ -327,8 +328,8 @@ fn resuming_from_a_rewound_point_branches_into_a_new_replay_and_keeps_the_old_fi
         duel_assets(),
         tempfile::tempdir().expect("temporary folder"),
     );
-    let source = source(assets.path(), replays.path());
-    let runtime = runtime(&source);
+    let source = source(replays.path());
+    let runtime = runtime(&assets, &source);
     let mut timeline = Timeline::begin(&runtime, source).expect("recording");
     play(&mut timeline, &runtime, 8);
     let old = timeline.id().to_owned();
@@ -359,8 +360,8 @@ fn resuming_from_a_divergence_keeps_the_new_outcome_as_the_branch_step() {
         duel_assets(),
         tempfile::tempdir().expect("temporary folder"),
     );
-    let source = source(assets.path(), replays.path());
-    let runtime = runtime(&source);
+    let source = source(replays.path());
+    let runtime = runtime(&assets, &source);
     let mut timeline = Timeline::begin(&runtime, source).expect("recording");
     play(&mut timeline, &runtime, 4);
     timeline.seek(&runtime, SeekTarget::Step(1)).expect("seeks");
@@ -407,10 +408,16 @@ async fn serve_duel() -> (std::net::SocketAddr, [tempfile::TempDir; 4]) {
         party: None,
         replays_directory: replays.path().to_owned(),
     };
-    let host = BattleHost::new(catalog, settings, package.path().to_owned(), Vec::new());
+    let host = BattleHost::new(
+        catalog,
+        settings,
+        package.path().to_owned(),
+        Vec::new(),
+        Arc::new(OpenSeats),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let address = listener.local_addr().expect("an address");
-    tokio::spawn(async move { axum::serve(listener, router(Arc::new(host))).await });
+    tokio::spawn(async move { axum::serve(listener, dev_server_router(Arc::new(host))).await });
     (address, [levels, package, assets, replays])
 }
 

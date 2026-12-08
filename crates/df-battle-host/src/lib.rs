@@ -6,6 +6,13 @@
 //!
 //! The host owns the battle; the page only draws the [`df_battlefield::wire::BattleView`] it is
 //! sent. CounterSplat's asset types stay inside [`level`] and [`floor`].
+//!
+//! What a table builds on (planning/battle-integration.md): [`routes::BattleHost`] (`new`,
+//! `start`, `outcome`, `events`, `stop`) with [`routes::BattleSettings`],
+//! [`routes::BattleHostError`] and [`routes::BattleOutcome`]; [`routes::play_router`], the routes
+//! it mounts; and [`hand::seats::HeroSeats`], the port where it binds phones to heroes.
+//! [`routes::dev_router`], [`hand::seats::OpenSeats`] and [`serve::dev_server_router`] are the
+//! development host's own.
 
 pub mod arena;
 pub mod catalog;

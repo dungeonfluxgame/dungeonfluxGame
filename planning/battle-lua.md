@@ -442,3 +442,17 @@ The page only draws. The Lua scripts decide what is legal, and the host re-check
   hand-played battle seeks back and forth without diverging.
 - **Claims across battles.** A restart keeps the claims. After the battle ends, a claim or release
   is kept for the next battle.
+
+## Performance contract (agent OPT, 2026-12-08)
+
+Measured in `planning/battle-integration.md` ("Measurements"). Script authors can rely on these:
+
+- **Path search prices.** `grid.search` (and so `movement.reachable` and paths) asks each
+  `opts.extra(col, row)` and `opts.multiplier(col, row)` once per square per search. A price must
+  depend only on the square and the world as it stands when the search starts.
+- **Sight and cover.** `host.grid.cover3d` and `host.grid.sight3d` answers are remembered for the
+  battle's grid (the floor never changes during a battle). Asking again is cheap; the answer is
+  the same.
+- **Live reload.** The runtime looks for saved scripts before each tick, step, reset, restore and
+  resource write, and at least every 250 ms while idle; a read (snapshot, checkpoint, resource
+  read) may see a save up to 250 ms late.

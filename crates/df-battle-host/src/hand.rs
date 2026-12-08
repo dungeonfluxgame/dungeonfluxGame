@@ -16,6 +16,7 @@ use crate::replay::{ReplayError, ResourceWrite, Timeline};
 
 pub mod options;
 pub mod routes;
+pub mod seats;
 pub mod view;
 
 /// The ECS resource the scripts and the host share (`scripts/hand.lua`).

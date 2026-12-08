@@ -3,7 +3,9 @@
 use crate::{
     dice::SeededDice,
     grid::{BattleGrid, Cover, GridSquare},
-    limits::{FEED_EVENTS, MAXIMUM_DICE_PER_ROLL, MAXIMUM_DIE_SIDES},
+    limits::{
+        FEED_EVENTS, MAXIMUM_DICE_PER_ROLL, MAXIMUM_DIE_SIDES, MAXIMUM_REMEMBERED_SIGHT_LINES,
+    },
     snapshot::{FEED_RESOURCE, Feed},
     trace::Tape,
 };
@@ -11,7 +13,12 @@ use countersplat_ecs::World;
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    sync::Arc,
+};
 
 /// Everything the host calls share on the owner thread. The world is borrowed only for the length
 /// of one call, never across a script.
@@ -22,13 +29,51 @@ pub(crate) struct HostState {
     pub(crate) feed: RefCell<Feed>,
     /// A traced tick's rolls, decisions and events.
     pub(crate) tape: RefCell<Tape>,
-    /// Replaced only by the Lua test runner's `t.grid`.
+    /// Replaced only by the Lua test runner's `t.grid`, which forgets `sight_lines` with it.
     pub(crate) grid: RefCell<Arc<dyn BattleGrid>>,
+    pub(crate) sight_lines: RefCell<SightLines>,
 }
 
 impl HostState {
     pub(crate) fn grid(&self) -> Arc<dyn BattleGrid> {
         Arc::clone(&self.grid.borrow())
+    }
+}
+
+/// Two squares, each with a height in metres (as `f32` bits) above its floor.
+type SightLine = (GridSquare, u32, GridSquare, u32);
+
+/// The answers `host.grid.cover3d` and `host.grid.sight3d` already gave. A grid's answers never
+/// change, and the rules ask the same lines many times a turn: on a voxel floor the traces were a
+/// third of a tick (measured 2026-12-08). When either map holds
+/// [`MAXIMUM_REMEMBERED_SIGHT_LINES`], both are forgotten and asked again.
+#[derive(Default)]
+pub(crate) struct SightLines {
+    covers: HashMap<SightLine, Cover>,
+    sights: HashMap<SightLine, bool>,
+}
+
+impl SightLines {
+    fn remembered<T: Copy>(
+        answers: &mut HashMap<SightLine, T>,
+        line: SightLine,
+        ask: impl FnOnce() -> T,
+    ) -> T {
+        if let Some(answer) = answers.get(&line) {
+            return *answer;
+        }
+        if answers.len() >= MAXIMUM_REMEMBERED_SIGHT_LINES {
+            answers.clear();
+        }
+        *answers.entry(line).or_insert_with(ask)
+    }
+
+    fn cover(&mut self, line: SightLine, ask: impl FnOnce() -> Cover) -> Cover {
+        Self::remembered(&mut self.covers, line, ask)
+    }
+
+    fn sight(&mut self, line: SightLine, ask: impl FnOnce() -> bool) -> bool {
+        Self::remembered(&mut self.sights, line, ask)
     }
 }
 
@@ -166,10 +211,16 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
         "cover3d",
         lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
             let grid = cover3d_state.grid();
-            let cover = sight_points(grid.as_ref(), points)?
-                .map_or(Cover::Total, |(from, from_h, to, to_h)| {
-                    grid.cover3d(from, from_h, to, to_h)
-                });
+            let cover = sight_points(grid.as_ref(), points)?.map_or(
+                Cover::Total,
+                |(from, from_h, to, to_h)| {
+                    let line = (from, from_h.to_bits(), to, to_h.to_bits());
+                    cover3d_state
+                        .sight_lines
+                        .borrow_mut()
+                        .cover(line, || grid.cover3d(from, from_h, to, to_h))
+                },
+            );
             Ok(cover.key())
         })?,
     )?;
@@ -178,8 +229,15 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
         "sight3d",
         lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
             let grid = sight3d_state.grid();
-            Ok(sight_points(grid.as_ref(), points)?
-                .is_some_and(|(from, from_h, to, to_h)| grid.sight3d(from, from_h, to, to_h)))
+            Ok(
+                sight_points(grid.as_ref(), points)?.is_some_and(|(from, from_h, to, to_h)| {
+                    let line = (from, from_h.to_bits(), to, to_h.to_bits());
+                    sight3d_state
+                        .sight_lines
+                        .borrow_mut()
+                        .sight(line, || grid.sight3d(from, from_h, to, to_h))
+                }),
+            )
         })?,
     )?;
     let cover_state = Rc::clone(state);

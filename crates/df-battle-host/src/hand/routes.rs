@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use df_battle_hand::wire::{ActRequest, HandError, HandReply, HeroRequest};
 use serde::Deserialize;
@@ -37,7 +37,13 @@ pub async fn view(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
     Query(query): Query<HeroQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    if let Some(hero) = &query.hero
+        && let Err(error) = host.seats().check(&headers, &level, hero).await
+    {
+        return rejected(&level, hero, None, error);
+    }
     let Some(arena) = host.hand_arena(&level).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -56,32 +62,46 @@ pub async fn view(
 pub async fn claim(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
+    headers: HeaderMap,
     Json(request): Json<HeroRequest>,
 ) -> Response {
-    answer(&host, &level, request.hero, HandInput::Claim).await
+    answer(&host, &headers, &level, request.hero, HandInput::Claim).await
 }
 
 pub async fn release(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
+    headers: HeaderMap,
     Json(request): Json<HeroRequest>,
 ) -> Response {
-    answer(&host, &level, request.hero, HandInput::Release).await
+    answer(&host, &headers, &level, request.hero, HandInput::Release).await
 }
 
 pub async fn act(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
+    headers: HeaderMap,
     Json(request): Json<ActRequest>,
 ) -> Response {
-    answer(&host, &level, request.hero, HandInput::Act(request.option)).await
+    let input = HandInput::Act(request.option);
+    answer(&host, &headers, &level, request.hero, input).await
 }
 
-/// Plays `input` for `hero` and answers with the battle after it, or why it was turned down.
-async fn answer(host: &BattleHost, level: &str, hero: String, input: HandInput) -> Response {
+/// Plays `input` for `hero`, when the host's seats let the phone play it, and answers with the
+/// battle after it, or why it was turned down.
+async fn answer(
+    host: &BattleHost,
+    headers: &HeaderMap,
+    level: &str,
+    hero: String,
+    input: HandInput,
+) -> Response {
     let started = Instant::now();
+    if let Err(error) = host.seats().check(headers, level, &hero).await {
+        return rejected(level, &hero, Some(input), error);
+    }
     let Some(arena) = host.hand_arena(level).await else {
-        return rejected(level, &hero, input, HandError::BattleFailed);
+        return rejected(level, &hero, Some(input), HandError::BattleFailed);
     };
     let waited_ms = match input {
         HandInput::Act(option) => arena
@@ -112,7 +132,7 @@ ms={}",
         Ok(HandAnswer {
             outcome: Err(error),
             ..
-        }) => rejected(level, &hero, input, error),
+        }) => rejected(level, &hero, Some(input), error),
         Err(error) => {
             record(format!(
                 "BATTLE hand refused level={level} hero={hero} request={} error=battle_failed \
@@ -125,14 +145,15 @@ cause={:?}",
     }
 }
 
-fn rejected(level: &str, hero: &str, input: HandInput, error: HandError) -> Response {
+/// Logs and answers a turned-down request: `input` is `None` for a view.
+fn rejected(level: &str, hero: &str, input: Option<HandInput>, error: HandError) -> Response {
     let option = match input {
-        HandInput::Act(option) => option.to_string(),
-        HandInput::Claim | HandInput::Release => "none".to_owned(),
+        Some(HandInput::Act(option)) => option.to_string(),
+        Some(HandInput::Claim | HandInput::Release) | None => "none".to_owned(),
     };
     record(format!(
         "BATTLE hand refused level={level} hero={hero} request={} option={option} error={}",
-        input.key(),
+        input.map_or("view", HandInput::key),
         error.key()
     ));
     reply_rejected(error)
@@ -151,6 +172,7 @@ fn status(error: HandError) -> StatusCode {
         | HandError::Reviewing
         | HandError::BattleOver => StatusCode::CONFLICT,
         HandError::BattleFailed => StatusCode::INTERNAL_SERVER_ERROR,
+        HandError::NotYourHero => StatusCode::FORBIDDEN,
     }
 }
 

@@ -54,6 +54,11 @@ impl Battle {
         Ok(battle)
     }
 
+    /// The revision of the scripts and data as the last look at the files found them.
+    pub(crate) fn script_revision(&mut self) -> String {
+        self.watch.revision().to_owned()
+    }
+
     /// Reloads every file saved since the last look.
     pub(crate) fn apply_saved_files(&mut self) {
         for file in self.watch.changed_files() {

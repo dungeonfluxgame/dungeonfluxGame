@@ -1,4 +1,8 @@
-//! The battle dev host's routes (`df_battlefield::wire::path`) and the state they read.
+//! The battle host's routes (`df_battlefield::wire::path`, `df_battle_hand::wire::path`) and the
+//! state they read: [`play_router`] is what a table mounts (the pages, the battle's views and the
+//! phones' requests), [`dev_router`] the development controls it does not mount (reset, step,
+//! pause, seek, resume and loading a replay). [`BattleHost`] is also what the table calls to
+//! start, read and stop a battle (planning/battle-integration.md).
 use std::collections::BTreeMap;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
@@ -11,7 +15,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use df_battle_hand::wire::path as hand_path;
-use df_battle_script::{BattleConfig, BattleGrid};
+use df_battle_script::{BattleConfig, BattleGrid, BattleSnapshot, FeedEvent};
 use df_battlefield::timeline::{self, SeekTarget};
 use df_battlefield::wire::{DevReply, SceneView, path};
 use serde::Deserialize;
@@ -20,6 +24,7 @@ use crate::arena::{Arena, ArenaError};
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::floor::FloorGrid;
 use crate::hand;
+use crate::hand::seats::HeroSeats;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
 use crate::party::read_party;
 use crate::replay::{ReplayError, ReplaySource, list_replays, read_replay};
@@ -30,6 +35,8 @@ use crate::view::{ViewContext, battle_view, inspect_view};
 
 /// The page's file in the package directory.
 const PAGE_FILE: &str = "index.html";
+/// `battle.state.phase` once the battle is over.
+const ENDED_PHASE: &str = "ended";
 /// A level's collision voxel files, beside its manifest.
 const VOXEL_METADATA_FILE: &str = "scene.voxel.json";
 const VOXEL_TREE_FILE: &str = "scene.voxel.bin";
@@ -59,6 +66,8 @@ pub struct BattleHost {
     package_directory: PathBuf,
     /// The hero sheets new battles start with.
     party: std::sync::Mutex<Vec<serde_json::Value>>,
+    /// Which phone may play which hero.
+    seats: Arc<dyn HeroSeats>,
 }
 
 fn record(line: String) {
@@ -66,20 +75,67 @@ fn record(line: String) {
 }
 
 /// Why a level's battle could not be reached.
-enum BattleRefusal {
+#[derive(Debug)]
+pub enum BattleHostError {
     /// The catalog has no such level, or it has no floor grid.
-    NoLevel,
-    Arena(ArenaError),
+    UnknownLevel,
+    Battle(ArenaError),
+}
+
+impl std::fmt::Display for BattleHostError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownLevel => formatter.write_str("the level has no battlefield"),
+            Self::Battle(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for BattleHostError {}
+
+/// How a battle ended (`battle.state` once its phase is `ended`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BattleOutcome {
+    /// `heroes`, `enemies` or `none` (the rules' `rules/outcome.lua`).
+    pub winner: String,
+    /// The rules' reason, such as `enemies_defeated`.
+    pub reason: String,
+    /// The round it ended in.
+    pub round: u32,
+}
+
+impl BattleOutcome {
+    /// The outcome `snapshot` shows, when its battle has ended.
+    fn of(snapshot: &BattleSnapshot) -> Option<Self> {
+        let state = snapshot.state.as_ref()?;
+        let text = |key: &str| state.get(key).and_then(serde_json::Value::as_str);
+        if text("phase") != Some(ENDED_PHASE) {
+            return None;
+        }
+        Some(Self {
+            winner: text("winner").unwrap_or("none").to_owned(),
+            reason: text("reason").unwrap_or_default().to_owned(),
+            round: snapshot
+                .turn
+                .as_ref()
+                .and_then(|turn| turn.get("round"))
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|round| u32::try_from(round).ok())
+                .unwrap_or(0),
+        })
+    }
 }
 
 impl BattleHost {
-    /// Lays a grid on every served level's floor. Battles start later, on demand, with `party`'s
-    /// heroes.
+    /// Lays a grid on every served level's floor. Battles start later: on demand with `party`'s
+    /// heroes, or when [`BattleHost::start`] is called. `seats` decides which phone plays which
+    /// hero ([`OpenSeats`](crate::hand::seats::OpenSeats) in development).
     pub fn new(
         catalog: LevelCatalog,
         settings: BattleSettings,
         package_directory: PathBuf,
         party: Vec<serde_json::Value>,
+        seats: Arc<dyn HeroSeats>,
     ) -> Self {
         for skipped in catalog.skipped() {
             record(format!(
@@ -118,7 +174,76 @@ rows={rows}",
             settings,
             package_directory,
             party: std::sync::Mutex::new(party),
+            seats,
         }
+    }
+
+    /// Starts `level`'s battle now with `party`'s hero sheets (the schema the table host writes),
+    /// in place of any battle running there, which is stopped. It is recorded and paced like any
+    /// other, and its phones play it through [`play_router`].
+    pub async fn start(
+        &self,
+        level: &str,
+        party: Vec<serde_json::Value>,
+    ) -> Result<(), BattleHostError> {
+        let mut arenas = self.arenas.lock().await;
+        let replaced = arenas.remove(level);
+        let arena = self.launch(level, party).await?;
+        arenas.insert(level.to_owned(), arena);
+        drop(arenas);
+        if let Some(replaced) = replaced {
+            retire(replaced).await;
+        }
+        Ok(())
+    }
+
+    /// How `level`'s battle ended: `None` while it runs, or when none was started there.
+    pub async fn outcome(&self, level: &str) -> Result<Option<BattleOutcome>, BattleHostError> {
+        let Some(arena) = self.running(level).await else {
+            return Ok(None);
+        };
+        let snapshot = arena.snapshot().await.map_err(BattleHostError::Battle)?;
+        Ok(BattleOutcome::of(&snapshot))
+    }
+
+    /// `level`'s battle feed events numbered after `after_seq`, oldest first: only the newest the
+    /// runtime keeps (the last 64; the replay file holds every one). Empty when no battle runs
+    /// there.
+    pub async fn events(
+        &self,
+        level: &str,
+        after_seq: u64,
+    ) -> Result<Vec<FeedEvent>, BattleHostError> {
+        let Some(arena) = self.running(level).await else {
+            return Ok(Vec::new());
+        };
+        let snapshot = arena.snapshot().await.map_err(BattleHostError::Battle)?;
+        Ok(snapshot
+            .feed
+            .into_iter()
+            .filter(|event| event.seq > after_seq)
+            .collect())
+    }
+
+    /// Stops `level`'s battle (its recording stays on disk); whether one was running.
+    pub async fn stop(&self, level: &str) -> bool {
+        let stopped = self.arenas.lock().await.remove(level);
+        let was_running = stopped.is_some();
+        if let Some(arena) = stopped {
+            retire(arena).await;
+            record(format!("BATTLE battle stopped level={level}"));
+        }
+        was_running
+    }
+
+    /// `level`'s battle when one is running; none is started.
+    async fn running(&self, level: &str) -> Option<Arc<Arena>> {
+        self.arenas.lock().await.get(level).cloned()
+    }
+
+    /// Which phone may play which hero.
+    pub(crate) fn seats(&self) -> &dyn HeroSeats {
+        self.seats.as_ref()
     }
 
     /// The hero sheets new battles start with.
@@ -159,8 +284,8 @@ rows={rows}",
         self.arenas.lock().await.remove(arena.level());
         match self.arena(arena.level()).await {
             Ok(_) => Ok(()),
-            Err(BattleRefusal::NoLevel) => Err("the level is gone".to_owned()),
-            Err(BattleRefusal::Arena(error)) => Err(error.to_string()),
+            Err(BattleHostError::UnknownLevel) => Err("the level is gone".to_owned()),
+            Err(BattleHostError::Battle(error)) => Err(error.to_string()),
         }
     }
 
@@ -180,8 +305,8 @@ rows={rows}",
             Ok(arena) => Some(arena),
             Err(refusal) => {
                 let reason = match refusal {
-                    BattleRefusal::NoLevel => "no_level".to_owned(),
-                    BattleRefusal::Arena(error) => format!("{:?}", error.to_string()),
+                    BattleHostError::UnknownLevel => "no_level".to_owned(),
+                    BattleHostError::Battle(error) => format!("{:?}", error.to_string()),
                 };
                 record(format!(
                     "BATTLE hand refused level={level} request=arena error={reason}"
@@ -196,13 +321,27 @@ rows={rows}",
         &self.settings.assets_directory
     }
 
-    /// `level`'s battle, started now when it is not running yet.
-    async fn arena(&self, level: &str) -> Result<Arc<Arena>, BattleRefusal> {
-        let floor = self.floors.get(level).ok_or(BattleRefusal::NoLevel)?;
+    /// `level`'s battle, started now with the host's party when it is not running yet.
+    async fn arena(&self, level: &str) -> Result<Arc<Arena>, BattleHostError> {
         let mut arenas = self.arenas.lock().await;
         if let Some(arena) = arenas.get(level) {
             return Ok(Arc::clone(arena));
         }
+        let arena = self.launch(level, self.party()).await?;
+        arenas.insert(level.to_owned(), Arc::clone(&arena));
+        Ok(arena)
+    }
+
+    /// A new battle on `level` with `party`'s heroes, recorded and paced.
+    async fn launch(
+        &self,
+        level: &str,
+        party: Vec<serde_json::Value>,
+    ) -> Result<Arc<Arena>, BattleHostError> {
+        let floor = self
+            .floors
+            .get(level)
+            .ok_or(BattleHostError::UnknownLevel)?;
         let grid: Arc<dyn BattleGrid> = Arc::clone(floor) as Arc<dyn BattleGrid>;
         let scene_id = self
             .scene(level)
@@ -213,19 +352,17 @@ rows={rows}",
             level: level.to_owned(),
             scene: scene_id,
             seed: self.settings.seed,
-            party: self.party(),
-            assets_directory: self.settings.assets_directory.clone(),
+            party,
             directory: self.settings.replays_directory.clone(),
         };
         let arena = Arena::start(self.config(&source, grid), source, self.settings.tick)
             .await
-            .map_err(BattleRefusal::Arena)?;
+            .map_err(BattleHostError::Battle)?;
         record(format!(
             "BATTLE battle started level={level} seed={} tick_ms={}",
             self.settings.seed,
             arena.tick_ms()
         ));
-        arenas.insert(level.to_owned(), Arc::clone(&arena));
         Ok(arena)
     }
 
@@ -243,16 +380,19 @@ rows={rows}",
 
     /// Replaces `level`'s battle with saved replay `id`, shown from its step 0 and paused. The
     /// battle it replaces was recorded as it went, so nothing of it is lost.
-    async fn load_replay(&self, level: &str, id: &str) -> Result<Arc<Arena>, BattleRefusal> {
-        let floor = self.floors.get(level).ok_or(BattleRefusal::NoLevel)?;
+    async fn load_replay(&self, level: &str, id: &str) -> Result<Arc<Arena>, BattleHostError> {
+        let floor = self
+            .floors
+            .get(level)
+            .ok_or(BattleHostError::UnknownLevel)?;
         let (directory, wanted) = (self.settings.replays_directory.clone(), id.to_owned());
         let recording = tokio::task::spawn_blocking(move || read_replay(&directory, &wanted))
             .await
-            .map_err(|_| BattleRefusal::Arena(ArenaError::Interrupted))?
-            .map_err(|error| BattleRefusal::Arena(ArenaError::Replay(error)))?;
+            .map_err(|_| BattleHostError::Battle(ArenaError::Interrupted))?
+            .map_err(|error| BattleHostError::Battle(ArenaError::Replay(error)))?;
         let header = &recording.header;
         if header.level != level {
-            return Err(BattleRefusal::Arena(ArenaError::Replay(
+            return Err(BattleHostError::Battle(ArenaError::Replay(
                 ReplayError::OtherLevel {
                     id: header.id.clone(),
                     level: header.level.clone(),
@@ -264,7 +404,6 @@ rows={rows}",
             scene: header.scene.clone(),
             seed: header.seed,
             party: header.party.clone(),
-            assets_directory: self.settings.assets_directory.clone(),
             directory: self.settings.replays_directory.clone(),
         };
         let grid: Arc<dyn BattleGrid> = Arc::clone(floor) as Arc<dyn BattleGrid>;
@@ -276,7 +415,7 @@ rows={rows}",
             recording,
         )
         .await
-        .map_err(BattleRefusal::Arena)?;
+        .map_err(BattleHostError::Battle)?;
         arenas.insert(level.to_owned(), Arc::clone(&arena));
         Ok(arena)
     }
@@ -295,7 +434,7 @@ rows={rows}",
     }
 
     /// The battles a dev action reaches: `level`'s (started if need be), or every running one.
-    async fn targets(&self, level: Option<&str>) -> Result<Vec<Arc<Arena>>, BattleRefusal> {
+    async fn targets(&self, level: Option<&str>) -> Result<Vec<Arc<Arena>>, BattleHostError> {
         match level {
             Some(level) => Ok(vec![self.arena(level).await?]),
             None => Ok(self.arenas.lock().await.values().cloned().collect()),
@@ -334,8 +473,18 @@ fn floor_of(catalog: &LevelCatalog, level: &CatalogLevel) -> Option<FloorGrid> {
     }
 }
 
-/// The router over `host`.
-pub fn router(host: Arc<BattleHost>) -> Router {
+/// Drops a battle that was taken out of the host on the blocking pool: the last handle joins its
+/// runtime's owner thread, which may be finishing a tick.
+async fn retire(arena: Arc<Arena>) {
+    // A drop that panicked has nothing left to stop.
+    let _ = tokio::task::spawn_blocking(move || drop(arena)).await;
+}
+
+/// The routes a table mounts: the TV page and its package, the levels and their files, the
+/// battle's state, a square's inspection, the effects library and its timing log, the timeline
+/// view, and the phone page with its view, claim, release and act requests (each checked against
+/// the host's [`HeroSeats`]).
+pub fn play_router(host: Arc<BattleHost>) -> Router {
     Router::new()
         .route(path::PAGE, get(page))
         .route(path::PACKAGE_FILE, get(package_file))
@@ -343,21 +492,28 @@ pub fn router(host: Arc<BattleHost>) -> Router {
         .route(path::LEVEL_FILE, get(level_file))
         .route(path::STATE, get(battle_state))
         .route(path::INSPECT, get(inspect))
-        .route(path::RESET, post(dev_reset))
-        .route(path::STEP, post(dev_step))
-        .route(path::PAUSE, post(dev_pause))
         .route(path::VFX_FILE, get(vfx::file))
         .route(path::VFX_LOG, post(vfx::log))
         .route(timeline::path::TIMELINE, get(timeline_view))
-        .route(timeline::path::SEEK, post(timeline_seek))
-        .route(timeline::path::RESUME, post(timeline_resume))
-        .route(timeline::path::REPLAYS, get(replays))
-        .route(timeline::path::LOAD, post(replay_load))
         .route(hand_path::PAGE, get(hand::routes::page))
         .route(hand_path::VIEW, get(hand::routes::view))
         .route(hand_path::CLAIM, post(hand::routes::claim))
         .route(hand_path::RELEASE, post(hand::routes::release))
         .route(hand_path::ACT, post(hand::routes::act))
+        .with_state(host)
+}
+
+/// The development controls a table does not mount: restart, one turn, pause, the replay list,
+/// seeking, resuming and loading a saved replay.
+pub fn dev_router(host: Arc<BattleHost>) -> Router {
+    Router::new()
+        .route(path::RESET, post(dev_reset))
+        .route(path::STEP, post(dev_step))
+        .route(path::PAUSE, post(dev_pause))
+        .route(timeline::path::SEEK, post(timeline_seek))
+        .route(timeline::path::RESUME, post(timeline_resume))
+        .route(timeline::path::REPLAYS, get(replays))
+        .route(timeline::path::LOAD, post(replay_load))
         .with_state(host)
 }
 
@@ -449,15 +605,15 @@ async fn level_file(
     }
 }
 
-fn refused(level: &str, refusal: BattleRefusal) -> Response {
+fn refused(level: &str, refusal: BattleHostError) -> Response {
     match refusal {
-        BattleRefusal::NoLevel => {
+        BattleHostError::UnknownLevel => {
             record(format!(
                 "BATTLE state_refused level={level} reason=no_level"
             ));
             StatusCode::NOT_FOUND.into_response()
         }
-        BattleRefusal::Arena(error) => {
+        BattleHostError::Battle(error) => {
             record(format!(
                 "BATTLE state_refused level={level} reason=battle error={:?}",
                 error.to_string()
@@ -474,10 +630,10 @@ async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<Str
     };
     let snapshot = match arena.snapshot().await {
         Ok(snapshot) => snapshot,
-        Err(error) => return refused(&level, BattleRefusal::Arena(error)),
+        Err(error) => return refused(&level, BattleHostError::Battle(error)),
     };
     let Some(floor) = host.floors.get(&level) else {
-        return refused(&level, BattleRefusal::NoLevel);
+        return refused(&level, BattleHostError::UnknownLevel);
     };
     let (scene, scene_problems) = host.scene(&level).await;
     let view = battle_view(
@@ -525,10 +681,10 @@ async fn inspect(
     };
     let snapshot = match arena.snapshot().await {
         Ok(snapshot) => snapshot,
-        Err(error) => return refused(&level, BattleRefusal::Arena(error)),
+        Err(error) => return refused(&level, BattleHostError::Battle(error)),
     };
     let Some(floor) = host.floors.get(&level) else {
-        return refused(&level, BattleRefusal::NoLevel);
+        return refused(&level, BattleHostError::UnknownLevel);
     };
     let view = inspect_view(&snapshot, floor, query.col, query.row);
     record(format!(
@@ -628,16 +784,16 @@ async fn dev_action(
 
 /// Logs a refused replay request and answers it: 404 for an unknown level or replay, 400 for a bad
 /// request, 500 for a battle that failed.
-fn replay_refused(action: &str, level: &str, refusal: BattleRefusal) -> Response {
+fn replay_refused(action: &str, level: &str, refusal: BattleHostError) -> Response {
     let (status, reason) = match &refusal {
-        BattleRefusal::NoLevel => (StatusCode::NOT_FOUND, "no level".to_owned()),
-        BattleRefusal::Arena(ArenaError::Replay(
+        BattleHostError::UnknownLevel => (StatusCode::NOT_FOUND, "no level".to_owned()),
+        BattleHostError::Battle(ArenaError::Replay(
             error @ (ReplayError::Unknown(_) | ReplayError::OtherLevel { .. }),
         )) => (StatusCode::NOT_FOUND, error.to_string()),
-        BattleRefusal::Arena(ArenaError::Replay(error)) => {
+        BattleHostError::Battle(ArenaError::Replay(error)) => {
             (StatusCode::BAD_REQUEST, error.to_string())
         }
-        BattleRefusal::Arena(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        BattleHostError::Battle(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
     record(format!(
         "BATTLE replay refused action={action} level={level} status={} reason={reason:?}",
@@ -653,7 +809,7 @@ async fn timeline_view(State(host): State<Arc<BattleHost>>, Path(level): Path<St
     };
     match arena.timeline().await {
         Ok(view) => Json(view).into_response(),
-        Err(error) => replay_refused("timeline", &level, BattleRefusal::Arena(error)),
+        Err(error) => replay_refused("timeline", &level, BattleHostError::Battle(error)),
     }
 }
 
@@ -706,7 +862,7 @@ async fn timeline_seek(
     };
     match arena.seek(target).await {
         Ok(view) => Json(view).into_response(),
-        Err(error) => replay_refused("seek", &query.level, BattleRefusal::Arena(error)),
+        Err(error) => replay_refused("seek", &query.level, BattleHostError::Battle(error)),
     }
 }
 
@@ -726,7 +882,7 @@ async fn timeline_resume(
     };
     match arena.resume().await {
         Ok(view) => Json(view).into_response(),
-        Err(error) => replay_refused("resume", &query.level, BattleRefusal::Arena(error)),
+        Err(error) => replay_refused("resume", &query.level, BattleHostError::Battle(error)),
     }
 }
 
@@ -766,6 +922,6 @@ async fn replay_load(
     };
     match arena.timeline().await {
         Ok(view) => Json(view).into_response(),
-        Err(error) => replay_refused("load", &query.level, BattleRefusal::Arena(error)),
+        Err(error) => replay_refused("load", &query.level, BattleHostError::Battle(error)),
     }
 }

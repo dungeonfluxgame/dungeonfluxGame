@@ -16,6 +16,7 @@ use std::{
     sync::Arc,
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
     thread::JoinHandle,
+    time::Instant,
 };
 
 /// What a battle runs on.
@@ -96,6 +97,26 @@ enum Command {
     Restore(Box<BattleCheckpoint>, Reply<Result<(), BattleError>>),
     Resource(String, Reply<Option<serde_json::Value>>),
     SetResource(String, serde_json::Value, Reply<()>),
+    ScriptRevision(Reply<String>),
+}
+
+impl Command {
+    /// Whether the command runs the scripts or names their revision, so it must see every file
+    /// saved before it. A read (a snapshot, a resource, a checkpoint) sees saves within one
+    /// [`RELOAD_POLL`]: looking at every watched file costs about a millisecond (measured
+    /// 2026-12-08), and the TV and each phone read several times a second.
+    fn sees_every_save(&self) -> bool {
+        match self {
+            Command::Tick(_)
+            | Command::Step(_)
+            | Command::Reset(_)
+            | Command::TracedTick(..)
+            | Command::Restore(..)
+            | Command::SetResource(..)
+            | Command::ScriptRevision(_) => true,
+            Command::Snapshot(_) | Command::Checkpoint(_) | Command::Resource(..) => false,
+        }
+    }
 }
 
 /// A running battle: its ECS world, its Lua scripts and their live reload.
@@ -183,6 +204,14 @@ impl BattleRuntime {
         self.ask(|reply| Command::SetResource(name, value, reply))
     }
 
+    /// The revision of the battle scripts and data the runtime runs: an FNV-1a 64 hash of every
+    /// watched `.lua` and `.json` file's path and bytes, in path order, as 16 hex digits. Two roots
+    /// with the same files have the same revision; a replay records it to tell when the scripts
+    /// changed since. Worked out again only after a saved file is noticed.
+    pub fn script_revision(&self) -> Result<String, BattleError> {
+        self.ask(Command::ScriptRevision)
+    }
+
     fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, BattleError> {
         let commands = self.commands.as_ref().ok_or(BattleError::Stopped)?;
         let (reply, answer) = mpsc::channel();
@@ -237,16 +266,21 @@ fn run_owner(
     if started.send(Ok(())).is_err() {
         return;
     }
+    let mut looked = Instant::now();
     loop {
         let command = match commands.recv_timeout(RELOAD_POLL) {
             Ok(command) => command,
             Err(RecvTimeoutError::Timeout) => {
                 battle.apply_saved_files();
+                looked = Instant::now();
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        battle.apply_saved_files();
+        if command.sees_every_save() || looked.elapsed() >= RELOAD_POLL {
+            battle.apply_saved_files();
+            looked = Instant::now();
+        }
         match command {
             Command::Tick(reply) => answer(&reply, battle.tick()),
             Command::Step(reply) => answer(&reply, battle.step()),
@@ -260,6 +294,7 @@ fn run_owner(
                 battle.set_resource(&name, value);
                 answer(&reply, ());
             }
+            Command::ScriptRevision(reply) => answer(&reply, battle.script_revision()),
         }
     }
 }
