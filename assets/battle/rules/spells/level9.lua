@@ -1,8 +1,9 @@
--- Level 9 effect code (data: data/spells/level9.lua). Four spells need what the data cannot say:
+-- Level 9 effect code (data: data/spells/level9.lua). The spells whose data cannot say what they do:
 -- Meteor Swarm (four Spheres, each creature hit once), Power Word Kill (dies at 100 Hit Points or
--- fewer), Power Word Heal (all Hit Points back, conditions end) and Mass Heal (700 Hit Points split
--- by the caster). Their defs wait on R3 (rules/spells.lua calls defs; artifacts/tmp/battle-splat/
--- requests-level9.md). Until then the core resolves Meteor Swarm as one Sphere (kind "area").
+-- fewer), Power Word Heal (all Hit Points back, conditions end), Mass Heal (700 Hit Points split by
+-- the caster), Shapechange and True Polymorph (rules/forms.lua), and Wish (duplicating a spell of
+-- level 8 or lower). Gate, Prismatic Wall and Time Stop wait on core hooks (artifacts/tmp/battle-splat/
+-- requests-level9.md) and have no def, so they are refused as unsupported until then.
 
 local state = require("rules.state")
 local conditions = require("rules.conditions")
@@ -11,9 +12,15 @@ local dice = require("rules.dice")
 local area = require("rules.area")
 local grid = require("rules.grid")
 local sight = require("rules.sight")
+local util = require("rules.util")
 
 local METEOR_POINTS = 4
 local MASS_HEAL_TOTAL = 700 -- Mass Heal (p. 147): up to 700 Hit Points, divided by the caster
+local WISH_DUPLICATE_LEVEL = 8 -- Wish (p. 175): duplicates a spell of level 8 or lower
+
+-- Challenge Ratings as the stat blocks write them (data/monsters/cr_<band>.lua).
+local CR_FRACTIONS = { ["1/8"] = 0.125, ["1/4"] = 0.25, ["1/2"] = 0.5 }
+local function challenge(cr) return CR_FRACTIONS[cr] or tonumber(cr) end
 
 local function hostile(a, b) return a.info.side ~= b.info.side end
 
@@ -118,6 +125,82 @@ M.mass_heal = {
             for _, name in ipairs({ "blinded", "deafened", "poisoned" }) do
                 conditions.remove(ctx, heal.view, name, spell.id)
             end
+        end
+    end,
+}
+
+-- Shapechange (p. 161): the caster takes the stat block of a form (action.form, a monster id) whose
+-- Challenge Rating is no higher than its level, and not a Construct or Undead. Its Hit Points become
+-- Temporary Hit Points, it keeps its Spellcasting, and the form ends with Concentration. Changing form
+-- by a Magic action is not modelled: a caster already in a form is refused.
+M.shapechange = {
+    target = "self",
+    plan = function(ctx, caster, _, _, action)
+        if caster.res.form then return nil, "already_in_form" end
+        local form = require("data.monsters")[action.form]
+        if not form then return nil, "unknown_form" end
+        if form.creature_type == "construct" or form.creature_type == "undead" then return nil, "form_not_allowed" end
+        if challenge(form.cr) > caster.stats.level then return nil, "form_cr_too_high" end
+        return { targets = {}, form = action.form }
+    end,
+    resolve = function(ctx, caster, _, _, plan)
+        require("rules.forms").assume(ctx, caster, plan.form, { spell = "shapechange", source = caster.id,
+            concentration = true, keep = { "spellcasting" } })
+    end,
+}
+
+-- True Polymorph (p. 170): one creature the caster sees within 30 ft (action.target) that fails a
+-- Wisdom save (the save is made after the check, so a refused cast spends nothing) becomes the form
+-- action.form, whose Challenge Rating is no higher than the target's (its level for a hero). Its own
+-- Hit Points stay; the form's Hit Points are Temporary Hit Points; it ends with Concentration. The
+-- Object forms are not modelled.
+M.true_polymorph = {
+    target = "creatures",
+    plan = function(ctx, caster, spell, _, action)
+        local target = action.target and state.get(ctx, action.target)
+        if not target then return nil, "unknown_target" end
+        if target.conditions.dead then return nil, "target_dead" end
+        if target.res.form then return nil, "already_in_form" end
+        if grid.distance(caster, target) > spell.range then return nil, "out_of_range" end
+        if not sight.can_see(ctx, caster, target) then return nil, "unseen_target" end
+        local form = require("data.monsters")[action.form]
+        if not form then return nil, "unknown_form" end
+        local own = target.stats.cr and challenge(target.stats.cr) or target.stats.level
+        if challenge(form.cr) > own then return nil, "form_cr_too_high" end
+        return { targets = { target }, form = action.form }
+    end,
+    resolve = function(ctx, caster, _, _, plan)
+        local target = plan.targets[1]
+        local save = require("rules.spells").spell_save(ctx, caster, target, "true_polymorph", "wis")
+        if save.success then return end
+        require("rules.forms").assume(ctx, target, plan.form, { spell = "true_polymorph", source = caster.id,
+            concentration = true })
+    end,
+}
+
+-- Wish (p. 175), its basic use: duplicate a spell of level 8 or lower (action.duplicate = a cast
+-- action, e.g. { spell = "fireball", point = ... }). The duplicate needs no slot, components or
+-- preparation and costs no further action, and it is cast at its own level. The other listed effects
+-- and the stress of casting them wait on core hooks (requests-level9.md), so they are refused.
+-- A duplicate whose targets fail after Wish is paid is reported as a spell_effect event (no dry run).
+M.wish = {
+    target = "self",
+    plan = function(_, _, _, _, action)
+        local copy = action.duplicate
+        if type(copy) ~= "table" or type(copy.spell) ~= "string" then return nil, "wish_effect_unsupported" end
+        local inner = require("data.spells")[copy.spell]
+        if not inner then return nil, "unknown_spell" end
+        if inner.level > WISH_DUPLICATE_LEVEL then return nil, "spell_too_high" end
+        return { targets = {}, duplicate = copy, level = inner.level }
+    end,
+    resolve = function(ctx, caster, _, _, plan)
+        local action = util.copy(plan.duplicate)
+        action.kind = "cast"
+        local ok, reason = require("rules.spells").cast(ctx, caster, action,
+            { no_cost = true, no_slot = true, level = plan.level, ignore_known = true })
+        if not ok then
+            state.emit(ctx, "spell_effect", { who = caster.id, spell = "wish", duplicate = action.spell,
+                refused = reason })
         end
     end,
 }

@@ -3,6 +3,8 @@
 -- CON +1, WIS +0) unless named; an Ogre (68 HP, DEX -1, WIS -2).
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
+local rules = require("rules")
+local data = require("data.monsters")
 
 t.grid({ cols = 135, rows = 3 })
 
@@ -13,8 +15,7 @@ local function faces(count, value)
 end
 
 H.test("level9 data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level9", { "gate", "prismatic_wall", "shapechange", "time_stop", "true_polymorph",
-        "wish" }), {})
+    t.eq(K.check_slice("level9", { "gate", "prismatic_wall", "time_stop" }), {})
 end)
 
 H.test("Weird: a failed WIS save takes 10d10 Psychic and Frightens the creature; the far foe is outside", function()
@@ -75,7 +76,6 @@ H.test("Storm of Vengeance: a second cast in the same turn is refused: the actio
 end)
 
 H.test("Meteor Swarm: four 40-ft Spheres; a DEX save halves 20d6 Fire and 20d6 Bludgeoning; a creature in two is hit once", function()
-    if K.pending(K.custom("meteor_swarm"), "Meteor Swarm: four points (R3)") then return end
     K.start({ spells = { "meteor_swarm" }, foes = { K.foe("a", 32, 1, "ogre"), K.foe("b", 60, 1, "ogre"),
         K.foe("c", 120, 1, "ogre") } })
     H.rig({ faces(20, 1), faces(20, 1), { 10 }, { 15 } })
@@ -89,7 +89,6 @@ H.test("Meteor Swarm: four 40-ft Spheres; a DEX save halves 20d6 Fire and 20d6 B
 end)
 
 H.test("Meteor Swarm: exactly four points; the wrong count is refused", function()
-    if K.pending(K.custom("meteor_swarm"), "Meteor Swarm: four points (R3)") then return end
     K.start({ spells = { "meteor_swarm" }, foes = { K.foe("a", 32, 1, "ogre") } })
     t.eq(select(2, K.cast("meteor_swarm", { points = { { col = 30, row = 1 }, { col = 34, row = 1 } } })),
         "wrong_point_count")
@@ -97,7 +96,6 @@ H.test("Meteor Swarm: exactly four points; the wrong count is refused", function
 end)
 
 H.test("Power Word Kill: a creature at 100 Hit Points or fewer dies outright", function()
-    if K.pending(K.custom("power_word_kill"), "Power Word Kill: effect code (R3)") then return end
     K.start({ spells = { "power_word_kill" }, foes = { K.foe("low", 6, 1) } })
     t.ok(K.cast("power_word_kill", { target = "low" }))
     t.ok(H.view("low").conditions.dead)
@@ -105,7 +103,6 @@ H.test("Power Word Kill: a creature at 100 Hit Points or fewer dies outright", f
 end)
 
 H.test("Power Word Kill: above 100 Hit Points it takes 12d12 Psychic and lives", function()
-    if K.pending(K.custom("power_word_kill"), "Power Word Kill: effect code (R3)") then return end
     K.start({ spells = { "power_word_kill" }, foes = { K.foe("high", 6, 1, "ogre") } })
     H.patch("high", "health", { hp = 101, max = 101 })
     H.rig({ faces(12, 5) })
@@ -115,14 +112,12 @@ H.test("Power Word Kill: above 100 Hit Points it takes 12d12 Psychic and lives",
 end)
 
 H.test("Power Word Kill: 60 ft range; 65 ft is refused and nothing is spent", function()
-    if K.pending(K.custom("power_word_kill"), "Power Word Kill: effect code (R3)") then return end
     K.start({ spells = { "power_word_kill" }, foes = { K.foe("far", 14, 1) } })
     t.eq(select(2, K.cast("power_word_kill", { target = "far" })), "out_of_range")
     t.eq(H.view("caster").res.slots[9], 1)
 end)
 
 H.test("Power Word Heal: all Hit Points back; Stunned and Poisoned end, Blinded stays", function()
-    if K.pending(K.custom("power_word_heal"), "Power Word Heal: effect code (R3)") then return end
     K.start({ spells = { "power_word_heal" }, allies = { { id = "pal", class = "fighter", level = 1, col = 3, row = 1 } } })
     H.patch("pal", "health", { hp = 2 })
     H.give("pal", "stunned")
@@ -136,13 +131,11 @@ H.test("Power Word Heal: all Hit Points back; Stunned and Poisoned end, Blinded 
 end)
 
 H.test("Power Word Heal: 60 ft range; a creature 65 ft away is refused", function()
-    if K.pending(K.custom("power_word_heal"), "Power Word Heal: effect code (R3)") then return end
     K.start({ spells = { "power_word_heal" }, allies = { { id = "pal", class = "fighter", level = 1, col = 14, row = 1 } } })
     t.eq(select(2, K.cast("power_word_heal", { target = "pal" })), "out_of_range")
 end)
 
 H.test("Mass Heal: 700 Hit Points split as chosen; Blinded, Deafened and Poisoned end on each healed creature", function()
-    if K.pending(K.custom("mass_heal"), "Mass Heal: divided healing (R3)") then return end
     K.start({ spells = { "mass_heal" }, allies = { { id = "b", class = "fighter", level = 1, col = 3, row = 1 },
         { id = "c", class = "fighter", level = 1, col = 4, row = 1 } } })
     H.patch("b", "health", { hp = 2, max = 30 })
@@ -158,12 +151,89 @@ H.test("Mass Heal: 700 Hit Points split as chosen; Blinded, Deafened and Poisone
 end)
 
 H.test("Mass Heal: more than 700 in total is refused; a creature 65 ft away is refused", function()
-    if K.pending(K.custom("mass_heal"), "Mass Heal: divided healing (R3)") then return end
     K.start({ spells = { "mass_heal" }, allies = { { id = "b", class = "fighter", level = 1, col = 3, row = 1 },
         { id = "far", class = "fighter", level = 1, col = 14, row = 1 } } })
     t.eq(select(2, K.cast("mass_heal", { heals = { { target = "b", amount = 400 }, { target = "far", amount = 301 } } })),
         "over_total")
     t.eq(select(2, K.cast("mass_heal", { heals = { { target = "far", amount = 5 } } })), "out_of_range")
+end)
+
+H.test("Shapechange: a CR 5 form replaces the stat block; its Hit Points are Temporary Hit Points", function()
+    K.start({ spells = { "shapechange" } })
+    local before = H.view("caster").health.hp
+    local ok, events = K.cast("shapechange", { form = "bulette" })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("caster").stats.ref, "bulette")
+    t.eq(H.view("caster").health.temp, data.bulette.hp, "the form's Hit Points as Temporary Hit Points")
+    t.eq(H.view("caster").health.hp, before, "its own Hit Points wait under them")
+    t.ok(H.view("caster").stats.spellcasting, "the Spellcasting feature is kept")
+    t.eq(H.view("caster").res.slots[9], 0)
+    t.ok(H.view("caster").conditions.shapechanged)
+end)
+
+H.test("Shapechange: Concentration ends the form; the caster is itself again", function()
+    K.start({ spells = { "shapechange" } })
+    t.ok(K.cast("shapechange", { form = "bulette" }))
+    require("rules.concentration").stop(H.ctx(), H.view("caster"), "test")
+    t.ok(rules.end_turn("caster"))
+    t.eq(H.view("caster").res.form, nil)
+    t.eq(H.view("caster").conditions.shapechanged, nil)
+end)
+
+H.test("Shapechange: a form above the caster's level, or a Construct, is refused; nothing is spent", function()
+    K.start({ spells = { "shapechange" } })
+    t.eq(select(2, K.cast("shapechange", { form = "aboleth" })), "form_cr_too_high", "CR 10 above level 5")
+    t.eq(select(2, K.cast("shapechange", { form = "animated_flying_sword" })), "form_not_allowed")
+    t.eq(H.view("caster").res.slots[9], 1)
+    t.eq(H.view("caster").stats.ref, nil)
+end)
+
+H.test("True Polymorph: a failed WIS save turns the ogre into a boar; the boar's Hit Points are Temporary", function()
+    K.start({ spells = { "true_polymorph" }, foes = { K.foe("a", 6, 1, "ogre") } })
+    local before = H.view("a").health.hp
+    H.rig({ { 5 } })
+    local ok, events = K.cast("true_polymorph", { target = "a", form = "boar" })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").stats.ref, "boar")
+    t.eq(H.view("a").health.temp, data.boar.hp)
+    t.eq(H.view("a").health.hp, before, "its own Hit Points stay")
+    t.eq(H.view("caster").res.slots[9], 0)
+end)
+
+H.test("True Polymorph: a WIS save that succeeds refuses it; the ogre keeps its form", function()
+    K.start({ spells = { "true_polymorph" }, foes = { K.foe("a", 6, 1, "ogre") } })
+    H.rig({ { 18 } })
+    t.ok(K.cast("true_polymorph", { target = "a", form = "boar" }))
+    t.eq(H.view("a").stats.ref, "ogre")
+    t.eq(H.view("a").health.temp, 0)
+end)
+
+H.test("True Polymorph: 30 ft range; a creature 35 ft away is refused; a form above its CR is refused", function()
+    K.start({ spells = { "true_polymorph" }, foes = { K.foe("far", 8, 1, "ogre"), K.foe("bandit", 6, 1) } })
+    t.eq(select(2, K.cast("true_polymorph", { target = "far", form = "boar" })), "out_of_range", "35 ft")
+    t.eq(select(2, K.cast("true_polymorph", { target = "bandit", form = "ogre" })), "form_cr_too_high",
+        "a Bandit (CR 1/8) cannot become an Ogre (CR 2)")
+    t.eq(H.view("caster").res.slots[9], 1, "nothing spent")
+end)
+
+H.test("Wish: duplicates Fireball at 3rd level with no slot, components or preparation", function()
+    K.start({ spells = { "wish" }, foes = { K.foe("a", 9, 1) } })
+    H.rig({ faces(8, 1), { 5 } })
+    local ok, events = K.cast("wish", { duplicate = { spell = "fireball", point = { col = 9, row = 1 } } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 11 - 8, "8d6 of 1s; the Bandit fails its DEX save")
+    t.eq(H.view("caster").res.slots[9], 0, "Wish takes its own 9th-level slot")
+    t.eq(H.view("caster").res.slots[3], 3, "the duplicate takes no slot")
+end)
+
+H.test("Wish: a duplicate of a spell above 8th level, or a listed effect, is refused; nothing is spent", function()
+    K.start({ spells = { "wish" } })
+    t.eq(select(2, K.cast("wish", { duplicate = { spell = "meteor_swarm",
+        points = { { col = 30, row = 1 }, { col = 34, row = 1 }, { col = 60, row = 1 }, { col = 100, row = 1 } } } })),
+        "spell_too_high")
+    t.eq(select(2, K.cast("wish", {})), "wish_effect_unsupported", "listed effects wait on their stress")
+    t.eq(H.view("caster").res.slots[9], 1)
+    t.eq(H.view("caster").res.action, 1)
 end)
 
 -- Waiting on core hooks (requests-level9.md): each is refused until the hook exists.
@@ -183,34 +253,18 @@ H.test("Prismatic Wall: 60 ft range; a wall over a creature ends without effect"
     if K.pending(false, "Prismatic Wall: wall layers and wall geometry (core hook, requests-level9.md)") then return end
 end)
 
-H.test("Shapechange: a new form with its Temporary Hit Points, for up to 1 hour of Concentration", function()
-    if K.pending(false, "Shapechange: stat-block swap (core hook, requests-level9.md)") then return end
-end)
-
-H.test("Shapechange: a form with a Challenge Rating above the caster's level is refused", function()
-    if K.pending(false, "Shapechange: stat-block swap (core hook, requests-level9.md)") then return end
-end)
-
 H.test("Time Stop: 1d4 + 1 turns of the caster alone; the spell ends if a creature is affected", function()
-    if K.pending(false, "Time Stop: extra turns (core hook, requests-level9.md)") then return end
+    if K.pending(false, "Time Stop: ends when an action affects a creature (R2, requests-level9.md)") then return end
 end)
 
 H.test("Time Stop: a 1,000-ft move ends it; the next Magic action is refused", function()
-    if K.pending(false, "Time Stop: extra turns (core hook, requests-level9.md)") then return end
+    if K.pending(false, "Time Stop: 1,000-ft move limit and end on affecting (requests-level9.md)") then return end
 end)
 
-H.test("True Polymorph: a creature turns into a new form for up to 1 hour; a WIS save refuses it", function()
-    if K.pending(false, "True Polymorph: form swap and save (core hook, requests-level9.md)") then return end
+H.test("True Polymorph: an object into a creature (CR 9 or lower, Friendly, takes its turns after yours)", function()
+    if K.pending(false, "True Polymorph: object forms (requests-level9.md)") then return end
 end)
 
-H.test("True Polymorph: 30 ft range; a creature 35 ft away is refused", function()
-    if K.pending(false, "True Polymorph: form swap and save (core hook, requests-level9.md)") then return end
-end)
-
-H.test("Wish: duplicates a spell of level 8 or lower, or makes one listed effect; the stress costs HP", function()
-    if K.pending(false, "Wish: spell duplication and stress (core hook, requests-level9.md)") then return end
-end)
-
-H.test("Wish: the stress is 1d10 Necrotic per level of each spell cast until a Long Rest", function()
-    if K.pending(false, "Wish: spell duplication and stress (core hook, requests-level9.md)") then return end
+H.test("Wish: the listed effects and their stress (1d10 Necrotic per spell level, Strength 3)", function()
+    if K.pending(false, "Wish: listed effects and stress (R2, Long Rest, requests-level9.md)") then return end
 end)
