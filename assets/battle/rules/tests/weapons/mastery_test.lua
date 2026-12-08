@@ -14,9 +14,9 @@ local stats = require("rules.stats")
 local STR16 = { str = 16, dex = 12, con = 14, int = 10, wis = 10, cha = 10 }
 local DEX16 = { str = 10, dex = 16, con = 14, int = 10, wis = 10, cha = 10 }
 
--- A test the core cannot pass yet: registered under a PENDING name and not run.
+-- A test the core cannot pass yet: registered under a PENDING name and printed, with nothing asserted.
 local function pending(name, _body)
-    t.test("PENDING core: " .. name, function() end)
+    t.test("PENDING core: " .. name, function() print("PENDING core: " .. name) end)
 end
 
 -- A level 1 Fighter hero at (5, 5) with the given sheet attacks, masteries and monsters.

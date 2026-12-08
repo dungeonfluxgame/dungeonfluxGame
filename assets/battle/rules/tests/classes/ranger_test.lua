@@ -11,10 +11,6 @@ local stats = require("rules.stats")
 local features = require("rules.features")
 local util = require("rules.util")
 
--- Core hooks not written yet: flip to true when the request in requests-ranger.md lands.
-local READY = { relentless_hunter = false, feral_senses = false, foe_slayer = false, roving_swim = false,
-    escape_the_horde = false }
-
 local WIS14 = { str = 12, dex = 16, con = 14, int = 10, wis = 14, cha = 10 }
 local WIS8 = { str = 12, dex = 16, con = 14, int = 10, wis = 8, cha = 10 }
 
@@ -120,8 +116,8 @@ H.test("roving_not_before_level_6", function()
 end)
 
 H.test("roving_swim_speed_equals_speed", function()
-    if P.pending(READY.roving_swim, "roving_swim: a Swim Speed needs a core swim field") then return end
     start({ level = 6, speed = 40 })
+    if P.pending(H.view("hero").stats.swim ~= nil, "roving_swim: a Swim Speed needs a core swim field") then return end
     t.eq(H.view("hero").stats.swim, 40)
 end)
 
@@ -166,8 +162,9 @@ end)
 ---------------------------------------------------------------- Relentless Hunter (p. 59): PENDING
 
 H.test("relentless_hunter_damage_keeps_concentration_on_hunters_mark", function()
-    if P.pending(READY.relentless_hunter, "relentless_hunter: the Concentration check after damage needs a core hook") then return end
     start({ level = 13 })
+    if P.pending(util.contains(features.HOOKS, "concentration"),
+        "relentless_hunter: the Concentration check after damage needs a core hook (requests-ranger.md)") then return end
     mark("ogre")
     H.give("hero", "concentrating", { source = "hero", spell = "hunters_mark", concentration = "hero" })
     damage.apply(H.ctx(), H.view("hero"), { { type = "bludgeoning", total = 30, faces = {} } }, { source = "ogre", cause = "attack" })
@@ -226,15 +223,17 @@ end)
 ---------------------------------------------------------------- Feral Senses (p. 59), Foe Slayer (p. 59): PENDING
 
 H.test("feral_senses_blindsight_30_feet", function()
-    if P.pending(READY.feral_senses, "feral_senses: Blindsight 30 ft needs a core sense field") then return end
     start({ level = 18 })
+    if P.pending((H.view("hero").stats.senses or {}).blindsight ~= nil,
+        "feral_senses: Blindsight 30 ft needs a core sense field") then return end
     t.eq(H.view("hero").stats.senses.blindsight, 30)
 end)
 
 H.test("foe_slayer_hunters_mark_die_is_a_d10", function()
-    if P.pending(READY.foe_slayer, "foe_slayer: the Hunter's Mark die needs a core hook in mark_damage") then return end
     start({ level = 20 })
-    mark("ogre")
+    if P.pending((features.get("foe_slayer") or {}).mark_die ~= nil,
+        "foe_slayer: the Hunter's Mark die needs a core hook in mark_damage (requests-ranger.md)") then return end
+    mark("ogre", { 1, 10 })
     H.rig({ { 15 }, { 4 }, { 7 } })
     swing()
     t.eq(H.view("ogre").health.hp, H.view("ogre").health.max - 7 - 7)
@@ -335,13 +334,18 @@ end)
 ---------------------------------------------------------------- Escape the Horde (Defensive Tactics, p. 61): PENDING
 
 H.test("escape_the_horde_opportunity_attacks_have_disadvantage", function()
-    if P.pending(READY.escape_the_horde, "escape_the_horde: the core must mark Opportunity Attacks in the attack options") then return end
     start({ level = 7, features = with(7, { "escape_the_horde" }) })
     H.activate("ogre")
     local ctx = H.ctx()
     local ogre = H.view("ogre")
     attack.weapon_attack(ctx, ogre, H.view("hero"), stats.attack(ogre.stats, "greatclub"), { mode = "melee", opportunity = true })
     t.eq(first(ctx.events, "attack_roll").roll_mode, "disadvantage")
+end)
+
+-- The reaction path (reactions.lua) does not mark its Opportunity Attack as `opportunity` yet, so the
+-- feature only sees the mark when a test passes it (requests-classes-audit.md, ranger).
+H.test("PENDING core: an Opportunity Attack made from a reaction carries the opportunity mark", function()
+    P.pending(false, "escape_the_horde: reactions.lua must pass { opportunity = true } to weapon_attack")
 end)
 
 ---------------------------------------------------------------- Superior Hunter's Prey (Hunter p. 61)

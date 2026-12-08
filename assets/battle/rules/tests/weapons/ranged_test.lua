@@ -41,10 +41,10 @@ t.grid({ cols = 70, rows = 10, walls = { { 2, 8, 3, 8 }, { 2, 7, 3, 8 }, { 2, 9,
 heroes.builds.fighter.ranged = ranged_build()
 heroes.builds.fighter.ranged_shield = ranged_build({ shield = true, weapons = { hand_crossbow = 1, longbow = 1 } })
 
--- A test that the core does not meet yet. The body states the expected rule and is kept, but it is
--- not run: the suite reports it as a skipped placeholder until the core supports the rule.
+-- A test that the core does not meet yet: the body states the expected rule in a comment, and the test
+-- prints PENDING with the missing rule. It asserts nothing until the core supports the rule.
 local function pending_core(name, _body)
-    t.test("PENDING core: " .. name, function() end)
+    t.test("PENDING core: " .. name, function() print("PENDING core: " .. name) end)
 end
 
 local function start(heroes_list, monsters_list)

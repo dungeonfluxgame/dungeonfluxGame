@@ -13,6 +13,7 @@ local damage = require("rules.damage")
 local dice = require("rules.dice")
 local conditions = require("rules.conditions")
 local common = require("data.classes.common")
+local pending = require("rules.tests.spells.kit").pending
 
 local ABILITIES = { str = 10, dex = 14, con = 14, int = 10, wis = 12, cha = 16 }
 -- The Ogre 5 squares away: a ranged cantrip with no foe within 5 ft (no Disadvantage).
@@ -249,8 +250,6 @@ H.test("dark_ones_blessing_not_for_a_foe_someone_else_reduced", function()
     t.eq(H.view("hero").health.temp or 0, 0)
 end)
 
-H.test("PENDING W2: dark_ones_blessing runs when the Warlock reduces a foe to 0 (core owners)", function() end)
-
 ---------------------------------------------------------------- Dark One's Own Luck (Fiend, p. 76)
 
 H.test("dark_ones_own_luck_turns_a_failed_save_with_1d10", function()
@@ -269,7 +268,6 @@ H.test("dark_ones_own_luck_needs_a_use_and_a_failure", function()
     t.eq(result.success, false)
 end)
 
-H.test("PENDING W4: dark_ones_own_luck adds to ability checks (needs a check-result hook)", function() end)
 
 ---------------------------------------------------------------- Fiendish Resilience (Fiend, p. 76)
 
@@ -324,7 +322,6 @@ H.test("hurl_through_hell_restored_by_a_pact_slot", function()
     t.eq(H.view("hero").res.uses.hurl_through_hell.left, 0)
 end)
 
-H.test("PENDING W5: hurl_through_hell moves the target out of its space until the Warlock's next turn ends", function() end)
 
 ---------------------------------------------------------------- Sheet-only entries
 
@@ -340,8 +337,39 @@ H.test("sheet_only_entries_are_defined", function()
     end
 end)
 
-H.test("PENDING W1: a Warlock's spell casts spend the pact_magic pool at its slot level", function() end)
-H.test("PENDING W3: eldritch_spear adds 30 ft per Warlock level to the cantrip's range", function() end)
-H.test("PENDING W6: lifedrinker's Hit Point regain (a Hit Dice spend)", function() end)
-H.test("PENDING W7: thirsting_blade and devouring_blade give the pact weapon its own extra attacks", function() end)
-H.test("PENDING W8: gift_of_the_protectors drops a named creature to 1 Hit Point", function() end)
+---------------------------------------------------------------- Pact Magic casts (p. 71)
+
+H.test("pact_magic_casts_spend_the_pool_at_the_pact_slot_level", function()
+    -- The sheet's slots are the pact slots: two of level 3 (the Warlock's pact column at level 5).
+    start({ level = 5, spellcasting = { ability = "cha", attack_bonus = 3 + common.proficiency[5],
+        save_dc = 8 + 3 + common.proficiency[5], slots = { { level = 3, count = 2 } },
+        spells = { { id = "eldritch_blast" }, { id = "hex" } } } })
+    local before = H.view("hero").res.uses.pact_magic.left
+    t.ok(rules.apply("hero", { kind = "cast", spell = "hex", target = "ogre", ability = "str" }))
+    t.eq(H.view("hero").res.uses.pact_magic.left, before - 1)
+end)
+
+---------------------------------------------------------------- PENDING: core and feature gaps (requests-warlock.md)
+
+-- Each PENDING test prints its missing piece and asserts nothing: the blocker is not built yet.
+H.test("PENDING W2: dark_ones_blessing runs when the Warlock reduces a foe to 0 (core owners)", function()
+    pending(false, "W2: reduced_to_zero runs only for the target; Dark One's Blessing needs the reducer as an owner (requests-warlock.md W2)")
+end)
+H.test("PENDING W3: eldritch_spear adds 30 ft per Warlock level to the cantrip's range", function()
+    pending(false, "W3: no cantrip range hook; Eldritch Spear's 30 ft per level is not modelled (requests-warlock.md W3)")
+end)
+H.test("PENDING W4: dark_ones_own_luck adds 1d10 to ability checks", function()
+    pending(false, "W4: the core has the check_result hook, but warlock.lua defines no check_result for Dark One's Own Luck (requests-warlock.md W4)")
+end)
+H.test("PENDING W5: hurl_through_hell moves the target out of its space until the Warlock's next turn ends", function()
+    pending(false, "W5: no displacement and return in the core; the target is only Incapacitated (requests-warlock.md W5)")
+end)
+H.test("PENDING W6: lifedrinker's Hit Point regain (a Hit Dice spend)", function()
+    pending(false, "W6: no per-combatant Hit Dice to spend (requests-warlock.md W6)")
+end)
+H.test("PENDING W7: thirsting_blade and devouring_blade give the pact weapon its own extra attacks", function()
+    pending(false, "W7: attacks_per_action is per creature; no extra attacks for one weapon (requests-warlock.md W7)")
+end)
+H.test("PENDING W8: gift_of_the_protectors drops a named creature to 1 Hit Point", function()
+    pending(false, "W8: no named-creature list read by the reduced creature's damage (requests-warlock.md W8)")
+end)

@@ -9,7 +9,14 @@ local state = require("rules.state")
 local damage = require("rules.damage")
 local features = require("rules.features")
 local sorcerer = require("rules.features.sorcerer")
+local spells = require("rules.spells")
 local pending = require("rules.tests.spells.kit").pending
+
+-- Whether feature `id` defines the hook `hook` (the probe that flips a PENDING test to its assertions).
+local function defines(id, hook)
+    local definition = features.get(id)
+    return definition ~= nil and definition[hook] ~= nil
+end
 
 -- The Ogre 20 ft away (a ranged spell next to a hostile creature has Disadvantage).
 local OGRE = { id = "ogre", kind = "ogre", col = 4, row = 0 }
@@ -117,7 +124,12 @@ H.test("sorcery_incarnate_spends_2_points_when_no_use_is_left", function()
 end)
 
 H.test("innate_sorcery_plus_one_save_dc_waits_on_the_core", function()
-    pending(false, "Innate Sorcery +1 spell save DC (save_roll context has no dc field, requests-sorcerer.md)")
+    if pending(defines("innate_sorcery", "cast_options"),
+        "Innate Sorcery +1 spell save DC: the feature has no cast_options hook (requests-sorcerer.md)") then return end
+    start({ level = 1 })
+    bonus_action("innate_sorcery")
+    local base = spells.dc_of(nil, H.view("hero"), "burning_hands")
+    t.eq(spells.dc_of({ cast_mods = { dc_bonus = 1 } }, H.view("hero"), "burning_hands"), base + 1)
 end)
 
 ---------------------------------------------------------------- Font of Magic (p. 66)
@@ -240,6 +252,7 @@ H.test("sorcery_incarnate_with_innate_sorcery_allows_two_options_per_spell", fun
     t.eq(sorcerer.metamagic_cost(H.view("hero"), { "careful_spell", "subtle_spell" }), 2)
 end)
 
+-- No behaviour can be asserted yet: no Metamagic option or Arcane Apotheosis defines its cast-time hook.
 H.test("metamagic_cast_effects_wait_on_the_core", function()
     pending(false, "Careful, Distant, Empowered, Extended, Heightened, Quickened, Subtle, Transmuted, Twinned and Arcane Apotheosis (cast-time hook, requests-sorcerer.md)")
 end)
@@ -309,7 +322,13 @@ H.test("elemental_affinity_is_gated_at_level_6", function()
 end)
 
 H.test("elemental_affinity_charisma_on_spell_damage_waits_on_the_core", function()
-    pending(false, "Elemental Affinity +CHA to a spell's damage roll (spell damage has no damage_roll hook, requests-sorcerer.md)")
+    if pending(defines("elemental_affinity", "spell_damage"),
+        "Elemental Affinity +CHA to a spell's damage roll: the feature has no spell_damage hook (requests-sorcerer.md)") then return end
+    start({ level = 6 })
+    H.feature("hero", "elemental_affinity", { type = "fire" })
+    H.rig({ { 15 }, { 6 } })                             -- Fire Bolt hits AC 11 (15 + 7); 1d10 = 6
+    cast("fire_bolt")
+    t.eq(hp("ogre"), 68 - (6 + 4))                       -- the 1d10 plus Charisma +4
 end)
 
 ---------------------------------------------------------------- Dragon Wings (p. 70)
