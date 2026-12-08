@@ -27,11 +27,15 @@ fn scene() -> IntentScene {
                 id: "baker".to_owned(),
                 name: "The baker".to_owned(),
                 sells: true,
+                what: Some("Bakes and sells bread".to_owned()),
+                look: None,
             },
             ScenePerson {
                 id: "guard".to_owned(),
                 name: "The gate guard".to_owned(),
                 sells: false,
+                what: Some("Keeps the gate".to_owned()),
+                look: Some("a tall guard in a dented helm".to_owned()),
             },
         ],
         carries: vec![SceneThing {
@@ -1152,6 +1156,15 @@ fn a_line_about_what_the_hero_carries_is_an_act_on_it_with_its_pose() {
     }))
     .expect("a request");
     let facts = scene_facts(&scene(), &request);
+    // Live run 6: "Mender, you have my word" went to the ferryman. Each person is told with
+    // what they are and how they look, so a line that addresses a role resolves.
+    assert_eq!(
+        facts["people"][1],
+        json!({
+            "id": "guard", "name": "The gate guard", "sells": false, "what": "Keeps the gate",
+            "look": "a tall guard in a dented helm", "distance": null
+        })
+    );
     assert_eq!(facts["carries"][0]["id"], "spear");
     assert_eq!(
         facts["carries"][0]["look"],

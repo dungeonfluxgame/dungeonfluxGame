@@ -3,18 +3,19 @@
 //!
 //! `persona check judge` prints the judge's typed answer for a character's action (or the
 //! narrator's moment); `persona check run` does the whole flow on the TV: the call said, the roll
-//! shown, the result read. The sheet and the station are read from their data files here, so the
-//! host takes them as typed values. The text of an answer is the contract the gauntlet runner
-//! reads: a header line, then indented `call:`, `designed:`, `called`, `result`, `roll:` and
-//! `times:` lines.
+//! shown, the result read; `persona check abandon` gives up the roll a character's player has
+//! not made (`abandoned=true|false`). The sheet and the station are read from their data files
+//! here, so the host takes them as typed values. The text of an answer is the contract the
+//! gauntlet runner reads: a header line, then indented `call:`, `designed:`, `called`,
+//! `result`, `roll:` and `times:` lines.
 
 use std::path::PathBuf;
 
 use df_rules::roll::{Ability, Skill};
 
 use super::request::{
-    CheckJudgeRequest, CheckJudged, CheckKind, CheckRouteError, CheckRun, CheckRunRequest,
-    CheckTest, DcBand, Initiator, mode_key,
+    CheckAbandonRequest, CheckAbandoned, CheckJudgeRequest, CheckJudged, CheckKind,
+    CheckRouteError, CheckRun, CheckRunRequest, CheckTest, DcBand, Initiator, mode_key,
 };
 use super::routes::path;
 use super::sheet::{read_sheet, read_station};
@@ -25,7 +26,7 @@ use crate::dev_http::DevReply;
 use crate::persona::cli::{flag, id_word};
 use crate::persona::options::take_options;
 
-/// `persona check judge` and `persona check run`.
+/// `persona check judge`, `persona check run` and `persona check abandon`.
 pub const PERSONA_CHECK_USAGE: &str = concat!(
     "persona check judge <character> [sheet=<file>] [stations=<file>] [station=<id>] ",
     "[action=<line>] [moment=player|narrator] [place=<words>] [sight=<words>]... ",
@@ -34,7 +35,8 @@ pub const PERSONA_CHECK_USAGE: &str = concat!(
     "persona check run <character> [the same options] [inspiration=<die place>] ",
     "[told=<what was just said aloud>] [dc=5|10|15|20|25|30 (with intent=: called anyway)] ",
     "[tool=<catalog tool, for a tool_check intent>] ",
-    "[speak=true|false]"
+    "[speak=true|false] | ",
+    "persona check abandon <character>"
 );
 
 /// Where the sheet of a character is looked for when no `sheet=` is given: its id and this
@@ -70,6 +72,10 @@ pub enum CheckCommand {
         told: Option<String>,
         dc: Option<DcBand>,
         tool: Option<String>,
+    },
+    /// Give up the roll waiting for the player of `character`.
+    Abandon {
+        character: String,
     },
 }
 
@@ -122,6 +128,11 @@ pub(in crate::persona) fn parse_check(words: &[String]) -> Result<CheckCommand, 
     let run = match verb.as_str() {
         "judge" => false,
         "run" => true,
+        "abandon" if rest.is_empty() => {
+            return Ok(CheckCommand::Abandon {
+                character: id_word(character)?.to_string(),
+            });
+        }
         _ => return Err(usage()),
     };
     let keys: Vec<&str> = if run {
@@ -381,6 +392,12 @@ pub(in crate::persona) async fn run(port: u16, command: CheckCommand) -> Result<
             let reply: DevReply<CheckRun, CheckRouteError> =
                 post_json(port, path::PERSONA_CHECK_RUN, &request).await?;
             Ok(format_run(&args.character, &reply_value(reply)?))
+        }
+        CheckCommand::Abandon { character } => {
+            let request = CheckAbandonRequest { character };
+            let reply: DevReply<CheckAbandoned, CheckRouteError> =
+                post_json(port, path::PERSONA_CHECK_ABANDON, &request).await?;
+            Ok(format!("abandoned={}", reply_value(reply)?.abandoned))
         }
     }
 }

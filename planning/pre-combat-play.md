@@ -386,21 +386,62 @@ them; each names the principle it follows.
       (`backfill`, `privacy`, `story_item`, `story_item_which`, `frame`, `identify`). Every
       other operation is the player's. The fifth day's first ask came 409 s after the first
       place: backfills took 295 s of it and item sheets 64 s, ahead of the story's own calls.
+  - The sampler played to its ending; what that day showed (eighth round, 2026-12-07, after
+    the sixth live day).
+    - A roll nobody taps is given up on the host too (`persona check abandon <hero>`, `CHECK
+      cleared .. reason=abandoned`): its card leaves the phone and the TV, and nobody rolls for
+      the player.
+    - A question is owed only until its addressee answers it, and nothing owed carries over a
+      change of place: the storyteller is told what was said elsewhere as `earlier` and what was
+      said here as `recent`, and a goal that has its speaker say again what they already said
+      here is refused as a repeat.
+    - The dungeon master's word after a find tells the piece(s) that move found (`persona story
+      narrate clue=<id>`, `known.just_now`), nothing found earlier and nothing still to work out.
+    - A line refused for letting a secret out early is asked again told which secret to keep
+      back (`keep_back=<id>`, `PERSONA reveal_kept_back`); the notice is for three failed asks.
+    - The plot writer is asked three times in all, each ask told every refusal so far (`PERSONA
+      story_plot_retried attempt= why=`), and its instruction says ids never name a hidden part.
+    - A place whose plate cannot be made still plays, on the host's opening hall
+      (`narrative::OPENING_BACKDROP`, `persona story stand-in`, `PERSONA story_plate_missing
+      place= cause= stand_in=`), with who is there kept by the host; the plate is tried again on
+      the frame schedule and goes up when it comes. A story that cannot be made ready tells the
+      host seat so (`SCENARIO start_failed cause=story_not_ready`).
+    - At the close the turn chip and the party's cards come down with the story's mark
+      (`PERSONA story_closed .. turn_cue_cleared= party_cleared=`).
+    - The intent judge is told what each person there is and how they look, so a line that
+      addresses someone by what they are finds them.
+    - At a seated table a said line sees nothing: a piece is seen by a look or a deed, and a
+      said line only works out pieces already seen (held in code, whatever the judge answers).
+    - The epilogue answers the hook's question part by part (who did it, the accused, the one
+      behind it, the thing at stake), from the plot's truth and what was found; a part play did
+      not establish is told as unproven, and someone there whose office is to judge rules.
+    - The ending goes up on the TV after the epilogue (`persona story ending`: the chapter
+      title card with "The End", the story's title and what the party found, the epilogue in
+      the dungeon master's box), is held for its reading time (`PERSONA story_ending
+      shown_ms=`) and comes down before the lobby. The phones get the same closing on Story.
+    - Someone of the story who agrees to come along is with the party at the next place (the
+      company judge at each set-off, `PERSONA story_companion id= from= to= joined=|left=`):
+      counted present, listed to talk to and offered to the plate; the plot's own presence
+      still holds, and a companion leaves when the judge reads that they stay behind.
+    - A place before the last plays its danger once, as it first gives what it has (a scene's
+      `danger` in the story; `persona story next` answers `danger=true` on a player's own move,
+      `PERSONA story_danger place= to= way_on=open`): the dungeon master tells it (`persona
+      story narrate <place> danger`), that seat is asked what it does about it, an act is told
+      as a stand, and the way on stays offered throughout.
   - Logs: `SCENARIO started .. adventure=free_roam|story beats=<file>`, `SCENARIO story places=
     characters= players= beats=`, the host's `PERSONA story_next`, `story_phase at=place|way` and
     `story_present` lines, and in the day's play log `[story NN] place=|stage= .. reached at_ms=
     after_s=`. Host log lines carry ids and counts, never story text.
   - Not yet: a way whose plate is not ready when the party sets off shows the plate of the place
-    left for the whole way; nobody of the story travels with the party, and someone who set off
-    with it is not at the next place unless the presence asked before play put them there; a
-    deed done to someone with no words gets no answer from them until the storyteller's next
-    move; a table with pictures off cannot play a story (who is there is read from the plate's
-    scan); a middle place's danger is never played as an event (it is told to the storyteller
-    as colour and hidden from the narrator); an answering line is not held to what its speaker
-    could know, as a storyteller's goal is; a story has no onward hook for its epilogue to
-    give; there is no ending card on the TV (the host goes back to the lobby when the day
-    ends); personas written for a story before the record existed still count as the world's
-    people. Tests owed are listed under DEV-12.
+    left for the whole way; a companion is painted into a place's plate only when that plate is
+    still to be made at the arrival, and is not shown on the way; a deed done to someone with
+    no words gets no answer from them until the storyteller's next move; a table with pictures
+    off cannot play a story (who is there is read from the plate's scan); a
+    middle place's danger is put once and does not press on after the ask; a person who holds a
+    piece cannot show it (only a hero's look or deed sees one); an answering line is not held
+    to what its speaker could know, as a storyteller's goal is; a story has no onward hook for
+    its epilogue to give; personas written for a story before the record existed still count as
+    the world's people. Tests owed are listed under DEV-12.
 - At launch the host's media library is the single resource choke point for generated media; the
   style guide's `Hub` (in `df-rpc-bridge`) takes over when the game moves to the RPC bridge (#1955) (5).
 - A placed but idle table charges nothing; only paid work (text, pictures, voice, music) spends credit

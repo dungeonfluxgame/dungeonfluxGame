@@ -380,8 +380,17 @@ pub(super) async fn start_spinner(port: u16) -> Result<Option<SceneTitle>, DevEr
     Ok(before)
 }
 
-/// Puts `before` back as the scene's title, or takes the title away when there was none.
+/// Puts `before` back as the scene's title, or takes the title away when there was none. Only
+/// the spinner is replaced: a title changed while the picture was made is the newer word and
+/// stays (live run 6: the story closed and took the turn cue down under the spinner, and the
+/// cue was put back after the ending).
 pub(super) async fn put_title_back(port: u16, before: Option<SceneTitle>) -> Result<(), DevError> {
+    let spinning = current_title(port)
+        .await?
+        .is_some_and(|title| title.text == UPDATING_TITLE);
+    if !spinning {
+        return Ok(());
+    }
     let put_back = before.map_or_else(title_removed, |title| {
         title_change(&title.text, title.glyph)
     });

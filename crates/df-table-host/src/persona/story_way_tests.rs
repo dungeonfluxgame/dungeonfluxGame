@@ -331,6 +331,7 @@ fn story_with_ways() -> Story {
         revealable: None,
         findings: Findings::default(),
         phase: None,
+        company: Default::default(),
     }
 }
 

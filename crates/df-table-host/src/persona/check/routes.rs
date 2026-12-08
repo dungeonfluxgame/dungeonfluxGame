@@ -1,5 +1,6 @@
-//! The check routes: `POST /dev/persona/check/judge` (the judge's typed answer) and
-//! `POST /dev/persona/check/run` (the judge, the call, the roll, the card and the result).
+//! The check routes: `POST /dev/persona/check/judge` (the judge's typed answer),
+//! `POST /dev/persona/check/run` (the judge, the call, the roll, the card and the result) and
+//! `POST /dev/persona/check/abandon` (a roll its player has not made is given up).
 //!
 //! Each answers a `DevReply` of its value or a typed [`CheckRouteError`] with one
 //! `PERSONA refused verb=check error=<key>` audit line. A run is a paid sequence (model calls and
@@ -17,11 +18,14 @@ use axum::extract::State;
 use axum::response::Response;
 use axum::routing::post;
 
-use super::flow::{RunClock, run_check};
+use super::flow::{RunClock, rolling_seat, run_check};
 use super::judge::judge_check;
 use super::limits::{LINE_BUDGET_MS, MAXIMUM_REMEMBERED_FLOURISHES, ROLL_WATCH_MS};
 use super::pending::PendingRolls;
-use super::request::{CheckJudgeRequest, CheckRouteError, CheckRunRequest, CheckTest};
+use super::request::{
+    CheckAbandonRequest, CheckAbandoned, CheckJudgeRequest, CheckRouteError, CheckRunRequest,
+    CheckTest,
+};
 use crate::adapters::{ActionBook, DfRulesOwner, RecordedDice, RulesCheckKit, SeatRoster};
 use crate::blocking::run_owned;
 use crate::dev_http::{parse_body, reply};
@@ -34,6 +38,8 @@ pub(in crate::persona) mod path {
     pub const PERSONA_CHECK_JUDGE: &str = "/dev/persona/check/judge";
     /// Judges, calls, rolls, shows and reads one check (POST a `CheckRunRequest`).
     pub const PERSONA_CHECK_RUN: &str = "/dev/persona/check/run";
+    /// Gives up the roll waiting for a character's player (POST a `CheckAbandonRequest`).
+    pub const PERSONA_CHECK_ABANDON: &str = "/dev/persona/check/abandon";
 }
 
 /// What the check routes work with: the persona routes (the host, the text surface, the speech
@@ -169,6 +175,23 @@ async fn post_run(State(routes): State<Arc<CheckRoutes>>, bytes: Bytes) -> Respo
     reply(result)
 }
 
+/// Whoever asked for a check gave up on its roll: the roll waiting for the seat that plays the
+/// character is taken off it (the phone's Roll card goes), and the run waiting for it ends
+/// unrolled (`CHECK cleared .. reason=abandoned`). The host never rolls for the player.
+async fn post_abandon(State(routes): State<Arc<CheckRoutes>>, bytes: Bytes) -> Response {
+    let result = match parse_body::<CheckAbandonRequest>(&bytes) {
+        Ok(request) => {
+            let seated = rolling_seat(&routes.persona.app, &request.character).await;
+            Ok(CheckAbandoned {
+                abandoned: seated.is_some_and(|(seat, _)| routes.pending.abandon(seat)),
+            })
+        }
+        Err(error) => Err(CheckRouteError::InvalidBody(error)),
+    };
+    refused(&routes.persona.app, &result);
+    reply(result)
+}
+
 /// The check routes over the persona routes, rolling on `dice`.
 pub(in crate::persona) fn router_over(
     persona: Arc<PersonaRoutes>,
@@ -189,5 +212,6 @@ pub(in crate::persona) fn router_over(
     Router::new()
         .route(path::PERSONA_CHECK_JUDGE, post(post_judge))
         .route(path::PERSONA_CHECK_RUN, post(post_run))
+        .route(path::PERSONA_CHECK_ABANDON, post(post_abandon))
         .with_state(routes)
 }

@@ -36,7 +36,10 @@ use crate::state::AppState;
 use crate::tempo::TempoSignal;
 use crate::tempo::request::ImpulseRequest;
 
-const OPENING_BACKDROP: &str = "tv-lobby-hall.png";
+/// The picture every story opens on before its first plate is up, by its media library name. It
+/// shows nobody, and stands in for a place whose plate cannot be made
+/// (`persona::story_present`).
+pub(crate) const OPENING_BACKDROP: &str = "tv-lobby-hall.png";
 /// Default model for narrative story plotting and intro generation.
 pub const NARRATIVE_PLOT_MODEL: &str = "gpt-6-luna";
 /// Story stinger clip played on `/tv` when transitioning from the lobby into the story.

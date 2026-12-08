@@ -389,6 +389,10 @@ fn cause_words(cause: &str) -> &'static str {
         "no_hero" => "a seat has no hero to play",
         "no_party" => "nobody at the table is ready to play",
         "no_bag" => "a hero's bag could not be made",
+        STORY_NOT_READY => {
+            "the story could not be made ready to play (its party or its people); press Start to \
+             try again"
+        }
         super::story_scenario::NO_STORY => "there is no story to play; pick the adventure again",
         _ => "the table could not prepare the day",
     }
@@ -494,6 +498,12 @@ pub(crate) async fn clear_bindings(app: &AppState) {
 /// The runner's exit status when the hero's setup failed (`roam_prepare_hero`): the day did not
 /// start.
 pub const PREPARE_FAILED_STATUS: i32 = 3;
+
+/// The start cause of a story day whose runner could not make it ready
+/// ([`PREPARE_FAILED_STATUS`]): every seat of the party is told in words (`start_problem`).
+const STORY_NOT_READY: &str = "story_not_ready";
+/// The start cause of a free-roam day whose runner could not make it ready.
+const DAY_NOT_READY: &str = "day_not_ready";
 
 /// What the runner needs of the hero: whose seat and who they are.
 pub(crate) struct HeroLaunch {
@@ -780,9 +790,20 @@ pub(crate) async fn launch(
             seats_text(ending.iter().map(|(seat, _)| *seat))
         ));
         if let Some(scenario) = watcher.seats().scenario() {
+            // A day that did not start says why on every seat of the party, in words.
+            let cause = (end == DayEnd::NotStarted).then(|| match adventure {
+                AdventureMode::Story => STORY_NOT_READY.to_owned(),
+                AdventureMode::FreeRoam => DAY_NOT_READY.to_owned(),
+            });
+            if let Some(cause) = &cause {
+                watcher.record_line_and_echo(format!(
+                    "SCENARIO start_failed cause={cause} seat={first} seats={}",
+                    seats_text(ending.iter().map(|(seat, _)| *seat))
+                ));
+            }
             scenario.set_ended(Some(Ended {
                 end,
-                cause: None,
+                cause,
                 party: ending
                     .iter()
                     .map(|(seat, persona)| (*seat, Some(persona.clone())))

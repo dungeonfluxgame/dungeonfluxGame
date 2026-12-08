@@ -156,3 +156,45 @@ async fn a_line_worded_again_is_read_for_the_secret_it_was_told_to_keep_back() {
     assert_eq!(value.said.line, "That is between me and my purse.");
     assert!(value.said.revealed_secrets.is_empty());
 }
+
+/// Live run 6: a refused answer was asked for again with the same request, three times, and
+/// each time the speaker told the same secret.
+#[tokio::test]
+async fn a_refusal_names_the_secret_and_the_line_asked_again_is_worded_without_it() {
+    let mut early = line_answer("I owe the guild, if you must know.");
+    early["revealed_secrets"] = json!(["old_debt"]);
+    let not_yet = json!({"verdicts": [
+        {"id": "old_debt", "holds": false, "reason": "No ledger was shown."}
+    ]});
+    let host = struck_host(vec![early.clone(), not_yet.clone(), early, not_yet]).await;
+    let DevReply::Rejected { message, .. } = say(&host).await else {
+        panic!("a line still letting the debt out stands");
+    };
+    assert!(message.ends_with("(keep_back=old_debt)"), "{message}");
+
+    // Asked again with what the refusal named: the first wording is told to keep it back, and
+    // is read for it though it reports nothing.
+    let kept = line_answer("That is between me and my purse.");
+    let host = struck_host(vec![kept, json!({"told": []})]).await;
+    let body = json!({"character": CHARACTER, "situation": "The vault.",
+                      "keep_back": ["old_debt", "no_secret_of_theirs"]});
+    let reply: PersonaReply<Spoken> = post_json(host.port, path::PERSONA_SAY, &body)
+        .await
+        .unwrap();
+    let DevReply::Done { value } = reply else {
+        panic!("a wording that keeps the secret back is refused");
+    };
+    assert_eq!(value.said.line, "That is between me and my purse.");
+    assert_eq!(host.calls(), 2);
+    let why = host.facts_of(0)["now"]["retry_reason"].clone();
+    let why = why.as_str().unwrap();
+    assert!(
+        why.contains("old_debt") && why.contains("keep it back"),
+        "{why}"
+    );
+    assert!(!why.contains("no_secret_of_theirs"), "{why}");
+    assert_eq!(host.facts_of(1)["secrets"][0]["id"], "old_debt");
+    let lines = host.persona_lines();
+    let kept_back = format!("PERSONA reveal_kept_back id={CHARACTER} secrets=1");
+    assert!(lines.contains(&kept_back), "{lines:?}");
+}

@@ -52,6 +52,7 @@ pub(crate) use super::judge_route::{JudgeRouteError, ask_request, judge_route};
 use super::request::{GenerateRequest, Generation, GuideRequest, Guided, PersonaReply};
 use super::routes::path as persona_path;
 use super::story_clues::{Findings, Stretch};
+use super::story_present::{Company, beyond_the_picture};
 use super::story_way::{PlayPhase, StoryWay, parse_ways, phase_shown, ways_schema, ways_shown};
 use crate::blocking::run_owned;
 use crate::dev::DevError;
@@ -96,6 +97,10 @@ const PARTS: [&str; 12] = [
     "schemer",
     "informant",
 ];
+
+/// How many times the plot writer is asked for a plot before the plot fails: a refused answer is
+/// asked again with why.
+const PLOT_ASKS: usize = 3;
 
 /// The parts nobody's id may carry: an id is shown to whoever learns the name (a `bought_guard`
 /// tells everyone who knows him that he was bought).
@@ -196,7 +201,9 @@ const STORY_INSTRUCTION: &str = concat!(
     "in cast takes a part, under their own id; add the new characters the premise needs, each ",
     "with a new id of lowercase letters, digits and '_' that carries no name and no part they ",
     "hide (by their public place: town_guard_captain, harbour_merchant; never hired_killer or ",
-    "traitor, since an id is shown to whoever learns their name) and is none of the ids of ",
+    "traitor, since an id is shown to whoever learns their name: no word of a new id, between ",
+    "its '_', is one of hidden_parts in the facts, the parts a character hides) and is none of ",
+    "the ids of ",
     "others or taken_ids (ids already in use), and ",
     "a name of ",
     "their own used the same way everywhere. Every character has a look: one sentence of how ",
@@ -475,6 +482,10 @@ pub struct Story {
     /// Where play is (`story_way`): at a place or on the way; none until play has begun.
     #[serde(default)]
     pub phase: Option<PlayPhase>,
+    /// Who is with the party beyond what the shown picture holds (`story_present`): who agreed
+    /// to go on with it, and everyone at a place played on a stand-in picture.
+    #[serde(default)]
+    pub company: Company,
 }
 
 /// The reveal judge's reading of a place after its strike (`story_next`): kept with the findings
@@ -1231,6 +1242,7 @@ pub(super) fn parse_story(
         revealable: None,
         findings: Findings::default(),
         phase: None,
+        company: Company::default(),
     };
     Ok(story)
 }
@@ -1422,7 +1434,7 @@ async fn plot(routes: &StoryRoutes, request: &StoryRequest) -> Result<Story, Sto
         "scenes": request.scenes,
         "others": others,
         "taken_ids": taken.iter().filter(|id| !offered.contains(id)).collect::<Vec<_>>(),
-        "parts": PARTS, "players_at_table": request.seated,
+        "parts": PARTS, "hidden_parts": HIDDEN_PARTS, "players_at_table": request.seated,
         "world": crate::world::context_for(&routes.app, &[])?.facts,
     });
     let started = Instant::now();
@@ -1447,17 +1459,22 @@ async fn plot(routes: &StoryRoutes, request: &StoryRequest) -> Result<Story, Sto
             _ => Ok(story),
         }
     };
-    // A refused answer is asked once more with why it was refused, as a backfill is.
-    let story = match ask_once(&route, &question, facts.clone(), read).await? {
-        Ok(story) => story,
-        Err(cause) => {
-            routes
-                .app
-                .record_line("PERSONA story_plot_retried".to_owned());
-            facts["previous_refusal"] = json!(cause.to_string());
-            ask_once(&route, &question, facts, read)
-                .await?
-                .map_err(bad)?
+    // A refused answer is asked again with every reason so far, [`PLOT_ASKS`] asks in all (live
+    // run 6: the one retry was logged without its reason, and a custom premise failed twice on
+    // an id that named a hidden part).
+    let mut refusals: Vec<String> = Vec::new();
+    let story = loop {
+        match ask_once(&route, &question, facts.clone(), read).await? {
+            Ok(story) => break story,
+            Err(cause) if refusals.len() + 1 < PLOT_ASKS => {
+                refusals.push(cause.to_string());
+                routes.app.record_line(format!(
+                    "PERSONA story_plot_retried attempt={} why=\"{cause}\"",
+                    refusals.len()
+                ));
+                facts["previous_refusal"] = json!(refusals.join("; "));
+            }
+            Err(cause) => return Err(bad(cause)),
         }
     };
     let _writing = routes.story_write.lock().await;
@@ -1842,7 +1859,9 @@ pub(super) struct AuthorView {
     pub(super) names: Vec<String>,
 }
 
-/// The [`AuthorView`] of the stored story, with `present_ids` (the shown picture's ids) there.
+/// The [`AuthorView`] of the stored story, with `present_ids` (the shown picture's ids) there,
+/// and with them whoever is with the party beyond the picture ([`beyond_the_picture`]: its
+/// companions, and everyone at a place played on a stand-in picture).
 pub(super) async fn author_view(
     routes: &StoryRoutes,
     present_ids: &[String],
@@ -1883,10 +1902,13 @@ pub(super) async fn author_view(
     asked.findings = Findings::default();
     // What is revealable is given as its own fact where it is asked about (`story_next`).
     asked.revealable = None;
+    // Who is with the party is the host's record under ids: no question is told it whole.
+    asked.company = Company::default();
+    let beyond = beyond_the_picture(&stored);
     let present = stored
         .characters
         .iter()
-        .filter(|character| present_ids.contains(&character.id))
+        .filter(|character| present_ids.contains(&character.id) || beyond.contains(&character.id))
         .map(|character| handles.shown(&character.id))
         .collect();
     let names = stored
@@ -2060,8 +2082,8 @@ async fn post_story(State(routes): State<Arc<StoryRoutes>>, bytes: Bytes) -> Res
 }
 
 /// `story` with a run's play state cleared: what was found, the narrator's lines, where the
-/// danger struck, what it made revealable and where play is. The plot, its ways and the
-/// reference sheets stay.
+/// danger struck, what it made revealable, where play is and who is with the party. The plot,
+/// its ways and the reference sheets stay.
 pub(super) fn without_play(story: Story) -> Story {
     Story {
         narration: Vec::new(),
@@ -2070,6 +2092,7 @@ pub(super) fn without_play(story: Story) -> Story {
         revealable: None,
         findings: Findings::default(),
         phase: None,
+        company: Company::default(),
         ..story
     }
 }
@@ -2255,6 +2278,14 @@ pub(crate) fn router_with(app: Arc<AppState>, text: Arc<TextRuntime>) -> Router 
             super::story_present::PERSONA_STORY_PRESENT,
             post(super::story_present::post_present),
         )
+        .route(
+            super::story_present::PERSONA_STORY_STAND_IN,
+            post(super::story_present::post_stand_in),
+        )
+        .route(
+            super::story_mark::PERSONA_STORY_ENDING,
+            post(super::story_mark::post_ending),
+        )
         .with_state(Arc::new(StoryRoutes {
             app,
             text,
@@ -2407,7 +2438,11 @@ fn shown(story: &Story) -> String {
 pub(super) async fn apply_story(port: u16, model: Option<String>) -> Result<String, DevError> {
     let reply: StoryReply = get_json(port, PERSONA_STORY).await?;
     let story = reply_value(reply)?;
-    let (picture, in_scene) = scene_cast(port).await?;
+    // Who is with the party beyond the picture is in the scene too: a place played on a
+    // stand-in picture shows nobody, and its people still get their part.
+    let (picture, painted) = picture_cast(port).await?;
+    let mut in_scene = painted.clone();
+    in_scene.extend(beyond_the_picture(&story));
     let mut text = vec![format!("story: {}", story.title)];
     for character in &story.characters {
         if !in_scene.contains(&character.id) {
@@ -2451,16 +2486,22 @@ pub(super) async fn apply_story(port: u16, model: Option<String>) -> Result<Stri
             };
             // The picture names them as their persona does, so their tag and bubble show it: the
             // scan named their region before they had a persona (the guards showed their ids).
-            let label = LabelRequest {
-                picture: picture.clone(),
-                region: character.id.clone(),
-                label: Some(character.id.clone()),
-                display_name: Some(persona.display_name.clone()),
-            };
-            let labelled: LocateReply<StoredLayout> =
-                post_json(port, crate::locate::routes::path::LOCATE_LABEL, &label).await?;
-            reply_value(labelled)?;
-            format!("{written}; shown as {} in {picture}", persona.display_name)
+            // Someone the picture does not hold has no region to name.
+            match picture.as_ref().filter(|_| painted.contains(&character.id)) {
+                Some(picture) => {
+                    let label = LabelRequest {
+                        picture: picture.clone(),
+                        region: character.id.clone(),
+                        label: Some(character.id.clone()),
+                        display_name: Some(persona.display_name.clone()),
+                    };
+                    let labelled: LocateReply<StoredLayout> =
+                        post_json(port, crate::locate::routes::path::LOCATE_LABEL, &label).await?;
+                    reply_value(labelled)?;
+                    format!("{written}; shown as {} in {picture}", persona.display_name)
+                }
+                None => format!("{written}; not in the shown picture"),
+            }
         } else {
             give_guidance(port, &story.title, &character.id, guidance, &model).await?
         };
@@ -2521,4 +2562,39 @@ pub(super) async fn scene_cast(port: u16) -> Result<(String, Vec<String>), DevEr
     let cast = reply_value(listed)?;
     let ids = cast.members.into_iter().map(|member| member.name).collect();
     Ok((cast.picture, ids))
+}
+
+/// Who the shown picture holds, for `persona story next`, `persona story phase` and `persona
+/// story apply`: the picture and the ids of its named characters, and no picture and nobody
+/// when it has no scan to name anyone (a place played on a stand-in picture: the host adds who
+/// is there, `author_view`). Any other failure is the command's.
+pub(super) async fn picture_cast(port: u16) -> Result<(Option<String>, Vec<String>), DevError> {
+    use crate::cast::request::{CastError, CastList, CastReply};
+    use crate::shown_scene::ShownSceneError;
+    let listed: CastReply<CastList> = get_json(port, crate::cast::routes::path::CAST).await?;
+    if let DevReply::Rejected {
+        error:
+            CastError::Shown {
+                cause: ShownSceneError::NoLayout { .. } | ShownSceneError::NoBackdrop,
+            },
+        ..
+    } = &listed
+    {
+        return Ok((None, Vec::new()));
+    }
+    let cast = reply_value(listed)?;
+    let ids = cast.members.into_iter().map(|member| member.name).collect();
+    Ok((Some(cast.picture), ids))
+}
+
+/// Who is present where the stored story's play is though the shown picture may not hold them
+/// (`story_present::beyond_the_picture`: the party's companions, and everyone at a place played
+/// on a stand-in picture), by id. Nobody when no story is stored or it cannot be read.
+pub(crate) async fn present_beyond_picture(app: &AppState) -> Vec<String> {
+    let path = story_path(app);
+    let read = move || read_story(&path).map_err(|_| ());
+    crate::blocking::run_blocking(read, ())
+        .await
+        .map(|story| beyond_the_picture(&story))
+        .unwrap_or_default()
 }

@@ -688,6 +688,70 @@ async fn a_players_hero_persona_is_not_offered_to_the_storyteller_as_townsfolk()
     assert_eq!(host.facts_of(0)["taken_ids"], json!(["hero-3"]));
 }
 
+/// Live run 6: a custom premise was refused twice for a new id that named a hidden part
+/// (`blue_schemer`); the one retry was logged with no reason, and the plot failed.
+#[tokio::test]
+async fn a_refused_plot_is_asked_three_times_in_all_each_told_every_refusal_so_far() {
+    let mut hidden = answer();
+    hidden["characters"][1]["id"] = json!("dock_schemer");
+    hidden["culprit"] = json!("dock_schemer");
+    hidden["characters"][1]["secrets"][0]["known_by"] = json!(["dock_schemer"]);
+    hidden["evidence"][0]["planted_by"] = json!("dock_schemer");
+    let mut unread = answer();
+    unread["title"] = json!(7);
+    let host = scripted_host(vec![hidden, unread, answer()]).await;
+    host.running.write_asset("persona/story.json", "{}");
+    let warrior: df_content::persona::Persona = serde_json::from_value(json!({
+        "schema": 1, "id": "warrior", "display_name": "Kael", "job": "A sword for hire"
+    }))
+    .unwrap();
+    write_persona(&host.directory(), &warrior).unwrap();
+    let request = StoryRequest {
+        premise: "The town seal is stolen from the counting house.".to_owned(),
+        cast: vec!["warrior".to_owned()],
+        scenes: scenes(),
+        seated: false,
+        model: None,
+    };
+
+    plot_story(host.port, request)
+        .await
+        .expect("the third answer stands");
+
+    assert_eq!(host.calls(), 3);
+    assert_eq!(
+        host.facts_of(0)["hidden_parts"],
+        json!(["framer", "accomplice", "lure", "schemer", "informant"])
+    );
+    assert!(host.instructions_of(0).contains("hidden_parts"));
+    let first = host.facts_of(1)["previous_refusal"].clone();
+    assert!(
+        first
+            .as_str()
+            .unwrap()
+            .contains("'dock_schemer' names a part"),
+        "{first}"
+    );
+    let both = host.facts_of(2)["previous_refusal"].clone();
+    let both = both.as_str().unwrap();
+    assert!(
+        both.contains("'dock_schemer' names a part") && both.contains("; "),
+        "{both}"
+    );
+    let retried: Vec<String> = host
+        .persona_lines()
+        .into_iter()
+        .filter(|line| line.starts_with("PERSONA story_plot_retried "))
+        .collect();
+    assert_eq!(retried.len(), 2, "{retried:?}");
+    assert!(
+        retried[0].starts_with("PERSONA story_plot_retried attempt=1 why=\"")
+            && retried[0].contains("'dock_schemer' names a part"),
+        "{retried:?}"
+    );
+    assert!(retried[1].starts_with("PERSONA story_plot_retried attempt=2 why=\""));
+}
+
 /// Live run 4b: a rolled plot was cast with the reeve, the captain, the judge and the factor
 /// written for the sampler story.
 #[test]

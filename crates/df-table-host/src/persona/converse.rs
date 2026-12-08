@@ -448,6 +448,7 @@ pub async fn converse(port: u16, request: ConverseRequest) -> Result<String, Dev
             strike: false,
             text: None,
             expect: None,
+            keep_back: Vec::new(),
         };
         let spoken = match say_once(port, &say).await {
             Ok(spoken) => spoken,

@@ -30,6 +30,7 @@ fn words(text: &str) -> Vec<String> {
 fn args(command: CheckCommand) -> super::cli::CheckArgs {
     match command {
         CheckCommand::Judge(args) | CheckCommand::Run { args, .. } => args,
+        CheckCommand::Abandon { character } => panic!("abandon {character} has no options"),
     }
 }
 
@@ -42,6 +43,17 @@ fn the_check_verbs_are_part_of_the_persona_grammar() {
             CheckCommand::Judge(_)
         )))
     ));
+    let abandon = words("persona check abandon hero-4");
+    assert_eq!(
+        parse(&abandon).ok(),
+        Some(Command::Persona(PersonaCommand::Check(
+            CheckCommand::Abandon {
+                character: "hero-4".to_owned()
+            }
+        )))
+    );
+    // Giving a roll up takes the character and nothing else.
+    assert!(parse(&words("persona check abandon hero-4 speak=true")).is_err());
 }
 
 #[test]

@@ -608,6 +608,7 @@ pub(super) async fn consider(
         declare: false,
         given: None,
         expect: None,
+        keep_back: &request.keep_back,
     };
     if request.coverage {
         let filled = fill_gaps(app, route, scene, persona, request, at_ms).await;

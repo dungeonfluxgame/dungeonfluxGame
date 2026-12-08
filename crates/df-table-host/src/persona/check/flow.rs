@@ -347,7 +347,7 @@ async fn read_and_hold<P: Pacer>(
 
 /// The seat that plays `character`, when a seat does: its player rolls the dice. A seat book that
 /// cannot be read is recorded and the host rolls.
-async fn rolling_seat(app: &AppState, character: &str) -> Option<(u64, u64)> {
+pub(super) async fn rolling_seat(app: &AppState, character: &str) -> Option<(u64, u64)> {
     match crate::persona::hero_look::seated_hero(app, character).await {
         Ok(seated) => seated.map(|(seat, hero)| (seat, hero.id)),
         Err(error) => {

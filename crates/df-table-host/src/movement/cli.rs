@@ -429,6 +429,7 @@ async fn speak(
         strike: false,
         text,
         expect: None,
+        keep_back: Vec::new(),
     };
     let reply: PersonaReply<Spoken> = post_json(port, persona_path::PERSONA_SAY, &request).await?;
     let spoken = dev_client::reply_value(reply)?;

@@ -10,7 +10,7 @@ use super::story::{
 };
 use super::story_clues::{Finding, Findings};
 use super::story_narrate::{
-    Moment, NarrateRequest, Told, closing_facts, known_and_hidden, read_narration,
+    Moment, NarrateRequest, Told, closing_facts, known_and_hidden, proof_complete, read_narration,
 };
 use super::story_way::{PlayPhase, StoryWay, WayStage};
 
@@ -125,6 +125,7 @@ fn story() -> Story {
         revealable: None,
         findings: Findings::default(),
         phase: None,
+        company: Default::default(),
     }
 }
 
@@ -133,6 +134,7 @@ fn request() -> NarrateRequest {
         place: "vault".to_owned(),
         moment: Moment::Found,
         recent: vec!["warrior: Look at this.".to_owned()],
+        clues: Vec::new(),
         told: super::story_narrate::Told::default(),
         model: None,
     }
@@ -158,6 +160,36 @@ fn found(mut story: Story, seen: &[&str], worked_out: &[&str]) -> Story {
 
 fn has(value: &Value, text: &str) -> bool {
     value.to_string().contains(text)
+}
+
+/// Live run 6: the purse was seen, then worked out, and both times the narrator told the clapper
+/// found two moves before, and what had not been worked out yet.
+#[test]
+fn a_finding_is_told_the_pieces_this_move_found_and_no_other() {
+    let story = found(story(), &["record", "seal"], &["seal"]);
+    let known = |request: &NarrateRequest| known_and_hidden(&story, request).0["known"].clone();
+    // Nothing named: as before, the narrator has only everything found so far.
+    assert_eq!(known(&request())["just_now"], Value::Null);
+    let seen_now = NarrateRequest {
+        clues: vec!["record".to_owned()],
+        ..request()
+    };
+    assert_eq!(
+        known(&seen_now)["just_now"],
+        json!([{"name": "the record", "what_a_look_showed": "how the record looks",
+                "what_it_means": null}])
+    );
+    let worked_now = NarrateRequest {
+        moment: Moment::WorkedOut,
+        clues: vec!["seal".to_owned()],
+        ..request()
+    };
+    assert_eq!(
+        known(&worked_now)["just_now"],
+        json!([{"name": "a cracked wax disc", "what_a_look_showed": "how the seal looks",
+                "what_it_means": "what the seal gives away"}])
+    );
+    assert_eq!(known(&worked_now)["found"].as_array().unwrap().len(), 2);
 }
 
 /// Live run 4: the arrival line at the first place said the hook again, nearly word for word,
@@ -208,7 +240,7 @@ fn a_stand_and_an_epilogue_are_told_the_danger_and_the_truth_for_the_narrator_al
         },
         ..request()
     };
-    let told = closing_facts(&story, &vault, &stand);
+    let told = closing_facts(&story, &vault, &stand, &[]);
     assert_eq!(told["danger"], "what lurks in the vault");
     assert_eq!(
         told["stand"],
@@ -226,12 +258,32 @@ fn a_stand_and_an_epilogue_are_told_the_danger_and_the_truth_for_the_narrator_al
         moment: Moment::Epilogue,
         ..request()
     };
-    let told = closing_facts(&story, &vault, &epilogue);
+    let keeper_here = [story.characters[0].id.clone()];
+    let told = closing_facts(&story, &vault, &epilogue, &keeper_here);
     assert_eq!(told["danger_struck"], false);
     assert_eq!(
         told["people"],
-        json!([{"who": "keeper of the vault", "part": "witness"}]),
-        "the people of the story by their office, never by name"
+        json!([{"who": "keeper of the vault", "part": "witness", "here": true}]),
+        "the people of the story by their office, never by name, and whether they are there"
+    );
+    // Follow-up 12: the closing answers the hook's question from what play established.
+    assert_eq!(told["closing"]["question"], story.hook);
+    let pieces = story.evidence.len();
+    assert_eq!(
+        told["closing"]["proof"],
+        json!({"pieces": pieces, "found": 0, "worked_out": 0, "complete": false})
+    );
+    let ids: Vec<String> = story
+        .evidence
+        .iter()
+        .map(|piece| piece.id.clone())
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let proven = found(story.clone(), &ids, &ids);
+    assert!(proof_complete(&proven) && !proof_complete(&story));
+    assert_eq!(
+        closing_facts(&proven, &vault, &epilogue, &[])["closing"]["proof"],
+        json!({"pieces": pieces, "found": pieces, "worked_out": pieces, "complete": true})
     );
     assert!(!has(&told["people"], "Oda Venn"), "{told}");
     assert_eq!(told["storyteller_only"]["truth"], "the truth of it");
@@ -240,6 +292,16 @@ fn a_stand_and_an_epilogue_are_told_the_danger_and_the_truth_for_the_narrator_al
         "the motive of it"
     );
     assert!(Moment::Stand.closes() && Moment::Epilogue.closes());
+    // Follow-up 20: a middle place's danger coming upon the party is told from the danger alone.
+    let danger = NarrateRequest {
+        moment: Moment::Danger,
+        ..request()
+    };
+    assert_eq!(
+        closing_facts(&story, &vault, &danger, &[]),
+        json!({"danger": "what lurks in the vault"})
+    );
+    assert!(Moment::Danger.always_told() && !Moment::Danger.closes());
     assert!(!Moment::Stand.of_the_world() && !Moment::Found.closes());
 
     // Once the danger has struck at the place the party has met it: it is known there, and
@@ -256,7 +318,7 @@ fn a_stand_and_an_epilogue_are_told_the_danger_and_the_truth_for_the_narrator_al
     };
     assert_eq!(known(&story, &elsewhere), Value::Null);
     assert_eq!(
-        closing_facts(&story, &vault, &epilogue)["danger_struck"],
+        closing_facts(&story, &vault, &epilogue, &[])["danger_struck"],
         true
     );
 }
@@ -579,4 +641,38 @@ fn what_the_hero_carries_is_told_in_pounds() {
     // Host 45: "how much does my pack weigh" was answered with no measure though the bag has one.
     assert!((super::story_narrate::pounds(62_560) - 62.56).abs() < 1e-9);
     assert!((super::story_narrate::pounds(150_000) - 150.0).abs() < 1e-9);
+}
+
+/// Follow-up 8: the story ended with no ending on the TV. The ending card carries the story's
+/// title and what the party found, by name and by count, never what a piece means.
+#[test]
+fn the_ending_card_names_what_was_found_and_counts_what_was_worked_out() {
+    use super::story_mark::{ending_card, found_words};
+    let story = story();
+    assert_eq!(found_words(&story), "You found none of the story's proof.");
+    let one = found(story.clone(), &["record"], &[]);
+    assert_eq!(
+        found_words(&one),
+        "You found the record. You did not work out what they mean."
+    );
+    let some = found(story.clone(), &["record", "seal", "ledger"], &["seal"]);
+    assert_eq!(
+        found_words(&some),
+        "You found the record, a cracked wax disc and the ledger. You worked out 1 of 3."
+    );
+    let all = found(story.clone(), &["record", "seal"], &["record", "seal"]);
+    let words = found_words(&all);
+    assert_eq!(
+        words,
+        "You found the record and a cracked wax disc. You worked out all of it."
+    );
+    assert!(
+        !has(&json!(words), "gives away"),
+        "no piece's meaning: {words}"
+    );
+    let card = ending_card(&all);
+    assert_eq!(
+        (card.kicker.as_deref(), card.title.as_deref(), card.text),
+        (Some("The End"), Some("The Seal"), Some(words))
+    );
 }

@@ -256,9 +256,12 @@ pub(crate) async fn listener_ids(state: &Arc<AppState>) -> Vec<String> {
     ids
 }
 
-/// The people of the shown scene, by id; none when the scene has no scanned backdrop.
+/// The people of the shown scene, by id: those its scanned backdrop names (none when it has no
+/// scan) and, while a story is played, whoever of it is with the party though the picture does
+/// not hold them (its companions, and everyone at a place played on a stand-in picture:
+/// `persona::story::present_beyond_picture`).
 async fn scene_ids(state: &AppState) -> Vec<String> {
-    match crate::shown_scene::shown_cast(state).await {
+    let mut ids: Vec<String> = match crate::shown_scene::shown_cast(state).await {
         Ok(shown) => shown
             .layout
             .names()
@@ -266,7 +269,15 @@ async fn scene_ids(state: &AppState) -> Vec<String> {
             .map(str::to_owned)
             .collect(),
         Err(_) => Vec::new(),
+    };
+    if crate::seat::adventure::is_story(state) {
+        for id in crate::persona::story::present_beyond_picture(state).await {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
     }
+    ids
 }
 
 /// Everything `hero` keeps of the Notebook's kinds, newest first; and, when the party is in the

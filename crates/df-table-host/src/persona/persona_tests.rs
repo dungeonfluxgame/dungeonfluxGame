@@ -166,7 +166,8 @@ fn the_persona_grammar_reads_every_verb() {
             intent: None,
             strike: false,
             text: None,
-            expect: None
+            expect: None,
+            keep_back: Vec::new(),
         }
     );
     assert_eq!(
@@ -181,7 +182,8 @@ fn the_persona_grammar_reads_every_verb() {
             intent: None,
             strike: false,
             text: None,
-            expect: None
+            expect: None,
+            keep_back: Vec::new(),
         }
     );
     let PersonaCommand::Say { expect, .. } =
@@ -1133,6 +1135,7 @@ fn the_debug_of_a_request_that_carries_a_question_or_a_situation_never_prints_it
         strike: false,
         text: None,
         expect: None,
+        keep_back: Vec::new(),
     };
     let coverage = super::request::CoverageRequest {
         character: "innkeeper".to_owned(),
@@ -1222,11 +1225,12 @@ fn the_story_and_addressee_verbs_read_their_scene_and_reply() {
         "arrived is a count of lines"
     );
     assert_eq!(
-        command("persona story narrate recent=warrior:_Look model=m vault worked_out"),
+        command("persona story narrate recent=warrior:_Look clue=seal model=m vault worked_out"),
         PersonaCommand::StoryNarrate {
             place: "vault".to_owned(),
             moment: super::story_narrate::Moment::WorkedOut,
             recent: vec!["warrior:_Look".to_owned()],
+            clues: vec!["seal".to_owned()],
             told: super::story_narrate::Told::default(),
             model: Some("m".to_owned()),
         }
@@ -1237,6 +1241,7 @@ fn the_story_and_addressee_verbs_read_their_scene_and_reply() {
             place: "roam-00".to_owned(),
             moment: super::story_narrate::Moment::Look,
             recent: Vec::new(),
+            clues: Vec::new(),
             told: super::story_narrate::Told {
                 hero: Some("hero-11".to_owned()),
                 deed: Some("I_look_back".to_owned()),

@@ -171,6 +171,35 @@ async fn a_seat_that_leaves_withdraws_its_roll_and_nobody_rolls_in_its_place() {
     assert_eq!(routes.pending.of(2), None, "the roll no longer waits");
 }
 
+/// Live run 6: the runner gave up on a roll after half an hour, the check stayed on the phone,
+/// and a tap two moves later rolled it for no deed.
+#[tokio::test]
+async fn a_roll_given_up_is_taken_off_the_seat_and_nobody_rolls_it() {
+    let table = table(answers()).await;
+    seat_the_warrior(&table).await;
+    let routes = routes_over(&table, dice_showing(&[14]));
+    let run = run_while(&table, &routes, || async {
+        assert!(!routes.pending.abandon(1), "no roll waits for seat 1");
+        assert!(routes.pending.abandon(2));
+    })
+    .await;
+    let Err(refused) = run else {
+        panic!("a check given up was rolled");
+    };
+    assert!(refused.to_string().contains("nobody rolls"), "{refused}");
+    let cleared = table.lines_starting_with("CHECK cleared seat=2 roll_id=");
+    assert_eq!(cleared.len(), 1, "{cleared:?}");
+    assert!(cleared[0].contains(" reason=abandoned waited_ms="));
+    assert!(table.lines_starting_with("CHECK rolled").is_empty());
+    assert_eq!(routes.pending.of(2), None, "the phone's roll card is gone");
+    assert_eq!(
+        routes.pending.answer(2, "any"),
+        Err(PendingRollError::NoPendingRoll { seat: 2 }),
+        "a late tap rolls nothing"
+    );
+    assert!(!routes.pending.abandon(2), "nothing waits any more");
+}
+
 #[tokio::test]
 async fn a_character_no_seat_plays_is_rolled_at_once() {
     let table = table(answers()).await;

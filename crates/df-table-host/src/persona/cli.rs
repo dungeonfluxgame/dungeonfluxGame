@@ -73,7 +73,8 @@ pub const PERSONA_USAGE: &str = concat!(
     "[unplaced=true|false] [model=<name>] <guidance options> [hint <text...>] | ",
     "persona say <character> [model=<name>] [speak=true|false] [recent=<text>]... ",
     "[from=<id>] [intent=<text>] [strike=true|false] [text=<the line, spoken as written>] ",
-    "[expect=inventory|attempt|said_inventory] <situation...> | ",
+    "[expect=inventory|attempt|said_inventory] ",
+    "[keep_back=<secret id an earlier line was refused for>]... <situation...> | ",
     "persona check judge|run <character> [sheet=<file>] [stations=<file>] [station=<id>] ",
     "[action=<line>] [moment=player|narrator] [place=<words>] [sight=<words>]... ",
     "[checked=<kind>[:<ability>[:<skill>]]]... [intent=<kind>[:<ability>[:<skill>]]] ",
@@ -93,6 +94,8 @@ pub const PERSONA_USAGE: &str = concat!(
     "persona story apply [model=<name>] | persona story moves [model=<name>] <scene> | ",
     "persona story beats <scene> | persona story ways [model=<name>] | ",
     "persona story present [model=<name>] | ",
+    "persona story stand-in <place> cause=<key> present=<id>,<id>... | persona story company | ",
+    "persona story ending <place> [<the closing word...>] | ",
     "persona story way-plates party=<id>,<id>... <how the party looks...> | ",
     "persona story next [opening=true] [after=<id>] [unplayed=<goal>] [arrived=<n>] ",
     "[recent=<line>]... ",
@@ -102,12 +105,13 @@ pub const PERSONA_USAGE: &str = concat!(
     "<place> <line...> | ",
     "persona story item [model=<name>] <place> <what is looked at...> | ",
     "persona story item_picture <item> <picture> | ",
-    "persona story narrate [recent=<line>]... [hero=<id> deed=<line> [outcome=<words>] ",
+    "persona story narrate [recent=<line>]... [clue=<evidence id just found>]... ",
+    "[hero=<id> deed=<line> [outcome=<words>] ",
     "[scene=<what the plate shows>] [sees=<what the hero sees on it>]... [way=<a way on>]... ",
     "[reads=true] [hero_look=<words>] [looks_into=<what is looked into>] [impossible=true] ",
     "[stays=true] [stance=<words>] [unanswered=true]] ",
-    "[model=<name>] <place> arrival|found|worked_out|stalled|approach|look|act|answer|stand|",
-    "epilogue | ",
+    "[model=<name>] <place> arrival|found|worked_out|stalled|approach|look|act|answer|danger|",
+    "stand|epilogue | ",
     "persona story phase [arrived=<n>] [set_off=true] [recent=<line>]... [model=<name>] | ",
     "persona narrate [speak=true|false] <text...> | ",
     "persona quest pick [recent=<line>]... [model=<name>] <speaker> <line...> | ",
@@ -125,6 +129,7 @@ pub const PERSONA_USAGE: &str = concat!(
     "persona thoughts <who> [limit=<n>] | ",
     "persona ask <character> [model=<name>] [backfill=true|false|sync] [coverage=true|false] ",
     "[speak=true|false] [situation=<text>] [recent=<text>]... [from=<id>] ",
+    "[keep_back=<secret id an earlier answer was refused for>]... ",
     "<guidance options> <question...> | ",
     "persona coverage <character> [model=<name>] ",
     "<guidance options> <question...> | persona backfill <character> gap=<field>:<topic>... ",
@@ -204,7 +209,8 @@ pub const PERSONA_GENERATE_USAGE: &str = concat!(
 pub const PERSONA_SAY_USAGE: &str = concat!(
     "persona say <character> [model=<name>] [speak=true|false] [recent=<text>]... [from=<id>] ",
     "[intent=<text>] [strike=true|false] [text=<the line, spoken as written>] ",
-    "[expect=inventory|attempt|said_inventory] <situation...>",
+    "[expect=inventory|attempt|said_inventory] ",
+    "[keep_back=<secret id an earlier line was refused for>]... <situation...>",
 );
 /// `persona converse`: the characters of the shown scene talk to each other.
 pub const PERSONA_CONVERSE_USAGE: &str = concat!(
@@ -251,6 +257,8 @@ pub const PERSONA_STORY_USAGE: &str = concat!(
     "persona story apply [model=<name>] | persona story moves [model=<name>] <scene> | ",
     "persona story beats <scene> | persona story ways [model=<name>] | ",
     "persona story present [model=<name>] | ",
+    "persona story stand-in <place> cause=<key> present=<id>,<id>... | persona story company | ",
+    "persona story ending <place> [<the closing word...>] | ",
     "persona story way-plates party=<id>,<id>... <how the party looks...> | ",
     "persona story next [opening=true] [after=<id>] [unplayed=<goal>] [arrived=<n>] ",
     "[recent=<line>]... ",
@@ -260,12 +268,13 @@ pub const PERSONA_STORY_USAGE: &str = concat!(
     "<place> <line...> | ",
     "persona story item [model=<name>] <place> <what is looked at...> | ",
     "persona story item_picture <item> <picture> | ",
-    "persona story narrate [recent=<line>]... [hero=<id> deed=<line> [outcome=<words>] ",
+    "persona story narrate [recent=<line>]... [clue=<evidence id just found>]... ",
+    "[hero=<id> deed=<line> [outcome=<words>] ",
     "[scene=<what the plate shows>] [sees=<what the hero sees on it>]... [way=<a way on>]... ",
     "[reads=true] [hero_look=<words>] [looks_into=<what is looked into>] [impossible=true] ",
     "[stays=true] [stance=<words>] [unanswered=true]] ",
-    "[model=<name>] <place> arrival|found|worked_out|stalled|approach|look|act|answer|stand|",
-    "epilogue | ",
+    "[model=<name>] <place> arrival|found|worked_out|stalled|approach|look|act|answer|danger|",
+    "stand|epilogue | ",
     "persona story phase [arrived=<n>] [set_off=true] [recent=<line>]... [model=<name>]",
 );
 /// `persona quest pick`: which offered quest a line takes up (Jev).
@@ -284,6 +293,7 @@ pub const PERSONA_NARRATE_USAGE: &str = "persona narrate [speak=true|false] <tex
 pub const PERSONA_ASK_USAGE: &str = concat!(
     "persona ask <character> [model=<name>] [backfill=true|false|sync] [coverage=true|false] ",
     "[speak=true|false] [situation=<text>] [recent=<text>]... [from=<id>] ",
+    "[keep_back=<secret id an earlier answer was refused for>]... ",
     "<guidance options> <question...>",
 );
 /// `persona coverage`: whether the persona holds enough to answer.
@@ -365,6 +375,8 @@ pub enum PersonaCommand {
         text: Option<String>,
         /// What the line is expected to do (`expect=inventory`), judged by a call of its own.
         expect: Option<SayExpect>,
+        /// The secrets an earlier line for this was refused for letting out (`keep_back=`).
+        keep_back: Vec<String>,
     },
     /// Have the text service write only the voice, expertise and packs of a stored persona.
     VoiceGenerate {
@@ -490,6 +502,22 @@ pub enum PersonaCommand {
     StoryWays { model: Option<String> },
     /// Ask who of the stored story is at each of its places when the party comes to it.
     StoryPresent { model: Option<String> },
+    /// The plate of a place could not be made: it plays on the stand-in picture.
+    StoryStandIn {
+        place: String,
+        /// Why the plate could not be made: the image backend's cause key.
+        cause: String,
+        /// Who is at the place: persona ids, the party's heroes included.
+        present: Vec<String>,
+    },
+    /// Who goes with the party, and the place played on a stand-in picture.
+    StoryCompany,
+    /// Show the story's ending on the shared screen and hold it until it has been read.
+    StoryEnding {
+        place: String,
+        /// The narrator's closing word, when it gave one.
+        epilogue: Option<String>,
+    },
     /// Make a plate for every stage of the stored story's ways before play, and keep it there.
     StoryWayPlates {
         /// Who goes on the way: persona ids, located and named in each plate.
@@ -513,6 +541,8 @@ pub enum PersonaCommand {
         moment: Moment,
         /// The lines said at the place so far.
         recent: Vec<String>,
+        /// At a finding or a thing worked out: the pieces of evidence just found (ids).
+        clues: Vec<String>,
         /// At a look or an act: the hero, what they did or looked toward, how a check came out
         /// and what the plate shows.
         told: super::story_narrate::Told,
@@ -549,6 +579,8 @@ pub enum PersonaCommand {
         situation: Option<String>,
         recent: Vec<String>,
         asked_by: Option<String>,
+        /// The secrets an earlier answer to this was refused for letting out (`keep_back=`).
+        keep_back: Vec<String>,
         asking: Asking,
     },
     /// Ask whether a persona holds enough to answer a question.
@@ -683,7 +715,15 @@ fn parse_say(words: &[String]) -> Result<PersonaCommand, CommandError> {
     let (given, situation) = take_options(
         rest,
         &[
-            "model", "speak", "recent", "from", "intent", "strike", "text", "expect",
+            "model",
+            "speak",
+            "recent",
+            "from",
+            "intent",
+            "strike",
+            "text",
+            "expect",
+            "keep_back",
         ],
     );
     let (recent, asked_by) = talk_from(&given)?;
@@ -726,7 +766,18 @@ fn parse_say(words: &[String]) -> Result<PersonaCommand, CommandError> {
         strike,
         text,
         expect,
+        keep_back: kept_back(&given),
     })
+}
+
+/// The `keep_back=` options of a `persona say` or `persona ask`: the secrets an earlier line was
+/// refused for letting out.
+fn kept_back(given: &[(&str, &str)]) -> Vec<String> {
+    given
+        .iter()
+        .filter(|(key, _)| *key == "keep_back")
+        .map(|(_, id)| (*id).to_owned())
+        .collect()
 }
 
 fn parse_narrate(words: &[String]) -> Result<PersonaCommand, CommandError> {
@@ -1120,6 +1171,9 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
             "stays",
             "stance",
             "unanswered",
+            "clue",
+            "cause",
+            "present",
         ],
     );
     // A verb takes only its own options: one it does not take is refused, never ignored.
@@ -1228,6 +1282,20 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
         ("present", true) if only(&["model"]) => Ok(PersonaCommand::StoryPresent {
             model: value("model"),
         }),
+        ("stand-in", false)
+            if rest.len() == 1 && only(&["cause", "present"]) && value("cause").is_some() =>
+        {
+            Ok(PersonaCommand::StoryStandIn {
+                place: plain(&rest[0])?,
+                cause: value("cause").unwrap_or_default(),
+                present: ids("present")?,
+            })
+        }
+        ("company", true) if given.is_empty() => Ok(PersonaCommand::StoryCompany),
+        ("ending", false) if given.is_empty() => Ok(PersonaCommand::StoryEnding {
+            place: plain(&rest[0])?,
+            epilogue: (rest.len() > 1).then(|| rest[1..].join(" ")),
+        }),
         ("way-plates", false) if only(&["party"]) && value("party").is_some() => {
             Ok(PersonaCommand::StoryWayPlates {
                 party: ids("party")?,
@@ -1255,6 +1323,7 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
             if rest.len() == 2
                 && only(&[
                     "recent",
+                    "clue",
                     "model",
                     "hero",
                     "deed",
@@ -1278,11 +1347,15 @@ fn parse_story(words: &[String]) -> Result<PersonaCommand, CommandError> {
                     bad_choice(
                         "moment",
                         &rest[1],
-                        "arrival, found, worked_out, stalled, approach, look, act, answer, stand \
-                         or epilogue",
+                        "arrival, found, worked_out, stalled, approach, look, act, answer, danger, \
+                         stand or epilogue",
                     )
                 })?,
                 recent: all("recent"),
+                clues: all("clue")
+                    .iter()
+                    .map(|id| plain(id))
+                    .collect::<Result<_, _>>()?,
                 told: super::story_narrate::Told {
                     hero: value("hero").map(|hero| plain(&hero)).transpose()?,
                     deed: value("deed"),
@@ -1442,6 +1515,7 @@ fn parse_ask(words: &[String]) -> Result<PersonaCommand, CommandError> {
             "situation",
             "recent",
             "from",
+            "keep_back",
         ][..],
         &GUIDANCE_KEYS,
     ]
@@ -1470,6 +1544,7 @@ fn parse_ask(words: &[String]) -> Result<PersonaCommand, CommandError> {
         situation,
         recent,
         asked_by,
+        keep_back: kept_back(&given),
         asking: asking_from(&given)?,
     })
 }
@@ -1785,6 +1860,7 @@ struct AskExtras {
     situation: Option<String>,
     recent: Vec<String>,
     asked_by: Option<String>,
+    keep_back: Vec<String>,
 }
 
 async fn ask_character(
@@ -1806,6 +1882,7 @@ async fn ask_character(
         situation: extras.situation,
         recent: extras.recent,
         asked_by: extras.asked_by,
+        keep_back: extras.keep_back,
     };
     let started = Instant::now();
     let answered: Answered = reply_value(post_json(port, path::PERSONA_ASK, &request).await?)?;
@@ -2013,6 +2090,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
             situation,
             recent,
             asked_by,
+            keep_back,
             asking,
         } => {
             let extras = AskExtras {
@@ -2023,6 +2101,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
                 situation,
                 recent,
                 asked_by,
+                keep_back,
             };
             ask_character(port, character, question, extras, asking).await
         }
@@ -2181,6 +2260,23 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
             let request = super::story_present::PresentRequest { model };
             super::story_present::story_present(port, request).await
         }
+        PersonaCommand::StoryStandIn {
+            place,
+            cause,
+            present,
+        } => {
+            let request = super::story_present::StandInRequest {
+                place,
+                cause,
+                present,
+            };
+            super::story_present::story_stand_in(port, request).await
+        }
+        PersonaCommand::StoryCompany => super::story_present::story_company(port).await,
+        PersonaCommand::StoryEnding { place, epilogue } => {
+            let request = super::story_mark::EndingRequest { place, epilogue };
+            super::story_mark::story_ending(port, request).await
+        }
         PersonaCommand::StoryWayPlates { party, looks } => {
             super::story_way::way_plates(port, &party, &looks).await
         }
@@ -2203,6 +2299,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
             place,
             moment,
             recent,
+            clues,
             told,
             model,
         } => {
@@ -2210,6 +2307,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
                 place,
                 moment,
                 recent,
+                clues,
                 told,
                 model,
             };
@@ -2254,6 +2352,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
             strike,
             text,
             expect,
+            keep_back,
         } => {
             let request = SayRequest {
                 character: character.to_string(),
@@ -2266,6 +2365,7 @@ pub async fn run(port: u16, command: PersonaCommand) -> Result<String, DevError>
                 strike,
                 text,
                 expect,
+                keep_back,
             };
             say(port, request).await
         }

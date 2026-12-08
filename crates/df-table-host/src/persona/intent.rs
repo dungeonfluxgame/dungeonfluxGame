@@ -288,12 +288,19 @@ pub struct SceneThing {
 }
 
 /// Someone on the plate (a person its scan names) or keeping a stall there, by the name the
-/// speaker knows them by, and whether they sell.
+/// speaker knows them by, and whether they sell; with what they are and how they look, so a line
+/// that addresses them by either ("mender", "the tall guard") is read as said to them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScenePerson {
     pub id: String,
     pub name: String,
     pub sells: bool,
+    /// What they are: their trade or office (their persona's job).
+    #[serde(default)]
+    pub what: Option<String>,
+    /// How they look, when the stored story's author said.
+    #[serde(default)]
+    pub look: Option<String>,
 }
 
 /// The scene a line is read against, from the host's own state.
@@ -481,7 +488,10 @@ const INSTRUCTION: &str = concat!(
     "the person the line is put to, whom a talk or a trade is with. context is the scene: ",
     "context.place the active place, context.things what is in sight there worth a close look ",
     "(id, name, look and, when known, distance), context.people who is there (id, the name the ",
-    "character knows them by, whether they sell and, when known, distance), context.ways the ways ",
+    "character knows them by, whether they sell, what they are (what: their trade or office), ",
+    "how they look (look) and, when known, distance): a line that addresses or speaks of ",
+    "someone by what they are or how they look means that person as much as their name does. ",
+    "context.ways the ways ",
     "on the scenario offers (id and what each means) and context.approaching the approach under ",
     "way, if any: the id and name of what the character is walking toward step by step, and the ",
     "steps walked so far. context.carries is what the character carries (id, name, look). ",
@@ -1647,6 +1657,7 @@ pub(super) fn scene_facts(scene: &IntentScene, request: &IntentRequest) -> Value
         "people": scene.people.iter().map(|person| {
             json!({
                 "id": person.id, "name": person.name, "sells": person.sells,
+                "what": person.what, "look": person.look,
                 "distance": distance(&person.id)
             })
         }).collect::<Vec<Value>>(),
@@ -1715,12 +1726,24 @@ pub(crate) async fn scene_of(app: &Arc<AppState>, speaker: &str) -> IntentScene 
     .await
     .unwrap_or_default();
     let ids = crate::seat_pages::listener_ids(app).await;
+    // What each is (their persona's job) and how the story's author said they look: the judge
+    // is told both whether or not the speaker knows their name (live run 6: "Mender, you have my
+    // word" was read as said to the ferryman last spoken to).
+    let mut jobs: std::collections::BTreeMap<String, String> =
+        super::storage::summaries_of(app, ids.clone())
+            .await
+            .into_iter()
+            .map(|summary| (summary.id, summary.job))
+            .collect();
+    let mut looks = super::story::authored_looks(app).await;
     let mut people = Vec::new();
     for person in crate::seat_pages::people_of(app, speaker, ids).await {
         let sells = crate::world::inventory::shop_view(app, &person.id)
             .await
             .is_ok_and(|shop| !shop.lines.is_empty());
         people.push(ScenePerson {
+            what: jobs.remove(&person.id).filter(|job| !job.is_empty()),
+            look: looks.remove(&person.id),
             id: person.id,
             name: person.name,
             sells,

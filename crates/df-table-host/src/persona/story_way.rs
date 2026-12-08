@@ -50,6 +50,7 @@ use super::story::{
 };
 use super::story_mark::show_story_mark;
 use super::story_next::{judge, next_place, the_look};
+use super::story_present::keep_company;
 use crate::blocking::{run_blocking, run_owned};
 use crate::command::CommandError;
 use crate::dev::DevError;
@@ -732,6 +733,15 @@ async fn next_phase(
             ahead.is_some()
         ));
         if let Some(to) = ahead {
+            // Who goes on with the party is settled as it leaves, from what was said here.
+            if request.arrived <= request.recent.len() {
+                let route = judge_route(&routes.text, request.model.as_deref())?;
+                let said_here: Vec<String> = request.recent[request.arrived..]
+                    .iter()
+                    .map(|line| view.handles.recent_line(line))
+                    .collect();
+                keep_company(routes, &route, &view, (place, &to), &said_here).await?;
+            }
             let after = set_off(&story.ways, place, &to);
             keep_phase(routes, stored, after.clone()).await?;
             return Ok(shown_phase(&view, Some(after)));
@@ -872,8 +882,7 @@ pub(super) async fn story_ways(port: u16, request: WaysRequest) -> Result<String
 /// `to=`, `stage=`, `number=`, `stages=`, `scene=`, `situation=` and, when the stage has one,
 /// `plate=`).
 pub(super) async fn story_phase(port: u16, mut request: PhaseRequest) -> Result<String, DevError> {
-    let (_, present) = super::story::scene_cast(port).await?;
-    request.present = present;
+    (_, request.present) = super::story::picture_cast(port).await?;
     let reply: PhaseReply = post_json(port, PERSONA_STORY_PHASE, &request).await?;
     let shown = reply_value(reply)?;
     let mut text = match &shown.phase {

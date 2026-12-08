@@ -291,6 +291,7 @@ pub(super) async fn declared_line(
         declare: true,
         given,
         expect: None,
+        keep_back: &[],
     };
     let said = say_line(app, route, scene, own, occasion).await?;
     app.record_line(format!(

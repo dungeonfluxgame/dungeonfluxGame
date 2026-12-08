@@ -90,6 +90,7 @@ fn story() -> Story {
         revealable: None,
         findings: Findings::default(),
         phase: None,
+        company: Default::default(),
     }
 }
 
@@ -363,7 +364,9 @@ async fn in_a_story_played_from_seats_only_a_players_line_sees_a_piece() {
     seated.characters.push(clerk);
     assert!(seated.seated() && !story().seated());
     let look = json!({"seen": ["record"], "worked_out": []});
-    let (running, port, asked) = story_host(&seated, vec![look]).await;
+    let works = json!({"seen": [], "worked_out": ["record"]});
+    let answers = vec![look.clone(), works.clone(), look, works];
+    let (running, port, asked) = story_host(&seated, answers).await;
     let line_of = |speaker: &str| CluesRequest {
         place: "library".to_owned(),
         line: format!("{speaker}: The ink on the record is fresh."),
@@ -391,14 +394,37 @@ async fn in_a_story_played_from_seats_only_a_players_line_sees_a_piece() {
                 == "PERSONA story_clues_not_judged place=library reason=not_a_player")
     );
     let player = crate::seat::scenario::persona_of(3);
-    let players: CluesReply = post_json(port, PERSONA_STORY_CLUES, &line_of(&player))
-        .await
-        .unwrap();
-    let DevReply::Done { value: players } = players else {
-        panic!("player: {players:?}");
+    let found = async |request: CluesRequest| {
+        let reply: CluesReply = post_json(port, PERSONA_STORY_CLUES, &request)
+            .await
+            .unwrap();
+        let DevReply::Done { value } = reply else {
+            panic!("player: {reply:?}");
+        };
+        value
     };
-    assert_eq!(ids(&players.seen), ["record"]);
-    assert_eq!(pieces(&stored(&running).findings.seen), ["record"]);
+    // Live run 6: a question put to the judge was read as seeing the bell. A player's said line
+    // brings nothing up close, whatever the judge answers, and works out nothing not yet seen.
+    for _ in 0..2 {
+        let said = found(line_of(&player)).await;
+        assert!(
+            said.seen.is_empty() && said.worked_out.is_empty(),
+            "{said:?}"
+        );
+    }
+    assert!(stored(&running).findings.seen.is_empty());
+    let told = asked.lock().unwrap()[0].facts.to_string();
+    assert!(told.contains("\"talk_only\":true"), "{told}");
+    // The player's own look does, and a said line then works the piece out.
+    let looked = found(CluesRequest {
+        look: true,
+        ..line_of(&player)
+    })
+    .await;
+    assert_eq!(ids(&looked.seen), ["record"]);
+    let said = found(line_of(&player)).await;
+    assert_eq!(ids(&said.worked_out), ["record"]);
+    assert_eq!(pieces(&stored(&running).findings.worked_out), ["record"]);
 }
 
 #[tokio::test]
@@ -415,6 +441,7 @@ async fn the_narrator_is_told_what_the_record_holds() {
         place: "library".to_owned(),
         moment: Moment::Found,
         recent: Vec::new(),
+        clues: Vec::new(),
         told: super::story_narrate::Told::default(),
         model: None,
     };

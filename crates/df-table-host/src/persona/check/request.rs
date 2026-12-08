@@ -678,6 +678,20 @@ fn voiced_by_default() -> bool {
     true
 }
 
+/// The body of `POST /dev/persona/check/abandon`: whoever asked for a check of `character`
+/// gives up on the roll its player has not made.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckAbandonRequest {
+    pub character: String,
+}
+
+/// Whether a roll waited for the character's player and was taken off their seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckAbandoned {
+    pub abandoned: bool,
+}
+
 /// A validated call for a roll.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckCall {

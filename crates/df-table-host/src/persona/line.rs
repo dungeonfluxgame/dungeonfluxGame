@@ -249,6 +249,25 @@ pub(super) struct Occasion<'a> {
     /// (`LineOccasion::Finishing`) even when the character holds nothing yet; or nothing yet, a
     /// deed whose outcome a roll decides after it (`LineOccasion::Attempting`).
     pub(super) expect: Option<SayExpect>,
+    /// The character's secrets (ids) an earlier line for this was refused for letting out before
+    /// their conditions hold (the refusal names them, [`KEEP_BACK_MARK`]): the line is worded
+    /// without them from the first wording, told why, and read for them.
+    pub(super) keep_back: &'a [String],
+}
+
+/// What marks, in the refusal of a line that still lets a secret out, the secrets to keep back:
+/// `(keep_back=<id>,<id>)`, which a caller asking again gives back as `keep_back`.
+pub(super) const KEEP_BACK_MARK: &str = "keep_back=";
+
+/// Why a line is worded again without the secrets `ids` of its speaker: it names only the
+/// character's own secrets, never the judge's words.
+fn keep_back_reason(ids: &[&str]) -> String {
+    format!(
+        "the line lets out {} before any of its reveal conditions holds; keep it back and \
+         answer without it, in character: deflect, refuse or say only what else you know, \
+         with no hint of it",
+        ids.join(", ")
+    )
 }
 
 /// Added to the line instruction when the words are given.
@@ -1129,9 +1148,6 @@ pub(super) async fn say_line(
     // Whether the line was worded again for a reason of its own (a secret, its intent, a repeat, a
     // price), which is done once.
     let mut line_retried = false;
-    // The secrets a wording let out before their conditions held: the wording made after it is
-    // read for them again, whatever it reports of itself.
-    let mut kept_back: Vec<String> = Vec::new();
     let shown_recent: Vec<String> = occasion
         .recent
         .iter()
@@ -1140,6 +1156,25 @@ pub(super) async fn say_line(
     let shown_asked = occasion.asked_by.map(|id| handles.shown(id));
     // The secrets of this character the story's play has made revealable since its strike.
     let revealable = revealable_of(app, character);
+    // The secrets a wording let out before their conditions held: the wording made after it is
+    // read for them again, whatever it reports of itself. An earlier line for this may have
+    // been refused for telling some (live run 6: asked again blind, the speaker told the same
+    // secret three times): this one is worded without them from the start.
+    let mut kept_back: Vec<String> = occasion
+        .keep_back
+        .iter()
+        .filter(|id| own.private_secrets().iter().any(|secret| &secret.id == *id))
+        .filter(|id| !revealable.contains(*id))
+        .cloned()
+        .collect();
+    if !kept_back.is_empty() {
+        let ids: Vec<&str> = kept_back.iter().map(String::as_str).collect();
+        retry_reason = Some(keep_back_reason(&ids));
+        app.record_line(format!(
+            "PERSONA reveal_kept_back id={character} secrets={}",
+            kept_back.len()
+        ));
+    }
     let inventory = crate::world::inventory_of(app, character);
     // Whoever here holds anything may trade: their carrying capacity is read before the trade's
     // facts, so terms that would load a hero past it show as refused and never settle.
@@ -1234,8 +1269,11 @@ pub(super) async fn say_line(
                 return Err(PersonaError::AnswerRefused {
                     replayed: false,
                     cause: LineError::Malformed {
-                        detail: "the line still lets a secret out before its conditions hold"
-                            .to_owned(),
+                        detail: format!(
+                            "the line still lets a secret out before its conditions hold \
+                             ({KEEP_BACK_MARK}{})",
+                            kept_back.join(",")
+                        ),
                     }
                     .into(),
                 });
@@ -1243,11 +1281,7 @@ pub(super) async fn say_line(
             // The retry names only the character's own secrets, never the judge's words.
             let early = (!early.is_empty()).then(|| {
                 let ids: Vec<&str> = early.iter().map(|(id, _)| id.as_str()).collect();
-                format!(
-                    "the line lets out {} before any of its reveal conditions holds; keep it back \
-                 and answer without it",
-                    ids.join(", ")
-                )
+                keep_back_reason(&ids)
             });
             // One more wording when the line lets a secret out too early, misses its intent,
             // repeats itself, or states a total the stall would not charge (the spoken number and

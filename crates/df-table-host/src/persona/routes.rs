@@ -600,6 +600,7 @@ async fn say(State(routes): State<Arc<PersonaRoutes>>, bytes: Bytes) -> Response
                 declare: false,
                 given: request.text.as_deref(),
                 expect: request.expect,
+                keep_back: &request.keep_back,
             };
             let said = match say_line(&owned.app, &route, &scene, &own, occasion).await {
                 Ok(said) => said,

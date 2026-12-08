@@ -331,7 +331,8 @@ STORY_LEAVING=""
 STORY_NOT_OVER="The story isn't over yet. Your host can stop the game from the host menu."
 STORY_ENDED="The story has come to its end."
 # The place whose danger has struck (the storyteller's strike move was played there): from then
-# on a player's ask there is what they do about it, and a deed there is a stand against it.
+# on a player's ask there is what they do about it, and a deed there is a stand against it. A
+# place before the last holds it for the one ask its danger is put with (story_danger).
 STORY_STRUCK=""
 STORY_DANGER_ASK="The danger is upon you. What do you do about it?"
 # What the host holds true after a hero's deed of leaving that play does not follow: a place is
@@ -346,6 +347,14 @@ STORY_BEGAN=0
 STORY_MOVED=""
 STORY_AHEAD_PID=""
 STORY_AHEAD_PLACE=""
+# Who of the story goes with the party (ids with spaces between), as the host keeps it.
+STORY_COMPANY=""
+# A place whose plate could not be made plays on the host's stand-in picture (`persona story
+# stand-in`): why the plate failed (the image backend's cause key) by place, the place played so
+# now, and the job that tries its plate again on the frame schedule while the party is there.
+declare -A STORY_PLATE_CAUSE
+STORY_STAND_IN=""
+STORY_RETRY_PID=""
 STAGE_SCENE=""
 # The stage of the way play is at: which one of its way (from 1) and its one thing worth a look.
 STAGE_NUMBER=""
@@ -905,6 +914,16 @@ recent_args() { # [first line]
   for ((i = start; i < ${#HISTORY[@]}; i++)); do RECENT+=("recent=${HISTORY[$i]}"); done
 }
 
+# The secrets the refusal $1 of a line names as let out too early (`(keep_back=<id>,<id>)`, the
+# host's own mark), as `keep_back=<id>` options in KEEP_BACK for the ask made again; none when
+# it names none.
+refusal_keep_back() { # the output of a refused persona say or ask
+  local ids id
+  KEEP_BACK=()
+  ids=$(printf '%s\n' "$1" | sed -n 's/.*(keep_back=\([^)]*\)).*/\1/p' | head -1)
+  for id in ${ids//,/ }; do KEEP_BACK+=("keep_back=$id"); done
+}
+
 say_as() { # speaker, instruction, [strike]
   local who="$1" instruction="$2" strike="${3:-false}" out line
   narrate_spoken
@@ -915,6 +934,21 @@ say_as() { # speaker, instruction, [strike]
   out=$(timeout $HUNG $D dev --port $P persona say "$who" speak=true "${RECENT[@]}" \
     "strike=$strike" "intent=$instruction" "$(studied "$SPEAKER_SITUATION")" 2>&1)
   line=$(printf '%s\n' "$out" | sed -n '1s/.*says: //p')
+  # A line refused for letting a secret out early is asked for once more, told which secret to
+  # keep back (the refusal names it), so the speaker makes the move without it.
+  # TODO(DEV-12): a scripted run of a move whose line is refused for a secret: said again with
+  # keep_back=, and the storyteller asked for another move only when that fails too.
+  if [ -z "$line" ]; then
+    refusal_keep_back "$out"
+    if [ "${#KEEP_BACK[@]}" -gt 0 ]; then
+      printf '       - the line let a secret out early: asked again to keep it back (%s)\n' \
+        "${KEEP_BACK[*]}"
+      out=$(timeout $HUNG $D dev --port $P persona say "$who" speak=true "${RECENT[@]}" \
+        "${KEEP_BACK[@]}" "strike=$strike" "intent=$instruction" \
+        "$(studied "$SPEAKER_SITUATION")" 2>&1)
+      line=$(printf '%s\n' "$out" | sed -n '1s/.*says: //p')
+    fi
+  fi
   N=$((N + 1))
   printf '[%02d] %s: %s\n' "$N" "$who" "${line:-<no line: $out>}"
   # Played from the phones, a move its speaker had no line for (a line refused for letting a
@@ -1076,7 +1110,14 @@ place_frames() { # place
       *) PLACE_FRAMES+=("$option") ;;
     esac
   done
-  PLACE_FRAMES+=("scene=${PLACE_SCENE[$1]}${dressing:+ In sight there: $dressing.}" "place=$1")
+  # Whoever came here with the party (story_company) is offered to the place's frames, by who
+  # they are, never a name.
+  local id who with=""
+  for id in $STORY_COMPANY; do
+    who=${STORY_LOOK[$id]:-${STORY_ROLE[$id]:-}}
+    [ -n "$who" ] && with="$with Come here with the party: ${who%.}."
+  done
+  PLACE_FRAMES+=("scene=${PLACE_SCENE[$1]}${dressing:+ In sight there: $dressing.}$with" "place=$1")
 }
 
 # Play moves to a place: its plate, keeper and situations, and a frame watch of its own.
@@ -1087,7 +1128,9 @@ enter_place() { # place
   ARRIVED=${#HISTORY[@]}
   # Played from the phones, the place's plate is made for this party when the library holds none.
   [ -n "$STORY_SEATED" ] && story_arrive "$1"
-  $D dev --port $P scene image tv-backdrop "${PLACE_PLATE[$1]}" > /dev/null
+  # A place played on a stand-in picture has no plate to put up: the host put the stand-in up.
+  [ "$STORY_STAND_IN" = "$1" ] ||
+    $D dev --port $P scene image tv-backdrop "${PLACE_PLATE[$1]}" > /dev/null
   KEEPER=${PLACE_KEEPER[$1]:-$KEEPER}
   KEEPER_SITUATION=${PLACE_KEEPER_SITUATION[$1]:-$KEEPER_SITUATION}
   SPEAKER_SITUATION=${PLACE_SITUATION[$1]:-$SPEAKER_SITUATION}
@@ -1115,7 +1158,8 @@ enter_place() { # place
     $D dev --port $P scene music generate "as=music-${plate%.*}" "$music" 2>&1 |
       sed 's/^/       ~ /' &
   fi
-  if [ ${#FRAMES[@]} -gt 0 ]; then
+  # No frame is painted from a stand-in picture: the watch starts when the place's plate comes.
+  if [ ${#FRAMES[@]} -gt 0 ] && [ "$STORY_STAND_IN" != "$1" ]; then
     place_frames "$1"
     start_watch "${FRAMES_LOG%.log}-$1.log" "${PLACE_FRAMES[@]}"
   fi
@@ -1224,6 +1268,7 @@ onward() {
 # Flowing play: the storyteller's next move each turn, from everything said so far.
 play_flow() {
   local out speaker to goal served end strike line all opening=true opened after="" seat tries=0
+  local danger
   local passed unplayed="" unplayed_tries=0 before
   enter_place "$FLOW"
   while true; do
@@ -1234,6 +1279,7 @@ play_flow() {
       wait_heard
       caption_down
       seat_drain_talk "$STEP" pause
+      story_plate_came
     fi
     all=()
     for line in "${HISTORY[@]}"; do all+=("recent=$line"); done
@@ -1251,6 +1297,7 @@ play_flow() {
     served=$(printf '%s\n' "$out" | sed -n 's/^served=//p')
     end=$(printf '%s\n' "$out" | sed -n 's/^end=//p')
     strike=$(printf '%s\n' "$out" | sed -n 's/^strike=//p')
+    danger=$(printf '%s\n' "$out" | sed -n 's/^danger=//p')
     if [ -z "$speaker" ]; then
       printf '       <no move: %s>\n' "$out"
       [ -n "$STORY_SEATED" ] || return
@@ -1263,7 +1310,7 @@ play_flow() {
       fi
       printf '[story %02d] no move stood in %s asks: the party is asked what it does\n' "$STEP" \
         "$tries"
-      speaker=party to="" goal="" served="" end="" strike=""
+      speaker=party to="" goal="" served="" end="" strike="" danger=""
     fi
     tries=0
     seat=""
@@ -1283,8 +1330,14 @@ play_flow() {
       # there is nowhere to move on to.
       [ "$end" = true ] && served=false
       [ "$PLACE" = "${PLACE_ORDER[${#PLACE_ORDER[@]}-1]}" ] && served=false
+      # The danger of a place before the last comes upon the party with this move (the host's
+      # `danger=true`, once a place): the dungeon master tells it and this ask is what the
+      # player does about it, with the way on still offered. It is put once: after the ask the
+      # place plays on as before.
+      [ "$danger" = true ] && story_danger "$seat"
       story_player_turn "$seat" "$served"
       after=$STORY_MOVED
+      [ "$danger" = true ] && STORY_STRUCK=""
     else
       # The move as the storyteller set it, so a line can be checked against what it was asked.
       printf '       > %s to %s: %s%s%s\n' "$speaker" "$to" "$goal" \
@@ -2628,7 +2681,7 @@ seat_answer() { # number, seat, to, line, [NPC], [situation]
 # TODO(DEV-12): a scripted run of a refused answer: asked again, said when it stands, and the
 # seat told when none came.
 seat_reply() { # number, who answers, hero, line, [situation]
-  local out line situation=${5:-} seat recent=("recent=$3: $4") tries=0
+  local out line situation=${5:-} seat recent=("recent=$3: $4") tries=0 keep=()
   ANSWERED="" ANSWER_LINE="" ANSWER_FAILED=""
   [ -n "$2" ] && [ -n "$4" ] || return 0
   # A seat's hero is its player's alone: a line put to one is never answered for them.
@@ -2648,11 +2701,15 @@ seat_reply() { # number, who answers, hero, line, [situation]
   while :; do
     tries=$((tries + 1))
     out=$(timeout $TEXT_WAIT $D dev --port $P persona ask "$2" speak=true "from=$3" \
-      "${recent[@]}" ${situation:+"situation=$situation"} "$4" 2>&1)
+      "${recent[@]}" "${keep[@]}" ${situation:+"situation=$situation"} "$4" 2>&1)
     line=$(printf '%s\n' "$out" | sed -n '1s/.*says: //p')
     [ -n "$line" ] && break
     case "$out" in *"(answer_refused)"*) ;; *) break ;; esac
     [ "$tries" -lt "$STORY_NEXT_TRIES" ] || break
+    # The next ask carries what this one was refused for: the secrets the refusal named are
+    # kept back from its first wording (`keep_back=`), so the speaker answers without them.
+    refusal_keep_back "$out"
+    keep=("${KEEP_BACK[@]}")
     printf '[answer %02d] %s: <answer refused, asked again (%s of %s): %s>\n' "$1" "$2" \
       "$((tries + 1))" "$STORY_NEXT_TRIES" "$(printf '%s\n' "$out" | head -1)"
   done
@@ -4147,6 +4204,10 @@ deed_check() { # number, hero, rules sheet, deed, place, log tag
   if [ "$required" != false ] && [ -z "$CHECK_OUTCOME" ]; then
     printf '[%s %02d] the check did not resolve: nothing comes of the deed: %s\n' "$6" "$1" \
       "$(printf '%s\n' "$out" | tail -1)"
+    # A roll the player never made is given up on the host too, so its card leaves the phone and
+    # a late tap rolls nothing (`CHECK cleared .. reason=abandoned`). Nobody rolls for the player.
+    printf '[%s %02d] the roll is given up: %s\n' "$6" "$1" \
+      "$($D dev --port $P persona check abandon "$2" 2>&1 | head -1)"
     return 1
   fi
   return 0
@@ -5126,7 +5187,7 @@ journey_dm() { # line
 # empty for nothing).
 CLUE_MOMENT=""
 journey_clues() { # stop, hero, line, [said|look|spell:<what it does>], [a look card's thing]
-  local out found moment="" options=() kind=${4:-said} id text
+  local out found moment="" options=() kind=${4:-said} id text now=()
   CLUE_STALLED="" CLUE_MOMENT=""
   [ -n "$1" ] || return 0
   case " ${CLUE_STOPS[*]:-} " in *" $1 "*) ;; *) return 0 ;; esac
@@ -5146,14 +5207,20 @@ journey_clues() { # stop, hero, line, [said|look|spell:<what it does>], [a look 
         printf '[clue %02d] seen %s\n' "$STEP" "${found#seen=}"
         id=${found#seen=}; text=${id#* }; id=${id%% *}
         CLUE_SEEN[$id]=1
+        now+=("clue=$id")
         journey_focus "$1" "$text"
         [ -n "$moment" ] || moment=found ;;
-      worked_out=*) printf '[clue %02d] worked out %s\n' "$STEP" "${found#worked_out=}"; moment=worked_out ;;
+      worked_out=*)
+        printf '[clue %02d] worked out %s\n' "$STEP" "${found#worked_out=}"
+        id=${found#worked_out=}
+        now+=("clue=${id%% *}")
+        moment=worked_out ;;
       stalled=true) CLUE_STALLED=1; printf '[clue %02d] stalled\n' "$STEP" ;;
     esac
   done <<< "$out"
   CLUE_MOMENT=$moment
-  [ -n "$moment" ] && journey_story_dm "$1" "$moment"
+  # The dungeon master tells what this move found, and nothing found before it (`clue=`).
+  [ -n "$moment" ] && journey_story_dm "$1" "$moment" "${now[@]}"
 }
 
 # A found piece shown up close: its reference sheet in the story (`persona story item`, kept or
@@ -5179,9 +5246,9 @@ journey_missed() { # stop
 
 # The narrator's word from the story at stop $1 for moment $2 (`found`, `worked_out`, `stalled`:
 # a hint that never names the answer or pairs clues), said when it has one.
-journey_story_dm() { # stop, moment
+journey_story_dm() { # stop, moment, [clue=<id of a piece the move just found>]...
   local line
-  line=$(timeout $HUNG $D dev --port $P persona story narrate "$1" "$2" 2>&1) ||
+  line=$(timeout $HUNG $D dev --port $P persona story narrate "${@:3}" "$1" "$2" 2>&1) ||
     { printf '[dm %02d] <narrate %s: %s>\n' "$STEP" "$2" "$(printf '%s\n' "$line" | head -1)"; return 0; }
   [ -n "$line" ] || return 0
   [ "$2" = stalled ] && printf '[dm %02d] (hint)\n' "$STEP"
@@ -5895,7 +5962,16 @@ story_plan() {
   printf '          clues thing=<the thing>, a person: said to them), with no persona intent.\n'
   printf '          After the strike at the last place: no way on, the ask is what to do about\n'
   printf '          the danger, an act -> persona story narrate <place> stand. At the end:\n'
-  printf '          persona story narrate <place> epilogue, then the seats are told.\n'
+  printf '          persona story narrate <place> epilogue, then persona story ending <place>:\n'
+  printf '          the ending card (the title, what the party found) is held for its reading\n'
+  printf '          time, and the seats are told.\n'
+  # The danger of a place before the last, a plate that cannot be made, who comes along.
+  printf '          A move with danger=true (a place before the last, once): persona story\n'
+  printf '          narrate <place> danger, then that ask is what to do about it (an act ->\n'
+  printf '          stand), the way on still offered. A place whose plate cannot be made:\n'
+  printf '          persona story stand-in <place> cause=<key> present=<who is there>, the plate\n'
+  printf '          tried again on the frame schedule. At each arrival: persona story company\n'
+  printf '          (who came along is there). A roll nobody taps: persona check abandon <hero>.\n'
   printf '[plan] a move that does not stand is asked again (%s asks), then the party is asked; the day ends only at the end of the story or when the host stops it\n' \
     "$STORY_NEXT_TRIES"
   if [ "$problems" -eq 0 ]; then
@@ -6056,9 +6132,16 @@ story_place_plate() { # place
       "as=${plate%.png}" purpose=plate ${refs:+"refs=$refs"} wait=true 2>&1)
     printf '[plate] %s: %s made (refs=%s): %s\n' "$place" "$plate" "${refs:-none}" \
       "$(printf '%s\n' "$out" | head -1)"
-    library_holds "$plate" || return 1
+    if ! library_holds "$plate"; then
+      # Why, as the image backend's cause key in the answer (`(backend: usage_limited)`).
+      STORY_PLATE_CAUSE[$place]=$(printf '%s\n' "$out" |
+        sed -n 's/.*(backend: \([a-z0-9_]*\)).*/\1/p' | head -1)
+      STORY_PLATE_CAUSE[$place]=${STORY_PLATE_CAUSE[$place]:-not_made}
+      return 1
+    fi
     out=$(timeout 300 $D dev --port $P media locate "$plate" "masks=$JOURNEY_MASKS" 2>&1) || {
       printf '[plate] %s: not scanned: %s\n' "$place" "$(printf '%s\n' "$out" | head -1)"
+      STORY_PLATE_CAUSE[$place]=not_scanned
       return 1
     }
     printf '[plate] %s: located: %s\n' "$place" "$(printf '%s\n' "$out" | head -1)"
@@ -6143,14 +6226,92 @@ story_arrive() { # place
     while kill -0 "$STORY_AHEAD_PID" 2>/dev/null; do seat_dwell "$STEP" move 2; done
   fi
   STORY_AHEAD_PID="" STORY_AHEAD_PLACE=""
-  if story_place_plate "$1"; then
+  story_retry_stop
+  story_company "$1"
+  # A plate that failed a moment ago (the first place's, asked for before play) is not asked for
+  # again before the place opens: it plays on the stand-in, and the retry job asks.
+  if { [ -z "${STORY_PLATE_CAUSE[$1]:-}" ] || [ -e "$(story_plate_marker "$1")" ]; } &&
+    story_place_plate "$1"; then
     printf '[story %02d] place=%s plate=%s reached at_ms=%s after_s=%s\n' "$STEP" "$1" \
       "${PLACE_PLATE[$1]}" "$(date +%s%3N)" "$((SECONDS - STORY_BEGAN))"
   else
-    printf '[story %02d] place=%s plate=none (the picture before it stays) reached at_ms=%s after_s=%s\n' \
-      "$STEP" "$1" "$(date +%s%3N)" "$((SECONDS - STORY_BEGAN))"
+    story_stand_in "$1"
   fi
   story_plate_ahead "$1"
+}
+
+# Who goes with the party (`persona story company`: the company judge's answer at the set-off,
+# kept by the host, which counts them present and lists them to talk to) is at place $1 with it:
+# added to who its plate is painted and named with when the plate is still to be made, and
+# offered to its frames (place_frames).
+story_company() { # place
+  local id
+  STORY_COMPANY=$($D dev --port $P persona story company 2>/dev/null |
+    sed -n 's/^companion=\([^ ]*\) from=.*/\1/p' | paste -sd ' ' -)
+  [ -n "$STORY_COMPANY" ] || return 0
+  for id in $STORY_COMPANY; do
+    case " ${STORY_PRESENT[$1]:-} " in
+      *" $id "*) ;;
+      *) STORY_PRESENT[$1]="${STORY_PRESENT[$1]:+${STORY_PRESENT[$1]} }$id" ;;
+    esac
+  done
+  printf '[story %02d] place=%s with the party: %s\n' "$STEP" "$1" "$STORY_COMPANY"
+}
+
+# How often the frame watch paints (`@frames every=<seconds>`), which is how often a missing
+# plate is tried again; 60 when the beats give none.
+story_frame_every() {
+  local option
+  for option in "${FRAMES[@]}"; do
+    case "$option" in
+      every=*)
+        printf '%s' "${option#every=}"
+        return ;;
+    esac
+  done
+  printf 60
+}
+# The plate of place $1 could not be made: the place still plays, on the host's stand-in picture
+# (`persona story stand-in`: the hall every story opens on, which shows nobody), with who is
+# there (the seats' heroes and whoever the presence judge put there) kept by the host, since no
+# picture says it. Its plate is tried again on the frame schedule while the party is there
+# (story_plate_came puts it up).
+story_stand_in() { # place
+  local seat id present="" out every
+  for seat in "${SEATS[@]}"; do present="${present:+$present,}${HERO_OF[$seat]}"; done
+  for id in ${STORY_PRESENT[$1]:-}; do present="${present:+$present,}$id"; done
+  out=$($D dev --port $P persona story stand-in "$1" \
+    "cause=${STORY_PLATE_CAUSE[$1]:-not_made}" "present=$present" 2>&1)
+  STORY_STAND_IN=$1
+  printf '[story %02d] place=%s plate=none stand_in=%s cause=%s present=%s reached at_ms=%s after_s=%s\n' \
+    "$STEP" "$1" "$(printf '%s\n' "$out" | sed -n 's/^stand_in=//p')" \
+    "${STORY_PLATE_CAUSE[$1]:-not_made}" "$present" "$(date +%s%3N)" "$((SECONDS - STORY_BEGAN))"
+  every=$(story_frame_every)
+  # The job holds no end of the frame watch's pipe (a watch is stopped by closing it).
+  (exec 4>&-; while sleep "$every"; do story_place_plate "$1" && break; done) &
+  STORY_RETRY_PID=$!
+}
+# The job trying a missing plate again is stopped: play has left its place, or the day is over.
+story_retry_stop() {
+  [ -n "$STORY_RETRY_PID" ] && kill "$STORY_RETRY_PID" 2>/dev/null
+  STORY_RETRY_PID="" STORY_STAND_IN=""
+}
+# The plate of the place played on a stand-in picture has been made (the retry job's marker): it
+# goes up, with the place's frame watch, and whoever it shows is named and given their part.
+story_plate_came() {
+  [ -n "$STORY_STAND_IN" ] && [ "$STORY_STAND_IN" = "$PLACE" ] && [ -z "$STAGE" ] || return 0
+  [ -e "$(story_plate_marker "$PLACE")" ] || return 0
+  STORY_STAND_IN="" STORY_RETRY_PID=""
+  $D dev --port $P scene image tv-backdrop "${PLACE_PLATE[$PLACE]}" > /dev/null
+  journey_shown_names "${PLACE_PLATE[$PLACE]}"
+  printf '[plate] %s: %s up after the stand-in at_ms=%s after_s=%s\n' "$PLACE" \
+    "${PLACE_PLATE[$PLACE]}" "$(date +%s%3N)" "$((SECONDS - STORY_BEGAN))"
+  if [ ${#FRAMES[@]} -gt 0 ]; then
+    place_frames "$PLACE"
+    start_watch "${FRAMES_LOG%.log}-$PLACE.log" "${PLACE_FRAMES[@]}"
+  fi
+  $D dev --port $P persona story apply > /dev/null 2>&1 ||
+    echo '       <story apply failed>'
 }
 
 # Play comes to stage $1 of the way (enter_stage): nothing of the story's evidence is on show
@@ -6266,17 +6427,46 @@ story_stand() { # seat, hero, deed, [outcome], [impossible=true]
     explore_narrate "$STEP" act "$3" "${4:-}" "${@:5}"
 }
 
+# The danger of a place before the last comes upon the party (the host's `danger=true` move:
+# a scene of the story with a `danger`, once, as the place first gives what it has). The dungeon
+# master tells it (`persona story narrate ... danger`), and the ask that follows is what the
+# player does about it (STORY_STRUCK: the ask's note, and an act told by story_stand). With no
+# word from the storyteller the ask is put all the same.
+# TODO(DEV-12): a scripted run of a middle place's danger: told once, the ask's note, an act
+# told by `stand`, the way on offered throughout and its word said at the next ask.
+story_danger() { # seat
+  local line
+  recent_args "${ARRIVED:-0}"
+  if line=$(timeout $HUNG $D dev --port $P persona story narrate "${RECENT[@]}" "$PLACE" \
+    danger 2>&1) && [ -n "$line" ]; then
+    printf '[danger %02d] the danger comes at %s: seat %s is asked what it does\n' "$STEP" \
+      "$PLACE" "$1"
+    wait_heard
+    journey_dm "$line"
+    HISTORY+=("narrator: $line")
+  else
+    printf '[danger %02d] <no word on the danger at %s: %s>: seat %s is asked all the same\n' \
+      "$STEP" "$PLACE" "$(printf '%s\n' "$line" | head -1)" "$1"
+  fi
+  STORY_STRUCK=$PLACE
+}
+
 # The story's closing, played from the phones: the dungeon master's epilogue (`persona story
 # narrate ... epilogue`, told everything said and done in play), heard out before the seats are
-# told the story has ended. The host takes the story's mark, the clue board and the turn cue off
-# the TV with it. With no word from the storyteller the story still ends.
+# told the story has ended. The host takes the story's mark, the clue board, the turn cue and the
+# party's cards off the TV with it. With no word from the storyteller the story still ends. Then
+# the ending goes up (`persona story ending`: the title card with the story's title and what the
+# party found, the epilogue in the dungeon master's box) and the call answers once the host has
+# held it for its reading time and taken it down; the lobby follows when the day ends. No frame
+# is painted over the ending: the place's watch is cancelled first.
 # TODO(DEV-12): a scripted run of the ending: one epilogue ask, its line said before the seats'
-# notices, and the day ending when the storyteller has no word.
+# notices, the ending shown after it, and the day ending when the storyteller has no word.
 story_epilogue() {
-  local line said all=()
+  local line said out all=()
   for said in "${HISTORY[@]}"; do all+=("recent=$said"); done
   wait_heard
   caption_down
+  journey_cancel_watch "$PLACE"
   if line=$(timeout $HUNG $D dev --port $P persona story narrate "${all[@]}" "$PLACE" \
     epilogue 2>&1) && [ -n "$line" ]; then
     printf '[epilogue %02d] the closing is told at %s\n' "$STEP" "$PLACE"
@@ -6284,7 +6474,11 @@ story_epilogue() {
   else
     printf '[epilogue %02d] <no closing word: %s>\n' "$STEP" \
       "$(printf '%s\n' "$line" | head -1)"
+    line=""
   fi
+  out=$(timeout $HUNG $D dev --port $P persona story ending "$PLACE" ${line:+"$line"} 2>&1)
+  printf '[ending %02d] the ending was up at %s: %s\n' "$STEP" "$PLACE" \
+    "$(printf '%s\n' "$out" | paste -sd ' ' -)"
 }
 
 # A deed of seat $1's hero $2 (a step of the line with no spoken words; $3 the intent judge's kind
@@ -6374,7 +6568,8 @@ story_player_turn() { # seat, served
   if [ "$2" = true ]; then
     # The way on is open: its card comes first on every ask, and the dungeon master says so once.
     first=$STORY_CARD_ONWARD
-    if [ "$SERVED_TOLD" != "$PLACE" ]; then
+    # While the place's danger is being put (story_danger) the word on the way waits an ask.
+    if [ "$SERVED_TOLD" != "$PLACE" ] && [ "$STORY_STRUCK" != "$PLACE" ]; then
       SERVED_TOLD=$PLACE
       note=$STORY_WAY_OPEN
       narrate_spoken
@@ -6518,15 +6713,21 @@ play_story() {
   SAY_SPEAK=true
   CLUE_STOPS=("${PLACE_ORDER[@]}")
   if ! prepare_clean_tv || ! journey_prepare_heroes || ! story_prepare_cast ||
-    ! story_names_known || ! story_prepare_story || ! story_presence ||
-    ! story_place_plate "$FLOW"; then
-    printf '[prepare] the story does not start: the party, the cast or the first place could not be made ready\n'
+    ! story_names_known || ! story_prepare_story || ! story_presence; then
+    # The host tells every seat of the party in words (`SCENARIO start_failed
+    # cause=story_not_ready`, the seat view's start problem).
+    printf '[prepare] the story does not start: the party or the cast could not be made ready\n'
     exit 3
   fi
+  # A first place whose plate cannot be made still plays, on the stand-in picture (story_arrive).
+  story_place_plate "$FLOW" ||
+    printf '[prepare] the first place has no plate (%s): it plays on the stand-in picture\n' \
+      "${STORY_PLATE_CAUSE[$FLOW]:-not_made}"
   play_flow
   wait_heard
   stop_watch quiet
   [ -n "$STORY_AHEAD_PID" ] && kill "$STORY_AHEAD_PID" 2>/dev/null
+  story_retry_stop
   rm -f "${FRAMES_LOG%.log}"-plate-*.ready
   for seat in "${SEATS[@]}"; do
     seat_notice "$STEP" "$seat" "$STORY_ENDED"

@@ -55,6 +55,7 @@ fn story() -> Story {
         revealable: None,
         findings: super::story_clues::Findings::default(),
         phase: None,
+        company: Default::default(),
     }
 }
 

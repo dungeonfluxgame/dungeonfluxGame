@@ -10,8 +10,8 @@ use super::handles::Handles;
 use super::reveal::verdicts_schema;
 use super::storage::write_persona;
 use super::story::{
-    AuthorView, HeldSecret, Revealable, Story, StoryCharacter, StoryError, story_path, with_ids,
-    write_story,
+    AuthorView, HeldSecret, Revealable, Story, StoryCharacter, StoryError, read_story, story_path,
+    with_ids, write_story,
 };
 use super::story_next::{
     Departure, JUDGE_ATTEMPTS, KNOWLEDGE_UNREAD, MAXIMUM_REFUSED_MOVES, MoveKind,
@@ -19,6 +19,9 @@ use super::story_next::{
     PLAYERS_OWN_GOAL, Pace, every_player_said, every_player_spoke, fewest_spoken, next_place,
     own_part, parse_next, party_found, read_knowledge, read_revealable, read_served,
     revealable_fact, still_judged, strikes, tell_only_who_is_here, turn_speakers,
+};
+use super::story_present::{
+    Companion, PERSONA_STORY_STAND_IN, StandIn, StandInReply, StandInRequest,
 };
 use super::story_way::{PERSONA_STORY_PHASE, PhaseReply, PhaseRequest, PlayPhase};
 use crate::dev_client::post_json;
@@ -822,6 +825,76 @@ async fn a_goal_its_speaker_could_not_play_is_told_as_a_refusal_of_the_next_ask(
     assert!(told.contains("choose another move"), "{told}");
 }
 
+/// Live run 6: the ferryman was given the same answer to make five times, and at the tower the
+/// wizard answered what the captain had been asked in the square.
+#[tokio::test]
+async fn an_answer_already_given_is_refused_as_a_repeat_and_what_was_said_elsewhere_is_earlier() {
+    let player = crate::seat::scenario::persona_of(3);
+    let not_served = json!({"why": "nothing asked yet", "served": false, "struck": false});
+    let again = clerks_move("talk", "Answer where the old records are kept.");
+    let other = clerks_move("talk", "Warn them the vault is locked at dusk.");
+    let [no_name, known] = goal_stands();
+    let repeats = verdict(
+        (false, false, true, false),
+        json!("they already answered where the records are"),
+    );
+    let answers = vec![
+        not_served,
+        again,
+        no_name.clone(),
+        repeats,
+        other,
+        no_name,
+        known,
+    ];
+    let host = library_host(&player, answers).await;
+    let request = NextRequest {
+        place: "library".to_owned(),
+        present: vec![player.clone(), "clerk".to_owned()],
+        recent: vec![
+            "clerk: Who took the seal from the square?".to_owned(),
+            format!("{player}: Where are the old records?"),
+            "clerk: In the vault.".to_owned(),
+            format!("{player}: Thank you."),
+        ],
+        arrived: 1,
+        opening: false,
+        after: Some(player.clone()),
+        unplayed: None,
+        model: None,
+    };
+
+    let reply: NextReply = post_json(host.port, PERSONA_STORY_NEXT, &request)
+        .await
+        .unwrap();
+
+    let DevReply::Done { value: next } = reply else {
+        panic!("next: {reply:?}");
+    };
+    assert_eq!(next.goal, "Warn them the vault is locked at dusk.");
+    // The game master is told what was said here apart from what was said before.
+    let asked = host.facts_of(1);
+    assert_eq!(asked["earlier"].as_array().unwrap().len(), 1);
+    assert_eq!(asked["recent"].as_array().unwrap().len(), 3);
+    assert!(
+        host.instructions_of(1)
+            .contains("it is closed, and no move answers it again")
+    );
+    // The knowledge judge is told what the speaker already said here.
+    let knows = &host.facts_of(3)["knows"];
+    assert_eq!(knows["own_said"], json!(["In the vault."]));
+    assert_eq!(knows["said_here"].as_array().unwrap().len(), 3);
+    assert_eq!(knows["said"].as_array().unwrap().len(), 4);
+    assert!(host.instructions_of(3).contains("own_said"));
+    let told = host.facts_of(4)["previous_refusal"].clone();
+    assert!(
+        told.as_str()
+            .unwrap()
+            .contains("the goal repeats what was already asked or done"),
+        "{told}"
+    );
+}
+
 /// Live run 2: before each ask of a seat the game master wrote a goal nobody plays, and two
 /// judges read it (three model calls, 67 s before the first ask).
 #[tokio::test]
@@ -1000,7 +1073,9 @@ async fn at_a_seated_table_a_served_place_is_left_only_when_a_player_sets_off() 
     let player = crate::seat::scenario::persona_of(3);
     let talk = clerks_move("talk", "Tell the newcomers where the old records are kept.");
     let [no_name, known] = goal_stands();
-    let host = library_host(&player, vec![talk, no_name, known]).await;
+    // As the party leaves, the company judge says nobody goes with it.
+    let nobody = json!({"why": "Nobody was asked along.", "comes_along": []});
+    let host = library_host(&player, vec![talk, no_name, known, nobody]).await;
     let at_library = Some(PlayPhase::Place {
         place: "library".to_owned(),
     });
@@ -1046,6 +1121,221 @@ async fn at_a_seated_table_a_served_place_is_left_only_when_a_player_sets_off() 
     ] {
         assert!(lines.contains(&line.to_owned()), "{line}: {lines:?}");
     }
+    assert_eq!(
+        host.calls(),
+        4,
+        "the company judge is asked once at the set-off"
+    );
+    assert!(lines.iter().any(|line| {
+        line.starts_with("PERSONA story_company place=library to=vault with=- duration_ms=")
+    }));
+}
+
+/// Live run 6 (follow-up 20): only the last place's danger ever struck, so the dangers of the
+/// places before it were never put to the party.
+#[tokio::test]
+async fn at_a_seated_table_a_middle_places_danger_is_put_to_a_player_once_with_the_way_on_open() {
+    let player = crate::seat::scenario::persona_of(3);
+    let talk = clerks_move("talk", "Ask the newcomers what they make of the smoke.");
+    let [no_name, known] = goal_stands();
+    let nobody = json!({"why": "Nobody was asked along.", "comes_along": []});
+    let host = library_host(&player, vec![talk, no_name, known, nobody]).await;
+    let path = story_path(&host.running.state);
+    let mut story = read_story(&path).unwrap();
+    story.scenes[0].danger = "Smoke creeps under the stacks.".to_owned();
+    write_story(&path, &story).unwrap();
+    // The player has had their turns here: the place is served.
+    let line = |who: &str, said: &str| format!("{who}: {said}");
+    let mut said = Vec::new();
+    for turn in ["one", "two", "three"] {
+        said.push(line("clerk", turn));
+        said.push(line(&player, turn));
+    }
+    let said: Vec<&str> = said.iter().map(String::as_str).collect();
+
+    // As the place gives what it has its danger comes: the move is the player's own, with the
+    // way on open, and nobody is asked for a goal.
+    let danger = move_after(&host, &player, &said, &player).await;
+    assert_eq!(host.calls(), 0);
+    assert!(danger.danger);
+    assert_eq!(
+        (danger.speaker.as_str(), danger.kind),
+        (player.as_str(), None)
+    );
+    assert_eq!((danger.served, &danger.move_to), (true, &None));
+    assert!(
+        read_story(&path)
+            .unwrap()
+            .struck
+            .contains(&"library".to_owned())
+    );
+
+    // Once: the next move is the clerk's, as at any served place, and a player still sets off.
+    let clerks = move_after(&host, &player, &said, &player).await;
+    assert_eq!((clerks.speaker.as_str(), clerks.danger), ("clerk", false));
+    assert_eq!(clerks.served, true);
+    assert_eq!(
+        phase_after(&host, &player, true).await,
+        Some(PlayPhase::Place {
+            place: "vault".to_owned()
+        })
+    );
+    let lines = host.persona_lines();
+    let put = format!("PERSONA story_danger place=library to={player} way_on=open");
+    assert_eq!(
+        lines.iter().filter(|line| **line == put).count(),
+        1,
+        "{lines:?}"
+    );
+}
+
+/// The next move at `place` with only `present` in the shown picture.
+async fn move_at(host: &ScriptedHost, place: &str, present: &[&str]) -> NextReply {
+    let request = NextRequest {
+        place: place.to_owned(),
+        present: present.iter().map(|id| (*id).to_owned()).collect(),
+        recent: Vec::new(),
+        arrived: 0,
+        opening: true,
+        after: None,
+        unplayed: None,
+        model: None,
+    };
+    post_json(host.port, PERSONA_STORY_NEXT, &request)
+        .await
+        .unwrap()
+}
+
+/// Live run 6 (follow-up 9): people who agreed to come along were not at the next place.
+#[tokio::test]
+async fn who_agrees_to_come_along_is_present_at_the_next_place() {
+    let player = crate::seat::scenario::persona_of(3);
+    let comes = json!({"why": "The clerk said they would come.", "comes_along": ["person-2"]});
+    let talk = clerks_move("talk", "Tell them what the vault door is like.");
+    let [no_name, known] = goal_stands();
+    let host = library_host(&player, vec![comes, talk, no_name, known]).await;
+    let path = story_path(&host.running.state);
+    let mut story = super::story::read_story(&path).unwrap();
+    story.served.push("library".to_owned());
+    story.phase = Some(PlayPhase::Place {
+        place: "library".to_owned(),
+    });
+    write_story(&path, &story).unwrap();
+
+    // The party sets off with the clerk in the library's picture: the judge is told who could
+    // come and what was said there, under handles.
+    let request = PhaseRequest {
+        present: vec![player.clone(), "clerk".to_owned()],
+        recent: vec![
+            format!("{player}: Come with me to the vault."),
+            "clerk: I will come.".to_owned(),
+        ],
+        arrived: 0,
+        set_off: true,
+        model: None,
+    };
+    let reply: PhaseReply = post_json(host.port, PERSONA_STORY_PHASE, &request)
+        .await
+        .unwrap();
+    assert!(matches!(reply, DevReply::Done { .. }), "{reply:?}");
+    let facts = host.facts_of(0);
+    assert_eq!(facts["candidates"], json!(["person-2"]));
+    assert_eq!(
+        facts["said_here"],
+        json!([
+            "person-1: Come with me to the vault.",
+            "person-2: I will come."
+        ])
+    );
+    assert_eq!(
+        (&facts["place"], &facts["next_place"]),
+        (&json!("library"), &json!("vault"))
+    );
+    let kept = super::story::read_story(&path).unwrap();
+    assert_eq!(
+        kept.company.companions,
+        [Companion {
+            id: "clerk".to_owned(),
+            from: "library".to_owned()
+        }]
+    );
+    assert_eq!(
+        super::story::present_beyond_picture(&host.running.state).await,
+        ["clerk"]
+    );
+
+    // At the vault the picture holds the player alone: the clerk is there all the same, and
+    // opens the place.
+    let reply = move_at(&host, "vault", &[&player]).await;
+    let DevReply::Done { value: opens } = reply else {
+        panic!("next: {reply:?}");
+    };
+    assert_eq!(opens.speaker, "clerk");
+    let lines = host.persona_lines();
+    let joined = "PERSONA story_companion id=clerk from=library to=vault joined=true";
+    assert!(lines.contains(&joined.to_owned()), "{lines:?}");
+    // The company is the host's record: no question is told it under ids.
+    assert_eq!(
+        host.facts_of(1)["story"]["company"]["companions"],
+        json!([])
+    );
+}
+
+/// Live run 6b: the first plate could not be painted (`usage_limited`) and the story did not
+/// start. A place with no plate plays on the stand-in picture, with who is there kept by the
+/// host.
+#[tokio::test]
+async fn a_place_whose_plate_cannot_be_made_plays_on_the_stand_in_with_its_people_there() {
+    let player = crate::seat::scenario::persona_of(3);
+    let talk = clerks_move("talk", "Greet whoever has come in.");
+    let [no_name, known] = goal_stands();
+    let host = library_host(&player, vec![talk, no_name, known]).await;
+    let stand_in = |place: &str, cause: &str, present: &[&str]| StandInRequest {
+        place: place.to_owned(),
+        cause: cause.to_owned(),
+        present: present.iter().map(|id| (*id).to_owned()).collect(),
+    };
+    // A place or a person the story does not have, or a cause that is no key, is refused.
+    for refused in [
+        stand_in("cellar", "usage_limited", &[&player]),
+        stand_in("library", "usage_limited", &["stranger"]),
+        stand_in("library", "usage limited!", &[&player]),
+    ] {
+        let reply: StandInReply = post_json(host.port, PERSONA_STORY_STAND_IN, &refused)
+            .await
+            .unwrap();
+        assert!(matches!(reply, DevReply::Rejected { .. }), "{reply:?}");
+    }
+    let request = stand_in("library", "usage_limited", &[&player, "clerk"]);
+    let reply: StandInReply = post_json(host.port, PERSONA_STORY_STAND_IN, &request)
+        .await
+        .unwrap();
+    let DevReply::Done { value: stood } = reply else {
+        panic!("stand-in: {reply:?}");
+    };
+    assert_eq!(stood.stand_in, crate::narrative::OPENING_BACKDROP);
+    let kept = super::story::read_story(&story_path(&host.running.state)).unwrap();
+    assert_eq!(
+        kept.company.stand_in,
+        Some(StandIn {
+            place: "library".to_owned(),
+            picture: crate::narrative::OPENING_BACKDROP.to_owned(),
+            present: vec![player.clone(), "clerk".to_owned()],
+        })
+    );
+    let line = format!(
+        "PERSONA story_plate_missing place=library cause=usage_limited stand_in={} shown={}",
+        crate::narrative::OPENING_BACKDROP,
+        stood.shown
+    );
+    assert!(host.persona_lines().contains(&line), "{line}");
+
+    // The stand-in shows nobody: the place plays with who the host keeps there.
+    let reply = move_at(&host, "library", &[]).await;
+    let DevReply::Done { value: opens } = reply else {
+        panic!("next: {reply:?}");
+    };
+    assert_eq!(opens.speaker, "clerk");
 }
 
 /// Live run 4: each of a way's three stages cost a player ask and two to three minutes, the

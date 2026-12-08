@@ -4,12 +4,14 @@
 //! (`answer_pending_roll`). There is no deadline: the host never rolls in a player's place. The
 //! roll is withdrawn only when the run ends (its future dropped), the player left the game
 //! (`withdraw_pending_roll`, at once), or the seat no longer plays the hero or its player has
-//! left, which the wait looks at every `ROLL_WATCH_MS`. One roll waits at a time: check runs take
+//! left, which the wait looks at every `ROLL_WATCH_MS`, or whoever asked for the check gave it up
+//! (`abandon_pending_roll`, `persona check abandon`). One roll waits at a time: check runs take
 //! the table's turn one after another.
 //!
 //! Audit lines: `CHECK awaiting_roll seat= roll_id=`, `CHECK roll_waited seat= roll_id= ms=` each
 //! watch while it waits, then `CHECK roll_tapped seat= waited_ms=` or `CHECK roll_withdrawn seat=
-//! roll_id= reason=seat_left|replaced waited_ms=`.
+//! roll_id= reason=seat_left|replaced waited_ms=`, or `CHECK cleared seat= roll_id=
+//! reason=abandoned waited_ms=` for a roll given up.
 
 use std::fmt;
 use std::future::Future;
@@ -95,6 +97,8 @@ enum Woken {
     Tapped,
     /// The player left the game: nobody rolls.
     Left,
+    /// Whoever asked for the check gave it up: nobody rolls.
+    Abandoned,
 }
 
 /// The roll waiting for a seat, and the way to wake the check run that waits for it.
@@ -145,12 +149,25 @@ impl PendingRolls {
     /// The player of `seat` left the game: the roll waiting for it is withdrawn at once, and the
     /// check run waiting for it ends unrolled. Whether a roll waited.
     pub(super) fn withdraw(&self, seat: u64) -> bool {
+        self.end(seat, Woken::Left)
+    }
+
+    /// Whoever asked for the check gave up on the roll waiting for `seat` (the player never
+    /// tapped): it is taken off the seat at once, and the check run waiting for it ends
+    /// unrolled. Whether a roll waited.
+    pub(super) fn abandon(&self, seat: u64) -> bool {
+        self.end(seat, Woken::Abandoned)
+    }
+
+    /// Takes the roll waiting for `seat` off it and wakes its check run with `woken`. Whether a
+    /// roll waited.
+    fn end(&self, seat: u64, woken: Woken) -> bool {
         let mut slot = self.slot();
         if slot.as_ref().is_none_or(|waiting| waiting.seat != seat) {
             return false;
         }
         slot.take()
-            .is_some_and(|waiting| waiting.woken.send(Woken::Left).is_ok())
+            .is_some_and(|waiting| waiting.woken.send(woken).is_ok())
     }
 
     /// Publishes `roll` for `seat` and waits for its tap with no deadline: every `watch` it logs
@@ -191,6 +208,14 @@ impl PendingRolls {
         loop {
             match tokio::time::timeout(watch, &mut tap).await {
                 Ok(Ok(Woken::Left)) => return withdrawn("seat_left"),
+                Ok(Ok(Woken::Abandoned)) => {
+                    app.record_line(format!(
+                        "CHECK cleared seat={seat} roll_id={roll_id} reason=abandoned \
+                         waited_ms={}",
+                        waited_ms()
+                    ));
+                    return RollWait::Withdrawn;
+                }
                 Ok(Ok(Woken::Tapped)) => {
                     app.record_line(format!(
                         "CHECK roll_tapped seat={seat} waited_ms={}",

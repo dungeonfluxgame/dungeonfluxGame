@@ -162,6 +162,11 @@ pub struct SayRequest {
     /// What the caller expects the line to do, judged by a call of its own.
     #[serde(default)]
     pub expect: Option<SayExpect>,
+    /// The character's secrets (ids) an earlier line for this was refused for letting out
+    /// before their conditions hold, as its refusal named them (`(keep_back=<id>,<id>)`): this
+    /// line is worded without them from the start. An id that is no secret of theirs is ignored.
+    #[serde(default)]
+    pub keep_back: Vec<String>,
 }
 
 /// What a caller expects a line to do, so it is judged by a call of its own and not left to the
@@ -212,6 +217,7 @@ impl std::fmt::Debug for SayRequest {
             .field("strike", &self.strike)
             .field("has_text", &self.text.is_some())
             .field("expect", &self.expect)
+            .field("keep_back", &self.keep_back)
             .finish()
     }
 }
@@ -231,6 +237,7 @@ impl std::fmt::Debug for AskRequest {
             .field("has_situation", &self.situation.is_some())
             .field("recent_lines", &self.recent.len())
             .field("asked_by", &self.asked_by)
+            .field("keep_back", &self.keep_back)
             .finish()
     }
 }
@@ -282,6 +289,10 @@ pub struct AskRequest {
     /// Who asks (a persona id or a name), so triggers are judged by what they do.
     #[serde(default)]
     pub asked_by: Option<String>,
+    /// The character's secrets (ids) an earlier answer to this was refused for letting out
+    /// before their conditions hold (`SayRequest::keep_back`).
+    #[serde(default)]
+    pub keep_back: Vec<String>,
 }
 
 /// The body of `POST /dev/persona/voice`: the text service writes only the voice, the expertise
