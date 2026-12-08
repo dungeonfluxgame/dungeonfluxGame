@@ -37,7 +37,10 @@ function T.seeded_cleric_does_not_cast_spirit_guardians_at_one_foe()
     begin({ { id = "g1", kind = "goblin", col = 4, row = 4 } })
     local events = H.run_turn("hero")
     RH.restore()
-    for _, e in ipairs(H.named(events, "spell_cast")) do t.ok(e.payload.spell ~= "spirit_guardians", "cast it at one foe") end
+    local casts = H.named(events, "spell_cast")
+    t.ok(#casts >= 1, "the cleric cast nothing")
+    for _, e in ipairs(casts) do t.ok(e.payload.spell ~= "spirit_guardians", "cast it at one foe") end
+    t.eq(casts[1].payload.spell, "guiding_bolt")
 end
 
 return T

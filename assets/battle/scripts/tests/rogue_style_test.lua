@@ -99,6 +99,7 @@ function T.rogue_in_plain_sight_does_not_hide()
     begin{ class = "rogue", level = 5, id = "rogue", col = 2, row = 8, monsters = { goblin(8, 8) } }
     local events = H.run_turn("rogue")
     finish()
+    t.ok(#H.named(events, "move") + #H.named(events, "attack_roll") >= 1, "the rogue did nothing")
     for _, e in ipairs(H.named(events, "condition_added")) do
         t.ok(not (e.payload.who == "rogue" and e.payload.condition == "hidden"), "hid in plain sight")
     end
