@@ -1,0 +1,213 @@
+//! One Lua VM beside one ECS world on the owner thread: the `ecs` bridge, the `host` API, `require`
+//! through `package.path`, and module reload. Script errors come back as Lua's text, which starts
+//! with the file and line.
+use crate::{
+    dice::SeededDice,
+    grid::BattleGrid,
+    host_api::{Draws, HostState, install_host_api},
+    limits::{INSTRUCTION_BUDGET, MEMORY_LIMIT_BYTES},
+    modules::{MODULE_PATHS, find_module},
+    snapshot::{CONFIG_RESOURCE, Feed},
+};
+use countersplat_ecs::{Value, World, WorldOperation, WorldOutcome};
+use countersplat_scripting_lua::{LuaRuntime, ScriptOptions, WorldBridge};
+use mlua::{Function, IntoLuaMulti, Table};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+
+const LOADER: &str = include_str!("loader.lua");
+
+/// Serves the `ecs` bridge from the world on this thread; each request borrows it only briefly.
+struct WorldAccess(Rc<HostState>);
+
+impl WorldBridge for WorldAccess {
+    fn request(&mut self, operation: WorldOperation) -> Result<WorldOutcome, String> {
+        self.0
+            .world
+            .try_borrow_mut()
+            .map_err(|_| "the battle world is in use".to_owned())?
+            .apply_operation(operation)
+    }
+}
+
+pub(crate) struct Engine {
+    runtime: LuaRuntime,
+    state: Rc<HostState>,
+    internals: Table,
+    root: PathBuf,
+    seed: u64,
+    config_resource: Value,
+}
+
+impl Engine {
+    /// A VM with every module unloaded and an empty world. `battle_config` becomes the
+    /// `battle.config` resource after each reset.
+    pub(crate) fn new(
+        root: &Path,
+        seed: u64,
+        grid: Arc<dyn BattleGrid>,
+        battle_config: Value,
+    ) -> Result<Self, String> {
+        let state = Rc::new(HostState {
+            world: RefCell::new(World::new()),
+            dice: RefCell::new(SeededDice::new(seed)),
+            draws: RefCell::new(Draws::default()),
+            feed: RefCell::new(Feed::default()),
+            grid,
+        });
+        let options = ScriptOptions {
+            memory_limit_bytes: Some(MEMORY_LIMIT_BYTES),
+            instruction_limit: Some(INSTRUCTION_BUDGET),
+            ..ScriptOptions::default()
+        };
+        let runtime = LuaRuntime::new(WorldAccess(Rc::clone(&state)), options)
+            .map_err(|error| script_message(&error))?;
+        let internals =
+            install_globals(&runtime, root, &state).map_err(|error| script_message(&error))?;
+        let engine = Self {
+            runtime,
+            state,
+            internals,
+            root: root.to_path_buf(),
+            seed,
+            config_resource: battle_config,
+        };
+        engine.reset_world();
+        Ok(engine)
+    }
+
+    pub(crate) fn state(&self) -> &HostState {
+        &self.state
+    }
+
+    /// An empty world, the dice back at the seed, no draws and an empty feed. Loaded modules stay.
+    pub(crate) fn reset_world(&self) {
+        let mut world = World::new();
+        world.set_dynamic_resource(CONFIG_RESOURCE, self.config_resource.clone());
+        *self.state.world.borrow_mut() = world;
+        *self.state.dice.borrow_mut() = SeededDice::new(self.seed);
+        *self.state.draws.borrow_mut() = Draws::default();
+        *self.state.feed.borrow_mut() = Feed::default();
+    }
+
+    /// `turns.start(require("encounter"))`.
+    pub(crate) fn start(&self) -> Result<(), String> {
+        self.call_internal("start", ())
+    }
+
+    /// One `turns.tick()`.
+    pub(crate) fn tick(&self) -> Result<(), String> {
+        self.call_internal("tick", ())
+    }
+
+    /// Reloads a saved file and the modules that required it; returns how many modules reloaded.
+    /// A file that fails keeps the last good modules running.
+    pub(crate) fn reload_file(&self, file: &str) -> Result<u64, String> {
+        let source = std::fs::read_to_string(self.root.join(file))
+            .map_err(|error| format!("{file}: could not be read: {error}"))?;
+        if file.ends_with(".json") {
+            return serde_json::from_str::<Value>(&source)
+                .map(|_| 0)
+                .map_err(|error| format!("{file}:{}:{}: {error}", error.line(), error.column()));
+        }
+        let (reloaded, outcome): (bool, mlua::Value) =
+            self.call_internal_returning("reload", (file, source))?;
+        if !reloaded {
+            return Err(outcome
+                .to_string()
+                .map_err(|error| script_message(&error))?);
+        }
+        outcome
+            .as_integer()
+            .and_then(|count| u64::try_from(count).ok())
+            .ok_or_else(|| format!("{file}: the loader returned no module count"))
+    }
+
+    /// Runs a Lua file's top level as a chunk named after the file, returning what it returns.
+    #[cfg(test)]
+    pub(crate) fn run_file<R: mlua::FromLuaMulti>(
+        &self,
+        file: &str,
+        source: &str,
+    ) -> Result<R, String> {
+        let chunk = self
+            .runtime
+            .lua()
+            .load(source)
+            .set_name(format!("@{file}"))
+            .into_function()
+            .map_err(|error| script_message(&error))?;
+        self.runtime
+            .call(&chunk, ())
+            .map_err(|error| script_message(&error))
+    }
+
+    /// Calls a Lua function with a fresh instruction budget.
+    #[cfg(test)]
+    pub(crate) fn call(&self, function: &Function) -> Result<(), String> {
+        self.runtime
+            .call(function, ())
+            .map_err(|error| script_message(&error))
+    }
+
+    fn call_internal(&self, name: &str, args: impl IntoLuaMulti) -> Result<(), String> {
+        self.call_internal_returning(name, args)
+    }
+
+    fn call_internal_returning<R: mlua::FromLuaMulti>(
+        &self,
+        name: &str,
+        args: impl IntoLuaMulti,
+    ) -> Result<R, String> {
+        let function: Function = self
+            .internals
+            .get(name)
+            .map_err(|error| script_message(&error))?;
+        self.runtime
+            .call(&function, args)
+            .map_err(|error| script_message(&error))
+    }
+}
+
+/// Installs `package`, `require` and `host`; returns the loader's internal functions.
+fn install_globals(
+    runtime: &LuaRuntime,
+    root: &Path,
+    state: &Rc<HostState>,
+) -> mlua::Result<Table> {
+    let lua = runtime.lua();
+    let package = lua.create_table()?;
+    package.set("path", MODULE_PATHS.join(";"))?;
+    package.set("loaded", lua.create_table()?)?;
+    lua.globals().set("package", package)?;
+    install_host_api(lua, state)?;
+    let module_root = root.to_path_buf();
+    let find = lua.create_function(move |_, name: String| {
+        let module = find_module(&module_root, &name).map_err(mlua::Error::runtime)?;
+        Ok((module.file, module.source))
+    })?;
+    let loader = lua
+        .load(LOADER)
+        .set_name("=battle_loader")
+        .into_function()?;
+    runtime.call(&loader, find)
+}
+
+/// Lua's own text for a script error, without mlua's wrapping.
+pub(crate) fn script_message(error: &mlua::Error) -> String {
+    match error {
+        mlua::Error::RuntimeError(message) => message.clone(),
+        mlua::Error::SyntaxError { message, .. } => message.clone(),
+        mlua::Error::CallbackError { traceback, cause } => {
+            format!("{}\n{traceback}", script_message(cause))
+        }
+        mlua::Error::WithContext { context, cause } => {
+            format!("{context}: {}", script_message(cause))
+        }
+        other => other.to_string(),
+    }
+}

@@ -1,0 +1,96 @@
+-- The battle's module loader: `require` through `package.path`, and live reload of a saved file
+-- with the modules that required it. Modules keep no battle state, so reloading them is safe; the
+-- ECS world is never touched here. The host passes `find(name) -> file, source`.
+local find = ...
+local loaded = package.loaded
+-- files[module] = the file it was loaded from;
+-- dependents[module] = { [module_that_required_it] = true }
+local files, dependents, loading = {}, {}, {}
+
+local function is_loading(name)
+    for _, active in ipairs(loading) do
+        if active == name then return true end
+    end
+    return false
+end
+
+function require(name)
+    if type(name) ~= "string" then error("require needs a module name", 2) end
+    local parent = loading[#loading]
+    if parent then
+        local set = dependents[name] or {}
+        set[parent] = true
+        dependents[name] = set
+    end
+    local value = loaded[name]
+    if value ~= nil then return value end
+    if is_loading(name) then error("circular require of module '" .. name .. "'", 2) end
+    local file, source = find(name)
+    local chunk, syntax_error = load(source, "@" .. file, "t")
+    if not chunk then error(syntax_error, 0) end
+    loading[#loading + 1] = name
+    local ok, result = pcall(chunk, name, file)
+    loading[#loading] = nil
+    if not ok then error(result, 0) end
+    if result == nil then result = true end
+    loaded[name] = result
+    files[name] = file
+    return result
+end
+
+local internals = {}
+
+-- The loaded modules backed by `file`, and every module that required one of them, transitively.
+local function affected_modules(file)
+    local affected, queue = {}, {}
+    for name, from in pairs(files) do
+        if from == file and loaded[name] ~= nil then queue[#queue + 1] = name end
+    end
+    while #queue > 0 do
+        local name = table.remove(queue)
+        if not affected[name] then
+            affected[name] = true
+            for dependent in pairs(dependents[name] or {}) do
+                if loaded[dependent] ~= nil then queue[#queue + 1] = dependent end
+            end
+        end
+    end
+    local names = {}
+    for name in pairs(affected) do names[#names + 1] = name end
+    table.sort(names)
+    return names
+end
+
+-- Reloads a saved file. Returns true and the number of modules reloaded, or false and the error;
+-- on failure every affected module keeps its last good version.
+function internals.reload(file, source)
+    local chunk, syntax_error = load(source, "@" .. file, "t")
+    if not chunk then return false, syntax_error end
+    local names = affected_modules(file)
+    local previous = {}
+    for _, name in ipairs(names) do
+        previous[name] = loaded[name]
+        loaded[name] = nil
+    end
+    for _, name in ipairs(names) do
+        if loaded[name] == nil then
+            local ok, load_error = pcall(require, name)
+            if not ok then
+                for restored, value in pairs(previous) do loaded[restored] = value end
+                return false, load_error
+            end
+        end
+    end
+    return true, #names
+end
+
+function internals.start()
+    local turns = require("turns")
+    turns.start(require("encounter"))
+end
+
+function internals.tick()
+    require("turns").tick()
+end
+
+return internals

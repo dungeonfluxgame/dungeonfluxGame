@@ -1,0 +1,57 @@
+//! `df-battle`: the battle dev host. Reads its environment, prints its audit lines and serves.
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use df_battle_host::options::{
+    BATTLE_USAGE, EnvironmentDefaults, LEVELS_DIRECTORY_VARIABLE, SRD_MANIFEST_VARIABLE, parse,
+};
+use df_battle_host::serve::run_serve;
+
+/// The terminal is this host's log: each audit line is printed as it is recorded.
+fn print_line(_event: &'static str, line: String) {
+    // A closed terminal leaves nowhere to report the failure; the line is dropped with it.
+    let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+fn environment_path(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let defaults = EnvironmentDefaults {
+        levels_directory: environment_path(LEVELS_DIRECTORY_VARIABLE),
+        srd_manifest: environment_path(SRD_MANIFEST_VARIABLE),
+    };
+    let options = match parse(&arguments, defaults) {
+        Ok(options) => options,
+        Err(error) => {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "df-battle: {error}\n{BATTLE_USAGE}"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    df_observe::install_audit_sink(print_line);
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr().lock(), "df-battle: no runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run_serve(options)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr().lock(), "df-battle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

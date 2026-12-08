@@ -1,0 +1,15 @@
+[package]
+name = "df-battle-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The battle's ECS world and Lua host: the host API, live reload, the Lua test runner and the snapshot"
+
+[dependencies]
+countersplat-ecs = { path = "../../vendor/countersplat/crates/ecs" }
+countersplat-scripting-lua = { path = "../../vendor/countersplat/crates/scripting-lua" }
+df-observe = { path = "../df-observe" }
+mlua = { version = "=0.11.6", features = ["lua54", "vendored", "serialize"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"

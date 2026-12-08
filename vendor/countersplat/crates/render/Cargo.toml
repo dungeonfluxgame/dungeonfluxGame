@@ -1,0 +1,29 @@
+[package]
+name = "countersplat-render"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 AND MIT"
+rust-version = "1.96"
+publish = false
+description = "GPU rendering and level streaming for Gaussian-splat scenes (vendored, see vendor/countersplat/README.md)"
+
+[dependencies]
+countersplat-assets = { path = "../assets" }
+countersplat-shaders = { path = "../shaders" }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["webp", "png", "hdr"] }
+wgpu = "=30.0.1"
+pollster = "=0.4.0"
+bytemuck = "1"
+
+[dev-dependencies]
+naga = { version = "=30.0.1", features = ["wgsl-in"] }
+
+# Upstream is checked with Rust 1.96. Clippy 1.98's `chunks_exact_to_as_chunks` (and, in the render
+# crate's tests and helpers, three style lints) would rewrite vendored code; they stay off here so the
+# vendored logic remains upstream's (vendor/countersplat/README.md, "Local changes").
+[lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+useless_vec = "allow"

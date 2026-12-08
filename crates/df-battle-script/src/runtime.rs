@@ -1,0 +1,205 @@
+//! The battle runtime's handle. The Lua VM and the ECS world live on one owner thread (the VM is
+//! not `Send`); each method sends a call there and blocks until it is answered, so an async host
+//! calls them from a blocking task. Between calls the thread reloads saved files.
+use crate::{
+    battle::Battle,
+    grid::BattleGrid,
+    limits::{COMMAND_QUEUE_CAPACITY, RELOAD_POLL},
+    snapshot::BattleSnapshot,
+};
+use serde_json::json;
+use std::{
+    fmt,
+    path::PathBuf,
+    sync::Arc,
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError},
+    thread::JoinHandle,
+};
+
+/// What a battle runs on.
+pub struct BattleConfig {
+    /// The battle assets folder (`assets/battle/`), holding `rules/`, `data/`, `scripts/` and
+    /// `scenes/`.
+    pub assets_root: PathBuf,
+    /// Seeds `host.roll` and `host.request_draw`: the same seed gives the same fight.
+    pub seed: u64,
+    pub grid: Arc<dyn BattleGrid>,
+    /// Written to the `battle.config` resource with the seed.
+    pub level_id: String,
+    pub scene_id: String,
+}
+
+/// Why a battle call failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BattleError {
+    /// `assets_root` is not a directory.
+    InvalidAssetsRoot { path: PathBuf },
+    /// The owner thread or the Lua VM could not be created.
+    Start { message: String },
+    /// A script raised an error; Lua's message starts with the file and line.
+    Script { message: String },
+    /// `step` ticked this many times and the active combatant never changed.
+    TurnDidNotEnd { ticks: u32 },
+    /// Too many calls are waiting for the owner thread.
+    Busy,
+    /// The owner thread has stopped.
+    Stopped,
+}
+
+impl fmt::Display for BattleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BattleError::InvalidAssetsRoot { path } => {
+                write!(
+                    formatter,
+                    "the battle assets root {} is not a directory",
+                    path.display()
+                )
+            }
+            BattleError::Start { message } => {
+                write!(formatter, "the battle runtime could not start: {message}")
+            }
+            BattleError::Script { message } => {
+                write!(formatter, "a battle script failed: {message}")
+            }
+            BattleError::TurnDidNotEnd { ticks } => {
+                write!(formatter, "the turn did not end after {ticks} ticks")
+            }
+            BattleError::Busy => write!(formatter, "the battle runtime is busy"),
+            BattleError::Stopped => write!(formatter, "the battle runtime has stopped"),
+        }
+    }
+}
+
+impl std::error::Error for BattleError {}
+
+type Reply<T> = Sender<T>;
+
+enum Command {
+    Tick(Reply<Result<(), BattleError>>),
+    Step(Reply<Result<(), BattleError>>),
+    Reset(Reply<Result<(), BattleError>>),
+    Snapshot(Reply<BattleSnapshot>),
+}
+
+/// A running battle: its ECS world, its Lua scripts and their live reload.
+pub struct BattleRuntime {
+    commands: Option<SyncSender<Command>>,
+    owner: Option<JoinHandle<()>>,
+}
+
+impl BattleRuntime {
+    /// Loads `scripts/turns.lua` and `scripts/encounter.lua` and starts the battle. A script that
+    /// fails does not stop the runtime: its error is in the snapshot and the next tick tries again.
+    pub fn new(config: BattleConfig) -> Result<Self, BattleError> {
+        if !config.assets_root.is_dir() {
+            return Err(BattleError::InvalidAssetsRoot {
+                path: config.assets_root,
+            });
+        }
+        let (commands, receiver) = mpsc::sync_channel(COMMAND_QUEUE_CAPACITY);
+        let (started, started_receiver) = mpsc::channel();
+        let owner = std::thread::Builder::new()
+            .name("df-battle-script".to_owned())
+            .spawn(move || run_owner(config, receiver, started))
+            .map_err(|error| BattleError::Start {
+                message: error.to_string(),
+            })?;
+        let runtime = Self {
+            commands: Some(commands),
+            owner: Some(owner),
+        };
+        started_receiver
+            .recv()
+            .map_err(|_| BattleError::Stopped)??;
+        Ok(runtime)
+    }
+
+    /// One `turns.tick()`: what the paced loop calls. Nothing once `battle.state.phase` is "ended".
+    pub fn tick(&self) -> Result<(), BattleError> {
+        self.ask(Command::Tick)?
+    }
+
+    /// Ticks until the active combatant changes or the battle ends: one whole turn.
+    pub fn step(&self) -> Result<(), BattleError> {
+        self.ask(Command::Step)?
+    }
+
+    /// Starts the same encounter again from an empty world with the seed's dice.
+    pub fn reset(&self) -> Result<(), BattleError> {
+        self.ask(Command::Reset)?
+    }
+
+    pub fn snapshot(&self) -> Result<BattleSnapshot, BattleError> {
+        self.ask(Command::Snapshot)
+    }
+
+    fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, BattleError> {
+        let commands = self.commands.as_ref().ok_or(BattleError::Stopped)?;
+        let (reply, answer) = mpsc::channel();
+        commands
+            .try_send(command(reply))
+            .map_err(|error| match error {
+                TrySendError::Full(_) => BattleError::Busy,
+                TrySendError::Disconnected(_) => BattleError::Stopped,
+            })?;
+        answer.recv().map_err(|_| BattleError::Stopped)
+    }
+}
+
+impl Drop for BattleRuntime {
+    fn drop(&mut self) {
+        // Closing the queue ends the owner's loop.
+        self.commands = None;
+        if let Some(owner) = self.owner.take() {
+            // A panicked owner has nothing left to stop.
+            let _ = owner.join();
+        }
+    }
+}
+
+fn run_owner(
+    config: BattleConfig,
+    commands: Receiver<Command>,
+    started: Sender<Result<(), BattleError>>,
+) {
+    let battle_config = json!({
+        "seed": config.seed,
+        "level_id": config.level_id,
+        "scene_id": config.scene_id,
+    });
+    let mut battle = match Battle::new(&config.assets_root, config.seed, config.grid, battle_config)
+    {
+        Ok(battle) => battle,
+        Err(error) => {
+            // The caller is waiting in `new`; if it went away there is no one to tell.
+            let _ = started.send(Err(error));
+            return;
+        }
+    };
+    if started.send(Ok(())).is_err() {
+        return;
+    }
+    loop {
+        let command = match commands.recv_timeout(RELOAD_POLL) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => {
+                battle.apply_saved_files();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        battle.apply_saved_files();
+        match command {
+            Command::Tick(reply) => answer(&reply, battle.tick()),
+            Command::Step(reply) => answer(&reply, battle.step()),
+            Command::Reset(reply) => answer(&reply, battle.reset()),
+            Command::Snapshot(reply) => answer(&reply, battle.snapshot()),
+        }
+    }
+}
+
+fn answer<T>(reply: &Reply<T>, value: T) {
+    // A caller that stopped waiting no longer needs the answer.
+    let _ = reply.send(value);
+}

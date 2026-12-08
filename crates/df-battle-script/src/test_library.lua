@@ -1,0 +1,71 @@
+-- The assert library of the Lua tests, installed as the global `t`. A test file registers its tests
+-- with t.test(name, function() ... end); the runner calls each in a fresh world. A failed check
+-- raises an error at the line of the test that called it.
+local registered = {}
+t = {}
+
+local function describe(value, depth)
+    depth = depth or 0
+    if type(value) == "string" then return string.format("%q", value) end
+    if type(value) ~= "table" then return tostring(value) end
+    if depth > 3 then return "{...}" end
+    local keys = {}
+    for key in pairs(value) do keys[#keys + 1] = key end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, key in ipairs(keys) do
+        local label = type(key) == "string" and key or "[" .. tostring(key) .. "]"
+        parts[#parts + 1] = label .. " = " .. describe(value[key], depth + 1)
+    end
+    return "{ " .. table.concat(parts, ", ") .. " }"
+end
+
+local function same(actual, expected)
+    if actual == expected then return true end
+    if type(actual) ~= "table" or type(expected) ~= "table" then return false end
+    for key, value in pairs(expected) do
+        if not same(actual[key], value) then return false end
+    end
+    for key in pairs(actual) do
+        if expected[key] == nil then return false end
+    end
+    return true
+end
+
+local function with_message(message, text)
+    if message then return message .. ": " .. text end
+    return text
+end
+
+function t.test(name, body)
+    if type(name) ~= "string" or name == "" then error("t.test needs a name", 2) end
+    if type(body) ~= "function" then error("t.test needs a function", 2) end
+    registered[#registered + 1] = { name = name, body = body }
+end
+
+-- Deep equality: tables match when every key holds an equal value.
+function t.eq(actual, expected, message)
+    if not same(actual, expected) then
+        local text = "expected " .. describe(expected) .. ", got " .. describe(actual)
+        error(with_message(message, text), 2)
+    end
+end
+
+function t.ok(value, message)
+    if not value then error(message or ("expected a true value, got " .. describe(value)), 2) end
+    return value
+end
+
+-- Calls `body` and expects it to raise an error, containing `fragment` when one is given.
+-- Returns the error.
+function t.fails(body, fragment)
+    local ok, raised = pcall(body)
+    if ok then error("expected an error, none was raised", 2) end
+    if fragment and not string.find(tostring(raised), fragment, 1, true) then
+        local text = "expected an error containing " .. describe(fragment)
+        error(text .. ", got " .. describe(raised), 2)
+    end
+    return raised
+end
+
+return registered

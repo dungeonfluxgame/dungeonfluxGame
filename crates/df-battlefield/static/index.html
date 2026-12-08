@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DungeonFlux battlefield</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #e8e4da;
+    font: 14px/1.35 system-ui, sans-serif; }
+  #battlefield { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block;
+    touch-action: none; }
+  .hud { position: fixed; top: 12px; left: 12px; padding: 10px 12px; background: rgba(8, 10, 14, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px; min-width: 240px; }
+  .hud-title { font-weight: 600; font-size: 15px; }
+  .perf { position: fixed; top: 12px; right: 12px; padding: 8px 10px; background: rgba(8, 10, 14, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px; font: 12px/1.35 ui-monospace, monospace; }
+  .perf canvas { display: block; margin-top: 6px; }
+  .hud-line { opacity: 0.85; }
+  .hud select { margin-top: 6px; width: 100%; background: #161a20; color: inherit;
+    border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 4px; padding: 3px; }
+  .token-label { position: fixed; transform: translate(-50%, -100%); padding: 1px 6px; white-space: nowrap;
+    background: rgba(8, 10, 14, 0.75); border-radius: 4px; font-size: 13px; pointer-events: none; }
+  .token-label.heroes { border-bottom: 2px solid #4a8cff; }
+  .token-label.enemies { border-bottom: 2px solid #f0483a; }
+  .token-label.active { outline: 1px solid #fff28c; }
+  .message { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    text-align: center; padding: 24px; font-size: 18px; }
+</style>
+</head>
+<body>
+<canvas id="battlefield"></canvas>
+<script type="module">
+import init from './pkg/df_battlefield.js';
+init();
+</script>
+</body>
+</html>

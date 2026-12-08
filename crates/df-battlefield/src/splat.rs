@@ -1,0 +1,355 @@
+//! The level's Gaussian splats, drawn by the vendored CounterSplat renderer. Its types stay in this
+//! module: the rest of the page sees a [`SplatLevel`] that loads a catalog level, streams its chunks
+//! from the battle host and draws them for a camera.
+//!
+//! Chunks are fetched and decoded in Rust on the page thread (no worker scripts): a single-SOG
+//! level is one chunk, a streamed level asks for the chunks its view needs, a few at a time.
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::fmt;
+use std::rc::Rc;
+
+use countersplat_assets::lod::LodMeta;
+use countersplat_assets::sog::{self, Bundle};
+use countersplat_render::camera::{self, Mat4};
+use countersplat_render::scene::{self, GsplatScene, Pipelines, View};
+use countersplat_render::sort::Cutout;
+use countersplat_render::stream::{DrawRegion, LevelStream, StreamSettings};
+use countersplat_render::worker_decode::StagedChunk;
+use wasm_bindgen_futures::spawn_local;
+
+use crate::camera::CameraFrame;
+use crate::fetch;
+use crate::wire::{GridView, LevelEntry, LevelFormat, level_file_address};
+
+/// Chunks fetched and decoded at once.
+const MAXIMUM_CHUNKS_IN_FLIGHT: usize = 4;
+/// The smallest and largest splat pool of a streamed level; it is sized to 70% of the finest
+/// detail between them (CounterSplat's gameplay scene bounds).
+const STREAMED_POOL_MINIMUM: u32 = 3_000_000;
+const STREAMED_POOL_MAXIMUM: u32 = 6_000_000;
+/// How solid a splat must be to hide what is behind it in the depth pass.
+const DEPTH_ALPHA_CLIP: f32 = 0.5;
+/// The chunk folder a single-SOG level is given in its one-leaf tree.
+const SINGLE_FOLDER: &str = "single";
+
+/// Why a level could not be loaded.
+#[derive(Debug)]
+pub enum SplatError {
+    Fetch(fetch::FetchError),
+    /// The level's manifest or a chunk's metadata is invalid.
+    InvalidManifest,
+    /// The renderer refused the level or the GPU.
+    Renderer(String),
+}
+
+impl fmt::Display for SplatError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Fetch(error) => write!(formatter, "{error}"),
+            Self::InvalidManifest => formatter.write_str("the level manifest is invalid"),
+            Self::Renderer(error) => write!(formatter, "the renderer refused the level: {error}"),
+        }
+    }
+}
+
+/// How wide the cutaway's edge dissolves, as a multiple of its radius.
+const CUTAWAY_SOFT_EDGE: f32 = 1.15;
+/// How far a splat reaches past its centre, in metres, for the cutaway near the camera.
+const CUTAWAY_SPLAT_REACH_M: f32 = 0.3;
+
+/// A roof cutaway over the battle area: the splats higher than `ceiling_y_m` (world metres) that
+/// stand between the camera and the area within `radius_m` of `centre_m`, up to `depth_m` beyond
+/// it, are left out of the frame and out of the depth the grid and tokens are tested against.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cutaway {
+    pub centre_m: [f32; 3],
+    pub radius_m: f32,
+    pub ceiling_y_m: f32,
+    pub depth_m: f32,
+}
+
+impl Cutaway {
+    /// The cutaway over `grid`'s footprint and `margin_m` round it, cutting what is higher than
+    /// `height_m` above its floor.
+    pub fn over_grid(grid: &GridView, height_m: f32, margin_m: f32) -> Self {
+        let half = [
+            f32::from(grid.cols) * grid.square_m * 0.5,
+            f32::from(grid.rows) * grid.square_m * 0.5,
+        ];
+        let reach_m = half[0].hypot(half[1]) + margin_m;
+        Self {
+            centre_m: [
+                grid.origin_m[0] + half[0],
+                grid.origin_m[1],
+                grid.origin_m[2] + half[1],
+            ],
+            radius_m: reach_m,
+            ceiling_y_m: grid.origin_m[1] + height_m,
+            depth_m: reach_m,
+        }
+    }
+
+    fn cutout(&self) -> Cutout {
+        Cutout {
+            target: self.centre_m,
+            radius: self.radius_m,
+            floor_y: self.ceiling_y_m,
+            depth_margin: -self.depth_m,
+            soft: CUTAWAY_SOFT_EDGE,
+            splat_reach: CUTAWAY_SPLAT_REACH_M,
+        }
+    }
+}
+
+/// A decoded chunk, or the chunk file that failed.
+type Decoded = Result<(usize, Bundle), usize>;
+
+/// A level's LOD tree, its chunk metadata files and the pool size that holds it.
+type LoadedTree = (LodMeta, Vec<Option<Vec<u8>>>, u32);
+
+/// A catalog level on the GPU and its chunk streaming.
+pub struct SplatLevel {
+    level: String,
+    format: LevelFormat,
+    pipelines: Pipelines,
+    pool: GsplatScene,
+    stream: LevelStream,
+    model: Mat4,
+    chunk_metas: Rc<Vec<Option<Vec<u8>>>>,
+    decoded: Rc<RefCell<VecDeque<Decoded>>>,
+    in_flight: usize,
+}
+
+impl SplatLevel {
+    /// Loads `entry`'s manifest and chunk metadata and makes its splat pool for `color_format`.
+    pub async fn load(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color_format: wgpu::TextureFormat,
+        entry: &LevelEntry,
+    ) -> Result<Self, SplatError> {
+        let manifest = fetch::bytes(&level_file_address(&entry.id, entry.format.manifest_file()))
+            .await
+            .map_err(SplatError::Fetch)?;
+        let (tree, chunk_metas, capacity) = match entry.format {
+            LevelFormat::SingleSog => single_tree(&manifest)?,
+            LevelFormat::StreamedSog => streamed_tree(&entry.id, &manifest).await?,
+        };
+        let settings = StreamSettings {
+            capacity,
+            max_distance_m: 150.0,
+            draw_region: DrawRegion::Radial,
+            fade_s: 0.45,
+            keep_s: 2.5,
+            near_lod0_m: 12.0,
+            center_lod0_m: 1000.0,
+            offscreen_keep_m: 12.0,
+            allow_fade_cuts: false,
+            max_in_flight: MAXIMUM_CHUNKS_IN_FLIGHT,
+            cache_chunks: 16,
+            ..Default::default()
+        };
+        let mut stream =
+            LevelStream::new(tree, &chunk_metas, settings).map_err(SplatError::Renderer)?;
+        let pipelines = Pipelines::new(device, color_format)
+            .map_err(|error| SplatError::Renderer(error.to_string()))?;
+        let rows = stream.palette_texture_rows(device.limits().max_texture_dimension_2d);
+        let pool = scene::pool_for_level(
+            device,
+            queue,
+            &pipelines,
+            stream.shared_meta(),
+            capacity,
+            DEPTH_ALPHA_CLIP,
+            rows,
+        )
+        .map_err(|error| SplatError::Renderer(error.to_string()))?;
+        stream.init_pool(&pool, queue);
+        let model = if entry.rotate_z_180 {
+            [
+                -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ]
+        } else {
+            camera::IDENTITY
+        };
+        Ok(Self {
+            level: entry.id.clone(),
+            format: entry.format,
+            pipelines,
+            pool,
+            stream,
+            model,
+            chunk_metas: Rc::new(chunk_metas),
+            decoded: Rc::new(RefCell::new(VecDeque::new())),
+            in_flight: 0,
+        })
+    }
+
+    /// Chooses the detail for `frame`'s camera, takes in decoded chunks and asks for new ones.
+    pub fn update(&mut self, frame: &CameraFrame, seconds: f32) {
+        let Some(inverse) = camera::inverse(&self.model) else {
+            return;
+        };
+        let eye = camera::transform_point(&inverse, frame.eye);
+        let target = camera::transform_point(&inverse, frame.target);
+        let forward = [0, 1, 2].map(|axis| target[axis] - eye[axis]);
+        let clip = camera::mul(&frame.projection, &camera::mul(&frame.view, &self.model));
+        self.stream
+            .set_focal_px(frame.projection[5] * frame.height as f32);
+        self.stream.select(eye, forward, Some(&clip), seconds);
+        loop {
+            let next = self.decoded.borrow_mut().pop_front();
+            let Some(decoded) = next else { break };
+            self.in_flight = self.in_flight.saturating_sub(1);
+            match decoded {
+                Ok((file, bundle)) => self.stream.insert(file, bundle),
+                Err(file) => self.stream.failed(file),
+            }
+        }
+        let room = MAXIMUM_CHUNKS_IN_FLIGHT.saturating_sub(self.in_flight);
+        for (file, folder) in self.stream.requests_up_to(room) {
+            self.in_flight += 1;
+            let address = |stream_file: &str| match self.format {
+                LevelFormat::SingleSog => level_file_address(&self.level, stream_file),
+                LevelFormat::StreamedSog => {
+                    level_file_address(&self.level, &format!("{folder}/{stream_file}"))
+                }
+            };
+            let addresses: Vec<String> = sog::streams()
+                .iter()
+                .map(|(_, stream_file)| address(stream_file))
+                .collect();
+            let metas = Rc::clone(&self.chunk_metas);
+            let decoded = Rc::clone(&self.decoded);
+            spawn_local(async move {
+                let result = decode_chunk(file, &metas, &addresses).await.ok_or(file);
+                decoded.borrow_mut().push_back(result);
+            });
+        }
+    }
+
+    /// Uploads this frame's streaming changes, sorts the splats for `frame` (leaving out the
+    /// `cutaway`'s) and draws them into `color`, then writes their alpha-clipped depth to `depth`.
+    pub fn draw(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        frame: &CameraFrame,
+        cutaway: Option<&Cutaway>,
+    ) {
+        self.stream.apply(&self.pool, queue);
+        let view = View {
+            model: self.model,
+            view: frame.view,
+            projection: frame.projection,
+            width: frame.width,
+            height: frame.height,
+            near: frame.near,
+            far: frame.far,
+        };
+        let cutout = cutaway.map(Cutaway::cutout);
+        self.pool
+            .prepare_with_cutout(queue, encoder, &view, &self.model, cutout.as_ref());
+        {
+            let mut pass =
+                scene::color_pass(encoder, color, depth, true, true, "battlefield splats");
+            self.pool.draw_color(&mut pass, &self.pipelines);
+        }
+        // The colour pass tests depth without writing it; the overlay is tested against this.
+        let mut pass = scene::depth_pass(encoder, depth, "battlefield splat depth");
+        self.pool.draw_depth(&mut pass, &self.pipelines);
+    }
+
+    /// Splats on the GPU now.
+    pub fn resident_splats(&self) -> u32 {
+        self.stream.stats().resident_splats
+    }
+}
+
+/// A single SOG as a one-leaf, one-detail tree (as CounterSplat's browser host does), its one
+/// metadata file and the pool size that holds it.
+fn single_tree(manifest: &[u8]) -> Result<LoadedTree, SplatError> {
+    let meta = sog::parse_meta_json(manifest).map_err(|_| SplatError::InvalidManifest)?;
+    let tree = serde_json::json!({
+        "counts": [meta.count],
+        "lodLevels": 1,
+        "filenames": [format!("{SINGLE_FOLDER}/meta.json")],
+        "tree": {
+            "bound": {
+                "min": meta.means_mins.map(sog::unlog),
+                "max": meta.means_maxs.map(sog::unlog),
+            },
+            "lods": {"0": {"file": 0, "offset": 0, "count": meta.count}},
+        },
+    });
+    let tree =
+        LodMeta::parse(tree.to_string().as_bytes()).map_err(|_| SplatError::InvalidManifest)?;
+    let capacity = meta
+        .count
+        .saturating_mul(100)
+        .div_ceil(85)
+        .saturating_add(1);
+    Ok((tree, vec![Some(manifest.to_vec())], capacity))
+}
+
+/// A streamed level's tree, every chunk's metadata (`None` for one that could not be read) and its
+/// pool size.
+async fn streamed_tree(level: &str, manifest: &[u8]) -> Result<LoadedTree, SplatError> {
+    let tree = LodMeta::parse(manifest).map_err(|_| SplatError::InvalidManifest)?;
+    let mut chunk_metas = Vec::with_capacity(tree.filenames.len());
+    for file in &tree.filenames {
+        chunk_metas.push(fetch::bytes(&level_file_address(level, file)).await.ok());
+    }
+    let finest = tree.counts.first().copied().unwrap_or(0);
+    // At most STREAMED_POOL_MAXIMUM after the clamp, so it fits a u32.
+    let capacity = (finest.saturating_mul(7) / 10).clamp(
+        u64::from(STREAMED_POOL_MINIMUM),
+        u64::from(STREAMED_POOL_MAXIMUM),
+    ) as u32;
+    Ok((tree, chunk_metas, capacity))
+}
+
+/// Fetches and decodes chunk `file`'s streams (`addresses`, in `sog::streams()` order).
+async fn decode_chunk(
+    file: usize,
+    metas: &[Option<Vec<u8>>],
+    addresses: &[String],
+) -> Option<(usize, Bundle)> {
+    let meta = sog::parse_meta_json(metas.get(file)?.as_ref()?).ok()?;
+    let mut staged = StagedChunk::new(file, meta.clone());
+    for (index, ((name, _), address)) in sog::streams().iter().zip(addresses).enumerate() {
+        if sog::is_sh_stream(name) && meta.sh_n_count == 0 {
+            staged.push(index, 0, 0, Vec::new()).ok()?;
+            continue;
+        }
+        let bytes = fetch::bytes(address).await.ok()?;
+        let texture = sog::decode_stream(name, &bytes).ok()?;
+        staged
+            .push(index, texture.width, texture.height, texture.rgba)
+            .ok()?;
+    }
+    staged.finish().ok()
+}
+
+/// A depth target the splats can be drawn with, `width` by `height` pixels.
+pub fn depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("battlefield depth"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: countersplat_render::DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}

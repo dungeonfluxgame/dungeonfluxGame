@@ -1,0 +1,151 @@
+//! Live reload through the public runtime: a saved rules module changes the next action, a broken
+//! save keeps the last good code and reports its file and line.
+use df_battle_script::{BattleConfig, BattleRuntime, BattleSnapshot, FlatGrid};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+/// A copy of the fixture scripts the test may edit, removed when dropped.
+struct ScratchAssets(PathBuf);
+
+impl ScratchAssets {
+    fn copy(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        copy_folder(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
+            &root,
+        );
+        Self(root)
+    }
+
+    fn write(&self, file: &str, source: &str) {
+        std::fs::write(self.0.join(file), source).unwrap();
+    }
+}
+
+impl Drop for ScratchAssets {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn start(assets: &ScratchAssets) -> BattleRuntime {
+    BattleRuntime::new(BattleConfig {
+        assets_root: assets.0.clone(),
+        seed: 11,
+        grid: Arc::new(FlatGrid::new(8, 8)),
+        level_id: "test_level".to_owned(),
+        scene_id: "test_scene".to_owned(),
+    })
+    .unwrap()
+}
+
+fn hit_points(snapshot: &BattleSnapshot) -> Vec<i64> {
+    snapshot
+        .combatants
+        .iter()
+        .map(|combatant| combatant.components["Health"]["hp"].as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_saved_rules_module_is_used_by_the_next_action_and_a_broken_save_keeps_the_old_code() {
+    let assets = ScratchAssets::copy("reload_mid_battle");
+    let battle = start(&assets);
+    battle.tick().unwrap();
+    assert_eq!(hit_points(&battle.snapshot().unwrap()), [30, 27]);
+
+    assets.write(
+        "rules/damage.lua",
+        "return { amount = function() return 5 end } -- edited\n",
+    );
+    battle.tick().unwrap();
+    let after_edit = battle.snapshot().unwrap();
+    assert_eq!(hit_points(&after_edit), [25, 27]);
+    assert_eq!(after_edit.reload.count, 1);
+    assert_eq!(after_edit.reload.error, None);
+
+    assets.write(
+        "rules/damage.lua",
+        "return { amount = function() return 9 end\n",
+    );
+    battle.tick().unwrap();
+    let after_break = battle.snapshot().unwrap();
+    assert_eq!(hit_points(&after_break), [25, 22]);
+    assert_eq!(after_break.reload.count, 1);
+    let error = after_break.reload.error.unwrap();
+    assert!(error.starts_with("rules/damage.lua:2:"), "{error}");
+
+    assets.write(
+        "rules/damage.lua",
+        "return { amount = function() return 1 end }\n",
+    );
+    battle.tick().unwrap();
+    let after_fix = battle.snapshot().unwrap();
+    assert_eq!(hit_points(&after_fix), [24, 22]);
+    assert_eq!(
+        after_fix.reload,
+        df_battle_script::ReloadStatus {
+            count: 2,
+            error: None
+        }
+    );
+    assert_eq!(after_fix.feed.len(), 4);
+}
+
+#[test]
+fn a_reset_replays_the_same_fight_from_the_start() {
+    let assets = ScratchAssets::copy("reset_replays");
+    let battle = start(&assets);
+    battle.step().unwrap();
+    battle.step().unwrap();
+    let first = battle.snapshot().unwrap();
+
+    battle.reset().unwrap();
+    battle.step().unwrap();
+    battle.step().unwrap();
+    let again = battle.snapshot().unwrap();
+
+    assert_eq!(hit_points(&again), hit_points(&first));
+    assert_eq!(again.turn, first.turn.map(|_| again.turn.clone().unwrap()));
+    assert_eq!(again.feed.len(), 2);
+    assert_eq!(again.feed[0].seq, 1);
+}
+
+#[test]
+fn a_script_error_is_in_the_snapshot_and_the_next_tick_after_a_fix_recovers() {
+    let assets = ScratchAssets::copy("script_error");
+    let battle = start(&assets);
+    assets.write(
+        "scripts/turns.lua",
+        &std::fs::read_to_string(assets.0.join("scripts/turns.lua"))
+            .unwrap()
+            .replace("rules.end_turn()", "rules.no_such_call()"),
+    );
+
+    let failed = battle.tick().unwrap_err();
+    let snapshot = battle.snapshot().unwrap();
+
+    assert!(failed.to_string().contains("no_such_call"), "{failed}");
+    assert!(
+        snapshot
+            .script_error
+            .unwrap()
+            .starts_with("scripts/turns.lua:")
+    );
+}

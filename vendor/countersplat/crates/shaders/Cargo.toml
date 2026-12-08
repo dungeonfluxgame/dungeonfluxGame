@@ -1,0 +1,21 @@
+[package]
+name = "countersplat-shaders"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 AND MIT"
+rust-version = "1.96"
+publish = false
+description = "Gaussian-splat WGSL composition and source catalogue (vendored, see vendor/countersplat/README.md)"
+build = "build.rs"
+
+[build-dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+naga = { version = "=30.0.1", features = ["wgsl-in", "wgsl-out"] }
+
+# Upstream is checked with Rust 1.96. Clippy 1.98's `chunks_exact_to_as_chunks` would rewrite
+# vendored code; it stays off here so the vendored logic remains
+# upstream's (vendor/countersplat/README.md, "Local changes").
+[lints.clippy]
+chunks_exact_to_as_chunks = "allow"

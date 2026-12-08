@@ -1,0 +1,323 @@
+//! The performance panel (F toggles it): the frame-rate lock (a control, and keys 1, 3 and 0),
+//! the presented frames per second, the present-to-present interval (this frame's, a smoothed
+//! average and the worst of the last second), the missed deadlines of the last second, the paced
+//! skips, the CPU time to encode and submit a frame, its GPU time where the browser offers
+//! timestamp queries, and a line graph of the last five seconds of present intervals with the
+//! lock's interval as the reference (a flat line is even pacing). Intervals are gaps between the
+//! animation-frame timestamps of presented frames.
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use countersplat_render::gpu_timing::{GpuFrameTimer, GpuTiming};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use web_sys::{
+    CanvasRenderingContext2d, Document, HtmlCanvasElement, HtmlElement, HtmlOptionElement,
+    HtmlSelectElement,
+};
+
+use crate::hud::element;
+use crate::pacing::{Due, FrameLock};
+
+/// How much history the graph shows, in milliseconds.
+const HISTORY_MS: f64 = 5000.0;
+/// The window the rate, the worst interval and the missed deadlines are taken over, in ms.
+const RECENT_MS: f64 = 1000.0;
+/// The weight of the newest interval in the smoothed average.
+const SMOOTHING: f64 = 0.1;
+/// The reference interval when unlocked: a 60 Hz frame.
+const UNLOCKED_REFERENCE_MS: f64 = 1000.0 / 60.0;
+/// The graph's top is twice the reference interval or the worst interval shown, at most this.
+const GRAPH_CEILING_MS: f64 = 150.0;
+/// The graph's size in CSS pixels.
+const GRAPH_CSS: (f64, f64) = (260.0, 72.0);
+const GOOD_COLOUR: &str = "#5fd36a";
+const FAIR_COLOUR: &str = "#f2b33d";
+const POOR_COLOUR: &str = "#f0483a";
+const REFERENCE_COLOUR: &str = "rgba(255, 255, 255, 0.32)";
+const GRAPH_BACKGROUND: &str = "rgba(255, 255, 255, 0.05)";
+/// How often a GPU timing is captured, in milliseconds.
+const GPU_SAMPLE_MS: f64 = 250.0;
+/// An interval counts as on time up to this much past the reference, in milliseconds.
+const ON_TIME_TOLERANCE_MS: f64 = 2.0;
+
+/// One presented frame.
+#[derive(Clone, Copy)]
+struct Presented {
+    at_ms: f64,
+    /// Milliseconds since the previous presented frame.
+    interval_ms: f64,
+    missed: bool,
+}
+
+/// The recent presented frames.
+#[derive(Default)]
+struct Presents {
+    frames: VecDeque<Presented>,
+    previous_ms: Option<f64>,
+    smoothed_ms: Option<f64>,
+}
+
+impl Presents {
+    fn record(&mut self, now_ms: f64, due: Due) {
+        if let Some(previous) = self.previous_ms.replace(now_ms) {
+            let interval_ms = (now_ms - previous).max(0.0);
+            self.frames.push_back(Presented {
+                at_ms: now_ms,
+                interval_ms,
+                missed: due.missed,
+            });
+            self.smoothed_ms = Some(match self.smoothed_ms {
+                Some(smoothed) => smoothed + (interval_ms - smoothed) * SMOOTHING,
+                None => interval_ms,
+            });
+        }
+        while self
+            .frames
+            .front()
+            .is_some_and(|frame| now_ms - frame.at_ms > HISTORY_MS)
+        {
+            self.frames.pop_front();
+        }
+    }
+
+    fn recent(&self, now_ms: f64) -> impl Iterator<Item = &Presented> {
+        self.frames
+            .iter()
+            .filter(move |frame| now_ms - frame.at_ms <= RECENT_MS)
+    }
+}
+
+/// The colour of an interval against the reference: on time, up to twice it, or slower.
+fn band_colour(interval_ms: f64, reference_ms: f64) -> &'static str {
+    if interval_ms <= reference_ms + ON_TIME_TOLERANCE_MS {
+        GOOD_COLOUR
+    } else if interval_ms <= reference_ms * 2.0 + ON_TIME_TOLERANCE_MS {
+        FAIR_COLOUR
+    } else {
+        POOR_COLOUR
+    }
+}
+
+/// GPU time of one presented frame every `GPU_SAMPLE_MS`, through the vendored one-shot timer.
+struct GpuClock {
+    timer: Option<GpuFrameTimer>,
+    started_ms: f64,
+    latest_ms: Option<f64>,
+}
+
+/// The panel on the page and what it shows.
+pub struct PerfPanel {
+    panel: HtmlElement,
+    rate: HtmlElement,
+    timing: HtmlElement,
+    lock_picker: HtmlSelectElement,
+    context: CanvasRenderingContext2d,
+    presents: Presents,
+    gpu: Option<GpuClock>,
+    /// A lock picked in the control and not yet applied.
+    picked: Rc<Cell<Option<FrameLock>>>,
+    shown: bool,
+    /// The control's change listener, kept for as long as the control is on the page.
+    _picker_listener: Closure<dyn FnMut()>,
+}
+
+impl PerfPanel {
+    /// Adds the panel to the page with `lock` picked; `gpu_timing` when the device has timestamp
+    /// queries.
+    pub fn new(document: &Document, lock: FrameLock, gpu_timing: bool) -> Option<Self> {
+        let panel = element(document, "div", "perf")?;
+        let rate = element(document, "div", "hud-line")?;
+        let timing = element(document, "div", "hud-line")?;
+        let lock_picker: HtmlSelectElement =
+            document.create_element("select").ok()?.dyn_into().ok()?;
+        for choice in FrameLock::ALL {
+            let option: HtmlOptionElement =
+                document.create_element("option").ok()?.dyn_into().ok()?;
+            option.set_value(choice.key());
+            option.set_text(choice.label());
+            lock_picker.append_child(&option).ok()?;
+        }
+        lock_picker.set_value(lock.key());
+        let picked = Rc::new(Cell::new(None));
+        let (chosen, sink) = (lock_picker.clone(), Rc::clone(&picked));
+        let listener = Closure::<dyn FnMut()>::new(move || {
+            sink.set(FrameLock::from_key(&chosen.value()));
+        });
+        lock_picker
+            .add_event_listener_with_callback("change", listener.as_ref().unchecked_ref())
+            .ok()?;
+        let canvas: HtmlCanvasElement = document.create_element("canvas").ok()?.dyn_into().ok()?;
+        let ratio = web_sys::window()?.device_pixel_ratio();
+        canvas.set_width((GRAPH_CSS.0 * ratio).round() as u32);
+        canvas.set_height((GRAPH_CSS.1 * ratio).round() as u32);
+        let style = canvas.style();
+        style
+            .set_property("width", &format!("{}px", GRAPH_CSS.0))
+            .ok()?;
+        style
+            .set_property("height", &format!("{}px", GRAPH_CSS.1))
+            .ok()?;
+        let context: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
+        context.scale(ratio, ratio).ok()?;
+        panel.append_child(&lock_picker).ok()?;
+        for part in [&rate, &timing] {
+            panel.append_child(part).ok()?;
+        }
+        panel.append_child(&canvas).ok()?;
+        document.body()?.append_child(&panel).ok()?;
+        Some(Self {
+            panel,
+            rate,
+            timing,
+            lock_picker,
+            context,
+            presents: Presents::default(),
+            gpu: gpu_timing.then_some(GpuClock {
+                timer: None,
+                started_ms: f64::NEG_INFINITY,
+                latest_ms: None,
+            }),
+            picked,
+            shown: true,
+            _picker_listener: listener,
+        })
+    }
+
+    /// Shows or hides the panel.
+    pub fn toggle(&mut self) {
+        self.shown = !self.shown;
+        // A refused style change leaves the panel as it was.
+        let _ = self
+            .panel
+            .style()
+            .set_property("display", if self.shown { "block" } else { "none" });
+    }
+
+    /// The lock picked in the control since the last call, if any.
+    pub fn take_picked(&self) -> Option<FrameLock> {
+        self.picked.take()
+    }
+
+    /// Shows `lock` in the control (after a key changed it).
+    pub fn show_lock(&self, lock: FrameLock) {
+        self.lock_picker.set_value(lock.key());
+    }
+
+    /// Starts a GPU timing in `encoder` when one is due (before the frame's work is encoded).
+    pub fn begin_gpu(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        now_ms: f64,
+    ) {
+        let Some(clock) = self.gpu.as_mut().filter(|clock| clock.timer.is_none()) else {
+            return;
+        };
+        if now_ms - clock.started_ms < GPU_SAMPLE_MS {
+            return;
+        }
+        if let Some(timer) = GpuFrameTimer::new(device)
+            && timer.begin(encoder, now_ms.to_bits())
+        {
+            clock.timer = Some(timer);
+            clock.started_ms = now_ms;
+        }
+    }
+
+    /// Ends the GPU timing begun this frame (after the frame's work is encoded).
+    pub fn end_gpu(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(timer) = self.gpu.as_ref().and_then(|clock| clock.timer.as_ref()) {
+            timer.end(encoder, "frame");
+        }
+    }
+
+    /// Starts reading the GPU timing back once the frame's encoder is submitted.
+    pub fn gpu_submitted(&self, queue: &wgpu::Queue) {
+        if let Some(timer) = self.gpu.as_ref().and_then(|clock| clock.timer.as_ref()) {
+            timer.submitted(queue);
+        }
+    }
+
+    /// Records the frame presented at `now_ms` (which met its deadline as `due`, under `lock`,
+    /// after `skips` paced skips) that took `cpu_ms` to encode and submit, and redraws the panel
+    /// when it is shown.
+    pub fn presented(&mut self, now_ms: f64, due: Due, cpu_ms: f64, lock: FrameLock, skips: u32) {
+        self.presents.record(now_ms, due);
+        if let Some(clock) = self.gpu.as_mut() {
+            match clock.timer.as_ref().map(GpuFrameTimer::timing) {
+                Some(GpuTiming::Complete { milliseconds, .. }) => {
+                    clock.latest_ms = Some(milliseconds);
+                    clock.timer = None;
+                }
+                Some(GpuTiming::Failed { .. }) => clock.timer = None,
+                _ => {}
+            }
+        }
+        if !self.shown {
+            return;
+        }
+        let Some(latest) = self.presents.frames.back().map(|frame| frame.interval_ms) else {
+            return;
+        };
+        let smoothed = self.presents.smoothed_ms.unwrap_or(latest);
+        let presented = self.presents.recent(now_ms).count();
+        let worst = self
+            .presents
+            .recent(now_ms)
+            .map(|frame| frame.interval_ms)
+            .fold(0.0, f64::max);
+        let missed = self
+            .presents
+            .recent(now_ms)
+            .filter(|frame| frame.missed)
+            .count();
+        let target = match lock.interval_ms() {
+            Some(interval) => format!("target {:.0} fps", 1000.0 / interval),
+            None => "unlocked".to_owned(),
+        };
+        self.rate.set_text_content(Some(&format!(
+            "{target} - presented {presented} fps - missed {missed}/s - skips {skips}"
+        )));
+        let gpu = self
+            .gpu
+            .as_ref()
+            .and_then(|clock| clock.latest_ms)
+            .map_or(String::new(), |gpu_ms| format!(", GPU {gpu_ms:.2} ms"));
+        self.timing.set_text_content(Some(&format!(
+            "interval {latest:.1} ms (average {smoothed:.1}, worst {worst:.1}) - CPU {cpu_ms:.1} ms{gpu}"
+        )));
+        self.draw_graph(now_ms, lock.interval_ms().unwrap_or(UNLOCKED_REFERENCE_MS));
+    }
+
+    fn draw_graph(&self, now_ms: f64, reference_ms: f64) {
+        let (width, height) = GRAPH_CSS;
+        let context = &self.context;
+        context.clear_rect(0.0, 0.0, width, height);
+        context.set_fill_style_str(GRAPH_BACKGROUND);
+        context.fill_rect(0.0, 0.0, width, height);
+        let frames = &self.presents.frames;
+        let top_ms = frames
+            .iter()
+            .map(|frame| frame.interval_ms)
+            .fold(reference_ms * 2.0, f64::max)
+            .min(GRAPH_CEILING_MS);
+        let y = |interval_ms: f64| height - interval_ms.min(top_ms) / top_ms * height;
+        let x = |at_ms: f64| (at_ms - (now_ms - HISTORY_MS)) / HISTORY_MS * width;
+        context.set_line_width(1.0);
+        context.set_stroke_style_str(REFERENCE_COLOUR);
+        context.begin_path();
+        context.move_to(0.0, y(reference_ms));
+        context.line_to(width, y(reference_ms));
+        context.stroke();
+        context.set_line_width(1.5);
+        for (from, to) in frames.iter().zip(frames.iter().skip(1)) {
+            context.set_stroke_style_str(band_colour(to.interval_ms, reference_ms));
+            context.begin_path();
+            context.move_to(x(from.at_ms), y(from.interval_ms));
+            context.line_to(x(to.at_ms), y(to.interval_ms));
+            context.stroke();
+        }
+    }
+}
