@@ -255,13 +255,8 @@ return {
               riders = { { kind = "condition", condition = "poisoned", ends = "start_of_source_next_turn" } } },
             { id = "claw", name = "Claw", melee = true, to_hit = 4, reach = 5, damage = { part(2, 4, 2, "slashing") } },
         },
-        actions = {
-            { id = "web_strand", name = "Web Strand", recharge = "recharge_5_6", save = { ability = "dex", dc = 12 },
-              range = 30, max_size = "large",
-              riders = { { kind = "condition", condition = "restrained", max_size = "large",
-                  ends = "web_destroyed", web = { ac = 10, hp = 5, vulnerabilities = { "fire" },
-                      immunities = { "bludgeoning", "poison", "psychic" } } } } },
-        },
+        -- Web Strand (Recharge 5-6) is not in the data: its Restrained ends with the web, which the core
+        -- cannot end yet (requests-cr_2.md item 4). Reel is a Bonus Action with a pull the core lacks.
         bonus_actions = { reel = { range = 30, pull = 25 } },
     },
     gargoyle = {
@@ -527,9 +522,6 @@ return {
             { id = "claw", name = "Claw", melee = true, to_hit = 5, reach = 5, damage = { part(2, 6, 3, "slashing") } },
         },
         actions = {
-            { id = "death_glare", name = "Death Glare", recharge = "recharge_5_6", save = { ability = "wis", dc = 11 },
-              range = 30, requires_condition = "frightened", hp_drop_at_most = 20,
-              damage = { part(3, 8, 0, "psychic") } },
             { id = "illusory_appearance", name = "Illusory Appearance",
               spell = { id = "disguise_self", ability = "con", dc = 13, duration_hours = 24 } },
         },
@@ -569,7 +561,7 @@ return {
         cr = "2", xp = 450,
         attacks = {
             { id = "gore", name = "Gore", melee = true, to_hit = 6, reach = 5, damage = { part(2, 6, 4, "piercing") },
-              charge = { move_ft = 20, damage = { part(2, 6, 4, "piercing"), part(2, 8, 0, "piercing") },
+              charge = { move_ft = 20, extra_damage = { part(2, 8, 0, "piercing") },
                   riders = { { kind = "condition", condition = "prone", max_size = "large" } } } },
             { id = "slam", name = "Slam", melee = true, to_hit = 6, reach = 5, damage = { part(2, 10, 4, "bludgeoning") } },
         },
@@ -665,7 +657,7 @@ return {
         traits = { bloodied_fury = true },
         attacks = {
             { id = "gore", name = "Gore", melee = true, to_hit = 5, reach = 5, damage = { part(2, 6, 3, "piercing") },
-              charge = { move_ft = 20, damage = { part(2, 6, 3, "piercing"), part(2, 6, 0, "piercing") },
+              charge = { move_ft = 20, extra_damage = { part(2, 6, 0, "piercing") },
                   riders = { { kind = "condition", condition = "prone", max_size = "large" } } } },
         },
     },
@@ -697,8 +689,7 @@ return {
         attacks = {
             { id = "ram", name = "Ram", melee = true, to_hit = 6, reach = 10,
               damage = { part(2, 6, 4, "bludgeoning"), part(2, 4, 0, "radiant") },
-              charge = { move_ft = 20,
-                  damage = { part(2, 6, 4, "bludgeoning"), part(2, 4, 0, "radiant"), part(2, 4, 0, "bludgeoning") },
+              charge = { move_ft = 20, extra_damage = { part(2, 4, 0, "bludgeoning") },
                   riders = { { kind = "condition", condition = "prone", max_size = "huge" } } } },
         },
     },
@@ -725,7 +716,7 @@ return {
         cr = "2", xp = 450,
         attacks = {
             { id = "gore", name = "Gore", melee = true, to_hit = 7, reach = 5, damage = { part(2, 8, 5, "piercing") },
-              charge = { move_ft = 20, damage = { part(2, 8, 5, "piercing"), part(2, 8, 0, "piercing") },
+              charge = { move_ft = 20, extra_damage = { part(2, 8, 0, "piercing") },
                   riders = { { kind = "condition", condition = "prone", max_size = "large" } } } },
         },
     },

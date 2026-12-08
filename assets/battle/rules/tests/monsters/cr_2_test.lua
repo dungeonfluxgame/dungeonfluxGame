@@ -8,6 +8,7 @@ local state = require("rules.state")
 local conditions = require("rules.conditions")
 local damage = require("rules.damage")
 local saves = require("rules.saves")
+local features = require("rules.features")
 
 local BAND = require("data.monsters.cr_2")
 
@@ -339,54 +340,291 @@ H.test("Bandit Captain: Parry does not change a hit that still reaches AC + 2", 
     t.eq(H.view("m").health.hp, 52 - dealt)
 end)
 
+local function squares(list)
+    local out = {}
+    for _, square in ipairs(list) do out[#out + 1] = { col = square[1], row = square[2] } end
+    return out
+end
+
+local function has_entry(list, wanted)
+    for _, entry in ipairs(list) do
+        if entry == wanted then return true end
+    end
+    return false
+end
+
+-- Recharge breath weapons and areas (monster_actions.lua) ----------------------------------------
+
+local function monster_action(id, aim)
+    return { kind = "monster_action", action = id, toward = aim }
+end
+
+H.test("Ankheg: Acid Spray, a 30-ft Line, DEX DC 12, 4d6 Acid (half on a success), then Recharge 6", function()
+    MK.fight("ankheg", { hero_at = { 8, 5 } })
+    H.rig({ { 6, 6, 6, 6 }, { 1 } })                   -- the damage, then the save (1 + 1 = 2, fails)
+    local ok, events = rules.apply("m", monster_action("acid_spray", { col = 7, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 24)
+    t.eq(features.left(H.view("m"), "acid_spray"), 0)
+    t.eq(select(2, rules.apply("m", monster_action("acid_spray", { col = 7, row = 5 }))), "recharging")
+end)
+
+H.test("Black Dragon Wyrmling: Acid Breath, a 15-ft Line, DEX DC 11, 5d8 Acid; Recharge 5-6 restores on a 5", function()
+    MK.fight("black_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 8, 8, 8, 8, 8 }, { 1 } })
+    local ok, events = rules.apply("m", monster_action("acid_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 40)
+    t.eq(features.left(H.view("m"), "acid_breath"), 0)
+    H.rig({ { 5 } })
+    H.activate("m")
+    t.eq(features.left(H.view("m"), "acid_breath"), 1)
+    H.rig({ { 1, 1, 1, 1, 1 }, { 20 } })              -- a success: half of 5
+    _, events = rules.apply("m", monster_action("acid_breath", { col = 6, row = 5 }))
+    t.eq(H.named(events, "damage")[1].total, 2)
+end)
+
+H.test("Bronze Dragon Wyrmling: Lightning Breath, a 40-ft Line, DEX DC 12, 3d10 Lightning", function()
+    MK.fight("bronze_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 10, 10, 10 }, { 1 } })
+    local ok, events = rules.apply("m", monster_action("lightning_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 30)
+end)
+
+H.test("Green Dragon Wyrmling: Poison Breath, a 15-ft Cone, CON DC 11, 6d6 Poison", function()
+    MK.fight("green_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 6, 6, 6, 6, 6, 6 }, { 1 } })             -- 1 + 4 = 5, fails: half, as the hero resists Poison
+    local ok, events = rules.apply("m", monster_action("poison_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 18)
+end)
+
+H.test("Silver Dragon Wyrmling: Cold Breath, a 15-ft Cone, CON DC 13, 4d8 Cold", function()
+    MK.fight("silver_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 8, 8, 8, 8 }, { 1 } })                   -- 1 + 4 = 5, fails
+    local ok, events = rules.apply("m", monster_action("cold_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 32)
+end)
+
+H.test("White Dragon Wyrmling: Cold Breath, a 15-ft Cone, CON DC 12, 5d8 Cold", function()
+    MK.fight("white_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 8, 8, 8, 8, 8 }, { 1 } })
+    local ok, events = rules.apply("m", monster_action("cold_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 40)
+end)
+
+H.test("Gibbering Mouther: Blinding Spittle, a 10-ft Sphere within 30 ft, DEX DC 10, 2d6 Radiant and Blinded on a failure", function()
+    MK.fight("gibbering_mouther", { hero_at = { 7, 5 } })
+    H.rig({ { 6, 6 }, { 1 } })
+    local ok, events = rules.apply("m", { kind = "monster_action", action = "blinding_spittle",
+        point = { col = 7, row = 5 } })
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 12)
+    t.ok(H.view("hero").conditions.blinded ~= nil, "Blinded until the end of the mouther's next turn")
+    t.eq(features.left(H.view("m"), "blinding_spittle"), 0)
+end)
+
+-- Charge (monster_actions and attack.lua charged): a move of 20+ ft straight toward the target ----
+
+local function charge_fight(kind, hero_col, route)
+    H.start({ heroes = { { id = "hero", col = hero_col, row = 5 } }, monsters = {
+        { id = "m", kind = kind, col = 5, row = 5 } } })
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    local view = H.view("hero")
+    view.stats.ac = 5
+    state.put(view, "stats")
+    H.activate("m")
+    rules.apply("m", { kind = "move", path = squares(route) })
+end
+
+H.test("Giant Boar: Gore after a 20-ft charge adds 2d6 Piercing and Prones a Large or smaller target", function()
+    charge_fight("giant_boar", 11, { { 6, 5 }, { 7, 5 }, { 8, 5 }, { 9, 5 } })
+    H.rig({ { 10 }, { 3, 4 }, { 4, 4 } })              -- hit; 2d6+3 = 10; the extra 2d6 = 8
+    local ok, events = rules.apply("m", { kind = "attack", attack = "gore", target = "hero", mode = "melee" })
+    t.eq(ok, true, tostring(events))
+    t.eq(#H.named(events, "charge"), 1)
+    t.eq(H.named(events, "damage")[1].total, 18)
+    t.ok(H.view("hero").conditions.prone ~= nil)
+end)
+
+H.test("Giant Boar: Gore after moving only 5 ft is no charge (the base damage alone)", function()
+    charge_fight("giant_boar", 8, { { 6, 5 } })
+    H.rig({ { 10 }, { 3, 4 } })
+    local ok, events = rules.apply("m", { kind = "attack", attack = "gore", target = "hero", mode = "melee" })
+    t.eq(ok, true, tostring(events))
+    t.eq(#H.named(events, "charge"), 0)
+    t.eq(H.named(events, "damage")[1].total, 10)
+    t.eq(H.view("hero").conditions.prone, nil)
+end)
+
+H.test("Rhinoceros: Gore after a 20-ft charge adds 2d8 Piercing and Prones", function()
+    charge_fight("rhinoceros", 11, { { 6, 5 }, { 7, 5 }, { 8, 5 }, { 9, 5 } })
+    H.rig({ { 15 }, { 4, 4 }, { 3, 6 } })              -- 2d8+5 = 13, extra 2d8 = 9
+    rules.apply("m", { kind = "attack", attack = "gore", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").health.hp, 500 - 22)
+    t.ok(H.view("hero").conditions.prone ~= nil)
+end)
+
+H.test("Minotaur Skeleton: Gore after a 20-ft charge adds 2d8 Piercing and Prones a Large or smaller target", function()
+    charge_fight("minotaur_skeleton", 11, { { 6, 5 }, { 7, 5 }, { 8, 5 }, { 9, 5 } })
+    H.rig({ { 10 }, { 3, 4 }, { 5, 5 } })              -- 2d6+4 = 11, extra 2d8 = 10
+    rules.apply("m", { kind = "attack", attack = "gore", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").health.hp, 500 - 21)
+    t.ok(H.view("hero").conditions.prone ~= nil)
+end)
+
+H.test("Giant Elk: Ram after a 20-ft charge adds 2d4 Bludgeoning and Prones a Huge or smaller target", function()
+    charge_fight("giant_elk", 13, { { 6, 5 }, { 7, 5 }, { 8, 5 }, { 9, 5 } })
+    H.rig({ { 10 }, { 3, 4 }, { 2, 2 }, { 4, 4 } })    -- 2d6+4 = 11, 2d4 Radiant 4, extra 2d4 = 8
+    rules.apply("m", { kind = "attack", attack = "ram", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").health.hp, 500 - 23)
+    t.ok(H.view("hero").conditions.prone ~= nil)
+end)
+
+-- Riders with saves and durations (attack.lua apply_riders) -------------------------------------
+
+H.test("Ettercap: the Poisoned from a Bite lasts until the start of the ettercap's next turn", function()
+    MK.fight("ettercap", { hero_ac = 5 })
+    H.rig({ { 19 }, { 1 }, { 1 } })
+    rules.apply("m", { kind = "attack", attack = "bite", target = "hero", mode = "melee" })
+    local ends = H.view("hero").conditions.poisoned.instances[1].ends
+    t.eq(ends.at, "turn_start")
+    t.eq(ends.of, "m")
+end)
+
+H.test("Merrow: the Poisoned from a Bite lasts until the end of the merrow's next turn", function()
+    MK.fight("merrow", { hero_ac = 5 })
+    H.rig({ { 19 }, { 1 } })
+    rules.apply("m", { kind = "attack", attack = "bite", target = "hero", mode = "melee" })
+    local ends = H.view("hero").conditions.poisoned.instances[1].ends
+    t.eq(ends.at, "turn_end")
+    t.eq(ends.of, "m")
+end)
+
+H.test("Ghast: a Claw that hits a non-Undead paralyses it on a failed CON save DC 10 (+4: rolls 1)", function()
+    MK.fight("ghast", { hero_ac = 5 })
+    H.rig({ { 15 }, { 3, 4 }, { 1 } })
+    rules.apply("m", { kind = "attack", attack = "claw", target = "hero", mode = "melee" })
+    t.ok(conditions.has(H.view("hero"), "paralyzed"))
+end)
+
+H.test("Ghast: a Claw cannot paralyse an Undead creature (no save is rolled)", function()
+    MK.fight("ghast", { hero_ac = 5 })
+    local view = H.view("hero")
+    view.stats.creature_type = "undead"
+    state.put(view, "stats")
+    H.rig({ { 15 }, { 3, 4 } })
+    rules.apply("m", { kind = "attack", attack = "claw", target = "hero", mode = "melee" })
+    t.eq(conditions.has(H.view("hero"), "paralyzed"), false)
+end)
+
+H.test("Griffon: the grapple's escape DC is 14", function()
+    MK.fight("griffon")
+    H.rig({ { 19 }, { 1 } })
+    rules.apply("m", { kind = "attack", attack = "rend", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").conditions.grappled.instances[1].dc, 14)
+end)
+
+H.test("Giant Constrictor Snake: the grapple's escape DC is 14", function()
+    MK.fight("giant_constrictor_snake")
+    H.rig({ { 2 }, { 8, 8 } })
+    rules.apply("m", { kind = "attack", attack = "constrict", target = "hero" })
+    t.eq(H.view("hero").conditions.grappled.instances[1].dc, 14)
+end)
+
+-- Flyby, Fire Aura and spellcasting -------------------------------------------------------------
+
+H.test("Gargoyle: Flyby, flying out of the hero's reach provokes no Opportunity Attack", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } }, monsters = { { id = "m", kind = "gargoyle", col = 5, row = 5 } } })
+    H.activate("m")
+    rules.apply("m", { kind = "move", path = squares({ { 6, 5 }, { 7, 5 } }) })
+    t.eq(rules.pending(), nil, "no offer for the gargoyle")
+end)
+
+H.test("Azer Sentinel: Fire Aura does not fire while the azer is Incapacitated", function()
+    fire_aura_fight()
+    H.give("m", "incapacitated")
+    H.rig({})                                           -- any roll would fail the rig
+    t.ok((rules.apply("m", { kind = "end_turn" })))
+    t.eq(H.view("hero").health.hp, H.view("hero").health.max)
+end)
+
+H.test("Cultist Fanatic: a free Command is offered, each use is spent, and a third is refused (2/Day)", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } }, monsters = { { id = "m", kind = "cultist_fanatic", col = 5, row = 5 } } })
+    H.activate("m")
+    t.ok(H.find(rules.legal_actions("m"), { kind = "cast", spell = "command", free = true }) ~= nil)
+    t.eq(features.left(H.view("m"), "spell_command"), 2)
+    H.rig({ { 1 } })                                    -- the target's WIS save: 1 + 1 = 2, fails
+    t.ok((rules.apply("m", { kind = "cast", spell = "command", target = "hero", free = true, command = "halt" })))
+    t.eq(features.left(H.view("m"), "spell_command"), 1)
+    H.rig({ { 1 } })
+    H.patch("m", "res", { action = 1 })
+    t.ok((rules.apply("m", { kind = "cast", spell = "command", target = "hero", free = true, command = "halt" })))
+    t.eq(features.left(H.view("m"), "spell_command"), 0)
+    H.patch("m", "res", { action = 1 })
+    t.eq(select(2, rules.apply("m", { kind = "cast", spell = "command", target = "hero", free = true, command = "halt" })), "no_free_use")
+end)
+
+H.test("Cultist Fanatic: Light and Thaumaturgy have no spell data, so they are missing and not offered", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } }, monsters = { { id = "m", kind = "cultist_fanatic", col = 5, row = 5 } } })
+    H.activate("m")
+    local casting = H.view("m").stats.spellcasting
+    t.ok(has_entry(casting.missing, "light"))
+    t.ok(has_entry(casting.missing, "thaumaturgy"))
+    t.eq(H.find(rules.legal_actions("m"), { kind = "cast", spell = "light" }), nil)
+end)
+
+H.test("Druid: a 1/Day Longstrider is offered once and then spent", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } }, monsters = { { id = "m", kind = "druid", col = 5, row = 5 } } })
+    H.activate("m")
+    t.ok(H.find(rules.legal_actions("m"), { kind = "cast", spell = "longstrider", free = true }) ~= nil)
+    t.ok((rules.apply("m", { kind = "cast", spell = "longstrider", target = "m", free = true })))
+    t.eq(features.left(H.view("m"), "spell_longstrider"), 0)
+    H.patch("m", "res", { action = 1 })
+    t.eq(select(2, rules.apply("m", { kind = "cast", spell = "longstrider", target = "m", free = true })), "no_free_use")
+end)
+
+H.test("Priest: Spirit Guardians 1/Day is offered, spent, and not offered again", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } }, monsters = { { id = "m", kind = "priest", col = 5, row = 5 } } })
+    H.activate("m")
+    t.ok(H.find(rules.legal_actions("m"), { kind = "cast", spell = "spirit_guardians", free = true }) ~= nil)
+    t.ok((rules.apply("m", { kind = "cast", spell = "spirit_guardians", free = true })))
+    t.eq(features.left(H.view("m"), "spell_spirit_guardians"), 0)
+    t.eq(H.find(rules.legal_actions("m"), { kind = "cast", spell = "spirit_guardians", free = true }), nil)
+end)
+
 -- Effects the core does not run yet (PENDING; see requests-cr_2.md) ----------------------------
 
 local PENDING_TESTS = {
     { "Animated Rug of Smothering: Smother's grapple replaces its damage; Blinded, Restrained, suffocation and damage each turn until the grapple ends (R6)" },
     { "Animated Rug of Smothering: Smother grapples a Medium or smaller creature only (grapple-linked conditions, R6)" },
-    { "Ankheg: Acid Spray, a 30-foot line, Dexterity save DC 12, half on a success, Recharge 6 (R2)" },
-    { "Black Dragon Wyrmling: Acid Breath, a 15-foot line, Recharge 5-6, Dexterity save DC 11, 5d8 Acid (R2)" },
-    { "Bronze Dragon Wyrmling: Lightning Breath, a 40-foot line, Recharge 5-6, Dexterity save DC 12 (R2)" },
     { "Bronze Dragon Wyrmling: Repulsion Breath pushes 30 ft and Prones on a failed Strength save DC 12 (R2, R6)" },
     { "Centaur Trooper: Trampling Charge, Bonus Action, Recharge 5-6, moves through Medium creatures, Strength save DC 14 (R2)" },
-    { "Cultist Fanatic: Spellcasting DC 12 and Spiritual Weapon 2/Day (R7)" },
-    { "Druid: Spellcasting DC 13 with the listed spells per day (R7)" },
-    { "Ettercap: Poisoned until the start of its next turn (R6 durations)" },
+    { "Cultist Fanatic: Spiritual Weapon 2/Day, a Bonus Action cast of a spell not in the Spellcasting list (R7)" },
     { "Ettercap: Web Strand restrains a Large or smaller creature until the web is destroyed (Dexterity save DC 12, R2, R6)" },
     { "Ettercap: Reel pulls a restrained creature 25 ft (R2)" },
-    { "Gargoyle: Flyby, no Opportunity Attack when it flies out of reach (R5)" },
     { "Gelatinous Cube: Engulf, Dexterity save DC 12, engulfed creatures suffocate and take 3d6 Acid each turn (R2, R8)" },
     { "Gelatinous Cube: Ooze Cube holds up to four Medium creatures; Transparent noticing check (R8)" },
     { "Ghast: Stench, Constitution save DC 10 for each creature starting its turn within 5 ft (R2 aura, R6)" },
-    { "Ghast: Claw paralyses a non-Undead creature on a failed Constitution save DC 10 (R6 save riders)" },
-    { "Gibbering Mouther: Blinding Spittle, Recharge 5-6, Dexterity DC 10, 10-ft sphere within 30 ft (R2)" },
     { "Gibbering Mouther: Gibbering, Wisdom save DC 10 for creatures within 20 ft that start a turn (R2)" },
-    { "Green Dragon Wyrmling: Poison Breath, a 15-foot cone, Recharge 5-6, Constitution DC 11, 6d6 Poison (R2)" },
-    { "Griffon: the grapple's escape DC 14 (R6 escape_dc)" },
-    { "Giant Constrictor Snake: the grapple's escape DC 14 (R6 escape_dc)" },
     { "Merrow: Harpoon pulls a Large or smaller target 15 ft (R6 pull)" },
-    { "Merrow: Bite poisons until the end of its next turn (R6 durations)" },
     { "Mimic: Shape-Shift and Adhesive (R8)" },
     { "Mimic: a Bite on a grappled creature deals 2d8+3 Piercing (damage variant, R6)" },
     { "Ochre Jelly: Split, a Reaction when Bloodied or hit by Lightning or Slashing damage (R2)" },
-    { "Priest: Spellcasting DC 13, Spirit Guardians 1/Day and Divine Aid 3/Day (R7)" },
-    { "Sea Hag: Death Glare, Recharge 5-6, Wisdom save DC 11 on a Frightened creature (R2)" },
+    { "Priest: Divine Aid 3/Day, a Bonus Action cast of Bless, Dispel Magic, Healing Word or Lesser Restoration (R7)" },
+    { "Sea Hag: Death Glare, Recharge 5-6, Wisdom save DC 11 on a Frightened creature, 0 HP at 20 or fewer (R2; not in the data)" },
     { "Sea Hag: Vile Appearance, Frightened aura within 30 ft (R2, R8)" },
     { "Sea Hag: Coven Magic and Illusory Appearance (R7)" },
-    { "Silver Dragon Wyrmling: Cold Breath, a 15-foot cone, Recharge 5-6, Constitution DC 13, 4d8 Cold (R2)" },
     { "Silver Dragon Wyrmling: Paralyzing Breath, two failures and repeated saves (R2, R6)" },
-    { "Minotaur Skeleton: Gore's charge (20 ft) adds 2d8 Piercing and Prones a Large or smaller creature (R6 charge)" },
     { "Allosaurus: Claws' charge (30 ft) Prones and adds one Bite (R6 charge)" },
-    { "Giant Boar: Gore's charge (20 ft) adds 2d6 Piercing and Prones (R6 charge)" },
-    { "Giant Elk: Ram's charge (20 ft) adds 2d4 Bludgeoning and Prones (R6 charge)" },
-    { "Rhinoceros: Gore's charge (20 ft) adds 2d8 Piercing and Prones (R6 charge)" },
     { "Swarm of Venomous Snakes: Bloodied Bites deal 1d4+4 Piercing instead (damage variant, R6)" },
     { "Wererat: Bite curses a Humanoid on a failed Constitution save DC 11 (R6 save riders)" },
     { "Wererat: Bite is form-limited (Rat or Hybrid form) and Shape-Shift (R8)" },
-    { "White Dragon Wyrmling: Cold Breath, a 15-foot cone, Recharge 5-6, Constitution DC 12, 5d8 Cold (R2)" },
     { "Will-o'-Wisp: Consume Life, a Bonus Action on a 0 HP creature within 5 ft: Constitution DC 10, the wisp regains 3d6 HP (R2)" },
     { "Will-o'-Wisp: Vanish, Incorporeal Movement and Ephemeral (R8)" },
-    { "Azer Sentinel: Fire Aura does not fire while the azer is Incapacitated (the cr_5_8 fire_aura hook has no such check, requests-cr_2.md)" },
 }
 
 for _, entry in ipairs(PENDING_TESTS) do
