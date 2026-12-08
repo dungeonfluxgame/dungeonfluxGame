@@ -307,3 +307,71 @@ Limited uses live in `Resources.uses[id] = { left, max, recharge = "short" | "lo
   hands off.
 - Nobody breaks another agent's tests. If you need a hook or a field that does not exist yet, ask C
   through the coordinator and keep going with something else meanwhile.
+
+## Line of fire and areas of effect (owner request, 2026-12-07)
+
+### Line of fire (C, using A's grid)
+
+An attack or a spell needs line of sight from the attacker and line of effect to the target:
+
+- **Line of sight from the voxels.** `host.grid.line_of_sight` and `host.grid.cover` come from the
+  scan's collision voxels. A works out sight and cover in 3D. Each square's floor height counts, and
+  each creature's eye height counts: 0.75 of its figure height above its floor. A wall, a pillar or
+  a ledge blocks sight or gives cover. Agent A adds
+  `host.grid.cover3d(fc, fr, fh, tc, tr, th)`, where `fh` and `th` are eye or target heights in
+  metres above each square's floor. It returns the same set of answers as `cover`.
+- **Creatures give cover.** In C's rules, a creature standing between the attacker and the target
+  gives Half Cover (SRD 5.2.1 "Cover"). C finds those creatures with the SRD corner method on the
+  grid, using the creatures in the ECS.
+- **Cover changes the numbers.** Half Cover is +2 to AC and Dexterity saves. Three-Quarters Cover is
+  +5 to both. Total Cover means the creature cannot be targeted directly, and an area of effect does
+  not reach it.
+- **Distance on the grid.** Ranged attacks and spells use the grid distance, counted every square
+  as 5 ft (diagonals included), plus any height difference. Long range gives Disadvantage. Beyond
+  long range the attack is not offered.
+
+### Areas of effect (C: the engine; F: each spell's area; D: aiming; A: drawing)
+
+- **Shapes.** C supports all of SRD 5.2.1's shapes: Cone, Cube, Cylinder, Emanation, Line and Sphere.
+  Each shape has its point of origin and size, and uses SRD 5.2.1's rules for which squares are
+  in the area:
+  - A Sphere, Cylinder or Emanation covers a square when the area includes the square's centre.
+  - A Cone or Line covers a square the same way, measured from the point of origin.
+  - A Cube covers a square when the cube includes its centre.
+  - A Cylinder's height and a Sphere's radius count in the vertical direction too, using the floor
+    heights.
+- **Blocking.** The area reaches a square only along an unblocked line of effect from the point of
+  origin. A wall between the origin and a square keeps the area out of it.
+- **Targets.**
+  - Every creature with any of its squares in the area is affected, unless the spell excludes it.
+  - The caster is affected only when the spell says so: a Sphere centred on the caster, or an
+    Emanation that names it. An Emanation never includes the caster's own space, unless the spell
+    says otherwise.
+- **Offers.** `rules.legal_actions` offers area spells with candidate points of origin. For each one
+  it gives the creatures the area would affect, split into foes and allies, so tactics can choose.
+- **Events.** The event says `area = { shape, origin = {col, row, h}, size_ft, squares = {...} }`.
+  A draws the template on the page for about 1.5 s: the area's squares on the floor in the
+  spell's colour, and the cone or line outline.
+- **Aiming (D).** Tactics pick the point of origin that catches the most foe hit points, and take
+  allies only when a feature removes them from the area (Sculpt Spells, Careful Spell). They also
+  avoid putting the caster's own side in a Fireball.
+- **Data (F).** Each spell's area is data: shape, size, and where its point of origin may be
+  (`self` or `point within range`). Effects such as Spirit Guardians move with the caster as an
+  Emanation, and Wall of Fire places a line of squares.
+
+### Tests
+
+Each of these gets tests with numbers:
+
+- a wall that blocks sight;
+- a creature between attacker and target giving Half Cover (+2 AC);
+- Three-Quarters Cover giving +5 to a Dexterity save;
+- Total Cover refusing a target;
+- long range giving Disadvantage;
+- Fireball's 20 ft radius covering the right squares on a grid, and a wall keeping it out of a
+  room;
+- a 15 ft Cone from each of the 8 directions;
+- a 100 ft Line stopped by a wall;
+- an Emanation following the caster;
+- Sculpt Spells leaving allies out;
+- a Fireball reaching a creature on a ledge 6 m up only when the Sphere includes it.
