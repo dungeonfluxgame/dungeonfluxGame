@@ -36,7 +36,9 @@ fn a_spring_tracks_a_moving_goal_smoothly() {
     let late = &speeds[60..];
     let (low, high) = late
         .iter()
-        .fold((f32::MAX, f32::MIN), |(low, high), speed| (low.min(*speed), high.max(*speed)));
+        .fold((f32::MAX, f32::MIN), |(low, high), speed| {
+            (low.min(*speed), high.max(*speed))
+        });
     assert!(high - low < 1e-3, "steady tracking speed: {low}..{high}");
 }
 

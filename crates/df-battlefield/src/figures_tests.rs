@@ -17,18 +17,27 @@ fn extent(figure: &Figure) -> (f32, f32) {
     let mut triangles = Vec::new();
     add_figure(&mut triangles, figure, 1.524);
     assert!(!triangles.is_empty() && triangles.len() % 3 == 0);
-    triangles.iter().fold((f32::MIN, 0.0_f32), |(top, reach), vertex| {
-        let away = (vertex[0] - figure.base[0]).hypot(vertex[2] - figure.base[2]);
-        (top.max(vertex[1] - figure.base[1]), reach.max(away))
-    })
+    triangles
+        .iter()
+        .fold((f32::MIN, 0.0_f32), |(top, reach), vertex| {
+            let away = (vertex[0] - figure.base[0]).hypot(vertex[2] - figure.base[2]);
+            (top.max(vertex[1] - figure.base[1]), reach.max(away))
+        })
 }
 
 #[test]
 fn a_standing_figure_is_as_tall_as_its_size_and_its_base_covers_its_space() {
-    for size in [CreatureSize::Small, CreatureSize::Medium, CreatureSize::Large] {
+    for size in [
+        CreatureSize::Small,
+        CreatureSize::Medium,
+        CreatureSize::Large,
+    ] {
         let (top, _) = extent(&figure(size, Pose::Standing));
         let expected = height_m(size) + 0.07;
-        assert!((top - expected).abs() < 0.05, "{size:?}: {top} vs {expected}");
+        assert!(
+            (top - expected).abs() < 0.05,
+            "{size:?}: {top} vs {expected}"
+        );
     }
     let (_, huge_reach) = extent(&figure(CreatureSize::Huge, Pose::Standing));
     assert!(

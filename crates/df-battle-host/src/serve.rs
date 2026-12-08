@@ -72,7 +72,12 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     };
     let host = tokio::task::spawn_blocking(move || {
         let catalog = LevelCatalog::load(&levels_directory).map_err(ServeError::Catalog)?;
-        Ok(BattleHost::new(catalog, settings, package_directory, heroes))
+        Ok(BattleHost::new(
+            catalog,
+            settings,
+            package_directory,
+            heroes,
+        ))
     })
     .await
     .map_err(|_| ServeError::Loading)??;

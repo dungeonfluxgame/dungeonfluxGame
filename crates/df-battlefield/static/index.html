@@ -34,6 +34,15 @@
   .token-label.heroes { border-bottom: 2px solid #4a8cff; }
   .token-label.enemies { border-bottom: 2px solid #f0483a; }
   .token-label.active { outline: 1px solid #fff28c; }
+  .controls { position: fixed; right: 12px; bottom: 12px; width: 280px; padding: 6px 10px;
+    background: rgba(8, 10, 14, 0.72); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px;
+    font-size: 12px; }
+  .controls summary { cursor: pointer; font-weight: 600; padding: 3px 0; }
+  .control { display: grid; grid-template-columns: 92px 1fr 40px; align-items: center; gap: 6px;
+    padding: 2px 0; }
+  .control input[type=range] { width: 100%; }
+  .control input[type=checkbox] { justify-self: start; }
+  .control-value { text-align: right; font-variant-numeric: tabular-nums; opacity: 0.8; }
   .message { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
     text-align: center; padding: 24px; font-size: 18px; }
 </style>

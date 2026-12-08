@@ -18,8 +18,14 @@ fn grid() -> GridView {
 #[test]
 fn a_space_centre_stands_on_its_floor_and_covers_its_size() {
     let grid = grid();
-    assert_eq!(space_centre(&grid, 0, 0, CreatureSize::Medium), [0.75, 0.0, 0.75]);
-    assert_eq!(space_centre(&grid, 1, 1, CreatureSize::Small), [2.25, 0.6, 2.25]);
+    assert_eq!(
+        space_centre(&grid, 0, 0, CreatureSize::Medium),
+        [0.75, 0.0, 0.75]
+    );
+    assert_eq!(
+        space_centre(&grid, 1, 1, CreatureSize::Small),
+        [2.25, 0.6, 2.25]
+    );
     assert_eq!(
         space_centre(&grid, 0, 0, CreatureSize::Large),
         [1.5, 0.6, 1.5],
@@ -29,21 +35,24 @@ fn a_space_centre_stands_on_its_floor_and_covers_its_size() {
 
 #[test]
 fn a_walk_goes_square_by_square_at_its_pace() {
-    let walk = Walk::along(
-        [0.0, 0.0, 0.0],
-        &[[1.0, 0.0, 0.0], [1.0, 0.6, 1.0]],
-        1000.0,
-    );
+    let walk = Walk::along([0.0, 0.0, 0.0], &[[1.0, 0.0, 0.0], [1.0, 0.6, 1.0]], 1000.0);
     assert_eq!(walk.at(1000.0), [0.0, 0.0, 0.0]);
     assert_eq!(walk.at(1000.0 + STEP_MS * 0.5), [0.5, 0.0, 0.0]);
     let up = walk.at(1000.0 + STEP_MS * 1.5);
-    assert!((up[1] - 0.3).abs() < 1e-5, "it follows the floor up: {up:?}");
+    assert!(
+        (up[1] - 0.3).abs() < 1e-5,
+        "it follows the floor up: {up:?}"
+    );
     assert!(walk.moving(1000.0 + STEP_MS * 1.9));
     assert!(!walk.moving(1000.0 + STEP_MS * 2.0));
     assert_eq!(walk.at(9999.0), [1.0, 0.6, 1.0]);
     let east = walk.heading(1000.0).expect("walking east");
     assert!((east - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
-    assert_eq!(walk.heading(9999.0), Some(0.0), "the last leg went toward +Z");
+    assert_eq!(
+        walk.heading(9999.0),
+        Some(0.0),
+        "the last leg went toward +Z"
+    );
     assert_eq!(Walk::still([1.0, 0.0, 1.0]).heading(0.0), None);
 }
 

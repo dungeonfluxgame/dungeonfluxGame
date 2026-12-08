@@ -185,11 +185,9 @@ impl FloorGrid {
                     continue;
                 };
                 for (bit, (col_step, row_step)) in FORWARD.into_iter().enumerate() {
-                    let next = (
-                        i32::from(col) + col_step,
-                        i32::from(row) + row_step,
-                    );
-                    let (Ok(next_col), Ok(next_row)) = (u16::try_from(next.0), u16::try_from(next.1))
+                    let next = (i32::from(col) + col_step, i32::from(row) + row_step);
+                    let (Ok(next_col), Ok(next_row)) =
+                        (u16::try_from(next.0), u16::try_from(next.1))
                     else {
                         continue;
                     };
@@ -208,7 +206,9 @@ impl FloorGrid {
                             start[1] + (end[1] - start[1]) * t,
                         );
                         (0..=up).any(|level| {
-                            let y = floor + BODY_LOW_M + (level as f32 * step_m).min(BODY_HIGH_M - BODY_LOW_M);
+                            let y = floor
+                                + BODY_LOW_M
+                                + (level as f32 * step_m).min(BODY_HIGH_M - BODY_LOW_M);
                             solid([x, y, z])
                         })
                     });
@@ -348,7 +348,10 @@ impl FloorGrid {
 
     /// How many pairs of adjacent squares have a wall between them.
     pub fn wall_count(&self) -> usize {
-        self.walls.iter().map(|bits| bits.count_ones() as usize).sum()
+        self.walls
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum()
     }
 
     /// The grid as the page draws it.

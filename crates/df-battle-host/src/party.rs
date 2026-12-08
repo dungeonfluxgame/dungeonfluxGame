@@ -52,7 +52,9 @@ pub fn read_party(path: &Path) -> Result<Vec<Value>, PartyError> {
             .filter(|file| {
                 let name = file.file_name().map(|name| name.to_string_lossy());
                 name.is_some_and(|name| name.starts_with(SHEET_FILE_PREFIX))
-                    && file.extension().is_some_and(|extension| extension == "json")
+                    && file
+                        .extension()
+                        .is_some_and(|extension| extension == "json")
             })
             .collect();
         files.sort();

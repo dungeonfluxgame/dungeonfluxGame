@@ -90,10 +90,16 @@ fn walls_stand_where_solid_voxels_lie_between_centres_at_body_height() {
     assert!(grid.wall_between((2, 0), (1, 0)), "walls read both ways");
     assert!(grid.wall_between((1, 0), (2, 1)), "and diagonally");
     assert!(grid.wall_between((2, 1), (1, 0)));
-    assert!(!grid.wall_between((0, 0), (1, 0)), "a kerb below body height is no wall");
+    assert!(
+        !grid.wall_between((0, 0), (1, 0)),
+        "a kerb below body height is no wall"
+    );
     assert!(!grid.wall_between((2, 0), (3, 0)));
     assert!(!grid.wall_between((1, 0), (1, 1)));
-    assert!(!grid.wall_between((0, 0), (3, 0)), "squares that are not adjacent");
+    assert!(
+        !grid.wall_between((0, 0), (3, 0)),
+        "squares that are not adjacent"
+    );
     // (1,0)-(2,0), (1,1)-(2,1), (1,0)-(2,1) and (1,1)-(2,0).
     assert_eq!(grid.wall_count(), 4);
     let view = grid.view();

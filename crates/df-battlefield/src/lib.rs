@@ -4,20 +4,27 @@
 //! sends (planning/tactical-combat.md, "Development battlefield").
 //!
 //! The wire types in [`wire`] build on every target, so the host shares them, and so do the frame
-//! pacing in [`pacing`], the camera follow's arithmetic in [`follow`], the figures' movement in
+//! pacing in [`pacing`], the camera follow in [`director`] and its arithmetic in [`follow`], the
+//! tilt-shift look's address parameters in [`look`], the figures' movement in
 //! [`motion`] and their shapes in [`figures`], so they are tested natively; the page itself is
 //! WebAssembly only.
 
+pub mod director;
 pub mod figures;
 pub mod follow;
+pub mod look;
 pub mod motion;
 pub mod pacing;
 pub mod wire;
 
 #[cfg(test)]
+mod director_tests;
+#[cfg(test)]
 mod figures_tests;
 #[cfg(test)]
 mod follow_tests;
+#[cfg(test)]
+mod look_tests;
 #[cfg(test)]
 mod motion_tests;
 #[cfg(test)]
@@ -28,6 +35,8 @@ mod app;
 #[cfg(target_arch = "wasm32")]
 mod camera;
 #[cfg(target_arch = "wasm32")]
+mod controls;
+#[cfg(target_arch = "wasm32")]
 mod fetch;
 #[cfg(target_arch = "wasm32")]
 mod hud;
@@ -37,3 +46,5 @@ mod overlay;
 mod perf;
 #[cfg(target_arch = "wasm32")]
 mod splat;
+#[cfg(target_arch = "wasm32")]
+mod tilt;

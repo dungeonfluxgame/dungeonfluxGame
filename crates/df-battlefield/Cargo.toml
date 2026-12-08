@@ -19,4 +19,4 @@ wgpu = "=30.0.1"
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys = "=0.3.106"
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlSelectElement", "HtmlOptionElement", "CssStyleDeclaration", "Node", "Location", "UrlSearchParams", "Navigator", "Performance", "Response", "Event", "EventTarget", "MouseEvent", "WheelEvent", "PointerEvent", "AddEventListenerOptions", "KeyboardEvent", "CanvasRenderingContext2d", "History", "RequestInit", "console"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlInputElement", "HtmlSelectElement", "HtmlOptionElement", "CssStyleDeclaration", "Node", "Location", "UrlSearchParams", "Navigator", "Performance", "Response", "Event", "EventTarget", "MouseEvent", "WheelEvent", "PointerEvent", "AddEventListenerOptions", "KeyboardEvent", "CanvasRenderingContext2d", "History", "RequestInit", "console"] }

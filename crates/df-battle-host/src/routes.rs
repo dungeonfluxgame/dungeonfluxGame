@@ -199,7 +199,12 @@ rows={rows}",
         let (assets, level) = (self.settings.assets_directory.clone(), level.to_owned());
         tokio::task::spawn_blocking(move || scene_for(&assets, &level))
             .await
-            .unwrap_or_else(|_| (None, vec!["the scene manifests could not be read".to_owned()]))
+            .unwrap_or_else(|_| {
+                (
+                    None,
+                    vec!["the scene manifests could not be read".to_owned()],
+                )
+            })
     }
 
     /// The battles a dev action reaches: `level`'s (started if need be), or every running one.

@@ -9,7 +9,7 @@ use wasm_bindgen::closure::Closure;
 use web_sys::{Document, HtmlElement, HtmlOptionElement, HtmlSelectElement};
 
 use crate::camera::CameraFrame;
-use crate::wire::{BattleView, CombatantView, LevelEntry};
+use crate::wire::{BattleView, CombatantView, LevelEntry, Side};
 
 /// Labels float this far above a token's square, in metres.
 const LABEL_LIFT_M: f32 = 1.1;
@@ -114,9 +114,9 @@ impl Hud {
     pub fn set_cutaway(&self, on: bool) {
         let state = if on { "on" } else { "off" };
         self.keys.set_text_content(Some(&format!(
-            "C roof cutaway: {state} - G walls and climbs - F performance - 1/3/0 lock \
-             24/30/off fps - P pause - N next turn - R restart - drag orbit, right-drag pan, \
-             wheel zoom"
+            "C roof cutaway: {state} - G walls and climbs - V follow - Home whole battle - Tab next - \
+             1-9 by initiative - F performance - Alt+1/3/0 lock 24/30/off fps - P pause - N next \
+             turn - R restart - drag orbit (Shift keeps the follow), right-drag pan, wheel zoom"
         )));
     }
 
@@ -248,8 +248,13 @@ impl Hud {
 
 /// A token's label: name, hit points, temporary hit points, death saves and conditions.
 fn label_text(combatant: &CombatantView) -> String {
+    // A hero's kind is its class (the rules' `Combatant.kind`).
+    let class = match combatant.side {
+        Side::Heroes => format!(" ({})", combatant.kind),
+        Side::Enemies => String::new(),
+    };
     let mut text = format!(
-        "{} {}/{}",
+        "{}{class} {}/{}",
         combatant.name, combatant.hit_points, combatant.maximum
     );
     if combatant.temporary > 0 {

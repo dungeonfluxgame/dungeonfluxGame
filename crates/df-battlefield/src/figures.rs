@@ -93,7 +93,15 @@ pub fn add_figure(out: &mut Vec<Vertex>, figure: &Figure, square_m: f32) {
         heading: figure.heading,
     };
     // The base: a short cylinder, its rim a ring round the top.
-    cylinder(out, &place, [0.0, 0.0, 0.0], base_radius, BASE_HEIGHT_M, base_colour, false);
+    cylinder(
+        out,
+        &place,
+        [0.0, 0.0, 0.0],
+        base_radius,
+        BASE_HEIGHT_M,
+        base_colour,
+        false,
+    );
     ring(
         out,
         &place,
@@ -209,12 +217,24 @@ impl Body {
             triangles.extend([side(0.0, a), side(length, a), side(length, b)]);
             triangles.extend([side(0.0, a), side(length, b), side(0.0, b)]);
             let end = |up: f32, along: f32, angle: [f32; 2]| {
-                place.vertex(self.local(up, ring(angle)), self.normal(along, [0.0, 0.0]), colour)
+                place.vertex(
+                    self.local(up, ring(angle)),
+                    self.normal(along, [0.0, 0.0]),
+                    colour,
+                )
             };
             let middle = |up: f32, along: f32| {
-                place.vertex(self.local(up, [0.0, 0.0]), self.normal(along, [0.0, 0.0]), colour)
+                place.vertex(
+                    self.local(up, [0.0, 0.0]),
+                    self.normal(along, [0.0, 0.0]),
+                    colour,
+                )
             };
-            triangles.extend([middle(length, 1.0), end(length, 1.0, a), end(length, 1.0, b)]);
+            triangles.extend([
+                middle(length, 1.0),
+                end(length, 1.0, a),
+                end(length, 1.0, b),
+            ]);
             triangles.extend([middle(0.0, -1.0), end(0.0, -1.0, a), end(0.0, -1.0, b)]);
         }
     }
@@ -256,29 +276,55 @@ fn cylinder(
     underside: bool,
 ) {
     let at = |angle: [f32; 2], up: f32| {
-        [bottom[0] + angle[0] * radius, bottom[1] + up, bottom[2] + angle[1] * radius]
+        [
+            bottom[0] + angle[0] * radius,
+            bottom[1] + up,
+            bottom[2] + angle[1] * radius,
+        ]
     };
-    let top_middle = place.vertex([bottom[0], bottom[1] + height, bottom[2]], [0.0, 1.0, 0.0], colour);
+    let top_middle = place.vertex(
+        [bottom[0], bottom[1] + height, bottom[2]],
+        [0.0, 1.0, 0.0],
+        colour,
+    );
     for step in 0..SEGMENTS {
         let (a, b) = (around(step), around(step + 1));
-        let side = |angle: [f32; 2], up: f32| place.vertex(at(angle, up), [angle[0], 0.0, angle[1]], colour);
+        let side = |angle: [f32; 2], up: f32| {
+            place.vertex(at(angle, up), [angle[0], 0.0, angle[1]], colour)
+        };
         out.extend([side(a, 0.0), side(a, height), side(b, height)]);
         out.extend([side(a, 0.0), side(b, height), side(b, 0.0)]);
         let top = |angle: [f32; 2]| place.vertex(at(angle, height), [0.0, 1.0, 0.0], colour);
         out.extend([top_middle, top(a), top(b)]);
         if underside {
-            let bottom_point = |angle: [f32; 2]| place.vertex(at(angle, 0.0), [0.0, -1.0, 0.0], colour);
-            out.extend([place.vertex(bottom, [0.0, -1.0, 0.0], colour), bottom_point(a), bottom_point(b)]);
+            let bottom_point =
+                |angle: [f32; 2]| place.vertex(at(angle, 0.0), [0.0, -1.0, 0.0], colour);
+            out.extend([
+                place.vertex(bottom, [0.0, -1.0, 0.0], colour),
+                bottom_point(a),
+                bottom_point(b),
+            ]);
         }
     }
 }
 
 /// A flat ring at local height `y` from `inner` to `outer` metres.
-fn ring(out: &mut Vec<Vertex>, place: &Placement, y: f32, inner: f32, outer: f32, colour: [f32; 3]) {
+fn ring(
+    out: &mut Vec<Vertex>,
+    place: &Placement,
+    y: f32,
+    inner: f32,
+    outer: f32,
+    colour: [f32; 3],
+) {
     for step in 0..SEGMENTS {
         let (a, b) = (around(step), around(step + 1));
         let point = |angle: [f32; 2], radius: f32| {
-            place.vertex([angle[0] * radius, y, angle[1] * radius], [0.0, 1.0, 0.0], colour)
+            place.vertex(
+                [angle[0] * radius, y, angle[1] * radius],
+                [0.0, 1.0, 0.0],
+                colour,
+            )
         };
         out.extend([point(a, inner), point(a, outer), point(b, outer)]);
         out.extend([point(a, inner), point(b, outer), point(b, inner)]);
@@ -320,7 +366,13 @@ fn flat_bar(
 }
 
 /// A sphere at local `centre`.
-fn sphere(out: &mut Vec<Vertex>, place: &Placement, centre: [f32; 3], radius: f32, colour: [f32; 3]) {
+fn sphere(
+    out: &mut Vec<Vertex>,
+    place: &Placement,
+    centre: [f32; 3],
+    radius: f32,
+    colour: [f32; 3],
+) {
     let point = |ring: u32, step: u32| {
         let latitude = ring as f32 / SPHERE_RINGS as f32 * std::f32::consts::PI - FRAC_PI_2;
         let (sin_lat, cos_lat) = latitude.sin_cos();

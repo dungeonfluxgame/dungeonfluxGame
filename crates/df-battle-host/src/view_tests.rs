@@ -126,10 +126,17 @@ fn feed_events_read_as_lines_with_names() {
     );
     assert_eq!(view.feed[0].kind, "attack_roll");
     assert_eq!(
-        (view.feed[0].actor.as_deref(), view.feed[0].target.as_deref()),
+        (
+            view.feed[0].actor.as_deref(),
+            view.feed[0].target.as_deref()
+        ),
         (Some("hero"), Some("goblin_1"))
     );
-    assert_eq!(view.feed[1].actor.as_deref(), Some("hero"), "damage is by its source");
+    assert_eq!(
+        view.feed[1].actor.as_deref(),
+        Some("hero"),
+        "damage is by its source"
+    );
     assert_eq!(view.feed[2].actor.as_deref(), Some("goblin_2"));
     assert_eq!(view.feed[2].path, [[4, 2]]);
     assert!(view.feed[0].path.is_empty());

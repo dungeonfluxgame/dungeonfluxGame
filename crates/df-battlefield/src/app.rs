@@ -1,9 +1,12 @@
 //! The page: it checks for WebGPU, reads the level list and the fight the host holds on the chosen
 //! level (`?level=<id>`, else the first), draws them every animation frame and turns pointer input
-//! into camera moves. Keys: C toggles the roof cutaway over the battle area, F the performance
-//! panel, 1, 3 and 0 lock the frame rate at 24 or 30 frames a second or unlock it (also
-//! `?fps=24|30|0`, kept in the address), and P, N and R pause the battle's paced ticks, play the
-//! next turn and restart it (the host's dev actions). The page reads the battle again at the
+//! into camera moves. Keys: C toggles the roof cutaway over the battle area, G the height marks, F
+//! the performance panel, Alt+1, Alt+3 and Alt+0 lock the frame rate at 24 or 30 frames a second
+//! or unlock it (also `?fps=24|30|0`, kept in the address), and P, N and R pause the battle's paced
+//! ticks, play the next turn and restart it (the host's dev actions). The camera follows the fight
+//! (`director`): V toggles the follow, Home frames the whole battle, Tab the next combatant and 1
+//! to 9 a combatant by initiative; a drag, pan or zoom holds it for the resume delay, and a
+//! Shift-drag only turns it. The settings panel adjusts the follow. The page reads the battle again at the
 //! host's tick pace; each combatant is a stand-in figure (`figures`) that walks its move square
 //! by square and lunges at the target of its attacks (`motion`). It never decides anything about
 //! the fight.
@@ -20,17 +23,20 @@ use web_sys::{
 };
 
 use crate::camera::OrbitCamera;
+use crate::controls::{ControlPanel, Slider, Toggle};
+use crate::director::{Director, Focus};
 use crate::fetch;
-use crate::hud::{Hud, show_message};
 use crate::figures::{Figure, Pose, add_figure, height_m};
+use crate::follow::{Framing, framing};
+use crate::hud::{Hud, show_message};
 use crate::motion::{Lunge, Walk, heading_between, space_centre};
 use crate::overlay::Overlay;
 use crate::pacing::{Due, FrameLock, Pacer};
 use crate::perf::PerfPanel;
 use crate::splat::{Cutaway, SplatLevel, depth_target};
 use crate::wire::{
-    BattleView, CombatantView, DevReply, LevelEntry, LevelList, Side, dev_address, path,
-    state_address,
+    BattleView, CombatantView, CutawaySettings, DevReply, FollowSettings, LevelEntry, LevelList,
+    Side, dev_address, path, state_address,
 };
 
 /// The canvas's element id in `index.html`.
@@ -39,11 +45,15 @@ const NO_WEBGPU: &str = "This battlefield needs WebGPU. Open it in a recent Chro
 desktop computer, with hardware acceleration on.";
 /// Pixels of drag before a press counts as a drag, so a click does not nudge the camera.
 const DRAG_START_PX: f32 = 2.0;
-/// The roof cutaway's defaults until the scene manifest sets them: splats higher than this above
-/// the grid's floor are cut over the grid and this margin round it, in metres. The Barn's side bays
-/// have ceilings 2.1 to 2.3 m above its floor (measured from its voxels), so the cut is below them.
-const CUTAWAY_HEIGHT_M: f32 = 2.0;
-const CUTAWAY_MARGIN_M: f32 = 1.5;
+/// The eye stays at least this far above the floor, or above the cutaway's cut while it is on, in
+/// metres.
+const EYE_CLEARANCE_M: f32 = 0.5;
+/// The camera's nearest distance, and its farthest past the battle's span, in metres.
+const NEAREST_M: f32 = 2.0;
+const FARTHEST_SPANS: f32 = 2.5;
+const FARTHEST_EXTRA_M: f32 = 20.0;
+/// The framed point stands this high above a combatant's floor (about its middle), in metres.
+const FRAMED_HEIGHT_M: f32 = 0.9;
 /// A label stands this far above its figure's head, in metres.
 const LABEL_ABOVE_HEAD_M: f32 = 0.15;
 /// The rules' event name of an attack roll, whose attacker lunges at its target.
@@ -98,6 +108,11 @@ struct App {
     cutaway: Option<Cutaway>,
     cutaway_on: bool,
     camera: OrbitCamera,
+    director: Director,
+    controls: ControlPanel,
+    camera_controls: Option<CameraControls>,
+    /// The newest feed event before the active combatant's turn began.
+    turn_started_seq: u64,
     /// The newest battle read from the host.
     battle: Option<BattleView>,
     /// Each combatant's figure movement, by id.
@@ -163,10 +178,20 @@ async fn run(document: &Document) -> Result<(), String> {
     let hud = Hud::new(document, &list.levels, &level).ok_or("the page refused the panel")?;
     let perf =
         PerfPanel::new(document, lock, gpu.timestamps).ok_or("the page refused the panel")?;
-    let cutaway = battle
+    let cutaway = battle.as_ref().ok().map(|battle| {
+        let settings: CutawaySettings = battle
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.cutaway)
+            .unwrap_or_default();
+        Cutaway::over_grid(&battle.grid, settings.clip_height_m, settings.margin_m)
+    });
+    let follow: FollowSettings = battle
         .as_ref()
         .ok()
-        .map(|battle| Cutaway::over_grid(&battle.grid, CUTAWAY_HEIGHT_M, CUTAWAY_MARGIN_M));
+        .and_then(|battle| battle.scene.as_ref())
+        .and_then(|scene| scene.follow)
+        .unwrap_or_default();
     hud.set_cutaway(cutaway.is_some());
     let camera = match &battle {
         Ok(battle) => {
@@ -178,13 +203,18 @@ async fn run(document: &Document) -> Result<(), String> {
                 grid.origin_m[1],
                 grid.origin_m[2] + f32::from(grid.rows) * grid.square_m * 0.5,
             ];
-            OrbitCamera::new(centre, span_m * 1.1 + 4.0, span_m * 20.0 + 300.0)
+            let mut camera = OrbitCamera::new(centre, span_m * 1.1 + 4.0, span_m * 20.0 + 300.0);
+            camera.set_distance_range(NEAREST_M, span_m * FARTHEST_SPANS + FARTHEST_EXTRA_M);
+            camera
         }
         Err(error) => {
             hud.set_problem(&format!("{}: no fight ({error})", level.name));
             OrbitCamera::new([0.0, 0.0, 0.0], 20.0, 1000.0)
         }
     };
+    let director = Director::new(follow, camera.distance_m());
+    let mut controls = ControlPanel::new(document).ok_or("the page refused the panel")?;
+    let camera_controls = CameraControls::new(&mut controls, follow);
     let app = Rc::new(RefCell::new(App {
         window: window.clone(),
         canvas: canvas.clone(),
@@ -198,6 +228,10 @@ async fn run(document: &Document) -> Result<(), String> {
         cutaway,
         cutaway_on: true,
         camera,
+        director,
+        controls,
+        camera_controls,
+        turn_started_seq: 0,
         battle: None,
         movers: BTreeMap::new(),
         acted_seq: 0,
@@ -257,7 +291,12 @@ impl Mover {
 
 /// How `combatant` stands: dead, down (unconscious or dying), prone or standing.
 fn pose_of(combatant: &CombatantView) -> Pose {
-    let has = |key: &str| combatant.conditions.iter().any(|condition| condition == key);
+    let has = |key: &str| {
+        combatant
+            .conditions
+            .iter()
+            .any(|condition| condition == key)
+    };
     if has("dead") {
         Pose::Dead
     } else if combatant.hit_points <= 0 || has("unconscious") {
@@ -266,6 +305,42 @@ fn pose_of(combatant: &CombatantView) -> Pose {
         Pose::Prone
     } else {
         Pose::Standing
+    }
+}
+
+/// The camera section of the settings panel.
+struct CameraControls {
+    follow: Toggle,
+    glide: Slider,
+    resume: Slider,
+    margin: Slider,
+}
+
+impl CameraControls {
+    fn new(panel: &mut ControlPanel, settings: FollowSettings) -> Option<Self> {
+        let section = panel.section("Camera")?;
+        Some(Self {
+            follow: panel.toggle(&section, "Follow (V)", settings.enabled)?,
+            glide: panel.slider(&section, "Glide s", (0.2, 2.5, 0.05), 2, settings.glide_s)?,
+            resume: panel.slider(&section, "Resume s", (1.0, 15.0, 0.5), 1, settings.resume_s)?,
+            margin: panel.slider(&section, "Margin m", (0.0, 8.0, 0.25), 2, settings.margin_m)?,
+        })
+    }
+
+    fn read(&self) -> FollowSettings {
+        FollowSettings {
+            enabled: self.follow.on(),
+            glide_s: self.glide.value(),
+            resume_s: self.resume.value(),
+            margin_m: self.margin.value(),
+        }
+    }
+
+    fn show(&self, settings: FollowSettings) {
+        self.follow.set(settings.enabled);
+        self.glide.set(settings.glide_s);
+        self.resume.set(settings.resume_s);
+        self.margin.set(settings.margin_m);
     }
 }
 
@@ -438,6 +513,15 @@ impl App {
                 .filter(|line| line.seq > self.acted_seq)
                 .collect()
         };
+        let active_changed =
+            self.battle.as_ref().map(|shown| &shown.active) != Some(&battle.active);
+        if active_changed || newest_seq < self.acted_seq {
+            self.turn_started_seq = if newest_seq < self.acted_seq {
+                0
+            } else {
+                self.acted_seq
+            };
+        }
         self.acted_seq = newest_seq;
         let grid = &battle.grid;
         let place = |combatant: &CombatantView| {
@@ -573,6 +657,99 @@ impl App {
         anchors
     }
 
+    /// Moves the camera toward its director's goal for `now_ms`, on a view `aspect` wide, and
+    /// keeps its eye above the floor and the cut.
+    fn drive_camera(&mut self, now_ms: f64, aspect: f32) {
+        let goal = self.camera_goal(now_ms);
+        let camera = &self.camera;
+        let fit = |radius_m: f32| camera.fit_distance(radius_m, aspect);
+        if let Some((target, distance_m)) =
+            self.director
+                .step(goal, camera.target(), camera.distance_m(), fit, now_ms)
+        {
+            self.camera.set_target(target);
+            self.camera.set_distance_m(distance_m);
+        }
+        let lowest_eye_m = match (&self.cutaway, &self.battle) {
+            (Some(cutaway), _) if self.cutaway_on => cutaway.ceiling_y_m + EYE_CLEARANCE_M,
+            (_, Some(battle)) => {
+                let floors = battle.grid.heights.iter().flatten();
+                floors.fold(battle.grid.origin_m[1], |high, floor| high.max(*floor))
+                    + EYE_CLEARANCE_M
+            }
+            _ => f32::NEG_INFINITY,
+        };
+        self.camera.set_lowest_eye(lowest_eye_m);
+    }
+
+    /// What the camera should frame at `now_ms`; `None` leaves it where it is.
+    fn camera_goal(&mut self, now_ms: f64) -> Option<Framing> {
+        let margin_m = self.director.settings().margin_m;
+        let focus = self.director.current(now_ms).clone();
+        let battle = self.battle.as_ref()?;
+        let point = |id: &str, at: Option<[f32; 3]>| {
+            let mover = self.movers.get(id)?;
+            let position = at.unwrap_or_else(|| mover.at(now_ms));
+            Some([position[0], position[1] + FRAMED_HEIGHT_M, position[2]])
+        };
+        match focus {
+            Focus::Free => None,
+            Focus::Battle => {
+                let grid = &battle.grid;
+                let corner = |col: u16, row: u16| {
+                    [
+                        grid.origin_m[0] + f32::from(col) * grid.square_m,
+                        grid.origin_m[1],
+                        grid.origin_m[2] + f32::from(row) * grid.square_m,
+                    ]
+                };
+                framing(&[corner(0, 0), corner(grid.cols, grid.rows)], 0.0)
+            }
+            Focus::Combatant(id) => framing(&[point(&id, None)?], margin_m),
+            Focus::Follow => {
+                let active = battle.active.as_deref()?;
+                let mover = self.movers.get(active)?;
+                let mut points = vec![
+                    point(active, None)?,
+                    point(active, Some(mover.walk.destination()))?,
+                ];
+                // The target of its newest action this turn (an attack, a spell).
+                let aimed_at = battle
+                    .feed
+                    .iter()
+                    .rev()
+                    .filter(|line| line.seq > self.turn_started_seq)
+                    .find(|line| line.actor.as_deref() == Some(active) && line.target.is_some())
+                    .and_then(|line| line.target.as_deref());
+                if let Some(target) = aimed_at.and_then(|target| point(target, None)) {
+                    points.push(target);
+                }
+                framing(&points, margin_m)
+            }
+        }
+    }
+
+    /// The next combatant after the one in focus (or the active one), in the battle's order.
+    fn next_combatant(&self) -> Option<String> {
+        let battle = self.battle.as_ref()?;
+        let current = match self.director.focus() {
+            Focus::Combatant(id) => Some(id.as_str()),
+            _ => battle.active.as_deref(),
+        };
+        let ids: Vec<&str> = battle
+            .combatants
+            .iter()
+            .map(|combatant| combatant.id.as_str())
+            .collect();
+        let index = current.and_then(|current| ids.iter().position(|id| *id == current));
+        let next = index.map_or(0, |index| (index + 1) % ids.len().max(1));
+        ids.get(next).map(|id| (*id).to_owned())
+    }
+
+    fn now_ms(&self) -> f64 {
+        self.window.performance().map_or(0.0, |clock| clock.now())
+    }
+
     /// Asks the host for dev action `route` on this level, then reads the battle again.
     fn dev_action(&self, route: &'static str) {
         let (app, window) = (self.this.clone(), self.window.clone());
@@ -596,6 +773,11 @@ impl App {
     fn tick(&mut self, now_ms: f64) -> Result<(), String> {
         if let Some(lock) = self.perf.take_picked() {
             self.set_lock(lock);
+        }
+        if self.controls.take_changed()
+            && let Some(controls) = &self.camera_controls
+        {
+            self.director.set_settings(controls.read());
         }
         let Some(due) = self.pacer.due(now_ms) else {
             return Ok(());
@@ -625,6 +807,7 @@ impl App {
         }
         self.gpu.resize(width, height);
         let (width, height) = (self.gpu.config.width, self.gpu.config.height);
+        self.drive_camera(now_ms, width as f32 / height.max(1) as f32);
         let camera = self.camera.frame(width, height);
         self.splats.update(&camera, (now_ms / 1000.0) as f32);
         let texture = match self.gpu.surface.get_current_texture() {
@@ -704,10 +887,55 @@ impl App {
     }
 
     fn key(&mut self, event: &KeyboardEvent) {
-        if event.ctrl_key() || event.meta_key() || event.alt_key() || event.repeat() {
+        if event.ctrl_key() || event.meta_key() || event.repeat() {
             return;
         }
-        match event.code().as_str() {
+        let code = event.code();
+        if event.alt_key() {
+            match code.as_str() {
+                "Digit1" | "Numpad1" => self.set_lock(FrameLock::Fps24),
+                "Digit3" | "Numpad3" => self.set_lock(FrameLock::Fps30),
+                "Digit0" | "Numpad0" => self.set_lock(FrameLock::Unlocked),
+                _ => return,
+            }
+            event.prevent_default();
+            return;
+        }
+        let now_ms = self.now_ms();
+        let digit = code
+            .strip_prefix("Digit")
+            .or_else(|| code.strip_prefix("Numpad"))
+            .and_then(|digit| digit.parse::<usize>().ok())
+            .filter(|digit| (1..=9).contains(digit));
+        if let Some(digit) = digit {
+            let id = self
+                .battle
+                .as_ref()
+                .and_then(|battle| battle.initiative.get(digit - 1).cloned());
+            if let Some(id) = id {
+                self.director.hold(Focus::Combatant(id), now_ms);
+            }
+            return;
+        }
+        match code.as_str() {
+            "KeyV" => {
+                let mut settings = self.director.settings();
+                settings.enabled = !settings.enabled;
+                self.director.set_settings(settings);
+                if let Some(controls) = &self.camera_controls {
+                    controls.show(settings);
+                }
+            }
+            "Home" => {
+                self.director.hold(Focus::Battle, now_ms);
+                event.prevent_default();
+            }
+            "Tab" => {
+                if let Some(id) = self.next_combatant() {
+                    self.director.hold(Focus::Combatant(id), now_ms);
+                }
+                event.prevent_default();
+            }
             "KeyC" if self.cutaway.is_some() => {
                 self.cutaway_on = !self.cutaway_on;
                 self.hud.set_cutaway(self.cutaway_on);
@@ -717,9 +945,6 @@ impl App {
                 let shown = !self.overlay.marks_shown();
                 self.overlay.show_marks(shown);
             }
-            "Digit1" | "Numpad1" => self.set_lock(FrameLock::Fps24),
-            "Digit3" | "Numpad3" => self.set_lock(FrameLock::Fps30),
-            "Digit0" | "Numpad0" => self.set_lock(FrameLock::Unlocked),
             "KeyP" => self.dev_action(path::PAUSE),
             "KeyN" => self.dev_action(path::STEP),
             "KeyR" => self.dev_action(path::RESET),
@@ -729,8 +954,8 @@ impl App {
 
     fn press(&mut self, event: &PointerEvent) {
         let drag = match event.button() {
-            0 if !event.shift_key() => Drag::Orbit,
-            0..=2 => Drag::Pan,
+            0 => Drag::Orbit,
+            1 | 2 => Drag::Pan,
             _ => return,
         };
         // Capture keeps the drag when the pointer leaves the canvas; without it the drag still works.
@@ -755,6 +980,10 @@ impl App {
         match drag {
             Drag::Orbit => self.camera.orbit(dx, dy),
             Drag::Pan => self.camera.pan(dx, dy, self.canvas.client_height() as f32),
+        }
+        // A Shift-drag only turns the camera; the follow keeps its framing.
+        if !(drag == Drag::Orbit && event.shift_key()) {
+            self.director.manual(self.now_ms());
         }
         self.drag = Some((drag, to_x, to_y, true));
     }
@@ -793,7 +1022,7 @@ fn listen(
     canvas: &HtmlCanvasElement,
     window: &Window,
 ) -> Result<(), String> {
-    on(app, window, "keydown", true, |app, event| {
+    on(app, window, "keydown", false, |app, event| {
         if let Some(event) = event.dyn_ref::<KeyboardEvent>() {
             app.key(event);
         }
@@ -815,6 +1044,8 @@ fn listen(
         if let Some(event) = event.dyn_ref::<WheelEvent>() {
             event.prevent_default();
             app.camera.zoom(event.delta_y() as f32);
+            let (distance_m, now_ms) = (app.camera.distance_m(), app.now_ms());
+            app.director.zoomed(distance_m, now_ms);
         }
     })?;
     on(app, canvas, "contextmenu", false, |_, event| {

@@ -20,7 +20,10 @@ pub fn scene_for(assets: &Path, level: &str) -> (Option<SceneView>, Vec<String>)
     let mut files: Vec<_> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
         .collect();
     files.sort();
     for file in files {
@@ -60,7 +63,10 @@ fn scene_view(battle: &Value) -> Result<SceneView, String> {
         .ok_or("no scene_id")?
         .to_owned();
     let read = |pointer: &str| -> Result<Option<Value>, String> {
-        Ok(battle.pointer(pointer).filter(|value| !value.is_null()).cloned())
+        Ok(battle
+            .pointer(pointer)
+            .filter(|value| !value.is_null())
+            .cloned())
     };
     let cutaway = read("/cutaway")?
         .map(serde_json::from_value::<CutawaySettings>)

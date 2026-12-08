@@ -1,5 +1,7 @@
 //! The tactical orbit camera: it looks down on the battle area; dragging orbits, the wheel zooms
-//! and a right drag pans along the floor.
+//! and a right drag pans along the floor. The follow (`App`) moves its target and distance. It
+//! never goes below its lowest eye height (above the floor, and above the roof cutaway's cut while
+//! that is on), and its distance stays within its range.
 use countersplat_render::camera::{self, Mat4};
 
 /// Vertical field of view, in radians.
@@ -57,6 +59,10 @@ pub struct OrbitCamera {
     pitch: f32,
     distance_m: f32,
     far_m: f32,
+    /// The nearest and farthest the camera may be from its target.
+    distance_range_m: (f32, f32),
+    /// The lowest the eye may be, in world metres.
+    lowest_eye_m: f32,
 }
 
 impl OrbitCamera {
@@ -68,7 +74,60 @@ impl OrbitCamera {
             pitch: 0.95,
             distance_m: distance_m.clamp(DISTANCE_RANGE_M.0, DISTANCE_RANGE_M.1),
             far_m,
+            distance_range_m: DISTANCE_RANGE_M,
+            lowest_eye_m: f32::NEG_INFINITY,
         }
+    }
+
+    pub fn target(&self) -> [f32; 3] {
+        self.target
+    }
+
+    pub fn set_target(&mut self, target: [f32; 3]) {
+        self.target = target;
+    }
+
+    pub fn distance_m(&self) -> f32 {
+        self.distance_m
+    }
+
+    pub fn set_distance_m(&mut self, distance_m: f32) {
+        self.distance_m = distance_m.clamp(self.distance_range_m.0, self.distance_range_m.1);
+    }
+
+    /// Bounds the distance to `nearest_m..=farthest_m` from now on.
+    pub fn set_distance_range(&mut self, nearest_m: f32, farthest_m: f32) {
+        self.distance_range_m = (nearest_m, farthest_m.max(nearest_m));
+        self.set_distance_m(self.distance_m);
+    }
+
+    /// Keeps the eye at or above `lowest_eye_m` from now on.
+    pub fn set_lowest_eye(&mut self, lowest_eye_m: f32) {
+        self.lowest_eye_m = lowest_eye_m;
+    }
+
+    /// The distance at which a sphere of `radius_m` round the target fits a view `aspect` wide.
+    pub fn fit_distance(&self, radius_m: f32, aspect: f32) -> f32 {
+        crate::follow::fit_distance(radius_m, FIELD_OF_VIEW, aspect)
+    }
+
+    /// The pitch that keeps the eye at or above its lowest height: steeper when needed, and
+    /// further back when even the steepest pitch is too low.
+    fn limited(&self) -> Self {
+        let mut camera = *self;
+        let rise = camera.lowest_eye_m - camera.target[1];
+        if camera.distance_m * camera.pitch.sin() >= rise {
+            return camera;
+        }
+        let steepest = PITCH_RANGE.1;
+        if camera.distance_m * steepest.sin() < rise {
+            camera.distance_m = (rise / steepest.sin()).min(camera.distance_range_m.1);
+        }
+        camera.pitch = (rise / camera.distance_m)
+            .clamp(-1.0, 1.0)
+            .asin()
+            .clamp(camera.pitch, steepest);
+        camera
     }
 
     pub fn orbit(&mut self, dx: f32, dy: f32) {
@@ -77,8 +136,7 @@ impl OrbitCamera {
     }
 
     pub fn zoom(&mut self, wheel: f32) {
-        self.distance_m = (self.distance_m * (wheel * ZOOM_PER_UNIT).exp())
-            .clamp(DISTANCE_RANGE_M.0, DISTANCE_RANGE_M.1);
+        self.set_distance_m(self.distance_m * (wheel * ZOOM_PER_UNIT).exp());
     }
 
     /// Moves the target along the floor by a drag of (`dx`, `dy`) pixels on a view `height` tall.
@@ -106,7 +164,8 @@ impl OrbitCamera {
 
     /// This frame's matrices for a view `width` by `height` pixels.
     pub fn frame(&self, width: u32, height: u32) -> CameraFrame {
-        let eye = self.eye();
+        let limited = self.limited();
+        let eye = limited.eye();
         let aspect = width.max(1) as f32 / height.max(1) as f32;
         CameraFrame {
             eye,

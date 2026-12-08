@@ -353,7 +353,10 @@ fn vertex(position: [f32; 3], colour: [f32; 4]) -> Vertex {
 fn strip(out: &mut Vec<Vertex>, from: [f32; 3], to: [f32; 3], width: f32, colour: [f32; 4]) {
     let (along_x, along_z) = (to[0] - from[0], to[2] - from[2]);
     let length = along_x.hypot(along_z).max(f32::EPSILON);
-    let (side_x, side_z) = (-along_z / length * width * 0.5, along_x / length * width * 0.5);
+    let (side_x, side_z) = (
+        -along_z / length * width * 0.5,
+        along_x / length * width * 0.5,
+    );
     let point = |base: [f32; 3], sign: f32| {
         vertex(
             [base[0] + side_x * sign, base[1], base[2] + side_z * sign],
