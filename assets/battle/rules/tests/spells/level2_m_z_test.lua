@@ -358,7 +358,7 @@ H.test("Shatter: a Construct has Disadvantage on the save", function()
 end)
 
 H.test("Shining Smite: an extra 2d6 Radiant after a melee hit, bright light, Advantage against the target", function()
-    if K.pending(false, "Shining Smite: a Bonus Action after a weapon hit (weapon-hit rider, core)") then return end
+    if K.pending(false, "Shining Smite: data needs after_hit = true (requests-level2_m_z.md C5); the hit window exists") then return end
 end)
 
 H.test("Silence: no sound inside, creatures inside are Deafened, no Verbal spell there", function()
@@ -370,7 +370,7 @@ H.test("Spider Climb: the target climbs walls and ceilings at its Speed", functi
 end)
 
 H.test("Spike Growth: Difficult Terrain and 2d4 Piercing for every 5 ft moved in the area", function()
-    if K.pending(K.status_hooks(), "Spike Growth: movement hooks in the zone (core)") then return end
+    if K.pending(false, "Spike Growth: data needs a persist block (requests-level2_m_z.md C5); zones.lua has the movement hooks") then return end
 end)
 
 H.test("Suggestion: ends for the target when the suggested activity is complete", function()
