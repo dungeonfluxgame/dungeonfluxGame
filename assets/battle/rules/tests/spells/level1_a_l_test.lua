@@ -20,6 +20,22 @@ H.test("Animal Friendship: a Beast that fails the WIS save is Charmed; a Humanoi
     t.ok(H.view("wolf").conditions.charmed, "a 1 on the save fails (1 + WIS +1 < 14)")
 end)
 
+H.test("Animal Friendship: a 2nd-level slot adds a target; a third is refused", function()
+    K.start({ spells = { "animal_friendship" }, foes = { K.foe("wolf", 6, 1, "wolf"), K.foe("wolf2", 6, 2, "wolf") } })
+    H.rig({ { 1 }, { 1 } })
+    t.ok(K.cast("animal_friendship", { targets = { "wolf", "wolf2" }, level = 2 }))
+    t.ok(H.view("wolf").conditions.charmed and H.view("wolf2").conditions.charmed, "both fail the WIS save")
+    K.next_turn()
+    t.eq(select(2, K.cast("animal_friendship", { targets = { "wolf", "wolf2", "wolf" }, level = 2 })), "too_many_targets")
+end)
+
+H.test("Bane: a 2nd-level slot adds a target", function()
+    K.start({ spells = { "bane" }, foes = { K.foe("a", 2, 1), K.foe("b", 2, 3), K.foe("c", 3, 3), K.foe("d", 4, 3) } })
+    H.rig({ { 1 }, { 1 }, { 1 }, { 1 } })
+    t.ok(K.cast("bane", { targets = { "a", "b", "c", "d" }, level = 2 }))
+    t.ok(H.view("d").conditions.baned, "the fourth target fails too")
+end)
+
 H.test("Bane: each target that fails subtracts 1d4 from its attacks; four targets are refused", function()
     K.start({ spells = { "bane" }, foes = { K.foe("a", 2, 1), K.foe("b", 2, 3), K.foe("c", 3, 3), K.foe("d", 4, 3) } })
     H.rig({ { 1 }, { 1 }, { 20 } })
@@ -42,6 +58,13 @@ H.test("Bless: an ally gets Bless and Concentration; a foe is refused", function
     t.ok(H.view("caster").conditions.concentrating, "Concentration on the caster")
 end)
 
+H.test("Bless: a 2nd-level slot adds a target", function()
+    K.start({ spells = { "bless" }, allies = { { id = "ally", col = 2, row = 1 }, { id = "ally2", col = 3, row = 1 },
+        { id = "ally3", col = 2, row = 2 } } })
+    t.ok(K.cast("bless", { targets = { "caster", "ally", "ally2", "ally3" }, level = 2 }))
+    t.ok(H.view("ally3").conditions.blessed, "the fourth creature is blessed")
+end)
+
 H.test("Burning Hands: the cone catches the creatures in it; a success halves the 3d6", function()
     K.start({ spells = { "burning_hands" }, foes = { K.foe("a", 2, 1), K.foe("b", 4, 1), K.foe("far", 6, 1) } })
     H.rig({ { 2, 3, 4 }, { 20 }, { 1 } })
@@ -59,6 +82,14 @@ H.test("Burning Hands: a slot above 1st adds 1d6 for each level; one roll covers
     t.eq(H.left(), 0)
 end)
 
+H.test("Burning Hands: one spell slot per turn; a second cast is refused", function()
+    K.start({ spells = { "burning_hands" }, foes = { K.foe("a", 2, 1) } })
+    H.rig({ { 1, 1, 1 }, { 1 } })
+    t.ok(K.cast("burning_hands", { toward = { col = 3, row = 1 } }))
+    H.patch("caster", "res", { action = 1 })
+    t.eq(select(2, K.cast("burning_hands", { toward = { col = 3, row = 1 } })), "one_slot_per_turn")
+end)
+
 H.test("Charm Person: a Humanoid that fails is Charmed; a Beast is refused", function()
     K.start({ spells = { "charm_person" }, foes = { K.foe("bandit", 6, 1), K.foe("wolf", 6, 3, "wolf") } })
     t.eq(select(2, K.cast("charm_person", { target = "wolf" })), "wrong_creature_type")
@@ -67,12 +98,35 @@ H.test("Charm Person: a Humanoid that fails is Charmed; a Beast is refused", fun
     t.ok(H.view("bandit").conditions.charmed, "a 1 fails the WIS save")
 end)
 
+H.test("Charm Person: a 2nd-level slot adds a target", function()
+    K.start({ spells = { "charm_person" }, foes = { K.foe("bandit", 6, 1), K.foe("bandit2", 6, 2) } })
+    H.rig({ { 1 }, { 1 } })
+    t.ok(K.cast("charm_person", { targets = { "bandit", "bandit2" }, level = 2 }))
+    t.ok(H.view("bandit2").conditions.charmed, "both fail the WIS save")
+end)
+
 H.test("Chromatic Orb: 3d8 at 90 ft (the core's attack path); 95 ft is out of range", function()
     K.start({ spells = { "chromatic_orb" }, foes = { K.foe("far", 20, 1), K.foe("foe", 19, 1) } })
     t.eq(select(2, K.cast("chromatic_orb", { target = "far", damage_type = "cold" })), "out_of_range")
     H.rig({ { 15 }, { 2, 3, 4 } })
     t.ok(K.cast("chromatic_orb", { target = "foe", damage_type = "cold" }))
     t.eq(H.view("foe").health.hp, 11 - 9)
+end)
+
+H.test("Chromatic Orb: a 2nd-level slot adds a d8 (4d8); a type the spell lacks is refused", function()
+    K.start({ spells = { "chromatic_orb" }, foes = { K.foe("foe", 6, 1) } })
+    t.eq(select(2, K.cast("chromatic_orb", { target = "foe", damage_type = "force" })), "no_damage_type")
+    H.rig({ { 15 }, { 1, 1, 1, 1 } })
+    t.ok(K.cast("chromatic_orb", { target = "foe", damage_type = "cold", level = 2 }))
+    t.eq(H.view("foe").health.hp, 11 - 4)
+end)
+
+H.test("Chromatic Orb: two d8s the same leap to another creature within 30 feet", function()
+    K.start({ spells = { "chromatic_orb" }, foes = { K.foe("foe", 6, 1), K.foe("next", 8, 1) } })
+    H.rig({ { 15 }, { 4, 4, 1 }, { 15 }, { 2, 3, 4 } })
+    t.ok(K.cast("chromatic_orb", { target = "foe", damage_type = "cold", leaps = { "next" } }))
+    t.eq(H.view("foe").health.hp, 11 - 9, "the first hit")
+    t.eq(H.view("next").health.hp, 11 - 9, "the leap hits")
 end)
 
 H.test("Color Spray: a Cone creature that fails the CON save is Blinded to the end of the caster's next turn", function()
@@ -89,6 +143,14 @@ H.test("Color Spray: a Cone creature that fails the CON save is Blinded to the e
     t.eq(H.view("caster").res.slots[1], 3, "a 1st-level slot is spent")
 end)
 
+H.test("Color Spray: one spell slot per turn", function()
+    K.start({ spells = { "color_spray" }, foes = { K.foe("a", 2, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("color_spray", { toward = { col = 3, row = 1 } }))
+    H.patch("caster", "res", { action = 1 })
+    t.eq(select(2, K.cast("color_spray", { toward = { col = 3, row = 1 } })), "one_slot_per_turn")
+end)
+
 H.test("Command: a failed WIS save sets the word the target follows; an unknown word is refused", function()
     K.start({ spells = { "command" }, foes = { K.foe("foe", 6, 1) } })
     H.rig({ { 1 } })
@@ -96,6 +158,13 @@ H.test("Command: a failed WIS save sets the word the target follows; an unknown 
     t.eq(H.view("foe").conditions.commanded.instances[1].word, "halt")
     K.next_turn()
     t.eq(select(2, K.cast("command", { target = "foe", command = "dance" })), "no_command")
+end)
+
+H.test("Command: a 2nd-level slot adds a target", function()
+    K.start({ spells = { "command" }, foes = { K.foe("a", 6, 1), K.foe("b", 6, 2) } })
+    H.rig({ { 1 }, { 1 } })
+    t.ok(K.cast("command", { targets = { "a", "b" }, command = "halt", level = 2 }))
+    t.ok(H.view("a").conditions.commanded and H.view("b").conditions.commanded, "both fail the WIS save")
 end)
 
 H.test("Cure Wounds: 2d8 plus the modifier to an ally in touch; a 2nd-level slot adds 2d8", function()
@@ -127,8 +196,23 @@ H.test("Dissonant Whispers: a failed WIS save takes 3d6 Psychic; 65 ft is out of
     t.eq(H.view("foe").health.hp, 11 - 9)
 end)
 
+H.test("Dissonant Whispers: a 2nd-level slot adds a d6 (4d6)", function()
+    K.start({ spells = { "dissonant_whispers" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 1, 1, 1, 1 }, { 1 } })
+    t.ok(K.cast("dissonant_whispers", { target = "foe", level = 2 }))
+    t.eq(H.view("foe").health.hp, 11 - 4)
+end)
+
 H.test("Divine Favor: weapon attacks deal an extra 1d4 Radiant", function()
-    if K.pending(K.custom("divine_favor") and K.status_hooks(), "Divine Favor: R2 and R3") then return end
+    K.start({ spells = { "divine_favor" }, foes = { K.foe("foe", 2, 1) } })
+    t.ok(K.cast("divine_favor"))
+    t.ok(H.view("caster").conditions.divine_favor, "the status is on the caster")
+    H.rig({ { 15 }, { 2 }, { 3 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    local parts = H.named(events, "damage")[1].parts
+    t.eq({ parts[#parts].type, parts[#parts].total }, { "radiant", 3 }, "the extra 1d4 Radiant")
+    t.eq(select(2, K.cast("divine_favor")), "no_bonus_action", "a second Bonus Action is refused")
 end)
 
 H.test("Divine Smite: a Bonus Action after a melee hit deals 2d8 Radiant", function()
@@ -140,9 +224,12 @@ H.test("Ensnaring Strike: a Bonus Action after a weapon hit restrains the target
 end)
 
 H.test("Entangle: a 20-ft square; each creature (not you) makes a STR save or is Restrained", function()
-    if K.pending(false, "Entangle: a cube centred on a point (area.lua aims cubes; requests-level1_a_l.md)") then
-        return
-    end
+    K.start({ spells = { "entangle" }, foes = { K.foe("a", 6, 3), K.foe("out", 10, 3) } })
+    t.eq(select(2, K.cast("entangle", { point = { col = 20, row = 3 } })), "out_of_range")
+    H.rig({ { 1 } })
+    t.ok(K.cast("entangle", { point = { col = 6, row = 3 } }))
+    t.ok(H.view("a").conditions.restrained, "a fails the STR save (1 + 0 < 14)")
+    t.eq(H.view("out").conditions.restrained, nil, "outside the square")
 end)
 
 H.test("Expeditious Retreat: a Bonus Action Dash each turn while Concentrating", function()
@@ -150,11 +237,31 @@ H.test("Expeditious Retreat: a Bonus Action Dash each turn while Concentrating",
 end)
 
 H.test("Faerie Fire: the cube of outlined creatures; attacks on them have Advantage", function()
-    if K.pending(false, "Faerie Fire: a cube centred on a point (requests-level1_a_l.md)") then return end
+    K.start({ spells = { "faerie_fire", "fire_bolt" }, foes = { K.foe("a", 6, 3), K.foe("out", 10, 3) } })
+    t.eq(select(2, K.cast("faerie_fire", { point = { col = 20, row = 3 } })), "out_of_range")
+    H.rig({ { 1 } })
+    t.ok(K.cast("faerie_fire", { point = { col = 6, row = 3 } }))
+    t.ok(H.view("a").conditions.faerie_fire, "a fails the DEX save (1 + 1 < 14)")
+    t.eq(H.view("out").conditions.faerie_fire, nil, "outside the cube")
+    H.patch("caster", "res", { action = 1 })
+    H.rig({ { 15, 3 }, { 4, 5 } })
+    local ok, events = K.cast("fire_bolt", { target = "a" })
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "attack_roll")[1].advantage[1], "faerie_fire", "an attack on the outlined creature")
 end)
 
 H.test("False Life: 2d4 + 4 Temporary Hit Points; 5 more for each slot level above 1", function()
-    if K.pending(K.custom("false_life"), "False Life: Temporary Hit Points through a spell def (R3)") then return end
+    K.start({ spells = { "false_life" } })
+    H.rig({ { 3, 4 } })
+    t.ok(K.cast("false_life"))
+    t.eq(H.view("caster").health.temp, 11, "2d4 rolled 7, plus 4")
+    H.patch("caster", "res", { action = 1 })
+    t.eq(select(2, K.cast("false_life")), "one_slot_per_turn")
+    K.next_turn()
+    H.patch("caster", "health", { temp = 0 })
+    H.rig({ { 2, 2 } })
+    t.ok(K.cast("false_life", { level = 2 }))
+    t.eq(H.view("caster").health.temp, 13, "2d4 rolled 4, plus 4, plus 5 for the 2nd level")
 end)
 
 H.test("Feather Fall: a Reaction slows falling creatures to 60 ft a round", function()
@@ -169,6 +276,12 @@ H.test("Fog Cloud: a 20-ft Heavily Obscured Sphere 120 ft away; 125 ft is out of
     t.eq({ fog.radius, fog.heavily_obscured }, { 20, true })
 end)
 
+H.test("Fog Cloud: a 2nd-level slot widens it by 20 feet", function()
+    K.start({ spells = { "fog_cloud" } })
+    t.ok(K.cast("fog_cloud", { point = { col = 12, row = 1 }, level = 2 }))
+    t.eq(H.view("caster").conditions.fog_cloud.instances[1].radius, 40)
+end)
+
 H.test("Fog Cloud: a new Concentration spell ends the fog", function()
     K.start({ spells = { "fog_cloud", "bless" }, foes = { K.foe("foe", 6, 3) } })
     t.ok(K.cast("fog_cloud", { point = { col = 12, row = 1 } }))
@@ -178,7 +291,12 @@ H.test("Fog Cloud: a new Concentration spell ends the fog", function()
 end)
 
 H.test("Grease: a 10-ft square; each creature makes a DEX save or falls Prone", function()
-    if K.pending(false, "Grease: a cube centred on a point (requests-level1_a_l.md)") then return end
+    K.start({ spells = { "grease" }, foes = { K.foe("a", 6, 3), K.foe("out", 9, 3) } })
+    t.eq(select(2, K.cast("grease", { point = { col = 14, row = 3 } })), "out_of_range")
+    H.rig({ { 1 } })
+    t.ok(K.cast("grease", { point = { col = 6, row = 3 } }))
+    t.ok(H.view("a").conditions.prone, "a fails the DEX save (1 + 1 < 14)")
+    t.eq(H.view("out").conditions.prone, nil, "outside the square")
 end)
 
 H.test("Guiding Bolt: a ranged spell attack for 4d6 Radiant and the mark; 125 ft is out of range", function()
@@ -190,8 +308,23 @@ H.test("Guiding Bolt: a ranged spell attack for 4d6 Radiant and the mark; 125 ft
     t.ok(H.view("foe").conditions.guided, "the next attack against it has Advantage")
 end)
 
+H.test("Guiding Bolt: a 2nd-level slot adds a d6 (5d6)", function()
+    K.start({ spells = { "guiding_bolt" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 15 }, { 1, 1, 1, 1, 1 } })
+    t.ok(K.cast("guiding_bolt", { target = "foe", level = 2 }))
+    t.eq(H.view("foe").health.hp, 6)
+end)
+
 H.test("Guiding Bolt: the next attack against the target has Advantage", function()
-    if K.pending(K.status_hooks(), "Guiding Bolt: hooks carried by statuses (R2)") then return end
+    K.start({ spells = { "guiding_bolt", "fire_bolt" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 15 }, { 1, 2, 3, 4 } })
+    t.ok(K.cast("guiding_bolt", { target = "foe" }))
+    H.patch("caster", "res", { action = 1 })
+    H.rig({ { 15, 3 }, { 4, 5 } })
+    local ok, events = K.cast("fire_bolt", { target = "foe" })
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "attack_roll")[1].advantage[1], "guided", "the mark gives Advantage")
+    t.eq(H.view("foe").conditions.guided, nil, "the mark is used up")
 end)
 
 H.test("Healing Word: 2d4 plus the modifier as a Bonus Action; 65 ft is out of range", function()
@@ -203,6 +336,14 @@ H.test("Healing Word: 2d4 plus the modifier as a Bonus Action; 65 ft is out of r
     t.ok(K.cast("healing_word", { target = "ally" }))
     t.eq(H.view("ally").health.hp, 1 + 7 + 3)
     t.eq(select(2, K.cast("healing_word", { target = "ally" })), "no_bonus_action")
+end)
+
+H.test("Healing Word: a 2nd-level slot adds 2d4", function()
+    K.start({ spells = { "healing_word" }, allies = { { id = "ally", col = 6, row = 1 } }, foes = { K.foe("foe", 2, 3) } })
+    H.patch("ally", "health", { hp = 1 })
+    H.rig({ { 1, 1, 1, 1 } })
+    t.ok(K.cast("healing_word", { target = "ally", level = 2 }))
+    t.eq(H.view("ally").health.hp, 1 + 4 + 3)
 end)
 
 H.test("Hellish Rebuke: a Reaction, so it is refused as a Magic action", function()
@@ -223,12 +364,41 @@ H.test("Heroism: an ally gets Heroism on Concentration; a foe is refused", funct
     t.ok(H.view("ally").conditions.heroism, "Heroism on the ally")
 end)
 
-H.test("Heroism: Temporary Hit Points at the start of each turn; Frightened immunity", function()
-    if K.pending(K.status_hooks(), "Heroism: hooks carried by statuses (R2)") then return end
+H.test("Heroism: a 2nd-level slot adds a second ally", function()
+    K.start({ spells = { "heroism" }, allies = { { id = "ally", col = 2, row = 1 }, { id = "ally2", col = 1, row = 2 } } })
+    t.ok(K.cast("heroism", { targets = { "ally", "ally2" }, level = 2 }))
+    t.ok(H.view("ally2").conditions.heroism, "both allies have Heroism")
+end)
+
+H.test("Heroism: Temporary Hit Points at the start of each turn", function()
+    K.start({ spells = { "heroism" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("heroism", { target = "ally" }))
+    H.patch("ally", "health", { temp = 0 })
+    require("rules.turn").begin(H.ctx(), "ally")
+    t.eq(H.view("ally").health.temp, 3, "the caster's spellcasting modifier")
+    require("rules.turn").begin(H.ctx(), "ally")
+    t.eq(H.view("ally").health.temp, 3, "the Temporary Hit Points do not stack")
+end)
+
+H.test("Heroism: Frightened immunity is not modelled yet", function()
+    if K.pending(false, "Heroism: Frightened immunity (requests-level1_a_l.md item 5)") then return end
 end)
 
 H.test("Hex: the caster's hits deal 1d6 Necrotic; the chosen ability has Disadvantage", function()
-    if K.pending(K.custom("hex"), "Hex: the curse through a spell def (R3) and status hooks (R2)") then return end
+    K.start({ spells = { "hex" }, foes = { K.foe("foe", 2, 1) } })
+    t.eq(select(2, K.cast("hex", { target = "foe", ability = "luck" })), "no_ability")
+    t.ok(K.cast("hex", { target = "foe", ability = "str" }))
+    H.rig({ { 15 }, { 2 }, { 4 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    local parts = H.named(events, "damage")[1].parts
+    t.eq({ parts[#parts].type, parts[#parts].total }, { "necrotic", 4 }, "the extra 1d6 Necrotic")
+    H.rig({ { 10, 15 } })
+    local str = require("rules.saves").check(H.ctx(), H.view("foe"), "str", nil, 10)
+    t.eq(str.kept, 10, "Disadvantage on the cursed ability: the lower die")
+    H.rig({ { 15 } })
+    local dex = require("rules.saves").check(H.ctx(), H.view("foe"), "dex", nil, 10)
+    t.eq(dex.kept, 15, "another ability rolls once")
 end)
 
 H.test("Hideous Laughter: a failed WIS save is Incapacitated and Prone", function()
@@ -237,6 +407,14 @@ H.test("Hideous Laughter: a failed WIS save is Incapacitated and Prone", functio
     t.ok(K.cast("hideous_laughter", { target = "a" }))
     t.ok(H.view("a").conditions.incapacitated and H.view("a").conditions.prone, "a fails")
     t.eq(H.view("a").health.hp, 11)
+end)
+
+H.test("Hideous Laughter: a 2nd-level slot adds a target; 35 ft is out of range", function()
+    K.start({ spells = { "hideous_laughter" }, foes = { K.foe("a", 6, 1), K.foe("b", 6, 2), K.foe("far", 8, 1) } })
+    t.eq(select(2, K.cast("hideous_laughter", { target = "far" })), "out_of_range")
+    H.rig({ { 1 }, { 1 } })
+    t.ok(K.cast("hideous_laughter", { targets = { "a", "b" }, level = 2 }))
+    t.ok(H.view("a").conditions.incapacitated and H.view("b").conditions.incapacitated, "both fail")
 end)
 
 H.test("Hideous Laughter: the target repeats the save at the end of its turn; a success ends the Incapacitated", function()
@@ -259,8 +437,20 @@ H.test("Hunter's Mark: 1d6 Force extra on the caster's hits; 95 ft is out of ran
     t.eq(H.view("foe").health.hp, 11 - 4 - 3)
 end)
 
-H.test("Ice Knife: a ranged spell attack; the 2d6 Cold burst waits on the core (R3)", function()
-    if K.pending(K.custom("ice_knife"), "Ice Knife: the 5-ft burst through a spell def (R3)") then return end
+H.test("Ice Knife: a ranged spell attack; the 2d6 Cold burst on each creature within 5 feet", function()
+    K.start({ spells = { "ice_knife" }, foes = { K.foe("foe", 8, 1), K.foe("near", 9, 1), K.foe("far", 11, 1) } })
+    H.rig({ { 15 }, { 2 }, { 1, 2 }, { 1 }, { 20 } })
+    t.ok(K.cast("ice_knife", { target = "foe" }))
+    t.eq(H.view("foe").health.hp, 11 - 2 - 3, "the 1d10 hit and the 2d6 burst that failed the save")
+    t.eq(H.view("near").health.hp, 11, "the creature within 5 feet saves")
+    t.eq(H.view("far").health.hp, 11, "outside the burst")
+end)
+
+H.test("Ice Knife: a 2nd-level slot adds a d6 to the burst (3d6)", function()
+    K.start({ spells = { "ice_knife" }, foes = { K.foe("foe", 8, 1) } })
+    H.rig({ { 1 }, { 1, 1, 1 }, { 1 } })
+    t.ok(K.cast("ice_knife", { target = "foe", level = 2 }))
+    t.eq(H.view("foe").health.hp, 11 - 3, "the attack missed; the burst is 3d6")
 end)
 
 H.test("Ice Knife: 60 ft is the range", function()
@@ -279,8 +469,22 @@ H.test("Inflict Wounds: 2d10 Necrotic on a failed CON save; a success takes half
     t.eq(H.view("b").health.hp, 11 - 4, "half of 9 on a success")
 end)
 
+H.test("Inflict Wounds: touch range; a 2nd-level slot adds 1d10", function()
+    K.start({ spells = { "inflict_wounds" }, foes = { K.foe("a", 3, 1), K.foe("b", 2, 1) } })
+    t.eq(select(2, K.cast("inflict_wounds", { target = "a" })), "out_of_range")
+    H.rig({ { 1, 1, 1 }, { 1 } })
+    t.ok(K.cast("inflict_wounds", { target = "b", level = 2 }))
+    t.eq(H.view("b").health.hp, 11 - 3)
+end)
+
 H.test("Jump: a Bonus Action movement grant; waits on the core's movement grant", function()
     if K.pending(K.custom("jump"), "Jump: a movement grant (requests-level1_a_l.md)") then return end
+end)
+
+H.test("Longstrider: a 2nd-level slot adds a target", function()
+    K.start({ spells = { "longstrider" }, allies = { { id = "ally", col = 2, row = 1 }, { id = "ally2", col = 2, row = 2 } } })
+    t.ok(K.cast("longstrider", { targets = { "ally", "ally2" }, level = 2 }))
+    t.ok(H.view("ally2").conditions.longstrider, "the second ally has it")
 end)
 
 H.test("Longstrider: an ally gets Longstrider on Speed; a foe is refused", function()
@@ -291,5 +495,5 @@ H.test("Longstrider: an ally gets Longstrider on Speed; a foe is refused", funct
 end)
 
 H.test("Longstrider: Speed +10 feet while it lasts", function()
-    if K.pending(K.status_hooks(), "Longstrider: speed through status hooks (R2)") then return end
+    if K.pending(false, "Longstrider: speed from a status (features.speed reads sheet features only; R2)") then return end
 end)
