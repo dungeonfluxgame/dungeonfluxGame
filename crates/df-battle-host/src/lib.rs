@@ -14,6 +14,7 @@ pub mod floor;
 pub mod level;
 pub mod limits;
 pub mod options;
+pub mod party;
 pub mod routes;
 pub mod scene;
 pub mod serve;
@@ -24,6 +25,8 @@ pub mod view;
 mod catalog_tests;
 #[cfg(test)]
 mod floor_tests;
+#[cfg(test)]
+mod party_tests;
 #[cfg(test)]
 mod routes_tests;
 #[cfg(test)]

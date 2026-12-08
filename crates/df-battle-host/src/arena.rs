@@ -38,6 +38,8 @@ pub struct Arena {
     tick: Duration,
     /// The last tick error logged, so a standing error is logged once, not every tick.
     last_tick_error: Mutex<Option<String>>,
+    /// The hero sheets the battle started with.
+    party: Vec<serde_json::Value>,
 }
 
 impl Arena {
@@ -47,6 +49,7 @@ impl Arena {
         config: BattleConfig,
         tick: Duration,
     ) -> Result<Arc<Self>, ArenaError> {
+        let party = config.party.clone();
         let runtime = tokio::task::spawn_blocking(move || BattleRuntime::new(config))
             .await
             .map_err(|_| ArenaError::Interrupted)?
@@ -57,6 +60,7 @@ impl Arena {
             paused: AtomicBool::new(false),
             tick,
             last_tick_error: Mutex::new(None),
+            party,
         });
         tokio::spawn(paced_ticks(Arc::downgrade(&arena), tick));
         Ok(arena)
@@ -64,6 +68,11 @@ impl Arena {
 
     pub fn level(&self) -> &str {
         &self.level
+    }
+
+    /// The hero sheets the battle started with.
+    pub fn party(&self) -> &[serde_json::Value] {
+        &self.party
     }
 
     pub fn paused(&self) -> bool {

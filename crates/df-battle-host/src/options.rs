@@ -4,13 +4,15 @@ use std::path::PathBuf;
 
 /// The usage of `df-battle`.
 pub const BATTLE_USAGE: &str = "usage: df-battle serve [--port N] [--levels DIR] [--package DIR] \
-[--assets DIR] [--seed N] [--tick-ms N]
+[--assets DIR] [--seed N] [--tick-ms N] [--party PATH]
 
 Serves the development battlefield on 127.0.0.1 (default port 7890): the page and its package
 (--package, default artifacts/battle/pkg), the levels of the CounterSplat catalog in --levels
 (default: DF_BATTLE_LEVELS_DIR) and, on each level the page shows, a battle run by the Lua scripts
 in --assets (default: DF_BATTLE_ASSETS_DIR) with seeded dice (--seed, default 1), one action every
---tick-ms milliseconds (default: DF_BATTLE_TICK_MS, else 1200).";
+--tick-ms milliseconds (default: DF_BATTLE_TICK_MS, else 1200). The heroes are the game's hero
+sheets in --party (default: DF_BATTLE_PARTY): a sheet file, or a folder's sheet-*.json files,
+read at start and again on each restart; without one the scripts' own heroes fight.";
 
 /// The port `df-battle serve` listens on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 7890;
@@ -27,6 +29,8 @@ pub const LEVELS_DIRECTORY_VARIABLE: &str = "DF_BATTLE_LEVELS_DIR";
 pub const ASSETS_DIRECTORY_VARIABLE: &str = "DF_BATTLE_ASSETS_DIR";
 /// The environment variable giving the tick pace when `--tick-ms` is not given.
 pub const TICK_MS_VARIABLE: &str = "DF_BATTLE_TICK_MS";
+/// The environment variable naming the party's hero sheets when `--party` is not given.
+pub const PARTY_VARIABLE: &str = "DF_BATTLE_PARTY";
 
 /// What `df-battle serve` is asked to do.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -38,6 +42,8 @@ pub struct ServeOptions {
     pub assets_directory: PathBuf,
     pub seed: u64,
     pub tick_ms: u32,
+    /// The game's hero sheets: a sheet file or a folder of `sheet-*.json`.
+    pub party: Option<PathBuf>,
 }
 
 /// The settings the binary read from the environment, the defaults of their flags.
@@ -47,6 +53,7 @@ pub struct EnvironmentDefaults {
     pub assets_directory: Option<PathBuf>,
     /// `DF_BATTLE_TICK_MS` as set, checked like `--tick-ms`.
     pub tick_ms: Option<String>,
+    pub party: Option<PathBuf>,
 }
 
 /// Why the command line was refused.
@@ -111,6 +118,7 @@ pub fn parse(
     let mut package_directory = PathBuf::from(DEFAULT_PACKAGE_DIRECTORY);
     let mut assets_directory = defaults.assets_directory;
     let mut seed = DEFAULT_SEED;
+    let mut party = defaults.party;
     let mut tick_ms = match defaults.tick_ms {
         Some(text) => tick_pace(text)?,
         None => DEFAULT_TICK_MS,
@@ -139,6 +147,7 @@ pub fn parse(
                 seed = text.parse().map_err(|_| OptionError::InvalidSeed(text))?;
             }
             "--tick-ms" => tick_ms = tick_pace(value()?)?,
+            "--party" => party = Some(PathBuf::from(value()?)),
             _ => return Err(OptionError::Unknown(flag.clone())),
         }
     }
@@ -149,6 +158,7 @@ pub fn parse(
         assets_directory: assets_directory.ok_or(OptionError::NoAssetsDirectory)?,
         seed,
         tick_ms,
+        party,
     })
 }
 

@@ -67,8 +67,9 @@ async fn serve(tick: Duration) -> (std::net::SocketAddr, [tempfile::TempDir; 3])
         assets_directory: assets.path().to_owned(),
         seed: 1,
         tick,
+        party: None,
     };
-    let host = BattleHost::new(catalog, settings, package.path().to_owned());
+    let host = BattleHost::new(catalog, settings, package.path().to_owned(), Vec::new());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let address = listener.local_addr().expect("an address");
     tokio::spawn(async move { axum::serve(listener, router(Arc::new(host))).await });

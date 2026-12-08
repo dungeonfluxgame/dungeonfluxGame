@@ -27,9 +27,12 @@ Usage: development/battle.sh [build|serve|run] [df-battle serve options]
   serve   Start df-battle (default port 7890, loopback only) without building.
   run     build, then serve (the default).
 
+The game's heroes: --party PATH (a hero sheet file, or a folder of sheet-*.json such as
+artifacts/tmp/scenario), else DF_BATTLE_PARTY; read at start and on each restart (R).
+
 Environment: DF_BATTLE_LEVELS_DIR (levels folder), DF_BATTLE_ASSETS_DIR (battle scripts),
-DF_BATTLE_TICK_MS (pace, default 1200), DF_BATTLE_PACKAGE_DIR, WASM_BINDGEN (wasm-bindgen 0.2.129
-executable), CARGO_TARGET_DIR.
+DF_BATTLE_TICK_MS (pace, default 1200), DF_BATTLE_PARTY (hero sheets), DF_BATTLE_PACKAGE_DIR,
+WASM_BINDGEN (wasm-bindgen 0.2.129 executable), CARGO_TARGET_DIR.
 USAGE
 }
 

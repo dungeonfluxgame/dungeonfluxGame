@@ -18,7 +18,9 @@ use crate::arena::{Arena, ArenaError};
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::floor::FloorGrid;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
+use crate::party::read_party;
 use crate::scene::scene_for;
+use crate::serve::log_party;
 use crate::view::{ViewContext, battle_view};
 
 /// The page's file in the package directory.
@@ -34,6 +36,9 @@ pub struct BattleSettings {
     pub assets_directory: PathBuf,
     pub seed: u64,
     pub tick: Duration,
+    /// Where the party's hero sheets are read again on a restart, if the battle has the game's
+    /// heroes.
+    pub party: Option<PathBuf>,
 }
 
 /// What the routes serve: the catalog, each level's floor grid, the battles started on them and
@@ -45,6 +50,8 @@ pub struct BattleHost {
     arenas: tokio::sync::Mutex<BTreeMap<String, Arc<Arena>>>,
     settings: BattleSettings,
     package_directory: PathBuf,
+    /// The hero sheets new battles start with.
+    party: std::sync::Mutex<Vec<serde_json::Value>>,
 }
 
 fn record(line: String) {
@@ -59,11 +66,13 @@ enum BattleRefusal {
 }
 
 impl BattleHost {
-    /// Lays a grid on every served level's floor. Battles start later, on demand.
+    /// Lays a grid on every served level's floor. Battles start later, on demand, with `party`'s
+    /// heroes.
     pub fn new(
         catalog: LevelCatalog,
         settings: BattleSettings,
         package_directory: PathBuf,
+        party: Vec<serde_json::Value>,
     ) -> Self {
         for skipped in catalog.skipped() {
             record(format!(
@@ -101,6 +110,50 @@ rows={rows}",
             arenas: tokio::sync::Mutex::new(BTreeMap::new()),
             settings,
             package_directory,
+            party: std::sync::Mutex::new(party),
+        }
+    }
+
+    /// The hero sheets new battles start with.
+    fn party(&self) -> Vec<serde_json::Value> {
+        self.party
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Reads the party's sheets again (a restart's), logging them when they changed; a sheet that
+    /// cannot be read keeps the party as it was and is returned as the problem.
+    async fn reread_party(&self) -> Result<(), String> {
+        let Some(path) = self.settings.party.clone() else {
+            return Ok(());
+        };
+        let heroes = tokio::task::spawn_blocking(move || read_party(&path))
+            .await
+            .map_err(|_| "reading the party was interrupted".to_owned())?
+            .map_err(|error| error.to_string())?;
+        let mut party = self
+            .party
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *party != heroes {
+            log_party(&heroes);
+            *party = heroes;
+        }
+        Ok(())
+    }
+
+    /// Restarts `level`'s battle: a new one when the party changed since it started, else the
+    /// running one from its start.
+    async fn restart(&self, arena: &Arena) -> Result<(), String> {
+        if arena.party() == self.party().as_slice() {
+            return arena.reset().await.map_err(|error| error.to_string());
+        }
+        self.arenas.lock().await.remove(arena.level());
+        match self.arena(arena.level()).await {
+            Ok(_) => Ok(()),
+            Err(BattleRefusal::NoLevel) => Err("the level is gone".to_owned()),
+            Err(BattleRefusal::Arena(error)) => Err(error.to_string()),
         }
     }
 
@@ -127,7 +180,7 @@ rows={rows}",
             grid,
             level_id: level.to_owned(),
             scene_id,
-            party: Vec::new(),
+            party: self.party(),
         };
         let arena = Arena::start(level.to_owned(), config, self.settings.tick)
             .await
@@ -398,10 +451,14 @@ async fn dev_action(
         paused: false,
         errors: Vec::new(),
     };
+    if let (DevAction::Reset, Err(error)) = (action, host.reread_party().await) {
+        record(format!("BATTLE party unreadable error={error}"));
+        reply.errors.push(format!("party: {error}"));
+    }
     for arena in arenas {
         let outcome = match action {
-            DevAction::Reset => arena.reset().await,
-            DevAction::Step => arena.step().await,
+            DevAction::Reset => host.restart(&arena).await,
+            DevAction::Step => arena.step().await.map_err(|error| error.to_string()),
             DevAction::Pause => {
                 arena.set_paused(query.paused);
                 Ok(())

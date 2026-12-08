@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use df_battle_host::options::{
     ASSETS_DIRECTORY_VARIABLE, BATTLE_USAGE, EnvironmentDefaults, LEVELS_DIRECTORY_VARIABLE,
-    TICK_MS_VARIABLE, parse,
+    PARTY_VARIABLE, TICK_MS_VARIABLE, parse,
 };
 use df_battle_host::serve::run_serve;
 
@@ -29,6 +29,7 @@ fn main() -> ExitCode {
         tick_ms: std::env::var(TICK_MS_VARIABLE)
             .ok()
             .filter(|value| !value.is_empty()),
+        party: environment_path(PARTY_VARIABLE),
     };
     let options = match parse(&arguments, defaults) {
         Ok(options) => options,

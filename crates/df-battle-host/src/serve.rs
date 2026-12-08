@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::catalog::{CatalogError, LevelCatalog};
 use crate::options::ServeOptions;
+use crate::party::{PartyError, hero_names, read_party};
 use crate::routes::{BattleHost, BattleSettings, router};
 
 /// Why the host could not serve.
@@ -17,6 +18,7 @@ pub enum ServeError {
     Listen(std::io::Error),
     /// Laying the levels' grids stopped before it finished.
     Loading,
+    Party(PartyError),
 }
 
 impl fmt::Display for ServeError {
@@ -25,11 +27,24 @@ impl fmt::Display for ServeError {
             Self::Catalog(error) => write!(formatter, "{error}"),
             Self::Listen(error) => write!(formatter, "cannot serve: {error}"),
             Self::Loading => formatter.write_str("loading the levels stopped"),
+            Self::Party(error) => write!(formatter, "{error}"),
         }
     }
 }
 
 impl std::error::Error for ServeError {}
+
+/// Logs the heroes read from the party's sheets.
+pub fn log_party(heroes: &[serde_json::Value]) {
+    df_observe::record_audit_line(
+        "BATTLE",
+        format!(
+            "BATTLE party loaded heroes={} names={}",
+            heroes.len(),
+            hero_names(heroes).join(",")
+        ),
+    );
+}
 
 /// Serves until Ctrl-C.
 pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
@@ -40,19 +55,27 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         assets_directory,
         seed,
         tick_ms,
+        party,
     } = options;
+    let heroes = match &party {
+        Some(path) => read_party(path).map_err(ServeError::Party)?,
+        None => Vec::new(),
+    };
+    if party.is_some() {
+        log_party(&heroes);
+    }
     let settings = BattleSettings {
         assets_directory,
         seed,
         tick: Duration::from_millis(u64::from(tick_ms)),
+        party,
     };
     let host = tokio::task::spawn_blocking(move || {
-        let catalog = LevelCatalog::load(&levels_directory)?;
-        Ok(BattleHost::new(catalog, settings, package_directory))
+        let catalog = LevelCatalog::load(&levels_directory).map_err(ServeError::Catalog)?;
+        Ok(BattleHost::new(catalog, settings, package_directory, heroes))
     })
     .await
-    .map_err(|_| ServeError::Loading)?
-    .map_err(ServeError::Catalog)?;
+    .map_err(|_| ServeError::Loading)??;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let listener = tokio::net::TcpListener::bind(address)
         .await
