@@ -1,14 +1,14 @@
 -- Level 7 spells (data/spells/level7.lua). Caster: spell attack +6, DC 14, modifier +3, full slots
 -- (two 7th-level slots, one 8th, one 9th). Foes are Ogres (68 HP) so one hit does not kill them.
--- Finger of Death and Conjure Celestial run now; the others PENDING until their core hooks exist
--- (requests-level7.md, L7-1 ... L7-14).
+-- Finger of Death, Conjure Celestial (Searing Light) and Divine Word run now; the others PENDING
+-- until their core hooks exist (requests-level7.md, L7-1 ... L7-14).
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 
 t.grid({ cols = 40, rows = 10 })
 
 H.test("level7 data: every spell has its fields and something that resolves it", function()
-    local waiting = { "arcane_sword", "delayed_blast_fireball", "divine_word", "etherealness", "fire_storm",
+    local waiting = { "arcane_sword", "delayed_blast_fireball", "etherealness", "fire_storm",
         "forcecage", "plane_shift", "prismatic_spray", "project_image", "reverse_gravity", "symbol", "teleport" }
     t.eq(K.check_slice("level7", waiting), {})
 end)
@@ -112,21 +112,46 @@ H.test("Delayed Blast Fireball: range 150 ft; a point 160 ft away is refused", f
 end)
 
 H.test("Divine Word: a failed Charisma save at 21-30 HP: Blinded, Deafened and Stunned for 1 hour", function()
-    if K.pending(K.custom("divine_word"), "Divine Word: HP-threshold effects (L7-4)") then return end
     K.start({ spells = { "divine_word" }, foes = { K.foe("foe", 3, 1, "ogre") } })
     H.patch("foe", "health", { hp = 25 })
     H.rig({ { 2 } })
     t.ok(K.cast("divine_word", { target = "foe" }))
+    t.ok(H.view("foe").conditions.blinded)
+    t.ok(H.view("foe").conditions.deafened)
     t.ok(H.view("foe").conditions.stunned)
+    t.eq(H.view("foe").conditions.stunned.instances[1].ends.turn, (H.view("caster").res.turn_count or 0) + 600)
 end)
 
-H.test("Divine Word: a creature with more than 50 HP is unaffected; range 30 ft", function()
-    if K.pending(K.custom("divine_word"), "Divine Word: HP limit and range (L7-4)") then return end
-    K.start({ spells = { "divine_word" }, foes = { K.foe("foe", 3, 1, "ogre") }, allies = {} })
+H.test("Divine Word: at 31-40 HP the failed save leaves Blinded and Deafened for 10 minutes, not Stunned", function()
+    K.start({ spells = { "divine_word" }, foes = { K.foe("foe", 3, 1, "ogre") } })
+    H.patch("foe", "health", { hp = 35 })
+    H.rig({ { 2 } })
+    t.ok(K.cast("divine_word", { target = "foe" }))
+    t.ok(H.view("foe").conditions.blinded)
+    t.ok(not H.view("foe").conditions.stunned)
+end)
+
+H.test("Divine Word: a successful Charisma save at 25 HP leaves the creature unaffected", function()
+    K.start({ spells = { "divine_word" }, foes = { K.foe("foe", 3, 1, "ogre") } })
+    H.patch("foe", "health", { hp = 25 })
+    H.rig({ { 20 } })
+    t.ok(K.cast("divine_word", { target = "foe" }))
+    t.ok(not H.view("foe").conditions.stunned)
+end)
+
+H.test("Divine Word: a creature with more than 50 HP is unaffected", function()
+    K.start({ spells = { "divine_word" }, foes = { K.foe("foe", 3, 1, "ogre") } })
     H.patch("foe", "health", { hp = 60 })
     H.rig({ { 2 } })
     t.ok(K.cast("divine_word", { target = "foe" }))
     t.ok(not H.view("foe").conditions.stunned)
+end)
+
+H.test("Divine Word: range 30 ft; a foe 35 ft away is refused and nothing is spent", function()
+    K.start({ spells = { "divine_word" }, foes = { K.foe("far", 8, 1, "ogre") } })
+    t.eq(select(2, K.cast("divine_word", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.bonus_action, 1)
+    t.eq(H.view("caster").res.slots[7], 2)
 end)
 
 H.test("Etherealness: you enter the Border Ethereal for up to 8 hours", function()

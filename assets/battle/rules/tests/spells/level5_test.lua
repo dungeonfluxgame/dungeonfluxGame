@@ -217,11 +217,19 @@ H.test("Dispel Evil and Good: Dismissal is a Charisma save within 5 ft; only the
 end)
 
 H.test("Greater Restoration: removes Charmed or Petrified from a touched ally", function()
-    if K.pending(K.custom("greater_restoration"), "Greater Restoration: removal choice (requests-level5.md R16)") then return end
+    K.start({ spells = { "greater_restoration" }, allies = { { id = "ally", col = 2, row = 1 } } })
+    H.give("ally", "charmed")
+    t.ok(K.cast("greater_restoration", { target = "ally", choice = "charmed" }))
+    t.eq(H.view("ally").conditions.charmed, nil)
+    t.eq(H.view("caster").res.slots[5], 2, "a level 5 slot is spent")
 end)
 
-H.test("Greater Restoration: Touch range; a non-ally is refused", function()
-    if K.pending(K.custom("greater_restoration"), "Greater Restoration: removal choice (requests-level5.md R16)") then return end
+H.test("Greater Restoration: Touch range; a non-ally or a creature 10 ft away is refused", function()
+    K.start({ spells = { "greater_restoration" }, allies = { { id = "ally", col = 3, row = 1 } },
+        foes = { K.foe("foe", 2, 1) } })
+    t.eq(select(2, K.cast("greater_restoration", { target = "foe", choice = "charmed" })), "not_an_ally")
+    t.eq(select(2, K.cast("greater_restoration", { target = "ally", choice = "charmed" })), "out_of_range")
+    t.eq(H.view("caster").res.slots[5], 3, "nothing spent")
 end)
 
 H.test("Mislead: the caster is Invisible with an illusory double; the Invisible ends on an attack", function()
@@ -240,12 +248,27 @@ H.test("Summon Dragon: 60 ft range; the spirit must appear in a space the caster
     if K.pending(K.custom("summon_dragon"), "Summon Dragon: creature creation (requests-level5.md R8)") then return end
 end)
 
-H.test("Telekinesis: a Str save moves a Huge or smaller creature 30 ft and Restrains it", function()
-    if K.pending(K.custom("telekinesis"), "Telekinesis: move and restrain (requests-level5.md R16)") then return end
+H.test("Telekinesis: a failed Str save moves a creature 30 ft away and Restrains it", function()
+    K.start({ spells = { "telekinesis" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 5 } })
+    t.ok(K.cast("telekinesis", { target = "foe" }))
+    t.eq(H.view("foe").pos.col, 12, "pushed 30 ft away from the caster (col 6 to col 12)")
+    t.ok(H.view("foe").conditions.restrained, "5 < 14: restrained")
+    t.eq(H.view("caster").res.slots[5], 2, "a level 5 slot is spent")
+end)
+
+H.test("Telekinesis: a successful Str save leaves the creature where it is", function()
+    K.start({ spells = { "telekinesis" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 18 } })
+    t.ok(K.cast("telekinesis", { target = "foe" }))
+    t.eq(H.view("foe").pos.col, 6, "18 >= 14: not moved")
+    t.eq(H.view("foe").conditions.restrained, nil)
 end)
 
 H.test("Telekinesis: 60 ft range; a creature 65 ft away is refused", function()
-    if K.pending(K.custom("telekinesis"), "Telekinesis: move and restrain (requests-level5.md R16)") then return end
+    K.start({ spells = { "telekinesis" }, foes = { K.foe("far", 14, 1) } })
+    t.eq(select(2, K.cast("telekinesis", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.slots[5], 3, "nothing spent")
 end)
 
 H.test("Wall of Force: a 10-ft Hemisphere or ten 10-ft panels within 120 ft; nothing passes it", function()
