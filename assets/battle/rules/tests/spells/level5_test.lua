@@ -4,12 +4,12 @@
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 local rules = require("rules")
+local zones = require("rules.zones")
 
 t.grid({ cols = 70, rows = 10 })
 
 H.test("level5 data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level5", { "animate_objects", "arcane_hand", "conjure_elemental", "dispel_evil_and_good",
-        "greater_restoration", "mislead", "summon_dragon", "telekinesis", "wall_of_force", "wall_of_stone" }), {})
+    t.eq(K.check_slice("level5", { "animate_objects", "arcane_hand", "conjure_elemental", "summon_dragon" }), {})
 end)
 
 H.test("Cloudkill: each creature in the 20-ft Sphere makes a CON save, 5d8 Poison or half", function()
@@ -234,12 +234,23 @@ H.test("Conjure Elemental: 60 ft range; a farther space is refused", function()
     if K.pending(K.custom("conjure_elemental"), "Conjure Elemental: creature creation (requests-level5.md R8)") then return end
 end)
 
-H.test("Dispel Evil and Good: Fiends and the like have Disadvantage on attacks against the caster", function()
-    if K.pending(K.custom("dispel_evil_and_good"), "Dispel Evil and Good: attack disadvantage by type (requests-level5.md R11)") then return end
+H.test("Dispel Evil and Good: Fiends have Disadvantage on attacks against the caster; a humanoid does not", function()
+    K.start({ spells = { "dispel_evil_and_good" }, foes = { K.foe("fiend", 2, 1), K.foe("bandit", 1, 2) } })
+    t.ok(K.cast("dispel_evil_and_good", {}))
+    t.ok(H.view("caster").conditions.dispel_evil_and_good, "the status is on the caster")
+    H.patch("fiend", "stats", { creature_type = "fiend" })
+    H.activate("fiend")
+    H.constant(20)
+    local _, fiend = rules.apply("fiend", { kind = "attack", weapon = "scimitar", target = "caster" })
+    H.activate("bandit")
+    local _, bandit = rules.apply("bandit", { kind = "attack", weapon = "scimitar", target = "caster" })
+    H.restore()
+    t.eq(H.named(fiend, "attack_roll")[1].roll_mode, "disadvantage", "a fiend")
+    t.eq(H.named(bandit, "attack_roll")[1].roll_mode, "normal", "a humanoid is not turned away")
 end)
 
 H.test("Dispel Evil and Good: Dismissal is a Charisma save within 5 ft; only the listed types", function()
-    if K.pending(K.custom("dispel_evil_and_good"), "Dispel Evil and Good: Dismissal (requests-level5.md R11)") then return end
+    if K.pending(false, "Dispel Evil and Good: Dismissal, a Magic action on the caster's own status (requests-level5.md R11)") then return end
 end)
 
 H.test("Greater Restoration: removes Charmed or Petrified from a touched ally", function()
@@ -258,12 +269,37 @@ H.test("Greater Restoration: Touch range; a non-ally or a creature 10 ft away is
     t.eq(H.view("caster").res.slots[5], 3, "nothing spent")
 end)
 
-H.test("Mislead: the caster is Invisible with an illusory double; the Invisible ends on an attack", function()
-    if K.pending(K.custom("mislead"), "Mislead: invisibility and double (requests-level5.md R15)") then return end
+H.test("Mislead: the caster is Invisible from the cast", function()
+    K.start({ spells = { "mislead" }, foes = { K.foe("a", 2, 1) } })
+    t.ok(K.cast("mislead", {}))
+    t.ok(H.view("caster").conditions.invisible, "Invisible")
+    t.ok(H.view("caster").conditions.mislead, "the status the Invisible hangs on")
 end)
 
-H.test("Mislead: only the caster's own attack, damage or spell ends the Invisible condition", function()
-    if K.pending(K.custom("mislead"), "Mislead: invisibility and double (requests-level5.md R15)") then return end
+H.test("Mislead: the caster's own attack ends the Invisible, a foe's attack does not", function()
+    K.start({ spells = { "mislead" }, foes = { K.foe("a", 2, 1) } })
+    t.ok(K.cast("mislead", {}))
+    H.activate("a")
+    H.constant(1)
+    rules.apply("a", { kind = "attack", weapon = "scimitar", target = "caster" })
+    t.ok(H.view("caster").conditions.invisible, "a foe's attack leaves it")
+    H.activate("caster")
+    rules.apply("caster", { kind = "attack", weapon = "dagger", target = "a" })
+    H.restore()
+    t.eq(H.view("caster").conditions.invisible, nil, "the caster's own attack roll ends it")
+end)
+
+H.test("Mislead: a spell the caster casts ends the Invisible", function()
+    K.start({ spells = { "mislead", "magic_missile" }, foes = { K.foe("a", 6, 1) } })
+    t.ok(K.cast("mislead", {}))
+    K.next_turn()
+    H.rig({ { 1 }, { 1 }, { 1 } })
+    t.ok(K.cast("magic_missile", { target = "a" }))
+    t.eq(H.view("caster").conditions.invisible, nil, "the spell ends it")
+end)
+
+H.test("Mislead: the illusory double is a creature with no attacks that the caster moves", function()
+    if K.pending(false, "Mislead: the illusory double (requests-level5.md R15: no creature stat block without attacks)") then return end
 end)
 
 H.test("Summon Dragon: the Draconic Spirit's Rend and Breath Weapon at the spell's level", function()
@@ -297,18 +333,41 @@ H.test("Telekinesis: 60 ft range; a creature 65 ft away is refused", function()
     t.eq(H.view("caster").res.slots[5], 3, "nothing spent")
 end)
 
-H.test("Wall of Force: a 10-ft Hemisphere or ten 10-ft panels within 120 ft; nothing passes it", function()
-    if K.pending(K.custom("wall_of_force"), "Wall of Force: terrain (requests-level5.md R9)") then return end
+H.test("Wall of Force: a 100-ft wall of 5-ft squares that nothing can enter", function()
+    K.start({ spells = { "wall_of_force" }, foes = { K.foe("a", 4, 3) } })
+    t.ok(K.cast("wall_of_force", { point = { col = 10, row = 1 }, toward = { col = 30, row = 1 } }))
+    local zone = H.view("caster").conditions.zone_wall_of_force.instances[1]
+    t.eq(#zone.squares, 20, "100 ft of 5-ft squares (ten 10-ft panels)")
+    t.eq(zones.step_cost(H.ctx(), H.view("a"), 15, 1), zones.BLOCKED, "a wall square cannot be entered")
+    t.eq(zones.step_cost(H.ctx(), H.view("a"), 15, 3), 0, "a square beside the wall is open")
+    t.eq(H.view("caster").res.slots[5], 2, "a level 5 slot is spent")
 end)
 
 H.test("Wall of Force: 120 ft range; a point 125 ft away is refused", function()
-    if K.pending(K.custom("wall_of_force"), "Wall of Force: terrain (requests-level5.md R9)") then return end
+    K.start({ spells = { "wall_of_force" }, foes = { K.foe("a", 4, 3) } })
+    t.eq(select(2, K.cast("wall_of_force", { point = { col = 26, row = 1 }, toward = { col = 36, row = 1 } })),
+        "out_of_range")
+    t.eq(H.view("caster").res.slots[5], 3, "nothing spent")
 end)
 
-H.test("Wall of Stone: ten 10-ft panels of AC 15 and 30 HP per inch; a creature inside may use a Reaction", function()
-    if K.pending(K.custom("wall_of_stone"), "Wall of Stone: terrain and panels (requests-level5.md R9)") then return end
+H.test("Wall of Stone: ten 10-ft panels of 180 Hit Points; Poison is no harm; a broken panel is a gap", function()
+    K.start({ spells = { "wall_of_stone" }, foes = { K.foe("a", 4, 3) } })
+    t.ok(K.cast("wall_of_stone", { point = { col = 10, row = 1 }, toward = { col = 30, row = 1 } }))
+    local ctx = H.ctx()
+    local rec = zones.all(ctx)[1]
+    t.eq(#rec.instance.panels, 10, "ten 10-ft panels")
+    t.eq(zones.damage_wall(ctx, rec, { col = 11, row = 1 }, 99, "poison"), 180, "immune to Poison")
+    t.eq(zones.damage_wall(ctx, rec, { col = 11, row = 1 }, 30, "bludgeoning"), 150)
+    t.eq(zones.step_cost(H.ctx(), H.view("a"), 11, 1), zones.BLOCKED, "the panel stands")
+    t.eq(zones.damage_wall(ctx, rec, { col = 11, row = 1 }, 150, "bludgeoning"), 0)
+    t.eq(zones.step_cost(H.ctx(), H.view("a"), 11, 1), 0, "the broken panel is a gap")
+    t.eq(zones.step_cost(H.ctx(), H.view("a"), 12, 1), 0, "its second square is open too")
+    t.eq(zones.step_cost(H.ctx(), H.view("a"), 13, 1), zones.BLOCKED, "the next panel stands")
 end)
 
 H.test("Wall of Stone: 120 ft range; a point 125 ft away is refused", function()
-    if K.pending(K.custom("wall_of_stone"), "Wall of Stone: terrain and panels (requests-level5.md R9)") then return end
+    K.start({ spells = { "wall_of_stone" }, foes = { K.foe("a", 4, 3) } })
+    t.eq(select(2, K.cast("wall_of_stone", { point = { col = 26, row = 1 }, toward = { col = 36, row = 1 } })),
+        "out_of_range")
+    t.eq(H.view("caster").res.slots[5], 3, "nothing spent")
 end)
