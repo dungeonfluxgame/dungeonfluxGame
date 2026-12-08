@@ -18,6 +18,7 @@ end
 local function fresh_turn(state, id)
     state.turn_id = id
     state.attacked, state.moved, state.dashed, state.disengaged = false, false, false, false
+    state.left_reach = false
     state.steps = 0
 end
 
@@ -78,7 +79,8 @@ function M.tick()
     if not reacting and state.turn_id ~= id then fresh_turn(state, id) end
     state.steps = state.steps + 1
 
-    local action = tactics.choose(id, rules.legal_actions(id), tactics.read_world(), state)
+    local world = tactics.read_world()
+    local action = tactics.choose(id, rules.legal_actions(id), world, state)
     if reacting then
         local ok, result = rules.apply(id, action)
         if not ok then
@@ -99,7 +101,10 @@ function M.tick()
             end_turn(rules, state, id, "refused")
         else
             if action.kind == "attack" or action.kind == "multiattack" then state.attacked = true end
-            if action.kind == "move" then state.moved = true end
+            if action.kind == "move" then
+                state.moved = true
+                if tactics.beside_foe(id, world) then state.left_reach = true end
+            end
             if action.kind == "dash" then state.dashed = true end
             if action.kind == "disengage" then state.disengaged = true end
         end

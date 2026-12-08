@@ -22,11 +22,13 @@ local dice = require("rules.dice")
 local damage = require("rules.damage")
 local saves = require("rules.saves")
 local concentration = require("rules.concentration")
+local death = require("rules.death")
 local data = require("data.spells")
 
 local M = {}
 
 M.DATA = data
+for id, spell in pairs(data) do spell.id = id end
 
 local function hostile(a, b) return a.info.side ~= b.info.side end
 
@@ -37,6 +39,20 @@ local function stamp()
     return turn.round .. ":" .. turn.index
 end
 M.stamp = stamp
+
+-- The spell attack bonus, save DC and modifier `caster` casts `spell_id` with: a sheet hero may
+-- know a spell through a feat with another ability (Magic Initiate, p. 87); else its class's.
+local function casting_of(caster, spell_id)
+    local casting = caster.stats.spellcasting
+    return (casting.by_spell and casting.by_spell[spell_id]) or casting
+end
+M.casting_of = casting_of
+
+-- The end of a spell's duration that needs no Concentration: the start of the caster's turn
+-- `rounds` turns from now.
+local function duration_ends(caster, rounds)
+    return { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + rounds }
+end
 
 -- Whether `view` can cast `id` (a cantrip it knows or a prepared spell).
 function M.known(view, id)
@@ -82,7 +98,7 @@ function M.damage_parts(caster, spell, slot)
     for index, part in ipairs(spell.damage or {}) do
         local copy = { dice = { part.dice[1] + (index == 1 and extra or 0), part.dice[2] }, bonus = part.bonus or 0,
             type = part.type }
-        if part.add_modifier then copy.bonus = copy.bonus + caster.stats.spellcasting.modifier end
+        if part.add_modifier then copy.bonus = copy.bonus + casting_of(caster, spell.id).modifier end
         parts[#parts + 1] = copy
     end
     return parts
@@ -111,20 +127,27 @@ local function ends_of(spec, caster, target)
     return nil
 end
 
-local function apply_effects(ctx, caster, target, spell_id, spell, effects)
+local function apply_effects(ctx, caster, target, spell_id, spell, effects, plan)
+    local dc = casting_of(caster, spell_id).dc
     for _, effect in ipairs(effects or {}) do
         if target.conditions.dead then return end
         if effect.kind == "condition" then
             local opts = { source = caster.id, spell = spell_id, ends = ends_of(effect.ends, caster, target),
-                concentration = spell.concentration and caster.id or nil, ends_on_damage = effect.ends_on_damage }
+                concentration = spell.concentration and caster.id or nil, ends_on_damage = effect.ends_on_damage,
+                penalty = spell.penalty }
+            if effect.duration then opts.ends = duration_ends(caster, spell.duration_rounds) end
+            if effect.ends_on_damage_by == "caster_side" then opts.ends_on_damage_by_side = caster.info.side end
             if effect.repeat_save == "end_of_turn" then
-                opts.save = { ability = spell.save.ability, dc = caster.stats.spellcasting.dc, at = "turn_end" }
+                opts.save = { ability = spell.save.ability, dc = dc, at = "turn_end" }
             end
             if effect.then_save then
-                opts.then_save = { condition = effect.then_save.condition, ability = spell.save.ability,
-                    dc = caster.stats.spellcasting.dc }
+                opts.then_save = { condition = effect.then_save.condition, ability = spell.save.ability, dc = dc }
             end
             conditions.add(ctx, target, effect.condition, opts)
+        elseif effect.kind == "command" then
+            -- Command (p. 116): the target follows the word on its next turn (rules/turn.lua).
+            conditions.add(ctx, target, "commanded", { source = caster.id, spell = spell_id, word = plan.command,
+                ends = ends_of(effect.ends, caster, target) })
         elseif effect.kind == "mark" then
             conditions.add(ctx, target, effect.mark, { source = caster.id, spell = spell_id,
                 ends = ends_of(effect.ends, caster, target) })
@@ -303,9 +326,14 @@ end
 
 ---------------------------------------------------------------- targeting
 
-local function reach_of(spell)
+local function reach_of(spell, caster)
     if spell.range == "touch" then return 5 end
     if spell.range == "self" then return 0 end
+    if spell.range_doubles and caster then
+        -- Spare the Dying (p. 163): the range doubles at levels 5, 11 and 17.
+        local level = caster.stats.level or 1
+        return spell.range * (1 << ((level >= 5 and 1 or 0) + (level >= 11 and 1 or 0) + (level >= 17 and 1 or 0)))
+    end
     return spell.range
 end
 
@@ -313,13 +341,16 @@ end
 local function valid_target(ctx, caster, spell, target)
     if not target then return false, "unknown_target" end
     if target.conditions.dead then return false, "target_dead" end
-    if spell.allies then
+    if spell.any_creature then
+        -- any creature
+    elseif spell.allies then
         if hostile(caster, target) then return false, "not_an_ally" end
     elseif not hostile(caster, target) then
         return false, "invalid_target"
     end
+    if spell.stabilize and not death.dying(target) then return false, "not_dying" end
     if target.id ~= caster.id then
-        if grid.distance(caster, target) > reach_of(spell) then return false, "out_of_range" end
+        if grid.distance(caster, target) > reach_of(spell, caster) then return false, "out_of_range" end
         if grid.cover(ctx, caster, target, state.all(ctx)) == "total" then return false, "total_cover" end
         if not spell.attack and not sight.can_see(ctx, caster, target) then return false, "unseen_target" end
     end
@@ -364,13 +395,19 @@ local function spell_attack(ctx, caster, target, spell_id, spell, slot, from)
     end
     local info = { distance = distance, cover = grid.cover(ctx, caster, target, state.all(ctx), col, row) }
     if info.cover == "total" then return nil end
-    local spec = { to_hit = caster.stats.spellcasting.attack, mode = spell.attack, name = spell.name,
+    local spec = { to_hit = casting_of(caster, spell_id).attack, mode = spell.attack, name = spell.name,
         attack = spell_id, spell = spell_id, distance = from and distance or nil }
     if spell.attack == "ranged" then spec.range = { reach_of(spell), reach_of(spell) } end
     local result = attack.roll(ctx, caster, target, spec, info)
     local parts = M.damage_parts(caster, spell, slot)
     if result.hit then
-        local rolled = dice.parts(caster, "damage", parts, result.critical and 2 or 1)
+        local mark = M.mark_damage(caster, target)
+        local all = parts
+        if mark then
+            all = util.copy(parts)
+            all[#all + 1] = mark
+        end
+        local rolled = dice.parts(caster, "damage", all, result.critical and 2 or 1)
         result.damage = damage.apply(ctx, target, rolled, { source = caster.id, critical = result.critical,
             cause = "spell", spell = spell_id })
         apply_effects(ctx, caster, target, spell_id, spell, spell.on_hit)
@@ -384,8 +421,8 @@ local function spell_attack(ctx, caster, target, spell_id, spell, slot, from)
 end
 
 -- One target's save against a spell, with damage rolled once by the caller (`rolled`).
-local function save_against(ctx, caster, target, spell_id, spell, rolled, cover)
-    local dc = caster.stats.spellcasting.dc
+local function save_against(ctx, caster, target, spell_id, spell, rolled, cover, plan)
+    local dc = casting_of(caster, spell_id).dc
     local opts = { reason = spell_id, source = caster.id }
     if spell.save.ability == "dex" and not spell.save.ignore_cover then opts.cover = cover end
     if spell.immune_condition and conditions.immune(target, spell.immune_condition) then
@@ -409,7 +446,7 @@ local function save_against(ctx, caster, target, spell_id, spell, rolled, cover)
             result.damage = damage.apply(ctx, target, taken, { source = caster.id, cause = "spell", spell = spell_id })
         end
     end
-    if not result.success then apply_effects(ctx, caster, target, spell_id, spell, spell.on_fail) end
+    if not result.success then apply_effects(ctx, caster, target, spell_id, spell, spell.on_fail, plan) end
     return result
 end
 
@@ -419,7 +456,7 @@ local function heal_amount(caster, spell, slot)
     local amount = util.sum(faces)
     local detail = { spell = spell.name, faces = faces, modifier = 0, disciple_of_life = 0 }
     if spell.heal.add_modifier then
-        detail.modifier = caster.stats.spellcasting.modifier
+        detail.modifier = casting_of(caster, spell.id).modifier
         amount = amount + detail.modifier
     end
     -- Disciple of Life (Life Domain, p. 40): +2 + the slot's level.
@@ -439,11 +476,44 @@ function RESOLVE.heal(ctx, caster, _, spell, slot, targets)
     end
 end
 
-function RESOLVE.buff(ctx, caster, spell_id, spell, _, targets)
+function RESOLVE.buff(ctx, caster, spell_id, spell, _, targets, plan)
+    local ends = nil
+    if not spell.concentration and spell.duration_rounds then ends = duration_ends(caster, spell.duration_rounds) end
     for _, target in ipairs(targets) do
         conditions.add(ctx, target, spell.effect, { source = caster.id, spell = spell_id, ac_bonus = spell.ac_bonus,
-            concentration = spell.concentration and caster.id or nil })
+            concentration = spell.concentration and caster.id or nil, ends = ends, damage_type = plan.damage_type,
+            skill = plan.skill, reduce = spell.reduce, check_bonus = spell.check_bonus,
+            dc = spell.ward_save and casting_of(caster, spell_id).dc or nil, ward_save = spell.ward_save })
     end
+end
+
+-- Spare the Dying (p. 163): the creature becomes Stable.
+function RESOLVE.stabilize(ctx, caster, spell_id, _, _, targets)
+    for _, target in ipairs(targets) do
+        death.make_stable(ctx, target, caster.id)
+        state.emit(ctx, "stabilize", { helper = caster.id, target = target.id, spell = spell_id, result = "stable" })
+    end
+end
+
+-- Hunter's Mark (p. 141): the caster's attack-roll hits on the marked creature deal extra damage.
+function RESOLVE.mark(ctx, caster, spell_id, spell, _, targets)
+    for _, target in ipairs(targets) do
+        conditions.add(ctx, target, spell.mark, { source = caster.id, spell = spell_id, concentration = caster.id,
+            damage = util.copy(spell.mark_damage) })
+    end
+end
+
+-- Fog Cloud (p. 133): a Sphere of Heavily Obscured fog, kept on the caster (rules/sight.lua).
+function RESOLVE.zone(ctx, caster, spell_id, spell, _, _, plan)
+    conditions.add(ctx, caster, spell.effect, { source = caster.id, spell = spell_id, col = plan.point.col,
+        row = plan.point.row, radius = plan.radius, heavily_obscured = spell.zone.heavily_obscured,
+        concentration = spell.concentration and caster.id or nil })
+end
+
+-- Shillelagh (p. 162): the caster's Club or Quarterstaff for the duration (M.empowered).
+function RESOLVE.self(ctx, caster, spell_id, spell)
+    conditions.add(ctx, caster, spell.effect, { source = caster.id, spell = spell_id,
+        ends = duration_ends(caster, spell.duration_rounds) })
 end
 
 -- Aid (p. 107): Hit Point maximum and current Hit Points rise by 5 (more with a higher slot).
@@ -473,11 +543,11 @@ function RESOLVE.attack(ctx, caster, spell_id, spell, slot, targets)
     end
 end
 
-function RESOLVE.save(ctx, caster, spell_id, spell, slot, targets)
+function RESOLVE.save(ctx, caster, spell_id, spell, slot, targets, plan)
     local rolled = nil
     if spell.damage then rolled = dice.parts(caster, "damage", M.damage_parts(caster, spell, slot), 1) end
     for _, target in ipairs(targets) do
-        save_against(ctx, caster, target, spell_id, spell, rolled, nil)
+        save_against(ctx, caster, target, spell_id, spell, rolled, nil, plan)
     end
 end
 
@@ -509,7 +579,7 @@ function RESOLVE.area(ctx, caster, spell_id, spell, slot, _, plan)
         -- Sleep affects "each creature of your choice": the caster's enemies.
         local chosen = not spell.choose_hostile or hostile(caster, target)
         if chosen and not target.conditions.dead then
-            save_against(ctx, caster, target, spell_id, spell, rolled, entry.cover)
+            save_against(ctx, caster, target, spell_id, spell, rolled, entry.cover, plan)
         end
     end
 end
@@ -528,10 +598,14 @@ end
 
 function RESOLVE.emanation(ctx, caster, spell_id, spell, slot)
     conditions.add(ctx, caster, spell.effect, { source = caster.id, spell = spell_id, size = spell.area.size,
-        dc = caster.stats.spellcasting.dc, parts = M.damage_parts(caster, spell, slot), concentration = caster.id })
+        dc = casting_of(caster, spell_id).dc, parts = M.damage_parts(caster, spell, slot), concentration = caster.id })
 end
 
 local function kind_of(spell)
+    if spell.stabilize then return "stabilize" end
+    if spell.mark then return "mark" end
+    if spell.zone then return "zone" end
+    if spell.self_effect then return "self" end
     if spell.heal then return "heal" end
     if spell.hp_bonus then return "aid" end
     if spell.teleport then return "teleport" end
@@ -574,12 +648,38 @@ local function plan_cast(ctx, caster, spell, slot, action)
         if not targets then return nil, reason end
         while #targets < count do targets[#targets + 1] = targets[#targets] end
         plan.targets = targets
-    elseif kind == "heal" or kind == "aid" or kind == "buff" or kind == "save" or kind == "attack" then
+    elseif kind == "heal" or kind == "aid" or kind == "buff" or kind == "save" or kind == "attack"
+        or kind == "stabilize" or kind == "mark" then
         local count = (spell.targets or 1) + upcast(spell, "targets", slot)
         local targets, reason = target_list(ctx, caster, spell, action, count)
         if not targets then return nil, reason end
         if not distinct(targets) then return nil, "repeated_target" end
         plan.targets = targets
+        if spell.command_words then
+            if not util.contains(spell.command_words, action.command) then return nil, "no_command" end
+            plan.command = action.command
+        end
+        if spell.damage_types then
+            if not util.contains(spell.damage_types, action.damage_type) then return nil, "no_damage_type" end
+            plan.damage_type = action.damage_type
+        end
+        if spell.skill_choice then
+            if not require("rules.stats").SKILL_ABILITY[action.skill] then return nil, "no_skill" end
+            plan.skill = action.skill
+        end
+    elseif kind == "zone" then
+        local point = point_of(action, "point")
+        if not point then return nil, "no_point" end
+        local ok, reason = point_in_range(caster, point, reach_of(spell, caster))
+        if not ok then return nil, reason end
+        plan.point = point
+        plan.radius = spell.zone.radius + upcast(spell, "radius", slot)
+    elseif kind == "self" then
+        local armed = false
+        for _, entry in ipairs(caster.stats.attacks) do
+            if entry.weapon and util.contains(spell.weapons, entry.weapon) then armed = true end
+        end
+        if not armed then return nil, "no_spell_weapon" end
     elseif kind == "area" then
         local field = spell.area.shape == "sphere" and "point" or "toward"
         local point = point_of(action, field)
@@ -622,9 +722,69 @@ local function plan_cast(ctx, caster, spell, slot, action)
     return plan
 end
 
+-- The pool of a free cast of `spell_id` (a sheet's `free_use`: Favored Enemy's Hunter's Mark,
+-- Magic Initiate's level 1 spell), when a use is left.
+local function free_pool(caster, spell_id)
+    local own = caster.stats.spellcasting.by_spell and caster.stats.spellcasting.by_spell[spell_id]
+    local pool = own and own.free_use
+    if pool and ((caster.res.uses or {})[pool] or 0) > 0 then return pool end
+    return nil
+end
+
+---------------------------------------------------------------- Sanctuary
+
+-- Sanctuary (p. 159): a creature that targets the warded creature with an attack roll or a
+-- damaging spell makes a Wisdom save; on a failure it must choose a new target or lose the attack.
+-- Returns nil (go ahead), "turned" (failed now: the attack or spell is not made and nothing is
+-- spent, so it may pick another target) or "refused" (it already failed against this creature this
+-- turn). Disclosed: the attacker keeps the attack or spell for another target or another use.
+function M.sanctuary(ctx, attacker, target)
+    local entry = target.conditions.sanctuary
+    if not entry or attacker.id == target.id then return nil end
+    local failed = attacker.res.sanctuary_failed or {}
+    if failed[target.id] == stamp() then return "refused" end
+    local instance = entry.instances[1]
+    local result = saves.roll(ctx, attacker, instance.ward_save or "wis", instance.dc,
+        { reason = "sanctuary", source = instance.source })
+    state.emit(ctx, "sanctuary", { attacker = attacker.id, target = target.id, saved = result.success })
+    if result.success then return nil end
+    failed[target.id] = stamp()
+    attacker.res.sanctuary_failed = failed
+    state.put(attacker, "res")
+    return "turned"
+end
+
+-- Whether `attacker` already failed its Sanctuary save against `target` this turn.
+function M.sanctuary_refused(attacker, target)
+    return target.conditions.sanctuary ~= nil
+        and (attacker.res.sanctuary_failed or {})[target.id] == stamp()
+end
+
+-- The ward ends when the warded creature makes an attack roll, casts a spell or deals damage.
+function M.end_sanctuary(ctx, view, reason)
+    if view.conditions.sanctuary then conditions.remove(ctx, view, "sanctuary", reason) end
+end
+
+local function ward_check(ctx, caster, spell, plan)
+    if not spell.damage or not (plan.kind == "attack" or plan.kind == "save" or plan.kind == "darts"
+        or plan.kind == "summon") then
+        return nil
+    end
+    local seen = {}
+    for _, target in ipairs(plan.targets) do
+        if not seen[target.id] then
+            seen[target.id] = true
+            local ward = M.sanctuary(ctx, caster, target)
+            if ward then return ward end
+        end
+    end
+    return nil
+end
+
 -- Cast a spell (the Magic action, or a Bonus Action spell). action: { kind = "cast", spell,
--- level (slot level; default the lowest that fits), target | targets | point | toward }.
--- Returns true, or false and a reason.
+-- level (slot level; default the lowest that fits), free (true: a free cast from the sheet's
+-- `free_use` pool, at the spell's level), target | targets | point | toward, command, damage_type,
+-- skill }. Returns true, or false and a reason.
 function M.cast(ctx, caster, action)
     local spell_id = action.spell
     local spell = data[spell_id]
@@ -634,8 +794,12 @@ function M.cast(ctx, caster, action)
     local cost = spell.cast
     if cost == "reaction" then return false, "reaction_spell" end
     if (caster.res[cost] or 0) <= 0 then return false, "no_" .. cost end
-    local slot = 0
-    if spell.level > 0 then
+    local slot, pool = 0, nil
+    if spell.level > 0 and action.free then
+        pool = free_pool(caster, spell_id)
+        if not pool then return false, "no_free_use" end
+        slot = spell.level
+    elseif spell.level > 0 then
         if slot_spent_this_turn(caster) then return false, "one_slot_per_turn" end
         slot = action.level or M.lowest_slot(caster, spell.level)
         if math.type(slot) ~= "integer" or slot < spell.level then return false, "no_slot" end
@@ -643,18 +807,31 @@ function M.cast(ctx, caster, action)
     end
     local plan, reason = plan_cast(ctx, caster, spell, slot, action)
     if not plan then return false, reason end
+    local ward = ward_check(ctx, caster, spell, plan)
+    if ward == "refused" then return false, "sanctuary" end
+    if ward == "turned" then return true end
 
     caster.res[cost] = caster.res[cost] - 1
-    if slot > 0 then spend_slot(caster, slot) else state.put(caster, "res") end
+    if pool then
+        caster.res.uses[pool] = caster.res.uses[pool] - 1
+        state.put(caster, "res")
+    elseif slot > 0 then
+        spend_slot(caster, slot)
+    else
+        state.put(caster, "res")
+    end
     local ids = {}
     for _, target in ipairs(plan.targets) do ids[#ids + 1] = target.id end
     state.emit(ctx, "spell_cast", { caster = caster.id, spell = spell_id, name = spell.name, level = slot,
-        cast = cost, targets = ids, point = plan.point, slots_left = slot > 0 and caster.res.slots[slot] or nil })
+        cast = cost, targets = ids, point = plan.point, slots_left = (slot > 0 and not pool) and caster.res.slots[slot] or nil,
+        free_use = pool, uses_left = pool and caster.res.uses[pool] or nil, command = plan.command,
+        damage_type = plan.damage_type, skill = plan.skill })
     -- A spell with a Verbal component ends Hide (p. 183); every spell here has one.
     if caster.conditions.hidden then
         conditions.remove(ctx, caster, "hidden", "cast_spell")
         conditions.remove(ctx, caster, "invisible", "cast_spell", function(i) return i.source == "hide" end)
     end
+    M.end_sanctuary(ctx, caster, "cast_spell")
     if spell.concentration then concentration.start(ctx, caster, spell_id, spell.duration_rounds) end
     RESOLVE[plan.kind](ctx, caster, spell_id, spell, slot, plan.targets, plan)
     return true
@@ -678,6 +855,9 @@ function M.spiritual_weapon(ctx, caster, action)
     if grid.distance_between(point.col, point.row, 1, target.pos.col, target.pos.row, grid.width(target.info.size)) > 5 then
         return false, "out_of_reach"
     end
+    local ward = M.sanctuary(ctx, caster, target)
+    if ward == "refused" then return false, "sanctuary" end
+    if ward == "turned" then return true end
     caster.res.bonus_action = caster.res.bonus_action - 1
     state.put(caster, "res")
     instance.col, instance.row = point.col, point.row
@@ -686,6 +866,144 @@ function M.spiritual_weapon(ctx, caster, action)
         target = target.id })
     spell_attack(ctx, caster, target, "spiritual_weapon", spell, instance.slot, point)
     return true
+end
+
+---------------------------------------------------------------- spells that change other rules
+
+-- Hunter's Mark (p. 141): the extra damage part when `attacker` hits `target` with an attack roll.
+function M.mark_damage(attacker, target)
+    local instance = conditions.from(target, "hunters_mark", attacker.id)
+    if not instance then return nil end
+    return { dice = { instance.damage.dice[1], instance.damage.dice[2] }, bonus = 0, type = instance.damage.type,
+        source = "hunters_mark" }
+end
+
+-- Hunter's Mark: a Bonus Action moves the mark to a new creature once the marked one has dropped
+-- to 0 Hit Points (p. 141). action: { kind = "move_mark", target }.
+function M.move_mark(ctx, caster, action)
+    local spell = data.hunters_mark
+    local concentrating = caster.conditions.concentrating
+    if not concentrating or concentrating.instances[1].spell ~= "hunters_mark" then return false, "no_mark" end
+    for _, other in ipairs(state.all(ctx)) do
+        if conditions.from(other, spell.mark, caster.id) and other.health.hp > 0 and not other.conditions.dead then
+            return false, "mark_holds"
+        end
+    end
+    if (caster.res.bonus_action or 0) <= 0 then return false, "no_bonus_action" end
+    if conditions.incapacitated(caster) then return false, "incapacitated" end
+    local target = action.target and state.get(ctx, action.target)
+    local ok, reason = valid_target(ctx, caster, spell, target)
+    if not ok then return false, reason end
+    caster.res.bonus_action = caster.res.bonus_action - 1
+    state.put(caster, "res")
+    for _, other in ipairs(state.all(ctx)) do
+        conditions.remove(ctx, other, spell.mark, "moved", function(i) return i.source == caster.id end)
+    end
+    state.emit(ctx, "spell_effect", { caster = caster.id, spell = "hunters_mark", moved_to = target.id })
+    RESOLVE.mark(ctx, caster, "hunters_mark", spell, 0, { target })
+    return true
+end
+
+function M.move_mark_options(ctx, caster)
+    local out = {}
+    if (caster.res.bonus_action or 0) <= 0 then return out end
+    local concentrating = caster.conditions.concentrating
+    if not concentrating or concentrating.instances[1].spell ~= "hunters_mark" then return out end
+    for _, other in ipairs(state.all(ctx)) do
+        if conditions.from(other, "hunters_mark", caster.id) and other.health.hp > 0 then return out end
+    end
+    for _, other in ipairs(state.all(ctx)) do
+        if valid_target(ctx, caster, data.hunters_mark, other) then
+            out[#out + 1] = { kind = "move_mark", target = other.id, bonus_action = true }
+        end
+    end
+    return out
+end
+
+-- Shillelagh (p. 162): the caster's Club or Quarterstaff attacks with its spellcasting ability and a
+-- larger die while the spell lasts. Returns `entry` itself, or a changed copy.
+function M.empowered(attacker, entry)
+    if not attacker.conditions.shillelagh or not entry.weapon then return entry end
+    local spell = data.shillelagh
+    if not util.contains(spell.weapons, entry.weapon) then return entry end
+    local casting = casting_of(attacker, "shillelagh")
+    local level = attacker.stats.level or 1
+    local count, sides = 1, 8
+    for _, step in ipairs(spell.weapon_dice) do
+        if level >= step[1] then count, sides = step[2], step[3] end
+    end
+    local copy = util.copy(entry)
+    copy.to_hit = casting.attack
+    copy.ability = casting.ability
+    copy.damage[1].dice = { count, sides }
+    copy.damage[1].bonus = casting.modifier
+    copy.shillelagh = true
+    return copy
+end
+
+-- The damage type the caster's enemies deal most (Resistance's choice in legal_actions; apply takes
+-- any type the spell lists).
+function M.likely_damage_type(ctx, caster)
+    local counts, best, best_count = {}, data.resistance.damage_types[1], 0
+    for _, other in ipairs(state.all(ctx)) do
+        if hostile(caster, other) and not other.conditions.dead then
+            for _, entry in ipairs(other.stats.attacks) do
+                local damage_type = entry.damage_type
+                if damage_type and util.contains(data.resistance.damage_types, damage_type) then
+                    counts[damage_type] = (counts[damage_type] or 0) + 1
+                end
+            end
+        end
+    end
+    for _, damage_type in ipairs(data.resistance.damage_types) do
+        if (counts[damage_type] or 0) > best_count then best, best_count = damage_type, counts[damage_type] end
+    end
+    return best
+end
+
+-- Command (p. 116): at the start of its turn a commanded creature follows the word. Returns true
+-- when its turn ends at once (Drop, Flee, Grovel, Halt, and Approach once within 5 feet).
+-- Disclosed: Approach and Flee move by the cheapest path toward or away from the caster without
+-- provoking Opportunity Attacks; Flee takes the Dash action; Drop has no held item to drop here.
+function M.follow_command(ctx, view)
+    local entry = view.conditions.commanded
+    if not entry or view.conditions.dead or conditions.incapacitated(view) then return false end
+    local instance = entry.instances[1]
+    local word = instance.word
+    local caster = state.get(ctx, instance.source)
+    state.emit(ctx, "command_followed", { who = view.id, word = word, source = instance.source })
+    conditions.remove(ctx, view, "commanded", "followed")
+    if word == "grovel" then
+        conditions.add(ctx, view, "prone", { source = instance.source })
+        return true
+    end
+    if word == "halt" or word == "drop" then return true end
+    local movement = require("rules.movement")
+    if not caster then return word ~= "approach" end
+    if word == "flee" and (view.res.action or 0) > 0 then
+        view.res.action = view.res.action - 1
+        local turn = movement.turn_of(view)
+        turn.dashes = (turn.dashes or 0) + 1
+        movement.sync(view)
+        state.emit(ctx, "dash", { who = view.id, reason = "command" })
+    end
+    local best = nil
+    local here = grid.distance(view, caster)
+    for _, square in ipairs(movement.reachable(ctx, view)) do
+        local d = grid.distance_from(view, square.col, square.row, caster)
+        local better
+        if best == nil then
+            better = (word == "approach" and d < here) or (word == "flee" and d > here)
+        elseif word == "approach" then
+            better = d < best.d or (d == best.d and square.cost < best.square.cost)
+        else
+            better = d > best.d or (d == best.d and square.cost < best.square.cost)
+        end
+        if better then best = { square = square, d = d } end
+    end
+    if best then movement.walk(ctx, view, best.square, "command") end
+    if word == "flee" then return true end
+    return grid.distance(view, caster) <= 5
 end
 
 ---------------------------------------------------------------- choices for legal_actions
@@ -711,19 +1029,43 @@ function M.options(ctx, caster)
     for _, id in ipairs(casting.cantrips or {}) do known[#known + 1] = id end
     for _, id in ipairs(casting.prepared or {}) do known[#known + 1] = id end
     local everyone = state.all(ctx)
+    -- One spell may be listed twice: cast with a slot, and as a free cast (`free = true`).
+    local casts = {}
     for _, spell_id in ipairs(known) do
         local spell = data[spell_id]
-        local slot = 0
-        if spell.level > 0 then slot = (not slot_spent_this_turn(caster)) and M.lowest_slot(caster, spell.level) or nil end
+        if spell.level == 0 then
+            casts[#casts + 1] = { id = spell_id, slot = 0 }
+        else
+            if not slot_spent_this_turn(caster) then
+                local slot = M.lowest_slot(caster, spell.level)
+                if slot then casts[#casts + 1] = { id = spell_id, slot = slot } end
+            end
+            if free_pool(caster, spell_id) then casts[#casts + 1] = { id = spell_id, slot = spell.level, free = true } end
+        end
+    end
+    for _, cast in ipairs(casts) do
+        local spell_id, slot = cast.id, cast.slot
+        local spell = data[spell_id]
         local kind = kind_of(spell)
-        local usable = slot ~= nil and spell.cast ~= "reaction" and (caster.res[spell.cast] or 0) > 0
+        local usable = spell.cast ~= "reaction" and (caster.res[spell.cast] or 0) > 0
         if usable and kind ~= "teleport" then
             local function try(fields)
                 local action = option(spell_id, spell, slot, caster)
+                if cast.free then action.free = true end
                 for key, value in pairs(fields) do action[key] = value end
+                for _, id in ipairs(action.targets or { action.target }) do
+                    local target = state.get(ctx, id)
+                    if spell.damage and target and M.sanctuary_refused(caster, target) then return end
+                end
                 if plan_cast(ctx, caster, spell, slot, action) then out[#out + 1] = action end
             end
-            if kind == "emanation" then
+            if kind == "self" then
+                if not caster.conditions[spell.effect] then try({}) end
+            elseif kind == "zone" then
+                if not caster.conditions[spell.effect] then
+                    try({ point = { col = caster.pos.col, row = caster.pos.row } })
+                end
+            elseif kind == "emanation" then
                 if not caster.conditions[spell.effect] then try({}) end
             elseif kind == "area" then
                 local field = spell.area.shape == "sphere" and "point" or "toward"
@@ -746,8 +1088,16 @@ function M.options(ctx, caster)
                 for _, other in ipairs(everyone) do
                     local wanted = true
                     if kind == "heal" then wanted = other.health.hp < other.health.max end
-                    if kind == "buff" then wanted = not other.conditions[spell.effect] end
+                    if kind == "buff" then wanted = not other.conditions[spell.effect] and not hostile(caster, other) end
+                    if kind == "mark" then wanted = not other.conditions[spell.mark] end
                     if wanted then
+                        local choice = {}
+                        if spell.command_words then
+                            -- Halt costs the target its whole turn; apply takes any of the words.
+                            choice.command = "halt"
+                        end
+                        if spell.damage_types then choice.damage_type = M.likely_damage_type(ctx, caster) end
+                        if spell.skill_choice then choice.skill = other.conditions.grappled and "athletics" or "stealth" end
                         if kind == "summon" then
                             if not caster.conditions.spiritual_weapon then
                                 try({ target = other.id, point = { col = other.pos.col, row = other.pos.row } })
@@ -755,13 +1105,15 @@ function M.options(ctx, caster)
                         elseif spell.darts or spell.rays then
                             try({ targets = { other.id } })
                         else
-                            try({ target = other.id })
+                            choice.target = other.id
+                            try(choice)
                         end
                     end
                 end
             end
         end
     end
+    for _, option_entry in ipairs(M.move_mark_options(ctx, caster)) do out[#out + 1] = option_entry end
     local weapon = caster.conditions.spiritual_weapon
     if weapon and (caster.res.bonus_action or 0) > 0 then
         local instance = weapon.instances[1]
@@ -773,8 +1125,10 @@ function M.options(ctx, caster)
                 if d <= data.spiritual_weapon.summon_move then
                     local point = { col = instance.col, row = instance.row }
                     if d > 5 then point = { col = other.pos.col, row = other.pos.row } end
-                    out[#out + 1] = { kind = "spiritual_weapon", target = other.id, point = point,
-                        damage_type = "force", damage = average_of(parts), bonus_action = true }
+                    if not M.sanctuary_refused(caster, other) then
+                        out[#out + 1] = { kind = "spiritual_weapon", target = other.id, point = point,
+                            damage_type = "force", damage = average_of(parts), bonus_action = true }
+                    end
                 end
             end
         end

@@ -135,6 +135,24 @@ function M.apply(ctx, target, parts, opts)
         if amount > 0 then dealt_types[#dealt_types + 1] = part.type end
     end
     event.before_defenses = before
+    -- Resistance (p. 158): damage of the chosen type is reduced by its die, once per turn.
+    local resisting = target.conditions.resisting
+    local ward = resisting and resisting.instances[1]
+    local now = state.turn() and (state.turn().round .. ":" .. state.turn().index) or "setup"
+    if ward and ward.used ~= now and not target.conditions.dead then
+        for _, shown in ipairs(event.parts) do
+            if shown.type == ward.damage_type and shown.taken > 0 and ward.used ~= now then
+                local face = dice.faces(target, "resistance", ward.reduce[1], ward.reduce[2])[1]
+                local reduced = math.min(face, shown.taken)
+                shown.taken = shown.taken - reduced
+                shown.reduced = reduced
+                total = total - reduced
+                ward.used = now
+                state.put(target, "conditions")
+                event.resistance_spell = { faces = { face }, reduced = reduced, type = ward.damage_type }
+            end
+        end
+    end
     event.total = total
     if total <= 0 or target.conditions.dead then
         event.hp_after = target.health.hp
@@ -226,9 +244,18 @@ function M.apply(ctx, target, parts, opts)
         state.put(target, "death")
         fall_unconscious(ctx, target, opts.source)
     end
-    -- Effects that end when the creature takes damage (Sleep p. 163, Turn Undead p. 37).
+    -- Effects that end when the creature takes damage (Sleep p. 163, Turn Undead p. 37), or damage
+    -- from the caster's side (Animal Friendship p. 107).
+    local dealer = opts.source and state.get(ctx, opts.source)
+    local dealer_side = dealer and dealer.info and dealer.info.side
     for _, name in ipairs(conditions.present(target)) do
-        conditions.remove(ctx, target, name, "ended_by_damage", function(i) return i.ends_on_damage == true end)
+        conditions.remove(ctx, target, name, "ended_by_damage", function(i)
+            return i.ends_on_damage == true or (dealer_side ~= nil and i.ends_on_damage_by_side == dealer_side)
+        end)
+    end
+    -- Sanctuary (p. 159) ends when the warded creature deals damage.
+    if dealer and dealer.conditions and dealer.conditions.sanctuary then
+        conditions.remove(ctx, dealer, "sanctuary", "dealt_damage")
     end
     -- Concentration (p. 179): a CON save, DC 10 or half the damage, whichever is higher, up to 30.
     if not target.conditions.dead and target.conditions.concentrating then

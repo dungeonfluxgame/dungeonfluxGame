@@ -24,7 +24,10 @@ fn the_address_overrides_the_manifest_one_parameter_at_a_time() {
     );
     assert!(!look.enabled);
     assert_eq!(look.centre, 0.4);
-    assert_eq!(look.blur_px, 10.0, "an unreadable number keeps the manifest's");
+    assert_eq!(
+        look.blur_px, 10.0,
+        "an unreadable number keeps the manifest's"
+    );
     assert_eq!(look.height, manifest.height, "a missing one keeps it too");
     assert!(look.auto_focus);
 }

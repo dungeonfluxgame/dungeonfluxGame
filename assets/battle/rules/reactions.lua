@@ -100,15 +100,22 @@ function M.respond(ctx, reactor, action)
         if action.kind ~= offer.kind then return false, "wrong_reaction" end
         local attack_id = action.attack or action.weapon
         if not util.contains(offer.attacks, attack_id) then return false, "attack_not_offered" end
-        local entry = require("rules.stats").attack(reactor.stats, attack_id)
-        reactor.res.reaction = 0
-        state.put(reactor, "res")
-        state.emit(ctx, offer.kind == "readied" and "readied_attack" or "opportunity_attack",
-            { reactor = reactor.id, target = mover.id, attack = attack_id })
-        local result, reason = require("rules.attack").weapon_attack(ctx, reactor, mover, entry,
-            { mode = "melee", knockout = action.knockout, mastery = action.mastery, spend = "reaction" })
-        if not result then return false, reason end
-        if offer.kind == "readied" then conditions.remove(ctx, reactor, "readied", "used") end
+        local spells = require("rules.spells")
+        local entry = spells.empowered(reactor, require("rules.stats").attack(reactor.stats, attack_id))
+        -- Sanctuary (p. 159): a failed save turns the attack; the reaction is not spent and the
+        -- offer is answered.
+        local ward = spells.sanctuary(ctx, reactor, mover)
+        if ward == "refused" then return false, "sanctuary" end
+        if ward == nil then
+            reactor.res.reaction = 0
+            state.put(reactor, "res")
+            state.emit(ctx, offer.kind == "readied" and "readied_attack" or "opportunity_attack",
+                { reactor = reactor.id, target = mover.id, attack = attack_id })
+            local result, reason = require("rules.attack").weapon_attack(ctx, reactor, mover, entry,
+                { mode = "melee", knockout = action.knockout, mastery = action.mastery, spend = "reaction" })
+            if not result then return false, reason end
+            if offer.kind == "readied" then conditions.remove(ctx, reactor, "readied", "used") end
+        end
     else
         state.emit(ctx, "reaction_declined", { reactor = reactor.id, target = mover.id, reaction = offer.kind })
     end

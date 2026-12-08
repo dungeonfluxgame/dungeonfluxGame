@@ -52,6 +52,8 @@ function M.begin(ctx, id)
     regenerate(ctx, view)
     movement.sync(view)
     if death.dying(view) then death.death_save(ctx, view) end
+    -- Command (p. 116): the word may end this turn at once. Returns true when it does.
+    return require("rules.spells").follow_command(ctx, state.get(ctx, id))
 end
 
 -- Saves repeated at the end of the bearer's turn (Hold Person p. 141; Sleep p. 163).
@@ -97,7 +99,7 @@ function M.finish(ctx, id)
 end
 
 -- End `id`'s turn and start the next combatant's. Dead combatants' turns pass at once (their
--- timed effects still end on schedule).
+-- timed effects still end on schedule), and so do turns a Command ends.
 function M.advance(ctx, id)
     M.finish(ctx, id)
     local outcome = require("rules.outcome")
@@ -111,9 +113,9 @@ function M.advance(ctx, id)
         end
         turn.active = turn.order[turn.index]
         state.set_turn(turn)
-        M.begin(ctx, turn.active)
+        local commanded = M.begin(ctx, turn.active)
         local active = state.get(ctx, turn.active)
-        if not active.conditions.dead or outcome.decided(ctx) then return turn.active end
+        if (not active.conditions.dead and not commanded) or outcome.decided(ctx) then return turn.active end
         M.finish(ctx, turn.active)
     end
     return state.turn().active

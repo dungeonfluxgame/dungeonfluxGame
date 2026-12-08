@@ -129,18 +129,63 @@ function T.cleric_opens_with_guiding_bolt_at_range()
     t.eq(tactics.choose("wren", actions, world_of(me, foe), {}).spell, "guiding_bolt")
 end
 
-function T.cleric_steps_out_of_melee_instead_of_swinging_a_mace()
+function T.cleric_with_a_bonus_disengage_leaves_melee_then_steps_away()
     local me = cleric("wren", 2, 3, 10, 10)
     local foe = combatant("g", "enemies", 3, 3, 7, 7)
     local actions = {
         { kind = "attack", weapon = "mace", target = "g", damage = 5.5, damage_type = "bludgeoning" },
+        { kind = "disengage", bonus_action = true },
         { kind = "move", path = { { col = 1, row = 3 }, { col = 0, row = 3 } } },
         { kind = "move", path = { { col = 1, row = 3 } } },
         { kind = "end_turn" },
     }
-    local pick = tactics.choose("wren", actions, world_of(me, foe), {})
+    t.eq(tactics.choose("wren", actions, world_of(me, foe), {}).kind, "disengage")
+    local pick = tactics.choose("wren", actions, world_of(me, foe), { disengaged = true })
     t.eq(pick.kind, "move")
     t.eq(#pick.path, 1)
+end
+
+function T.caster_beside_a_foe_does_not_walk_out_without_disengage()
+    local me = cleric("wren", 2, 3, 10, 10)
+    local foe = combatant("g", "enemies", 3, 3, 7, 7)
+    local actions = {
+        { kind = "attack", weapon = "mace", target = "g", damage = 5.5, damage_type = "bludgeoning" },
+        { kind = "move", path = { { col = 1, row = 3 } } },
+        { kind = "dash" },
+        { kind = "end_turn" },
+    }
+    t.eq(tactics.choose("wren", actions, world_of(me, foe), {}).kind, "attack")
+end
+
+function T.hurt_cleric_heals_herself_then_disengages_then_stays_out()
+    local me = cleric("wren", 2, 3, 3, 10)
+    local foe = combatant("g", "enemies", 3, 3, 7, 7)
+    local move = { kind = "move", path = { { col = 1, row = 3 }, { col = 0, row = 3 } } }
+    local toward = { kind = "move", path = { { col = 3, row = 4 } } }
+    local world = world_of(me, foe)
+    local first = tactics.choose("wren", { { kind = "cast", spell = "healing_word", target = "wren", level = 1,
+        bonus_action = true }, { kind = "disengage" }, move, toward, { kind = "end_turn" } }, world, {})
+    t.eq(first.spell, "healing_word")
+    local second = tactics.choose("wren", { { kind = "disengage" }, move, toward, { kind = "end_turn" } }, world, {})
+    t.eq(second.kind, "disengage")
+    local third = tactics.choose("wren", { move, toward, { kind = "end_turn" } }, world, { disengaged = true })
+    t.eq(third.path[#third.path].col, 0)
+    -- Out of reach already: never walks back beside the foe.
+    local away = cleric("wren", 0, 3, 3, 10)
+    local fourth = tactics.choose("wren", { toward, { kind = "move", path = { { col = 2, row = 3 } } },
+        { kind = "end_turn" } }, world_of(away, foe), { left_reach = true, disengaged = true })
+    t.eq(fourth.kind, "end_turn")
+end
+
+function T.cleric_in_melee_avoids_an_attack_roll_cantrip_at_disadvantage()
+    local me = cleric("maren", 2, 3, 10, 10)
+    local wolf = combatant("wolf", "enemies", 3, 3, 11, 11)
+    local actions = {
+        { kind = "cast", spell = "poison_spray", target = "wolf", level = 0, damage = 6.5, damage_type = "poison" },
+        { kind = "cast", spell = "sacred_flame", target = "wolf", level = 0, damage = 4.5, damage_type = "radiant" },
+        { kind = "end_turn" },
+    }
+    t.eq(tactics.choose("maren", actions, world_of(me, wolf), {}).spell, "sacred_flame")
 end
 
 return T

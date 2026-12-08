@@ -107,11 +107,16 @@ end
 function M.attack(ctx, view, action)
     local entry = weapon_of(view, action)
     if not entry then return false, "unknown_weapon" end
+    entry = spells.empowered(view, entry)
     local target = action.target and state.get(ctx, action.target)
     if not target then return false, "unknown_target" end
     local mode = entry.save and "melee" or mode_of(entry, action)
     local ok, reason = attack.check(ctx, view, entry, target, mode)
     if not ok then return false, reason end
+    -- Sanctuary (p. 159): a failed save turns the attack before anything is spent.
+    local ward = spells.sanctuary(ctx, view, target)
+    if ward == "refused" then return false, "sanctuary" end
+    if ward == "turned" then return true end
     local turn = turn_of(view)
     local opts = { mode = mode, knockout = action.knockout, mastery = action.mastery, push = action.push,
         savage = action.savage }
@@ -399,6 +404,7 @@ function M.stand(ctx, view) return movement.stand(ctx, view) end
 function M.drop_prone(ctx, view) return movement.drop_prone(ctx, view) end
 function M.cast(ctx, view, action) return spells.cast(ctx, view, action) end
 function M.spiritual_weapon(ctx, view, action) return spells.spiritual_weapon(ctx, view, action) end
+function M.move_mark(ctx, view, action) return spells.move_mark(ctx, view, action) end
 
 -- What an Incapacitated creature may still do (p. 183): move.
 M.WHILE_INCAPACITATED = { move = true, stand = true, drop_prone = true }
@@ -408,12 +414,14 @@ M.HANDLERS = {
     disengage = M.disengage, dodge = M.dodge, help = M.help, stabilize = M.stabilize, medicine = M.stabilize,
     wake = M.wake, hide = M.hide, search = M.search, ready = M.ready, second_wind = M.second_wind,
     action_surge = M.action_surge, stand = M.stand, drop_prone = M.drop_prone, cast = M.cast,
-    spiritual_weapon = M.spiritual_weapon,
+    spiritual_weapon = M.spiritual_weapon, move_mark = M.move_mark,
 }
 
 ---------------------------------------------------------------- legal actions
 
 local function attack_option(ctx, view, entry, target, mode, extra)
+    entry = spells.empowered(view, entry)
+    if spells.sanctuary_refused(view, target) then return nil end
     local ok, _, info = attack.check(ctx, view, entry, target, mode)
     if not ok then return nil end
     local option = { kind = "attack", weapon = entry.id, attack = entry.id, name = entry.name, target = target.id,

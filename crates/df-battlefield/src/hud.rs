@@ -114,9 +114,10 @@ impl Hud {
     pub fn set_cutaway(&self, on: bool) {
         let state = if on { "on" } else { "off" };
         self.keys.set_text_content(Some(&format!(
-            "C roof cutaway: {state} - G walls and climbs - V follow - Home whole battle - Tab next - \
-             1-9 by initiative - F performance - Alt+1/3/0 lock 24/30/off fps - P pause - N next \
-             turn - R restart - drag orbit (Shift keeps the follow), right-drag pan, wheel zoom"
+            "C roof cutaway: {state} - G walls and climbs - T tilt-shift - V follow - Home \
+             whole battle - Tab next - 1-9 by initiative - F performance - Alt+1/3/0 lock \
+             24/30/off fps - P pause - N next turn - R restart - drag orbit (Shift keeps the \
+             follow), right-drag pan, wheel zoom"
         )));
     }
 

@@ -166,8 +166,16 @@ function M.roll(ctx, attacker, target, spec, info)
     consume_marks(ctx, attacker, target, advantage)
     local bless = 0
     if attacker.conditions.blessed then bless = dice.faces(attacker, "bless", 1, 4)[1] end
+    -- Bane (p. 112): subtract the penalty die from the attack roll.
+    local bane = 0
+    if attacker.conditions.baned then
+        local penalty = attacker.conditions.baned.instances[1].penalty
+        bane = dice.faces(attacker, "bane", penalty[1], penalty[2])[1]
+    end
     local exhaustion = 2 * conditions.exhaustion(attacker)
-    local total = roll.kept + spec.to_hit + bless - exhaustion
+    local total = roll.kept + spec.to_hit + bless - bane - exhaustion
+    -- Sanctuary (p. 159) ends when the warded creature makes an attack roll.
+    require("rules.spells").end_sanctuary(ctx, attacker, "attacked")
     local ac = M.armor_class(target, info.cover)
     local crit_range = spec.crit_range or 20
     -- A 1 always misses; a 20 (or a Champion's 19) always hits (pp. 7, 16, 49).
@@ -192,7 +200,7 @@ function M.roll(ctx, attacker, target, spec, info)
         attacker = attacker.id, target = target.id, attack = spec.attack, name = spec.name, mode = spec.mode,
         spell = spec.spell, distance = info.distance, cover = info.cover, ac = ac,
         faces = roll.faces, kept = roll.kept, roll_mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
-        bonus = spec.to_hit, bless = bless, exhaustion_penalty = exhaustion, total = total,
+        bonus = spec.to_hit, bless = bless, bane = bane, exhaustion_penalty = exhaustion, total = total,
         hit = hit, critical = critical, auto_critical = auto_critical, shield = shielded,
         natural = roll.kept == 20 and "twenty" or (roll.kept == 1 and "one" or nil),
     }
@@ -322,6 +330,8 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
     spend_pieces(ctx, attacker, entry, opts)
     if result.hit then
         local parts = weapon_parts(attacker, entry, opts, result.roll_mode)
+        local mark = require("rules.spells").mark_damage(attacker, target)
+        if mark then parts[#parts + 1] = mark end
         local rolled = dice.parts(attacker, "damage", parts, result.critical and 2 or 1)
         if not entry.natural then savage(ctx, attacker, rolled, parts, result.critical, opts) end
         local melee = opts.mode == "melee"

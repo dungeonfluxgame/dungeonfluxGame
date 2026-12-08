@@ -105,6 +105,8 @@ struct GpuClock {
     timer: Option<GpuFrameTimer>,
     started_ms: f64,
     latest_ms: Option<f64>,
+    /// The latest timing's named parts (splats, overlay, tilt-shift), in milliseconds.
+    latest_spans: Vec<(&'static str, f64)>,
 }
 
 /// The panel on the page and what it shows.
@@ -178,6 +180,7 @@ impl PerfPanel {
                 timer: None,
                 started_ms: f64::NEG_INFINITY,
                 latest_ms: None,
+                latest_spans: Vec::new(),
             }),
             picked,
             shown: true,
@@ -226,10 +229,18 @@ impl PerfPanel {
         }
     }
 
-    /// Ends the GPU timing begun this frame (after the frame's work is encoded).
-    pub fn end_gpu(&self, encoder: &mut wgpu::CommandEncoder) {
+    /// Ends the part of the frame's GPU work named `label` and starts the next part.
+    pub fn mark_gpu(&self, encoder: &mut wgpu::CommandEncoder, label: &'static str) {
         if let Some(timer) = self.gpu.as_ref().and_then(|clock| clock.timer.as_ref()) {
-            timer.end(encoder, "frame");
+            timer.mark(encoder, label);
+        }
+    }
+
+    /// Ends the GPU timing begun this frame with its last part, `label` (after the frame's work
+    /// is encoded).
+    pub fn end_gpu(&self, encoder: &mut wgpu::CommandEncoder, label: &'static str) {
+        if let Some(timer) = self.gpu.as_ref().and_then(|clock| clock.timer.as_ref()) {
+            timer.end(encoder, label);
         }
     }
 
@@ -247,8 +258,13 @@ impl PerfPanel {
         self.presents.record(now_ms, due);
         if let Some(clock) = self.gpu.as_mut() {
             match clock.timer.as_ref().map(GpuFrameTimer::timing) {
-                Some(GpuTiming::Complete { milliseconds, .. }) => {
+                Some(GpuTiming::Complete {
+                    milliseconds,
+                    spans,
+                    ..
+                }) => {
                     clock.latest_ms = Some(milliseconds);
+                    clock.latest_spans = spans;
                     clock.timer = None;
                 }
                 Some(GpuTiming::Failed { .. }) => clock.timer = None,
@@ -280,11 +296,16 @@ impl PerfPanel {
         self.rate.set_text_content(Some(&format!(
             "{target} - presented {presented} fps - missed {missed}/s - skips {skips}"
         )));
-        let gpu = self
-            .gpu
-            .as_ref()
-            .and_then(|clock| clock.latest_ms)
-            .map_or(String::new(), |gpu_ms| format!(", GPU {gpu_ms:.2} ms"));
+        let gpu = self.gpu.as_ref().map_or(String::new(), |clock| {
+            let parts: Vec<String> = clock
+                .latest_spans
+                .iter()
+                .map(|(label, span_ms)| format!("{label} {span_ms:.2}"))
+                .collect();
+            clock.latest_ms.map_or(String::new(), |gpu_ms| {
+                format!(", GPU {gpu_ms:.2} ms ({})", parts.join(", "))
+            })
+        });
         self.timing.set_text_content(Some(&format!(
             "interval {latest:.1} ms (average {smoothed:.1}, worst {worst:.1}) - CPU {cpu_ms:.1} ms{gpu}"
         )));

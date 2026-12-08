@@ -221,3 +221,89 @@ like this:
 - **D**'s tactics use those paths as they are.
 - **A**'s page shows each square at its own floor height. It draws the walls between squares, and
   marks climb and drop edges.
+
+## Every rule, with tests (owner request, 2026-12-07)
+
+The owner asked for every combat rule and ability, including play styles built on them and
+things like Evasion, with hundreds of tests that all pass. The work is split as follows.
+
+### Who owns what
+
+| Agent | Owns | Covers |
+|---|---|---|
+| **C**, core | `rules/*.lua` (core modules), `rules/features/init.lua` (the hook dispatcher), `rules/tests/*_test.lua`, `data/conditions.lua`, `data/movement.lua`, `data/weapons.lua`, `rules/COVERAGE.md` | Every general combat rule in SRD 5.2.1, the spellcasting engine and the hook dispatcher below |
+| **E**, classes | `rules/features/<class>.lua` for the 12 classes, `rules/features/species.lua`, `rules/features/feats.lua`, `data/classes/*.lua`, `rules/tests/classes/*_test.lua` | Every SRD class level 1 to 20 with its SRD subclass, the species traits, and the feats (origin, general, fighting style and epic boons) |
+| **F**, spells and monsters | `data/spells/*.lua`, `rules/spells/*.lua` (per-spell effects), `data/monsters/*.lua`, `rules/features/monsters.lua`, `rules/tests/spells/*_test.lua`, `rules/tests/monsters/*_test.lua` | Every SRD spell usable in a fight, and every SRD stat block with its traits, actions, reactions and legendary actions |
+| **D**, play styles | `scripts/` and `scripts/tests/` | Tactics for each class, build and monster archetype, and scenario tests that show each play style working |
+
+C's general rules are:
+
+- actions: Attack, Dash, Disengage, Dodge, Help, Hide, Influence, Magic, Ready, Search, Study and
+  Utilize;
+- Grapple and Shove;
+- two-weapon fighting and weapon masteries;
+- cover;
+- falling, suffocation and underwater combat;
+- mounted combat;
+- surprise;
+- Exhaustion and the other conditions;
+- temporary hit points;
+- resistance, vulnerability and immunity;
+- death and dying;
+- size and space, and squeezing;
+- flying and climbing;
+- vision, light and obscurement, and invisible attackers;
+- readied actions and reactions.
+
+C's spellcasting engine covers:
+
+- spell slots and Pact Magic slots;
+- casting time and components;
+- the one-spell-slot-per-turn rule;
+- concentration;
+- attack rolls and saving throws;
+- areas of effect on the grid;
+- ritual casting (out of a fight);
+- upcasting.
+
+### Hooks: how features plug into the core
+
+Features are data plus hooks, never edits to the core modules. A feature module calls
+`features.define(id, def)`. A combatant's `Stats.features` lists feature ids with their parameters,
+such as `{ evasion = true, sneak_attack = { dice = "4d6" } }`.
+
+The core calls the hooks below at fixed points. A hook gets a context table and may change only the
+fields this list says it may change.
+
+| Hook | When it runs and what it may change |
+|---|---|
+| `offers(view, list)` | Adds actions this feature makes available now, such as Rage, Cunning Action or Flurry of Blows. Each has `kind = "feature"`, `feature = id` and its cost (`action`, `bonus_action`, `reaction`, `uses`). |
+| `apply(view, action, ctx)` | Resolves a feature's own action. Returns `ok, events`. |
+| `attack_roll(ctx)` | Runs before the d20. May change `ctx.advantage`, `ctx.disadvantage`, `ctx.bonus`, `ctx.crit_range` and `ctx.notes`. Examples: Reckless Attack, Bless. |
+| `attack_hit(ctx)` | Runs after a hit or miss is decided. May add to `ctx.extra_damage` (a list of dice and type), turn a miss into a hit when a feature allows it, or change `ctx.critical`. Examples: Sneak Attack, Divine Smite, Hunter's Mark, Brutal Strike. |
+| `damage_taken(ctx)` | Runs before the damage is applied. May change `ctx.parts` (each part's amount and type) and `ctx.resist`. Examples: Rage resistance, Uncanny Dodge, Deflect Attacks. |
+| `save_roll(ctx)` | Runs before the d20. May change `advantage`, `disadvantage` and `bonus`. Examples: Aura of Protection, Danger Sense, Bless. |
+| `save_result(ctx)` | Runs after the save. May change `ctx.success` and `ctx.damage_multiplier` (0, 0.5 or 1). Examples: Evasion, Legendary Resistance, Indomitable. |
+| `check_roll(ctx)` | Changes an ability check the same way `save_roll` changes a save. |
+| `turn_start(view)` | Runs at the start of the creature's turn. |
+| `turn_end(view)` | Runs at the end of the creature's turn. |
+| `round_start()` | Runs at the start of each round. |
+| `reaction_offers(event, list)` | Offers reactions to an event: an attack about to hit, a spell being cast, a creature leaving reach, damage taken. Examples: Shield, Counterspell, Uncanny Dodge, Sentinel. |
+| `reduced_to_zero(ctx)` | Runs when a creature drops to 0 hit points. May set `ctx.hp_after = 1`. Examples: Relentless Rage, Relentless Endurance, Undead Fortitude. |
+| `speed(view, ctx)` | Changes movement. Examples: Fast Movement, Unarmored Movement. |
+| `aura(view)` | Declares a range and an effect that apply to other creatures, through the hooks above. Example: Aura of Protection. |
+
+Limited uses live in `Resources.uses[id] = { left, max, recharge = "short" | "long" | "turn" | "dawn" | "recharge_5_6" }`.
+
+### Testing
+
+- Each rule, feature, spell and stat-block trait gets at least one test that shows its effect with
+  the numbers, and one test of its limit. Examples of a limit: the uses running out, the feature
+  not applying when wearing heavy armour, or the feature only working once per turn.
+- `rules/COVERAGE.md` lists every SRD item with its SRD page, its module, its tests and its status.
+  An item counts as done only when its tests pass.
+- Run all the tests with `CARGO_TARGET_DIR=artifacts/build/battle-script cargo test -p df-battle-script lua_tests`.
+  Each agent runs its own files with `DF_BATTLE_LUA_TEST=<file>` and the whole suite before it
+  hands off.
+- Nobody breaks another agent's tests. If you need a hook or a field that does not exist yet, ask C
+  through the coordinator and keep going with something else meanwhile.

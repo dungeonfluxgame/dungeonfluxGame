@@ -13,7 +13,7 @@ function M.dying(view)
         and not (view.death and view.death.stable)
 end
 
-local function make_stable(ctx, view, source)
+function M.make_stable(ctx, view, source)
     -- A Stable creature's successes and failures reset to zero (p. 17).
     view.death = { successes = 0, failures = 0, stable = true }
     state.put(view, "death")
@@ -55,7 +55,7 @@ function M.death_save(ctx, view)
     elseif death.successes >= 3 then
         event.result = "stabilised"
         state.emit(ctx, "death_save", event)
-        make_stable(ctx, view, view.id)
+        M.make_stable(ctx, view, view.id)
     else
         state.emit(ctx, "death_save", event)
     end
@@ -69,7 +69,7 @@ function M.stabilize(ctx, helper, target)
     local event = { helper = helper.id, target = target.id, check_total = check.total, success = check.success }
     if check.success then
         if target.health.hp == 0 then
-            make_stable(ctx, target, helper.id)
+            M.make_stable(ctx, target, helper.id)
             event.result = "stable"
         else
             conditions.remove(ctx, target, "unconscious", "first_aid")

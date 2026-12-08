@@ -6,7 +6,9 @@
 //! ticks, play the next turn and restart it (the host's dev actions). The camera follows the fight
 //! (`director`): V toggles the follow, Home frames the whole battle, Tab the next combatant and 1
 //! to 9 a combatant by initiative; a drag, pan or zoom holds it for the resume delay, and a
-//! Shift-drag only turns it. The settings panel adjusts the follow. The page reads the battle again at the
+//! Shift-drag only turns it. T toggles the tilt-shift look (`tilt`), whose settings are in the
+//! panel and the address (`look`), over the scene manifest's. The settings panel adjusts the
+//! follow and the look. The page reads the battle again at the
 //! host's tick pace; each combatant is a stand-in figure (`figures`) that walks its move square
 //! by square and lunges at the target of its attacks (`motion`). It never decides anything about
 //! the fight.
@@ -29,14 +31,16 @@ use crate::fetch;
 use crate::figures::{Figure, Pose, add_figure, height_m};
 use crate::follow::{Framing, framing};
 use crate::hud::{Hud, show_message};
+use crate::look::{tilt_from_query, tilt_query};
 use crate::motion::{Lunge, Walk, heading_between, space_centre};
 use crate::overlay::Overlay;
 use crate::pacing::{Due, FrameLock, Pacer};
 use crate::perf::PerfPanel;
 use crate::splat::{Cutaway, SplatLevel, depth_target};
+use crate::tilt::TiltShift;
 use crate::wire::{
     BattleView, CombatantView, CutawaySettings, DevReply, FollowSettings, LevelEntry, LevelList,
-    Side, dev_address, path, state_address,
+    Side, TiltShiftSettings, dev_address, path, state_address,
 };
 
 /// The canvas's element id in `index.html`.
@@ -111,6 +115,9 @@ struct App {
     director: Director,
     controls: ControlPanel,
     camera_controls: Option<CameraControls>,
+    tilt: TiltShift,
+    look: TiltShiftSettings,
+    tilt_controls: Option<TiltControls>,
     /// The newest feed event before the active combatant's turn began.
     turn_started_seq: u64,
     /// The newest battle read from the host.
@@ -215,6 +222,17 @@ async fn run(document: &Document) -> Result<(), String> {
     let director = Director::new(follow, camera.distance_m());
     let mut controls = ControlPanel::new(document).ok_or("the page refused the panel")?;
     let camera_controls = CameraControls::new(&mut controls, follow);
+    let manifest_look = battle
+        .as_ref()
+        .ok()
+        .and_then(|battle| battle.scene.as_ref())
+        .and_then(|scene| scene.tilt_shift)
+        .unwrap_or_default();
+    let look = tilt_from_query(manifest_look, |key| {
+        query.as_ref().and_then(|query| query.get(key))
+    });
+    let tilt_controls = TiltControls::new(&mut controls, &look);
+    let tilt = TiltShift::new(&gpu.device, gpu.view_format);
     let app = Rc::new(RefCell::new(App {
         window: window.clone(),
         canvas: canvas.clone(),
@@ -231,6 +249,9 @@ async fn run(document: &Document) -> Result<(), String> {
         director,
         controls,
         camera_controls,
+        tilt,
+        look,
+        tilt_controls,
         turn_started_seq: 0,
         battle: None,
         movers: BTreeMap::new(),
@@ -341,6 +362,59 @@ impl CameraControls {
         self.glide.set(settings.glide_s);
         self.resume.set(settings.resume_s);
         self.margin.set(settings.margin_m);
+    }
+}
+
+/// The tilt-shift section of the settings panel.
+struct TiltControls {
+    enabled: Toggle,
+    centre: Slider,
+    height: Slider,
+    feather: Slider,
+    blur: Slider,
+    angle: Slider,
+    saturation: Slider,
+    contrast: Slider,
+    vignette: Slider,
+    auto_focus: Toggle,
+}
+
+impl TiltControls {
+    fn new(panel: &mut ControlPanel, look: &TiltShiftSettings) -> Option<Self> {
+        let section = panel.section("Tilt-shift")?;
+        Some(Self {
+            enabled: panel.toggle(&section, "On (T)", look.enabled)?,
+            centre: panel.slider(&section, "Centre", (0.0, 1.0, 0.01), 2, look.centre)?,
+            height: panel.slider(&section, "Band", (0.0, 0.8, 0.01), 2, look.height)?,
+            feather: panel.slider(&section, "Feather", (0.0, 0.6, 0.01), 2, look.feather)?,
+            blur: panel.slider(&section, "Blur px", (0.0, 40.0, 0.5), 1, look.blur_px)?,
+            angle: panel.slider(&section, "Angle", (-60.0, 60.0, 1.0), 0, look.angle_deg)?,
+            saturation: panel.slider(
+                &section,
+                "Saturation",
+                (0.0, 2.0, 0.05),
+                2,
+                look.saturation,
+            )?,
+            contrast: panel.slider(&section, "Contrast", (0.5, 1.6, 0.01), 2, look.contrast)?,
+            vignette: panel.slider(&section, "Vignette", (0.0, 1.0, 0.01), 2, look.vignette)?,
+            auto_focus: panel.toggle(&section, "Auto focus", look.auto_focus)?,
+        })
+    }
+
+    fn read(&self) -> TiltShiftSettings {
+        TiltShiftSettings {
+            enabled: self.enabled.on(),
+            centre: self.centre.value(),
+            height: self.height.value(),
+            feather: self.feather.value(),
+            blur_px: self.blur.value(),
+            angle_deg: self.angle.value(),
+            saturation: self.saturation.value(),
+            contrast: self.contrast.value(),
+            vignette: self.vignette.value(),
+            auto_focus: self.auto_focus.on(),
+        }
     }
 }
 
@@ -774,10 +848,17 @@ impl App {
         if let Some(lock) = self.perf.take_picked() {
             self.set_lock(lock);
         }
-        if self.controls.take_changed()
-            && let Some(controls) = &self.camera_controls
-        {
-            self.director.set_settings(controls.read());
+        if self.controls.take_changed() {
+            if let Some(controls) = &self.camera_controls {
+                self.director.set_settings(controls.read());
+            }
+            if let Some(controls) = &self.tilt_controls {
+                let look = controls.read();
+                if look != self.look {
+                    self.look = look;
+                    remember(&self.window, &tilt_query(&look));
+                }
+            }
         }
         let Some(due) = self.pacer.due(now_ms) else {
             return Ok(());
@@ -837,22 +918,50 @@ impl App {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.perf.begin_gpu(&self.gpu.device, &mut encoder, now_ms);
         let cutaway = self.cutaway.as_ref().filter(|_| self.cutaway_on);
+        // With the tilt-shift on, the scene is drawn off screen and the pass draws it on.
+        let scene = if self.look.enabled {
+            self.tilt.scene_target(&self.gpu.device, width, height)
+        } else {
+            color.clone()
+        };
         self.splats.draw(
             &self.gpu.queue,
             &mut encoder,
-            &color,
+            &scene,
             &self.gpu.depth,
             &camera,
             cutaway,
         );
+        self.perf.mark_gpu(&mut encoder, "splats");
         self.overlay.draw(
             &self.gpu.queue,
             &mut encoder,
-            &color,
+            &scene,
             &self.gpu.depth,
             &camera,
         );
-        self.perf.end_gpu(&mut encoder);
+        let css = (
+            self.canvas.client_width() as f32,
+            self.canvas.client_height() as f32,
+        );
+        if self.look.enabled {
+            self.perf.mark_gpu(&mut encoder, "overlay");
+            // Auto focus centres the band on the camera's framed point.
+            let centre = if self.look.auto_focus {
+                camera
+                    .project(self.camera.target(), css.0, css.1)
+                    .map_or(self.look.centre, |point| {
+                        (point[1] / css.1.max(1.0)).clamp(0.0, 1.0)
+                    })
+            } else {
+                self.look.centre
+            };
+            self.tilt
+                .draw(&self.gpu.queue, &mut encoder, &color, &self.look, centre);
+            self.perf.end_gpu(&mut encoder, "tilt-shift");
+        } else {
+            self.perf.end_gpu(&mut encoder, "overlay");
+        }
         self.gpu.queue.submit(Some(encoder.finish()));
         self.perf.gpu_submitted(&self.gpu.queue);
         self.gpu.queue.present(texture);
@@ -862,10 +971,6 @@ impl App {
         };
         self.perf
             .presented(now_ms, due, cpu_ms, self.pacer.lock(), self.pacer.skips());
-        let css = (
-            self.canvas.client_width() as f32,
-            self.canvas.client_height() as f32,
-        );
         self.hud.place_labels(&camera, css.0, css.1, &anchors);
         self.count_frame(now_ms);
         Ok(())
@@ -918,6 +1023,13 @@ impl App {
             return;
         }
         match code.as_str() {
+            "KeyT" => {
+                self.look.enabled = !self.look.enabled;
+                if let Some(controls) = &self.tilt_controls {
+                    controls.enabled.set(self.look.enabled);
+                }
+                remember(&self.window, &tilt_query(&self.look));
+            }
             "KeyV" => {
                 let mut settings = self.director.settings();
                 settings.enabled = !settings.enabled;
@@ -1055,6 +1167,12 @@ fn listen(
 
 /// Keeps `lock` in the page address (`?fps=`), so a reload keeps it; the level stays as it is.
 fn remember_lock(window: &Window, lock: FrameLock) {
+    remember(window, &[(LOCK_PARAMETER, lock.key().to_owned())]);
+}
+
+/// Sets `pairs` in the page address, so a reload or a shared link keeps them; the rest of the
+/// address stays as it is.
+fn remember(window: &Window, pairs: &[(&str, String)]) {
     let location = window.location();
     let Some(query) = location
         .search()
@@ -1063,10 +1181,12 @@ fn remember_lock(window: &Window, lock: FrameLock) {
     else {
         return;
     };
-    query.set(LOCK_PARAMETER, lock.key());
+    for (key, value) in pairs {
+        query.set(key, value);
+    }
     let address = format!("?{}", String::from(query.to_string()));
     if let Ok(history) = window.history() {
-        // A refused address change only means a reload forgets the lock.
+        // A refused address change only means a reload forgets the setting.
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&address));
     }
 }

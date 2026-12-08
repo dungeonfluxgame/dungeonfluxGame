@@ -214,4 +214,28 @@ function T.wren_the_cleric_plays_a_fight()
     t.eq(ecs.get_resource("battle.state").phase, "ended")
 end
 
+function T.wren_never_steps_out_of_reach_without_disengage_or_back_in()
+    local enc = encounter({ wren_party(), hero("fighter", "melee", 3, 1, 9) },
+        { monster("g1", "goblin", 3, 9), monster("g2", "goblin", 3, 10), monster("g3", "goblin", 3, 8) })
+    local disengaged, left = false, false
+    local bad = {}
+    play(enc, nil, 600, function(fresh, before)
+        local after
+        for _, e in ipairs(fresh) do
+            if e.name == "turn_start" then disengaged, left = false, false end
+            if actor_of(e) == "wren" and e.name == "disengage" then disengaged = true end
+            if actor_of(e) == "wren" and e.name == "move" then
+                after = after or tactics.read_world()
+                if tactics.beside_foe("wren", before) then
+                    left = true
+                    if not disengaged then bad[#bad + 1] = "left reach without Disengage" end
+                elseif left and tactics.beside_foe("wren", after) then
+                    bad[#bad + 1] = "walked back into reach"
+                end
+            end
+        end
+    end)
+    t.eq(#bad, 0, table.concat(bad, "; "))
+end
+
 return T

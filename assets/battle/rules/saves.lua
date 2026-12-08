@@ -15,6 +15,13 @@ local function bless(ctx, view, result)
         result.bless = faces[1]
         result.total = result.total + faces[1]
     end
+    -- Bane (p. 112): subtract the penalty die from the save.
+    if view.conditions.baned then
+        local penalty = view.conditions.baned.instances[1].penalty
+        local faces = dice.faces(view, "bane", penalty[1], penalty[2])
+        result.bane = faces[1]
+        result.total = result.total - faces[1]
+    end
 end
 
 -- A saving throw. opts: { reason, source, against = condition id, cover = cover name for DEX,
@@ -84,6 +91,14 @@ function M.check(ctx, view, ability, skill, dc, opts)
     local result = { who = view.id, ability = ability, skill = skill, dc = dc, reason = opts.reason,
         faces = roll.faces, kept = roll.kept, mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
         bonus = bonus, exhaustion_penalty = exhaustion, total = roll.kept + bonus - exhaustion }
+    -- Guidance (p. 138): its die on checks with the chosen skill.
+    local guidance = view.conditions.guidance
+    for _, instance in ipairs(guidance and guidance.instances or {}) do
+        if skill and instance.skill == skill and not result.guidance then
+            result.guidance = dice.faces(view, "guidance", instance.check_bonus[1], instance.check_bonus[2])[1]
+            result.total = result.total + result.guidance
+        end
+    end
     if dc then result.success = result.total >= dc end
     state.emit(ctx, "ability_check", result)
     return result

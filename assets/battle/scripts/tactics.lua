@@ -161,6 +161,18 @@ local function spell_of(action)
     return (tostring(action.spell):gsub("-", "_"))
 end
 
+local function spell_data(action)
+    local ok, spells = pcall(require, "data.spells")
+    return ok and spells[spell_of(action)] or {}
+end
+
+--- Whether the attack is a ranged attack roll (a bow, or a spell attack such as Poison Spray).
+--- It has disadvantage beside a foe; a save cantrip (Sacred Flame) does not.
+local function needs_ranged_roll(action, weapon)
+    if action.kind == "cast" then return spell_data(action).attack == "ranged" end
+    return action.mode == "ranged" or weapon.ranged and not weapon.melee
+end
+
 local HEAL_SPELLS = { healing_word = true, cure_wounds = true }
 
 --- The creature a cast aims at (first of `targets` for darts and rays).
@@ -224,7 +236,7 @@ local function score_attack(me, action, world, foes, ctx)
         if (action.level or 0) > 0 and target.hp >= target.max then score = score + 20 end
         if (action.level or 0) > 0 and target.hp < target.max then score = score - 10 end
     end
-    if is_ranged(action, weapon) or action.kind == "cast" then
+    if needs_ranged_roll(action, weapon) or (action.kind ~= "cast" and is_ranged(action, weapon)) then
         for _, foe in ipairs(foes) do
             if standing(foe) and distance_ft(me, foe) <= SQUARE_FT then
                 score = score - 35 -- a ranged attack in melee range is at disadvantage
@@ -412,7 +424,10 @@ function M.choose(id, actions, world, ctx)
             end
             if low.hp <= low.max * 0.35 then
                 for _, a in ipairs(actions) do
-                    if spell_of(a) == "cure_wounds" and cast_target(a) == low.id and not adjacent then return a end
+                    if spell_of(a) == "cure_wounds" and cast_target(a) == low.id
+                        and (low.id == me.id or not adjacent) then
+                        return a
+                    end
                 end
             end
         end
@@ -494,22 +509,26 @@ function M.choose(id, actions, world, ctx)
         end
     end
 
-    -- A caster keeps out of melee: step to the nearest square out of every foe's reach.
-    if adjacent and me.stats.spellcasting and #moves > 0 and not ctx.moved and not ctx.attacked then
+    -- A caster leaves a foe's reach only with Disengage (a bonus one, or the action when badly
+    -- hurt), never by a plain step that gives an opportunity attack.
+    if adjacent and me.stats.spellcasting and #moves > 0 and not ctx.left_reach and not ctx.attacked then
         local bonus_leave = has_bonus(actions, "disengage")
-        if bonus_leave and not ctx.disengaged then return bonus_leave end
-        local retreat, retreat_d, retreat_cost
-        for _, m in ipairs(moves) do
-            local e = path_end(m)
-            local d = e and nearest_standing(me, e, live_foes)
-            if d and d > SQUARE_FT then
-                local cost = #(m.path or {})
-                if retreat == nil or d < retreat_d or (d == retreat_d and cost < retreat_cost) then
-                    retreat, retreat_d, retreat_cost = m, d, cost
+        local leave = bonus_leave or (hurt and disengage)
+        if leave and not ctx.disengaged then return leave end
+        if ctx.disengaged then
+            local retreat, retreat_d, retreat_cost
+            for _, m in ipairs(moves) do
+                local e = path_end(m)
+                local d = e and nearest_standing(me, e, live_foes)
+                if d and d > SQUARE_FT then
+                    local cost = #(m.path or {})
+                    if retreat == nil or d < retreat_d or (d == retreat_d and cost < retreat_cost) then
+                        retreat, retreat_d, retreat_cost = m, d, cost
+                    end
                 end
             end
+            if retreat then return retreat end
         end
-        if retreat then return retreat end
     end
 
     -- Attack: the best-scored legal attack.
@@ -529,8 +548,8 @@ function M.choose(id, actions, world, ctx)
     end
 
     -- Out of reach: move toward the nearest foe by the way around pillars and walls (Dash if far).
-    if #moves > 0 and #live_foes > 0 then
-        local archer = not melee_build(me)
+    if #moves > 0 and #live_foes > 0 and not ctx.left_reach then
+        local archer = not melee_build(me) or me.stats.spellcasting ~= nil
         local steps = flood_from(live_foes)
         local function metric(square)
             local cheb = nearest_standing(me, square, live_foes)
@@ -573,6 +592,16 @@ function M.choose(id, actions, world, ctx)
     if #live_foes == 0 then return idle("no standing foe") end
     if #moves == 0 then return idle("no move is possible (speed 0, boxed in or no movement left)") end
     return idle("nothing useful left")
+end
+
+--- Whether `id` stands beside a living foe in `world`.
+function M.beside_foe(id, world)
+    local me = world.by_id[id]
+    if not me then return false end
+    for _, foe in ipairs(opposing(me, world)) do
+        if standing(foe) and distance_ft(me, foe) <= SQUARE_FT then return true end
+    end
+    return false
 end
 
 --- Convenience: read the world and the rules' offers, then choose.

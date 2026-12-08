@@ -358,6 +358,27 @@ function M.push(ctx, from, target, feet)
     return moved
 end
 
+-- Walk a reachable square's path (from M.reachable) at once, without Opportunity Attacks: a
+-- move the rules make for the creature (Command's Approach and Flee). Spirit Guardians still
+-- apply on entering.
+function M.walk(ctx, view, square, source)
+    local spells = require("rules.spells")
+    local from = { col = view.pos.col, row = view.pos.row }
+    local walked = {}
+    for _, step in ipairs(square.path) do
+        local before = { col = view.pos.col, row = view.pos.row }
+        view.pos = { col = step.col, row = step.row }
+        state.put(view, "pos")
+        walked[#walked + 1] = { col = step.col, row = step.row, height = grid.height(ctx, step.col, step.row) }
+        spells.guardian_entered(ctx, view, before)
+        if view.conditions.dead then break end
+    end
+    spend(view, square.cost)
+    M.sync(view)
+    state.emit(ctx, "move", { who = view.id, from = from, to = view.pos, path = walked, cost_ft = square.cost,
+        remaining_ft = M.remaining(view), forced = source })
+end
+
 -- Move a creature to a square directly (teleport, Misty Step).
 function M.teleport(ctx, view, col, row, source)
     local occupants = grid.occupants(view, state.all(ctx))
