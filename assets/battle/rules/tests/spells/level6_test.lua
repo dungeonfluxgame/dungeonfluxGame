@@ -4,6 +4,7 @@
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 local rules = require("rules")
+local zones = require("rules.zones")
 
 t.grid({ cols = 40, rows = 10 })
 
@@ -278,11 +279,50 @@ H.test("Blade Barrier: the point must be within 90 ft; nothing is spent", functi
 end)
 
 H.test("Blade Barrier: the ringed wall and its Three-Quarters Cover wait on the wall engine", function()
-    K.pending(false, "Blade Barrier: ringed wall and Three-Quarters Cover (requests-level6.md)")
+    K.pending(false, "Blade Barrier: ringed wall needs a cast-time form; zone half_cover is not read by grid cover (requests-level6.md)")
 end)
 
-H.test("Wall of Ice: the wall and its sheet of frigid air wait on the wall engine", function()
-    K.pending(false, "Wall of Ice: wall engine (requests-level6.md)")
+H.test("Wall of Ice: a creature in the wall makes a Dexterity save; a failure takes 10d6 Cold", function()
+    K.start({ spells = { "wall_of_ice" }, foes = { K.foe("a", 12, 1, "ogre"), K.foe("off", 12, 5, "ogre") } })
+    H.rig({ { 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 }, { 2 } })
+    local ok, events = K.cast("wall_of_ice", { point = { col = 10, row = 1 }, toward = { col = 20, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 68 - 40, "10 x 4 = 40; DEX 2 - 1 fails")
+    t.ok(H.view("caster").conditions.zone_wall_of_ice, "the wall is a zone on the caster")
+    t.eq(H.view("off").health.hp, 68, "off the wall's line")
+end)
+
+H.test("Wall of Ice: a 7th-level wall deals 2d6 more; 125 ft is out of range", function()
+    K.start({ spells = { "wall_of_ice" }, foes = { K.foe("a", 12, 1, "ogre") } })
+    t.eq(select(2, K.cast("wall_of_ice", { point = { col = 26, row = 1 }, toward = { col = 30, row = 1 } })),
+        "out_of_range", "125 ft away")
+    t.eq(H.view("caster").res.action, 1, "nothing spent")
+    H.rig({ { 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 }, { 2 } })
+    local ok, events = K.cast("wall_of_ice", { point = { col = 10, row = 1 }, toward = { col = 20, row = 1 },
+        level = 7 })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 68 - 48, "12 x 4 = 48")
+end)
+
+H.test("Wall of Ice: ten 10-ft panels of AC 12 and 30 HP; a panel immune to Cold, and a breached one is a gap", function()
+    K.start({ spells = { "wall_of_ice" } })
+    t.ok(K.cast("wall_of_ice", { point = { col = 10, row = 1 }, toward = { col = 20, row = 1 } }))
+    local ctx = H.ctx()
+    local rec = zones.all(ctx)[1]
+    t.eq(#rec.instance.panels, 10, "twenty squares: ten 10-ft panels")
+    local first = rec.instance.panels[1].squares[1]
+    local last = rec.instance.panels[10].squares[1]
+    t.eq(zones.damage_wall(ctx, rec, first, 99, "cold"), 30, "immune to Cold")
+    t.eq(zones.damage_wall(ctx, rec, first, 12, "bludgeoning"), 18)
+    t.eq(zones.step_cost(H.ctx(), H.view("caster"), first.col, first.row), zones.BLOCKED, "the wall blocks movement")
+    t.eq(zones.damage_wall(ctx, rec, first, 18, "bludgeoning"), 0)
+    local after = H.ctx()
+    t.eq(zones.step_cost(after, H.view("caster"), first.col, first.row), 0, "the breached panel is a gap")
+    t.eq(zones.step_cost(after, H.view("caster"), last.col, last.row), zones.BLOCKED, "the other panels stand")
+end)
+
+H.test("Wall of Ice: the sheet of frigid air a breached panel leaves waits on the wall engine", function()
+    K.pending(false, "Wall of Ice: sheet of frigid air after a breach (requests-level6.md)")
 end)
 
 H.test("Wall of Thorns: each creature in the wall makes a Dexterity save; a failure takes 7d8 Piercing", function()
@@ -315,7 +355,7 @@ H.test("Wall of Thorns: the point must be within 120 ft; nothing is spent", func
 end)
 
 H.test("Wall of Thorns: the movement cost of 4 ft per foot and the line-of-sight block wait on the wall engine", function()
-    K.pending(false, "Wall of Thorns: movement cost and sight block (requests-level6.md)")
+    K.pending(false, "Wall of Thorns: 4 ft per foot movement cost (step_cost adds a fixed extra only) and the sight block (sight.lua does not read blocks_sight) (requests-level6.md)")
 end)
 
 H.test("Conjure Fey: the spirit and its bonus-action teleport wait on the summon engine", function()

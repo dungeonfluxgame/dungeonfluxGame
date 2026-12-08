@@ -123,6 +123,35 @@ M.blade_barrier = {
     end,
 }
 
+-- Wall of Ice (p. 172): a flat wall of ten 10-ft panels (a 100-ft line) that blocks movement. Each
+-- creature in its space makes a Dexterity save when the wall appears: 10d6 Cold on a failed save,
+-- half on a success, 2d6 more per slot level above 6. Each panel has AC 12 and 30 Hit Points and is
+-- Immune to Cold, Poison and Psychic damage. Disclosed gaps: the dome and globe forms, pushing a
+-- creature to one side of the wall, Vulnerability to Fire (damage_wall takes no damage type
+-- modifier), and the sheet of frigid air a breached panel leaves (PENDING).
+local ICE_WALL = { shape = "line", size = 100, width = 5, origin = "point" }
+local ICE_SAVE = { ability = "dex", half = true }
+local ICE_PANEL = { hp = 30, ac = 12, squares_per = 2, immune = { "cold", "poison", "psychic" } }
+
+M.wall_of_ice = {
+    target = "area",
+    area = ICE_WALL,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local wall = setmetatable({ area = ICE_WALL, save = ICE_SAVE }, { __index = spell })
+        if #plan.inside > 0 then
+            local dice_count = 10 + 2 * (slot - spell.level)
+            local cold = { { dice = { dice_count, 6 }, type = "cold" } }
+            local rolled = spells.roll_damage(ctx, caster, spell.id, spell, slot, cold, 1)
+            for _, entry in ipairs(plan.inside) do
+                if not entry.view.conditions.dead then
+                    spells.save_against(ctx, caster, entry.view, spell.id, wall, rolled, entry.cover, plan)
+                end
+            end
+        end
+        zones.create(ctx, caster, wall, slot, plan, { blocks = true, panel = ICE_PANEL, affects = "all" })
+    end,
+}
+
 -- Wall of Thorns (p. 173): a straight wall 60 ft long, 5 ft thick (the ringed wall and its movement
 -- cost wait on the wall engine). Each creature in its area makes a Dexterity save when the wall
 -- appears, 7d8 Piercing on a failed save, half on a success. A creature that enters the wall or ends

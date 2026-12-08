@@ -243,16 +243,22 @@ H.test("Gate: a portal to another plane for 1 minute, a creature may come throug
     if K.pending(false, "Gate: portal and planar transport (core hook, requests-level9.md)") then return end
 end)
 
-H.test("Gate: needs a diamond and a point within 60 ft; refused until the portal hook exists", function()
-    if K.pending(false, "Gate: portal and planar transport (core hook, requests-level9.md)") then return end
+H.test("Gate: refused as unsupported until the portal hook exists; nothing is spent", function()
+    K.start({ spells = { "gate" }, foes = { K.foe("a", 9, 1) } })
+    t.eq(select(2, K.cast("gate", { point = { col = 9, row = 1 } })), "unsupported_spell")
+    t.eq(H.view("caster").res.slots[9], 1)
+    t.eq(H.view("caster").res.action, 1)
+end)
+
+H.test("Prismatic Wall: layers and the Blinded aura wait on core hooks; refused, nothing is spent", function()
+    K.start({ spells = { "prismatic_wall" }, foes = { K.foe("a", 9, 1) } })
+    t.eq(select(2, K.cast("prismatic_wall", { point = { col = 9, row = 1 } })), "unsupported_spell")
+    t.eq(H.view("caster").res.slots[9], 1)
+    t.eq(H.view("caster").res.action, 1)
 end)
 
 H.test("Prismatic Wall: a layered wall for 10 minutes; each layer's save", function()
-    if K.pending(false, "Prismatic Wall: wall layers and wall geometry (core hook, requests-level9.md)") then return end
-end)
-
-H.test("Prismatic Wall: 60 ft range; a wall over a creature ends without effect", function()
-    if K.pending(false, "Prismatic Wall: wall layers and wall geometry (core hook, requests-level9.md)") then return end
+    if K.pending(false, "Prismatic Wall: seven layers with their own saves (requests-level9.md)") then return end
 end)
 
 H.test("Time Stop: 1d4 + 1 more turns of the caster alone; casting at a creature ends it and the turns", function()
@@ -287,10 +293,14 @@ H.test("Time Stop: moving over 1,000 ft from the cast point ends it", function()
     t.eq(H.view("caster").conditions.time_stop, nil)
 end)
 
+H.test("Time Stop: a weapon attack on another creature ends it", function()
+    if K.pending(false, "Time Stop: weapon attacks do not call spells.break_time_stop (core attack, requests-level9.md)") then return end
+end)
+
 H.test("True Polymorph: an object into a creature (CR 9 or lower, Friendly, takes its turns after yours)", function()
     if K.pending(false, "True Polymorph: object forms (requests-level9.md)") then return end
 end)
 
 H.test("Wish: the listed effects and their stress (1d10 Necrotic per spell level, Strength 3)", function()
-    if K.pending(false, "Wish: listed effects and stress (R2, Long Rest, requests-level9.md)") then return end
+    if K.pending(false, "Wish: listed effects not implemented; stress needs a Long Rest timer (requests-level9.md)") then return end
 end)

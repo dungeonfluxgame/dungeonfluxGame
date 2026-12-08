@@ -209,8 +209,9 @@ M.wish = {
 }
 
 -- Time Stop (p. 169): 1d4 + 1 turns in a row. It ends at once when one of the caster's actions or effects
--- affects another creature (spells.cast and zone triggers check; weapon attacks call
--- spells.break_time_stop, requests-G.md) or when it moves more than 1,000 ft from the cast point.
+-- affects another creature (spells.cast and zone triggers check) or when it moves more than 1,000 ft
+-- from the cast point (movement calls spells.guardian_entered). Weapon attacks do not end it yet:
+-- the core attack code must call spells.break_time_stop (requests-level9.md item 1).
 M.time_stop = {
     target = "self",
     plan = function() return { targets = {} } end,
