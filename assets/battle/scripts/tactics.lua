@@ -328,8 +328,20 @@ local function score_attack(me, action, world, foes, ctx)
         local multi = (me.stats.attacks_per_action or 1) > 1
         if mastery == "topple" and not target.conditions.prone and (multi or ally_beside) then score = score + 14 end
         if mastery == "vex" and (multi or ally_beside) then score = score + 8 end
-        if mastery == "graze" and (target.stats.ac or 0) >= 16 then score = score + 12 end
-        if mastery == "sap" or mastery == "slow" then score = score + 4 end
+        -- Graze still deals damage on a miss: worth most when the hit chance is half or less.
+        if mastery == "graze" and (target.stats.ac or 0) - (weapon.to_hit or 5) >= 11 then score = score + 14 end
+        if mastery == "sap" then score = score + 4 end
+        if mastery == "slow" then
+            score = score + 4
+            -- Slowing the foe protects a shooter it is chasing.
+            for _, ally in ipairs(world.list) do
+                if ally.side == me.side and ally.id ~= me.id and ally.hp > 0 and distance_ft(ally, target) > SQUARE_FT then
+                    for _, shot in ipairs(ally.stats.attacks or {}) do
+                        if shot.ranged and not shot.melee then score = score + 10 break end
+                    end
+                end
+            end
+        end
         if mastery == "cleave" then
             for _, other in ipairs(foes) do
                 if other.id ~= target.id and standing(other) and distance_ft(other, target) <= SQUARE_FT then
