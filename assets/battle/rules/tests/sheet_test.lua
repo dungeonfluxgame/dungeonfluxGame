@@ -53,7 +53,7 @@ H.test("each party sheet becomes a combatant with the sheet's own numbers", func
         t.eq(s.spellcasting.attack, sheet.spellcasting.attack_bonus, id .. " spell attack")
         t.eq(s.spellcasting.dc, sheet.spellcasting.save_dc, id .. " spell DC")
         t.eq(s.spellcasting.slots_max, { 2 }, id .. " slots")
-        t.eq(built.slots, { 2 })
+        t.eq(built.resources.slots, { 2 })
     end
 end)
 
@@ -78,8 +78,8 @@ H.test("Kaelen: a level 1 Ranger with free Hunter's Marks and Magic Initiate can
     t.eq(casting.not_in_battle, { "detect_poison_and_disease" })
     t.eq(s.sheet_features, { in_battle = { "favored_enemy", "spellcasting", "weapon_mastery" }, not_in_battle = {} })
     local built = rules.combatant_from_sheet(sheets["hero-3"])
-    t.eq(built.uses.favored_enemy, 2)
-    t.eq(built.uses.magic_initiate_versatile, 1)
+    t.eq(built.resources.uses.favored_enemy, { left = 2, max = 2, recharge = "long" })
+    t.eq(built.resources.uses.magic_initiate_versatile, { left = 1, max = 1, recharge = "long" })
 end)
 
 H.test("Wren, Tamsin and Maren: Clerics with their species defenses and feat spells", function()
@@ -132,7 +132,7 @@ H.test("rules.begin takes heroes as sheets: the sheet's id, name, Hit Points, sl
     t.eq(wren.info.player, true)
     t.eq(wren.health, { hp = 10, max = 10, temp = 0 })
     t.eq(wren.res.slots, { 2 })
-    t.eq(wren.res.uses.magic_initiate_background, 1)
+    t.eq(wren.res.uses.magic_initiate_background, { left = 1, max = 1, recharge = "long" })
 end)
 
 H.test("Wren casts Guiding Bolt: +4 to hit, 4d6 Radiant, the next attack on the target has Advantage", function()
@@ -192,7 +192,7 @@ H.test("Sanctuary: an attacker that fails its Wisdom save must pick another targ
     local ok, events = cast("hero-5", { spell = "sanctuary", target = "hero-4", free = true })
     t.ok(ok, tostring(events))
     t.eq(H.view("hero-5").res.bonus_action, 0)
-    t.eq(H.view("hero-5").res.uses.magic_initiate_background, 0)
+    t.eq(H.view("hero-5").res.uses.magic_initiate_background.left, 0)
     H.activate("foe")
     H.rig({ { 5 } })
     ok, events = rules.apply("foe", { kind = "attack", weapon = "scimitar", target = "hero-4" })
@@ -301,7 +301,7 @@ H.test("Kaelen: a free Hunter's Mark adds 1d6 Force to his hits; the mark moves 
     local ok, events = cast("hero-3", { spell = "hunters_mark", target = "ogre", free = true })
     t.ok(ok, tostring(events))
     local kaelen = H.view("hero-3")
-    t.eq({ kaelen.res.bonus_action, kaelen.res.uses.favored_enemy, kaelen.res.slots[1] }, { 0, 1, 2 })
+    t.eq({ kaelen.res.bonus_action, kaelen.res.uses.favored_enemy.left, kaelen.res.slots[1] }, { 0, 1, 2 })
     H.rig({ { 15 }, { 4 }, { 3 } })
     ok, events = rules.apply("hero-3", { kind = "attack", weapon = "longbow", target = "ogre" })
     t.ok(ok, tostring(events))
@@ -352,7 +352,7 @@ H.test("Shillelagh needs a Club or Quarterstaff, which Kaelen doesn't carry", fu
 end)
 
 H.test("the sheet Clerics' turns offer their spells to the tactics", function()
-    start({ hero("hero-6", 1, 1), { id = "ally", col = 2, row = 1 } }, { monster("foe", "bandit", 4, 1) })
+    start({ hero("hero-6", 1, 1), { id = "ally", col = 2, row = 1 } }, { monster("foe", "bandit", 2, 2) })
     H.patch("ally", "health", { hp = 5 })
     local list = rules.legal_actions("hero-6")
     for _, wanted in ipairs({
@@ -366,4 +366,58 @@ H.test("the sheet Clerics' turns offer their spells to the tactics", function()
     }) do
         t.ok(H.find(list, wanted) ~= nil, wanted.spell or wanted.weapon)
     end
+end)
+
+H.test("each party hero takes a full turn: its options, a spell or an attack, then the end of its turn", function()
+    start({ hero("hero-3", 1, 1), hero("hero-4", 1, 2), hero("hero-5", 1, 3), hero("hero-6", 1, 4) },
+        { monster("b1", "bandit", 2, 2), monster("b2", "bandit", 6, 3) }, "hero-3")
+    H.patch("hero-4", "health", { hp = 5 })
+    for _, id in ipairs({ "hero-3", "hero-4", "hero-5", "hero-6" }) do
+        H.activate(id)
+        H.constant(10)
+        local list = rules.legal_actions(id)
+        local cast_option, attack_option = nil, nil
+        for _, option in ipairs(list) do
+            if option.kind == "cast" and not cast_option then cast_option = option end
+            if option.kind == "attack" and not attack_option then attack_option = option end
+        end
+        t.ok(cast_option ~= nil, id .. " is offered a spell")
+        t.ok(attack_option ~= nil or id == "hero-6", id .. " is offered an attack")
+        local ok, reason = rules.apply(id, cast_option)
+        t.ok(ok, id .. " casts " .. cast_option.spell .. ": " .. tostring(reason))
+        t.ok(#rules.legal_actions(id) > 0, id .. " still has options")
+        ok, reason = rules.end_turn(id)
+        t.ok(ok, id .. " ends its turn: " .. tostring(reason))
+        H.restore()
+    end
+end)
+
+H.test("each party hero takes full turns through the live turn loop (turns.tick) with no error or refusal", function()
+    local turns = require("turns")
+    local logged = {}
+    local real_log = host.log
+    host.log = function(name, fields)
+        logged[#logged + 1] = { name = name, fields = fields }
+        return real_log(name, fields)
+    end
+    local ok, err = pcall(function()
+        turns.start({ heroes = { hero("hero-3", 2, 2), hero("hero-4", 2, 3), hero("hero-5", 2, 4), hero("hero-6", 2, 5) },
+            monsters = { monster("b1", "bandit", 8, 3), monster("b2", "bandit", 9, 4), monster("o1", "ogre", 12, 4) } })
+        for _ = 1, 600 do
+            if turns.tick() == "ended" then break end
+            if state.turn().round > 3 then break end
+        end
+    end)
+    host.log = real_log
+    t.ok(ok, tostring(err))
+    local ended, refused = {}, {}
+    for _, entry in ipairs(logged) do
+        -- The turn loop logs turn_end { id, why }; the rules' own turn_end event has no id.
+        if entry.name == "turn_end" and entry.fields.why then ended[entry.fields.id] = true end
+        if entry.name == "action_refused" then
+            refused[#refused + 1] = entry.fields.id .. " " .. entry.fields.kind .. " " .. entry.fields.reason
+        end
+    end
+    for _, id in ipairs({ "hero-3", "hero-4", "hero-5", "hero-6" }) do t.ok(ended[id], id .. " ended a turn") end
+    t.eq(refused, {})
 end)

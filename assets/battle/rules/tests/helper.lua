@@ -130,6 +130,25 @@ function H.drop(id, name)
     state.put(view, "conditions")
 end
 
+-- Give a combatant feature `name` (Stats.features[name] = params, or true) after the battle began:
+-- its `build` runs and its limited uses start full, as if the combatant had been built with it.
+function H.feature(id, name, params)
+    local features = require("rules.features")
+    local def = assert(features.get(name), "feature " .. name .. " is not defined")
+    local view = H.view(id)
+    view.stats.features[name] = params or true
+    if def.build then def.build(view.stats, view.stats.features[name]) end
+    state.put(view, "stats")
+    if def.uses then
+        local spec = def.uses(view.stats, view.stats.features[name])
+        if spec then
+            view.res.uses = view.res.uses or {}
+            view.res.uses[name] = features.use_record(spec.max, spec.recharge)
+            state.put(view, "res")
+        end
+    end
+end
+
 -- Put a combatant on a square.
 function H.place(id, col, row) H.patch(id, "pos", { col = col, row = row }) end
 

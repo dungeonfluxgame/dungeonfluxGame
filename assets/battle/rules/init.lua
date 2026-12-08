@@ -37,11 +37,11 @@ local function check_square(entry, label)
 end
 
 local function spawn(entry, side)
-    local combatant_stats, hp, kind, level, uses, slots
+    local combatant_stats, hp, kind, level, start
     if side == "heroes" and entry.sheet then
         local built, reason = sheet.combatant(entry.sheet)
         assert(built, "hero " .. entry.id .. ": " .. tostring(reason))
-        combatant_stats, hp, uses, slots = built.stats, built.hp, built.uses, built.slots
+        combatant_stats, hp, start = built.stats, built.hp, built.resources
         kind, level = combatant_stats.class, combatant_stats.level
     elseif side == "heroes" then
         local class = entry.class or "fighter"
@@ -50,13 +50,13 @@ local function spawn(entry, side)
         combatant_stats, build, class_data = stats.hero(class, build_id, entry.level or 1)
         hp = build.hp[combatant_stats.level]
         kind, level = class, combatant_stats.level
-        uses, slots = stats.starting_uses(combatant_stats, build, class_data, nil)
+        start = stats.starting_resources(combatant_stats, build, class_data, nil)
     else
         assert(monsters[entry.kind], "unknown monster kind " .. tostring(entry.kind))
         combatant_stats = stats.monster(entry.kind)
         hp = monsters[entry.kind].hp
         kind = entry.kind
-        uses, slots = stats.starting_uses(combatant_stats, nil, nil, monsters[entry.kind])
+        start = stats.starting_resources(combatant_stats, nil, nil, monsters[entry.kind])
     end
     local entity = ecs.spawn()
     ecs.set(entity, "Combatant", { id = entry.id, name = entry.name or combatant_stats.name or entry.id, side = side,
@@ -67,7 +67,8 @@ local function spawn(entry, side)
     ecs.set(entity, "DeathSaves", { successes = 0, failures = 0, stable = false })
     ecs.set(entity, "Conditions", {})
     ecs.set(entity, "Resources", { action = 1, bonus_action = 1, reaction = 1, movement_ft = combatant_stats.speed,
-        turn_count = 0, turn = {}, uses = uses, slots = slots })
+        turn_count = 0, turn = {}, uses = start.uses, slots = start.slots, ammunition = start.ammunition,
+        thrown = start.thrown })
     return entity
 end
 
@@ -111,6 +112,7 @@ function M.begin(encounter)
     state.set_turn({ round = 1, order = order, index = 1, active = order[1], initiative = by_id })
     ecs.set_resource("battle.state", { phase = "running" })
     state.emit(ctx, "round_start", { round = 1 })
+    turn.round_start(ctx)
     turn.begin(ctx, order[1])
     if state.get(ctx, order[1]).conditions.dead then turn.advance(ctx, order[1]) end
     return true, ctx.events

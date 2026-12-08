@@ -11,6 +11,7 @@ local damage = require("rules.damage")
 local death = require("rules.death")
 local movement = require("rules.movement")
 local saves = require("rules.saves")
+local features = require("rules.features")
 
 local M = {}
 
@@ -50,6 +51,8 @@ function M.begin(ctx, id)
     conditions.expire(ctx, "turn_start", id, view.res.turn_count)
     concentration.sweep(ctx)
     regenerate(ctx, view)
+    features.recharge(ctx, view)
+    features.run_turn("turn_start", ctx, view)
     movement.sync(view)
     if death.dying(view) then death.death_save(ctx, view) end
     -- Command (p. 116): the word may end this turn at once. Returns true when it does.
@@ -91,11 +94,19 @@ function M.finish(ctx, id)
     if not view.conditions.dead then
         end_of_turn_saves(ctx, view)
         require("rules.spells").guardian_turn_end(ctx, view)
+        features.run_turn("turn_end", ctx, view)
     end
     conditions.expire(ctx, "turn_end", id, view.res.turn_count or 0)
     concentration.sweep(ctx)
     movement.clear_free_move(view)
     state.emit(ctx, "turn_end", { who = id, turn_count = view.res.turn_count })
+end
+
+-- Hook round_start for every living combatant's features.
+function M.round_start(ctx)
+    for _, view in ipairs(state.all(ctx)) do
+        if not view.conditions.dead then features.run_turn("round_start", ctx, view) end
+    end
 end
 
 -- End `id`'s turn and start the next combatant's. Dead combatants' turns pass at once (their
@@ -109,7 +120,9 @@ function M.advance(ctx, id)
         if turn.index > #turn.order then
             turn.index = 1
             turn.round = turn.round + 1
+            state.set_turn(turn)
             state.emit(ctx, "round_start", { round = turn.round })
+            M.round_start(ctx)
         end
         turn.active = turn.order[turn.index]
         state.set_turn(turn)

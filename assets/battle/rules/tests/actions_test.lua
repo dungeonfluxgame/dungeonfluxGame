@@ -133,7 +133,7 @@ H.test("legal attack actions carry what the tactics read", function()
     t.eq(option.advantage, false)
     t.eq(option.disadvantage, false)
     local kinds = {}
-    for _, action in ipairs(rules.legal_actions("hero")) do kinds[action.kind] = true end
+    for _, action in ipairs(rules.legal_actions("hero")) do kinds[action.feature or action.kind] = true end
     for _, kind in ipairs({ "attack", "move", "dash", "disengage", "dodge", "help", "ready", "grapple", "shove",
         "action_surge", "end_turn" }) do
         t.ok(kinds[kind], kind .. " offered")

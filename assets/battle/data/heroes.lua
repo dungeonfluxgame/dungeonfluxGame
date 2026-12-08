@@ -42,21 +42,11 @@ M.species_ids = {
     Halfling = "halfling", Human = "human", Orc = "orc", Tiefling = "tiefling",
 }
 
--- Class features a sheet names (keys of `class_features`) that change a fight, and the Stats
--- feature each sets. Features not listed here change nothing the battle rules model (Divine
--- Order and Spellcasting are read from the sheet's own numbers; Favored Enemy is the sheet's
--- free Hunter's Mark casts).
-M.sheet_features = {
-    action_surge = { action_surge = true },        -- Fighter p. 48
-    extra_attack = { attacks_per_action = 2 },     -- Fighter p. 48 and others
-    second_wind = { second_wind = true },          -- Fighter p. 47
-    tactical_shift = { tactical_shift = true },    -- Fighter p. 48
-    remarkable_athlete = { remarkable_athlete = true }, -- Champion p. 49
-    disciple_of_life = { disciple_of_life = true }, -- Life Domain p. 40
-    potent_cantrip = { potent_cantrip = true },    -- Evoker p. 80
-}
-
--- Sheet features the rules read elsewhere, so they are in play without a Stats flag.
+-- Sheet features (keys of `class_features`) the core reads from the sheet's own numbers, so they
+-- are in play without a feature module: Spellcasting (spell attack, DC, slots, spells), Weapon
+-- Mastery (`weapon_masteries`), Favored Enemy (its free Hunter's Mark casts are the sheet's
+-- `free_use`) and Divine Order (its armor or cantrip is on the sheet). Other features need a
+-- definition in rules/features/.
 M.sheet_features_read = { spellcasting = true, favored_enemy = true, weapon_mastery = true, divine_order = true }
 
 M.classes = {

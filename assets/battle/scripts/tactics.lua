@@ -156,6 +156,12 @@ local function is_ranged(action, weapon)
     return range ~= nil and range ~= "melee" and range ~= 5
 end
 
+local function util_contains(list, value)
+    if type(list) ~= "table" then return false end
+    for _, v in ipairs(list) do if v == value then return true end end
+    return false
+end
+
 local function spell_of(action)
     if action.kind ~= "cast" then return nil end
     return (tostring(action.spell):gsub("-", "_"))
@@ -177,18 +183,44 @@ local HEAL_SPELLS = { healing_word = true, cure_wounds = true }
 
 --- The creature a cast aims at (first of `targets` for darts and rays).
 local function cast_target(action)
-    return action.target or (action.targets and action.targets[1])
+    local target = action.target or (action.targets and action.targets[1])
+    if target == nil then
+        local foes = (action.affects or action).foes
+        target = foes and foes[1]
+    end
+    return target
 end
 
---- A damaging spell that does not catch an ally in its area.
+--- The foes and allies an area offer would catch, as id lists (rules gives them with each
+--- candidate origin). nil for a single-target spell.
+local function area_lists(action)
+    local affects = action.affects or action
+    local foes, allies = affects.foes, affects.allies
+    if foes == nil and allies == nil then return nil end
+    return foes or {}, allies or {}
+end
+
+local function careful_or_sculpt(me)
+    local f = me.stats.features or {}
+    return f.sculpt_spells or f.careful_spell
+end
+
+--- A damaging spell worth casting: it hits a foe and, unless Sculpt Spells or Careful Spell
+--- takes them out, no ally.
 local function damaging_cast(action, world, me)
     if action.kind ~= "cast" or not action.damage then return false end
+    local foes, allies = area_lists(action)
+    if foes then
+        if #foes == 0 then return false end
+        if #allies > 0 and not careful_or_sculpt(me) then return false end
+        return true
+    end
     local target = world.by_id[cast_target(action)]
     if not target or target.side == me.side then return false end
     if action.point or action.toward then
         for _, ally in ipairs(world.list) do
             if ally.side == me.side and ally.hp > 0 and ally.id ~= me.id and distance_ft(ally, target) <= 20 then
-                return false
+                return careful_or_sculpt(me) and true or false
             end
         end
     end
@@ -229,6 +261,38 @@ local function score_attack(me, action, world, foes, ctx)
     score = score + expected
     if attacks > 1 then score = score + 15 end
 
+    -- An area catches every listed foe: more foe hit points caught, a better origin.
+    local area_foes = area_lists(action)
+    if area_foes then
+        local caught = 0
+        for _, id in ipairs(area_foes) do
+            local foe = world.by_id[id]
+            if foe then caught = caught + math.min(foe.hp, damage) end
+        end
+        score = score + caught + 10 * (#area_foes - 1)
+    end
+    -- Cover on the target costs accuracy: prefer one in the open.
+    if action.cover == "half" then score = score - 6 elseif action.cover == "three_quarters" then score = score - 15 end
+
+    -- An ally beside the target: Pack Tactics for wolves, Sneak Attack for rogues, flanking in general.
+    local ally_beside = false
+    for _, ally in ipairs(world.list) do
+        if ally.side == me.side and ally.id ~= me.id and ally.hp > 0 and distance_ft(ally, target) <= SQUARE_FT then
+            ally_beside = true
+        end
+    end
+    local features = me.stats.features or {}
+    local traits = me.stats.traits or {}
+    if ally_beside and (features.sneak_attack or traits.pack_tactics or util_contains(traits, "pack_tactics")) then
+        score = score + 20
+    end
+    -- Repelling Blast: push a foe off a ledge (the square beyond it has no floor).
+    if (action.spell == "eldritch_blast" or action.spell == "eldritch-blast") and host and host.grid and host.grid.height then
+        local dc, dr = target.col - me.col, target.row - me.row
+        local sc, sr = (dc > 0 and 1) or (dc < 0 and -1) or 0, (dr > 0 and 1) or (dr < 0 and -1) or 0
+        if host.grid.height(target.col + sc, target.row + sr) == nil then score = score + 60 end
+    end
+
     if action.advantage then score = score + 10 end
     if action.disadvantage then score = score - 15 end
     if action.kind == "cast" then
@@ -259,7 +323,7 @@ end
 
 local function has(actions, kind)
     for _, action in ipairs(actions) do
-        if action.kind == kind then return action end
+        if action.kind == kind or (action.kind == "feature" and action.feature == kind) then return action end
     end
     return nil
 end
@@ -364,7 +428,15 @@ function M.choose(id, actions, world, ctx)
     end
     if decline then
         local foes = opposing(me, world)
-        local best = best_by_score(reaction_attacks, function(a) return score_attack(me, a, world, foes, ctx) end)
+        local styles = require("styles")
+        local best, best_score = best_by_score(reaction_attacks, function(a) return score_attack(me, a, world, foes, ctx) end)
+        -- A protective reaction (Shield, Counterspell, Uncanny Dodge ...) beats an attack when its style says so.
+        for _, action in ipairs(actions) do
+            if action.reaction and action.kind ~= "decline" and action ~= best then
+                local score = styles.react_score({ me = me, world = world, foes = foes, offer = action, ctx = ctx })
+                if score > 0 and (best == nil or score >= 80) then best, best_score = action, score end
+            end
+        end
         return best or decline
     end
 
@@ -509,6 +581,31 @@ function M.choose(id, actions, world, ctx)
         end
     end
 
+    -- Class and monster features (Rage, Cunning Action, Flurry, Smite, Spirit Guardians ...).
+    do
+        local styles = require("styles")
+        local allies = {}
+        for _, other in ipairs(world.list) do
+            if other.side == me.side and other.id ~= me.id and other.hp > 0 then allies[#allies + 1] = other end
+        end
+        local count = 0
+        for _, foe in ipairs(live_foes) do if distance_ft(me, foe) <= SQUARE_FT then count = count + 1 end end
+        local base = {
+            me = me, world = world, foes = live_foes, allies = allies, ctx = ctx, adjacent = count,
+            nearest = nearest_standing(me, me, live_foes), hp_frac = me.hp / math.max(me.max, 1), hurt = hurt,
+            surrounded = count >= 2,
+        }
+        local pick, pick_score
+        for _, action in ipairs(actions) do
+            if action.kind == "feature" and not (ctx.used and ctx.used[action.feature .. ":" .. tostring(action.option)]) then
+                base.offer = action
+                local score = styles.score(base)
+                if score >= 50 and (pick == nil or score > pick_score) then pick, pick_score = action, score end
+            end
+        end
+        if pick then return pick end
+    end
+
     -- A caster leaves a foe's reach only with Disengage (a bonus one, or the action when badly
     -- hurt), never by a plain step that gives an opportunity attack.
     if adjacent and me.stats.spellcasting and #moves > 0 and not ctx.left_reach and not ctx.attacked then
@@ -529,6 +626,13 @@ function M.choose(id, actions, world, ctx)
             end
             if retreat then return retreat end
         end
+    end
+
+    -- Positioning: cover when hurt against ranged foes, a clear line of fire for a ranged attacker,
+    -- and never in a line with allies in front of a foe caster's Lightning Bolt.
+    if not adjacent and #moves > 0 and not ctx.moved and not ctx.left_reach and #live_foes > 0 then
+        local pick = M.reposition(me, moves, world, live_foes, hurt, #attacks > 0)
+        if pick then return pick end
     end
 
     -- Attack: the best-scored legal attack.
@@ -592,6 +696,91 @@ function M.choose(id, actions, world, ctx)
     if #live_foes == 0 then return idle("no standing foe") end
     if #moves == 0 then return idle("no move is possible (speed 0, boxed in or no movement left)") end
     return idle("nothing useful left")
+end
+
+local COVER_RANK = { none = 0, half = 1, three_quarters = 2, total = 3 }
+
+local function cover_rank(from, to)
+    if not (host and host.grid and host.grid.cover) then return 0 end
+    return COVER_RANK[host.grid.cover(from.col, from.row, to.col, to.row)] or 0
+end
+
+local function is_ranged_foe(foe)
+    if foe.stats.spellcasting then return true end
+    for _, attack in ipairs(foe.stats.attacks or {}) do
+        if attack.ranged and not attack.melee then return true end
+    end
+    return false
+end
+
+--- How many allies stand on the line between a foe caster and `square` (a Lightning Bolt hits all).
+local function line_exposure(square, me, world, foes)
+    local hits = 0
+    for _, foe in ipairs(foes) do
+        if foe.stats.spellcasting then
+            local dc, dr = square.col - foe.col, square.row - foe.row
+            if dc == 0 or dr == 0 or math.abs(dc) == math.abs(dr) then
+                local steps = math.max(math.abs(dc), math.abs(dr))
+                local sc, sr = (dc > 0 and 1) or (dc < 0 and -1) or 0, (dr > 0 and 1) or (dr < 0 and -1) or 0
+                for _, ally in ipairs(world.list) do
+                    if ally.side == me.side and ally.id ~= me.id and ally.hp > 0 then
+                        for step = 1, steps - 1 do
+                            if ally.col == foe.col + sc * step and ally.row == foe.row + sr * step then
+                                hits = hits + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return hits
+end
+
+--- A better square to stand on from `moves`, or nil. Lower score is better:
+---   hurt: cover from ranged foes (a wall or an ally between); a healthy ranged attacker: no cover
+---   on the nearest foe and a clear line; everyone: out of a foe caster's Lightning Bolt line.
+function M.reposition(me, moves, world, foes, hurt, has_attack)
+    local ranged_foes = {}
+    for _, foe in ipairs(foes) do if is_ranged_foe(foe) then ranged_foes[#ranged_foes + 1] = foe end end
+    local shooter = me.stats.spellcasting ~= nil
+    for _, attack in ipairs(me.stats.attacks or {}) do
+        if attack.ranged and not attack.melee then shooter = true end
+    end
+    local function score(square)
+        local total = 0
+        if hurt then
+            for _, foe in ipairs(ranged_foes) do total = total - 10 * cover_rank(foe, square) end
+        elseif shooter and has_attack then
+            local near, near_d
+            for _, foe in ipairs(foes) do
+                local d = distance_ft(square, foe)
+                if near == nil or d < near_d then near, near_d = foe, d end
+            end
+            if near then
+                local rank = cover_rank(square, near)
+                total = total + (rank >= 3 and 100 or 8 * rank)
+            end
+        end
+        total = total + 15 * line_exposure(square, me, world, foes)
+        for _, foe in ipairs(foes) do
+            if distance_ft(square, foe) <= SQUARE_FT then total = total + 100 end
+        end
+        return total
+    end
+    local current = score(me)
+    local best, best_score
+    for _, m in ipairs(moves) do
+        local e = path_end(m)
+        if e then
+            local s = score(e)
+            if best == nil or s < best_score or (s == best_score and #(m.path or {}) < #(best.path or {})) then
+                best, best_score = m, s
+            end
+        end
+    end
+    if best and best_score <= current - 4 then return best end
+    return nil
 end
 
 --- Whether `id` stands beside a living foe in `world`.

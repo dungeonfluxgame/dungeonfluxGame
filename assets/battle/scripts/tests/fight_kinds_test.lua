@@ -50,7 +50,7 @@ local function spend_uses(id, name)
     for _, entity in ipairs(ecs.query({ "Combatant" })) do
         if ecs.get(entity, "Combatant").id == id then
             local res = ecs.get(entity, "Resources")
-            res.uses[name] = 0
+            res.uses[name].left = 0
             ecs.set(entity, "Resources", res)
         end
     end

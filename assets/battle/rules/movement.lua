@@ -59,7 +59,8 @@ end
 -- Incapacitated alone doesn't stop movement (p. 183); the conditions with Speed 0 do.
 function M.speed(view)
     if conditions.speed_zero(view) or view.conditions.dead then return 0 end
-    local speed = view.stats.speed - 5 * conditions.exhaustion(view)
+    local speed = require("rules.features").speed(view, view.stats.speed)
+    speed = speed - 5 * conditions.exhaustion(view)
     if view.conditions.slowed then speed = speed - 10 end
     if view.conditions.chilled then speed = speed - 10 end
     return math.max(0, speed)

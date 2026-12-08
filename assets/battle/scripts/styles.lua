@@ -1,0 +1,140 @@
+-- Play styles: how each class feature, subclass feature and monster trait is best used.
+-- A style is a score function over one `kind = "feature"` offer from `rules.legal_actions`
+-- (or one reaction offer). A positive score means "take this now"; the highest wins and beats
+-- a plain attack when it scores 50 or more. Styles read the offer and the world only; they
+-- never compute a rules outcome. Keyed by `offer.feature`, or `feature:option` when the offer
+-- carries an `option` (Cunning Action's hide, Step of the Wind's dash, ...).
+--
+-- `c` (the context every style gets):
+--   me, world, foes (standing opponents), allies (standing, not me), offer, ctx (turn flags),
+--   adjacent (foes within 5 ft), nearest (feet to the nearest foe), hp_frac, hurt, surrounded.
+
+local M = {}
+
+local function foes_within(c, feet)
+    local n = 0
+    for _, foe in ipairs(c.foes) do
+        local d = math.max(math.abs(foe.col - c.me.col), math.abs(foe.row - c.me.row)) * 5
+        if d <= feet then n = n + 1 end
+    end
+    return n
+end
+
+local function caster(unit) return unit.stats and unit.stats.spellcasting ~= nil end
+
+local function target_of(c) return c.offer.target and c.world.by_id[c.offer.target] end
+
+local function lowest_ally(c, fraction)
+    local best
+    for _, ally in ipairs(c.world.list) do
+        if ally.side == c.me.side and ally.hp > 0 and ally.hp <= ally.max * fraction then
+            if best == nil or ally.hp / ally.max < best.hp / best.max then best = ally end
+        end
+    end
+    return best
+end
+
+local STYLES = {}
+M.STYLES = STYLES
+
+-- Barbarian: rage as the fight starts, Reckless Attack while healthy, never when nearly dead.
+STYLES.rage = function(c) return foes_within(c, 40) > 0 and 100 or 0 end
+STYLES.reckless_attack = function(c) return (c.hp_frac > 0.4 and c.adjacent > 0) and 60 or 0 end
+
+-- Rogue: hide with Cunning Action, then Sneak Attack from hiding; disengage or dash with it too.
+STYLES["cunning_action:hide"] = function(c)
+    return (not c.ctx.hid and c.adjacent == 0 and c.nearest and c.nearest <= 60) and 60 or 0
+end
+STYLES["cunning_action:disengage"] = function(c) return (c.adjacent > 0 and c.hurt) and 70 or 0 end
+STYLES["cunning_action:dash"] = function(c) return (c.nearest and c.nearest > 40) and 55 or 0 end
+
+-- Monk: Flurry after the Attack action, Stunning Strike on a caster or a big foe, Patient
+-- Defense when surrounded, Step of the Wind to leave or to close.
+STYLES.flurry_of_blows = function(c) return (c.ctx.attacked and c.adjacent > 0) and 80 or 0 end
+STYLES.stunning_strike = function(c)
+    local t = target_of(c)
+    if not t then return 0 end
+    return (caster(t) or t.max >= 30) and 75 or 0
+end
+STYLES.patient_defense = function(c) return c.surrounded and 90 or 0 end
+STYLES.step_of_the_wind = function(c) return (c.adjacent > 0 and c.hurt) and 60 or 0 end
+
+-- Paladin: Smite after a critical hit or on a fresh big foe; Lay on Hands on the weakest ally.
+STYLES.divine_smite = function(c)
+    local t = target_of(c)
+    if c.ctx.last_critical then return 95 end
+    return (t and t.hp >= t.max * 0.5 and c.ctx.attacked) and 55 or 0
+end
+STYLES.lay_on_hands = function(c)
+    local t = target_of(c)
+    if t and t.hp == 0 then return 100 end
+    return (t and t.hp <= t.max * 0.3) and 85 or 0
+end
+
+-- Ranger and Warlock: the mark or curse goes up first, on the foe about to be fought.
+STYLES.hunters_mark = function(c) return (not c.ctx.marked) and 70 or 0 end
+STYLES.hex = STYLES.hunters_mark
+
+-- Cleric: Spirit Guardians once two or more foes are close; Turn Undead when undead are near.
+STYLES.spirit_guardians = function(c) return foes_within(c, 15) >= 2 and 90 or 0 end
+STYLES.turn_undead = function(c)
+    local n = 0
+    for _, foe in ipairs(c.foes) do
+        if foe.stats and foe.stats.creature_type == "undead" then n = n + 1 end
+    end
+    return n >= 2 and 65 or 0
+end
+
+-- Druid: Wild Shape when hurt (a second pool of hit points).
+STYLES.wild_shape = function(c) return (c.hp_frac <= 0.5 and not c.me.wild_shaped) and 80 or 0 end
+
+-- Bard: Bardic Inspiration on an ally who is about to fight; Cutting Words is a reaction.
+STYLES.bardic_inspiration = function(c)
+    local t = target_of(c)
+    return (t and t.id ~= c.me.id and not c.ctx.inspired) and 55 or 0
+end
+
+-- Sorcerer: Quickened Spell frees the action for a second spell; Wizard: Arcane Recovery late.
+STYLES.quickened_spell = function(c) return (c.offer.bonus_action ~= false and c.nearest) and 60 or 0 end
+
+-- Fighter extras the core already offers (kept here so one table lists every style).
+STYLES.indomitable = function() return 0 end
+
+-- Monsters: breath weapons when recharged, and when two or more creatures stand in it.
+STYLES.breath_weapon = function(c)
+    return foes_within(c, 60) >= 2 and 100 or (foes_within(c, 60) >= 1 and 70 or 0)
+end
+STYLES.frightful_presence = function(c) return (not c.ctx.frightened) and foes_within(c, 120) >= 2 and 85 or 0 end
+
+--- Score for one offer: 0 when no style knows it.
+function M.score(c)
+    local offer = c.offer
+    local key = offer.feature
+    if key == nil then return 0 end
+    local style = (offer.option and STYLES[key .. ":" .. offer.option]) or STYLES[key]
+    return style and style(c) or 0
+end
+
+-- Reactions: accept when the feature protects its owner or an ally from a real loss.
+local REACTIONS = {
+    shield = function(c) return c.me.hp > 0 and 80 or 0 end,
+    counterspell = function(c) return 90 end,
+    uncanny_dodge = function(c) return 85 end,
+    cutting_words = function(c) return 70 end,
+    deflect_attacks = function(c) return 85 end,
+    hellish_rebuke = function(c) return 60 end,
+    sentinel = function(c) return 60 end,
+    parry = function(c) return 70 end,
+}
+M.REACTIONS = REACTIONS
+
+--- Score a reaction offer; reactions listed above are taken, others declined.
+function M.react_score(c)
+    local key = c.offer.feature or c.offer.spell
+    if key == nil then return 0 end
+    key = tostring(key):gsub("-", "_")
+    local style = REACTIONS[key]
+    return style and style(c) or 0
+end
+
+return M

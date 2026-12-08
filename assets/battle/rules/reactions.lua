@@ -46,6 +46,9 @@ function M.opportunity_offers(ctx, mover, square)
             end
         end
     end
+    -- Hook reaction_offers: features offer reactions to a creature about to step (Sentinel ...).
+    require("rules.features").reaction_offers(ctx, { kind = "leaving_square", mover = mover,
+        from = { col = mover.pos.col, row = mover.pos.row }, to = { col = square.col, row = square.row } }, offers)
     return offers
 end
 
@@ -77,7 +80,10 @@ function M.choices(ctx, id)
     local offer = pending.offers[1]
     local reactor = state.get(ctx, id)
     local out = {}
-    for _, attack_id in ipairs(offer.attacks) do
+    if offer.kind == "feature" then
+        out[#out + 1] = { kind = "feature", feature = offer.feature, target = offer.target, reaction = true }
+    end
+    for _, attack_id in ipairs(offer.attacks or {}) do
         local entry = require("rules.stats").attack(reactor.stats, attack_id)
         out[#out + 1] = { kind = offer.kind, attack = attack_id, weapon = attack_id, target = offer.target,
             mode = "melee", damage_type = entry.damage_type, damage = entry.damage_avg, ranged = false,
@@ -96,7 +102,15 @@ function M.respond(ctx, reactor, action)
     local offer = pending.offers[1]
     if offer.reactor ~= reactor.id then return false, "not_your_reaction" end
     local mover = state.get(ctx, offer.target)
-    if action.kind ~= "decline" then
+    if action.kind == "feature" then
+        -- A feature's reaction (rules/features/HOOKS.md): its apply gets the offer as `action.offer`.
+        if offer.kind ~= "feature" or action.feature ~= offer.feature then return false, "wrong_reaction" end
+        local answer = {}
+        for key, value in pairs(action) do answer[key] = value end
+        answer.offer = offer
+        local ok, reason = require("rules.features").apply(ctx, reactor, answer)
+        if not ok then return false, reason end
+    elseif action.kind ~= "decline" then
         if action.kind ~= offer.kind then return false, "wrong_reaction" end
         local attack_id = action.attack or action.weapon
         if not util.contains(offer.attacks, attack_id) then return false, "attack_not_offered" end
