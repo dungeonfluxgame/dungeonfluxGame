@@ -230,7 +230,7 @@ end
 ---------------------------------------------------------------- control actions
 
 -- What a condition on a foe is worth (frightened and charmed foes cannot or will not attack us).
-local CONDITION_VALUE = { frightened = 45, charmed = 45, paralyzed = 70, stunned = 70, restrained = 40,
+local CONDITION_VALUE = { frightened = 45, charmed = 45, paralyzed = 70, stunned = 70, restrained = 40, grappled = 35,
     incapacitated = 60, blinded = 30, poisoned = 15, prone = 10 }
 -- Stat-block actions whose condition is not a rider in the data (Scare frightens).
 local ACTION_CONDITION = { scare = "frightened" }
@@ -330,6 +330,14 @@ local function score_attack(me, action, world, foes, ctx)
         if mastery == "vex" and (multi or ally_beside) then score = score + 8 end
         if mastery == "graze" and (target.stats.ac or 0) >= 16 then score = score + 12 end
         if mastery == "sap" or mastery == "slow" then score = score + 4 end
+        if mastery == "cleave" then
+            for _, other in ipairs(foes) do
+                if other.id ~= target.id and standing(other) and distance_ft(other, target) <= SQUARE_FT then
+                    score = score + 12
+                    break
+                end
+            end
+        end
         if mastery == "push" and host and host.grid and host.grid.height then
             local dc, dr = target.col - me.col, target.row - me.row
             local sc, sr = (dc > 0 and 1) or (dc < 0 and -1) or 0, (dr > 0 and 1) or (dr < 0 and -1) or 0
@@ -338,6 +346,11 @@ local function score_attack(me, action, world, foes, ctx)
                 action.push = true -- Push mastery: shove the foe 10 ft, off the ledge
             end
         end
+    end
+    -- A condition the attack puts on a hit (a grapple, a paralysing claw) is worth half its value.
+    for _, rider in ipairs(weapon.riders or {}) do
+        local worth = rider.kind == "condition" and CONDITION_VALUE[rider.condition]
+        if worth and not target.conditions[rider.condition] then score = score + worth / 2 end
     end
     -- Repelling Blast: push a foe off a ledge (the square beyond it has no floor).
     if (action.spell == "eldritch_blast" or action.spell == "eldritch-blast") and host and host.grid and host.grid.height then

@@ -103,6 +103,28 @@ function T.seeded_pirate_uses_panache_on_the_strongest_melee_hero()
     t.eq(pick.target, "h1")
 end
 
+function T.seeded_constrictor_snake_constricts_a_hero_it_has_not_grappled()
+    K.start{ class = "fighter", level = 5, id = "h1", col = 4, row = 4, monsters = { { id = "m", kind = "giant_constrictor_snake", col = 5, row = 4 } } }
+    RH.activate("m")
+    RH.constant(15)
+    local pick = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
+    RH.restore()
+    t.eq(pick.attack, "constrict")
+end
+
+function T.seeded_constrictor_snake_keeps_squeezing_a_hero_it_already_holds()
+    K.start{ class = "fighter", level = 5, id = "h1", col = 4, row = 4, monsters = { { id = "m", kind = "giant_constrictor_snake", col = 5, row = 4 } } }
+    RH.give("h1", "grappled", { source = "m" })
+    RH.activate("m")
+    local pick = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
+    RH.restore()
+    t.eq(pick.attack, "constrict") -- the bigger damage, with no grapple bonus left to chase
+end
+
+function T.scenario_ghoul_claw_paralysis()
+    print("PENDING ghoul scenario: the claw's Paralyzed save rider is not in data/monsters/cr_1.lua (requests-cr_1.md)")
+end
+
 function T.scenario_dragon_legendary_actions()
     print("PENDING dragon scenario: the core offers no legendary actions yet")
 end
