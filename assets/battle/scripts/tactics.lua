@@ -208,7 +208,7 @@ end
 --- A damaging spell worth casting: it hits a foe and, unless Sculpt Spells or Careful Spell
 --- takes them out, no ally.
 local function damaging_cast(action, world, me)
-    if action.kind ~= "cast" or not action.damage then return false end
+    if (action.kind ~= "cast" and action.kind ~= "monster_action") or not action.damage then return false end
     local foes, allies = area_lists(action)
     if foes then
         if #foes == 0 then return false end
@@ -310,6 +310,8 @@ local function score_attack(me, action, world, foes, ctx)
         if host.grid.height(target.col + sc, target.row + sr) == nil then score = score + 60 end
     end
 
+    -- A recharging or limited stat-block action that is ready is worth using over a plain attack.
+    if action.kind == "monster_action" then score = score + 25 end
     if action.advantage then score = score + 10 end
     if action.disadvantage then score = score - 15 end
     if action.kind == "cast" then
@@ -362,6 +364,7 @@ end
 
 local function is_attack(action)
     return action.kind == "attack" or action.kind == "multiattack" or action.kind == "cast"
+        or action.kind == "monster_action"
 end
 
 local function best_by_score(list, scorer)
@@ -557,7 +560,7 @@ function M.choose(id, actions, world, ctx)
     local can_move = #by_kind(actions, "move") > 0
     local dash_offered = has(actions, "dash") ~= nil
     for _, action in ipairs(actions) do
-        if action.kind == "cast" and not damaging_cast(action, world, me) then
+        if (action.kind == "cast" or action.kind == "monster_action") and not damaging_cast(action, world, me) then
             -- a heal, buff or area spell that would hit an ally is not an attack
         elseif is_attack(action) then
             -- A melee weapon thrown is a last resort: close in instead while there is movement.

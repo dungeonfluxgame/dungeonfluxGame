@@ -2,6 +2,9 @@
 -- fights that turn on when the features land in rules.features (PENDING until then).
 local tactics = require("tactics")
 local H = require("tests.style_helper")
+local K = require("rules.tests.classes.kit")
+local RH = require("rules.tests.helper")
+t.grid{ cols = 14, rows = 9 }
 local T = {}
 
 function T.pack_tactics_wolf_picks_the_flanked_target()
@@ -35,8 +38,39 @@ function T.ranged_kiter_steps_away_with_a_bonus_disengage()
     t.eq(tactics.choose("a", actions, H.world(archer, foe), {}).kind, "disengage")
 end
 
-function T.scenario_dragon_legendary_actions_and_breath_recharge()
-    print("PENDING dragon scenario: data.monsters carries `legendary` blocks but the core offers no legendary actions or monster breath weapon yet")
+local function dragon_turn(heroes, dragon_col)
+    K.start{ class = "fighter", level = 5, id = "h1", col = heroes[1][1], row = heroes[1][2],
+        allies = heroes[2],
+        monsters = { { id = "d", kind = "young_red_dragon", col = dragon_col, row = 4 } } }
+    RH.activate("d")
+    RH.constant(15)
+    local rules = require("rules")
+    local pick = tactics.choose("d", rules.legal_actions("d"), tactics.read_world(), {})
+    RH.restore()
+    return pick
+end
+
+local function hero(id, col, row) return { class = "fighter", level = 5, id = id, col = col, row = row } end
+
+function T.seeded_young_dragon_breathes_on_a_clump_of_heroes_rather_than_biting()
+    local pick = dragon_turn({ { 4, 4 }, { hero("h2", 4, 5), hero("h3", 5, 4) } }, 9)
+    t.eq(pick.kind, "monster_action")
+    t.eq(pick.action, "fire_breath")
+    t.ok(#pick.foes >= 2, "the breath caught " .. #pick.foes .. " heroes")
+    t.eq(#pick.allies, 0)
+end
+
+function T.seeded_dragon_does_not_breathe_on_a_lone_hero_standing_beside_its_ally()
+    K.start{ class = "fighter", level = 5, id = "h1", col = 5, row = 4,
+        monsters = { { id = "d", kind = "young_red_dragon", col = 9, row = 4 }, { id = "g", kind = "goblin", col = 5, row = 5 } } }
+    RH.activate("d")
+    local pick = tactics.choose("d", require("rules").legal_actions("d"), tactics.read_world(), {})
+    RH.restore()
+    t.ok(pick.kind ~= "monster_action" or #(pick.allies or {}) == 0, "the dragon breathed on its own goblin")
+end
+
+function T.scenario_dragon_legendary_actions()
+    print("PENDING dragon scenario: the core offers no legendary actions yet")
 end
 
 return T
