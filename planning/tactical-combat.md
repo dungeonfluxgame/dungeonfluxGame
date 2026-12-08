@@ -315,3 +315,32 @@ unavailable Terra is not assumed. No commits, network, servers, databases or
 screenshot recorder were started. No running preview exists for this pure task;
 ADR0005's executable internal-boundary evaluation applies. Independent evaluation
 and coordinator integration remain distinct from passing these worker checks.
+
+## Development battlefield
+
+A development-only view of a scripted fight (planning/battle-lua.md) over a CounterSplat Gaussian-
+splat level. It is not the game's client and adds no rules.
+
+- **Host.** `df-battle` (`crates/df-battle-host`, loopback port 7890) holds one battle per level
+  (`df-battle-script`), paced by `DF_BATTLE_TICK_MS`. It serves the page, the level files, the
+  battle state (`/battle/state/{level}`) and the inspect query (`/battle/inspect/{level}`). It also
+  takes the dev actions reset, step and pause (`/dev/battle/*`). `development/battle.sh build|serve|run`
+  builds and runs it. `--party PATH` or `DF_BATTLE_PARTY` gives the game's hero sheets, re-read on
+  each reset.
+- **Grid.** The host builds the rules grid from the level's collision voxels, one 5 ft square
+  each. Each square gets its own floor height, and squares on more than one level are linked
+  within 1.5 m. A wall stands where voxels lie 0.3–1.8 m above the higher of two floors.
+  `BattleGrid` answers from this grid. Sight and cover trace the voxels in 3D: `cover3d` and
+  `sight3d` take eye heights above each floor, and the SRD corner method counts blocked lines.
+  The 2D calls use a 1.5 m eye. A level without voxels gets a flat open grid.
+- **Page.** `crates/df-battlefield` is Rust compiled to WebAssembly on WebGPU and uses the vendored
+  renderer. It draws only what the host sends:
+  - figures that walk and lunge;
+  - the grid at each square's height, with wall ticks and climb and drop edges (G);
+  - lines of fire coloured by the cover the host gives, with a cover panel;
+  - areas of effect tinted by damage type, with their outline;
+  - the inspect mode (I), which shows height, cover from the active combatant and distance;
+  - a roof cutaway (C), a camera follow (V, Home, Tab, 1–9);
+  - a tilt-shift pass (T) and a performance panel (F).
+  Look and follow defaults come from the scene manifest (`assets/battle/scenes/*.json`). Feed
+  lines are written on the host.

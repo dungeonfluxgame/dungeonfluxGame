@@ -286,6 +286,23 @@ local function score_attack(me, action, world, foes, ctx)
     if ally_beside and (features.sneak_attack or traits.pack_tactics or util_contains(traits, "pack_tactics")) then
         score = score + 20
     end
+    -- Weapon masteries: pick the weapon whose mastery fits the moment.
+    local mastery = weapon.mastery
+    if mastery then
+        local multi = (me.stats.attacks_per_action or 1) > 1
+        if mastery == "topple" and not target.conditions.prone and (multi or ally_beside) then score = score + 14 end
+        if mastery == "vex" and (multi or ally_beside) then score = score + 8 end
+        if mastery == "graze" and (target.stats.ac or 0) >= 16 then score = score + 12 end
+        if mastery == "sap" or mastery == "slow" then score = score + 4 end
+        if mastery == "push" and host and host.grid and host.grid.height then
+            local dc, dr = target.col - me.col, target.row - me.row
+            local sc, sr = (dc > 0 and 1) or (dc < 0 and -1) or 0, (dr > 0 and 1) or (dr < 0 and -1) or 0
+            if host.grid.height(target.col + sc * 2, target.row + sr * 2) == nil then
+                score = score + 60
+                action.push = true -- Push mastery: shove the foe 10 ft, off the ledge
+            end
+        end
+    end
     -- Repelling Blast: push a foe off a ledge (the square beyond it has no floor).
     if (action.spell == "eldritch_blast" or action.spell == "eldritch-blast") and host and host.grid and host.grid.height then
         local dc, dr = target.col - me.col, target.row - me.row
@@ -394,6 +411,33 @@ local function flood_from(foes)
     return steps
 end
 
+--- Whether the creature can still shoot: a ranged weapon with ammunition left, or a thrown piece.
+local function can_shoot(me)
+    local left = (me.resources and me.resources.ammunition) or {}
+    for _, attack in ipairs(me.stats.attacks or {}) do
+        if attack.ranged and not attack.melee then
+            if not attack.ammunition or (left[attack.ammunition] or 0) > 0 then return true end
+        end
+    end
+    return false
+end
+
+--- A thrower: its best weapon by average damage is a thrown one (javelins, handaxes).
+local function thrower_build(me)
+    local best, best_avg = nil, -1
+    for _, attack in ipairs(me.stats.attacks or {}) do
+        local avg = attack.damage_avg or 0
+        if avg > best_avg and attack.id ~= "unarmed_strike" then best, best_avg = attack, avg end
+    end
+    return best ~= nil and best.thrown == true
+end
+
+local function loading_weapon(action)
+    local ok, weapons = pcall(require, "data.weapons")
+    local entry = ok and weapons[tostring(action.weapon)]
+    return entry and entry.properties and entry.properties.loading
+end
+
 --- Whether the creature's own best attack is a melee one (a melee build), by average damage.
 local function melee_build(me)
     local best_melee, best_ranged = 0, 0
@@ -402,7 +446,7 @@ local function melee_build(me)
         if attack.melee and avg > best_melee then best_melee = avg end
         if attack.ranged and not attack.melee and avg > best_ranged then best_ranged = avg end
     end
-    return best_melee > 0 and best_melee >= best_ranged
+    return best_melee > 0 and best_melee > best_ranged
 end
 
 ---------------------------------------------------------------- the choice
@@ -517,12 +561,17 @@ function M.choose(id, actions, world, ctx)
             -- a heal, buff or area spell that would hit an ally is not an attack
         elseif is_attack(action) then
             -- A melee weapon thrown is a last resort: close in instead while there is movement.
-            local thrown_melee = action.mode == "ranged" and find_weapon(me, action).melee
+            local thrown_melee = action.mode == "ranged" and find_weapon(me, action).melee and not thrower_build(me)
             -- A ranged shot at disadvantage from afar (long range) is worse than closing in.
             local long_shot = action.mode == "ranged" and action.disadvantage and not adjacent
             -- A melee build closes in and uses its best melee weapon instead of shooting.
-            local bow_for_melee = action.mode == "ranged" and not adjacent and melee_build(me)
+            local bow_for_melee = action.mode == "ranged" and not adjacent and melee_build(me) and not thrower_build(me)
             local can_close = can_move or (dash_offered and not ctx.dashed)
+            -- A Loading weapon fires once per action: no second shot of an Extra Attack.
+            if action.kind == "attack" and ctx.attacked and loading_weapon(action) and not action.light then
+                thrown_melee, long_shot = true, true
+                can_close = true
+            end
             if not ((thrown_melee or long_shot or bow_for_melee) and can_close and not action.reaction) then
                 attacks[#attacks + 1] = action
             end
@@ -567,6 +616,20 @@ function M.choose(id, actions, world, ctx)
         if ranged_only and bonus_leave and not ctx.disengaged then
             return bonus_leave
         end
+        -- No Disengage: a plain step back beats shooting at Disadvantage in melee range.
+        if ranged_only and not bonus_leave and not ctx.disengaged and not ctx.moved and not me.stats.spellcasting then
+            local all_hampered = true
+            for _, attack in ipairs(attacks) do if not attack.disadvantage then all_hampered = false end end
+            if all_hampered then
+                local step, step_d
+                for _, m in ipairs(moves) do
+                    local e = path_end(m)
+                    local d = e and nearest_standing(me, e, live_foes)
+                    if d and d > SQUARE_FT and d <= 60 and (step == nil or d < step_d) then step, step_d = m, d end
+                end
+                if step then return step end
+            end
+        end
         if ranged_only and ctx.disengaged then
             local away = best_by_score(moves, function(m)
                 local e = path_end(m)
@@ -579,6 +642,14 @@ function M.choose(id, actions, world, ctx)
                 if d > SQUARE_FT then return away end
             end
         end
+    end
+
+    -- A Rogue with Cunning Action hides (a bonus action) when it can, before it strikes: a hidden
+    -- attacker has Advantage, which is what a Sneak Attack needs.
+    local hide = has_bonus(actions, "hide")
+    if hide and not ctx.hid and not adjacent and not me.conditions.hidden
+        and me.stats.features and me.stats.features.sneak_attack then
+        return hide
     end
 
     -- Class and monster features (Rage, Cunning Action, Flurry, Smite, Spirit Guardians ...).
@@ -647,13 +718,13 @@ function M.choose(id, actions, world, ctx)
     end
 
     -- Out of reach and out of movement: a melee build dashes to get more, then closes in.
-    if #moves == 0 and dash and not ctx.dashed and not adjacent and #live_foes > 0 and melee_build(me) then
+    if #moves == 0 and dash and not ctx.dashed and not adjacent and #live_foes > 0 and (melee_build(me) or not can_shoot(me)) then
         return dash
     end
 
     -- Out of reach: move toward the nearest foe by the way around pillars and walls (Dash if far).
     if #moves > 0 and #live_foes > 0 and not ctx.left_reach then
-        local archer = not melee_build(me) or me.stats.spellcasting ~= nil
+        local archer = (can_shoot(me) and not melee_build(me)) or me.stats.spellcasting ~= nil
         local steps = flood_from(live_foes)
         local function metric(square)
             local cheb = nearest_standing(me, square, live_foes)

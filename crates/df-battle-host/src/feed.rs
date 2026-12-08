@@ -1,6 +1,7 @@
 //! Battle feed events as lines of text for the page. The events and their payloads are the Lua
 //! rules' (`assets/battle/rules/`, emitted through `host.event`); the known ones are written out in
 //! words, any other as its name and fields, so a new event shows before it has its own words.
+use df_battlefield::wire::{AreaView, CoverView};
 use serde_json::Value;
 
 /// Payload fields that hold a combatant id, shown as the combatant's name.
@@ -48,6 +49,85 @@ pub fn path_of(payload: &Value) -> Vec<[u16; 2]> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The event an attack roll is, with its target and `cover` in its payload.
+pub const ATTACK_EVENT: &str = "attack_roll";
+/// The event a cast spell is, with its `targets` in its payload.
+const SPELL_EVENT: &str = "spell_cast";
+/// The events after which an attack roll no longer belongs to the spell cast before it.
+pub const CAST_ENDS: &[&str] = &[SPELL_EVENT, "turn_start"];
+
+/// The lines of fire of event `name`: each combatant aimed at, with the cover the payload gives
+/// (`None` when it gives none, for the caller to work out from the grid). An attack roll has its
+/// target and cover; a spell its targets other than its caster.
+pub fn shots_of(name: &str, payload: &Value) -> Vec<(String, Option<CoverView>)> {
+    match name {
+        ATTACK_EVENT => {
+            let cover = payload
+                .get("cover")
+                .and_then(Value::as_str)
+                .and_then(CoverView::from_key);
+            target_of(payload)
+                .map(|target| vec![(target, cover)])
+                .unwrap_or_default()
+        }
+        SPELL_EVENT => {
+            let caster = payload.get("caster").and_then(Value::as_str);
+            payload
+                .get("targets")
+                .and_then(Value::as_array)
+                .map(|targets| {
+                    targets
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|target| Some(*target) != caster)
+                        .map(|target| (target.to_owned(), None))
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The area of effect in `payload` (`area = { shape, origin = {col, row, h}, size_ft, squares =
+/// {{col, row}, ...} }`, its damage type from `damage_type` beside or inside it); `None` without
+/// one or when its shape or origin is missing. Squares off the grid's numbers are skipped.
+pub fn area_of(payload: &Value) -> Option<AreaView> {
+    let area = payload.get("area")?;
+    let square = |value: &Value| {
+        let number = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok())
+        };
+        Some([number("col")?, number("row")?])
+    };
+    let origin = area.get("origin")?;
+    let damage_type = |value: &Value| {
+        value
+            .get("damage_type")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    Some(AreaView {
+        shape: area.get("shape")?.as_str()?.to_owned(),
+        origin: square(origin)?,
+        origin_h_m: origin.get("h").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+        size_ft: area
+            .get("size_ft")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0),
+        squares: area
+            .get("squares")
+            .and_then(Value::as_array)
+            .map(|squares| squares.iter().filter_map(square).collect())
+            .unwrap_or_default(),
+        damage_type: damage_type(area).or_else(|| damage_type(payload)),
+    })
 }
 
 /// The line for event `name` with `payload`; `name_of` turns a combatant id into its name.

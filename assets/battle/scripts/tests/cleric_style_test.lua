@@ -13,7 +13,7 @@ function T.spirit_guardians_once_two_foes_are_close()
 end
 
 function T.scenario_spirit_guardians_kept_up_and_concentration_protected()
-    H.scenario({ "build:cleric", "spirit_guardians" }, "cleric scenario", function()
+    H.scenario({ "spirit_guardians" }, "cleric scenario", function()
         t.ok(false, "write the seeded scenario when the Cleric features land")
     end)
 end

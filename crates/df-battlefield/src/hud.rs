@@ -42,6 +42,8 @@ pub struct Hud {
     status: HtmlElement,
     problems: HtmlElement,
     keys: HtmlElement,
+    /// The inspect mode's square, empty while it is off.
+    inspect: HtmlElement,
     feed: HtmlElement,
     /// A label per combatant id.
     labels: BTreeMap<String, HtmlElement>,
@@ -60,6 +62,7 @@ impl Hud {
         let status = element(document, "div", "hud-line")?;
         let problems = element(document, "div", "hud-problems")?;
         let keys = element(document, "div", "hud-line hud-keys")?;
+        let inspect = element(document, "div", "hud-line hud-inspect")?;
         let feed = element(document, "div", "feed")?;
         let picker: HtmlSelectElement = document.create_element("select").ok()?.dyn_into().ok()?;
         for level in levels {
@@ -82,7 +85,7 @@ impl Hud {
         picker
             .add_event_listener_with_callback("change", listener.as_ref().unchecked_ref())
             .ok()?;
-        for part in [&title, &stats, &turn, &status, &problems, &keys] {
+        for part in [&title, &stats, &turn, &status, &problems, &inspect, &keys] {
             panel.append_child(part).ok()?;
         }
         panel.append_child(&picker).ok()?;
@@ -97,6 +100,7 @@ impl Hud {
             status,
             problems,
             keys,
+            inspect,
             feed,
             labels: BTreeMap::new(),
             _picker_listener: listener,
@@ -114,11 +118,16 @@ impl Hud {
     pub fn set_cutaway(&self, on: bool) {
         let state = if on { "on" } else { "off" };
         self.keys.set_text_content(Some(&format!(
-            "C roof cutaway: {state} - G walls and climbs - T tilt-shift - V follow - Home \
-             whole battle - Tab next - 1-9 by initiative - F performance - Alt+1/3/0 lock \
-             24/30/off fps - P pause - N next turn - R restart - drag orbit (Shift keeps the \
-             follow), right-drag pan, wheel zoom"
+            "C roof cutaway: {state} - G walls and climbs - I inspect a square - T tilt-shift - \
+             V follow - Home whole battle - Tab next - 1-9 by initiative - F performance - \
+             Alt+1/3/0 lock 24/30/off fps - P pause - N next turn - R restart - drag orbit \
+             (Shift keeps the follow), right-drag pan, wheel zoom"
         )));
+    }
+
+    /// Shows the inspect mode's `text` (nothing while it is off).
+    pub fn set_inspect(&self, text: Option<&str>) {
+        self.inspect.set_text_content(text);
     }
 
     /// Shows a load problem in the panel title.

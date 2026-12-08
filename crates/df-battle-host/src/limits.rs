@@ -36,6 +36,9 @@ pub const FEED_LINES: usize = 12;
 pub const SIGHT_SAMPLES_PER_SQUARE: f64 = 8.0;
 /// Eye and target height above the floor for the rules' 2D sight and cover calls, in metres.
 pub const STANDING_EYE_M: f32 = 1.5;
+/// A creature's eye height as a share of its figure's height (planning/battle-lua.md, "Line of
+/// fire").
+pub const EYE_SHARE: f32 = 0.75;
 /// The spacing of the points a sight line samples through the voxels, at least, in metres.
 pub const SIGHT_STEP_M: f32 = 0.1;
 /// How far a corner of a square is drawn in toward its middle for a cover line, as a share of the

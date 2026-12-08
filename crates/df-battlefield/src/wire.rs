@@ -16,6 +16,9 @@ pub mod path {
     /// GET: the fight the host holds on a level, a [`super::BattleView`]. The first request for
     /// a level starts its battle.
     pub const STATE: &str = "/battle/state/{level}";
+    /// GET `?col=<c>&row=<r>`: one square of a level's battle seen from its active combatant, an
+    /// [`super::InspectView`].
+    pub const INSPECT: &str = "/battle/inspect/{level}";
     /// POST `?level=<id>`: start that level's battle again from its seed (every running battle
     /// when `level` is not given). Answers a [`super::DevReply`].
     pub const RESET: &str = "/dev/battle/reset";
@@ -40,6 +43,11 @@ pub fn level_file_address(level: &str, file: &str) -> String {
 /// The address of the fight the host holds on `level`.
 pub fn state_address(level: &str) -> String {
     format!("/battle/state/{level}")
+}
+
+/// The address of square (`col`, `row`) of `level`'s battle, seen from its active combatant.
+pub fn inspect_address(level: &str, col: u16, row: u16) -> String {
+    format!("/battle/inspect/{level}?col={col}&row={row}")
 }
 
 /// How a level's splats are stored.
@@ -273,7 +281,7 @@ pub struct CombatantView {
 }
 
 /// One battle feed event as a line of text, oldest first.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct FeedLine {
     /// Counts from 1 after each reset.
@@ -287,6 +295,84 @@ pub struct FeedLine {
     pub target: Option<String>,
     /// The squares a move went through, in order, as (col, row); empty for other events.
     pub path: Vec<[u16; 2]>,
+    /// The lines of fire of an attack or a spell, from the actor to each target; empty for other
+    /// events.
+    pub shots: Vec<ShotView>,
+    /// The area of effect the event covered, when it names one.
+    pub area: Option<AreaView>,
+}
+
+/// Cover between two squares, by the SRD's degrees (the rules' names).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverView {
+    None,
+    Half,
+    ThreeQuarters,
+    Total,
+}
+
+impl CoverView {
+    /// The rules' name of the degree (`none`, `half`, `three_quarters`, `total`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Half => "half",
+            Self::ThreeQuarters => "three_quarters",
+            Self::Total => "total",
+        }
+    }
+
+    /// The degree named `key`, if it is one.
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::None, Self::Half, Self::ThreeQuarters, Self::Total]
+            .into_iter()
+            .find(|cover| cover.key() == key)
+    }
+}
+
+/// One line of fire: the combatant aimed at and the cover it had.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ShotView {
+    pub target: String,
+    pub cover: CoverView,
+}
+
+/// An area of effect as the rules' event gives it (`area = { shape, origin = {col, row, h},
+/// size_ft, squares }`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AreaView {
+    /// The SRD shape: `cone`, `cube`, `cylinder`, `emanation`, `line` or `sphere`.
+    pub shape: String,
+    /// The point of origin's square, as (col, row).
+    pub origin: [u16; 2],
+    /// The point of origin's height in metres above its square's floor.
+    pub origin_h_m: f32,
+    pub size_ft: u32,
+    /// The squares in the area, as (col, row).
+    pub squares: Vec<[u16; 2]>,
+    /// The damage type the area deals (`fire`, `cold`, ...), when it deals one.
+    pub damage_type: Option<String>,
+}
+
+/// One square of a battle seen from its active combatant, for the page's inspect mode.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InspectView {
+    pub col: u16,
+    pub row: u16,
+    /// The square's floor height in world metres; `None` where it has no floor.
+    pub height_m: Option<f32>,
+    /// Whether a creature can stand on it.
+    pub open: bool,
+    /// The active combatant it is seen from, when one is acting.
+    pub from: Option<String>,
+    /// The terrain cover a Medium creature on the square has from the active combatant.
+    pub cover: Option<CoverView>,
+    /// The grid distance from the active combatant's space, in feet.
+    pub distance_ft: Option<u32>,
 }
 
 /// Live reload of the battle scripts: files reloaded and the newest error still standing.

@@ -19,7 +19,7 @@ local function fresh_turn(state, id)
     state.turn_id = id
     state.attacked, state.moved, state.dashed, state.disengaged = false, false, false, false
     state.left_reach = false
-    state.used, state.hid, state.marked, state.inspired = {}, false, false, false
+    state.used, state.hid, state.marked, state.inspired, state.flurried = {}, false, false, false, false
     state.steps = 0
 end
 
@@ -107,12 +107,14 @@ function M.tick()
                 if tactics.beside_foe(id, world) then state.left_reach = true end
             end
             if action.kind == "dash" then state.dashed = true end
+            if action.kind == "hide" then state.hid = true end
             if action.kind == "feature" then
                 state.used = state.used or {}
                 state.used[action.feature .. ":" .. tostring(action.option)] = true
                 if action.feature == "cunning_action" and action.option == "hide" then state.hid = true end
                 if action.feature == "hunters_mark" or action.feature == "hex" then state.marked = true end
                 if action.feature == "bardic_inspiration" then state.inspired = true end
+                if action.feature == "flurry_of_blows" then state.flurried = true end
             end
             if action.kind == "disengage" then state.disengaged = true end
         end

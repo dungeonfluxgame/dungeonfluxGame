@@ -50,4 +50,30 @@ function H.scenario(ids, name, body)
     body()
 end
 
+--- Tick the turn loop until `who`'s turn ends; returns every feed event of that turn.
+function H.run_turn(who, max_ticks)
+    local turns = require("turns")
+    local events, seen = {}, 0
+    for _, e in ipairs(ecs.get_resource("battle.feed") or {}) do if e.seq > seen then seen = e.seq end end
+    for _ = 1, max_ticks or 60 do
+        turns.tick()
+        local done = false
+        for _, e in ipairs(ecs.get_resource("battle.feed") or {}) do
+            if e.seq > seen then
+                seen = e.seq
+                events[#events + 1] = e
+                if e.name == "turn_end" and e.payload.who == who then done = true end
+            end
+        end
+        if done then break end
+    end
+    return events
+end
+
+function H.named(events, name)
+    local out = {}
+    for _, e in ipairs(events) do if e.name == name then out[#out + 1] = e end end
+    return out
+end
+
 return H

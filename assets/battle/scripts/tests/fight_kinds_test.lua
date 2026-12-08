@@ -108,12 +108,20 @@ function T.action_surge_gives_two_actions_of_attacks()
 end
 
 function T.second_wind_when_hurt()
-    local events = play(encounter({ hero("fighter", "melee", 3, 5, 9) }, { monster("o1", "ogre", 6, 9) }), nil, 400)
+    local events = play(encounter({ hero("fighter", "melee", 3, 5, 9) }, { monster("o1", "ogre", 6, 9) }),
+        function() set_health("fighter", 10) end, 400)
     local wound = false
     for _, e in ipairs(events) do
         if e.name == "healed" and e.payload.reason == "second_wind" then wound = true end
     end
     t.ok(wound, "the hurt fighter never used Second Wind")
+end
+
+function T.second_wind_is_not_used_at_full_health()
+    local events = play(encounter({ hero("fighter", "melee", 3, 5, 9) }, { monster("g1", "goblin", 9, 9) }), nil, 6)
+    for _, e in ipairs(events) do
+        t.ok(not (e.name == "healed" and e.payload.reason == "second_wind"), "used Second Wind at full health")
+    end
 end
 
 function T.badly_hurt_fighter_disengages_then_steps_away()

@@ -24,9 +24,10 @@ use web_sys::{
     UrlSearchParams, WheelEvent, Window,
 };
 
-use crate::camera::OrbitCamera;
+use crate::camera::{CameraFrame, OrbitCamera};
 use crate::controls::{ControlPanel, Slider, Toggle};
 use crate::director::{Director, Focus};
+use crate::effects::{Effects, eye_point};
 use crate::fetch;
 use crate::figures::{Figure, Pose, add_figure, height_m};
 use crate::follow::{Framing, framing};
@@ -36,13 +37,17 @@ use crate::motion::{Lunge, Walk, heading_between, space_centre};
 use crate::overlay::Overlay;
 use crate::pacing::{Due, FrameLock, Pacer};
 use crate::perf::PerfPanel;
+use crate::pick::square_under;
 use crate::splat::{Cutaway, SplatLevel, depth_target};
 use crate::tilt::TiltShift;
 use crate::wire::{
-    BattleView, CombatantView, CutawaySettings, DevReply, FollowSettings, LevelEntry, LevelList,
-    Side, TiltShiftSettings, dev_address, path, state_address,
+    BattleView, CombatantView, CoverView, CutawaySettings, DevReply, FollowSettings, InspectView,
+    LevelEntry, LevelList, Side, TiltShiftSettings, dev_address, inspect_address, path,
+    state_address,
 };
 
+/// What the inspect mode shows before it points at a square.
+const INSPECT_HINT: &str = "Inspect: point at a square";
 /// The canvas's element id in `index.html`.
 const CANVAS_ID: &str = "battlefield";
 const NO_WEBGPU: &str = "This battlefield needs WebGPU. Open it in a recent Chrome or Edge on a \
@@ -128,6 +133,12 @@ struct App {
     acted_seq: u64,
     /// Whether the figures must be built again on the next frame.
     figures_stale: bool,
+    /// The lines of fire, areas and inspected square shown, and whether the overlay holds any.
+    effects: Effects,
+    effects_drawn: bool,
+    /// Whether the inspect mode is on (I), and the pointer's place on the canvas in CSS pixels.
+    inspecting: bool,
+    pointer: Option<[f32; 2]>,
     /// The app itself, for the dev actions keys start.
     this: Weak<RefCell<App>>,
     drag: Option<(Drag, f32, f32, bool)>,
@@ -257,6 +268,10 @@ async fn run(document: &Document) -> Result<(), String> {
         movers: BTreeMap::new(),
         acted_seq: 0,
         figures_stale: false,
+        effects: Effects::default(),
+        effects_drawn: false,
+        inspecting: false,
+        pointer: None,
         this: Weak::new(),
         drag: None,
         frames: 0,
@@ -579,6 +594,7 @@ impl App {
         let newest_seq = battle.feed.last().map_or(0, |line| line.seq);
         // A restarted battle counts its events from 1 again: nothing of it is acted out twice.
         let fresh: Vec<_> = if newest_seq < self.acted_seq {
+            self.effects.clear_marks();
             Vec::new()
         } else {
             battle
@@ -676,7 +692,53 @@ impl App {
                 }
             }
         }
+        // Each line of fire and area since the last read, from where its creatures stood then: a
+        // creature that moves later in the read is still where its walk starts, and the mark shows
+        // at once; otherwise it shows once its actor has walked.
+        let combatants: BTreeMap<&str, &CombatantView> = battle
+            .combatants
+            .iter()
+            .map(|combatant| (combatant.id.as_str(), combatant))
+            .collect();
+        // The first read only places the figures: its events happened before the page opened.
+        let marked = if self.battle.is_some() {
+            &fresh[..]
+        } else {
+            &[]
+        };
+        for (index, line) in marked.iter().enumerate() {
+            let later = &marked[index + 1..];
+            let stood = |id: &str| {
+                let mover = movers.get(id)?;
+                let size = combatants.get(id)?.size;
+                let moves_later = later
+                    .iter()
+                    .any(|line| line.actor.as_deref() == Some(id) && !line.path.is_empty());
+                Some(if moves_later {
+                    (eye_point(mover.walk.at(now_ms), size), size, now_ms)
+                } else {
+                    let walked_ms = mover.walk.finished_ms().max(now_ms);
+                    (eye_point(mover.walk.destination(), size), size, walked_ms)
+                })
+            };
+            let actor = line.actor.as_deref().and_then(stood);
+            for shot in &line.shots {
+                if let (Some((from, _, started_ms)), Some((to, size, _))) =
+                    (actor, stood(&shot.target))
+                {
+                    self.effects
+                        .add_shot(from, to, height_m(size), shot.cover, started_ms);
+                }
+            }
+            if let Some(area) = &line.area {
+                let started_ms = actor.map_or(now_ms, |(_, _, started_ms)| started_ms);
+                self.effects.add_area(area.clone(), started_ms);
+            }
+        }
         self.movers = movers;
+        if active_changed && let Some(square) = self.effects.inspected() {
+            self.ask_inspect(square);
+        }
         self.hud.set_battle(&battle);
         self.battle = Some(battle);
         self.figures_stale = true;
@@ -933,16 +995,17 @@ impl App {
             cutaway,
         );
         self.perf.mark_gpu(&mut encoder, "splats");
+        let css = (
+            self.canvas.client_width() as f32,
+            self.canvas.client_height() as f32,
+        );
+        self.update_effects(&camera, css, now_ms);
         self.overlay.draw(
             &self.gpu.queue,
             &mut encoder,
             &scene,
             &self.gpu.depth,
             &camera,
-        );
-        let css = (
-            self.canvas.client_width() as f32,
-            self.canvas.client_height() as f32,
         );
         if self.look.enabled {
             self.perf.mark_gpu(&mut encoder, "overlay");
@@ -974,6 +1037,57 @@ impl App {
         self.hud.place_labels(&camera, css.0, css.1, &anchors);
         self.count_frame(now_ms);
         Ok(())
+    }
+
+    /// Points the inspect mode at the square under the pointer seen through `camera` on a page
+    /// `css` wide and high, and gives the overlay the effects shown at `now_ms`.
+    fn update_effects(&mut self, camera: &CameraFrame, css: (f32, f32), now_ms: f64) {
+        let Some(battle) = &self.battle else {
+            return;
+        };
+        if self.inspecting {
+            let square = self.pointer.and_then(|pointer| {
+                square_under(&battle.grid, pointer, camera.eye, |point| {
+                    camera.project(point, css.0, css.1)
+                })
+            });
+            if self.effects.set_inspected(square) {
+                match square {
+                    Some(square) => self.ask_inspect(square),
+                    None => self.hud.set_inspect(Some(INSPECT_HINT)),
+                }
+            }
+        }
+        if self.effects.any() || self.effects_drawn {
+            let Some(battle) = &self.battle else {
+                return;
+            };
+            let triangles = self.effects.build(&battle.grid, now_ms);
+            self.overlay.set_effects(&self.gpu.device, &triangles);
+            self.effects_drawn = !triangles.is_empty();
+        }
+    }
+
+    /// Asks the host about `square` seen from the active combatant, and shows the answer while
+    /// the square is still the one inspected.
+    fn ask_inspect(&self, square: [u16; 2]) {
+        let app = self.this.clone();
+        let address = inspect_address(&self.level.id, square[0], square[1]);
+        spawn_local(async move {
+            let read: Result<InspectView, _> = fetch::json(&address).await;
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            let app = app.borrow();
+            if !app.inspecting || app.effects.inspected() != Some(square) {
+                return;
+            }
+            let text = match read {
+                Ok(seen) => inspect_text(&seen, app.battle.as_ref()),
+                Err(error) => format!("Cannot inspect the square: {error}"),
+            };
+            app.hud.set_inspect(Some(&text));
+        });
     }
 
     fn count_frame(&mut self, now_ms: f64) {
@@ -1053,6 +1167,14 @@ impl App {
                 self.hud.set_cutaway(self.cutaway_on);
             }
             "KeyF" => self.perf.toggle(),
+            "KeyI" => {
+                self.inspecting = !self.inspecting;
+                if !self.inspecting {
+                    self.effects.set_inspected(None);
+                }
+                self.hud
+                    .set_inspect(self.inspecting.then_some(INSPECT_HINT));
+            }
             "KeyG" => {
                 let shown = !self.overlay.marks_shown();
                 self.overlay.show_marks(shown);
@@ -1081,6 +1203,7 @@ impl App {
     }
 
     fn pointer_moved(&mut self, event: &PointerEvent) {
+        self.pointer = Some([event.offset_x() as f32, event.offset_y() as f32]);
         let Some((drag, x, y, moving)) = self.drag else {
             return;
         };
@@ -1098,6 +1221,36 @@ impl App {
             self.director.manual(self.now_ms());
         }
         self.drag = Some((drag, to_x, to_y, true));
+    }
+}
+
+/// The inspect mode's line for `seen`, naming its combatant from `battle`.
+fn inspect_text(seen: &InspectView, battle: Option<&BattleView>) -> String {
+    let place = format!("Square ({}, {})", seen.col, seen.row);
+    let Some(height_m) = seen.height_m.filter(|_| seen.open) else {
+        return format!("{place}: no floor");
+    };
+    let from = seen.from.as_ref().map(|id| {
+        battle
+            .and_then(|battle| {
+                battle
+                    .combatants
+                    .iter()
+                    .find(|combatant| &combatant.id == id)
+            })
+            .map_or(id.as_str(), |combatant| combatant.name.as_str())
+    });
+    let cover = match seen.cover {
+        Some(CoverView::None) | None => "no cover",
+        Some(CoverView::Half) => "half cover",
+        Some(CoverView::ThreeQuarters) => "three-quarters cover",
+        Some(CoverView::Total) => "total cover",
+    };
+    match (from, seen.distance_ft) {
+        (Some(from), Some(distance_ft)) => {
+            format!("{place}: floor {height_m:.2} m - from {from}: {cover}, {distance_ft} ft")
+        }
+        _ => format!("{place}: floor {height_m:.2} m"),
     }
 }
 

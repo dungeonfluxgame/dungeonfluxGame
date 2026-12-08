@@ -4,19 +4,28 @@
 //! script errors. Field names are the contract's (planning/battle-lua.md, "State in the ECS").
 use std::collections::BTreeMap;
 
-use df_battle_script::{BattleSnapshot, CombatantSnapshot};
+use df_battle_script::{BattleGrid, BattleSnapshot, CombatantSnapshot, Cover, FeedEvent};
+use df_battlefield::figures::height_m;
 use df_battlefield::wire::{
-    BattleView, CombatantView, CreatureSize, FeedLine, GridView, ReloadView, SceneView, Side,
+    BattleView, CombatantView, CoverView, CreatureSize, FeedLine, GridView, InspectView,
+    ReloadView, SceneView, ShotView, Side,
 };
 use serde_json::Value;
 
-use crate::feed::{HIDDEN_EVENTS, actor_of, describe, path_of, target_of};
-use crate::limits::FEED_LINES;
+use crate::feed::{
+    ATTACK_EVENT, CAST_ENDS, HIDDEN_EVENTS, actor_of, area_of, describe, path_of, shots_of,
+    target_of,
+};
+use crate::floor::FloorGrid;
+use crate::limits::{EYE_SHARE, FEED_LINES};
 
 /// What the view adds to a snapshot: where it is, how it is paced and how it looks.
 pub struct ViewContext<'a> {
     pub level: &'a str,
     pub grid: GridView,
+    /// The level's floor, for the terrain cover of lines of fire whose events give none; without
+    /// it they count as clear.
+    pub floor: Option<&'a FloorGrid>,
     pub paused: bool,
     pub tick_ms: u32,
     pub scene: Option<SceneView>,
@@ -40,6 +49,38 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         .map(|combatant| (combatant.id.clone(), combatant.name.clone()))
         .collect();
     let name_of = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    let by_id: BTreeMap<&str, &CombatantView> = combatants
+        .iter()
+        .map(|combatant| (combatant.id.as_str(), combatant))
+        .collect();
+    // A spell attack's own attack roll draws its line, with the rules' cover; the cast draws
+    // only the targets no roll of its caster follows up before its next cast or turn.
+    let shots = |name: &str, payload: &Value, later: &[&FeedEvent]| -> Vec<ShotView> {
+        let actor = actor_of(payload);
+        let rolled: Vec<String> = later
+            .iter()
+            .take_while(|event| !CAST_ENDS.contains(&event.name.as_str()))
+            .filter(|event| event.name == ATTACK_EVENT && actor_of(&event.payload) == actor)
+            .filter_map(|event| target_of(&event.payload))
+            .collect();
+        shots_of(name, payload)
+            .into_iter()
+            .filter(|(target, cover)| cover.is_some() || !rolled.contains(target))
+            .map(|(target, cover)| {
+                let cover = cover.unwrap_or_else(|| {
+                    let ends = actor
+                        .as_deref()
+                        .and_then(|actor| by_id.get(actor))
+                        .zip(by_id.get(target.as_str()));
+                    match (context.floor, ends) {
+                        (Some(floor), Some((from, to))) => terrain_cover(floor, from, to),
+                        _ => CoverView::None,
+                    }
+                });
+                ShotView { target, cover }
+            })
+            .collect()
+    };
     let turn = snapshot.turn.as_ref();
     let state = snapshot.state.as_ref();
     let text = |value: Option<&Value>, key: &str| {
@@ -54,6 +95,20 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         .filter(|event| !HIDDEN_EVENTS.contains(&event.name.as_str()))
         .collect();
     let first = shown.len().saturating_sub(FEED_LINES);
+    let feed: Vec<FeedLine> = shown[first..]
+        .iter()
+        .enumerate()
+        .map(|(index, event)| FeedLine {
+            seq: event.seq,
+            kind: event.name.clone(),
+            text: describe(&event.name, &event.payload, &name_of),
+            actor: actor_of(&event.payload),
+            target: target_of(&event.payload),
+            path: path_of(&event.payload),
+            shots: shots(&event.name, &event.payload, &shown[first + index + 1..]),
+            area: area_of(&event.payload),
+        })
+        .collect();
     BattleView {
         level: context.level.to_owned(),
         grid: context.grid,
@@ -77,17 +132,7 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         phase: text(state, "phase").unwrap_or_else(|| "starting".to_owned()),
         winner: text(state, "winner"),
         reason: text(state, "reason"),
-        feed: shown[first..]
-            .iter()
-            .map(|event| FeedLine {
-                seq: event.seq,
-                kind: event.name.clone(),
-                text: describe(&event.name, &event.payload, &name_of),
-                actor: actor_of(&event.payload),
-                target: target_of(&event.payload),
-                path: path_of(&event.payload),
-            })
-            .collect(),
+        feed,
         reload: ReloadView {
             count: snapshot.reload.count,
             error: snapshot.reload.error.clone(),
@@ -97,6 +142,72 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         paused: context.paused,
         tick_ms: context.tick_ms,
         scene: context.scene,
+    }
+}
+
+/// Square (`col`, `row`) of `snapshot`'s battle on `floor`, seen from its active combatant: the
+/// terrain cover a Medium creature there has from it, eye to eye, and the grid distance from its
+/// space (5 ft a square, diagonals included, as the rules count it in `rules/grid.lua`).
+pub fn inspect_view(
+    snapshot: &BattleSnapshot,
+    floor: &FloorGrid,
+    col: u16,
+    row: u16,
+) -> InspectView {
+    let active = snapshot
+        .turn
+        .as_ref()
+        .and_then(|turn| turn.get("active"))
+        .and_then(Value::as_str);
+    let from = snapshot
+        .combatants
+        .iter()
+        .filter_map(|combatant| combatant_view(combatant).ok())
+        .find(|combatant| Some(combatant.id.as_str()) == active);
+    let open = floor.is_open(col, row);
+    let seen = from.as_ref().map(|from| {
+        let width = from.size.squares();
+        let gap = |start: u16, at: u16| {
+            let end = start.saturating_add(width.saturating_sub(1));
+            start.saturating_sub(at).max(at.saturating_sub(end))
+        };
+        let distance_ft = u32::from(gap(from.col, col).max(gap(from.row, row))) * 5;
+        let cover = open.then(|| {
+            let eye = |size: CreatureSize| height_m(size) * EYE_SHARE;
+            cover_view(floor.cover3d(
+                (from.col, from.row),
+                eye(from.size),
+                (col, row),
+                eye(CreatureSize::Medium),
+            ))
+        });
+        (from.id.clone(), cover, distance_ft)
+    });
+    InspectView {
+        col,
+        row,
+        height_m: floor.floor_height(col, row),
+        open,
+        from: seen.as_ref().map(|(id, _, _)| id.clone()),
+        cover: seen.as_ref().and_then(|(_, cover, _)| *cover),
+        distance_ft: seen.map(|(_, _, distance_ft)| distance_ft),
+    }
+}
+
+/// The terrain cover `to` has from `from`, eye to eye (`EYE_SHARE` of each figure's height above
+/// its square's floor), between their first squares.
+pub fn terrain_cover(floor: &FloorGrid, from: &CombatantView, to: &CombatantView) -> CoverView {
+    let eye = |combatant: &CombatantView| height_m(combatant.size) * EYE_SHARE;
+    cover_view(floor.cover3d((from.col, from.row), eye(from), (to.col, to.row), eye(to)))
+}
+
+/// The wire's name of `cover`.
+pub fn cover_view(cover: Cover) -> CoverView {
+    match cover {
+        Cover::None => CoverView::None,
+        Cover::Half => CoverView::Half,
+        Cover::ThreeQuarters => CoverView::ThreeQuarters,
+        Cover::Total => CoverView::Total,
     }
 }
 

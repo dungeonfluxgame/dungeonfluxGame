@@ -21,7 +21,7 @@ use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
 use crate::party::read_party;
 use crate::scene::scene_for;
 use crate::serve::log_party;
-use crate::view::{ViewContext, battle_view};
+use crate::view::{ViewContext, battle_view, inspect_view};
 
 /// The page's file in the package directory.
 const PAGE_FILE: &str = "index.html";
@@ -255,6 +255,7 @@ pub fn router(host: Arc<BattleHost>) -> Router {
         .route(path::LEVELS, get(levels))
         .route(path::LEVEL_FILE, get(level_file))
         .route(path::STATE, get(battle_state))
+        .route(path::INSPECT, get(inspect))
         .route(path::RESET, post(dev_reset))
         .route(path::STEP, post(dev_step))
         .route(path::PAUSE, post(dev_pause))
@@ -384,6 +385,7 @@ async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<Str
         ViewContext {
             level: &level,
             grid: floor.view(),
+            floor: Some(floor),
             paused: arena.paused(),
             tick_ms: arena.tick_ms(),
             scene,
@@ -400,6 +402,44 @@ script_error={} reload_error={}",
         view.feed.last().map_or(0, |line| line.seq),
         view.script_error.is_some(),
         view.reload.error.is_some(),
+    ));
+    Json(view).into_response()
+}
+
+/// The square an inspect request asks about.
+#[derive(Deserialize)]
+struct InspectQuery {
+    col: u16,
+    row: u16,
+}
+
+async fn inspect(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    Query(query): Query<InspectQuery>,
+) -> Response {
+    let arena = match host.arena(&level).await {
+        Ok(arena) => arena,
+        Err(refusal) => return refused(&level, refusal),
+    };
+    let snapshot = match arena.snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => return refused(&level, BattleRefusal::Arena(error)),
+    };
+    let Some(floor) = host.floors.get(&level) else {
+        return refused(&level, BattleRefusal::NoLevel);
+    };
+    let view = inspect_view(&snapshot, floor, query.col, query.row);
+    record(format!(
+        "BATTLE inspect level={level} col={} row={} height_m={} from={} cover={} distance_ft={}",
+        view.col,
+        view.row,
+        view.height_m
+            .map_or_else(|| "none".to_owned(), |height| format!("{height:.2}")),
+        view.from.as_deref().unwrap_or("none"),
+        view.cover.map_or("none", |cover| cover.key()),
+        view.distance_ft
+            .map_or_else(|| "none".to_owned(), |distance| distance.to_string()),
     ));
     Json(view).into_response()
 }

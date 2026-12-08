@@ -5,9 +5,12 @@
 //! cutaway's splats), so a wall in front hides them; each grid vertex is drawn `TOWARD_EYE_M`
 //! nearer the camera so the floor's own splats never do, and each figure vertex
 //! `FIGURE_TOWARD_EYE_M`. Figures write depth, so they hide one another and their own far side.
+//! The effects (`effects`: lines of fire, areas, the inspected square) are drawn last, like the
+//! grid.
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraFrame;
+use crate::effects::{strip, vertex};
 use crate::figures::Vertex;
 use crate::wire::GridView;
 
@@ -67,6 +70,7 @@ pub struct Overlay {
     line_vertices: Option<(wgpu::Buffer, u32)>,
     mark_vertices: Option<(wgpu::Buffer, u32)>,
     figure_vertices: Option<(wgpu::Buffer, u32)>,
+    effect_vertices: Option<(wgpu::Buffer, u32)>,
     marks_shown: bool,
 }
 
@@ -177,6 +181,7 @@ impl Overlay {
             line_vertices: None,
             mark_vertices: None,
             figure_vertices: None,
+            effect_vertices: None,
             marks_shown: true,
         }
     }
@@ -271,8 +276,13 @@ impl Overlay {
         self.figure_vertices = upload(device, "battlefield figures", triangles);
     }
 
-    /// Draws the grid, marks and figures over `color` (loaded, not cleared), tested against the splats'
-    /// `depth`.
+    /// Replaces the lines of fire, areas and inspect outline with `triangles` (`Effects::build`'s).
+    pub fn set_effects(&mut self, device: &wgpu::Device, triangles: &[Vertex]) {
+        self.effect_vertices = upload(device, "battlefield effects", triangles);
+    }
+
+    /// Draws the grid, marks, figures and effects over `color` (loaded, not cleared), tested
+    /// against the splats' `depth`.
     pub fn draw(
         &self,
         queue: &wgpu::Queue,
@@ -326,6 +336,7 @@ impl Overlay {
             (&self.lines, &self.bind_group, &self.line_vertices),
             (&self.triangles, &self.bind_group, marks),
             (&self.solids, &self.figure_bind_group, &self.figure_vertices),
+            (&self.triangles, &self.bind_group, &self.effect_vertices),
         ] {
             if let Some((buffer, count)) = vertices {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -335,41 +346,6 @@ impl Overlay {
             }
         }
     }
-}
-
-fn vertex(position: [f32; 3], colour: [f32; 4]) -> Vertex {
-    [
-        position[0],
-        position[1],
-        position[2],
-        colour[0],
-        colour[1],
-        colour[2],
-        colour[3],
-    ]
-}
-
-/// Triangles of a flat band `width` metres wide from `from` to `to` (level points).
-fn strip(out: &mut Vec<Vertex>, from: [f32; 3], to: [f32; 3], width: f32, colour: [f32; 4]) {
-    let (along_x, along_z) = (to[0] - from[0], to[2] - from[2]);
-    let length = along_x.hypot(along_z).max(f32::EPSILON);
-    let (side_x, side_z) = (
-        -along_z / length * width * 0.5,
-        along_x / length * width * 0.5,
-    );
-    let point = |base: [f32; 3], sign: f32| {
-        vertex(
-            [base[0] + side_x * sign, base[1], base[2] + side_z * sign],
-            colour,
-        )
-    };
-    let (a, b, c, d) = (
-        point(from, -1.0),
-        point(from, 1.0),
-        point(to, 1.0),
-        point(to, -1.0),
-    );
-    out.extend([a, b, c, a, c, d]);
 }
 
 fn upload(device: &wgpu::Device, label: &str, vertices: &[Vertex]) -> Option<(wgpu::Buffer, u32)> {

@@ -78,7 +78,10 @@ fn neighbours_and_the_same_square_have_no_cover() {
 }
 
 /// A flat open floor `cols` squares by one row with `solid` as its voxels.
-fn voxel_floor(cols: usize, solid: impl Fn([f32; 3]) -> bool + Send + Sync + 'static) -> FloorGrid {
+pub(crate) fn voxel_floor(
+    cols: usize,
+    solid: impl Fn([f32; 3]) -> bool + Send + Sync + 'static,
+) -> FloorGrid {
     let column_m = SQUARE_M / 6.0;
     let columns: Vec<[f32; 3]> = (0..cols * 6 * 6)
         .map(|step| {

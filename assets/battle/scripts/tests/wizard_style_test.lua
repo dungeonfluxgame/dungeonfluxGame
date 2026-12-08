@@ -28,7 +28,7 @@ function T.sculpt_spells_lets_a_fireball_ignore_nearby_allies()
 end
 
 function T.scenario_shield_counterspell_sculpt()
-    H.scenario({ "build:wizard", "sculpt_spells", "counterspell" }, "wizard scenario", function()
+    H.scenario({ "sculpt_spells", "counterspell" }, "wizard scenario", function()
         t.ok(false, "write the seeded scenario when the Wizard features land")
     end)
 end

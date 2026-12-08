@@ -1,8 +1,10 @@
 use df_battle_script::BattleSnapshot;
-use df_battlefield::wire::{GridSource, GridView, Side};
+use df_battlefield::wire::{CoverView, GridSource, GridView, ShotView, Side};
 use serde_json::json;
 
-use crate::view::{ViewContext, battle_view};
+use crate::limits::SQUARE_M;
+use crate::sight_tests::voxel_floor;
+use crate::view::{ViewContext, battle_view, inspect_view};
 
 fn grid() -> GridView {
     GridView {
@@ -20,6 +22,7 @@ fn context() -> ViewContext<'static> {
     ViewContext {
         level: "aaaaaaaa",
         grid: grid(),
+        floor: None,
         paused: false,
         tick_ms: 1200,
         scene: None,
@@ -213,4 +216,79 @@ fn a_battle_before_its_rules_start_has_no_turn_and_shows_the_script_error() {
         view.script_error.as_deref(),
         Some("module 'rules' not found")
     );
+}
+
+#[test]
+fn attacks_and_spells_carry_their_lines_of_fire_and_areas() {
+    let feed = json!([
+        { "seq": 1, "name": "attack_roll", "payload": {
+            "attacker": "hero", "target": "goblin_1", "name": "Longbow", "cover": "half" } },
+        { "seq": 2, "name": "spell_cast", "payload": {
+            "caster": "hero", "name": "Bless", "level": 1, "targets": ["hero", "goblin_1"] } },
+        { "seq": 4, "name": "spell_cast", "payload": {
+            "caster": "hero", "name": "Guiding Bolt", "level": 1, "targets": ["goblin_1"] } },
+        { "seq": 5, "name": "attack_roll", "payload": {
+            "attacker": "hero", "target": "goblin_1", "name": "Guiding Bolt", "cover": "none" } },
+        { "seq": 6, "name": "spell_cast", "payload": {
+            "caster": "hero", "name": "Burning Hands", "level": 1, "targets": [],
+            "damage_type": "fire", "area": { "shape": "cone", "size_ft": 15,
+            "origin": { "col": 0, "row": 1, "h": 1.2 },
+            "squares": [ { "col": 1, "row": 1 }, { "col": 2, "row": 0 },
+                { "col": -1, "row": 0 } ] } } },
+    ]);
+    let wall_x = 2.5 * SQUARE_M;
+    let floor = voxel_floor(6, move |[x, y, _]| (x - wall_x).abs() < 0.06 && y < 3.0);
+    let view = battle_view(
+        &snapshot(feed),
+        ViewContext {
+            floor: Some(&floor),
+            ..context()
+        },
+    );
+    let shot = |target: &str, cover| ShotView {
+        target: target.to_owned(),
+        cover,
+    };
+    assert_eq!(
+        view.feed[0].shots,
+        [shot("goblin_1", CoverView::Half)],
+        "an attack's cover is the rules'"
+    );
+    assert_eq!(
+        view.feed[1].shots,
+        [shot("goblin_1", CoverView::Total)],
+        "a spell's cover comes from the voxels, and its caster is no target of a line"
+    );
+    assert!(
+        view.feed[2].shots.is_empty(),
+        "a spell attack's line is its attack roll's"
+    );
+    assert_eq!(view.feed[3].shots, [shot("goblin_1", CoverView::None)]);
+    let area = view.feed[4].area.as_ref().expect("an area");
+    assert_eq!(
+        (area.shape.as_str(), area.origin, area.size_ft),
+        ("cone", [0, 1], 15)
+    );
+    assert_eq!(area.origin_h_m, 1.2);
+    assert_eq!(
+        area.squares,
+        [[1, 1], [2, 0]],
+        "a square off the grid is left out"
+    );
+    assert_eq!(area.damage_type.as_deref(), Some("fire"));
+    assert!(view.feed[4].shots.is_empty());
+    assert!(view.feed[0].area.is_none());
+}
+
+#[test]
+fn an_inspected_square_reads_its_height_cover_and_distance_from_the_active_combatant() {
+    let floor = voxel_floor(6, |_| false);
+    let seen = inspect_view(&snapshot(json!([])), &floor, 2, 0);
+    assert_eq!((seen.col, seen.row, seen.open), (2, 0, true));
+    assert_eq!(seen.height_m, Some(0.0));
+    assert_eq!(seen.from.as_deref(), Some("goblin_1"));
+    assert_eq!(seen.cover, Some(CoverView::None));
+    assert_eq!(seen.distance_ft, Some(15), "goblin_1 stands on (5, 1)");
+    let off = inspect_view(&snapshot(json!([])), &floor, 30, 30);
+    assert_eq!((off.open, off.height_m, off.cover), (false, None, None));
 }

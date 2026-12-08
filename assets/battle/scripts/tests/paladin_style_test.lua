@@ -21,7 +21,7 @@ function T.lays_on_hands_on_a_dying_ally()
 end
 
 function T.scenario_smite_on_a_crit_and_aura_of_protection()
-    H.scenario({ "build:paladin", "divine_smite", "aura_of_protection" }, "paladin scenario", function()
+    H.scenario({ "divine_smite", "aura_of_protection" }, "paladin scenario", function()
         t.ok(false, "write the seeded scenario when the Paladin features land")
     end)
 end

@@ -38,8 +38,11 @@ local STYLES = {}
 M.STYLES = STYLES
 
 -- Barbarian: rage as the fight starts, Reckless Attack while healthy, never when nearly dead.
-STYLES.rage = function(c) return foes_within(c, 40) > 0 and 100 or 0 end
-STYLES.reckless_attack = function(c) return (c.hp_frac > 0.4 and c.adjacent > 0) and 60 or 0 end
+STYLES.rage = function(c)
+    if c.offer.option == "extend" then return 0 end
+    return foes_within(c, 40) > 0 and 100 or 0
+end
+STYLES.reckless_attack = function(c) return (c.hp_frac > 0.4 and c.nearest and c.nearest <= 30) and 60 or 0 end
 
 -- Rogue: hide with Cunning Action, then Sneak Attack from hiding; disengage or dash with it too.
 STYLES["cunning_action:hide"] = function(c)
@@ -47,6 +50,18 @@ STYLES["cunning_action:hide"] = function(c)
 end
 STYLES["cunning_action:disengage"] = function(c) return (c.adjacent > 0 and c.hurt) and 70 or 0 end
 STYLES["cunning_action:dash"] = function(c) return (c.nearest and c.nearest > 40) and 55 or 0 end
+
+-- Steady Aim: Advantage on the next attack (Sneak Attack needs it) when no ally flanks a foe and
+-- the Rogue has not moved; it costs the move, so only when it stands where it can shoot.
+STYLES.steady_aim = function(c)
+    if not (c.me.stats.features and c.me.stats.features.sneak_attack) or c.ctx.moved or c.adjacent > 0 then return 0 end
+    for _, foe in ipairs(c.foes) do
+        for _, ally in ipairs(c.allies) do
+            if math.max(math.abs(ally.col - foe.col), math.abs(ally.row - foe.row)) <= 1 then return 0 end
+        end
+    end
+    return (c.nearest and c.nearest <= 60) and 65 or 0
+end
 
 -- Monk: Flurry after the Attack action, Stunning Strike on a caster or a big foe, Patient
 -- Defense when surrounded, Step of the Wind to leave or to close.
@@ -56,8 +71,12 @@ STYLES.stunning_strike = function(c)
     if not t then return 0 end
     return (caster(t) or t.max >= 30) and 75 or 0
 end
-STYLES.patient_defense = function(c) return c.surrounded and 90 or 0 end
-STYLES.step_of_the_wind = function(c) return (c.adjacent > 0 and c.hurt) and 60 or 0 end
+STYLES["patient_defense:dodge"] = function(c) return c.surrounded and 90 or 0 end
+STYLES["patient_defense:disengage"] = function(c) return (c.adjacent > 0 and c.hurt) and 70 or 0 end
+STYLES["step_of_the_wind:dash"] = function(c) return (c.nearest and c.nearest > 30) and 55 or 0 end
+STYLES["step_of_the_wind:dash_disengage"] = function(c) return (c.adjacent > 0 and c.hurt) and 60 or 0 end
+STYLES.martial_arts = function(c) return (c.ctx.attacked and c.adjacent > 0 and not c.ctx.flurried) and 50 or 0 end
+STYLES.innate_sorcery = function(c) return (c.me.stats.spellcasting and foes_within(c, 60) > 0) and 70 or 0 end
 
 -- Paladin: Smite after a critical hit or on a fresh big foe; Lay on Hands on the weakest ally.
 STYLES.divine_smite = function(c)
@@ -86,12 +105,15 @@ STYLES.turn_undead = function(c)
 end
 
 -- Druid: Wild Shape when hurt (a second pool of hit points).
-STYLES.wild_shape = function(c) return (c.hp_frac <= 0.5 and not c.me.wild_shaped) and 80 or 0 end
+STYLES.wild_shape = function(c)
+    if c.offer.option == "end" then return 0 end
+    return (c.hp_frac <= 0.5 and not c.me.wild_shaped) and 80 or 0
+end
 
 -- Bard: Bardic Inspiration on an ally who is about to fight; Cutting Words is a reaction.
 STYLES.bardic_inspiration = function(c)
     local t = target_of(c)
-    return (t and t.id ~= c.me.id and not c.ctx.inspired) and 55 or 0
+    return (t and t.id ~= c.me.id and t.side == c.me.side and not c.ctx.inspired) and 55 or 0
 end
 
 -- Sorcerer: Quickened Spell frees the action for a second spell; Wizard: Arcane Recovery late.
