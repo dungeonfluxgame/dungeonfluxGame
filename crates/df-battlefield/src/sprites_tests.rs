@@ -109,6 +109,14 @@ fn a_standing_sprite_bobs_a_little_and_a_silhouette_wears_its_sides_colour() {
     silhouette.side = Side::Enemies;
     let tint = drawn(&silhouette)[0];
     assert!(tint[6] > tint[8], "an enemy silhouette is drawn red");
+    assert_eq!(
+        tint[5], 1027.0,
+        "a stand-in's layer carries the rim-light flag"
+    );
+    assert_eq!(
+        drawn(&sprite(0.0, Facing::Front, Pose::Standing))[0][5],
+        3.0
+    );
 }
 
 #[test]

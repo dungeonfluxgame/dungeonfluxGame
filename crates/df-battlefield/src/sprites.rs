@@ -29,12 +29,16 @@ const LYING_LIFT_M: f32 = 0.09;
 const FEET_LIFT_M: f32 = 0.07;
 const DOWN_TINT: [f32; 3] = [0.55, 0.55, 0.58];
 const DEAD_TINT: [f32; 3] = [0.22, 0.2, 0.2];
-/// A silhouette is drawn as a deep shadow in its side's colour (steel blue for heroes, ember red
-/// for enemies), so it stands out on its base.
-const HERO_SILHOUETTE: [f32; 3] = [0.3, 0.42, 0.64];
-const ENEMY_SILHOUETTE: [f32; 3] = [0.58, 0.15, 0.11];
+/// A silhouette is drawn near-black with a bright rim light in its side's colour (steel blue for
+/// heroes, ember red for enemies); these are the rim colours, in linear light, so it stands out on
+/// its base and the scan.
+const HERO_SILHOUETTE: [f32; 3] = [0.5, 0.72, 1.2];
+const ENEMY_SILHOUETTE: [f32; 3] = [1.2, 0.3, 0.16];
+/// Added to a stand-in's layer in its vertices, so the figure shader draws it as a rim-lit shadow
+/// (`STAND_IN_LAYER_FLAG` in `vfx.wgsl`).
+const STAND_IN_LAYER_FLAG: f32 = 1024.0;
 /// A silhouette always shimmers this much, so it reads as a shadow presence, not a flat cut-out.
-const SILHOUETTE_SHIMMER: f32 = 0.8;
+const SILHOUETTE_SHIMMER: f32 = 0.5;
 
 /// The way a picture's figure looks.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -200,7 +204,12 @@ pub fn add_sprite(out: &mut Vec<SpriteVertex>, sprite: &Sprite, eye: [f32; 3], a
             bottom[2] + right[2] * half * side + up[2] * rise,
             u,
             v,
-            sprite.layer as f32,
+            sprite.layer as f32
+                + if sprite.silhouette {
+                    STAND_IN_LAYER_FLAG
+                } else {
+                    0.0
+                },
             tint[0],
             tint[1],
             tint[2],

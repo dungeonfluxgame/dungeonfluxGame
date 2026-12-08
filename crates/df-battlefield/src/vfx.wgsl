@@ -656,7 +656,14 @@ struct SpriteOut {
     @location(4) before: vec4f,
     // the flash's family, then the looks' fade, shimmer and grey (`status::PictureLook`)
     @location(5) @interpolate(flat) looks: vec4f,
+    // 1 for a stand-in silhouette (drawn dark with a rim light), else 0
+    @location(6) @interpolate(flat) stand_in: f32,
 };
+
+// A stand-in's layer is its picture's layer plus this (`sprites::STAND_IN_LAYER_FLAG`).
+const STAND_IN_LAYER_FLAG: u32 = 1024u;
+// How far, in picture widths, the rim light looks for the silhouette's edge.
+const RIM_REACH: f32 = 0.007;
 
 @vertex fn vs_sprite(
     @location(0) position: vec3f,
@@ -671,7 +678,9 @@ struct SpriteOut {
     out.now = out.position;
     out.before = stage.previous * vec4f(toward_eye(previous, FIGURE_TOWARD_EYE_M), 1.0);
     out.uv = uv;
-    out.layer = u32(layer + 0.5);
+    let raw_layer = u32(layer + 0.5);
+    out.layer = raw_layer % STAND_IN_LAYER_FLAG;
+    out.stand_in = select(0.0, 1.0, raw_layer >= STAND_IN_LAYER_FLAG);
     out.tint = tint;
     out.looks = looks;
     return out;
@@ -696,9 +705,28 @@ struct SpriteOut {
     }
     var out: Drawn;
     var base = texel.rgb * input.tint.rgb;
+    if (input.stand_in > 0.5) {
+        // A stand-in is a near-black fill with a hint of its side's colour, edged by a bright rim
+        // light found where the picture's alpha drops away within a short reach.
+        let uv = input.uv + waver;
+        let reach = vec2f(RIM_REACH, RIM_REACH * 0.75);
+        var open = 1.0;
+        for (var tap = 0u; tap < 8u; tap = tap + 1u) {
+            let angle = f32(tap) * 0.785398;
+            let around = textureSampleLevel(
+                sprite_art, sprite_sampler, uv + vec2f(cos(angle), sin(angle)) * reach, input.layer, 0.0,
+            ).a;
+            open = min(open, around);
+        }
+        let edge = 1.0 - smoothstep(0.2, 0.9, open);
+        let glint = 0.88 + 0.12 * sin(input.uv.y * 20.0 - time * 3.0);
+        base = input.tint.rgb * (0.03 + 0.05 * texel.rgb) + input.tint.rgb * 1.5 * edge * glint;
+    }
     let grey = dot(base, vec3f(0.2126, 0.7152, 0.0722));
     base = mix(base, vec3f(grey), clamp(input.looks.w, 0.0, 1.0));
-    base += vec3f(0.25, 0.3, 0.45) * shimmer * (0.5 + 0.5 * sin(input.uv.y * 20.0 - time * 3.0)) * 0.3;
+    if (input.stand_in < 0.5) {
+        base += vec3f(0.25, 0.3, 0.45) * shimmer * (0.5 + 0.5 * sin(input.uv.y * 20.0 - time * 3.0)) * 0.3;
+    }
     // A hit flashes the figure in its blow's colour, toward white at its height, brighter than the
     // scene so the tone map keeps it.
     let family = stage.families[u32(input.looks.x + 0.5)];
