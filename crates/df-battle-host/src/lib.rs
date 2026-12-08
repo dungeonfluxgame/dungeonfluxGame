@@ -11,6 +11,7 @@ pub mod arena;
 pub mod catalog;
 pub mod feed;
 pub mod floor;
+pub mod hand;
 pub mod level;
 pub mod limits;
 pub mod options;
@@ -27,6 +28,8 @@ pub mod view;
 mod catalog_tests;
 #[cfg(test)]
 mod floor_tests;
+#[cfg(test)]
+mod hand_tests;
 #[cfg(test)]
 mod party_tests;
 #[cfg(test)]

@@ -1,0 +1,207 @@
+/* The battle hand: a player's phone in a fight. It reads the shared battle look
+   (battle-theme.css: the --ui-* concept tokens and the --bt-* battle tokens) and the phone kit's
+   px scale and glass below, which keep their names from assets/playground/theme.css so the two
+   phones read the same variables. Sizes are px: a phone is read at arm's length. One page scroll,
+   no inner scrolls. Animations always run: the page never honours a reduced-motion setting (the
+   owner's decision, 2026-11-29). */
+:root {
+  --ph-glass-fill: linear-gradient(180deg, #16122294, #080a1ab8);
+  --ph-glass-lit: linear-gradient(180deg, #2c211799, #120d0ab8);
+  --ph-rim-idle: linear-gradient(135deg, #e6f0ffd9, #8fb4e07a 32%, #4a62b44d 62%, #cfe0ffb3);
+  --ph-rim-lit: linear-gradient(135deg, #fff3d2, #e8aa4a 42%, #8a5f2a 70%, #ffe3a2);
+  --ph-hairline-gold: linear-gradient(90deg, #e8aa4a00, #f1c46ae6 30%, #f1c46ae6 70%, #e8aa4a00);
+  --ph-danger-soft-ink: #ffb4af;
+  --ph-off-ink: #b3ab9d;
+  --ph-cut: 12px;
+  --ph-rim-w: 1.5px;
+  --ph-t-small: 14px;
+  --ph-t-body: 17px;
+  --ph-t-lead: 20px;
+  --ph-t-title: 25px;
+  /* The hand's own: the lit squares a move may end on, and the tap size every control keeps. */
+  --bh-step: var(--ui-ready);
+  --bh-step-fill: #0f4834cc;
+  --bh-tap: 52px;
+}
+
+html { background: var(--ui-night-ink); }
+body { margin: 0; min-height: 100dvh; scrollbar-width: none; }
+body::-webkit-scrollbar { display: none; }
+.bh-screen, .bh-screen * { box-sizing: border-box; }
+.bh-screen {
+  min-height: 100dvh; padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background:
+    radial-gradient(120% 60% at 50% 0%, #1c2b5266, transparent 70%),
+    radial-gradient(90% 50% at 50% 100%, #2b201955, transparent 70%),
+    var(--ui-night-ink);
+  color: var(--ui-text); font: 400 16px/1.45 var(--ui-font-sans); -webkit-text-size-adjust: 100%;
+}
+.bh-screen button { font-family: inherit; -webkit-tap-highlight-color: transparent; }
+.bh-screen button:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 3px; }
+.bh-screen [hidden] { display: none; }
+
+/* The header: who the phone plays, pinned while the page scrolls under it. */
+.bh-head-slot { position: sticky; top: 0; z-index: 4; }
+.bh-head {
+  position: relative; display: flex; flex-direction: column; gap: 10px;
+  padding: max(12px, env(safe-area-inset-top)) 16px 14px;
+  background: linear-gradient(180deg, #070d1af2, #070d1ad9);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+.bh-head::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--ph-hairline-gold); }
+.bh-head-top { display: flex; align-items: center; gap: 12px; }
+.bh-medallion {
+  flex: 0 0 auto; display: grid; place-items: center; width: 52px; height: 52px;
+  background: radial-gradient(circle at 50% 35%, var(--bt-hero-deep), #0a0f1a 75%);
+  border: 2px solid var(--bt-hero); border-radius: 50%;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--bt-hero) 45%, transparent), inset 0 0 10px #0009;
+  font: 600 24px/1 var(--ui-font); color: var(--ui-text-strong);
+}
+.bh-who { flex: 1 1 auto; min-width: 0; }
+.bh-name { margin: 0; font: 600 var(--ph-t-title)/1.1 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 0 14px #f1d9a055; overflow-wrap: anywhere; }
+.bh-summary { margin: 2px 0 0; font: var(--ph-t-small)/1.3 var(--ui-font-sans); color: var(--ui-muted-warm); }
+.bh-shields { display: flex; gap: 6px; }
+.bh-stat {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; width: 50px; height: 54px;
+  background: linear-gradient(180deg, #1c2b52, #0f1a34); border: 1px solid #c6a36b80;
+  clip-path: polygon(0 0, 100% 0, 100% 72%, 50% 100%, 0 72%);
+}
+.bh-stat-value { font: 600 19px/1 var(--ui-font); color: var(--ui-brass-hi); font-variant-numeric: tabular-nums; }
+.bh-stat-name { margin-top: 3px; font: 11px/1 var(--ui-font-sans); color: var(--ui-muted-cool); }
+
+/* Health: green, amber at half, red at a quarter; temporary hit points in blue after it. */
+.bh-hp { --tier: var(--ui-hp-high); display: flex; align-items: center; gap: 10px; }
+.bh-hp[data-tier="amber"] { --tier: var(--ui-warn); }
+.bh-hp[data-tier="red"] { --tier: var(--ui-danger); }
+.bh-hp-track { position: relative; flex: 1 1 auto; height: 12px; border-radius: 99px; background: #05070fb3; border: 1px solid color-mix(in srgb, var(--tier) 45%, transparent); overflow: hidden; }
+.bh-hp-fill { height: 100%; border-radius: 99px; background: linear-gradient(180deg, color-mix(in srgb, var(--tier) 70%, #fff), var(--tier)); box-shadow: 0 0 8px var(--tier); transition: width .5s ease-out; }
+.bh-hp[data-tier="red"] .bh-hp-fill { animation: bh-throb 1.4s ease-in-out infinite; }
+.bh-hp-temp { position: absolute; top: 0; bottom: 0; background: linear-gradient(180deg, #bfe3ff, var(--ui-info)); }
+.bh-hp-text { flex: 0 0 auto; font: 600 var(--ph-t-small)/1 var(--ui-font-sans); color: var(--ui-text); font-variant-numeric: tabular-nums; }
+
+/* The turn's coins: struck brass while there is one to spend, dark once spent. */
+.bh-economy { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.bh-coin { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.bh-coin-face {
+  display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+  background: radial-gradient(circle at 38% 30%, #fff3d2, #e8b866 38%, #8a5f2a 100%);
+  box-shadow: inset 0 0 0 2px #fbe29a, inset 0 -3px 5px #6b3d0c, 0 0 12px var(--ui-gold-glow);
+  font: 700 18px/1 var(--ui-font); color: var(--ui-gold-ink); font-variant-numeric: tabular-nums;
+  transition: background .4s, box-shadow .4s, color .4s, transform .4s;
+}
+.bh-coin-move .bh-coin-face { width: 54px; border-radius: 22px; font-size: 16px; }
+.bh-coin-name { font: 12px/1 var(--ui-font-sans); color: var(--ui-muted-warm); }
+.bh-coin[data-spent="true"] .bh-coin-face {
+  background: radial-gradient(circle at 38% 30%, #2a3348, #121828 80%);
+  box-shadow: inset 0 0 0 1px #c6a36b40; color: #c6a36b66; transform: scale(.92);
+}
+.bh-coin[data-spent="true"] .bh-coin-name { color: var(--ph-off-ink); }
+
+.bh-marks { display: flex; flex-wrap: wrap; gap: 6px; }
+.bh-mark { padding: 4px 12px; border-radius: 99px; font: 14px/1.3 var(--ui-font-sans); background: #05070fb3; border: 1px solid #c6a36b55; color: var(--ui-text); }
+.bh-mark-condition { border-color: color-mix(in srgb, var(--ui-warn) 55%, transparent); color: var(--ui-warn); }
+.bh-mark-focus { border-color: color-mix(in srgb, var(--ui-creating) 70%, transparent); color: var(--ui-creating-text); }
+.bh-mark-dying { border-color: var(--ui-danger); color: var(--ph-danger-soft-ink); animation: bh-throb 1.4s ease-in-out infinite; }
+.bh-reserves { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.bh-reserve { display: flex; align-items: center; gap: 6px; font: 13px/1.3 var(--ui-font-sans); color: var(--ui-muted-warm); }
+.bh-pips { display: inline-flex; gap: 3px; color: var(--ui-brass-hi); font-variant-numeric: tabular-nums; }
+.bh-pip { width: 9px; height: 9px; border-radius: 50%; background: #1a2238; box-shadow: inset 0 0 0 1px #c6a36b66; }
+.bh-pip[data-lit="true"] { background: var(--ui-creating); box-shadow: 0 0 6px var(--ui-glow-creating); }
+
+/* The note under the header: a refusal or a lost link. */
+.bh-note {
+  position: sticky; top: 8px; z-index: 5; margin: 8px 16px 0; padding: 10px 14px;
+  background: #080c16f0; border: 1px solid var(--ui-tone-narrator); border-radius: 12px;
+  box-shadow: 0 8px 22px #000a, 0 0 16px #f1c46a55; font: var(--ph-t-body)/1.35 var(--ui-font); color: var(--ui-text-strong);
+  animation: bh-drop .35s cubic-bezier(.2, 1.2, .4, 1);
+}
+
+.bh-main-slot { padding: 14px 16px 24px; }
+.bh-body { display: flex; flex-direction: column; gap: 18px; }
+.bh-body[data-busy="true"] .bh-offer, .bh-body[data-busy="true"] .bh-take { opacity: .55; pointer-events: none; transition: opacity .2s; }
+.bh-quiet { margin: 0; font: italic var(--ph-t-small)/1.4 var(--ui-font); color: var(--ui-muted-warm); }
+.bh-lead { margin: 0; font: var(--ph-t-lead)/1.4 var(--ui-font); color: var(--ui-text); text-align: center; }
+.bh-notice { margin: 0; padding: 12px 14px; border-left: 3px solid var(--ui-brass); background: #0f1c27cc; font: var(--ph-t-body)/1.4 var(--ui-font); color: var(--ui-text); }
+
+/* A heading band: "Your turn", "Goblin 2 is acting", the end of the battle. */
+.bh-banner { position: relative; padding: 14px 8px; text-align: center; background: linear-gradient(90deg, #05070f00, #05070fb3 14%, #05070fb3 86%, #05070f00); }
+.bh-banner::before, .bh-banner::after { content: ""; position: absolute; left: 6%; right: 6%; height: 1px; background: var(--ph-hairline-gold); }
+.bh-banner::before { top: 0; }
+.bh-banner::after { bottom: 0; }
+.bh-banner-words { margin: 0; font: 600 var(--ph-t-title)/1.2 var(--ui-font); color: var(--ui-text-strong); }
+.bh-banner[data-side="enemies"] .bh-banner-words { color: var(--bt-enemy); }
+.bh-banner[data-side="heroes"] .bh-banner-words { color: var(--bt-hero); }
+.bh-banner-lit .bh-banner-words { color: var(--ui-brass-hi); text-shadow: 0 0 18px #f1c46a88; animation: bh-call 1.1s ease-out 1; }
+.bh-banner-note { margin: 6px 0 0; font: italic var(--ph-t-body)/1.4 var(--ui-font); color: var(--ui-muted-warm); }
+.bh-offer[data-kind="reaction"] .bh-banner { background: linear-gradient(90deg, #3a161900, #3a1619d9 14%, #3a1619d9 86%, #3a161900); }
+.bh-offer { display: flex; flex-direction: column; gap: 18px; }
+
+/* The move map: the hero's surroundings, the squares a move may end on lit. */
+.bh-map-wrap { display: flex; flex-direction: column; gap: 10px; }
+.bh-map { display: grid; gap: 2px; justify-content: center; padding: 8px; background: #05070fcc; border-radius: 10px; box-shadow: inset 0 0 0 1px #c6a36b40; }
+.bh-cell {
+  position: relative; display: grid; place-items: center; aspect-ratio: 1; min-width: 0; padding: 0; border: 0; border-radius: 4px;
+  background: #18223a; color: var(--ui-text-strong); font: 600 15px/1 var(--ui-font);
+}
+.bh-cell[data-blocked="true"] { background: repeating-linear-gradient(45deg, #0b0f19, #0b0f19 3px, #141a28 3px, #141a28 6px); }
+.bh-cell-step { background: var(--bh-step-fill); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bh-step) 55%, transparent); cursor: pointer; }
+.bh-cell-step:active { transform: scale(.92); }
+.bh-cell-step[data-selected="true"] { background: var(--bh-step); box-shadow: 0 0 12px var(--ui-glow-ready); animation: bh-pick .25s ease-out; }
+.bh-cell[data-side="heroes"] { background: color-mix(in srgb, var(--bt-hero) 30%, #18223a); }
+.bh-cell[data-side="enemies"] { background: color-mix(in srgb, var(--bt-enemy) 35%, #18223a); }
+.bh-cell[data-self="true"] { background: var(--bt-hero); box-shadow: 0 0 10px var(--bt-hero); color: var(--ui-ink); }
+.bh-cell[data-down="true"] { opacity: .55; }
+.bh-token { pointer-events: none; }
+.bh-move-bar { display: flex; flex-direction: column; gap: 8px; min-height: var(--bh-tap); justify-content: center; text-align: center; }
+
+/* Options: long hexagons of glass, the phone kit's shape. */
+.bh-group { display: flex; flex-direction: column; gap: 8px; }
+.bh-group-name { margin: 0 0 2px; font: 500 16px/1 var(--ui-font); font-variant: small-caps; letter-spacing: .08em; color: var(--ui-tone-narrator); text-shadow: 0 0 10px #f1c46a55; }
+.bh-options { display: flex; flex-direction: column; gap: 8px; }
+.bh-option, .bh-btn, .bh-hero-card {
+  --rim: var(--ph-rim-idle); --fill: var(--ph-glass-fill); --glow: #9fc4f040; --rw: var(--ph-rim-w); --cut: 16px;
+  --out: var(--cut) 0, calc(100% - var(--cut)) 0, 100% 50%, calc(100% - var(--cut)) 100%, var(--cut) 100%, 0 50%;
+  --in: calc(var(--cut) + var(--rw)) var(--rw), calc(100% - var(--cut) - var(--rw)) var(--rw), calc(100% - var(--rw) * 1.2) 50%, calc(100% - var(--cut) - var(--rw)) calc(100% - var(--rw)), calc(var(--cut) + var(--rw)) calc(100% - var(--rw)), calc(var(--rw) * 1.2) 50%;
+  position: relative; isolation: isolate; display: flex; width: 100%; min-height: var(--bh-tap); border: 0; background: none;
+  color: var(--ui-text-strong); text-align: left; cursor: pointer; filter: drop-shadow(0 0 6px var(--glow));
+  transition: transform .12s ease-out;
+}
+.bh-option::before, .bh-btn::before, .bh-hero-card::before { content: ""; position: absolute; inset: 0; z-index: -2; background: var(--rim); clip-path: polygon(evenodd, var(--out), var(--in)); }
+.bh-option::after, .bh-btn::after, .bh-hero-card::after { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--fill); clip-path: polygon(var(--in)); }
+.bh-option:active, .bh-btn:active, .bh-hero-card:active { transform: scale(.98); }
+.bh-option { flex-direction: column; justify-content: center; gap: 2px; padding: 9px 26px; }
+.bh-option-label { font: 400 19px/1.25 var(--ui-font); text-shadow: 0 1px 3px #000; overflow-wrap: anywhere; }
+.bh-option-detail { font: 14px/1.3 var(--ui-font-sans); color: var(--ui-muted-cool); }
+.bh-offer[data-kind="reaction"] .bh-option { --rim: var(--ph-rim-lit); --fill: var(--ph-glass-lit); --glow: #f1c46a66; }
+
+.bh-btn { align-items: center; justify-content: center; padding: 10px 26px; font: 600 17px/1.2 var(--ui-font-sans); letter-spacing: .02em; text-align: center; text-shadow: 0 1px 3px #000; }
+.bh-btn-primary { --rim: var(--ph-rim-lit); --fill: var(--ph-glass-lit); --glow: #f1c46a8c; color: var(--ui-brass-hi); }
+.bh-btn-big { --cut: 22px; min-height: 64px; font-size: 21px; }
+.bh-btn-end { --rim: linear-gradient(135deg, #ffd0cc, var(--ui-danger) 50%, #8f2a2d 75%, #ffb4af); --fill: linear-gradient(180deg, #3a0f12b3, #1a080acc); --glow: color-mix(in srgb, var(--ui-danger) 45%, transparent); color: var(--ph-danger-soft-ink); margin-top: 6px; }
+
+/* Choosing a hero. */
+.bh-pick, .bh-take, .bh-message { display: flex; flex-direction: column; gap: 12px; }
+.bh-message { padding-top: 30vh; text-align: center; }
+.bh-pick-title { margin: 8px 0 0; font: 600 var(--ph-t-title)/1.2 var(--ui-font); color: var(--ui-text-strong); text-align: center; }
+.bh-pick > .bh-quiet { text-align: center; margin-bottom: 8px; }
+.bh-hero-card { align-items: center; gap: 12px; min-height: 76px; padding: 10px 30px 10px 22px; --cut: 20px; }
+.bh-hero-card .bh-medallion { width: 46px; height: 46px; font-size: 20px; }
+.bh-hero-words { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+.bh-hero-name { font: 400 20px/1.2 var(--ui-font); }
+.bh-hero-note { font: 14px/1.3 var(--ui-font-sans); color: var(--ui-muted-cool); }
+.bh-hero-hp { flex: 0 0 auto; font: 600 15px/1 var(--ui-font-sans); color: var(--ui-hp-high); font-variant-numeric: tabular-nums; }
+.bh-hero-hp[data-tier="amber"] { color: var(--ui-warn); }
+.bh-hero-hp[data-tier="red"] { color: var(--ui-danger); }
+
+/* What just happened, newest first. */
+.bh-feed { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.bh-feed-line { padding: 8px 12px; border-left: 2px solid #c6a36b55; background: #0f1c2799; font: var(--ph-t-body)/1.4 var(--ui-font); color: var(--ui-muted-warm); overflow-wrap: anywhere; }
+.bh-feed-line:first-child { border-left-color: var(--ui-brass-hi); color: var(--ui-text-strong); }
+
+.bh-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding-top: 10px; border-top: 1px solid #c6a36b33; }
+.bh-link { min-height: 44px; padding: 0 4px; border: 0; background: none; color: var(--ui-open); font: 15px/1 var(--ui-font-sans); text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+
+@keyframes bh-throb { 50% { opacity: .55; } }
+@keyframes bh-drop { from { transform: translateY(-14px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes bh-call { from { letter-spacing: .3em; opacity: 0; } to { letter-spacing: normal; opacity: 1; } }
+@keyframes bh-pick { from { transform: scale(.8); } to { transform: none; } }

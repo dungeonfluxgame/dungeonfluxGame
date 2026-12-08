@@ -221,7 +221,7 @@ pub fn cover_view(cover: Cover) -> CoverView {
 }
 
 /// A combatant from its components, or the component or field it lacks.
-fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantView, String> {
+pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantView, String> {
     let component = |name: &str| {
         combatant
             .components
@@ -292,7 +292,7 @@ fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantView, String
 }
 
 /// Numbers names that several combatants share (`Goblin 1`, `Goblin 2`) in snapshot order.
-fn number_shared_names(combatants: &mut [CombatantView]) {
+pub(crate) fn number_shared_names(combatants: &mut [CombatantView]) {
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     for combatant in combatants.iter() {
         *totals.entry(combatant.name.clone()).or_default() += 1;

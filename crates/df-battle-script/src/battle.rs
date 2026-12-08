@@ -178,6 +178,23 @@ impl Battle {
         }
     }
 
+    pub(crate) fn resource(&self, name: &str) -> Option<Value> {
+        self.engine
+            .state()
+            .world
+            .borrow()
+            .get_dynamic_resource(name)
+            .cloned()
+    }
+
+    pub(crate) fn set_resource(&self, name: &str, value: Value) {
+        self.engine
+            .state()
+            .world
+            .borrow_mut()
+            .set_dynamic_resource(name, value);
+    }
+
     fn ensure_started(&mut self) -> Result<(), BattleError> {
         if self.is_started {
             return Ok(());

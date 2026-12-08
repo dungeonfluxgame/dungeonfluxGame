@@ -1,4 +1,5 @@
-//! The performance panel (F toggles it): the frame-rate lock (a control, and keys 1, 3 and 0),
+//! The performance panel (F shows or hides it; its heading opens it, with the presented rate on
+//! the heading while it is closed): the frame-rate lock (a control, and keys 1, 3 and 0),
 //! the presented frames per second, the present-to-present interval (this frame's, a smoothed
 //! average and the worst of the last second), the missed deadlines of the last second, the paced
 //! skips, the CPU time to encode and submit a frame, its GPU time where the browser offers
@@ -17,7 +18,7 @@ use web_sys::{
     HtmlSelectElement,
 };
 
-use crate::hud::element;
+use crate::hud::{element, text_child};
 use crate::pacing::{Due, FrameLock};
 
 /// How much history the graph shows, in milliseconds.
@@ -32,11 +33,13 @@ const UNLOCKED_REFERENCE_MS: f64 = 1000.0 / 60.0;
 const GRAPH_CEILING_MS: f64 = 150.0;
 /// The graph's size in CSS pixels.
 const GRAPH_CSS: (f64, f64) = (260.0, 72.0);
-const GOOD_COLOUR: &str = "#5fd36a";
-const FAIR_COLOUR: &str = "#f2b33d";
-const POOR_COLOUR: &str = "#f0483a";
-const REFERENCE_COLOUR: &str = "rgba(255, 255, 255, 0.32)";
-const GRAPH_BACKGROUND: &str = "rgba(255, 255, 255, 0.05)";
+/// The house palette's good, warning and danger colours (`--ui-hp-high`, `--ui-warn`,
+/// `--ui-danger` in `static/battle-theme.css`), the brass reference line and the ink ground.
+const GOOD_COLOUR: &str = "#6cdb88";
+const FAIR_COLOUR: &str = "#f8d74c";
+const POOR_COLOUR: &str = "#f05a5c";
+const REFERENCE_COLOUR: &str = "rgba(198, 163, 107, 0.6)";
+const GRAPH_BACKGROUND: &str = "rgba(9, 19, 29, 0.7)";
 /// How often a GPU timing is captured, in milliseconds.
 const GPU_SAMPLE_MS: f64 = 250.0;
 /// An interval counts as on time up to this much past the reference, in milliseconds.
@@ -113,6 +116,8 @@ struct GpuClock {
 /// The panel on the page and what it shows.
 pub struct PerfPanel {
     panel: HtmlElement,
+    /// The presented rate on the panel's heading.
+    heading_rate: HtmlElement,
     rate: HtmlElement,
     timing: HtmlElement,
     /// The GPU time and its parts, on their own line so the panel stays narrow.
@@ -132,12 +137,19 @@ impl PerfPanel {
     /// Adds the panel to the page with `lock` picked; `gpu_timing` when the device has timestamp
     /// queries.
     pub fn new(document: &Document, lock: FrameLock, gpu_timing: bool) -> Option<Self> {
-        let panel = element(document, "div", "perf")?;
-        let rate = element(document, "div", "hud-line")?;
-        let timing = element(document, "div", "hud-line")?;
-        let gpu_line = element(document, "div", "hud-line")?;
-        let lock_picker: HtmlSelectElement =
-            document.create_element("select").ok()?.dyn_into().ok()?;
+        let panel = element(document, "details", "perf bt-panel")?;
+        let heading = element(document, "summary", "perf-heading")?;
+        text_child(document, &heading, "span", "perf-name", "Performance")?;
+        let heading_rate = text_child(document, &heading, "span", "perf-rate", "")?;
+        panel.append_child(&heading).ok()?;
+        let body = element(document, "div", "perf-body")?;
+        let rate = element(document, "div", "perf-line")?;
+        let timing = element(document, "div", "perf-line")?;
+        let gpu_line = element(document, "div", "perf-line")?;
+        let lock_picker: HtmlSelectElement = element(document, "select", "bt-select perf-lock")?
+            .dyn_into()
+            .ok()?;
+        lock_picker.set_title("Frame-rate lock (Alt+1, Alt+3, Alt+0)");
         for choice in FrameLock::ALL {
             let option: HtmlOptionElement =
                 document.create_element("option").ok()?.dyn_into().ok()?;
@@ -167,14 +179,16 @@ impl PerfPanel {
             .ok()?;
         let context: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
         context.scale(ratio, ratio).ok()?;
-        panel.append_child(&lock_picker).ok()?;
+        body.append_child(&lock_picker).ok()?;
         for part in [&rate, &timing, &gpu_line] {
-            panel.append_child(part).ok()?;
+            body.append_child(part).ok()?;
         }
-        panel.append_child(&canvas).ok()?;
+        body.append_child(&canvas).ok()?;
+        panel.append_child(&body).ok()?;
         document.body()?.append_child(&panel).ok()?;
         Some(Self {
             panel,
+            heading_rate,
             rate,
             timing,
             gpu_timing: gpu_line,
@@ -295,11 +309,19 @@ impl PerfPanel {
             .filter(|frame| frame.missed)
             .count();
         let target = match lock.interval_ms() {
-            Some(interval) => format!("target {:.0} fps", 1000.0 / interval),
-            None => "unlocked".to_owned(),
+            Some(interval) => format!("Target {:.0} fps", 1000.0 / interval),
+            None => "Unlocked".to_owned(),
         };
+        self.heading_rate
+            .set_text_content(Some(&match lock.interval_ms() {
+                Some(interval) => format!("{presented} of {:.0} fps", 1000.0 / interval),
+                None => format!("{presented} fps"),
+            }));
+        if !self.panel.has_attribute("open") {
+            return;
+        }
         self.rate.set_text_content(Some(&format!(
-            "{target} - presented {presented} fps - missed {missed}/s - skips {skips}"
+            "{target}, presented {presented} fps, missed {missed}/s, skips {skips}"
         )));
         let gpu = self.gpu.as_ref().map_or(String::new(), |clock| {
             let parts: Vec<String> = clock
@@ -312,7 +334,7 @@ impl PerfPanel {
             })
         });
         self.timing.set_text_content(Some(&format!(
-            "interval {latest:.1} ms (average {smoothed:.1}, worst {worst:.1}) - CPU {cpu_ms:.1} ms"
+            "Interval {latest:.1} ms (average {smoothed:.1}, worst {worst:.1}), CPU {cpu_ms:.1} ms"
         )));
         self.gpu_timing.set_text_content(Some(&gpu));
         self.draw_graph(now_ms, lock.interval_ms().unwrap_or(UNLOCKED_REFERENCE_MS));

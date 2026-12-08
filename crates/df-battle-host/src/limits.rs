@@ -55,3 +55,12 @@ pub const MAXIMUM_REPLAY_ID_CHARS: usize = 96;
 pub const MAXIMUM_DIVERGENCE_TEXT_CHARS: usize = 400;
 /// Most ticks a live step plays while waiting for the next combatant's turn.
 pub const MAXIMUM_TICKS_PER_TURN: u32 = 200;
+/// Feed lines a phone is sent while another creature acts.
+pub const HAND_FEED_LINES: usize = 8;
+/// Squares the phone's move map shows beyond the squares the hero may reach, on each side.
+pub const HAND_MAP_MARGIN_SQUARES: u16 = 1;
+/// Squares the phone's move map always shows around the hero, so nearby foes stay in view while
+/// its movement runs out.
+pub const HAND_MAP_RADIUS_SQUARES: u16 = 4;
+/// A grid at most this many squares each way shows whole on the phone's move map.
+pub const HAND_MAP_WHOLE_SQUARES: u16 = 12;

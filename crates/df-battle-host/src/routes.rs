@@ -10,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use df_battle_hand::wire::path as hand_path;
 use df_battle_script::{BattleConfig, BattleGrid};
 use df_battlefield::timeline::{self, SeekTarget};
 use df_battlefield::wire::{DevReply, SceneView, path};
@@ -18,6 +19,7 @@ use serde::Deserialize;
 use crate::arena::{Arena, ArenaError};
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::floor::FloorGrid;
+use crate::hand;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
 use crate::party::read_party;
 use crate::replay::{ReplayError, ReplaySource, list_replays, read_replay};
@@ -164,6 +166,29 @@ rows={rows}",
 
     pub fn catalog(&self) -> &LevelCatalog {
         &self.catalog
+    }
+
+    /// `file` of the page package.
+    pub(crate) fn package_path(&self, file: &str) -> PathBuf {
+        self.package_directory.join(file)
+    }
+
+    /// `level`'s battle for a phone, started now when it is not running yet; `None` (logged) when
+    /// it cannot be reached.
+    pub(crate) async fn hand_arena(&self, level: &str) -> Option<Arc<Arena>> {
+        match self.arena(level).await {
+            Ok(arena) => Some(arena),
+            Err(refusal) => {
+                let reason = match refusal {
+                    BattleRefusal::NoLevel => "no_level".to_owned(),
+                    BattleRefusal::Arena(error) => format!("{:?}", error.to_string()),
+                };
+                record(format!(
+                    "BATTLE hand refused level={level} request=arena error={reason}"
+                ));
+                None
+            }
+        }
     }
 
     /// The battle assets folder (`assets/battle/`).
@@ -328,6 +353,11 @@ pub fn router(host: Arc<BattleHost>) -> Router {
         .route(timeline::path::RESUME, post(timeline_resume))
         .route(timeline::path::REPLAYS, get(replays))
         .route(timeline::path::LOAD, post(replay_load))
+        .route(hand_path::PAGE, get(hand::routes::page))
+        .route(hand_path::VIEW, get(hand::routes::view))
+        .route(hand_path::CLAIM, post(hand::routes::claim))
+        .route(hand_path::RELEASE, post(hand::routes::release))
+        .route(hand_path::ACT, post(hand::routes::act))
         .with_state(host)
 }
 
@@ -351,6 +381,7 @@ fn content_type(file: &str) -> &'static str {
     match file.rsplit_once('.').map(|(_, extension)| extension) {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
         Some("wasm") => "application/wasm",
         Some("json") => "application/json",
         Some("webp") => "image/webp",

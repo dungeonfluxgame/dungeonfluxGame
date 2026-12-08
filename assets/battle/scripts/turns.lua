@@ -48,10 +48,12 @@ local function end_turn(rules, state, id, why)
     state.turn_id = nil
 end
 
---- One tick: one action (or one end of turn) for the active combatant. Returns the battle phase.
+--- One tick: one action (or one end of turn) for the active combatant. Returns the battle phase,
+--- or "waiting" while a hero played from a phone waits for its player (scripts/hand.lua).
 function M.tick()
     local rules = require("rules")
     local tactics = require("tactics")
+    local hand = require("hand")
     local state = driver()
 
     local battle = ecs.get_resource("battle.state")
@@ -79,16 +81,23 @@ function M.tick()
     local pending = turn.pending
     local reacting = pending and pending.offers and pending.offers[1] and pending.offers[1].reactor
     if reacting then id = reacting end
+    local legal = rules.legal_actions(id)
+    if hand.hold(id, legal) then return "waiting" end
     if not reacting and state.turn_id ~= id then fresh_turn(state, id) end
     state.steps = state.steps + 1
 
     local world = tactics.read_world()
-    local action = tactics.choose(id, rules.legal_actions(id), world, state)
+    local action = tactics.choose(id, legal, world, state)
+    local played = hand.controls(id)
     if reacting then
         local ok, result = rules.apply(id, action)
         if not ok then
             host.log("action_refused", { id = id, kind = action.kind, reason = tostring(result) })
-            rules.apply(id, { kind = "decline" })
+            if played then
+                hand.refuse(id, result)
+            else
+                rules.apply(id, { kind = "decline" })
+            end
         end
         return "running"
     end
@@ -99,7 +108,10 @@ function M.tick()
         end_turn(rules, state, id, action.kind == "end_turn" and "done" or "step cap")
     else
         local ok, result = rules.apply(id, action)
-        if not ok then
+        if not ok and played then
+            host.log("action_refused", { id = id, kind = action.kind, reason = tostring(result) })
+            hand.refuse(id, result)
+        elseif not ok then
             host.log("action_refused", { id = id, kind = action.kind, reason = tostring(result) })
             end_turn(rules, state, id, "refused")
         else

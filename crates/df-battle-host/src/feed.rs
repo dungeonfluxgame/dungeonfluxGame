@@ -380,13 +380,7 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
                 text("hp_after"),
             )
         }
-        "move" => format!(
-            "{} moves {} -> {} ({} ft)",
-            who("who"),
-            square(field("from")),
-            square(field("to")),
-            text("cost_ft"),
-        ),
+        "move" => format!("{} moves {} ft", who("who"), text("cost_ft")),
         "death_save" => format!(
             "{} death save: d20 {} - {} ({} successes, {} failures)",
             who("who"),
@@ -446,6 +440,32 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
                 text("hp_before"),
                 text("hp_after"),
             )
+        }
+        "sneak_attack" => {
+            let strike = field("cunning_strike").map_or_else(String::new, |chosen| {
+                let chosen = plain(chosen);
+                let named: Vec<String> = chosen.split(',').map(title_words).collect();
+                format!(", Cunning Strike: {}", named.join(", "))
+            });
+            format!(
+                "{} lands a Sneak Attack on {}{strike}",
+                who("who"),
+                who("target")
+            )
+        }
+        "temp_hp" => {
+            let source = field("source").map_or_else(String::new, |source| {
+                format!(" ({})", title_words(&plain(source)))
+            });
+            match text("kept").as_str() {
+                "old" => format!(
+                    "{} keeps {} temporary HP{source}, more than the {} offered",
+                    who("who"),
+                    text("before"),
+                    text("offered"),
+                ),
+                _ => format!("{} has {} temporary HP{source}", who("who"), text("after")),
+            }
         }
         "reaction_offer" => format!(
             "{} can make {} on {}",
@@ -611,7 +631,7 @@ fn roll_mode(mode: &str) -> String {
 }
 
 /// A rules id such as `sacred_flame` as display words: "Sacred Flame".
-fn title_words(id: &str) -> String {
+pub(crate) fn title_words(id: &str) -> String {
     id.split('_')
         .filter(|word| !word.is_empty())
         .map(|word| {
@@ -642,19 +662,6 @@ fn signed(value: Option<&Value>) -> String {
     match value.and_then(Value::as_i64) {
         Some(number) => format!("{number:+}"),
         None => value.map_or_else(String::new, plain),
-    }
-}
-
-/// A square `{col, row}` as `(col, row)`.
-fn square(value: Option<&Value>) -> String {
-    let coordinate = |key: &str| {
-        value
-            .and_then(|square| square.get(key))
-            .and_then(Value::as_i64)
-    };
-    match (coordinate("col"), coordinate("row")) {
-        (Some(col), Some(row)) => format!("({col}, {row})"),
-        _ => value.map_or_else(String::new, plain),
     }
 }
 

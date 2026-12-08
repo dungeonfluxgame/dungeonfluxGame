@@ -94,6 +94,8 @@ enum Command {
     TracedTick(Vec<DiceRoll>, Reply<TickTrace>),
     Checkpoint(Reply<BattleCheckpoint>),
     Restore(Box<BattleCheckpoint>, Reply<Result<(), BattleError>>),
+    Resource(String, Reply<Option<serde_json::Value>>),
+    SetResource(String, serde_json::Value, Reply<()>),
 }
 
 /// A running battle: its ECS world, its Lua scripts and their live reload.
@@ -168,6 +170,19 @@ impl BattleRuntime {
         self.ask(|reply| Command::Restore(checkpoint, reply))?
     }
 
+    /// The ECS resource `name` as the scripts last wrote it, or `None` when it is not set.
+    pub fn resource(&self, name: &str) -> Result<Option<serde_json::Value>, BattleError> {
+        let name = name.to_owned();
+        self.ask(|reply| Command::Resource(name, reply))
+    }
+
+    /// Writes the ECS resource `name` between ticks: input the scripts read on their next tick (a
+    /// phone's choice, `scripts/hand.lua`). A replay must record it to play the same ticks again.
+    pub fn set_resource(&self, name: &str, value: serde_json::Value) -> Result<(), BattleError> {
+        let name = name.to_owned();
+        self.ask(|reply| Command::SetResource(name, value, reply))
+    }
+
     fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, BattleError> {
         let commands = self.commands.as_ref().ok_or(BattleError::Stopped)?;
         let (reply, answer) = mpsc::channel();
@@ -240,6 +255,11 @@ fn run_owner(
             Command::TracedTick(recorded, reply) => answer(&reply, battle.traced_tick(recorded)),
             Command::Checkpoint(reply) => answer(&reply, battle.checkpoint()),
             Command::Restore(checkpoint, reply) => answer(&reply, battle.restore(&checkpoint)),
+            Command::Resource(name, reply) => answer(&reply, battle.resource(&name)),
+            Command::SetResource(name, value, reply) => {
+                battle.set_resource(&name, value);
+                answer(&reply, ());
+            }
         }
     }
 }

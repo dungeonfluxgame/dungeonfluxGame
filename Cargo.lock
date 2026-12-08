@@ -694,11 +694,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "df-battle-hand"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "df-battle-host"
 version = "0.1.0"
 dependencies = [
  "axum",
  "countersplat-assets",
+ "df-battle-hand",
  "df-battle-script",
  "df-battlefield",
  "df-observe",

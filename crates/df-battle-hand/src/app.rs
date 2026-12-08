@@ -1,0 +1,334 @@
+//! The page: it finds its battle (`?level=<id>`, else the first level, as the battlefield page
+//! does) and its hero (`?hero=<id>`, else it lists them), polls the host's [`HandView`], draws it,
+//! and sends the player's taps back. Every choice it sends is an option id the host offered.
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use serde::Deserialize;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{Document, Element, Event, UrlSearchParams};
+
+use crate::draw::{
+    self, DO_ACT, DO_CLAIM, DO_HERO, DO_HEROES, DO_RELEASE, DO_SQUARE, body, header, hero_list,
+    patch,
+};
+use crate::fetch::{self, FetchError};
+use crate::wire::{
+    ActRequest, HandReply, HandView, HeroRequest, OptionId, level_address, path, view_address,
+};
+
+/// How often the page asks for the battle, in milliseconds.
+const POLL_MS: i32 = 700;
+/// How long a refusal or a lost link stays up, in milliseconds.
+const NOTE_MS: i32 = 5000;
+/// The battlefield page's level list (`df_battlefield::wire::LevelList`); the hand reads only
+/// each level's id.
+const LEVELS_ADDRESS: &str = "/battle/levels.json";
+
+#[derive(Deserialize)]
+struct LevelIds {
+    levels: Vec<LevelId>,
+}
+
+#[derive(Deserialize)]
+struct LevelId {
+    id: String,
+}
+
+struct App {
+    document: Document,
+    head: Element,
+    main: Element,
+    note: Element,
+    level: Option<String>,
+    hero: Option<String>,
+    view: Option<HandView>,
+    selected: Option<[u16; 2]>,
+    /// A claim, release or choice is on its way; taps wait for its answer.
+    busy: bool,
+    /// Counts notes, so an older note's timer does not clear a newer one.
+    note_serial: u32,
+    /// The page's one click listener, kept for the page's life.
+    _click: Option<Closure<dyn FnMut(Event)>>,
+}
+
+#[wasm_bindgen(start)]
+pub fn start() -> Result<(), JsValue> {
+    let window = web_sys::window().ok_or("no window")?;
+    let document = window.document().ok_or("no document")?;
+    let root = document
+        .get_element_by_id("hand")
+        .ok_or("the page has no #hand")?;
+    let query = UrlSearchParams::new_with_str(&window.location().search()?)?;
+    let note = draw::element(&document, "p", "bh-note")?;
+    note.set_attribute("role", "status")?;
+    note.set_attribute("aria-live", "polite")?;
+    note.set_attribute("hidden", "")?;
+    let head = draw::element(&document, "div", "bh-head-slot")?;
+    let main = draw::element(&document, "div", "bh-main-slot")?;
+    draw::add(
+        &main,
+        &draw::message(&document, "Finding the battle", "One moment.")?,
+    )?;
+    draw::add(&root, &head)?;
+    draw::add(&root, &note)?;
+    draw::add(&root, &main)?;
+    let app = Rc::new(RefCell::new(App {
+        document,
+        head,
+        main,
+        note,
+        level: query.get("level").filter(|level| !level.is_empty()),
+        hero: query.get("hero").filter(|hero| !hero.is_empty()),
+        view: None,
+        selected: None,
+        busy: false,
+        note_serial: 0,
+        _click: None,
+    }));
+    let listener = Rc::clone(&app);
+    let click = Closure::<dyn FnMut(Event)>::new(move |event: Event| on_click(&listener, &event));
+    root.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
+    app.borrow_mut()._click = Some(click);
+    spawn_local(poll(app));
+    Ok(())
+}
+
+async fn sleep(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(window) = web_sys::window() {
+            // Without a timer the promise never settles and the loop stops; nothing else can run
+            // it.
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+        }
+    });
+    // A timer promise only resolves.
+    let _ = JsFuture::from(promise).await;
+}
+
+async fn poll(app: Rc<RefCell<App>>) {
+    loop {
+        refresh(&app).await;
+        sleep(POLL_MS).await;
+    }
+}
+
+/// Reads the battle once and draws it; a failure leaves the last view up and says so.
+async fn refresh(app: &Rc<RefCell<App>>) {
+    let Some(level) = level(app).await else {
+        return;
+    };
+    let address = view_address(&level, app.borrow().hero.as_deref());
+    match fetch::json::<HandView>(&address).await {
+        Ok(view) => {
+            let mut app = app.borrow_mut();
+            if app.busy {
+                return;
+            }
+            app.show(view);
+        }
+        Err(error) => show_note(app, link_words(&error)),
+    }
+}
+
+/// The level the page plays: the one asked for, else the first the host serves.
+async fn level(app: &Rc<RefCell<App>>) -> Option<String> {
+    if let Some(level) = app.borrow().level.clone() {
+        return Some(level);
+    }
+    match fetch::json::<LevelIds>(LEVELS_ADDRESS).await {
+        Ok(list) => {
+            let first = list.levels.into_iter().next().map(|level| level.id);
+            if first.is_none() {
+                app.borrow().show_message(
+                    "No battle",
+                    "The battle host serves no levels. Check its levels folder.",
+                );
+            }
+            app.borrow_mut().level.clone_from(&first);
+            first
+        }
+        Err(error) => {
+            show_note(app, link_words(&error));
+            None
+        }
+    }
+}
+
+fn link_words(error: &FetchError) -> &'static str {
+    match error {
+        FetchError::Unreachable => "Lost the battle host. Trying again.",
+        FetchError::Status(404) => "The battle host has no such battle.",
+        FetchError::Status(_) | FetchError::InvalidJson => {
+            "The battle host answered oddly. Trying again."
+        }
+    }
+}
+
+fn show_note(app: &Rc<RefCell<App>>, words: &str) {
+    let serial = {
+        let mut state = app.borrow_mut();
+        state.note_serial = state.note_serial.wrapping_add(1);
+        state.note.set_text_content(Some(words));
+        // An attribute the page set itself cannot fail to be removed in a live document.
+        let _ = state.note.remove_attribute("hidden");
+        state.note_serial
+    };
+    let app = Rc::clone(app);
+    spawn_local(async move {
+        sleep(NOTE_MS).await;
+        let state = app.borrow();
+        if state.note_serial == serial {
+            let _ = state.note.set_attribute("hidden", "");
+        }
+    });
+}
+
+impl App {
+    fn show(&mut self, view: HandView) {
+        if self.view.as_ref() == Some(&view) {
+            return;
+        }
+        self.view = Some(view);
+        self.draw();
+    }
+
+    fn show_message(&self, title: &str, words: &str) {
+        self.head.set_text_content(None);
+        self.main.set_text_content(None);
+        if let Ok(message) = draw::message(&self.document, title, words) {
+            // The slot was built by this page and is in the document.
+            let _ = self.main.append_child(&message);
+        }
+    }
+
+    /// Draws the view, changing only the elements that differ from what is on screen.
+    fn draw(&mut self) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let drawn = match (&self.hero, &view.sheet) {
+            (Some(_), Some(sheet)) => header(&self.document, sheet).and_then(|head| {
+                let main = body(&self.document, view, sheet, self.selected, self.busy)?;
+                Ok((Some(head), main))
+            }),
+            _ => hero_list(&self.document, &view.heroes).map(|list| (None, list)),
+        };
+        let patched = drawn.and_then(|(head, main)| {
+            patch(&self.head, head.into_iter().map(Into::into).collect())?;
+            patch(&self.main, vec![main.into()])
+        });
+        if patched.is_err() {
+            self.show_message("The page failed", "Reload the page.");
+        }
+    }
+}
+
+fn on_click(app: &Rc<RefCell<App>>, event: &Event) {
+    let Some(target) = event
+        .target()
+        .and_then(|target| target.dyn_into::<Element>().ok())
+    else {
+        return;
+    };
+    let Ok(Some(control)) = target.closest("[data-do]") else {
+        return;
+    };
+    let action = control.get_attribute("data-do").unwrap_or_default();
+    if app.borrow().busy && action != DO_SQUARE {
+        return;
+    }
+    match action.as_str() {
+        DO_SQUARE => {
+            let number = |name: &str| control.get_attribute(name).and_then(|n| n.parse().ok());
+            if let (Some(col), Some(row)) = (number("data-col"), number("data-row")) {
+                let mut state = app.borrow_mut();
+                state.selected = Some([col, row]);
+                state.draw();
+            }
+        }
+        DO_HERO => navigate(control.get_attribute("data-hero").as_deref()),
+        DO_HEROES => navigate(None),
+        DO_CLAIM => spawn_local(send_hero(Rc::clone(app), path::CLAIM)),
+        DO_RELEASE => spawn_local(send_hero(Rc::clone(app), path::RELEASE)),
+        DO_ACT => {
+            let option = control
+                .get_attribute("data-option")
+                .and_then(|id| id.parse::<OptionId>().ok());
+            if let Some(option) = option {
+                spawn_local(act(Rc::clone(app), option));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Opens the page for `hero`, or the hero list, on the same battle.
+fn navigate(hero: Option<&str>) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let level = UrlSearchParams::new_with_str(&window.location().search().unwrap_or_default())
+        .ok()
+        .and_then(|query| query.get("level"));
+    let mut search = Vec::new();
+    if let Some(level) = level {
+        search.push(format!("level={level}"));
+    }
+    if let Some(hero) = hero {
+        search.push(format!("hero={hero}"));
+    }
+    // A refused navigation leaves the page as it is, which the player sees.
+    let _ = window.location().set_search(&search.join("&"));
+}
+
+/// The address and hero of a request, while the page has both; marks the page busy.
+fn begin_request(app: &Rc<RefCell<App>>, route: &str) -> Option<(String, String)> {
+    let mut state = app.borrow_mut();
+    let address = level_address(route, state.level.as_deref()?);
+    let hero = state.hero.clone()?;
+    state.busy = true;
+    state.draw();
+    Some((address, hero))
+}
+
+async fn send_hero(app: Rc<RefCell<App>>, route: &'static str) {
+    let Some((address, hero)) = begin_request(&app, route) else {
+        return;
+    };
+    let reply = fetch::post::<_, HandReply>(&address, &HeroRequest { hero }).await;
+    finish(&app, reply);
+}
+
+async fn act(app: Rc<RefCell<App>>, option: OptionId) {
+    let Some((address, hero)) = begin_request(&app, path::ACT) else {
+        return;
+    };
+    let reply = fetch::post::<_, HandReply>(&address, &ActRequest { hero, option }).await;
+    finish(&app, reply);
+}
+
+fn finish(app: &Rc<RefCell<App>>, reply: Result<HandReply, FetchError>) {
+    {
+        let mut state = app.borrow_mut();
+        state.busy = false;
+        state.selected = None;
+    }
+    match reply {
+        Ok(HandReply::Done { view }) => {
+            let mut state = app.borrow_mut();
+            state.view = None;
+            state.show(*view);
+        }
+        Ok(HandReply::Rejected { error, .. }) => {
+            app.borrow_mut().draw();
+            show_note(app, error.words());
+        }
+        Err(error) => {
+            app.borrow_mut().draw();
+            show_note(app, link_words(&error));
+        }
+    }
+}

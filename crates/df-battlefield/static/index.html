@@ -2,66 +2,258 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DungeonFlux battlefield</title>
+<link rel="stylesheet" href="/pkg/battle-theme.css">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; color: #e8e4da;
-    font: 14px/1.35 system-ui, sans-serif; }
-  #battlefield { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block;
-    touch-action: none; }
-  .hud { position: fixed; top: 12px; left: 12px; padding: 10px 12px; background: rgba(8, 10, 14, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px; min-width: 240px; }
-  .hud-title { font-weight: 600; font-size: 15px; }
-  .perf { position: fixed; top: 12px; right: 12px; padding: 8px 10px; background: rgba(8, 10, 14, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px; font: 12px/1.35 ui-monospace, monospace;
-    max-width: min(46vw, calc(100vw - 600px)); }
-  .perf canvas { display: block; margin-top: 6px; }
-  .hud-line { opacity: 0.85; }
-  .hud { max-width: 520px; }
-  /* Every panel draws above the figures' name labels, as `.controls` does. */
-  .hud, .feed, .perf { z-index: 1; }
-  .hud-problems { color: #ff6b5e; white-space: pre-wrap; font-weight: 600; }
-  .hud-keys { font-size: 12px; opacity: 0.7; }
-  .hud-inspect { color: #fff6c8; font-variant-numeric: tabular-nums; }
-  .hud-inspect:empty { display: none; }
-  .badge { display: inline-block; margin: 4px 0 2px; padding: 2px 9px; background: rgba(60, 38, 6, 0.9);
-    color: #ffd27a; font-size: 12px; font-weight: 600; border: 1px solid #f0a530; border-radius: 10px; }
-  .badge:empty { display: none; }
-  .feed-line.data_slice_failed { color: #ffd27a; }
-  .feed { position: fixed; left: 12px; bottom: 12px; max-width: 640px; padding: 8px 10px;
-    background: rgba(8, 10, 14, 0.72); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px;
-    font-size: 13px; }
+  /* The battle TV page. Tokens and the shared materials (.bt-panel, .bt-button, .bt-select,
+     .bt-key) are in battle-theme.css; this sheet places the page's panels. Read at TV distance:
+     the banner, the feed and the name plates scale with the screen; the tool panels (level,
+     performance, settings) keep a small px scale and stay at the edges. Every panel draws above
+     the name plates. */
+  :root { --bf-edge: clamp(12px, 1.25vw, 26px); }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    background: radial-gradient(ellipse at 50% 0%, #1c2b52 0%, transparent 60%), var(--ui-ink);
+    color: var(--ui-text); font: var(--bt-t-tool)/1.4 var(--bt-text);
+  }
+  #battlefield { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
+  .hud, .feed, .perf, .controls, .banner { z-index: 3; }
+
+  /* The turn banner: the round, whose turn it is (or who won) and a note, over a soft dark pool.
+     Panels stay untransformed: name plates keep clear of them by their offsets (hud.rs). */
+  .banner {
+    position: fixed; top: var(--bf-edge); left: 0; right: 0; margin: 0 auto; width: fit-content;
+    max-width: min(46vw, 820px); box-sizing: border-box; padding: .4vw 4vw 1vw; text-align: center; pointer-events: none;
+    background: radial-gradient(closest-side, rgba(6, 11, 22, .78), rgba(6, 11, 22, .42) 60%, transparent);
+    --bf-tone: var(--ui-brass);
+  }
+  .banner.heroes { --bf-tone: var(--bt-hero); }
+  .banner.enemies { --bf-tone: var(--bt-enemy); }
+  .banner-round {
+    font: italic 400 clamp(14px, 1.05vw, 22px)/1.2 var(--bt-text); color: var(--ui-brass-hi);
+    text-shadow: 0 1px 4px #000c;
+  }
+  .banner-round:empty { display: none; }
+  .banner-main {
+    font: 600 clamp(24px, 2.2vw, 46px)/1.12 var(--ui-display); color: var(--ui-text-strong);
+    letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    text-shadow: 0 2px 6px #000d, 0 0 22px color-mix(in srgb, var(--bf-tone) 55%, transparent);
+  }
+  .banner.over .banner-main {
+    background: linear-gradient(180deg, #fff1c2 0%, #fbe29a 30%, #e4a63f 62%, #f6d27c 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 2px 4px #000c) drop-shadow(0 0 16px rgba(255, 184, 76, .4)); text-shadow: none;
+  }
+  .banner-rule {
+    position: relative; height: 2px; width: min(22vw, 380px); margin: .5vw auto .2vw;
+    background: linear-gradient(90deg, transparent, var(--bf-tone) 30%, var(--bf-tone) 70%, transparent);
+  }
+  .banner-diamond {
+    position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; transform: translate(-50%, -50%) rotate(45deg);
+    background: #0b1424; border: 2px solid var(--bf-tone); box-shadow: 0 0 10px var(--bf-tone);
+  }
+  .banner-note {
+    font: italic 400 clamp(14px, 1vw, 21px)/1.3 var(--bt-text); color: var(--ui-muted-warm); text-shadow: 0 1px 4px #000c;
+  }
+  .banner-note:empty { display: none; }
+  /* A new main line (a new turn, the outcome) arrives with one short rise. */
+  .banner-main.rise { animation: bf-rise .45s ease-out; }
+  @keyframes bf-rise { from { opacity: .35; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  /* The level panel (top left): a tool, so its text keeps the small px scale. */
+  .hud {
+    position: fixed; top: var(--bf-edge); left: var(--bf-edge); width: clamp(270px, 20vw, 400px);
+    max-height: calc(100vh - 2 * var(--bf-edge) - 38vh); overflow: hidden auto; padding: 14px 16px 12px;
+    display: flex; flex-direction: column; gap: 8px; scrollbar-width: thin; scrollbar-color: #c6a36b66 transparent;
+  }
+  .hud-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+  .hud-title { font: 600 clamp(17px, 1.15vw, 24px)/1.15 var(--ui-display); color: var(--ui-brass-hi); }
+  .hud-creator { font-style: italic; color: var(--ui-muted-cool); }
+  .hud-creator:empty, .hud-alert:empty, .hud-problems:empty, .hud-inspect:empty, .badge:empty { display: none; }
+  .hud-heading::after { content: ""; flex-basis: 100%; height: 1px; margin-top: 6px; background: var(--bt-hairline); }
+  .hud-alert, .hud-problems {
+    padding: 6px 9px; border-radius: var(--bt-radius-sm); white-space: pre-wrap; font: 600 var(--bt-t-tool)/1.35 var(--ui-font-sans);
+    color: #ffd5d2; background: #4a1618cc; box-shadow: inset 3px 0 0 var(--ui-danger);
+  }
+  .badge {
+    align-self: flex-start; padding: 3px 10px; border-radius: var(--ui-r-chip); font: 600 var(--bt-t-tool-small)/1.3 var(--ui-font-sans);
+    color: var(--ui-warn); background: var(--ph-warn-fill, #3b3010); box-shadow: inset 0 0 0 1px #8a7a2a; cursor: help;
+  }
+  .hud-inspect {
+    padding: 5px 9px; border-radius: var(--bt-radius-sm); font: 600 var(--bt-t-tool)/1.35 var(--ui-font-sans);
+    font-variant-numeric: tabular-nums; color: var(--ui-brass-hi); background: #2b2019cc; box-shadow: inset 3px 0 0 var(--ui-brass);
+  }
+  .hud-meta { font: var(--bt-t-tool-small)/1.45 var(--ui-font-sans); color: var(--ui-muted-cool); font-variant-numeric: tabular-nums; }
+  .hud-section { padding-top: 8px; border-top: 1px solid #c6a36b33; }
+  .hud-section[open] > summary { margin-bottom: 8px; }
+  .key-list { display: grid; grid-template-columns: 7.5em 1fr; gap: 5px 10px; align-items: center; }
+  .key-row { display: contents; }
+  .key-caps { grid-column: 1; display: flex; flex-wrap: wrap; gap: 3px; }
+  .key-does { grid-column: 2; font: var(--bt-t-tool-small)/1.3 var(--ui-font-sans); color: var(--ui-muted-warm); }
+
+  /* The replay timeline, a section of the level panel. */
+  .timeline-heading .timeline-mode { margin-left: auto; }
+  .timeline-mode {
+    padding: 1px 9px; border-radius: var(--ui-r-chip); font: 600 var(--bt-t-tool-small)/1.5 var(--ui-font-sans);
+    color: var(--ui-open); background: var(--ui-open-fill); box-shadow: inset 0 0 0 1px var(--ui-open-rim);
+  }
+  .timeline-mode:empty { display: none; }
+  .timeline-mode.live { color: var(--ui-ready); background: var(--ui-ready-fill); box-shadow: inset 0 0 0 1px var(--ui-ready-rim); }
+  .timeline-mode.diverged { color: #ffd5d2; background: var(--ph-danger-soft, #4a1618); box-shadow: inset 0 0 0 1px var(--ui-danger); }
+  .timeline-buttons { display: flex; gap: 4px; }
+  .timeline-button { flex: 1 1 0; min-width: 0; padding: 0; font-size: calc(var(--bt-t-tool) * 1.15); }
+  .timeline-play { flex: 2.4 1 0; min-width: 0; padding: 0 .4em; }
+  .timeline-track { position: relative; padding-top: 11px; margin-top: 6px; }
+  .timeline-marks { position: absolute; top: 0; left: 7px; right: 7px; height: 10px; }
+  .timeline-mark { position: absolute; bottom: 0; width: 2px; height: 5px; margin-left: -1px; background: #f2e8d573; }
+  .timeline-mark.round { height: 10px; background: var(--ui-brass-hi); box-shadow: 0 0 4px var(--ui-gold-glow); }
+  .timeline-status { margin-top: 2px; font: 600 var(--bt-t-tool-small)/1.4 var(--ui-font-sans); color: var(--ui-text); font-variant-numeric: tabular-nums; }
+  .timeline-replay { font: var(--bt-t-tool-small)/1.35 var(--ui-font-sans); color: var(--ui-muted-cool); overflow-wrap: anywhere; }
+  .timeline-problem:empty { display: none; }
+  .timeline-problem {
+    margin-top: 4px; padding: 6px 9px; border-radius: var(--bt-radius-sm); white-space: pre-wrap; overflow-wrap: anywhere;
+    font: 600 var(--bt-t-tool-small)/1.35 var(--ui-font-sans); color: #ffd5d2; background: #4a1618cc; box-shadow: inset 3px 0 0 var(--ui-danger);
+  }
+  .timeline-resume { width: 100%; margin-top: 6px; }
+  .timeline-saved { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 6px; }
+
+  /* The battle feed (bottom left): the newest line is the largest and brightest; older lines
+     step back. It shows the last eight lines. */
+  .feed {
+    position: fixed; left: var(--bf-edge); bottom: var(--bf-edge); width: min(38vw, 760px); max-height: 38vh;
+    overflow: hidden; padding: 12px 18px 14px; display: flex; flex-direction: column; justify-content: flex-end;
+    font: clamp(14px, .95vw, 20px)/1.4 var(--bt-text); color: var(--ui-text);
+  }
   .feed:empty { display: none; }
-  .feed-line { padding: 1px 0; }
-  .feed-line:last-child { font-weight: 600; }
-  .feed-line.attack_roll { color: #f3e3b0; }
-  .feed-line.damage { color: #ffb4a8; }
-  .feed-line.death_save, .feed-line.died { color: #d7b4ff; }
-  .feed-line.spell_cast { color: #b8d8ff; }
-  .feed-line.healed { color: #a8f0b4; }
-  .feed-line.opportunity_attack, .feed-line.reaction_offer, .feed-line.readied_attack { color: #ffd59a; }
-  .feed-line.turn_start { opacity: 0.55; font-size: 12px; }
-  .feed-line.round_start { opacity: 0.7; text-align: center; letter-spacing: 0.08em;
-    border-top: 1px solid rgba(255, 255, 255, 0.18); margin-top: 3px; padding-top: 3px; }
-  .hud select { margin-top: 6px; width: 100%; background: #161a20; color: inherit;
-    border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 4px; padding: 3px; }
-  .token-label { position: fixed; transform: translate(-50%, -100%); padding: 1px 6px; white-space: nowrap;
-    background: rgba(8, 10, 14, 0.75); border-radius: 4px; font-size: 13px; pointer-events: none; }
-  .token-label.heroes { border-bottom: 2px solid #4a8cff; }
-  .token-label.enemies { border-bottom: 2px solid #f0483a; }
-  .token-label.active { outline: 1px solid #fff28c; }
-  .controls { position: fixed; right: 12px; bottom: 12px; width: 280px; padding: 6px 10px;
-    background: rgba(8, 10, 14, 0.72); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px;
-    font-size: 12px; max-height: calc(100vh - 160px); overflow-y: auto; z-index: 1; }
-  .controls select { width: 100%; }
-  .control-button { margin: 4px 0; }
-  .controls summary { cursor: pointer; font-weight: 600; padding: 3px 0; }
-  .control { display: grid; grid-template-columns: 92px 1fr 40px; align-items: center; gap: 6px;
-    padding: 2px 0; }
-  .control input[type=range] { width: 100%; }
+  .feed-line { padding: 2px 0 2px 12px; position: relative; text-wrap: pretty; }
+  .feed-line:nth-last-child(n+9) { display: none; }
+  .feed-line:nth-last-child(n+4) { opacity: .78; }
+  .feed-line:nth-last-child(n+6) { opacity: .56; }
+  .feed-line:last-child { font-size: 1.22em; color: var(--ui-text-strong); padding-top: 4px; }
+  .feed-line:last-child:not(.round_start)::before {
+    content: ""; position: absolute; left: 0; top: .5em; bottom: .35em; width: 3px; border-radius: 2px;
+    background: var(--ui-gold-fill); box-shadow: 0 0 8px var(--ui-gold-glow);
+  }
+  .feed-line.attack_roll { color: var(--ui-brass-hi); }
+  .feed-line.damage { color: #ffaa9f; }
+  .feed-line.healed { color: var(--ui-hp-high); }
+  .feed-line.spell_cast { color: #cdb4f7; }
+  .feed-line.death_save, .feed-line.died { color: var(--ui-tone-npc); font-style: italic; }
+  .feed-line.opportunity_attack, .feed-line.reaction_offer, .feed-line.readied_attack { color: var(--ui-tone-narrator); }
+  .feed-line.condition_added, .feed-line.condition_removed, .feed-line.move, .feed-line.stand,
+  .feed-line.disengage { color: var(--ui-muted-warm); }
+  .feed-line.data_slice_failed { color: var(--ui-warn); }
+  .feed-line.turn_start {
+    margin-top: 6px; padding-top: 6px; font: 600 .82em/1.3 var(--ui-font-sans); color: var(--ui-muted-cool);
+    letter-spacing: .02em; border-top: 1px solid #c6a36b2e;
+  }
+  .feed-line.turn_start:first-child { margin-top: 0; border-top: 0; }
+  .feed-line.round_start {
+    margin: 6px 0 2px; padding: 0; text-align: center; font: 600 .95em/1.3 var(--ui-display);
+    color: var(--ui-brass-hi); letter-spacing: .05em;
+    display: flex; align-items: center; gap: 12px;
+  }
+  .feed-line.round_start::before, .feed-line.round_start::after { content: ""; flex: 1; height: 1px; background: var(--bt-hairline); }
+
+  /* A name plate over each token: name and class, hit points with a bar, conditions under it.
+     Heroes are cool blue glass, enemies warm red; the active token's plate is ringed in gold. */
+  @property --dx { syntax: "<length>"; inherits: true; initial-value: 0px; }
+  @property --dy { syntax: "<length>"; inherits: true; initial-value: 0px; }
+  /* Plates are laid out each frame so none covers another (hud.rs, lay_out): a plate that had to
+     move glides there (--dx, --dy) and draws a leader line down to its token; a downed token's
+     plate with no room fades out. */
+  .token-label {
+    --plate-gap: 8px; --plate-rim: color-mix(in srgb, var(--bt-hero) 70%, transparent);
+    --plate-tail: #0f1a34; --plate-tail-edge: 1px 1px 0 var(--plate-rim);
+    position: fixed; z-index: 1; min-width: 7.5em; max-width: 17em;
+    transform: translate(calc(-50% + var(--dx)), calc(-100% - var(--plate-gap) + var(--dy)));
+    transition: --dx .28s ease-out, --dy .28s ease-out, opacity .2s;
+    padding: .32em .65em .42em; box-sizing: border-box; pointer-events: none; white-space: nowrap;
+    font: clamp(12px, .82vw, 18px)/1.2 var(--bt-text); color: var(--ui-text);
+    background: var(--bt-hero-fill); border-radius: 7px;
+    box-shadow: inset 0 0 0 1px var(--plate-rim), inset 0 2px 0 #ffffff1a, 0 4px 14px #000a;
+  }
+  .token-label::after {
+    content: ""; position: absolute; left: 50%; bottom: -6px; width: 10px; height: 10px; transform: translateX(-50%) rotate(45deg);
+    background: var(--plate-tail); box-shadow: var(--plate-tail-edge); z-index: -1;
+  }
+  .token-label::before {
+    content: ""; position: absolute; left: 50%; top: 100%; width: 2px; margin-left: -1px; border-radius: 1px;
+    height: hypot(var(--dx), calc(var(--plate-gap) - var(--dy)));
+    transform-origin: top center; rotate: atan2(var(--dx), calc(var(--plate-gap) - var(--dy)));
+    background: var(--plate-rim); box-shadow: 0 0 3px #000c;
+    opacity: 0; transition: opacity .2s;
+  }
+  .token-label[data-moved]::before { opacity: 1; }
+  /* A moved plate's pointer becomes a dot on its token, at the leader's end. */
+  .token-label[data-moved]::after {
+    left: calc(50% - var(--dx)); top: calc(100% + var(--plate-gap) - var(--dy)); bottom: auto; width: 7px; height: 7px;
+    border-radius: 50%; transform: translate(-50%, -50%); background: var(--plate-rim); box-shadow: 0 0 0 2px #000a; z-index: 0;
+  }
+  .token-label[data-crowded] { opacity: 0; }
+  .token-label.enemies {
+    --plate-rim: color-mix(in srgb, var(--bt-enemy) 70%, transparent); --plate-tail: #1b0b0e;
+    background: var(--bt-enemy-fill);
+    box-shadow: inset 0 0 0 1px var(--plate-rim), inset 0 2px 0 #ffffff14, 0 4px 14px #000a;
+  }
+  .token-label.active {
+    --plate-rim: var(--ui-focus-ring); --plate-tail-edge: 2px 2px 0 var(--ui-focus-ring);
+    z-index: 2; font-size: clamp(13px, .92vw, 20px);
+    box-shadow: inset 0 0 0 2px var(--ui-focus-ring), 0 0 18px rgba(255, 216, 119, .55), 0 4px 14px #000a;
+  }
+  .token-label.down { z-index: 0; min-width: 0; padding: .2em .55em; font-size: clamp(11px, .7vw, 15px); filter: saturate(.35); }
+  .token-label.down:not([data-crowded]) { opacity: .7; }
+  .token-state { font-style: italic; font-size: .9em; color: var(--ui-muted-warm); }
+  .token-top { display: flex; align-items: baseline; gap: .4em; }
+  .token-name { font-weight: 700; color: var(--ui-text-strong); }
+  .token-kind { font-style: italic; font-size: .86em; color: var(--ui-muted-cool); }
+  .token-hp { margin-left: auto; padding-left: .5em; font: 600 .88em/1.2 var(--ui-font-sans); font-variant-numeric: tabular-nums; color: var(--ui-text); }
+  .token-bar { height: 4px; margin-top: .3em; border-radius: 2px; background: #0009; overflow: hidden; }
+  .token-fill { height: 100%; border-radius: 2px; transition: width .4s ease-out; }
+  .token-fill.healthy { background: var(--ui-hp-high); }
+  .token-fill.wounded { background: var(--ui-warn); }
+  .token-fill.critical { background: var(--ui-danger); }
+  .token-notes {
+    margin-top: .25em; font-style: italic; font-size: .8em; line-height: 1.25; color: var(--ui-muted-warm);
+    white-space: normal;
+  }
+
+  /* The performance tool (top right): closed it is one line with the presented rate. */
+  .perf {
+    position: fixed; top: var(--bf-edge); right: var(--bf-edge); padding: 8px 12px;
+    font: var(--bt-t-tool-small)/1.45 var(--ui-font-sans); color: var(--ui-muted-cool);
+  }
+  .perf[open] { width: 296px; }
+  .perf-heading .perf-rate {
+    margin-left: auto; padding-left: 10px; font: 600 var(--bt-t-tool-small)/1.2 var(--ui-font-sans);
+    color: var(--ui-text); font-variant-numeric: tabular-nums;
+  }
+  .perf-body { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .perf-line:empty { display: none; }
+  .perf canvas { display: block; margin-top: 4px; border-radius: 4px; box-shadow: inset 0 0 0 1px #c6a36b33; }
+
+  /* The look settings (bottom right): sections of sliders, toggles and choices, closed. */
+  .controls {
+    position: fixed; right: var(--bf-edge); bottom: var(--bf-edge); width: clamp(250px, 16vw, 320px);
+    max-height: 55vh; overflow: hidden auto; padding: 6px 12px;
+    font: var(--bt-t-tool-small)/1.3 var(--ui-font-sans); scrollbar-width: thin; scrollbar-color: #c6a36b66 transparent;
+  }
+  .controls details { padding: 6px 0; }
+  .controls details + details { border-top: 1px solid #c6a36b2e; }
+  .controls details[open] > summary { margin-bottom: 6px; }
+  .control { display: grid; grid-template-columns: 7.2em 1fr 3.2em; align-items: center; gap: 8px; padding: 3px 0; color: var(--ui-muted-warm); }
+  .control .bt-select { grid-column: 2 / 4; }
   .control input[type=checkbox] { justify-self: start; }
-  .control-value { text-align: right; font-variant-numeric: tabular-nums; opacity: 0.8; }
-  .message { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-    text-align: center; padding: 24px; font-size: 18px; }
+  .control-value { text-align: right; font-variant-numeric: tabular-nums; color: var(--ui-text); }
+  .control-button { width: 100%; margin: 6px 0 2px; }
+
+  /* A full-page message (no WebGPU, a failed load). */
+  .message { position: fixed; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .message-card { max-width: 640px; padding: 28px 36px 26px; text-align: center; }
+  .message-title { font: 600 clamp(20px, 1.6vw, 32px)/1.2 var(--ui-display); color: var(--ui-brass-hi); }
+  .message-title::after { content: ""; display: block; height: 1px; margin: 14px auto 0; width: 70%; background: var(--bt-hairline); }
+  .message-text { margin: 14px 0 0; font: clamp(15px, 1.05vw, 21px)/1.5 var(--bt-text); color: var(--ui-text); }
 </style>
 </head>
 <body>

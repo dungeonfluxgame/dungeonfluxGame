@@ -1,0 +1,243 @@
+/* The battle look: shared by the battle TV page (index.html) and the battle hand (hand.html).
+   Token names and values are copied from assets/playground/theme.css so both battle pages and the
+   main game read the same variables. Keep these names stable: hand.html links this file. */
+:root {
+  --ink: #09131d;
+  --panel: #10252e;
+  --teal: #17313b;
+  --line: #bda16b40;
+  --brass: #c6a36b;
+  --ivory: #f2e8d5;
+  --muted: #a9b7b7;
+  --ember: #d58b58;
+  --alarm: #e0675a;
+  --serif: "Palatino Linotype", "Book Antiqua", Palatino, serif;
+  color-scheme: dark;
+}
+/* Concept tokens (2026-11-02): sampled from assets/concept-art with Pillow, documented in
+   planning/client-presentation.md. Every size is in cqw, so the screen scales like a television.
+   Components read these; they never hard-code a colour, radius or size. */
+:root {
+  /* Ink and glass: the navy glass of the lobby and settings, the warm glass of the merchant,
+     the narrator and the speech bubbles. */
+  --ui-ink: #09131d;
+  --ui-glass-navy: #14203d;
+  --ui-glass-navy-hi: #1e2b4f;
+  --ui-glass-warm: #1d1612;
+  --ui-glass-warm-hi: #2b2019;
+  --ui-panel-navy: linear-gradient(180deg, #1c2b52ee, #101a36f2);
+  --ui-panel-warm: linear-gradient(180deg, #2c2119ee, #17110ef2);
+  --ui-panel-ink: linear-gradient(180deg, #0f1c27ee, #09131df2);
+  /* Brass: the rim, its lit edge and its shadow. */
+  --ui-brass: #c6a36b;
+  --ui-brass-hi: #f1d9a0;
+  --ui-brass-deep: #8a5f2a;
+  --ui-rim-brass: linear-gradient(135deg, #f1d9a0, #8a5f2a 48%, #c6a36b);
+  --ui-rim-dim: linear-gradient(135deg, #c6a36b66, #c6a36b22 50%, #c6a36b55);
+  /* Seat and ready states. */
+  --ui-ready: #6fe3b8;
+  --ui-ready-fill: #0f4834;
+  --ui-ready-rim: #2fbf8f;
+  --ui-creating: #a965fb;
+  --ui-creating-fill: #3a1f6e;
+  --ui-creating-rim: #8a52e0;
+  --ui-creating-text: #dcc4ff;
+  --ui-open: #c8d9ed;
+  --ui-open-fill: #1f314d;
+  --ui-open-rim: #5a7aa8;
+  --ui-closed: #8896ab;
+  /* Status colours and bars. */
+  --ui-danger: #f05a5c;
+  --ui-warn: #f8d74c;
+  --ui-hp-high: #6cdb88;
+  --ui-info: #4faef7;
+  --ui-money: #6cccd3;
+  /* Text on glass; every pair is checked to WCAG AA by contrast_tests.rs. */
+  --ui-text: #f2e8d5;
+  --ui-text-strong: #fdfbf8;
+  --ui-muted-cool: #b5c2d6;
+  --ui-muted-warm: #dcd4cb;
+  /* Rarity of an item. */
+  --ui-rarity-common: #d7cfc3;
+  --ui-rarity-uncommon: #7fd99a;
+  --ui-rarity-rare: #c78bfa;
+  --ui-rarity-legendary: #f8d74c;
+  /* The rim of a speech bubble by who speaks. */
+  --ui-tone-hero: #e8b866;
+  --ui-tone-ally: #9fc4f0;
+  --ui-tone-mystic: #b48cf0;
+  --ui-tone-npc: #e39aa8;
+  --ui-tone-narrator: #f0c27a;
+  --ui-tone-danger: #ff7a6e;
+  /* Glow colours, for box-shadow and drop-shadow. */
+  --ui-glow-ready: #2fe0b0;
+  --ui-glow-creating: #a965fb;
+  --ui-glow-brass: #e8b866;
+  --ui-glow-open: #7fa6d8;
+  /* Shape. */
+  --ui-cut: 0.9cqw;
+  --ui-cut-lg: 1.4cqw;
+  --ui-rim-w: 0.14cqw;
+  --ui-rim-w-lg: 0.22cqw;
+  --ui-r-chip: 99px;
+  --ui-r-tile: 0.7cqw;
+  /* Spacing and type scale (about a 1.25 ratio). */
+  --ui-space-1: 0.4cqw;
+  --ui-space-2: 0.8cqw;
+  --ui-space-3: 1.2cqw;
+  --ui-space-4: 1.8cqw;
+  --ui-space-5: 2.6cqw;
+  --ui-space-6: 4cqw;
+  --ui-t-micro: 1.05cqw;
+  --ui-t-small: 1.2cqw;
+  --ui-t-body: 1.5cqw;
+  --ui-t-lead: 1.85cqw;
+  --ui-t-title: 2.5cqw;
+  --ui-t-display: 3.7cqw;
+  --ui-font: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
+  --ui-font-sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+}
+/* The TV type scale, lit glass and gold (theme.css, "MATERIALS"), same names and values. */
+:root {
+  /* The TV type scale and the safe area. */
+  --ui-tv-text-min: 1.5cqw;
+  --ui-tv-body: 1.67cqw;
+  --ui-tv-value: 1.85cqw;
+  --ui-tv-heading: 2.5cqw;
+  --ui-tv-title: 5.8cqw;
+  --ui-tv-line: 1.35;
+  --ui-safe-x: 5cqw;
+  --ui-safe-y: 2.82cqw;
+  --ui-safe-x-action: 7cqw;
+  --ui-safe-y-action: 3.94cqw;
+  --ui-tv-gap: 1.2cqw;
+  --ui-tv-rim: .13cqw;
+  --ui-night-ink: #070d1a;
+  --ui-glass-fill: linear-gradient(180deg, rgba(22, 40, 78, .62), rgba(10, 18, 38, .80));
+  --ui-glass-fill-deep: linear-gradient(180deg, rgba(12, 22, 46, .78), rgba(8, 14, 30, .90));
+  --ui-glass-blur: blur(14px) saturate(1.25);
+  --ui-rim-lit: linear-gradient(135deg, #8fe9f5 0%, #4f9fc4 38%, #2b6d93 72%, #3f86ad 100%);
+  --ui-rim-quiet: linear-gradient(135deg, rgba(143, 233, 245, .7), rgba(43, 109, 147, .6));
+  --ui-rim-violet: linear-gradient(135deg, #c8b0ff, #7a52e0 45%, #4a2d9a 75%, #9b6bff);
+  --ui-glow-cyan: 0 0 2.4cqw rgba(86, 190, 255, .28);
+  --ui-glow-quiet: 0 0 1.4cqw rgba(86, 190, 255, .14);
+  --ui-glow-violet: 0 0 2.4cqw rgba(155, 107, 255, .34);
+  --ui-hilite: inset 0 1px 0 rgba(255, 255, 255, .20);
+  --ui-gold-fill: linear-gradient(180deg, #fbe29a 0%, #ebb554 52%, #d29a38 100%);
+  --ui-gold-bevel: #ffe9b0;
+  --ui-gold-base: #6b3d0c;
+  --ui-gold-glow: rgba(255, 184, 76, .45);
+  --ui-gold-ink: #1c0f05;
+  --ui-focus-ring: #ffd877;
+  --ui-ivory: #f6ecd2;
+  --ui-slate: #b4c4d8;
+  --ui-violet: #9b6bff;
+  --ui-teal: #2fd6c0;
+  --ui-r-panel: 1.2cqw;
+  --ui-r-quiet: .9cqw;
+  --ui-chamfer: 1.1cqw;
+  --ui-display: "Cinzel", "Trajan Pro", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  --ui-sans: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif;
+}
+/* Battle tokens: the two sides and the battle's own materials, built from the tokens above. */
+:root {
+  --bt-text: Constantia, Cambria, "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  --bt-hero: var(--ui-tone-ally);
+  --bt-hero-deep: #2f5d96;
+  --bt-hero-fill: linear-gradient(180deg, #1c2b52f0, #0f1a34f5);
+  --bt-enemy: var(--ui-tone-danger);
+  --bt-enemy-deep: #8f2a2d;
+  --bt-enemy-fill: linear-gradient(180deg, #3a1619f0, #1b0b0ef5);
+  /* Battle panels sit over a live WebGPU canvas, so they use a dense glass fill instead of a
+     backdrop blur: a blur would re-filter the canvas behind every panel on every frame. */
+  --bt-glass: linear-gradient(180deg, rgba(20, 34, 66, .86), rgba(9, 15, 31, .92));
+  --bt-glass-ink: linear-gradient(180deg, rgba(15, 28, 39, .88), rgba(9, 19, 29, .94));
+  --bt-rim: linear-gradient(135deg, #f1d9a0, #8a5f2a 48%, #c6a36b);
+  --bt-rim-quiet: linear-gradient(135deg, #c6a36b99, #c6a36b2e 50%, #c6a36b80);
+  --bt-shadow: 0 .5vw 2vw rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .12);
+  --bt-radius: 10px;
+  --bt-radius-sm: 6px;
+  --bt-hairline: linear-gradient(90deg, #c6a36b00, #c6a36bcc 30%, #c6a36bcc 70%, #c6a36b00);
+  --bt-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2 4.5l5 5 5-5' fill='none' stroke='%23f1c46a' stroke-width='1.6'/%3E%3C/svg%3E");
+  /* Tool text (the dev panels): a px scale that stays small at TV size and readable at 720p. */
+  --bt-t-tool: clamp(12px, .72vw, 15px);
+  --bt-t-tool-small: clamp(11px, .63vw, 13px);
+}
+
+/* Shared battle materials. Both battle pages may use these classes; page layout stays in each page.
+
+   .bt-panel: navy glass with a brass rim drawn as a ring on ::before, so the panel needs no
+   clip-path and its content is never clipped. --bt-panel-rim picks the rim. */
+.bt-panel {
+  --bt-panel-rim: var(--bt-rim-quiet);
+  position: relative; box-sizing: border-box; border-radius: var(--bt-radius);
+  background: var(--bt-glass); box-shadow: var(--bt-shadow); color: var(--ui-text);
+}
+.bt-panel::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: var(--bt-panel-rim);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+}
+.bt-panel-lit { --bt-panel-rim: var(--bt-rim); }
+/* A key cap. */
+.bt-key {
+  display: inline-block; min-width: 1.9em; padding: .05em .45em; box-sizing: border-box; text-align: center;
+  font: 600 .86em/1.45 var(--ui-font-sans); color: var(--ui-brass-hi); white-space: nowrap;
+  background: linear-gradient(180deg, #24324f, #141d33); border-radius: 4px;
+  box-shadow: inset 0 0 0 1px #c6a36b66, inset 0 -2px 0 #0008;
+}
+/* A quiet button, and gold for the one primary action of a group. */
+.bt-button {
+  font: 600 var(--bt-t-tool)/1 var(--ui-font-sans); color: var(--ui-text); cursor: pointer;
+  min-height: 2.2em; padding: 0 .8em; border: 0; border-radius: var(--bt-radius-sm);
+  background: linear-gradient(180deg, #23345c, #141f3a);
+  box-shadow: inset 0 0 0 1px #c6a36b59, inset 0 1px 0 #ffffff1f;
+  transition: background-color .12s, box-shadow .12s, color .12s;
+}
+.bt-button:hover { color: var(--ui-text-strong); box-shadow: inset 0 0 0 1px var(--ui-brass), inset 0 1px 0 #ffffff2e; }
+.bt-button:active { transform: translateY(1px); }
+.bt-gold {
+  color: var(--ui-gold-ink); background: var(--ui-gold-fill);
+  box-shadow: inset 0 1px 0 var(--ui-gold-bevel), inset 0 -2px 0 var(--ui-gold-base);
+}
+.bt-gold:hover { color: var(--ui-gold-ink); box-shadow: inset 0 1px 0 var(--ui-gold-bevel), inset 0 -2px 0 var(--ui-gold-base), 0 0 12px var(--ui-gold-glow); }
+/* A select with the house chevron. */
+.bt-select {
+  -webkit-appearance: none; appearance: none; box-sizing: border-box; width: 100%; min-height: 2.2em;
+  padding: 0 2em 0 .7em; font: 400 var(--bt-t-tool)/1.2 var(--ui-font-sans); color: var(--ui-text);
+  background: var(--bt-chevron) right .6em center / .9em no-repeat, #0d1626;
+  border: 0; border-radius: var(--bt-radius-sm); box-shadow: inset 0 0 0 1px #c6a36b59; cursor: pointer;
+}
+.bt-select:hover { box-shadow: inset 0 0 0 1px var(--ui-brass); }
+.bt-select option { background: #0d1626; color: var(--ui-text); }
+.bt-button:focus-visible, .bt-select:focus-visible, .bt-panel summary:focus-visible {
+  outline: 2px solid var(--ui-focus-ring); outline-offset: 2px;
+}
+/* Sliders and toggles inside a battle panel: a brass hairline track and a gold thumb. */
+.bt-panel input[type=range] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 18px; margin: 0; background: transparent; cursor: pointer;
+}
+.bt-panel input[type=range]::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px; background: linear-gradient(90deg, #c6a36b99, #c6a36b40);
+}
+.bt-panel input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%;
+  background: var(--ui-gold-fill); box-shadow: 0 0 0 2px #0d1626, 0 0 8px var(--ui-gold-glow);
+}
+.bt-panel input[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: #c6a36b80; }
+.bt-panel input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #ebb554; }
+.bt-panel input[type=range]:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
+.bt-panel input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--ui-brass); cursor: pointer; }
+/* A collapsible section of a battle panel: its heading, with a chevron that turns when open. */
+.bt-panel summary {
+  display: flex; align-items: center; gap: .5em; cursor: pointer; list-style: none;
+  font: 600 var(--bt-t-tool)/1.2 var(--bt-text); color: var(--ui-brass-hi); letter-spacing: .02em;
+}
+.bt-panel summary::-webkit-details-marker { display: none; }
+.bt-panel summary::before {
+  content: ""; flex: 0 0 auto; width: .8em; height: .8em; background: var(--bt-chevron) center / contain no-repeat;
+  transform: rotate(-90deg); transition: transform .15s ease;
+}
+.bt-panel details[open] > summary::before, details.bt-panel[open] > summary::before { transform: none; }
+.bt-panel summary:hover { color: var(--ui-text-strong); }

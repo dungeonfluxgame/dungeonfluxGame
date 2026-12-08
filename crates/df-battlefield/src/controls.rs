@@ -96,7 +96,7 @@ pub struct ControlPanel {
 
 impl ControlPanel {
     pub fn new(document: &Document) -> Option<Self> {
-        let root = element(document, "div", "controls")?;
+        let root = element(document, "div", "controls bt-panel")?;
         document.body()?.append_child(&root).ok()?;
         Some(Self {
             document: document.clone(),
@@ -181,6 +181,7 @@ impl ControlPanel {
             .ok()?
             .dyn_into()
             .ok()?;
+        select.set_class_name("bt-select");
         for (key, text) in options {
             let option = HtmlOptionElement::new_with_text_and_value(text, key).ok()?;
             select.append_child(&option).ok()?;
@@ -202,7 +203,7 @@ impl ControlPanel {
             .ok()?;
         button.set_type("button");
         button.set_text_content(Some(label));
-        button.set_class_name("control-button");
+        button.set_class_name("control-button bt-button");
         section.append_child(&button).ok()?;
         let pressed = Rc::new(Cell::new(false));
         let flag = Rc::clone(&pressed);

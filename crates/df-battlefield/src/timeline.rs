@@ -168,11 +168,11 @@ pub struct ReplayEntry {
 #[cfg(target_arch = "wasm32")]
 pub(crate) use bar::start_bar;
 
-/// The timeline bar, in the HUD panel under the level picker: buttons, a scrubber with a mark
-/// at each turn start (taller and yellow at a new round), the step, round, actor and mode, a
-/// divergence in red, and the saved replays to load. Keys: `,` `.` a step, `[` `]` a turn,
-/// Shift+Home and Shift+End the start and the end, Space play or pause. Plain controls, styled
-/// inline.
+/// The timeline bar, a section of the HUD panel under the level picker (open; its heading shows
+/// the mode): buttons, a scrubber with a mark at each turn start (taller and gold at a new round),
+/// the step, round and actor, the replay, a divergence in red, and the saved replays to load.
+/// Keys: `,` `.` a step, `[` `]` a turn, Shift+Home and Shift+End the start and the end, Space
+/// play or pause. The look is the page's (`timeline-*` classes in `static/index.html`).
 #[cfg(target_arch = "wasm32")]
 mod bar {
     use std::cell::RefCell;
@@ -191,22 +191,18 @@ mod bar {
         resume_address, seek_address, timeline_address,
     };
     use crate::fetch::{self, FetchError};
-    use crate::hud::element;
+    use crate::hud::{element, key_row, text_child};
     use crate::wire::{DevReply, dev_address, path};
 
     /// How often the bar reads the timeline, in milliseconds.
     const READ_EVERY_MS: i32 = 500;
-    const BAR_STYLE: &str =
-        "margin-top:8px;padding-top:6px;border-top:1px solid #ffffff24;font-size:12px;";
-    /// Overrides the HUD's full-width select so the load button sits beside it.
-    const REPLAYS_STYLE: &str = "width:auto;max-width:75%;margin:4px 6px 0 0;";
-    const SCRUBBER_STYLE: &str = "width:100%;margin:4px 0 0;";
-    const MARKS_STYLE: &str = "position:relative;height:9px;margin:0 8px;";
-    const PROBLEM_STYLE: &str = "color:#ff6b5e;white-space:pre-wrap;font-weight:600;";
-    const KEYS: &str = ", . step   [ ] turn   Shift+Home / Shift+End start / end   Space play";
-    /// A turn start's mark, and a round start's.
-    const TURN_MARK: (u32, &str) = (5, "rgba(255,255,255,0.45)");
-    const ROUND_MARK: (u32, &str) = (9, "#fff28c");
+    /// The bar's keys and what each does, as its key list shows them.
+    const KEYS: [(&str, &str); 4] = [
+        (", .", "A step back or on"),
+        ("[ ]", "A turn back or on"),
+        ("Shift+Home Shift+End", "The start or the end"),
+        ("Space", "Play or pause"),
+    ];
 
     /// What a button or key asks the host for.
     #[derive(Clone, Copy)]
@@ -224,7 +220,11 @@ mod bar {
         document: Document,
         scrubber: HtmlInputElement,
         marks: HtmlElement,
+        /// The mode on the section's heading.
+        mode: HtmlElement,
         status: HtmlElement,
+        /// The replay shown and the one it branched from.
+        replay: HtmlElement,
         problem: HtmlElement,
         play: HtmlElement,
         replays: HtmlSelectElement,
@@ -258,33 +258,39 @@ mod bar {
         level: &str,
         refresh: Rc<dyn Fn()>,
     ) -> Option<()> {
-        let root = element(document, "div", "timeline")?;
-        root.set_attribute("style", BAR_STYLE).ok()?;
+        let root = element(document, "details", "timeline hud-section")?;
+        root.set_attribute("open", "").ok()?;
+        let heading = element(document, "summary", "timeline-heading")?;
+        text_child(document, &heading, "span", "", "Replay")?;
+        let mode = text_child(document, &heading, "span", "timeline-mode", "")?;
+        root.append_child(&heading).ok()?;
         let buttons = element(document, "div", "timeline-buttons")?;
         let scrubber: HtmlInputElement = document.create_element("input").ok()?.dyn_into().ok()?;
         scrubber.set_type("range");
         scrubber.set_min("0");
         scrubber.set_max("0");
         scrubber.set_step("1");
-        scrubber.set_attribute("style", SCRUBBER_STYLE).ok()?;
+        scrubber.set_class_name("timeline-scrubber");
+        scrubber.set_title("Drag to a step");
+        let track = element(document, "div", "timeline-track")?;
         let marks = element(document, "div", "timeline-marks")?;
-        marks.set_attribute("style", MARKS_STYLE).ok()?;
         let status = element(document, "div", "timeline-status")?;
+        let replay = element(document, "div", "timeline-replay")?;
         let problem = element(document, "div", "timeline-problem")?;
-        problem.set_attribute("style", PROBLEM_STYLE).ok()?;
         let saved = element(document, "div", "timeline-saved")?;
-        let replays: HtmlSelectElement = document.create_element("select").ok()?.dyn_into().ok()?;
-        replays.set_attribute("style", REPLAYS_STYLE).ok()?;
-        let keys = element(document, "div", "timeline-keys")?;
-        keys.set_text_content(Some(KEYS));
-        let play = element(document, "button", "timeline-play")?;
-        play.set_text_content(Some("play"));
+        let replays: HtmlSelectElement =
+            element(document, "select", "bt-select")?.dyn_into().ok()?;
+        replays.set_title("Saved replays");
+        let play = element(document, "button", "bt-button bt-gold timeline-play")?;
+        play.set_text_content(Some("Play"));
         let bar = Rc::new(RefCell::new(Bar {
             level: level.to_owned(),
             document: document.clone(),
             scrubber: scrubber.clone(),
             marks: marks.clone(),
+            mode,
             status: status.clone(),
+            replay: replay.clone(),
             problem: problem.clone(),
             play: play.clone(),
             replays: replays.clone(),
@@ -297,32 +303,43 @@ mod bar {
         }));
         let moves = [
             (
-                "|<",
+                "\u{21e4}",
                 Action::Seek(SeekTarget::Step(0)),
-                "start (Shift+Home)",
+                "The start (Shift+Home)",
             ),
-            ("<<", Action::Seek(SeekTarget::Turns(-1)), "a turn back ([)"),
-            ("<", Action::Seek(SeekTarget::Steps(-1)), "a step back (,)"),
+            (
+                "\u{00ab}",
+                Action::Seek(SeekTarget::Turns(-1)),
+                "A turn back ([)",
+            ),
+            (
+                "\u{2039}",
+                Action::Seek(SeekTarget::Steps(-1)),
+                "A step back (,)",
+            ),
         ];
         let onward = [
-            (">", Action::Seek(SeekTarget::Steps(1)), "a step on (.)"),
-            (">>", Action::Seek(SeekTarget::Turns(1)), "a turn on (])"),
             (
-                ">|",
-                Action::Seek(SeekTarget::End),
-                "the end: live (Shift+End)",
+                "\u{203a}",
+                Action::Seek(SeekTarget::Steps(1)),
+                "A step on (.)",
             ),
             (
-                "resume here",
-                Action::Resume,
-                "play on live from here, as a new replay",
+                "\u{00bb}",
+                Action::Seek(SeekTarget::Turns(1)),
+                "A turn on (])",
+            ),
+            (
+                "\u{21e5}",
+                Action::Seek(SeekTarget::End),
+                "The end: live play (Shift+End)",
             ),
         ];
         for (label, action, title) in moves {
             let made = button(&bar, label, title, action)?;
             buttons.append_child(&made).ok()?;
         }
-        play.set_title("play or pause (Space)");
+        play.set_title("Play or pause (Space)");
         on(&bar, &play, "click", |bar, event| {
             pressed(bar, event, Action::Play)
         })?;
@@ -344,21 +361,30 @@ mod bar {
                 act(bar, Action::Seek(SeekTarget::Step(step)));
             }
         })?;
+        let resume = button(
+            &bar,
+            "Play on from here",
+            "Play on live from the step shown, as a new replay",
+            Action::Resume,
+        )?;
+        resume.set_class_name("bt-button timeline-resume");
         saved.append_child(&replays).ok()?;
-        let load = button(&bar, "load", "load the saved replay picked", Action::Load)?;
+        let load = button(&bar, "Load", "Load the saved replay picked", Action::Load)?;
         saved.append_child(&load).ok()?;
-        for part in [&buttons, &marks] {
+        track.append_child(&marks).ok()?;
+        track.append_child(&scrubber).ok()?;
+        for part in [
+            &buttons, &track, &status, &problem, &resume, &replay, &saved,
+        ] {
             root.append_child(part).ok()?;
         }
-        root.append_child(&scrubber).ok()?;
-        for part in [&status, &problem, &saved, &keys] {
-            root.append_child(part).ok()?;
+        let hud = document.query_selector(".hud").ok()??;
+        hud.append_child(&root).ok()?;
+        // The bar's keys join the panel's key list.
+        let keys = hud.query_selector(".key-list").ok()??;
+        for (key, does) in KEYS {
+            key_row(document, &keys, key, does)?;
         }
-        document
-            .query_selector(".hud")
-            .ok()??
-            .append_child(&root)
-            .ok()?;
         on(&bar, window, "keydown", key)?;
         let reader = Rc::clone(&bar);
         let timer = Closure::<dyn FnMut()>::new(move || read_timeline(&reader));
@@ -381,7 +407,7 @@ mod bar {
         action: Action,
     ) -> Option<HtmlElement> {
         let document = bar.borrow().document.clone();
-        let button = element(&document, "button", "timeline-button")?;
+        let button = element(&document, "button", "bt-button timeline-button")?;
         button.set_text_content(Some(label));
         button.set_title(title);
         on(bar, &button, "click", move |bar, event| {
@@ -504,11 +530,14 @@ mod bar {
                 self.draw_marks(view);
                 self.marked = Some((view.replay.clone(), view.end));
             }
-            let mode = match view.mode {
-                TimelineMode::Live => "LIVE",
-                TimelineMode::Review => "REVIEW",
-                TimelineMode::Diverged => "DIVERGED",
+            let (mode, mode_class) = match view.mode {
+                TimelineMode::Live => ("Live", "live"),
+                TimelineMode::Review => ("Review", "review"),
+                TimelineMode::Diverged => ("Diverged", "diverged"),
             };
+            self.mode.set_text_content(Some(mode));
+            self.mode
+                .set_class_name(&format!("timeline-mode {mode_class}"));
             let at = view
                 .position
                 .checked_sub(1)
@@ -521,14 +550,15 @@ mod bar {
                 .as_ref()
                 .map_or_else(String::new, |parent| format!(", a branch of {parent}"));
             self.status.set_text_content(Some(&format!(
-                "{mode} {} - step {} of {} - round {round} - {actor} - replay {}{branch}",
-                if view.playing { "playing" } else { "paused" },
+                "{}, step {} of {}, round {round}, {actor}",
+                if view.playing { "Playing" } else { "Paused" },
                 view.position,
                 view.end,
-                view.replay,
             )));
+            self.replay
+                .set_text_content(Some(&format!("Replay {}{branch}", view.replay)));
             self.play
-                .set_text_content(Some(if view.playing { "pause" } else { "play" }));
+                .set_text_content(Some(if view.playing { "Pause" } else { "Play" }));
             let mut problems = Vec::new();
             if let Some(divergence) = &view.divergence {
                 problems.push(format!(
@@ -554,19 +584,17 @@ mod bar {
                 if !step.turn_start {
                     continue;
                 }
-                let (height, colour) = if new_round { ROUND_MARK } else { TURN_MARK };
-                let Some(mark) = element(&self.document, "div", "timeline-mark") else {
+                let class = if new_round {
+                    "timeline-mark round"
+                } else {
+                    "timeline-mark"
+                };
+                let Some(mark) = element(&self.document, "div", class) else {
                     return;
                 };
                 let left = step.step as f32 / end * 100.0;
-                // A mark that will not take its style is left unplaced.
-                let _ = mark.set_attribute(
-                    "style",
-                    &format!(
-                        "position:absolute;left:{left:.2}%;bottom:0;width:2px;height:{height}px;\
-background:{colour};"
-                    ),
-                );
+                // A mark that will not take its place is left at the start.
+                let _ = mark.style().set_property("left", &format!("{left:.2}%"));
                 mark.set_title(&format!(
                     "step {}: round {}, {}",
                     step.step,

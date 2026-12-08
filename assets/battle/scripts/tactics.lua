@@ -1182,6 +1182,9 @@ local function decorate_cast(me, pick, actions, world)
 end
 
 function M.choose(id, actions, world, ctx)
+    -- A hero played from a phone takes its player's checked choice as it is (scripts/hand.lua).
+    local chosen = require("hand").take(id, actions)
+    if chosen then return chosen end
     local pick = choose_action(id, actions, world, ctx)
     local me = world.by_id[id]
     if me and pick and pick.kind == "cast" and not pick.reaction then

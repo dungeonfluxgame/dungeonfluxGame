@@ -129,7 +129,7 @@ fn feed_events_read_as_lines_with_names() {
             "Brannoch attacks Goblin 1 with Greatsword: d20 [7, 15] (advantage) kept 15 +5 = 20 \
              vs AC 15 - hit",
             "Goblin 1 takes 3: 2d6 [4, 2] = 6 slashing -> 3 (resistance) - HP 10 -> 7",
-            "Goblin 2 moves (5, 2) -> (4, 2) (5 ft)",
+            "Goblin 2 moves 5 ft",
             "Brannoch death save: d20 4 - failure (1 successes, 2 failures)",
             "lucky reroll: total=17 who=Brannoch",
         ]

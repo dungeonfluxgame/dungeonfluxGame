@@ -14,6 +14,7 @@ name = "df-battle"
 path = "src/main.rs"
 
 [dependencies]
+df-battle-hand = { path = "../df-battle-hand" }
 df-battle-script = { path = "../df-battle-script" }
 df-battlefield = { path = "../df-battlefield" }
 df-observe = { path = "../df-observe" }

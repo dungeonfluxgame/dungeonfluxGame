@@ -26,6 +26,7 @@ use df_battlefield::timeline::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::hand;
 use crate::limits::{
     MAXIMUM_DIVERGENCE_TEXT_CHARS, MAXIMUM_LISTED_REPLAYS, MAXIMUM_REPLAY_FILE_BYTES,
     MAXIMUM_REPLAY_ID_CHARS, MAXIMUM_TICKS_PER_TURN,
@@ -37,6 +38,8 @@ pub const REPLAY_FORMAT_VERSION: u32 = 1;
 const REPLAY_EXTENSION: &str = "jsonl";
 /// The `battle.state` phase of a battle that is over.
 const ENDED_PHASE: &str = "ended";
+/// The resource holding the battle's phase.
+const STATE_RESOURCE: &str = "battle.state";
 
 /// Tells replays started in the same millisecond apart.
 static NEXT_REPLAY: AtomicU32 = AtomicU32::new(1);
@@ -65,6 +68,8 @@ pub enum ReplayError {
         id: String,
         level: String,
     },
+    /// Input for the live battle came while the battle shows an earlier point of its recording.
+    NotLive,
 }
 
 impl std::fmt::Display for ReplayError {
@@ -77,6 +82,9 @@ impl std::fmt::Display for ReplayError {
             Self::Unreadable { id, reason } => write!(formatter, "the replay {id}: {reason}"),
             Self::OtherLevel { id, level } => {
                 write!(formatter, "the replay {id} was recorded on level {level}")
+            }
+            Self::NotLive => {
+                formatter.write_str("the battle shows an earlier point of its recording")
             }
         }
     }
@@ -138,10 +146,21 @@ pub struct ReplayParent {
     pub step: u32,
 }
 
+/// A value the host wrote into the battle just before a tick: a phone's claim or choice
+/// (`scripts/hand.lua`). Re-simulating the step writes it again first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResourceWrite {
+    pub resource: String,
+    pub value: serde_json::Value,
+}
+
 /// One recorded tick.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RecordedStep {
     pub step: u32,
+    /// Written into the battle before the tick, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<ResourceWrite>,
     /// The turn after the tick.
     pub turn: TurnMark,
     /// Whose decision the tick played, else whose turn it was.
@@ -286,6 +305,8 @@ struct Divergence {
     view: DivergenceView,
     /// The re-simulated tick, kept so live play can go on from it.
     trace: TickTrace,
+    /// What was written before it.
+    writes: Vec<ResourceWrite>,
 }
 
 /// How one paced tick moved the timeline.
@@ -396,7 +417,8 @@ impl Timeline {
         self.divergence.is_some()
     }
 
-    fn is_live(&self) -> bool {
+    /// The battle shows the end of its recording and plays on live from there.
+    pub fn is_live(&self) -> bool {
         self.position == self.recording.end() && self.divergence.is_none()
     }
 
@@ -424,7 +446,10 @@ impl Timeline {
                 diverged: !matched,
             });
         }
-        let played = self.play_live(runtime)?;
+        if hand::holds(runtime)? {
+            return Ok(Advance::default());
+        }
+        let played = self.play_live(runtime, Vec::new())?;
         Ok(Advance {
             error: played.and_then(|step| self.recording.step(step).trace.error.clone()),
             diverged: false,
@@ -438,7 +463,10 @@ impl Timeline {
             return self.seek(runtime, SeekTarget::Turns(1)).map(|_| ());
         }
         for _ in 0..MAXIMUM_TICKS_PER_TURN {
-            let Some(step) = self.play_live(runtime)? else {
+            if hand::holds(runtime)? {
+                return Ok(());
+            }
+            let Some(step) = self.play_live(runtime, Vec::new())? else {
                 return Ok(());
             };
             let played = self.recording.step(step);
@@ -525,7 +553,7 @@ resimulated={resimulated} diverged={} ms={}",
         };
         self.branch(shared);
         if let Some(divergence) = diverged {
-            self.append(runtime, divergence.trace)?;
+            self.append(runtime, divergence.trace, divergence.writes)?;
         }
         Ok(())
     }
@@ -634,6 +662,9 @@ resimulated={resimulated} diverged={} ms={}",
     /// when it differed, which is then the divergence shown.
     fn resimulate(&mut self, runtime: &BattleRuntime, step: u32) -> Result<bool, ReplayError> {
         let recorded = self.recording.step(step);
+        for write in &recorded.writes {
+            runtime.set_resource(&write.resource, write.value.clone())?;
+        }
         let trace = runtime.traced_tick(recorded.trace.rolls.clone())?;
         let difference = first_difference(step, &recorded.trace, &trace);
         self.position = step;
@@ -649,24 +680,58 @@ scripts_changed={}",
             view.found,
             self.scripts_changed()
         ));
-        self.divergence = Some(Divergence { view, trace });
+        let writes = self.recording.step(step).writes.clone();
+        self.divergence = Some(Divergence {
+            view,
+            trace,
+            writes,
+        });
         Ok(false)
     }
 
-    /// A live tick, recorded; the new step, or `None` when the battle has ended.
-    fn play_live(&mut self, runtime: &BattleRuntime) -> Result<Option<u32>, ReplayError> {
+    /// Writes `writes` into the live battle and plays one tick, both recorded as the next step; the
+    /// new step, or `None` when the battle has ended (the writes are then not made).
+    pub fn play_input(
+        &mut self,
+        runtime: &BattleRuntime,
+        writes: Vec<ResourceWrite>,
+    ) -> Result<Option<u32>, ReplayError> {
+        if !self.is_live() {
+            return Err(ReplayError::NotLive);
+        }
+        self.play_live(runtime, writes)
+    }
+
+    /// A live tick after `writes`, recorded; the new step, or `None` when the battle has ended.
+    fn play_live(
+        &mut self,
+        runtime: &BattleRuntime,
+        writes: Vec<ResourceWrite>,
+    ) -> Result<Option<u32>, ReplayError> {
         if self.branch_before_live {
             self.branch(self.position);
+        }
+        if !writes.is_empty() && battle_ended(runtime)? {
+            return Ok(None);
+        }
+        for write in &writes {
+            runtime.set_resource(&write.resource, write.value.clone())?;
         }
         let trace = runtime.traced_tick(Vec::new())?;
         if !trace.ran {
             return Ok(None);
         }
-        self.append(runtime, trace).map(Some)
+        self.append(runtime, trace, writes).map(Some)
     }
 
-    /// Records `trace` as the next step, and a checkpoint after it when it began a turn.
-    fn append(&mut self, runtime: &BattleRuntime, trace: TickTrace) -> Result<u32, ReplayError> {
+    /// Records `trace` (played after `writes`) as the next step, and a checkpoint after it when it
+    /// began a turn.
+    fn append(
+        &mut self,
+        runtime: &BattleRuntime,
+        trace: TickTrace,
+        writes: Vec<ResourceWrite>,
+    ) -> Result<u32, ReplayError> {
         let step = self.recording.end() + 1;
         let previous = self.recording.mark_at(step - 1).clone();
         let turn = TurnMark::of(trace.turn.as_ref());
@@ -678,6 +743,7 @@ scripts_changed={}",
             .or(previous.active);
         let recorded = RecordedStep {
             step,
+            writes,
             turn,
             actor,
             turn_start,
@@ -802,6 +868,16 @@ file={:?}",
         ));
         self.problem = Some(format!("the replay file could not be written: {error}"));
     }
+}
+
+/// Whether `runtime`'s battle is over.
+fn battle_ended(runtime: &BattleRuntime) -> Result<bool, ReplayError> {
+    let state = runtime.resource(STATE_RESOURCE)?;
+    Ok(state
+        .as_ref()
+        .and_then(|state| state.get("phase"))
+        .and_then(serde_json::Value::as_str)
+        == Some(ENDED_PHASE))
 }
 
 /// The first way `found` differs from `expected`, when it does: decisions, then dice, then events,

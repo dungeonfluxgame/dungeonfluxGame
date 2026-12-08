@@ -147,3 +147,21 @@ fn a_checkpoint_that_does_not_hold_together_is_refused_and_changes_nothing() {
     assert!(runtime.restore(&broken).is_err());
     assert_eq!(runtime.snapshot().expect("a snapshot"), before);
 }
+
+#[test]
+fn a_resource_written_between_ticks_is_read_by_the_scripts_and_read_back() {
+    let runtime = runtime();
+    let claimed =
+        serde_json::json!({ "controlled": { "hero_fighter": true, "hero_archer": true } });
+    runtime
+        .set_resource("battle.hand", claimed)
+        .expect("written");
+    live_ticks(&runtime, TICKS);
+    let hand = runtime
+        .resource("battle.hand")
+        .expect("read")
+        .expect("the hand resource");
+    let waiting = hand["waiting"]["id"].as_str().expect("a hero waits");
+    assert!(waiting == "hero_fighter" || waiting == "hero_archer");
+    assert_eq!(runtime.resource("battle.unknown").expect("read"), None);
+}

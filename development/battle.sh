@@ -23,7 +23,8 @@ usage() {
   cat <<'USAGE'
 Usage: development/battle.sh [build|serve|run] [df-battle serve options]
 
-  build   Build df-battle and the battlefield page into artifacts/battle/pkg.
+  build   Build df-battle, the battlefield page and the battle hand (the phone page at /hand)
+          into artifacts/battle/pkg.
   serve   Start df-battle (default port 7890, loopback only) without building.
   run     build, then serve (the default).
 
@@ -51,7 +52,12 @@ build() {
   mkdir -p "$PACKAGE_DIRECTORY"
   "$GENERATOR" --target web --no-typescript --out-dir "$PACKAGE_DIRECTORY" \
     "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/df_battlefield.wasm"
-  cp crates/df-battlefield/static/index.html "$PACKAGE_DIRECTORY/index.html"
+  cp crates/df-battlefield/static/* "$PACKAGE_DIRECTORY/"
+  # The battle hand: the phone page at /hand (crates/df-battle-hand).
+  cargo build -p df-battle-hand --lib --target wasm32-unknown-unknown --release --locked
+  "$GENERATOR" --target web --no-typescript --out-dir "$PACKAGE_DIRECTORY" \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/df_battle_hand.wasm"
+  cp crates/df-battle-hand/static/* "$PACKAGE_DIRECTORY/"
 }
 
 serve() {

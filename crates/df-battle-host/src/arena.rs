@@ -7,11 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use df_battle_hand::wire::{HandError, HandView};
 use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot};
 use df_battlefield::timeline::{SeekTarget, TimelineView};
 use df_battlefield::wire::DataFailureView;
 
 use crate::feed::SliceFailures;
+use crate::hand::view::{HandContext, hand_view};
+use crate::hand::{HandInput, HandState, OfferClock};
 use crate::replay::{Advance, Recording, ReplayError, ReplaySource, Timeline, log_loaded};
 
 fn record(line: String) {
@@ -63,6 +66,15 @@ pub struct Arena {
     last_tick_error: Mutex<Option<String>>,
     /// The data files that failed to load and still stand.
     slice_failures: Mutex<SliceFailures>,
+    /// When each phone offer was first seen.
+    hand_offers: OfferClock,
+}
+
+/// What a phone's request did, and the battle after it.
+pub struct HandAnswer {
+    /// `Err` when the request was turned down; the battle is as it was.
+    pub outcome: Result<(), HandError>,
+    pub view: HandView,
 }
 
 impl Arena {
@@ -121,6 +133,7 @@ impl Arena {
             tick,
             last_tick_error: Mutex::new(None),
             slice_failures: Mutex::new(SliceFailures::default()),
+            hand_offers: OfferClock::default(),
         });
         tokio::spawn(paced_ticks(Arc::downgrade(&arena), tick));
         Ok(arena)
@@ -165,12 +178,17 @@ impl Arena {
             .await
     }
 
-    /// Starts the battle again from its seed, in a new recording.
+    /// Starts the battle again from its seed, in a new recording; heroes played by phones stay
+    /// theirs (written with the first tick).
     pub async fn reset(&self) -> Result<(), ArenaError> {
         let source = self.source.clone();
         self.with_timeline(move |runtime, timeline| {
+            let claims = HandState::read(runtime)?.claims();
             runtime.reset()?;
             *timeline = Timeline::begin(runtime, source)?;
+            if let Some(claims) = claims {
+                timeline.play_input(runtime, vec![claims])?;
+            }
             Ok(())
         })
         .await?;
@@ -218,6 +236,40 @@ impl Arena {
             .update(snapshot)
     }
 
+    /// Plays a phone's `input` for `hero` (none: only reads), then the battle as that phone sees
+    /// it, for `hero` when one is named.
+    pub async fn hand(
+        &self,
+        hero: Option<String>,
+        input: Option<HandInput>,
+    ) -> Result<HandAnswer, ArenaError> {
+        let level = self.level.clone();
+        let (outcome, view, state) = self
+            .with_timeline(move |runtime, timeline| {
+                let outcome = match (hero.as_deref(), input) {
+                    (Some(hero), Some(input)) => crate::hand::play(runtime, timeline, hero, input)?,
+                    _ => Ok(()),
+                };
+                let snapshot = runtime.snapshot()?;
+                let state = HandState::read(runtime)?;
+                let context = HandContext {
+                    level: &level,
+                    hero: hero.as_deref(),
+                    reviewing: !timeline.is_live(),
+                };
+                let view = hand_view(&snapshot, &state, &context);
+                Ok((outcome, view, state))
+            })
+            .await?;
+        self.hand_offers.note(&self.level, &state);
+        Ok(HandAnswer { outcome, view })
+    }
+
+    /// Milliseconds the hero waited from offer `stamp` to now, when the offer was seen.
+    pub fn hand_waited_ms(&self, hero: &str, stamp: u64) -> Option<u128> {
+        self.hand_offers.waited_ms(hero, stamp)
+    }
+
     /// Runs `work` on the blocking pool with the runtime and the timeline held.
     async fn with_timeline<T: Send + 'static>(
         &self,
@@ -253,6 +305,13 @@ impl Arena {
             Err(error) => Err(error),
         };
         self.note_tick(outcome);
+        let runtime = Arc::clone(&self.runtime);
+        let read = tokio::task::spawn_blocking(move || HandState::read(&runtime)).await;
+        // A hand that cannot be read now is read again after the next tick; its offer is logged
+        // then.
+        if let Ok(Ok(state)) = read {
+            self.hand_offers.note(&self.level, &state);
+        }
     }
 
     /// Logs a tick's outcome when it differs from the last one logged.

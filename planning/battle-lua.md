@@ -416,3 +416,29 @@ Each Haiku:
 - runs the whole suite with `development/battle-lua-test.sh` before it hands off;
 - edits nothing outside its own slice;
 - writes a missing hook or field to `artifacts/tmp/battle-splat/requests-<slice>.md` and goes on.
+
+## Handheld control (agent HAND, 2026-12-08)
+
+A player can play one hero from a phone at `/hand?level=<id>&hero=<id>` (crate `df-battle-hand`).
+The page only draws. The Lua scripts decide what is legal, and the host re-checks every choice.
+
+- **State.** The `battle.hand` resource holds the claims. The host writes `controlled[id]` and
+  `queued[id] = { option, stamp }`. The scripts own the rest:
+  - `stamp`;
+  - `waiting = { id, stamp, offered }`;
+  - `chosen`, `played` and `refused`.
+- **The hold.** `scripts/hand.lua` is called from `turns.tick`, just before tactics would choose.
+  - When the actor (the active combatant, or a reactor on a paused move) is claimed, `hand.hold`
+    publishes its `rules.legal_actions` list under a new stamp, and the tick returns `"waiting"`.
+  - A queued `"<stamp>:<index>"` is played through `tactics.choose` (`hand.take`) only when its
+    stamp is current, its index is in the list, and the offered entry is still legal and unchanged.
+  - Otherwise the choice is refused with `stale`, `unknown_option` or `changed`, and the hero keeps
+    waiting.
+  - A rules refusal of a claimed hero's choice never ends its turn.
+- **Pace.** While a phone is waiting, the host plays no paced ticks and no dev steps. There is no
+  timeout default: the battle waits for the player.
+- **Replay.** Each claim, release or choice is one host write followed by one tick, recorded as one
+  step (`RecordedStep.writes`). A re-simulated step applies its writes before the tick, so a
+  hand-played battle seeks back and forth without diverging.
+- **Claims across battles.** A restart keeps the claims. After the battle ends, a claim or release
+  is kept for the next battle.
