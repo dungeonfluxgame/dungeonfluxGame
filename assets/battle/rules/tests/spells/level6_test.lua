@@ -3,6 +3,7 @@
 -- named. Rigged dice: a save spell rolls its damage first, then each target's save in target order.
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
+local rules = require("rules")
 
 t.grid({ cols = 40, rows = 10 })
 
@@ -13,9 +14,9 @@ local function ogres(count)
 end
 
 H.test("level6 data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level6", { "blade_barrier", "conjure_fey", "contingency", "create_undead",
+    t.eq(K.check_slice("level6", { "conjure_fey", "contingency", "create_undead",
         "forbiddance", "globe_of_invulnerability", "magic_jar", "move_earth", "planar_ally",
-        "programmed_illusion", "true_seeing", "wall_of_ice", "wall_of_thorns", "wind_walk" }), {})
+        "programmed_illusion", "true_seeing", "wall_of_ice", "wind_walk" }), {})
 end)
 
 H.test("Chain Lightning: 10d8 Lightning to each of four creatures; a failed DEX save takes all", function()
@@ -28,7 +29,8 @@ H.test("Chain Lightning: 10d8 Lightning to each of four creatures; a failed DEX 
 end)
 
 H.test("Chain Lightning: a 7th-level slot adds a fifth target; at most four at 6th level", function()
-    K.start({ spells = { "chain_lightning" }, foes = ogres(5) })
+    K.start({ spells = { "chain_lightning" }, foes = { K.foe("o1", 6, 1, "ogre"), K.foe("o2", 6, 3, "ogre"),
+        K.foe("o3", 6, 5, "ogre"), K.foe("o4", 6, 7, "ogre"), K.foe("o5", 10, 1, "ogre") } })
     local ok, reason = K.cast("chain_lightning", { targets = { "o1", "o2", "o3", "o4", "o5" } })
     t.eq({ ok, reason }, { false, "too_many_targets" })
     t.eq(H.view("caster").res.action, 1, "nothing spent")
@@ -44,7 +46,15 @@ H.test("Chain Lightning: the first target must be within 150 ft", function()
 end)
 
 H.test("Chain Lightning: the other bolts reach only targets within 30 ft of the first", function()
-    K.pending(false, "Chain Lightning: 30-ft leap rule (requests-level6.md)")
+    K.start({ spells = { "chain_lightning" }, foes = { K.foe("p1", 6, 1, "ogre"), K.foe("p2", 12, 1, "ogre"),
+        K.foe("p3", 20, 1, "ogre") } })
+    t.eq(select(2, K.cast("chain_lightning", { targets = { "p1", "p3" } })), "too_far_from_first", "70 ft from p1")
+    t.eq(H.view("caster").res.action, 1, "nothing spent")
+    H.rig({ { 5, 5, 5, 5, 5, 5, 5, 5, 5, 5 }, { 2 }, { 2 } })
+    local ok, events = K.cast("chain_lightning", { targets = { "p1", "p2" } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("p2").health.hp, 68 - 50, "6 squares (30 ft) from p1; DEX 2 - 1 fails and takes all 50")
+    t.eq(H.view("p3").health.hp, 68, "not chosen")
 end)
 
 H.test("Circle of Death: 8d8 Necrotic in a 60-ft Sphere; a Constitution save of 16 halves it", function()
@@ -146,7 +156,11 @@ H.test("Harm: half on a success; 65 ft is out of range", function()
 end)
 
 H.test("Harm: the Hit Point maximum falls by the damage taken", function()
-    K.pending(false, "Harm: Hit Point maximum reduction (requests-level6.md)")
+    K.start({ spells = { "harm" }, foes = { K.foe("a", 6, 1, "ogre") } })
+    H.rig({ { 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 }, { 2 } })
+    t.ok(K.cast("harm", { target = "a" }))
+    t.eq(H.view("a").health.max, 68 - 42, "42 taken")
+    t.eq(H.view("a").health.hp, 68 - 42)
 end)
 
 H.test("Heal: 70 Hit Points, and Poisoned ends; the cure needs range 60", function()
@@ -233,16 +247,75 @@ H.test("Create Undead: Ghoul control and the command actions wait on the monster
     K.pending(false, "Create Undead: animated creatures (requests-level6.md)")
 end)
 
-H.test("Blade Barrier: the wall, its entry saves and its cover wait on the wall engine", function()
-    K.pending(false, "Blade Barrier: wall engine (requests-level6.md)")
+H.test("Blade Barrier: a creature in the wall makes a Dexterity save when it appears; a failure takes 6d10 Force", function()
+    K.start({ spells = { "blade_barrier" }, foes = { K.foe("a", 12, 1, "ogre"), K.foe("off", 12, 5, "ogre") } })
+    H.rig({ { 5, 5, 5, 5, 5, 5 }, { 2 } })
+    local ok, events = K.cast("blade_barrier", { point = { col = 10, row = 1 }, toward = { col = 20, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 68 - 30, "6 x 5 = 30; DEX 2 - 1 fails")
+    t.ok(H.view("caster").conditions.zone_blade_barrier, "the wall is a zone on the caster")
+    t.eq(H.view("off").health.hp, 68, "off the wall's line")
+end)
+
+H.test("Blade Barrier: entering the wall makes the save, and ending the turn there does not roll again", function()
+    K.start({ spells = { "blade_barrier" }, foes = { K.foe("b", 12, 5, "ogre") } })
+    t.ok(K.cast("blade_barrier", { point = { col = 10, row = 1 }, toward = { col = 20, row = 1 } }))
+    H.activate("b")
+    H.rig({ { 5, 5, 5, 5, 5, 5 }, { 15 } })
+    local ok, events = rules.apply("b", { kind = "move", path = { { col = 12, row = 4 }, { col = 12, row = 3 },
+        { col = 12, row = 2 }, { col = 12, row = 1 } } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("b").health.hp, 68 - 15, "30 halved on a success; DEX 15 - 1 saves")
+    t.ok(rules.end_turn("b"), "ending the turn inside")
+    t.eq(H.left(), 0, "once per turn: no second roll")
+end)
+
+H.test("Blade Barrier: the point must be within 90 ft; nothing is spent", function()
+    K.start({ spells = { "blade_barrier" }, foes = { K.foe("a", 12, 1, "ogre") } })
+    t.eq(select(2, K.cast("blade_barrier", { point = { col = 20, row = 1 }, toward = { col = 30, row = 1 } })),
+        "out_of_range", "95 ft away")
+    t.eq(H.view("caster").res.action, 1, "nothing spent")
+end)
+
+H.test("Blade Barrier: the ringed wall and its Three-Quarters Cover wait on the wall engine", function()
+    K.pending(false, "Blade Barrier: ringed wall and Three-Quarters Cover (requests-level6.md)")
 end)
 
 H.test("Wall of Ice: the wall and its sheet of frigid air wait on the wall engine", function()
     K.pending(false, "Wall of Ice: wall engine (requests-level6.md)")
 end)
 
-H.test("Wall of Thorns: the wall and its movement cost wait on the wall engine", function()
-    K.pending(false, "Wall of Thorns: wall engine (requests-level6.md)")
+H.test("Wall of Thorns: each creature in the wall makes a Dexterity save; a failure takes 7d8 Piercing", function()
+    K.start({ spells = { "wall_of_thorns" }, foes = { K.foe("a", 12, 1, "ogre"), K.foe("off", 12, 5, "ogre") } })
+    H.rig({ { 4, 4, 4, 4, 4, 4, 4 }, { 2 } })
+    local ok, events = K.cast("wall_of_thorns", { point = { col = 10, row = 1 }, toward = { col = 20, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 68 - 28, "7 x 4 = 28; DEX 2 - 1 fails")
+    t.ok(H.view("caster").conditions.zone_wall_of_thorns, "the wall is a zone on the caster")
+    t.eq(H.view("off").health.hp, 68, "off the wall's line")
+end)
+
+H.test("Wall of Thorns: entering the wall makes a Dexterity save against 7d8 Slashing; a success halves it", function()
+    K.start({ spells = { "wall_of_thorns" }, foes = { K.foe("b", 12, 5, "ogre") } })
+    t.ok(K.cast("wall_of_thorns", { point = { col = 10, row = 1 }, toward = { col = 20, row = 1 } }))
+    H.activate("b")
+    H.rig({ { 3, 3, 3, 3, 3, 3, 3 }, { 15 } })
+    local ok, events = rules.apply("b", { kind = "move", path = { { col = 12, row = 4 }, { col = 12, row = 3 },
+        { col = 12, row = 2 }, { col = 12, row = 1 } } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("b").health.hp, 68 - 10, "7 x 3 = 21 halved on a success; DEX 15 - 1 saves")
+    t.eq(H.left(), 0)
+end)
+
+H.test("Wall of Thorns: the point must be within 120 ft; nothing is spent", function()
+    K.start({ spells = { "wall_of_thorns" }, foes = { K.foe("a", 12, 1, "ogre") } })
+    t.eq(select(2, K.cast("wall_of_thorns", { point = { col = 26, row = 1 }, toward = { col = 30, row = 1 } })),
+        "out_of_range", "125 ft away")
+    t.eq(H.view("caster").res.action, 1, "nothing spent")
+end)
+
+H.test("Wall of Thorns: the movement cost of 4 ft per foot and the line-of-sight block wait on the wall engine", function()
+    K.pending(false, "Wall of Thorns: movement cost and sight block (requests-level6.md)")
 end)
 
 H.test("Conjure Fey: the spirit and its bonus-action teleport wait on the summon engine", function()

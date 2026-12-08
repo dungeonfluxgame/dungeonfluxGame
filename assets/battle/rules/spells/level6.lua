@@ -7,6 +7,8 @@ local saves = require("rules.saves")
 local damage = require("rules.damage")
 local grid = require("rules.grid")
 local sight = require("rules.sight")
+local spells = require("rules.spells")
+local zones = require("rules.zones")
 
 -- Eyebite (p. 129): the chosen effect on one creature within 60 ft that the caster can see, after
 -- a Wisdom save. Disclosed gap: the Magic action that moves the eyes to another target later is not
@@ -54,6 +56,98 @@ M.heal = {
         local target = plan.targets[1]
         damage.heal(ctx, target, 70 + 10 * (slot - spell.level), caster.id, { spell = spell.name })
         for _, name in ipairs(HEAL_CURES) do conditions.remove(ctx, target, name, "healed") end
+    end,
+}
+
+-- Chain Lightning (p. 114): the first target within range, then up to three more, each within 30 ft
+-- of the first. Each target makes a Dexterity save against one roll of the damage.
+-- Disclosed gap: the other targets must also be within the spell's range of the caster (valid_target).
+local CHAIN_LEAP = 30
+
+M.chain_lightning = {
+    target = "creatures",
+    plan = function(ctx, caster, spell, slot, action)
+        local ids = action.targets or {}
+        if #ids == 0 then return nil, "no_target" end
+        if #ids > spells.target_count(ctx, spell, slot) then return nil, "too_many_targets" end
+        local views = {}
+        for index, id in ipairs(ids) do
+            local view = state.get(ctx, id)
+            local ok, reason = spells.valid_target(ctx, caster, spell, view)
+            if not ok then return nil, reason end
+            for _, earlier in ipairs(views) do
+                if earlier.id == view.id then return nil, "repeated_target" end
+            end
+            if index > 1 and grid.distance(views[1], view) > CHAIN_LEAP then return nil, "too_far_from_first" end
+            views[#views + 1] = view
+        end
+        return { kind = "custom", targets = views }
+    end,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local rolled = spells.roll_damage(ctx, caster, spell.id, spell, slot, spells.damage_parts(caster, spell, slot), 1)
+        for _, target in ipairs(plan.targets) do
+            if not target.conditions.dead then spells.save_against(ctx, caster, target, spell.id, spell, rolled, nil, plan) end
+        end
+    end,
+}
+
+-- Harm (p. 139): 14d6 Necrotic on a failed Constitution save, half on a success. The target's Hit
+-- Point maximum falls by the damage it takes.
+M.harm = {
+    target = "creatures",
+    resolve = function(ctx, caster, spell, slot, plan)
+        local target = plan.targets[1]
+        local rolled = spells.roll_damage(ctx, caster, spell.id, spell, slot, spells.damage_parts(caster, spell, slot), 1)
+        local result = spells.save_against(ctx, caster, target, spell.id, spell, rolled, nil, plan)
+        if result.damage and result.damage.total > 0 then
+            damage.reduce_max(ctx, target, result.damage.total, caster.id)
+        end
+    end,
+}
+
+-- Blade Barrier (p. 113): a straight wall 100 ft long, 5 ft thick, Difficult Terrain (the ringed wall
+-- and its Three-Quarters Cover wait on the wall engine). Each creature in its space makes a Dexterity
+-- save when the wall appears, and again when it enters the space or ends its turn there (once per
+-- turn): 6d10 Force on a failed save, half on a success.
+local BLADE_WALL = { shape = "line", size = 100, width = 5, origin = "point" }
+
+M.blade_barrier = {
+    target = "area",
+    area = BLADE_WALL,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local wall = setmetatable({ area = BLADE_WALL }, { __index = spell })
+        local rec = zones.create(ctx, caster, wall, slot, plan, { parts = spells.damage_parts(caster, spell, slot),
+            save = { ability = "dex", half = true }, triggers = { enter = true, turn_end = true }, affects = "all",
+            difficult = true })
+        for _, entry in ipairs(plan.inside) do zones.trigger(ctx, rec, entry.view, "cast") end
+    end,
+}
+
+-- Wall of Thorns (p. 173): a straight wall 60 ft long, 5 ft thick (the ringed wall and its movement
+-- cost wait on the wall engine). Each creature in its area makes a Dexterity save when the wall
+-- appears, 7d8 Piercing on a failed save, half on a success. A creature that enters the wall or ends
+-- its turn in it makes the save again (once per turn): 7d8 Slashing. Both grow by 1d8 per slot level
+-- above 6.
+local THORNS_WALL = { shape = "line", size = 60, width = 5, origin = "point" }
+local THORNS_SAVE = { ability = "dex", half = true }
+
+M.wall_of_thorns = {
+    target = "area",
+    area = THORNS_WALL,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local dice_count = 7 + (slot - spell.level)
+        local wall = setmetatable({ area = THORNS_WALL, save = THORNS_SAVE }, { __index = spell })
+        if #plan.inside > 0 then
+            local piercing = { { dice = { dice_count, 8 }, type = "piercing" } }
+            local rolled = spells.roll_damage(ctx, caster, spell.id, spell, slot, piercing, 1)
+            for _, entry in ipairs(plan.inside) do
+                if not entry.view.conditions.dead then
+                    spells.save_against(ctx, caster, entry.view, spell.id, wall, rolled, entry.cover, plan)
+                end
+            end
+        end
+        zones.create(ctx, caster, wall, slot, plan, { parts = { { dice = { dice_count, 8 }, type = "slashing" } },
+            save = THORNS_SAVE, triggers = { enter = true, turn_end = true }, affects = "all" })
     end,
 }
 
