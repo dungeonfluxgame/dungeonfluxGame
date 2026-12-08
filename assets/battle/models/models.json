@@ -254,6 +254,126 @@
       "rig_task_id": "01a256df-2155-754b-8510-dca79f79fbee",
       "outcome": "ok",
       "took_s": 70
+    },
+    {
+      "id": "maren",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.7,
+        "skeleton_template": "mixamo",
+        "enable_animation": true,
+        "animation_action_id": 4
+      },
+      "source": "assets/battle/models/maren/maren.glb",
+      "price_usd": 0.32,
+      "at": "2026-12-08T19:50:48+00:00",
+      "request_id": "01a25735-86a6-7e80-a7d6-7a83dfe2990d",
+      "files": [
+        "assets/battle/models/maren/maren-action-4.glb"
+      ],
+      "rig_task_id": "01a25735-b9b5-71ae-9d2b-e0d7479e7ec5",
+      "outcome": "ok",
+      "took_s": 59
+    },
+    {
+      "id": "maren",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.7,
+        "skeleton_template": "mixamo",
+        "enable_animation": true,
+        "animation_action_id": 89
+      },
+      "source": "assets/battle/models/maren/maren.glb",
+      "price_usd": 0.32,
+      "at": "2026-12-08T19:50:48+00:00",
+      "request_id": "01a25735-8ddf-7432-a471-b2e8d8c68fcc",
+      "files": [
+        "assets/battle/models/maren/maren-action-89.glb"
+      ],
+      "rig_task_id": "01a25735-8f7c-73b2-8185-dd62e0645c0f",
+      "outcome": "ok",
+      "took_s": 69
+    },
+    {
+      "id": "maren",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.7,
+        "skeleton_template": "mixamo",
+        "enable_animation": true,
+        "animation_action_id": 189
+      },
+      "source": "assets/battle/models/maren/maren.glb",
+      "price_usd": 0.32,
+      "at": "2026-12-08T19:50:48+00:00",
+      "request_id": "01a25735-89dc-7c00-be78-ae23e965edd1",
+      "files": [
+        "assets/battle/models/maren/maren-action-189.glb"
+      ],
+      "rig_task_id": "01a25735-97e8-703a-8b1b-a27437c1dff8",
+      "outcome": "ok",
+      "took_s": 74
+    },
+    {
+      "id": "maren",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.7,
+        "skeleton_template": "mixamo",
+        "enable_animation": true,
+        "animation_action_id": 178
+      },
+      "source": "assets/battle/models/maren/maren.glb",
+      "price_usd": 0.32,
+      "at": "2026-12-08T19:50:48+00:00",
+      "request_id": "01a25735-8758-7e62-93fd-9d8a2abfee2d",
+      "files": [
+        "assets/battle/models/maren/maren-action-178.glb"
+      ],
+      "rig_task_id": "01a25735-980b-7790-9658-7b62ea7f32f0",
+      "outcome": "ok",
+      "took_s": 75
+    },
+    {
+      "id": "maren",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.7,
+        "skeleton_template": "mixamo",
+        "enable_animation": true,
+        "animation_action_id": 224
+      },
+      "source": "assets/battle/models/maren/maren.glb",
+      "price_usd": 0.32,
+      "at": "2026-12-08T19:50:48+00:00",
+      "request_id": "01a25735-8dfb-7ee2-af74-4b6c610c4256",
+      "files": [
+        "assets/battle/models/maren/maren-action-224.glb"
+      ],
+      "rig_task_id": "01a25735-9105-7605-a856-3f70ae2c4dff",
+      "outcome": "ok",
+      "took_s": 74
+    },
+    {
+      "id": "maren",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.7,
+        "skeleton_template": "mixamo",
+        "enable_animation": true,
+        "animation_action_id": 237
+      },
+      "source": "assets/battle/models/maren/maren.glb",
+      "price_usd": 0.32,
+      "at": "2026-12-08T19:50:48+00:00",
+      "request_id": "01a25735-8bf6-7861-a8bc-dc713e3ef1a8",
+      "files": [
+        "assets/battle/models/maren/maren-action-237.glb"
+      ],
+      "rig_task_id": "01a25735-8cd8-7294-b855-47c5b51368e4",
+      "outcome": "ok",
+      "took_s": 75
     }
   ]
 }

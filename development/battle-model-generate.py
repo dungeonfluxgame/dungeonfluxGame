@@ -12,7 +12,7 @@ included, and a failed call is never retried. The credential is read from the en
 Usage:
   py -3 development/battle-model-generate.py mesh --id ID --image PATH --source TEXT --max-usd N
   py -3 development/battle-model-generate.py rig --id ID --glb PATH [--animation ACTION_ID]
-      [--height-m 1.7] --max-usd N
+      [--height-m 1.7] [--clip-only] --max-usd N
 """
 import argparse
 import base64
@@ -187,8 +187,10 @@ def rig(args):
         rig_input.update(enable_animation=True, animation_action_id=args.animation)
 
     def save(result, folder):
-        files = [download(result["rigged_character_glb"]["url"], folder / f"{args.id}-rigged.glb")]
-        basic = result.get("basic_animations") or {}
+        files = []
+        if not args.clip_only:
+            files.append(download(result["rigged_character_glb"]["url"], folder / f"{args.id}-rigged.glb"))
+        basic = {} if args.clip_only else result.get("basic_animations") or {}
         for clip in ("walking", "running"):
             if basic.get(f"{clip}_glb"):
                 target = folder / f"{args.id}-{clip}.glb"
@@ -200,6 +202,8 @@ def rig(args):
             keep_motion_only(target)
         return {"files": files, "rig_task_id": result.get("rig_task_id")}
 
+    if args.clip_only and args.animation is None:
+        sys.exit("--clip-only needs --animation")
     price = RIG_PRICE_USD + (ANIMATION_PRICE_USD if args.animation is not None else 0)
     entry = {"id": args.id, "endpoint": RIG_ENDPOINT, "input": rig_input,
              "source": str(args.glb).replace("\\", "/"), "price_usd": round(price, 2)}
@@ -222,6 +226,8 @@ def main():
     rig_step.add_argument("--glb", required=True, type=Path, help="a textured model facing +Z")
     rig_step.add_argument("--animation", type=int, help="Meshy library action id, 0-696")
     rig_step.add_argument("--height-m", type=float, default=1.7)
+    rig_step.add_argument("--clip-only", action="store_true",
+                          help="keep only the library clip; the character's rig and walks stay as they are")
     rig_step.add_argument("--max-usd", required=True, type=float)
     args = parser.parse_args()
     if args.step == "mesh":
