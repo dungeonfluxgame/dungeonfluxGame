@@ -31,7 +31,7 @@ section current (planning/battle-lua.md, "Testing").
 | Feature hook dispatcher, statuses that carry hooks, limited uses, recharge and rests | p. 186 | rules/features/init.lua | features_test.lua (44) | done |
 | Where the core calls spell code (smite window, damage and fall reactions, spell reaction offers, death round, spawn, Time Stop) | - | rules/attack.lua, rules/damage.lua, rules/movement.lua, rules/reactions.lua, rules/init.lua | spell_hooks_test.lua | done |
 | Hero stats from builds, levels 1-20; character sheets | pp. 46-80 | rules/stats.lua, rules/sheet.lua | stats_test.lua (16), sheet_test.lua | done |
-| Stat-block saving-throw actions, Recharge, X/Day; push, second failure, automatic success, excluded types | p. 254 | rules/monster_actions.lua | monster_actions_test.lua (17) | done |
+| Stat-block saving-throw actions, Recharge, X/Day; push, second failure, automatic success, excluded types; pull (Reel), Multiattack `also` / `replace_one` / uses, sequences, each enemy, trait and target-condition needs, kill threshold, drain, teleport; `needs` data left unrun (Create Whirlwind, Toxic Ink) | p. 254 | rules/monster_actions.lua | monster_actions_test.lua (19), monsters/cr_5_8_test.lua, monsters/cr_9_plus_test.lua | done |
 | Legendary Actions, lair uses | p. 255 | rules/legendary.lua | legendary_test.lua (4) | done |
 | Monster Spellcasting (at will, X/Day each) | p. 254 | rules/stats.lua | stats_test.lua | done |
 | Riders on hits and failed saves (conditions, repeat saves, max HP reduction, attach, push/pull, exhaustion, status riders) | p. 254 | rules/attack.lua | attack_test.lua, monster_actions_test.lua | done |
@@ -53,7 +53,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 
 ## Spells (F)
 
-230 spells: done 159, failing 2, pending 43, untested 26.
+230 spells: done 165, pending 41, untested 24.
 
 | Spell | SRD page | Data | Tests | Status |
 |---|---|---|---|---|
@@ -151,7 +151,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Silence | p. 162 | `data/spells/level2_m_z.lua` | 2 tests in `rules/tests/spells/level2_m_z_test.lua` | pending |
 | Spider Climb | p. 164 | `data/spells/level2_m_z.lua` | 2 tests in `rules/tests/spells/level2_m_z_test.lua` | pending |
 | Spike Growth | p. 164 | `data/spells/level2_m_z.lua` | 3 tests in `rules/tests/spells/level2_m_z_test.lua` | done |
-| Spiritual Weapon | p. 165 | `data/spells/level2_m_z.lua` | 2 tests in `rules/tests/spells/level2_m_z_test.lua` | done |
+| Spiritual Weapon | p. 165 | `data/spells/level2_m_z.lua` | 10 tests in `rules/tests/spells/level2_m_z_test.lua` | done |
 | Suggestion | p. 166 | `data/spells/level2_m_z.lua` | 2 tests in `rules/tests/spells/level2_m_z_test.lua` | pending |
 | Warding Bond | p. 173 | `data/spells/level2_m_z.lua` | 5 tests in `rules/tests/spells/level2_m_z_test.lua` | pending |
 | Web | p. 174 | `data/spells/level2_m_z.lua` | 0 tests in `rules/tests/spells/level2_m_z_test.lua` | untested |
@@ -192,7 +192,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Death Ward | p. 122 | `data/spells/level4.lua` | 3 tests in `rules/tests/spells/level4_test.lua` | done |
 | Dimension Door | p. 123 | `data/spells/level4.lua` | 1 tests in `rules/tests/spells/level4_test.lua` | done |
 | Dominate Beast | p. 125 | `data/spells/level4.lua` | 2 tests in `rules/tests/spells/level4_test.lua` | done |
-| Faithful Hound | p. 129 | `data/spells/level4.lua` | 2 tests in `rules/tests/spells/level4_test.lua` | pending |
+| Faithful Hound | p. 129 | `data/spells/level4.lua` | 10 tests in `rules/tests/spells/level4_test.lua` | done |
 | Fire Shield | p. 132 | `data/spells/level4.lua` | 3 tests in `rules/tests/spells/level4_test.lua` | done |
 | Freedom of Movement | p. 134 | `data/spells/level4.lua` | 2 tests in `rules/tests/spells/level4_test.lua` | done |
 | Giant Insect | p. 135 | `data/spells/level4.lua` | 2 tests in `rules/tests/spells/level4_test.lua` | pending |
@@ -207,10 +207,10 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Wall of Fire | p. 172 | `data/spells/level4.lua` | 5 tests in `rules/tests/spells/level4_test.lua` | done |
 | Animate Objects | p. 108 | `data/spells/level5.lua` | 0 tests in `rules/tests/spells/level5_test.lua` | untested |
 | Antilife Shell | p. 109 | `data/spells/level5.lua` | 1 tests in `rules/tests/spells/level5_test.lua` | pending |
-| Arcane Hand | p. 110 | `data/spells/level5.lua` | 0 tests in `rules/tests/spells/level5_test.lua` | untested |
+| Arcane Hand | p. 110 | `data/spells/level5.lua` | 13 tests in `rules/tests/spells/level5_test.lua` | done |
 | Cloudkill | p. 116 | `data/spells/level5.lua` | 3 tests in `rules/tests/spells/level5_test.lua` | done |
 | Cone of Cold | p. 117 | `data/spells/level5.lua` | 2 tests in `rules/tests/spells/level5_test.lua` | done |
-| Conjure Elemental | p. 118 | `data/spells/level5.lua` | 0 tests in `rules/tests/spells/level5_test.lua` | untested |
+| Conjure Elemental | p. 118 | `data/spells/level5.lua` | 7 tests in `rules/tests/spells/level5_test.lua` | done |
 | Contagion | p. 119 | `data/spells/level5.lua` | 2 tests in `rules/tests/spells/level5_test.lua` | done |
 | Dispel Evil and Good | p. 124 | `data/spells/level5.lua` | 1 tests in `rules/tests/spells/level5_test.lua` | pending |
 | Dominate Person | p. 126 | `data/spells/level5.lua` | 3 tests in `rules/tests/spells/level5_test.lua` | done |
@@ -219,7 +219,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Hold Monster | p. 140 | `data/spells/level5.lua` | 3 tests in `rules/tests/spells/level5_test.lua` | done |
 | Insect Plague | p. 143 | `data/spells/level5.lua` | 3 tests in `rules/tests/spells/level5_test.lua` | done |
 | Mass Cure Wounds | p. 147 | `data/spells/level5.lua` | 2 tests in `rules/tests/spells/level5_test.lua` | done |
-| Mislead | p. 150 | `data/spells/level5.lua` | 3 tests in `rules/tests/spells/level5_test.lua` | pending |
+| Mislead | p. 150 | `data/spells/level5.lua` | 6 tests in `rules/tests/spells/level5_test.lua` | done |
 | Modify Memory | p. 150 | `data/spells/level5.lua` | 2 tests in `rules/tests/spells/level5_test.lua` | done |
 | Summon Dragon | p. 166 | `data/spells/level5.lua` | 0 tests in `rules/tests/spells/level5_test.lua` | untested |
 | Telekinesis | p. 167 | `data/spells/level5.lua` | 3 tests in `rules/tests/spells/level5_test.lua` | done |
@@ -228,7 +228,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Blade Barrier | p. 113 | `data/spells/level6.lua` | 3 tests in `rules/tests/spells/level6_test.lua` | pending |
 | Chain Lightning | p. 114 | `data/spells/level6.lua` | 4 tests in `rules/tests/spells/level6_test.lua` | done |
 | Circle of Death | p. 115 | `data/spells/level6.lua` | 3 tests in `rules/tests/spells/level6_test.lua` | done |
-| Conjure Fey | p. 118 | `data/spells/level6.lua` | 6 tests in `rules/tests/spells/level6_test.lua` | failing |
+| Conjure Fey | p. 118 | `data/spells/level6.lua` | 6 tests in `rules/tests/spells/level6_test.lua` | done |
 | Contingency | p. 119 | `data/spells/level6.lua` | 0 tests in `rules/tests/spells/level6_test.lua` | untested |
 | Create Undead | p. 121 | `data/spells/level6.lua` | 0 tests in `rules/tests/spells/level6_test.lua` | untested |
 | Disintegrate | p. 124 | `data/spells/level6.lua` | 2 tests in `rules/tests/spells/level6_test.lua` | done |
@@ -250,7 +250,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Wall of Ice | p. 172 | `data/spells/level6.lua` | 3 tests in `rules/tests/spells/level6_test.lua` | pending |
 | Wall of Thorns | p. 173 | `data/spells/level6.lua` | 3 tests in `rules/tests/spells/level6_test.lua` | pending |
 | Wind Walk | p. 174 | `data/spells/level6.lua` | 0 tests in `rules/tests/spells/level6_test.lua` | untested |
-| Arcane Sword | p. 110 | `data/spells/level7.lua` | 8 tests in `rules/tests/spells/level7_test.lua` | failing |
+| Arcane Sword | p. 110 | `data/spells/level7.lua` | 9 tests in `rules/tests/spells/level7_test.lua` | done |
 | Conjure Celestial | p. 118 | `data/spells/level7.lua` | 3 tests in `rules/tests/spells/level7_test.lua` | done |
 | Delayed Blast Fireball | p. 122 | `data/spells/level7.lua` | 4 tests in `rules/tests/spells/level7_test.lua` | done |
 | Divine Word | p. 125 | `data/spells/level7.lua` | 7 tests in `rules/tests/spells/level7_test.lua` | done |
@@ -290,7 +290,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 
 ## Monsters (F)
 
-330 stat blocks: done 273, pending 57.
+330 stat blocks: done 275, pending 55.
 
 | Monster | SRD page | Data | Tests | Status |
 |---|---|---|---|---|
@@ -344,12 +344,12 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Venomous Snake | p. 363 | `data/monsters/cr_1_8.lua` | 3 tests in `rules/tests/monsters/cr_1_8_test.lua` | done |
 | Animated Flying Sword | p. 259 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Axe Beak | p. 260 | `data/monsters/cr_1_4.lua` | 2 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
-| Blink Dog | p. 266 | `data/monsters/cr_1_4.lua` | 2 tests in `rules/tests/monsters/cr_1_4_test.lua` | pending |
-| Dretch | p. 281 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | pending |
+| Blink Dog | p. 266 | `data/monsters/cr_1_4.lua` | 4 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
+| Dretch | p. 281 | `data/monsters/cr_1_4.lua` | 4 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Violet Fungus | p. 286 | `data/monsters/cr_1_4.lua` | 4 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Goblin Warrior | p. 290 | `data/monsters/cr_1_4.lua` | 6 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Grimlock | p. 296 | `data/monsters/cr_1_4.lua` | 2 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
-| Steam Mephit | p. 308 | `data/monsters/cr_1_4.lua` | 8 tests in `rules/tests/monsters/cr_1_4_test.lua` | pending |
+| Steam Mephit | p. 308 | `data/monsters/cr_1_4.lua` | 10 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Priest Acolyte | p. 316 | `data/monsters/cr_1_4.lua` | 6 tests in `rules/tests/monsters/cr_1_4_test.lua` | pending |
 | Pseudodragon | p. 316 | `data/monsters/cr_1_4.lua` | 7 tests in `rules/tests/monsters/cr_1_4_test.lua` | pending |
 | Skeleton | p. 325 | `data/monsters/cr_1_4.lua` | 4 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
@@ -359,7 +359,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Constrictor Snake | p. 346 | `data/monsters/cr_1_4.lua` | 7 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Draft Horse | p. 347 | `data/monsters/cr_1_4.lua` | 2 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Elk | p. 348 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
-| Giant Badger | p. 349 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
+| Giant Badger | p. 349 | `data/monsters/cr_1_4.lua` | 4 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Giant Bat | p. 349 | `data/monsters/cr_1_4.lua` | 2 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Giant Centipede | p. 349 | `data/monsters/cr_1_4.lua` | 4 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Giant Frog | p. 351 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | pending |
@@ -370,12 +370,12 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Panther | p. 358 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Pteranodon | p. 359 | `data/monsters/cr_1_4.lua` | 2 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Riding Horse | p. 360 | `data/monsters/cr_1_4.lua` | 2 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
-| Swarm of Bats | p. 361 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | pending |
+| Swarm of Bats | p. 361 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Swarm of Rats | p. 362 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
 | Swarm of Ravens | p. 362 | `data/monsters/cr_1_4.lua` | 3 tests in `rules/tests/monsters/cr_1_4_test.lua` | pending |
 | Wolf | p. 364 | `data/monsters/cr_1_4.lua` | 6 tests in `rules/tests/monsters/cr_1_4_test.lua` | done |
-| Cockatrice | p. 275 | `data/monsters/cr_1_2.lua` | 4 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
-| Darkmantle | p. 278 | `data/monsters/cr_1_2.lua` | 2 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
+| Cockatrice | p. 275 | `data/monsters/cr_1_2.lua` | 6 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
+| Darkmantle | p. 278 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
 | Gnoll Warrior | p. 289 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
 | Gray Ooze | p. 293 | `data/monsters/cr_1_2.lua` | 4 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
 | Hobgoblin Warrior | p. 298 | `data/monsters/cr_1_2.lua` | 6 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
@@ -385,13 +385,13 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Magma Mephit | p. 307 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Rust Monster | p. 320 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
 | Sahuagin Warrior | p. 321 | `data/monsters/cr_1_2.lua` | 5 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
-| Satyr | p. 321 | `data/monsters/cr_1_2.lua` | 5 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
+| Satyr | p. 321 | `data/monsters/cr_1_2.lua` | 7 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Scout | p. 322 | `data/monsters/cr_1_2.lua` | 4 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Shadow | p. 322 | `data/monsters/cr_1_2.lua` | 5 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
 | Warhorse Skeleton | p. 326 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Tough | p. 332 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Troll Limb | p. 333 | `data/monsters/cr_1_2.lua` | 5 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
-| Worg | p. 342 | `data/monsters/cr_1_2.lua` | 2 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
+| Worg | p. 342 | `data/monsters/cr_1_2.lua` | 4 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Ape | p. 344 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
 | Black Bear | p. 345 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Crocodile | p. 347 | `data/monsters/cr_1_2.lua` | 4 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
@@ -399,12 +399,12 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Giant Seahorse | p. 353 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
 | Giant Wasp | p. 354 | `data/monsters/cr_1_2.lua` | 5 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Reef Shark | p. 360 | `data/monsters/cr_1_2.lua` | 2 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
-| Swarm of Insects | p. 361 | `data/monsters/cr_1_2.lua` | 2 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
+| Swarm of Insects | p. 361 | `data/monsters/cr_1_2.lua` | 3 tests in `rules/tests/monsters/cr_1_2_test.lua` | pending |
 | Warhorse | p. 364 | `data/monsters/cr_1_2.lua` | 4 tests in `rules/tests/monsters/cr_1_2_test.lua` | done |
 | Animated Armor | p. 259 | `data/monsters/cr_1.lua` | 4 tests in `rules/tests/monsters/cr_1_test.lua` | done |
-| Brass Dragon Wyrmling | p. 268 | `data/monsters/cr_1.lua` | 6 tests in `rules/tests/monsters/cr_1_test.lua` | done |
+| Brass Dragon Wyrmling | p. 268 | `data/monsters/cr_1.lua` | 8 tests in `rules/tests/monsters/cr_1_test.lua` | done |
 | Bugbear Warrior | p. 272 | `data/monsters/cr_1.lua` | 7 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
-| Copper Dragon Wyrmling | p. 275 | `data/monsters/cr_1.lua` | 4 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
+| Copper Dragon Wyrmling | p. 275 | `data/monsters/cr_1.lua` | 6 tests in `rules/tests/monsters/cr_1_test.lua` | done |
 | Death Dog | p. 279 | `data/monsters/cr_1.lua` | 2 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
 | Dryad | p. 282 | `data/monsters/cr_1.lua` | 8 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
 | Ghoul | p. 288 | `data/monsters/cr_1.lua` | 7 tests in `rules/tests/monsters/cr_1_test.lua` | done |
@@ -413,7 +413,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Hippogriff | p. 298 | `data/monsters/cr_1.lua` | 3 tests in `rules/tests/monsters/cr_1_test.lua` | done |
 | Imp | p. 300 | `data/monsters/cr_1.lua` | 5 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
 | Pirate | p. 314 | `data/monsters/cr_1.lua` | 5 tests in `rules/tests/monsters/cr_1_test.lua` | done |
-| Quasit | p. 317 | `data/monsters/cr_1.lua` | 8 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
+| Quasit | p. 317 | `data/monsters/cr_1.lua` | 9 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
 | Specter | p. 327 | `data/monsters/cr_1.lua` | 6 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
 | Sphinx of Wonder | p. 327 | `data/monsters/cr_1.lua` | 5 tests in `rules/tests/monsters/cr_1_test.lua` | done |
 | Spy | p. 329 | `data/monsters/cr_1.lua` | 6 tests in `rules/tests/monsters/cr_1_test.lua` | done |
@@ -426,7 +426,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Giant Toad | p. 354 | `data/monsters/cr_1.lua` | 4 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
 | Giant Vulture | p. 354 | `data/monsters/cr_1.lua` | 6 tests in `rules/tests/monsters/cr_1_test.lua` | done |
 | Lion | p. 356 | `data/monsters/cr_1.lua` | 5 tests in `rules/tests/monsters/cr_1_test.lua` | done |
-| Swarm of Piranhas | p. 362 | `data/monsters/cr_1.lua` | 3 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
+| Swarm of Piranhas | p. 362 | `data/monsters/cr_1.lua` | 4 tests in `rules/tests/monsters/cr_1_test.lua` | pending |
 | Tiger | p. 363 | `data/monsters/cr_1.lua` | 5 tests in `rules/tests/monsters/cr_1_test.lua` | done |
 | Ogre | p. 312 | `data/monsters/cr_2.lua` | 5 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Allosaurus | p. 344 | `data/monsters/cr_2.lua` | 3 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
@@ -437,7 +437,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Bandit Captain | p. 261 | `data/monsters/cr_2.lua` | 5 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Berserker | p. 263 | `data/monsters/cr_2.lua` | 6 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Black Dragon Wyrmling | p. 263 | `data/monsters/cr_2.lua` | 3 tests in `rules/tests/monsters/cr_2_test.lua` | done |
-| Bronze Dragon Wyrmling | p. 269 | `data/monsters/cr_2.lua` | 3 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
+| Bronze Dragon Wyrmling | p. 269 | `data/monsters/cr_2.lua` | 5 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Centaur Trooper | p. 272 | `data/monsters/cr_2.lua` | 3 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
 | Cultist Fanatic | p. 278 | `data/monsters/cr_2.lua` | 4 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
 | Druid | p. 282 | `data/monsters/cr_2.lua` | 4 tests in `rules/tests/monsters/cr_2_test.lua` | done |
@@ -450,7 +450,7 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Griffon | p. 295 | `data/monsters/cr_2.lua` | 6 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Grick | p. 295 | `data/monsters/cr_2.lua` | 3 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Hunter Shark | p. 356 | `data/monsters/cr_2.lua` | 4 tests in `rules/tests/monsters/cr_2_test.lua` | done |
-| Merrow | p. 308 | `data/monsters/cr_2.lua` | 5 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
+| Merrow | p. 308 | `data/monsters/cr_2.lua` | 7 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Mimic | p. 308 | `data/monsters/cr_2.lua` | 5 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
 | Ochre Jelly | p. 312 | `data/monsters/cr_2.lua` | 2 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
 | Ogre Zombie | p. 344 | `data/monsters/cr_2.lua` | 4 tests in `rules/tests/monsters/cr_2_test.lua` | done |
@@ -458,9 +458,9 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Polar Bear | p. 359 | `data/monsters/cr_2.lua` | 2 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Priest | p. 316 | `data/monsters/cr_2.lua` | 4 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
 | Sea Hag | p. 322 | `data/monsters/cr_2.lua` | 2 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
-| Silver Dragon Wyrmling | p. 324 | `data/monsters/cr_2.lua` | 3 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
+| Silver Dragon Wyrmling | p. 324 | `data/monsters/cr_2.lua` | 6 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Minotaur Skeleton | p. 326 | `data/monsters/cr_2.lua` | 4 tests in `rules/tests/monsters/cr_2_test.lua` | done |
-| Swarm of Venomous Snakes | p. 362 | `data/monsters/cr_2.lua` | 2 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
+| Swarm of Venomous Snakes | p. 362 | `data/monsters/cr_2.lua` | 4 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Wererat | p. 338 | `data/monsters/cr_2.lua` | 4 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
 | White Dragon Wyrmling | p. 339 | `data/monsters/cr_2.lua` | 3 tests in `rules/tests/monsters/cr_2_test.lua` | done |
 | Will-o'-Wisp | p. 341 | `data/monsters/cr_2.lua` | 2 tests in `rules/tests/monsters/cr_2_test.lua` | pending |
@@ -477,37 +477,37 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Bugbear Stalker | p. 271 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Chuul | p. 273 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Couatl | p. 277 | `data/monsters/cr_3_4.lua` | 5 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Swarm of Crawling Claws | p. 278 | `data/monsters/cr_3_4.lua` | 1 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Swarm of Crawling Claws | p. 278 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Doppelganger | p. 280 | `data/monsters/cr_3_4.lua` | 5 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Ettin | p. 284 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Ghost | p. 287 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Gold Dragon Wyrmling | p. 290 | `data/monsters/cr_3_4.lua` | 5 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Ettin | p. 284 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Ghost | p. 287 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Gold Dragon Wyrmling | p. 290 | `data/monsters/cr_3_4.lua` | 7 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Green Hag | p. 295 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Guard Captain | p. 296 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Hell Hound | p. 297 | `data/monsters/cr_3_4.lua` | 7 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Hobgoblin Captain | p. 299 | `data/monsters/cr_3_4.lua` | 9 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Incubus | p. 301 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Knight | p. 302 | `data/monsters/cr_3_4.lua` | 7 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Lamia | p. 303 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Lamia | p. 303 | `data/monsters/cr_3_4.lua` | 5 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Manticore | p. 306 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Minotaur of Baphomet | p. 309 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Minotaur of Baphomet | p. 309 | `data/monsters/cr_3_4.lua` | 5 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Mummy | p. 309 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Nightmare | p. 311 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Owlbear | p. 313 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Phase Spider | p. 313 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Red Dragon Wyrmling | p. 318 | `data/monsters/cr_3_4.lua` | 5 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Succubus | p. 331 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Tough Boss | p. 332 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Tough Boss | p. 332 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Vampire Familiar | p. 334 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Warrior Veteran | p. 337 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Wereboar | p. 338 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Wereboar | p. 338 | `data/monsters/cr_3_4.lua` | 5 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Weretiger | p. 339 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Werewolf | p. 339 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Wight | p. 341 | `data/monsters/cr_3_4.lua` | 6 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Winter Wolf | p. 342 | `data/monsters/cr_3_4.lua` | 6 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Ankylosaurus | p. 344 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Archelon | p. 344 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
-| Elephant | p. 348 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
+| Elephant | p. 348 | `data/monsters/cr_3_4.lua` | 3 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Giant Scorpion | p. 353 | `data/monsters/cr_3_4.lua` | 4 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Hippopotamus | p. 355 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
 | Killer Whale | p. 356 | `data/monsters/cr_3_4.lua` | 2 tests in `rules/tests/monsters/cr_3_4_test.lua` | done |
@@ -515,20 +515,20 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Assassin | p. 260 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Barbed Devil | p. 262 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Young Black Dragon | p. 264 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Young Brass Dragon | p. 268 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Young Bronze Dragon | p. 270 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Bulette | p. 272 | `data/monsters/cr_5_8.lua` | 2 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Young Brass Dragon | p. 268 | `data/monsters/cr_5_8.lua` | 6 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Young Bronze Dragon | p. 270 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Bulette | p. 272 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Chain Devil | p. 272 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Chimera | p. 273 | `data/monsters/cr_5_8.lua` | 5 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Cloaker | p. 274 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Young Copper Dragon | p. 276 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Cloaker | p. 274 | `data/monsters/cr_5_8.lua` | 5 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Young Copper Dragon | p. 276 | `data/monsters/cr_5_8.lua` | 5 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Drider | p. 281 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Earth Elemental | p. 282 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Fire Elemental | p. 284 | `data/monsters/cr_5_8.lua` | 2 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Flesh Golem | p. 285 | `data/monsters/cr_5_8.lua` | 2 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Frost Giant | p. 285 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Frost Giant | p. 285 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Gladiator | p. 289 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Gorgon | p. 292 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Gorgon | p. 292 | `data/monsters/cr_5_8.lua` | 6 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Young Green Dragon | p. 293 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Half-Dragon | p. 297 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Hezrou | p. 298 | `data/monsters/cr_5_8.lua` | 2 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
@@ -541,9 +541,9 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Oni | p. 312 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Otyugh | p. 313 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Pirate Captain | p. 314 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Roper | p. 320 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Roper | p. 320 | `data/monsters/cr_5_8.lua` | 5 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Salamander | p. 321 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
-| Shambling Mound | p. 323 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
+| Shambling Mound | p. 323 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Shield Guardian | p. 323 | `data/monsters/cr_5_8.lua` | 2 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Spirit Naga | p. 329 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Stone Giant | p. 330 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
@@ -564,63 +564,63 @@ E merges one row per feature here (artifacts/tmp/battle-splat/PATTERN-classes.md
 | Triceratops | p. 363 | `data/monsters/cr_5_8.lua` | 4 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Tyrannosaurus Rex | p. 363 | `data/monsters/cr_5_8.lua` | 3 tests in `rules/tests/monsters/cr_5_8_test.lua` | done |
 | Aboleth | p. 258 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Balor | p. 261 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Behir | p. 263 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Adult Black Dragon | p. 264 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Ancient Black Dragon | p. 265 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Balor | p. 261 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Behir | p. 263 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
+| Adult Black Dragon | p. 264 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Ancient Black Dragon | p. 265 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Young Blue Dragon | p. 266 | `data/monsters/cr_9_plus.lua` | 2 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Adult Blue Dragon | p. 266 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Ancient Blue Dragon | p. 267 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Bone Devil | p. 267 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Adult Brass Dragon | p. 268 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Ancient Brass Dragon | p. 269 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Adult Bronze Dragon | p. 270 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Adult Brass Dragon | p. 268 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Ancient Brass Dragon | p. 269 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Adult Bronze Dragon | p. 270 | `data/monsters/cr_9_plus.lua` | 8 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Ancient Bronze Dragon | p. 271 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Clay Golem | p. 274 | `data/monsters/cr_9_plus.lua` | 2 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Cloud Giant | p. 275 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Adult Copper Dragon | p. 276 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Ancient Copper Dragon | p. 277 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Adult Copper Dragon | p. 276 | `data/monsters/cr_9_plus.lua` | 8 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Ancient Copper Dragon | p. 277 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Deva | p. 279 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Djinni | p. 280 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Djinni | p. 280 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
 | Dragon Turtle | p. 281 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Efreeti | p. 283 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Erinyes | p. 283 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Fire Giant | p. 285 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Erinyes | p. 283 | `data/monsters/cr_9_plus.lua` | 7 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Fire Giant | p. 285 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Glabrezu | p. 289 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Young Gold Dragon | p. 291 | `data/monsters/cr_9_plus.lua` | 2 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Adult Gold Dragon | p. 291 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Ancient Gold Dragon | p. 292 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Adult Green Dragon | p. 294 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Ancient Green Dragon | p. 294 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Young Gold Dragon | p. 291 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Adult Gold Dragon | p. 291 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Ancient Gold Dragon | p. 292 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Adult Green Dragon | p. 294 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Ancient Green Dragon | p. 294 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Guardian Naga | p. 296 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Horned Devil | p. 299 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Ice Devil | p. 300 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Horned Devil | p. 299 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
+| Ice Devil | p. 300 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Iron Golem | p. 302 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Kraken | p. 303 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Lich | p. 304 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Kraken | p. 303 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
+| Lich | p. 304 | `data/monsters/cr_9_plus.lua` | 8 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Archmage | p. 305 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Marilith | p. 306 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Mummy Lord | p. 309 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Nalfeshnee | p. 310 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Mummy Lord | p. 309 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
+| Nalfeshnee | p. 310 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
 | Pit Fiend | p. 314 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Planetar | p. 315 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Purple Worm | p. 316 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Rakshasa | p. 317 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Planetar | p. 315 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Purple Worm | p. 316 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
+| Rakshasa | p. 317 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
 | Young Red Dragon | p. 318 | `data/monsters/cr_9_plus.lua` | 2 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Adult Red Dragon | p. 318 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Ancient Red Dragon | p. 319 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Remorhaz | p. 319 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Remorhaz | p. 319 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
 | Roc | p. 320 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Young Silver Dragon | p. 324 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Adult Silver Dragon | p. 324 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Adult Silver Dragon | p. 324 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Ancient Silver Dragon | p. 325 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Solar | p. 326 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Sphinx of Lore | p. 327 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Solar | p. 326 | `data/monsters/cr_9_plus.lua` | 9 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Sphinx of Lore | p. 327 | `data/monsters/cr_9_plus.lua` | 8 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Sphinx of Valor | p. 328 | `data/monsters/cr_9_plus.lua` | 7 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Stone Golem | p. 330 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
 | Storm Giant | p. 330 | `data/monsters/cr_9_plus.lua` | 5 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Tarrasque | p. 331 | `data/monsters/cr_9_plus.lua` | 8 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Tarrasque | p. 331 | `data/monsters/cr_9_plus.lua` | 8 tests in `rules/tests/monsters/cr_9_plus_test.lua` | pending |
 | Treant | p. 333 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Vampire | p. 335 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Adult White Dragon | p. 340 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
-| Ancient White Dragon | p. 341 | `data/monsters/cr_9_plus.lua` | 3 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Vampire | p. 335 | `data/monsters/cr_9_plus.lua` | 6 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Adult White Dragon | p. 340 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
+| Ancient White Dragon | p. 341 | `data/monsters/cr_9_plus.lua` | 4 tests in `rules/tests/monsters/cr_9_plus_test.lua` | done |
