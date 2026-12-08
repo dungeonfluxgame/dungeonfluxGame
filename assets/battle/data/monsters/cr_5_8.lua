@@ -166,7 +166,7 @@ return {
         actions = {
             { id = "deadly_leap", name = "Deadly Leap", save = { ability = "dex", dc = 15 },
               area = { shape = "cube", size = 5, origin = "point", range = 15 },
-              damage = { part(3, 12, 0, "bludgeoning") }, half = true,
+              damage = { part(3, 12, 0, "bludgeoning") }, half = true, push_feet_on_success = 5,
               riders = { { kind = "condition", condition = "prone" } } },
             { id = "leap", name = "Leap", bonus_action = true, move_ft = 30 },
         },
@@ -708,12 +708,12 @@ return {
         senses = { darkvision = 60, passive_perception = 16 },
         cr = "5", xp = 1800,
         traits = { spider_climb = true },
-        multiattack = { count = 4, attacks = { "tentacle", "bite" } },
+        multiattack = { count = 4, attacks = { "tentacle", "bite" }, also = { "reel" } },
         attacks = {
             { id = "bite", name = "Bite", melee = true, to_hit = 7, reach = 5, damage = { part(3, 8, 4, "piercing") } },
             { id = "tentacle", name = "Tentacle", melee = true, to_hit = 7, reach = 60, damage = {},
               riders = { { kind = "condition", condition = "grappled", escape_dc = 14 },
-                  { kind = "condition", condition = "poisoned" } } },
+                  { kind = "condition", condition = "poisoned", ends = "grapple" } } },
         },
         actions = {
             { id = "reel", name = "Reel", pull_ft = 30 },

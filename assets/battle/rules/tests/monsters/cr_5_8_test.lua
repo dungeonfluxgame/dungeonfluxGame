@@ -433,6 +433,51 @@ H.test("Cloaker: Attach hits and attaches; the target is Blinded while the cloak
     t.ok(H.view("m").conditions.attached ~= nil, "the cloaker is attached")
 end)
 
+H.test("Roper: a Tentacle hit Grapples and Poisons until the grapple ends; Reel pulls it 30 ft toward the roper", function()
+    H.start({ heroes = { { id = "hero", col = 16, row = 5 } }, monsters = { { id = "m", kind = "roper", col = 5,
+        row = 5 } } })
+    H.activate("m")
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.constant(20)
+    t.eq(rules.apply("m", { kind = "attack", attack = "tentacle", target = "hero" }), true)
+    t.ok(H.view("hero").conditions.grappled ~= nil, "Grappled")
+    t.eq(H.view("hero").conditions.poisoned.instances[1].with_grapple, "m", "Poisoned until the grapple ends")
+    local reel = nil
+    for _, option in ipairs(rules.legal_actions("m")) do
+        if option.kind == "monster_action" and option.action == "reel" then reel = option end
+    end
+    t.ok(reel ~= nil and reel.targets[1] == "hero", "Reel is offered for the grappled hero")
+    t.eq(rules.apply("m", reel), true)
+    t.eq(H.view("hero").pos.col, 10, "30 ft (6 squares) toward the roper")
+    t.eq(select(2, rules.apply("m", reel)), "already_used", "once per Multiattack")
+    conditions.remove(H.ctx(), H.view("hero"), "grappled", "escaped")
+    t.eq(H.view("hero").conditions.poisoned, nil, "the Poisoned condition ends with the grapple")
+end)
+
+H.test("Roper: Reel is not offered with no creature grappled", function()
+    H.start({ heroes = { { id = "hero", col = 16, row = 5 } }, monsters = { { id = "m", kind = "roper", col = 5,
+        row = 5 } } })
+    H.activate("m")
+    for _, option in ipairs(rules.legal_actions("m")) do t.ok(option.action ~= "reel", "no Reel offer") end
+    t.eq(select(2, rules.apply("m", { kind = "monster_action", action = "reel" })), "no_grappled_creature")
+end)
+
+H.test("Bulette: Deadly Leap, a successful save takes half damage and is pushed 5 feet, not Prone", function()
+    fight_at("bulette", 9)
+    H.constant(20)
+    t.eq(breathe("deadly_leap", { point = { col = 9, row = 5 } }), true)
+    t.eq(H.view("hero").pos.col, 10, "pushed 5 ft straight away")
+    t.eq(H.view("hero").conditions.prone, nil)
+end)
+
+H.test("Bulette: Deadly Leap, a failed save is Prone and not pushed", function()
+    fight_at("bulette", 9)
+    H.constant(1)
+    t.eq(breathe("deadly_leap", { point = { col = 9, row = 5 } }), true)
+    t.eq(H.view("hero").pos.col, 9)
+    t.ok(H.view("hero").conditions.prone ~= nil)
+end)
+
 -- Spellcasting (Stats.spellcasting, rules/spells.lua free casts): an X/Day spell is offered as a free
 -- cast and spends one use of its own pool.
 local function cast_offer(kind, spell_id)

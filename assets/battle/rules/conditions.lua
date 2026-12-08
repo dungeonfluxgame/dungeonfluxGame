@@ -164,6 +164,12 @@ function M.remove(ctx, view, name, reason, predicate)
         if predicate == nil or predicate(instance) then removed = removed + 1 else kept[#kept + 1] = instance end
     end
     if predicate ~= nil and removed == 0 then return false end
+    local ended = {}
+    if name == "grappled" then
+        for _, instance in ipairs(entry.instances or {}) do
+            if predicate == nil or predicate(instance) then ended[#ended + 1] = instance.source end
+        end
+    end
     if #kept == 0 then
         view.conditions[name] = nil
     else
@@ -173,6 +179,14 @@ function M.remove(ctx, view, name, reason, predicate)
     state.put(view, "conditions")
     if not view.conditions[name] then
         state.emit(ctx, "condition_removed", { who = view.id, condition = name, reason = reason })
+    end
+    -- What lasts until a grapple ends (`with_grapple = <grappler id>`) ends with it.
+    for _, source in ipairs(ended) do
+        if source and not M.from(view, "grappled", source) then
+            for _, other in ipairs(M.present(view)) do
+                M.remove(ctx, view, other, "grapple_ended", function(i) return i.with_grapple == source end)
+            end
+        end
     end
     return true
 end

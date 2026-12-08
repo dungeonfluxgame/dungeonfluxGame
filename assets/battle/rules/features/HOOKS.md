@@ -433,7 +433,7 @@ save actions and stat-block actions call it). A rider list in data:
 
 | kind | fields |
 |---|---|
-| `condition` | `condition`, `max_size`, `escape_dc` (a grapple's escape DC); how long: `ends` = `"end_of_target_next_turn"`, `"start_of_target_next_turn"`, `"end_of_source_next_turn"`, `"start_of_source_next_turn"`, `"repeat_save"` (the save that applied it is repeated at the end of each of the target's turns); `rounds` or `minutes` (until the start of the source's turn that many rounds on); `ends_on_damage` |
+| `condition` | `condition`, `max_size`, `escape_dc` (a grapple's escape DC); how long: `ends` = `"end_of_target_next_turn"`, `"start_of_target_next_turn"`, `"end_of_source_next_turn"`, `"start_of_source_next_turn"`, `"repeat_save"` (the save that applied it is repeated at the end of each of the target's turns), `"grapple"` (until the attacker's grapple on the target ends: instance `with_grapple = <id>`; skipped, event `rider_skipped`, when there is no such grapple), `"action_reused"` (until the attacker uses the same stat-block action again: instance `reused_by`); a `grappled` rider from a reach attack holds at that reach (instance `reach`); `rounds` or `minutes` (until the start of the source's turn that many rounds on); `ends_on_damage`; `ends_on_source` (kept on the instance) |
 | `save` | `ability`, `dc`, `fail` (riders on a failure), `fail_by` + `fail_by_riders` (instead of `fail` when the save misses by that much), `repeat_save = { ability, dc, fail }` (at the end of the target's next turn: a success ends the effect, a failure replaces it with `fail`), `not_creature_type`, `not_species`, `humanoid_only` |
 | `reduce_max_hp` | the Hit Point maximum drops by the damage dealt |
 | `attach` | `drain` (damage parts at the start of the attacher's turns), `covers` (a condition on the target while attached), `max_size`, `needs = "advantage"`; see `attack.attach` |
@@ -452,11 +452,39 @@ foes, allies, damage, damage_type }`; refusals `recharging`, `no_uses`, `no_acti
 targets; event `monster_action { who, action, cost, area, targets, uses_left }`. Entries with a
 `spell`, `move`, `attack` or `forms` field are left to feature code. More action fields: `excludes`
 (a creature type the area skips: Disrupt Life), `push_feet` (a failed save pushes the target that
-far straight away, before the riders), `second_failure` (a rider: the failed target repeats the save
+far straight away, before the riders), `push_feet_on_success` (a successful save pushes it:
+Bulette Deadly Leap), `max_size` (only creatures that size or smaller), `second_failure` (a rider: the failed target repeats the save
 at the end of its next turn, a second failure gives it), `auto_success_after = { minutes }` (riders
 that repeat the save, and the second failure, end by themselves that long after the action). A
 stat-block attack may carry `push_feet` (pushed on a hit: Hammer Throw) and `bloodied = { damage }`
-(used while the attacker itself is Bloodied: swarms). Spell tokens (`info.token`: Spiritual Weapon)
+(used while the attacker itself is Bloodied: swarms). `{ id, name, pull_ft }` pulls every creature the
+monster Grapples that far straight toward it (Roper Reel; offered with `targets`, refused with
+`no_grappled_creature`). An action id in `multiattack.also` is used once per turn as part of the
+Multiattack (cost `"multiattack"`: it starts the Multiattack with the Action if needed; refused
+`already_used`). One in `multiattack.replace_one` replaces one attack of a Multiattack in progress,
+or starts it with one attack fewer (cost `"replace_one"`, `turn.replaced`; refused
+`already_replaced`). `multiattack_uses = n`: the Multiattack is n uses of the action (cost
+`"multiattack_uses"`; the first takes the Action and leaves no attacks, `turn.action_uses = { id,
+left }`: Planetar Holy Burst). `{ id, name, per_day, sequence = { action ids } }` runs the next
+action of the list on each use (from the first again after a Long Rest; offered as `action = <the
+sequence id>` with the step's `name`, event `monster_action { action = <step>, sequence }`; a
+listed action is not offered alone and refused `part_of_sequence`: the Sphinx of Valor's Roar).
+`enemies_only` (only the actor's foes in the area: "each enemy"), `requires_trait` (refused
+`missing_trait` without it: Entangling Rope's Magic Rope), `target_condition = { conditions }`
+(the target has one of them, implied ones included; refused `target_lacks_condition`: Vampire
+Bite), `kills_at_or_below = hp` (a failed save kills a target with that many Hit Points or fewer,
+event `died { reason = <action> }`, instead of the damage: Slaying Bow), `drain_type` (the target's
+Hit Point maximum drops by the damage of that type it took and the actor regains as much),
+`teleport_feet` (`point` is the actor's destination, an unoccupied space it sees within that many
+feet, refused `occupied`; it teleports there, event `teleport`, then the area, from `origin =
+"self"`, is around it: Radiant Teleport). A condition rider with `ends = "action_reused"` lasts
+until the actor uses that action again (instance `reused_by = <action>`, removed with reason
+`action_reused`); `ends_on_source = { "dead" | "incapacitated" }` on any condition rider is kept on
+the instance (`conditions.source_ended`). An action marked `needs = "<what the core lacks>"` is
+known data the core does not run yet: neither offered nor reported (Djinni Create Whirlwind
+`moving_concentration_zone`, Kraken Toxic Ink `move_after_legendary_action`). An action of these
+shapes with any other field is never run: at spawn `stats.monster` reports it as a data failure
+(`data_slice_failed`, file `data/monsters.lua:<kind>.<action>`; `monster_actions.unknown_fields(entry)`). Spell tokens (`info.token`: Spiritual Weapon)
 can't be targeted, occupy no space, are in no area and are not in the fight (`outcome.in_fight`,
 which also leaves out a `banished` creature).
 
@@ -714,3 +742,4 @@ right after the current one (Time Stop; the spell rolls 1d4 + 1 and ends itself 
 - Counterspell is an offer: `spell_cast` events (`{ caster, spell, level, components, point }`) go through `reactions.interrupt` from `spells.cast` (plain casts only); the offer is `{ reactor, kind = "reaction", spell = "counterspell", level, target, against }`. A failed save sets `Resources.countered`; the resumed cast then fails, spends the action and no slot.
 - Token variants: the monster entry's `token = { targetable = true, ac, hp = n | "caster_max" }` makes an object that can be attacked and destroyed (Arcane Hand) but takes no turn; the spell's `token.move` is feet, `{ speed_multiple = n }` times the caster's Speed, or absent (the token attacks from where it stands).
 - A token spell with `token = { cost = "none" }` is never commanded (Conjure Elemental's spirit stays where it appears and acts only through its own trigger): a `token_command` cast is refused with `token_not_commanded` and charges nothing.
+- Token commands (`spells.command_token`, `token_command_plan`): refused the turn the token was made (`token_made_this_turn`); the token moves to the free square beside the target that costs it the least; `token = { strike = false }` is a move only, to `action.point` (Faithful Hound, Mislead). A def may add `token_command(ctx, caster, spell, slot, plan, action)` (it gets `action.option`) to replace the spell attack; it returns false for the default. A cast can command its own new token with `opts.free`. `spells.options` lists one `{ kind = "cast", token_command = true, target }` per reachable target. A token appears exactly where the cast puts it (no free-square search); a destroyed targetable token ends its spell's Concentration at the next sweep.

@@ -79,7 +79,7 @@ return {
     mislead = { name = "Mislead", level = 5, school = "illusion", page = 150, cast = "action", components = { "s" },
         classes = { "bard", "warlock", "wizard" },
         duration = "1_hour", range = "self", concentration = true, duration_rounds = 600,
-        token = { cost = "action", move = { speed_multiple = 2 } } },
+        token = { cost = "action", move = { speed_multiple = 2 }, strike = false } },
         -- The token `illusory_double`, moved up to twice the caster's Speed by a Magic action.
     modify_memory = { name = "Modify Memory", level = 5, school = "enchantment", page = 150, cast = "action",
         classes = { "bard", "wizard" },

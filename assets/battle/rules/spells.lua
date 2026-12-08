@@ -1328,7 +1328,7 @@ end
 --- Plan the command of the spell token `caster` made with `spell` (see M.command_token): returns the plan
 --- { token, cost, to = { col, row } or nil, strike } or nil and the reason. `spell.token` = { cost =
 --- "bonus_action" | "action" | "none", move = ft | { speed_multiple = n }, strike = false }.
-function M.token_command_plan(ctx, caster, action, spell)
+function M.token_command_plan(ctx, caster, action, spell, opts)
     local summons = require("rules.summons")
     local rules = spell.token
     if not rules then return nil, "not_a_token_spell" end
@@ -1339,9 +1339,12 @@ function M.token_command_plan(ctx, caster, action, spell)
     if not token then return nil, "no_token" end
     -- `cost = "none"`: a token nobody commands (Conjure Elemental's spirit acts only through its trigger).
     if rules.cost == "none" then return nil, "token_not_commanded" end
-    if token.conditions[summons.STATUS].instances[1].made == stamp() then return nil, "token_made_this_turn" end
+    local free_cast = opts and opts.free -- the cast itself commands the token (Arcane Hand's first strike)
+    if not free_cast and token.conditions[summons.STATUS].instances[1].made == stamp() then
+        return nil, "token_made_this_turn"
+    end
     local cost = rules.cost or "bonus_action"
-    if (caster.res[cost] or 0) <= 0 then return nil, "no_" .. cost end
+    if not free_cast and (caster.res[cost] or 0) <= 0 then return nil, "no_" .. cost end
     -- `move` is feet, or { speed_multiple = n } times the caster's Speed (Mislead's double); a token with
     -- no `move` stays where it stands (Conjure Elemental's spirit).
     local feet = rules.move
@@ -1390,9 +1393,10 @@ end
 --- spent from the caster, the token moves (to the free square beside the target that costs it the least
 --- move, or to `point` when the spell's `token.strike` is false) and, unless `strike` is false, makes
 --- the spell's own attack from there with the caster's numbers at the slot it was made with. A token
---- cannot be commanded the turn it was made (`token_made_this_turn`).
-function M.command_token(ctx, caster, action, spell)
-    local plan, reason = M.token_command_plan(ctx, caster, action, spell)
+--- cannot be commanded the turn it was made (`token_made_this_turn`). `opts.free` is the cast that made
+--- the token commanding it at once (no cost, no wait).
+function M.command_token(ctx, caster, action, spell, opts)
+    local plan, reason = M.token_command_plan(ctx, caster, action, spell, opts)
     if not plan then return false, reason end
     local token = plan.token
     if plan.target then
@@ -1400,7 +1404,7 @@ function M.command_token(ctx, caster, action, spell)
         if ward == "refused" then return false, "sanctuary" end
         if ward == "turned" then return true end
     end
-    caster.res[plan.cost] = caster.res[plan.cost] - 1
+    if not (opts and opts.free) then caster.res[plan.cost] = caster.res[plan.cost] - 1 end
     state.put(caster, "res")
     if plan.to then
         token.pos.col, token.pos.row = plan.to.col, plan.to.row
@@ -1408,8 +1412,13 @@ function M.command_token(ctx, caster, action, spell)
         state.emit(ctx, "token_moved", { who = token.id, spell = spell.id, to = plan.to })
     end
     if plan.strike then
-        spell_attack(ctx, caster, plan.target, spell.id, spell, token.conditions.summoned.instances[1].slot or spell.level,
-            { col = token.pos.col, row = token.pos.row })
+        local slot = token.conditions.summoned.instances[1].slot or spell.level
+        -- The spell's code may give the token other things to do (`token_command(ctx, caster, spell, slot, plan,
+        -- action)`, e.g. Arcane Hand's `action.option`); it returns false for the spell's own attack.
+        local def = def_of(spell)
+        if not (def and def.token_command and def.token_command(ctx, caster, spell, slot, plan, action)) then
+            spell_attack(ctx, caster, plan.target, spell.id, spell, slot, { col = token.pos.col, row = token.pos.row })
+        end
     end
     return true
 end
@@ -1849,6 +1858,44 @@ function M.options(ctx, caster)
     -- the token can reach this turn.
     for _, spell_id in ipairs(known) do
         local spell = data[spell_id]
+        if spell.token and spell.token.cost ~= "none" and spell.token.strike == false then
+            -- A move only: toward the nearest foe (a free square beside it) and a few squares around the token.
+            local summons = require("rules.summons")
+            local mine = nil
+            for _, view in ipairs(summons.of(ctx, caster, spell_id)) do
+                if view.info.token and view.conditions[summons.STATUS] then mine = view end
+            end
+            if mine then
+                local spots, nearest, best = {}, nil, nil
+                for _, other in ipairs(everyone) do
+                    if hostile(caster, other) and not other.conditions.dead and not other.info.token then
+                        local d = grid.distance(mine, other)
+                        if not best or d < best then nearest, best = other, d end
+                    end
+                end
+                if nearest then
+                    local col, row = summons.free_square(ctx, nearest.pos.col, nearest.pos.row, 1, {}, mine)
+                    if col then spots[#spots + 1] = { col = col, row = row } end
+                end
+                local feet = spell.token.move
+                if type(feet) == "table" then feet = caster.stats.speed * feet.speed_multiple end
+                local squares = (feet or 0) // 5
+                local cols, rows = host.grid.size()
+                for _, step in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+                    local col = math.max(0, math.min(cols - 1, mine.pos.col + step[1] * squares))
+                    local row = math.max(0, math.min(rows - 1, mine.pos.row + step[2] * squares))
+                    spots[#spots + 1] = { col = col, row = row }
+                end
+                for _, spot in ipairs(spots) do
+                    if M.token_command_plan(ctx, caster, { point = spot }, spell) then
+                        local entry = { kind = "cast", spell = spell_id, token_command = true, point = spot,
+                            cast = spell.token.cost or "bonus_action" }
+                        if entry.cast == "bonus_action" then entry.bonus_action = true end
+                        out[#out + 1] = entry
+                    end
+                end
+            end
+        end
         if spell.token and spell.token.cost ~= "none" and spell.token.strike ~= false then
             for _, other in ipairs(everyone) do
                 if hostile(caster, other) and not other.conditions.dead and not other.info.token

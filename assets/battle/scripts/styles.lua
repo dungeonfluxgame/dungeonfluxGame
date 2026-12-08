@@ -96,8 +96,15 @@ STYLES.hunters_mark = function(c) return (not c.ctx.marked) and 70 or 0 end
 STYLES.hex = STYLES.hunters_mark
 
 -- Cleric: Spiritual Weapon goes up once a foe is within 60 ft (its attack each turn is a plain offer).
-STYLES.spiritual_weapon = function(c)
-    if c.me.conditions.spiritual_weapon or c.ctx.weapon_cast then return 0 end
+-- Any striking token spell (Spiritual Weapon, Arcane Sword ...): put it out once a foe is within 60 ft
+-- and none of that spell is already in play; a concentrating caster keeps its other spell.
+local function token_spell(c)
+    local prefix = c.me.id .. "/" .. tostring(c.offer.spell)
+    for id in pairs(c.world.tokens or {}) do
+        if id:sub(1, #prefix) == prefix then return 0 end
+    end
+    local data = require("data.spells")[c.offer.spell] or {}
+    if data.concentration and c.me.conditions.concentrating then return 0 end
     return (c.nearest and c.nearest <= 60) and 72 or 0
 end
 
@@ -149,6 +156,10 @@ function M.score(c)
     local key = offer.feature or (offer.kind == "cast" and offer.spell) or nil
     if key == nil then return 0 end
     local style = (offer.option and STYLES[key .. ":" .. offer.option]) or STYLES[key]
+    if style == nil and offer.kind == "cast" then
+        local token = (require("data.spells")[offer.spell] or {}).token
+        if token and token.cost ~= "none" then style = token_spell end
+    end
     return style and style(c) or 0
 end
 

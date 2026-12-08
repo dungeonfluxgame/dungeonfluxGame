@@ -407,13 +407,23 @@ for _, id in ipairs(ids()) do
     end
 end
 
+-- Whether an action of stat block `id` lists `action_id` in its `sequence` (it runs through that action).
+local function sequenced(id, action_id)
+    for _, other in ipairs(monsters()[id].actions or {}) do
+        if other.sequence and util.contains(other.sequence, action_id) then return true end
+    end
+    return false
+end
+
 -- Stat-block actions with a Condition rider (a saving throw action, p. 254): a failed save applies it.
 for _, id in ipairs(ids()) do
     for _, action in ipairs(monsters()[id].actions or {}) do
         local riders = status_riders(action.riders)
         if action.save and #riders > 0 and (action.requires_grappled or action.swallows) then
             H.test("PENDING W4 " .. id .. ": " .. action.id .. " needs a grappled target", function() end)
-        elseif action.save and #riders > 0 then
+        elseif action.save and #riders > 0 and action.needs then
+            H.test("PENDING " .. id .. ": " .. action.id .. " needs " .. action.needs, function() end)
+        elseif action.save and #riders > 0 and not sequenced(id, action.id) then
             H.test(id .. ": " .. action.id .. " applies its Condition rider on a failed save", function()
                 fight_at(id)
                 MK.lows(1)
@@ -441,6 +451,8 @@ for _, id in ipairs(ids_where("legendary")) do
             elseif entry.move then
                 H.test("PENDING W5 " .. id .. ": legendary " .. entry.id .. " moves the monster",
                     function() end)
+            elseif entry.needs then
+                H.test("PENDING " .. id .. ": legendary " .. entry.id .. " needs " .. entry.needs, function() end)
             else
                 H.test(id .. ": legendary " .. entry.id .. " applies its Condition rider on a failed save", function()
                     fight_at(id)
@@ -598,6 +610,183 @@ H.test("lich: Disrupt Life hurts a living creature in its Emanation", function()
     local ok, events = take_legendary("disrupt_life", 1)
     t.ok(ok, tostring(events))
     t.eq(#H.named(events, "damage"), 1)
+end)
+
+-- The action fields of the stat blocks above the core's first riders: sequences, "each enemy", a trait the action
+-- needs, a target's condition, a kill threshold, a drain, a teleport and an action used twice as the Multiattack.
+local function action_names(events)
+    local out = {}
+    for _, event in ipairs(H.named(events, "monster_action")) do out[#out + 1] = event.action end
+    return out
+end
+
+local function offered(action_id)
+    for _, candidate in ipairs(kinds(require("rules.actions").legal(H.ctx(), H.view("m")), "monster_action")) do
+        if candidate.action == action_id then return true end
+    end
+    return false
+end
+
+H.test("sphinx_of_valor: Roar runs the First, Second and Third Roar in order, one per use, then has no use left", function()
+    fight_at("sphinx_of_valor")
+    t.ok(not offered("first_roar") and not offered("second_roar"), "a roar of the sequence is not offered alone")
+    t.eq(select(2, rules.apply("m", { kind = "monster_action", action = "second_roar" })), "part_of_sequence")
+    for _, expected in ipairs({ "first_roar", "second_roar", "third_roar" }) do
+        H.activate("m")
+        MK.lows(20)
+        local ok, events = take("roar")
+        t.ok(ok, tostring(events))
+        t.eq(action_names(events), { expected })
+    end
+    H.activate("m")
+    t.ok(not offered("roar"), "3/Day: no use left")
+    features.rest(H.view("m"), "long")
+    t.ok(offered("roar"), "a Long Rest resets the sequence")
+end)
+
+H.test("sphinx_of_valor: a roar affects each enemy, not the sphinx's allies (Third Roar damages the hero only)", function()
+    H.start({ heroes = { { id = "hero", col = 7, row = 5 } },
+        monsters = { { id = "m", kind = "sphinx_of_valor", col = 5, row = 5 }, { id = "goblin", kind = "goblin", col = 5, row = 7 } } })
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.activate("m")
+    t.ok(features.spend(H.view("m"), "roar", 2), "the first two roars are used")
+    MK.lows(1)
+    local ok, events = take("roar")
+    t.ok(ok, tostring(events))
+    t.eq(action_names(events), { "third_roar" })
+    local hurt = {}
+    for _, event in ipairs(H.named(events, "damage")) do hurt[#hurt + 1] = event.target end
+    t.eq(hurt, { "hero" })
+    t.ok(H.view("goblin").conditions.prone == nil, "the goblin ally is not knocked Prone")
+    t.ok(present("prone"))
+end)
+
+H.test("erinyes: Entangling Rope needs the Magic Rope trait", function()
+    fight_at("erinyes")
+    t.ok(offered("entangling_rope"))
+    local view = H.view("m")
+    view.stats.features.magic_rope = nil
+    state.put(view, "stats")
+    t.ok(not offered("entangling_rope"))
+    t.eq(select(2, rules.apply("m", { kind = "monster_action", action = "entangling_rope", target = "hero" })),
+        "missing_trait")
+end)
+
+H.test("erinyes: the rope's Restrained lasts until the erinyes uses Entangling Rope again, or until it dies", function()
+    fight_at("erinyes")
+    MK.lows(1)
+    local ok, events = take("entangling_rope")
+    t.ok(ok, tostring(events))
+    t.ok(present("restrained"))
+    rules.end_turn("m")
+    H.activate("hero")
+    rules.end_turn("hero")
+    t.ok(present("restrained"), "no turn ends it")
+    H.activate("m")
+    MK.lows(1)
+    ok, events = take("entangling_rope")
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "condition_removed"), 1, "the first rope lets go")
+    t.eq(#H.view("hero").conditions.restrained.instances, 1)
+    damage.die(H.ctx(), H.view("m"), "test")
+    t.ok(not present("restrained"), "the rope turns to dust when the erinyes dies")
+end)
+
+H.test("erinyes: Entangling Rope is part of the Multiattack (three Withering Sword attacks and the rope)", function()
+    fight_at("erinyes")
+    MK.lows(20)
+    local ok, events = take("entangling_rope")
+    t.ok(ok, tostring(events))
+    t.eq(H.view("m").res.action, 0)
+    t.eq(H.view("m").res.turn.attacks_left, 3)
+    t.ok(not offered("entangling_rope"), "once per turn")
+end)
+
+H.test("planetar: the Multiattack may be Holy Burst twice, hitting each enemy, and then no Radiant Sword attack", function()
+    H.start({ heroes = { { id = "hero", col = 9, row = 5 } },
+        monsters = { { id = "m", kind = "planetar", col = 5, row = 5 }, { id = "goblin", kind = "goblin", col = 9, row = 6 } } })
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.activate("m")
+    for use = 1, 2 do
+        MK.lows(1)
+        local ok, events = take("holy_burst")
+        t.ok(ok, tostring(events))
+        local hurt = {}
+        for _, event in ipairs(H.named(events, "damage")) do hurt[#hurt + 1] = event.target end
+        t.eq(hurt, { "hero" }, "use " .. use .. ": the goblin ally is not an enemy")
+    end
+    t.ok(not offered("holy_burst"), "twice only")
+    local ok, reason = rules.apply("m", { kind = "attack", attack = "radiant_sword", target = "hero", mode = "melee" })
+    t.ok(not ok, "the Action went to the Multiattack")
+    t.ok(reason ~= nil)
+end)
+
+H.test("solar: Slaying Bow kills a creature with 100 Hit Points or fewer that fails its save", function()
+    fight_at("solar")
+    H.patch("hero", "health", { hp = 100, max = 500 })
+    MK.lows(1)
+    local ok, events = take("slaying_bow")
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "damage"), 0)
+    t.eq(H.named(events, "died")[1].reason, "slaying_bow")
+    t.ok(H.view("hero").conditions.dead ~= nil)
+end)
+
+H.test("solar: Slaying Bow damages a creature with more than 100 Hit Points, and replaces one of two attacks", function()
+    fight_at("solar")
+    H.patch("hero", "health", { hp = 101, max = 500 })
+    MK.lows(1)
+    local ok, events = take("slaying_bow")
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "damage")[1].hp_before - H.named(events, "damage")[1].hp_after, 4 + 6 + 8, "4d8 + 6 and 8d8 at 1s")
+    t.ok(H.view("hero").conditions.dead == nil)
+    t.eq(H.view("m").res.turn.attacks_left, 1, "one Flying Sword attack left")
+    t.ok(not offered("slaying_bow"), "only one attack is replaced")
+    MK.lows(19)
+    ok, events = rules.apply("m", { kind = "attack", attack = "flying_sword", target = "hero", mode = "melee" })
+    t.ok(ok, tostring(events))
+end)
+
+H.test("solar: Radiant Teleport moves it beside a far creature and blasts its 10-foot Emanation there", function()
+    MK.fight("solar", { hero_at = { 16, 5 }, hero_ac = 5 })
+    local ok, events = take_legendary("radiant_teleport", 1)
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "teleport"), 1)
+    local pos = H.view("m").pos
+    t.ok(pos.col ~= 5 or pos.row ~= 5, "the solar moved")
+    t.ok(require("rules.grid").distance(H.view("m"), H.view("hero")) <= 10)
+    t.eq(H.named(events, "damage")[1].target, "hero")
+end)
+
+H.test("solar: Radiant Teleport refuses an occupied destination or one beyond 60 feet", function()
+    MK.fight("solar", { hero_at = { 16, 5 }, hero_ac = 5 })
+    local entry = H.view("m").stats.legendary.actions[2]
+    t.eq(entry.id, "radiant_teleport")
+    local monster_actions = require("rules.monster_actions")
+    local function try(point)
+        return select(2, monster_actions.resolve(H.ctx(), H.view("m"), entry, { point = point }, function() end))
+    end
+    t.eq(try({ col = 16, row = 5 }), "occupied")
+    t.eq(try({ col = 19, row = 5 }), "out_of_range", "65 feet from the solar's space")
+end)
+
+H.test("vampire: Bite needs a Grappled, Incapacitated or Restrained target", function()
+    fight_at("vampire")
+    t.ok(not offered("bite"))
+    require("rules.conditions").add(H.ctx(), H.view("hero"), "restrained", { source = "test" })
+    t.ok(offered("bite"))
+end)
+
+H.test("vampire: Bite lowers the target's Hit Point maximum by the Necrotic damage, and the vampire regains it", function()
+    fight_at("vampire")
+    H.patch("m", "health", { hp = 50 })
+    require("rules.conditions").add(H.ctx(), H.view("hero"), "grappled", { source = "m" })
+    MK.lows(1)
+    local ok, events = take("bite")
+    t.ok(ok, tostring(events))
+    t.eq(H.view("hero").health.max, 500 - 3, "3d8 Necrotic at 1s")
+    t.eq(H.view("hero").health.hp, 500 - 5 - 3)
+    t.eq(H.view("m").health.hp, 53)
 end)
 
 -- Still PENDING (requests-cr_9_plus.md W8 and W4 to W5, W2, W3): the riders and action fields the core has no

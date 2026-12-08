@@ -44,8 +44,23 @@
           "height": 0.22,
           "feather": 0.15,
           "blur_px": 10,
-          "angle_deg": 0,
-          "saturation": 1.15
+          "angle_deg": 0
+        },
+        "grade": {
+          "exposure_ev": 0.0,
+          "temperature": -6,
+          "tint": 0,
+          "contrast": 1.12,
+          "saturation": 1.15,
+          "vibrance": 0.15,
+          "lift": [0.0, 0.0, 0.002],
+          "gamma": [1.0, 1.0, 1.0],
+          "gain": [1.0, 1.0, 1.0],
+          "tonemap": "aces",
+          "vignette": 0.25,
+          "split_shadows": [0.97, 1.0, 1.04],
+          "split_highlights": [1.03, 1.0, 0.97],
+          "split_balance": 0.0
         }
       },
       "camera": {

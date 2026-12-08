@@ -180,6 +180,9 @@ end
 function M.trigger(ctx, rec, target, why)
     local instance = rec.instance
     if not applies(rec, target) then return nil end
+    -- The spell's code may stop or take over the trigger (`zone_before` returns false: Conjure Elemental).
+    local gate = require("rules.spells").def_of(require("rules.spells").DATA[instance.spell])
+    if gate and gate.zone_before and gate.zone_before(ctx, rec, target, why) == false then return nil end
     if instance.once_per_turn ~= false then
         instance.once = instance.once or {}
         if instance.once[target.id] == stamp() then return nil end

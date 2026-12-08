@@ -51,7 +51,7 @@ local TOKENS = {
     arcane_hand = { cost = "bonus_action", move = 60 },       -- p. 110: a Bonus Action, up to 60 feet
     faithful_hound = { cost = "action", move = 30, strike = false },     -- p. 129: a Magic action, up to 30 feet
     conjure_fey = { cost = "bonus_action", move = 30 },       -- p. 118: a Bonus Action, teleport 30 feet
-    mislead = { cost = "action", move = { speed_multiple = 2 } }, -- p. 150: a Magic action, twice your Speed
+    mislead = { cost = "action", move = { speed_multiple = 2 }, strike = false }, -- p. 150: a Magic action, twice your Speed
     conjure_elemental = { cost = "none" },                                -- p. 118: the spirit does not move
 }
 

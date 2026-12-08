@@ -229,10 +229,10 @@ local function occupants_dragging(ctx, mover, dragged)
 end
 
 -- After the mover's step from `before`, move each dragged creature with it: by the same step, else
--- into the square the mover left; it must stay within 5 ft of the mover. A creature that can't
--- follow stays (the grapple ends when the mover is out of reach). Being dragged is movement without
--- the creature's own Speed, so it provokes no Opportunity Attack (p. 15). Returns the creatures
--- still dragged.
+-- into the square the mover left; it must stay within the grapple's reach (5 ft, or the `reach`
+-- of the attack that grappled). A creature that can't follow stays (the grapple ends when the
+-- mover is out of reach). Being dragged is movement without the creature's own Speed, so it
+-- provokes no Opportunity Attack (p. 15). Returns the creatures still dragged.
 local function drag_along(ctx, mover, before, dragged)
     local dc, dr = mover.pos.col - before.col, mover.pos.row - before.row
     local skip = { [mover.id] = true }
@@ -246,11 +246,13 @@ local function drag_along(ctx, mover, before, dragged)
     for _, target in ipairs(dragged) do
         local width = grid.width(target.info.size)
         local from = { col = target.pos.col, row = target.pos.row }
+        local hold = conditions.from(target, "grappled", mover.id)
+        local reach = hold and hold.reach or 5
         local moved = false
         for _, to in ipairs({ { col = from.col + dc, row = from.row + dr }, before }) do
             if not moved and grid.space_open(ctx, to.col, to.row, width) and not grid.occupied(to.col, to.row, width, others)
                 and not grid.overlaps(to.col, to.row, width, mover)
-                and grid.distance_between(to.col, to.row, width, mover.pos.col, mover.pos.row, mover_width) <= 5 then
+                and grid.distance_between(to.col, to.row, width, mover.pos.col, mover.pos.row, mover_width) <= reach then
                 target.pos = { col = to.col, row = to.row }
                 state.put(target, "pos")
                 state.emit(ctx, "dragged", { who = target.id, by = mover.id, from = from, to = target.pos })

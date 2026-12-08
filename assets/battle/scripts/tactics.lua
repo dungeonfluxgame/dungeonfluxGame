@@ -23,9 +23,14 @@ end
 
 --- Read every combatant from the ECS into a plain table keyed by id.
 function M.read_world()
-    local world = { by_id = {}, list = {} }
+    local world = { by_id = {}, list = {}, tokens = {} }
     for _, entity in ipairs(ecs.query({ "Combatant" })) do
         local info = ecs.get(entity, "Combatant")
+        if info.token then
+            -- A spell token (Spiritual Weapon ...) takes no turn and is no one's ally or foe.
+            world.tokens[info.id] = ecs.get(entity, "Position") or { col = 0, row = 0 }
+            goto continue
+        end
         local position = ecs.get(entity, "Position") or { col = 0, row = 0 }
         local health = ecs.get(entity, "Health") or { hp = 0, max = 1 }
         local entry = {
@@ -44,6 +49,7 @@ function M.read_world()
         }
         world.by_id[entry.id] = entry
         world.list[#world.list + 1] = entry
+        ::continue::
     end
     table.sort(world.list, function(a, b) return tostring(a.id) < tostring(b.id) end)
     return world
@@ -201,6 +207,13 @@ local function area_lists(action)
 end
 
 --- A caster, or a creature whose every attack is ranged: worth grabbing before it gets away.
+--- A cast that puts a striking spell token in play (not a command of a token already out).
+local function is_token_spell(action)
+    if action.kind ~= "cast" or action.token_command then return false end
+    local token = spell_data(action).token
+    return token ~= nil and token.cost ~= "none"
+end
+
 local function is_ranged_foe_early(foe)
     if foe.stats.spellcasting then return true end
     local any = false
@@ -738,9 +751,39 @@ local function choose_action(id, actions, world, ctx)
     local disengage = has(actions, "disengage")
     local dash = has(actions, "dash")
 
-    -- A Spiritual Weapon already out strikes each turn with the Bonus Action.
-    for _, offer in ipairs(by_kind(actions, "spiritual_weapon")) do
-        if world.by_id[offer.target] and world.by_id[offer.target].side ~= me.side then return offer end
+    -- A live spell token (Spiritual Weapon, Arcane Sword, Arcane Hand ...) is commanded every turn
+    -- it can be: the weakest foe it reaches (the one it can finish) is struck.
+    do
+        local best, best_hp
+        for _, offer in ipairs(actions) do
+            local foe = offer.kind == "cast" and offer.token_command and world.by_id[offer.target]
+            if foe and foe.side ~= me.side and foe.hp > 0 and (best == nil or foe.hp < best_hp) then
+                best, best_hp = offer, foe.hp
+            end
+        end
+        if best then return best end
+    end
+
+    -- A move-only token (Faithful Hound, the Mislead double) is sent where it matters: the hound beside
+    -- the nearest foe it is not already touching, the double beside the foe that is closing on the caster.
+    do
+        local foe
+        for _, other in ipairs(live_foes) do
+            if foe == nil or distance_ft(me, other) < distance_ft(me, foe) then foe = other end
+        end
+        for _, offer in ipairs(actions) do
+            if foe and offer.kind == "cast" and offer.token_command and offer.point and not offer.target then
+                local token_at
+                for id, at in pairs(world.tokens) do
+                    if id:find(me.id .. "/", 1, true) == 1 then token_at = at end
+                end
+                local wanted = offer.spell ~= "mislead" or distance_ft(me, foe) <= 20
+                if token_at and wanted and distance_ft(token_at, foe) > SQUARE_FT
+                    and distance_ft(offer.point, foe) <= SQUARE_FT then
+                    return offer
+                end
+            end
+        end
     end
 
     -- Surrounded and badly hurt: Dodge (attacks against it have Disadvantage) before anything else.
@@ -855,7 +898,7 @@ local function choose_action(id, actions, world, ctx)
         }
         local pick, pick_score
         for _, action in ipairs(actions) do
-            if (action.kind == "feature" or (action.kind == "cast" and (action.spell == "spirit_guardians" or action.spell == "divine_smite" or action.spell == "spiritual_weapon")))
+            if (action.kind == "feature" or (action.kind == "cast" and (action.spell == "spirit_guardians" or action.spell == "divine_smite" or is_token_spell(action))))
                 and not (ctx.used and ctx.used[(action.feature or action.spell) .. ":" .. tostring(action.option)]) then
                 base.offer = action
                 local score = styles.score(base)

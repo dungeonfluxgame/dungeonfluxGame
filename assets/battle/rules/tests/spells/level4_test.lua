@@ -265,8 +265,14 @@ end)
 
 H.test("Faithful Hound: the Magic action moves the hound up to 30 ft", function()
     K.start({ spells = { "faithful_hound" }, foes = { K.foe("a", 6, 1) } })
-    if K.pending(false, "Faithful Hound: the Magic action moves the hound 30 ft (requests-level4 R6: a token "
-        .. "command in rules/spells.lua makes a spell attack and needs a target; no move-only command yet)") then return end
+    t.ok(K.cast("faithful_hound", { point = { col = 4, row = 1 } }))
+    K.next_turn()
+    local hound = require("rules.summons").of(H.ctx(), H.view("caster"), "faithful_hound")[1]
+    t.eq(select(2, K.cast("faithful_hound", { token_command = true, point = { col = 11, row = 2 } })), "too_far", "35 ft")
+    t.ok(K.cast("faithful_hound", { token_command = true, point = { col = 10, row = 2 } }))
+    t.eq(H.view(hound.id).pos, { col = 10, row = 2 })
+    t.eq(H.view("caster").res.action, 0, "a Magic action")
+    t.eq(H.view("a").health.hp, 11, "no attack")
 end)
 
 H.test("Faithful Hound: the point must be within 30 ft; 35 ft is refused and nothing is spent", function()
@@ -584,4 +590,34 @@ end)
 H.test("Aura of Life: Necrotic resistance for allies in the aura, and the 1-HP regain at turn start", function()
     -- The aura hook runs only for Stats features (features.run's auras), not for a status (requests-level4 R2b).
     if K.pending(false, "Aura of Life: aura hook for a status, not a Stats feature (requests-level4 R2b)") then return end
+end)
+
+H.test("Faithful Hound: the legal actions offer moving the hound beside the nearest foe", function()
+    K.start({ spells = { "faithful_hound" }, foes = { K.foe("a", 9, 1) } })
+    t.ok(K.cast("faithful_hound", { point = { col = 4, row = 1 } }))
+    K.next_turn()
+    local moves = {}
+    for _, action in ipairs(require("rules").legal_actions("caster")) do
+        if action.kind == "cast" and action.spell == "faithful_hound" and action.token_command then
+            moves[#moves + 1] = action
+        end
+    end
+    t.ok(#moves >= 1)
+    local beside = false
+    for _, action in ipairs(moves) do
+        if math.abs(action.point.col - 9) <= 1 and math.abs(action.point.row - 1) <= 1 then beside = true end
+    end
+    t.ok(beside, "a square beside the foe")
+end)
+
+H.test("Faithful Hound: the legal actions offer the cast on a free square beside each foe within 30 ft", function()
+    K.start({ spells = { "faithful_hound" }, foes = { K.foe("a", 6, 1), K.foe("far", 20, 1) } })
+    local offers = {}
+    for _, action in ipairs(require("rules").legal_actions("caster")) do
+        if action.kind == "cast" and action.spell == "faithful_hound" then offers[#offers + 1] = action end
+    end
+    t.eq(#offers, 2, "beside the caster, and beside the foe in range (the far foe is out of range)")
+    t.ok(math.abs(offers[1].point.col - H.view("caster").pos.col) <= 1, "the first guards the caster")
+    t.ok(math.abs(offers[2].point.col - 6) <= 1 and math.abs(offers[2].point.row - 1) <= 1, "beside the foe")
+    t.ok(require("rules").apply("caster", offers[2]))
 end)

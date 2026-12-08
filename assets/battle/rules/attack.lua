@@ -23,7 +23,7 @@ function M.check(ctx, attacker, entry, target, mode, at)
     if target.id == attacker.id or not hostile(attacker, target) then return false, "invalid_target" end
     if target.conditions.dead then return false, "target_dead" end
     -- A spell token (Spiritual Weapon, Arcane Sword) can't be targeted.
-    if target.info.token then return false, "not_targetable" end
+    if target.info.token and not target.info.targetable then return false, "not_targetable" end
     if conditions.from(attacker, "charmed", target.id) then return false, "charmed" end
     local attached = M.attachment(attacker)
     if attached and attached.attack == entry.id then return false, "attached" end
@@ -392,15 +392,22 @@ end
 -- How long a condition rider lasts (monster data, rules/features/HOOKS.md "Riders"): the instance
 -- fields for `ends` ("end_of_target_next_turn", "start_of_target_next_turn",
 -- "end_of_source_next_turn", "start_of_source_next_turn", "repeat_save" with the save that applied
--- it), `rounds` or `minutes` (until the start of the source's turn that many rounds on; a minute
--- is 10 rounds) and `ends_on_damage`.
-local function rider_duration(attacker, target, rider, save)
-    local out = { ends_on_damage = rider.ends_on_damage }
+-- it, "grapple" while the attacker Grapples the target, "action_reused" until the attacker uses the
+-- action `cause` again: rules/monster_actions.lua), `rounds` or `minutes` (until the start of the
+-- source's turn that many rounds on; a minute is 10 rounds), `ends_on_damage` and `ends_on_source`
+-- (the source's ends that end it: { "dead" } for the Erinyes' rope, which turns to dust).
+local function rider_duration(attacker, target, rider, save, cause)
+    local out = { ends_on_damage = rider.ends_on_damage, ends_on_source = rider.ends_on_source }
     local ends = rider.ends
     if ends == "end_of_target_next_turn" then out.ends = conditions.next_turn(target, "turn_end")
     elseif ends == "start_of_target_next_turn" then out.ends = conditions.next_turn(target, "turn_start")
     elseif ends == "end_of_source_next_turn" then out.ends = conditions.next_turn(attacker, "turn_end")
     elseif ends == "start_of_source_next_turn" then out.ends = conditions.next_turn(attacker, "turn_start")
+    elseif ends == "grapple" then
+        -- Until the grapple ends (Chain Devil's Restrained, Roper's Poisoned): rules/conditions.lua.
+        out.with_grapple = attacker.id
+    elseif ends == "action_reused" then
+        out.reused_by = cause
     elseif ends == "repeat_save" and save then
         out.save = { ability = save.ability, dc = save.dc, at = "turn_end" }
         -- "After 1 minute, it succeeds automatically" (monster_actions `auto_success_after`).
@@ -454,13 +461,23 @@ local STATUS_RIDERS = {
 function M.apply_riders(ctx, attacker, target, riders, dealt, save, cause, extra, roll_mode)
     for _, rider in ipairs(riders or {}) do
         if target.conditions.dead then return end
-        if rider.kind == "condition" then
+        -- A rider that lasts until the grapple ends needs the attacker's grapple on the target.
+        local held = rider.ends ~= "grapple" or conditions.from(target, "grappled", attacker.id) ~= nil
+        if not held then
+            state.emit(ctx, "rider_skipped", { who = attacker.id, target = target.id, rider = rider.kind,
+                reason = "not_grappled", cause = cause })
+        elseif rider.kind == "condition" then
             local fits = rider.max_size == nil
                 or (util.SIZE_RANK[target.info.size] or 2) <= (util.SIZE_RANK[rider.max_size] or 2)
             if fits then
-                local opts = rider_duration(attacker, target, rider, save)
+                local opts = rider_duration(attacker, target, rider, save, cause)
                 opts.source = attacker.id
                 opts.dc = rider.escape_dc
+                -- A grapple from a reach attack holds at that reach (Roper Tentacle 60 ft).
+                if rider.condition == "grappled" then
+                    local entry = require("rules.stats").attack(attacker.stats, cause)
+                    opts.reach = entry and entry.reach and entry.reach > 5 and entry.reach or nil
+                end
                 for key, value in pairs(extra or {}) do opts[key] = value end
                 conditions.add(ctx, target, rider.condition, opts)
             end
@@ -483,7 +500,7 @@ function M.apply_riders(ctx, attacker, target, riders, dealt, save, cause, extra
             local needs = rider.needs == nil or (rider.needs == "advantage" and roll_mode == "advantage")
             if fits and needs and not M.attachment(attacker) then M.attach(ctx, attacker, target, rider, cause) end
         elseif STATUS_RIDERS[rider.kind] then
-            local opts = rider_duration(attacker, target, rider, save)
+            local opts = rider_duration(attacker, target, rider, save, cause)
             opts.source = attacker.id
             for key, value in pairs(STATUS_RIDERS[rider.kind](rider)) do opts[key] = value end
             for key, value in pairs(extra or {}) do opts[key] = value end

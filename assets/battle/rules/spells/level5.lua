@@ -122,6 +122,57 @@ local function token_point(ctx, caster, spell, action)
     return { point = { col = point.col, row = point.row } }
 end
 
+-- The hand's other options (SRD "Arcane Hand"): `action.option` of a token command. Forceful Hand pushes a
+-- Huge or smaller creature (STR save) 5 ft + 5 x the spellcasting modifier and the hand follows; Grasping
+-- Hand grapples one (DEX save, escape DC the spell save DC) and a later `crush` deals 4d6 + the modifier
+-- (+2d6 per slot above 5); Interposing Hand gives the caster Half Cover and makes the hand's square
+-- Difficult Terrain (a zone on the caster that follows the hand). Clenched Fist is the spell's own attack.
+local HAND_SIZES = { tiny = true, small = true, medium = true, large = true, huge = true }
+
+local function hand_square_zone(ctx, caster, spell, slot, hand)
+    local rec = zones.of(ctx, caster, spell.id)
+    if rec then
+        zones.move(ctx, rec, hand.pos, nil)
+        return
+    end
+    local shape = setmetatable({ area = { shape = "cube", size = 5, origin = "point" } }, { __index = spell })
+    local template = area.template(ctx, { shape = "cube", size = 5, origin = hand.pos })
+    zones.create(ctx, caster, shape, slot, { area = template, point = hand.pos },
+        { half_cover = true, difficult = true, affects = "hostile", triggers = {} })
+end
+
+local function hand_option(ctx, caster, spell, slot, plan, action)
+    local option = action.option or "clenched_fist"
+    local spells = require("rules.spells")
+    local hand, target = plan.token, plan.target
+    local modifier = spells.casting_of(caster, spell.id).modifier
+    if option == "clenched_fist" then return false end
+    if option == "interposing" then
+        hand_square_zone(ctx, caster, spell, slot, hand)
+        return true
+    end
+    if not HAND_SIZES[target.info.size] then return true end
+    if option == "forceful" then
+        local result = spells.spell_save(ctx, caster, target, spell.id, "str", {})
+        if not result.success then
+            local from = target.pos
+            require("rules.movement").push(ctx, hand, target, 5 + 5 * modifier)
+            hand.pos = { col = from.col, row = from.row }
+            state.put(hand, "pos")
+        end
+    elseif option == "grasping" then
+        local result = spells.spell_save(ctx, caster, target, spell.id, "dex", {})
+        if not result.success then
+            conditions.add(ctx, target, "grappled", { source = hand.id, spell = spell.id, dc = spells.dc_of(ctx, caster, spell.id) })
+        end
+    elseif option == "crush" then
+        if not conditions.from(target, "grappled", hand.id) then return true end
+        spells.deal(ctx, caster, target, spell.id, { { dice = { 4 + 2 * math.max(0, slot - spell.level), 6 },
+            bonus = modifier, type = "bludgeoning" } }, { slot = slot })
+    end
+    return true
+end
+
 -- Arcane Hand (p. 110): a Large hand in an unoccupied space within range. The hand is a targetable
 -- token (data/monsters/summons.lua: AC 20, Hit Points equal to the caster's maximum); a Bonus Action
 -- command makes its Clenched Fist (the core's token command). The other three hand options and the
@@ -129,10 +180,32 @@ end
 -- spell waits on R19.
 M.arcane_hand = {
     target = "point",
-    plan = function(ctx, caster, spell, _, action) return token_point(ctx, caster, spell, action) end,
+    token_command = hand_option,
+    -- The cast's own choices: a free square near each foe, the hand striking that foe.
+    options = function(ctx, caster, spell, slot)
+        local out = {}
+        for _, other in ipairs(state.all(ctx)) do
+            if other.info.side ~= caster.info.side and not other.conditions.dead and not other.info.token then
+                local col, row = require("rules.summons").free_square(ctx, other.pos.col, other.pos.row, 1, {})
+                local action = { kind = "cast", spell = spell.id, level = slot, cast = spell.cast,
+                    point = col and { col = col, row = row } or nil, strike = { target = other.id } }
+                if col and token_point(ctx, caster, spell, action) then out[#out + 1] = action end
+            end
+        end
+        return out
+    end,
+    plan = function(ctx, caster, spell, _, action)
+        local plan, reason = token_point(ctx, caster, spell, action)
+        if plan then plan.strike = action.strike end -- { target, option }: the cast moves the hand and strikes
+        return plan, reason
+    end,
     resolve = function(ctx, caster, spell, slot, plan)
         require("rules.summons").create(ctx, caster, { kind = "arcane_hand", at = plan.point, spell = spell.id,
             slot = slot, concentration = true })
+        if plan.strike then
+            require("rules.spells").command_token(ctx, caster, { target = plan.strike.target,
+                option = plan.strike.option }, spell, { free = true })
+        end
     end,
 }
 
@@ -144,6 +217,34 @@ M.arcane_hand = {
 -- save at the start of its turns, and the caster's choice to force the save.
 M.conjure_elemental = {
     target = "point",
+    -- "If the spirit has no creature Restrained": while one is, other creatures are not saved against, and the
+    -- Restrained creature repeats the save at the start of each of its turns (4d8, +1d8 per slot above 5;
+    -- a success ends the Restrained).
+    zone_before = function(ctx, rec, target, why)
+        local source = state.get(ctx, rec.instance.source)
+        local held = nil
+        for _, view in ipairs(state.all(ctx)) do
+            local restrained = view.conditions.restrained
+            if restrained and not view.conditions.dead then
+                for _, instance in ipairs(restrained.instances) do
+                    if instance.spell == rec.instance.spell and instance.source == source.id then held = view end
+                end
+            end
+        end
+        if not held then return true end
+        if held.id == target.id and why == "turn_start" then
+            local spells = require("rules.spells")
+            local result = spells.spell_save(ctx, source, held, rec.instance.spell, "dex", {})
+            if result.success then
+                conditions.remove(ctx, held, "restrained", "saved", function(i) return i.spell == rec.instance.spell end)
+            else
+                local part = rec.instance.parts[1]
+                spells.deal(ctx, source, held, rec.instance.spell, { { dice = { part.dice[1] - 4, 8 }, bonus = 0,
+                    type = part.type } }, { slot = rec.instance.slot })
+            end
+        end
+        return false
+    end,
     plan = function(ctx, caster, spell, _, action)
         if not util.contains(spell.damage_types, action.damage_type) then
             return nil, "bad_element"
@@ -161,7 +262,7 @@ M.conjure_elemental = {
         local template = area.template(ctx, { shape = "emanation", size = 5, source = spirit })
         local with_area = setmetatable({ area = { shape = "emanation", size = 5, origin = "self" } }, { __index = spell })
         zones.create(ctx, caster, with_area, slot, { area = template }, {
-            triggers = { enter = true },
+            triggers = { enter = true, turn_start = true },
             save = { ability = "dex" },
             parts = { { dice = { 8 + math.max(0, slot - spell.level), 8 }, type = plan.damage_type } },
             effects = { { kind = "condition", condition = "restrained" } },

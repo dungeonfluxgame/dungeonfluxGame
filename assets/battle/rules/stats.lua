@@ -123,6 +123,8 @@ end
 function M.monster(kind, source)
     source = source or monsters[kind]
     assert(source, "unknown monster kind " .. tostring(kind))
+    -- A stat-block action with fields the core doesn't run is a data failure, never run silently.
+    require("rules.monster_actions").report_unknown(kind, source)
     local proficiency = util.proficiency_for_cr(source.cr)
     -- A stat block lists only the skills the monster is proficient in.
     local listed_skills = {}

@@ -280,20 +280,76 @@ H.test("Arcane Hand: Concentration ending destroys the hand", function()
     t.ok(H.view(hand).conditions.dead, "the hand is gone")
 end)
 
-H.test("Arcane Hand: the other hand options (Forceful, Grasping, Interposing)", function()
-    if K.pending(false, "Arcane Hand: the other three hand options need a token-command option in the core (requests-level5.md R17)") then return end
+local function hand_command(option, extra)
+    local fields = { token_command = true, target = "a", option = option }
+    for key, value in pairs(extra or {}) do fields[key] = value end
+    return K.cast("arcane_hand", fields)
+end
+
+H.test("Arcane Hand: Forceful Hand pushes the target 5 ft + 5 x the modifier on a failed Strength save", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 6, 1, "ogre") } })
+    t.ok(K.cast("arcane_hand", { point = { col = 3, row = 1 } }))
+    K.next_turn()
+    H.rig({ { 1 } })
+    local before = H.view("a").pos.col
+    t.ok(hand_command("forceful"))
+    t.ok(H.view("a").pos.col > before, "pushed away")
+    t.eq(H.view("caster").res.bonus_action, 0)
+end)
+
+H.test("Arcane Hand: Grasping Hand grapples on a failed Dexterity save; a Bonus Action crush deals 4d6 + the modifier", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 6, 1, "ogre") } })
+    t.ok(K.cast("arcane_hand", { point = { col = 3, row = 1 } }))
+    K.next_turn()
+    H.rig({ { 1 } })
+    t.ok(hand_command("grasping"))
+    t.ok(H.view("a").conditions.grappled, "Grappled")
+    K.next_turn()
+    H.rig({ { 3, 3, 3, 3 } })
+    t.ok(hand_command("crush"))
+    t.eq(H.view("a").health.hp, 68 - 12 - H.view("caster").stats.spellcasting.modifier)
+end)
+
+H.test("Arcane Hand: Interposing Hand gives the caster Half Cover and makes its square Difficult Terrain", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 6, 1, "ogre") } })
+    t.ok(K.cast("arcane_hand", { point = { col = 3, row = 1 } }))
+    K.next_turn()
+    t.ok(hand_command("interposing"))
+    local rec = require("rules.zones").of(H.ctx(), H.view("caster"), "arcane_hand")
+    t.ok(rec ~= nil and rec.instance.half_cover and rec.instance.difficult)
 end)
 
 H.test("Arcane Hand: the cast itself may move the hand and strike", function()
-    if K.pending(false, "Arcane Hand: the cast-time move and Clenched Fist need a cast option in the core (requests-level5.md R22)") then return end
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 8, 1, "ogre") } })
+    H.rig({ { 15 }, { 1, 1, 1, 1, 1 } })
+    local ok, events = K.cast("arcane_hand", { point = { col = 3, row = 1 }, strike = { target = "a" } })
+    t.ok(ok, tostring(events))
+    t.ok(H.view("a").health.hp < 68, "the Clenched Fist struck at the cast")
+    t.eq(H.view("caster").res.bonus_action, 1, "no Bonus Action spent")
 end)
 
 H.test("Arcane Hand: at 0 Hit Points the hand is destroyed and the spell ends", function()
-    if K.pending(false, "Arcane Hand: a destroyed hand does not end the caster's Concentration (requests-level5.md R19)") then return end
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 14, 1) } })
+    local ok, events = K.cast("arcane_hand", { point = { col = 3, row = 1 } })
+    t.ok(ok, tostring(events))
+    local hand = H.named(events, "summoned")[1].who
+    require("rules.damage").apply(H.ctx(), H.view(hand), { { type = "bludgeoning", total = 999, faces = {} } },
+        { source = "a", cause = "attack" })
+    t.ok(H.view(hand).conditions.dead)
+    require("rules.summons").sweep(H.ctx())
+    t.eq(H.view("caster").conditions.concentrating, nil, "the spell ended")
 end)
 
 H.test("Arcane Hand: a foe's weapon attack can hit the hand", function()
-    if K.pending(false, "Arcane Hand: attack.check refuses every token, so a weapon attack cannot hit a targetable one (requests-level5.md R18)") then return end
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 5, 1, "ogre") } })
+    local ok, events = K.cast("arcane_hand", { point = { col = 3, row = 1 } })
+    t.ok(ok, tostring(events))
+    local hand = H.named(events, "summoned")[1].who
+    local ctx = H.ctx()
+    local foe = require("rules.state").get(ctx, "a")
+    local entry = require("rules.stats").attack(foe.stats, foe.stats.attacks[1].id)
+    t.ok(require("rules.attack").check(ctx, foe, entry, require("rules.state").get(ctx, hand), "melee"),
+        "a targetable token can be attacked")
 end)
 
 H.test("Conjure Elemental: a Large intangible spirit of the chosen element; it takes no turn and no command", function()
@@ -367,7 +423,21 @@ H.test("Conjure Elemental: the spirit and its Emanation end with Concentration",
 end)
 
 H.test("Conjure Elemental: a creature that starts its turn in the Emanation makes the save; one Restrained is not hit again", function()
-    if K.pending(false, "Conjure Elemental: turn-start trigger, one creature Restrained at a time, and the repeat save (requests-level5.md R21)") then return end
+    K.start({ spells = { "conjure_elemental" }, foes = { K.foe("a", 6, 1, "ogre"), K.foe("b", 3, 1, "ogre") } })
+    t.ok(K.cast("conjure_elemental", { point = { col = 5, row = 1 }, damage_type = "cold" }))
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1 }, { 1 } })
+    H.activate("a")
+    t.eq(H.view("a").health.hp, 68 - 8)
+    t.ok(H.view("a").conditions.restrained)
+    H.rig({})
+    H.activate("b")
+    t.eq(H.view("b").health.hp, 68, "the spirit already holds a creature")
+    H.rig({ { 1, 1 }, { 1, 1, 1, 1 } }) -- Restrained: Disadvantage on the Dexterity save
+    H.activate("a")
+    t.eq(H.view("a").health.hp, 68 - 8 - 4, "the Restrained creature repeats the save: 4d8 on a failure")
+    H.rig({ { 20, 20 } })
+    H.activate("a")
+    t.eq(H.view("a").conditions.restrained, nil, "a success ends it")
 end)
 
 H.test("Dispel Evil and Good: Fiends have Disadvantage on attacks against the caster; a humanoid does not", function()
@@ -448,7 +518,18 @@ H.test("Mislead: the illusory double is an intangible token with no turn, and it
 end)
 
 H.test("Mislead: a Magic action moves the illusory double up to twice the caster's Speed", function()
-    if K.pending(false, "Mislead: a move-only token command (the double has no attack) is not in the core (requests-level5.md R17)") then return end
+    K.start({ spells = { "mislead" }, foes = { K.foe("a", 20, 1) } })
+    local ok, events = K.cast("mislead")
+    t.ok(ok, tostring(events))
+    local double = H.named(events, "summoned")[1].who
+    t.eq(H.view(double).pos, H.view("caster").pos, "it appears where the caster stands")
+    K.next_turn()
+    local home = H.view("caster").pos
+    t.eq(select(2, K.cast("mislead", { token_command = true, point = { col = home.col + 13, row = home.row } })), "too_far",
+        "65 ft is more than twice the Speed")
+    t.ok(K.cast("mislead", { token_command = true, point = { col = home.col + 12, row = home.row } }))
+    t.eq(H.view(double).pos, { col = home.col + 12, row = home.row })
+    t.eq(H.view("caster").res.action, 0, "a Magic action")
 end)
 
 H.test("Summon Dragon: the Draconic Spirit's Rend and Breath Weapon at the spell's level", function()
@@ -519,4 +600,29 @@ H.test("Wall of Stone: 120 ft range; a point 125 ft away is refused", function()
     t.eq(select(2, K.cast("wall_of_stone", { point = { col = 26, row = 1 }, toward = { col = 36, row = 1 } })),
         "out_of_range")
     t.eq(H.view("caster").res.slots[5], 3, "nothing spent")
+end)
+
+H.test("Arcane Hand: the legal actions offer the cast beside each foe with the hand striking it", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 8, 1, "ogre"), K.foe("b", 12, 3, "ogre") } })
+    local offers = {}
+    for _, action in ipairs(require("rules").legal_actions("caster")) do
+        if action.kind == "cast" and action.spell == "arcane_hand" then offers[#offers + 1] = action end
+    end
+    t.eq(#offers, 2, "one per foe")
+    t.eq(offers[1].strike.target, "a")
+    local ok, events = require("rules").apply("caster", offers[1])
+    t.ok(ok, tostring(events))
+end)
+
+H.test("Mislead: the legal actions offer the double's moves with a destination point", function()
+    K.start({ spells = { "mislead" }, foes = { K.foe("a", 20, 1) } })
+    t.ok(K.cast("mislead"))
+    K.next_turn()
+    local moves = {}
+    for _, action in ipairs(require("rules").legal_actions("caster")) do
+        if action.kind == "cast" and action.spell == "mislead" and action.token_command then moves[#moves + 1] = action end
+    end
+    t.ok(#moves >= 2, "a few reachable squares")
+    t.ok(moves[1].point ~= nil)
+    t.ok(require("rules").apply("caster", moves[1]))
 end)

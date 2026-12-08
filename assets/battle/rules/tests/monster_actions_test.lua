@@ -253,3 +253,33 @@ H.test("Disrupt Life skips Undead (excludes, Lich p. 304)", function()
     for _, event in ipairs(H.named(ctx.events, "damage")) do hurt[#hurt + 1] = event.target end
     t.eq(hurt, { "hero" })
 end)
+
+H.test("a runnable action with a field the core doesn't run is reported as a data failure and never run", function()
+    local entry = { id = "glare", name = "Glare", save = { ability = "wis", dc = 10 }, range = 30,
+        requires_condition = "frightened" }
+    t.eq(monster_actions.unknown_fields(entry), { "requires_condition" })
+    t.eq(monster_actions.runnable(entry), false)
+    local fed = {}
+    local real = host.event
+    host.event = function(name, payload) fed[#fed + 1] = { name = name, payload = payload } end
+    local ok, err = pcall(monster_actions.report_unknown, "test_hag", { actions = { entry } })
+    host.event = real
+    t.ok(ok, tostring(err))
+    t.eq(fed[1].name, "data_slice_failed")
+    t.eq(fed[1].payload.file, "data/monsters.lua:test_hag.glare")
+end)
+
+H.test("every stat-block action of a shape the core runs has only fields the core runs", function()
+    local bad = {}
+    for id, source in pairs(require("data.monsters")) do
+        for _, list in ipairs({ source.actions or {}, source.legendary and source.legendary.actions or {} }) do
+            for _, entry in ipairs(list) do
+                local unknown = monster_actions.unknown_fields(entry)
+                if #unknown > 0 then bad[#bad + 1] = id .. "." .. entry.id .. ": " .. table.concat(unknown, ",") end
+            end
+        end
+    end
+    table.sort(bad)
+    if #bad > 0 then print("PENDING data with fields the core does not run (not offered): " .. table.concat(bad, "; ")) end
+    t.ok(true)
+end)

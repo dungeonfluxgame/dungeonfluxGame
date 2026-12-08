@@ -152,7 +152,13 @@ function M.create(ctx, caster, spec)
     local width = grid.width(source.size)
     local made, taken = {}, {}
     for _ = 1, spec.count or 1 do
-        local col, row = free_square(ctx, at.col, at.row, width, taken)
+        -- A token occupies no space: it appears exactly at `at` (the caster's own square by default).
+        local col, row
+        if source.token then
+            col, row = at.col, at.row
+        else
+            col, row = free_square(ctx, at.col, at.row, width, taken)
+        end
         if not col then break end
         for _, cell in ipairs(grid.cells(col, row, width)) do taken[grid.key(cell.col, cell.row)] = true end
         local combatant_stats = stats.monster(spec.kind, source)
@@ -223,6 +229,14 @@ end
 --- from rules/spells.lua at every turn start and end.
 function M.sweep(ctx)
     for _, view in ipairs(state.all(ctx)) do
+        -- A destroyed targetable token (Arcane Hand) ends its spell: the summoner's Concentration on it.
+        if view.info.targetable and view.conditions.dead then
+            local summoner = state.get(ctx, view.info.summoner)
+            local entry = summoner and summoner.conditions.concentrating
+            if entry and entry.instances[1].spell == view.info.spell then
+                require("rules.concentration").stop(ctx, summoner, "token_destroyed")
+            end
+        end
         if view.info.summoner and not view.conditions.dead and not view.conditions[STATUS] then
             M.dismiss(ctx, view, "ended")
         end

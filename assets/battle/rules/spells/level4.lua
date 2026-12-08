@@ -223,22 +223,53 @@ features.define(HOUND, {
     end,
 })
 
+local function hound_plan(ctx, caster, spell, _, action)
+    local spells = require("rules.spells")
+    local grid = require("rules.grid")
+    if not action.point then return nil, "no_point" end
+    local point = action.point
+    if grid.distance_between(caster.pos.col, caster.pos.row, grid.width(caster.info.size),
+        point.col, point.row, 1) > spells.reach_of(spell, caster, ctx) then
+        return nil, "out_of_range"
+    end
+    local occupants = grid.occupants(caster, state.all(ctx))
+    if not grid.space_open(ctx, point.col, point.row, 1) or grid.occupied(point.col, point.row, 1, occupants) then
+        return nil, "occupied"
+    end
+    return { kind = "custom", targets = {}, point = { col = point.col, row = point.row } }
+end
+
 M.faithful_hound = {
     target = "point",
-    plan = function(ctx, caster, spell, _, action)
-        local spells = require("rules.spells")
-        local grid = require("rules.grid")
-        if not action.point then return nil, "no_point" end
-        local point = action.point
-        if grid.distance_between(caster.pos.col, caster.pos.row, grid.width(caster.info.size),
-            point.col, point.row, 1) > spells.reach_of(spell, caster, ctx) then
-            return nil, "out_of_range"
+    plan = hound_plan,
+    -- The cast's own choices: a free square beside the caster (a guard), then beside each foe within range.
+    options = function(ctx, caster, spell, slot)
+        local out = {}
+        local nearest = nil
+        for _, other in ipairs(state.all(ctx)) do
+            if other.info.side ~= caster.info.side and not other.conditions.dead and not other.info.token
+                and (nearest == nil or require("rules.grid").distance(caster, other) < require("rules.grid").distance(caster, nearest)) then
+                nearest = other
+            end
         end
-        local occupants = grid.occupants(caster, state.all(ctx))
-        if not grid.space_open(ctx, point.col, point.row, 1) or grid.occupied(point.col, point.row, 1, occupants) then
-            return nil, "occupied"
+        local function step(from, to) return from + (to > from and 1 or (to < from and -1 or 0)) end
+        local aim = nearest and { col = step(caster.pos.col, nearest.pos.col), row = step(caster.pos.row, nearest.pos.row) }
+            or caster.pos
+        local near, row_near = require("rules.summons").free_square(ctx, aim.col, aim.row, 1, {})
+        if near then
+            local action = { kind = "cast", spell = spell.id, level = slot, cast = spell.cast,
+                point = { col = near, row = row_near } }
+            if hound_plan(ctx, caster, spell, slot, action) then out[#out + 1] = action end
         end
-        return { kind = "custom", targets = {}, point = { col = point.col, row = point.row } }
+        for _, other in ipairs(state.all(ctx)) do
+            if other.info.side ~= caster.info.side and not other.conditions.dead and not other.info.token then
+                local col, row = require("rules.summons").free_square(ctx, other.pos.col, other.pos.row, 1, {})
+                local action = { kind = "cast", spell = spell.id, level = slot, cast = spell.cast,
+                    point = col and { col = col, row = row } or nil }
+                if col and hound_plan(ctx, caster, spell, slot, action) then out[#out + 1] = action end
+            end
+        end
+        return out
     end,
     resolve = function(ctx, caster, spell, slot, plan)
         local summons = require("rules.summons")

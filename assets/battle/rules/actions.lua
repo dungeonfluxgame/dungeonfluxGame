@@ -243,13 +243,15 @@ function M.escape(ctx, view, action)
 end
 
 -- A grapple ends when the grappler is Incapacitated or the two are no longer within its reach
--- (p. 182). A grappler that moves away without dragging it (a move's `drag`) releases it.
+-- (p. 182: 5 ft, or the `reach` of the attack that grappled). A grappler that moves away without
+-- dragging it (a move's `drag`) releases it.
 function M.release_grapples(ctx)
     for _, view in ipairs(state.all(ctx)) do
         if view.conditions.grappled then
             conditions.remove(ctx, view, "grappled", "released", function(instance)
                 local grappler = state.get(ctx, instance.source)
-                return not grappler or conditions.incapacitated(grappler) or grid.distance(grappler, view) > 5
+                return not grappler or conditions.incapacitated(grappler)
+                    or grid.distance(grappler, view) > (instance.reach or 5)
             end)
         end
     end
