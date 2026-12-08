@@ -8,6 +8,45 @@ const COMBATANT_FIELDS: &[&str] = &[
     "who", "target", "attacker", "source", "by", "reactor", "mover", "winner",
 ];
 
+/// Payload fields naming the combatant an event is by, the first present one counting.
+const ACTOR_FIELDS: &[&str] = &["attacker", "caster", "mover", "who", "source", "reactor"];
+
+/// The combatant `payload`'s event is by, when a field names one.
+pub fn actor_of(payload: &Value) -> Option<String> {
+    ACTOR_FIELDS
+        .iter()
+        .find_map(|key| payload.get(*key).and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+/// The combatant `payload`'s event is aimed at, when it names one.
+pub fn target_of(payload: &Value) -> Option<String> {
+    payload
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// The squares of a move's `path` (`[{col, row, ...}]`), in order; squares that are not on the grid
+/// are skipped.
+pub fn path_of(payload: &Value) -> Vec<[u16; 2]> {
+    let number = |square: &Value, key: &str| {
+        square
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+    };
+    payload
+        .get("path")
+        .and_then(Value::as_array)
+        .map(|path| {
+            path.iter()
+                .filter_map(|square| Some([number(square, "col")?, number(square, "row")?]))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The line for event `name` with `payload`; `name_of` turns a combatant id into its name.
 pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -> String {
     let field = |key: &str| payload.get(key).filter(|value| !value.is_null());

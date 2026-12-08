@@ -1,30 +1,25 @@
 //! The rules grid and the combatant tokens, drawn over the splats: thin lines around each open
 //! square at its own floor height, the height marks (dark ticks across the walls between squares,
-//! amber climb edges and red drop edges, shown or hidden together), and a disc per combatant,
-//! coloured by side, with a ring round the one whose turn it is.
-//! They are depth tested against the splats' depth (alpha-clipped, without the cutaway's splats),
-//! so a wall in front hides them; each vertex is drawn `TOWARD_EYE_M` nearer the camera so the
-//! floor's own splats never do.
+//! amber climb edges and red drop edges, shown or hidden together), and the combatants' figures
+//! (`figures`). They are depth tested against the splats' depth (alpha-clipped, without the
+//! cutaway's splats), so a wall in front hides them; each grid vertex is drawn `TOWARD_EYE_M`
+//! nearer the camera so the floor's own splats never do, and each figure vertex
+//! `FIGURE_TOWARD_EYE_M`. Figures write depth, so they hide one another and their own far side.
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraFrame;
-use crate::wire::{GridView, Side};
+use crate::figures::Vertex;
+use crate::wire::GridView;
 
-/// Lines and discs sit this far above the floor, in metres.
+/// Lines sit this far above the floor, in metres.
 const GRID_LIFT_M: f32 = 0.03;
-const TOKEN_LIFT_M: f32 = 0.05;
-/// How far towards the camera each vertex is drawn, in metres: more than the floor scan's
-/// thickness, less than anything that should stand in front of a token.
+/// How far towards the camera each grid vertex is drawn, in metres: more than the floor scan's
+/// thickness, less than anything that should stand in front of the grid.
 const TOWARD_EYE_M: f32 = 0.25;
-/// A token's radius and the active ring's inner and outer radius, as shares of a square.
-const TOKEN_RADIUS_SHARE: f32 = 0.36;
-const RING_SHARE: (f32, f32) = (0.40, 0.47);
-const DISC_SEGMENTS: u32 = 32;
+/// The same for figures: enough to keep their bases out of the floor scan, little enough that a
+/// wall beside a figure still hides it.
+const FIGURE_TOWARD_EYE_M: f32 = 0.08;
 const GRID_COLOUR: [f32; 4] = [1.0, 1.0, 1.0, 0.55];
-const HERO_COLOUR: [f32; 4] = [0.25, 0.55, 1.0, 0.92];
-const ENEMY_COLOUR: [f32; 4] = [0.95, 0.28, 0.22, 0.92];
-const FALLEN_COLOUR: [f32; 4] = [0.45, 0.45, 0.45, 0.85];
-const ACTIVE_RING_COLOUR: [f32; 4] = [1.0, 0.95, 0.55, 1.0];
 const WALL_COLOUR: [f32; 4] = [0.04, 0.04, 0.06, 0.95];
 const CLIMB_COLOUR: [f32; 4] = [1.0, 0.68, 0.1, 0.95];
 const DROP_COLOUR: [f32; 4] = [1.0, 0.16, 0.12, 0.95];
@@ -60,39 +55,32 @@ struct VertexOut {
 /// The camera uniform: the view-projection matrix, then the eye and `TOWARD_EYE_M`.
 const CAMERA_BYTES: u64 = 80;
 
-/// A combatant's token as drawn: where its disc is now (metres, on the floor), its side, whether
-/// it is down, and whether it is its turn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Token {
-    pub centre: [f32; 3],
-    pub side: Side,
-    pub fallen: bool,
-    pub active: bool,
-}
-
-/// One vertex: position then colour, seven floats.
-type Vertex = [f32; 7];
-
 /// The overlay's pipelines and its current lines and triangles.
 pub struct Overlay {
     lines: wgpu::RenderPipeline,
     triangles: wgpu::RenderPipeline,
+    solids: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
+    figure_bind_group: wgpu::BindGroup,
+    figure_uniform: wgpu::Buffer,
     line_vertices: Option<(wgpu::Buffer, u32)>,
     mark_vertices: Option<(wgpu::Buffer, u32)>,
-    triangle_vertices: Option<(wgpu::Buffer, u32)>,
+    figure_vertices: Option<(wgpu::Buffer, u32)>,
     marks_shown: bool,
 }
 
 impl Overlay {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("battlefield overlay camera"),
-            size: CAMERA_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let camera_buffer = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("battlefield overlay camera"),
+                size: CAMERA_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let (uniform, figure_uniform) = (camera_buffer(), camera_buffer());
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("battlefield overlay bindings"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -106,14 +94,17 @@ impl Overlay {
                 count: None,
             }],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("battlefield overlay bindings"),
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform.as_entire_binding(),
-            }],
-        });
+        let bind = |buffer: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("battlefield overlay bindings"),
+                layout: &layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            })
+        };
+        let (bind_group, figure_bind_group) = (bind(&uniform), bind(&figure_uniform));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("battlefield overlay shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -123,7 +114,7 @@ impl Overlay {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |topology| {
+        let pipeline = |topology, writes_depth: bool| {
             let attributes = [
                 wgpu::VertexAttribute {
                     format: wgpu::VertexFormat::Float32x3,
@@ -165,7 +156,7 @@ impl Overlay {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: countersplat_render::DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
+                    depth_write_enabled: Some(writes_depth),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -176,13 +167,16 @@ impl Overlay {
             })
         };
         Self {
-            lines: pipeline(wgpu::PrimitiveTopology::LineList),
-            triangles: pipeline(wgpu::PrimitiveTopology::TriangleList),
+            lines: pipeline(wgpu::PrimitiveTopology::LineList, false),
+            triangles: pipeline(wgpu::PrimitiveTopology::TriangleList, false),
+            solids: pipeline(wgpu::PrimitiveTopology::TriangleList, true),
             bind_group,
             uniform,
+            figure_bind_group,
+            figure_uniform,
             line_vertices: None,
             mark_vertices: None,
-            triangle_vertices: None,
+            figure_vertices: None,
             marks_shown: true,
         }
     }
@@ -272,39 +266,12 @@ impl Overlay {
         self.mark_vertices = upload(device, "battlefield height marks", &marks);
     }
 
-    /// Replaces the tokens with `tokens`, on squares `square_m` wide.
-    pub fn set_tokens(&mut self, device: &wgpu::Device, square_m: f32, tokens: &[Token]) {
-        let mut triangles: Vec<Vertex> = Vec::new();
-        for token in tokens {
-            let mut centre = token.centre;
-            centre[1] += TOKEN_LIFT_M;
-            let colour = match (token.fallen, token.side) {
-                (true, _) => FALLEN_COLOUR,
-                (false, Side::Heroes) => HERO_COLOUR,
-                (false, Side::Enemies) => ENEMY_COLOUR,
-            };
-            annulus(
-                &mut triangles,
-                centre,
-                0.0,
-                TOKEN_RADIUS_SHARE * square_m,
-                colour,
-            );
-            if token.active {
-                let (inner, outer) = RING_SHARE;
-                annulus(
-                    &mut triangles,
-                    centre,
-                    inner * square_m,
-                    outer * square_m,
-                    ACTIVE_RING_COLOUR,
-                );
-            }
-        }
-        self.triangle_vertices = upload(device, "battlefield tokens", &triangles);
+    /// Replaces the figures with `triangles` (`figures::add_figure`'s).
+    pub fn set_figures(&mut self, device: &wgpu::Device, triangles: &[Vertex]) {
+        self.figure_vertices = upload(device, "battlefield figures", triangles);
     }
 
-    /// Draws the grid and tokens over `color` (loaded, not cleared), tested against the splats'
+    /// Draws the grid, marks and figures over `color` (loaded, not cleared), tested against the splats'
     /// `depth`.
     pub fn draw(
         &self,
@@ -315,13 +282,18 @@ impl Overlay {
         frame: &CameraFrame,
     ) {
         let matrix = frame.view_projection();
-        let eye = [frame.eye[0], frame.eye[1], frame.eye[2], TOWARD_EYE_M];
-        let bytes: Vec<u8> = matrix
-            .iter()
-            .chain(&eye)
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        queue.write_buffer(&self.uniform, 0, &bytes);
+        for (buffer, toward_eye_m) in [
+            (&self.uniform, TOWARD_EYE_M),
+            (&self.figure_uniform, FIGURE_TOWARD_EYE_M),
+        ] {
+            let eye = [frame.eye[0], frame.eye[1], frame.eye[2], toward_eye_m];
+            let bytes: Vec<u8> = matrix
+                .iter()
+                .chain(&eye)
+                .flat_map(|value| value.to_le_bytes())
+                .collect();
+            queue.write_buffer(buffer, 0, &bytes);
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("battlefield overlay"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -345,18 +317,18 @@ impl Overlay {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_bind_group(0, &self.bind_group, &[]);
         let marks = if self.marks_shown {
             &self.mark_vertices
         } else {
             &None
         };
-        for (pipeline, vertices) in [
-            (&self.lines, &self.line_vertices),
-            (&self.triangles, marks),
-            (&self.triangles, &self.triangle_vertices),
+        for (pipeline, bind_group, vertices) in [
+            (&self.lines, &self.bind_group, &self.line_vertices),
+            (&self.triangles, &self.bind_group, marks),
+            (&self.solids, &self.figure_bind_group, &self.figure_vertices),
         ] {
             if let Some((buffer, count)) = vertices {
+                pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(pipeline);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..*count, 0..1);
@@ -397,31 +369,6 @@ fn strip(out: &mut Vec<Vertex>, from: [f32; 3], to: [f32; 3], width: f32, colour
     out.extend([a, b, c, a, c, d]);
 }
 
-/// Triangles of a flat ring from `inner` to `outer` metres round `centre` (a disc when `inner` is
-/// zero).
-fn annulus(out: &mut Vec<Vertex>, centre: [f32; 3], inner: f32, outer: f32, colour: [f32; 4]) {
-    let point = |radius: f32, step: u32| {
-        let angle = step as f32 / DISC_SEGMENTS as f32 * std::f32::consts::TAU;
-        vertex(
-            [
-                centre[0] + radius * angle.cos(),
-                centre[1],
-                centre[2] + radius * angle.sin(),
-            ],
-            colour,
-        )
-    };
-    for step in 0..DISC_SEGMENTS {
-        let (a, b) = (point(outer, step), point(outer, step + 1));
-        if inner <= 0.0 {
-            out.extend([vertex(centre, colour), a, b]);
-        } else {
-            let (c, d) = (point(inner, step), point(inner, step + 1));
-            out.extend([c, a, b, c, b, d]);
-        }
-    }
-}
-
 fn upload(device: &wgpu::Device, label: &str, vertices: &[Vertex]) -> Option<(wgpu::Buffer, u32)> {
     if vertices.is_empty() {
         return None;
@@ -436,6 +383,6 @@ fn upload(device: &wgpu::Device, label: &str, vertices: &[Vertex]) -> Option<(wg
         contents: &bytes,
         usage: wgpu::BufferUsages::VERTEX,
     });
-    // A battlefield has at most a few thousand vertices.
+    // A battlefield has at most some tens of thousands of vertices.
     Some((buffer, vertices.len() as u32))
 }

@@ -123,6 +123,57 @@ impl Side {
     }
 }
 
+/// A creature's size (SRD 5.2.1 "Creature Size"): how many squares a side its space covers and
+/// how tall its stand-in figure is drawn.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CreatureSize {
+    Tiny,
+    Small,
+    Medium,
+    Large,
+    Huge,
+    Gargantuan,
+}
+
+impl CreatureSize {
+    pub const ALL: [Self; 6] = [
+        Self::Tiny,
+        Self::Small,
+        Self::Medium,
+        Self::Large,
+        Self::Huge,
+        Self::Gargantuan,
+    ];
+
+    /// The stable key of this size, as it is serialized.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Tiny => "tiny",
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+            Self::Huge => "huge",
+            Self::Gargantuan => "gargantuan",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|size| size.key() == key)
+    }
+
+    /// Squares along each side of the creature's space, from its (col, row) square toward +col
+    /// and +row (the rules' `grid.cells`).
+    pub fn squares(self) -> u16 {
+        match self {
+            Self::Tiny | Self::Small | Self::Medium => 1,
+            Self::Large => 2,
+            Self::Huge => 3,
+            Self::Gargantuan => 4,
+        }
+    }
+}
+
 /// Where the rules grid of a level came from.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -205,6 +256,11 @@ pub struct CombatantView {
     /// The name shown, numbered when several combatants share one (`Goblin 2`).
     pub name: String,
     pub side: Side,
+    /// The rules' creature kind (`goblin`, `fighter_melee`, ...): a scene's figure slots pick
+    /// art by it.
+    pub kind: String,
+    pub size: CreatureSize,
+    /// The corner square of its space (the lowest column and row).
     pub col: u16,
     pub row: u16,
     pub hit_points: i64,
@@ -225,6 +281,12 @@ pub struct FeedLine {
     /// The rules' event name (`attack_roll`, `damage`, `move`, ...).
     pub kind: String,
     pub text: String,
+    /// The combatant the event is by (attacker, caster, mover, ...), when it names one.
+    pub actor: Option<String>,
+    /// The combatant the event is aimed at, when it names one.
+    pub target: Option<String>,
+    /// The squares a move went through, in order, as (col, row); empty for other events.
+    pub path: Vec<[u16; 2]>,
 }
 
 /// Live reload of the battle scripts: files reloaded and the newest error still standing.
@@ -287,6 +349,33 @@ pub struct SceneView {
     pub scene_id: String,
     pub cutaway: Option<CutawaySettings>,
     pub tilt_shift: Option<TiltShiftSettings>,
+    /// The camera's follow (`camera.follow`).
+    pub follow: Option<FollowSettings>,
+}
+
+/// The camera following the fight: it glides to frame the active combatant with its target or
+/// destination, and a manual camera move suspends it for a while.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct FollowSettings {
+    pub enabled: bool,
+    /// About how long a glide to a new framing takes, in seconds.
+    pub glide_s: f32,
+    /// How long after a manual camera move the follow resumes, in seconds.
+    pub resume_s: f32,
+    /// Room kept round the framed combatants, in metres.
+    pub margin_m: f32,
+}
+
+impl Default for FollowSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            glide_s: 0.8,
+            resume_s: 4.0,
+            margin_m: 2.0,
+        }
+    }
 }
 
 /// The roof cutaway: splats higher than `clip_height_m` above the grid's floor are cut over the

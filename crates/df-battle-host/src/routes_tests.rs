@@ -22,7 +22,8 @@ function turns.start(encounter)
     local order = {}
     for _, spec in ipairs(encounter) do
         local entity = ecs.spawn()
-        ecs.set(entity, "Combatant", { id = spec.id, name = spec.name, side = spec.side })
+        ecs.set(entity, "Combatant", { id = spec.id, name = spec.name, side = spec.side, kind = spec.id,
+            size = "medium" })
         ecs.set(entity, "Position", { col = spec.col, row = spec.row })
         ecs.set(entity, "Health", { hp = 7, max = 7, temp = 0 })
         index[spec.id] = entity

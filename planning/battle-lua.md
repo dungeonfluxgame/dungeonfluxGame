@@ -182,6 +182,11 @@ Then C and D go on to the rules the Rust engine lacks:
   no_floor={{col,row},...}, walls={{fc,fr,tc,tr},...} }` once at the top level. All the tests in the
   file use that grid. Squares that are not listed stand at height 0. Walls block both ways. The
   default grid is 20 by 20 and flat.
+- `battle.party` holds the game's hero sheets, unchanged: a list of tables in the schema the table
+  host writes. The server passes them in `BattleConfig::party`. The runtime writes them before
+  `turns.start` and again after every reset, and never changes them. It is an empty list when the
+  battle has no game heroes, and always empty in Lua tests. Fight state stays in the combatants'
+  components.
 - Lua tests run with `CARGO_TARGET_DIR=artifacts/build/battle-script cargo test -p df-battle-script lua_tests`.
   To run one file, add `DF_BATTLE_LUA_TEST=<file>`. A test file can return a table of named test
   functions, or call `t.test(name, fn)`. The asserts are `t.eq`, `t.ok` and `t.fails`.

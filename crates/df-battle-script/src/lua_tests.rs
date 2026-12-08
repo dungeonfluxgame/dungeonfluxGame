@@ -9,6 +9,7 @@
 use crate::{
     engine::{Engine, script_message},
     grid::FlatGrid,
+    snapshot::{CONFIG_RESOURCE, PARTY_RESOURCE},
 };
 use mlua::{Function, LuaSerdeExt, ObjectLike, Table};
 use serde::Deserialize;
@@ -142,7 +143,8 @@ fn run_test_file(root: &Path, path: &Path, name: &str) -> Vec<TestOutcome> {
     };
     let config = json!({ "seed": TEST_SEED, "level_id": "lua_test", "scene_id": "lua_test" });
     let grid = Arc::new(FlatGrid::new(TEST_GRID_SIDE, TEST_GRID_SIDE));
-    let engine = match Engine::new(root, TEST_SEED, grid, config) {
+    let resources = vec![(CONFIG_RESOURCE, config), (PARTY_RESOURCE, json!([]))];
+    let engine = match Engine::new(root, TEST_SEED, grid, resources) {
         Ok(engine) => engine,
         Err(error) => return vec![outcome("(runtime)", Some(error))],
     };

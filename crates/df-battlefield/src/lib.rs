@@ -3,12 +3,23 @@
 //! `df-battle-host`) on its own port. The host owns the fight; the page only draws what the host
 //! sends (planning/tactical-combat.md, "Development battlefield").
 //!
-//! The wire types in [`wire`] build on every target, so the host shares them, and so does the
-//! frame pacing in [`pacing`], so it is tested natively; the page itself is WebAssembly only.
+//! The wire types in [`wire`] build on every target, so the host shares them, and so do the frame
+//! pacing in [`pacing`], the camera follow's arithmetic in [`follow`], the figures' movement in
+//! [`motion`] and their shapes in [`figures`], so they are tested natively; the page itself is
+//! WebAssembly only.
 
+pub mod figures;
+pub mod follow;
+pub mod motion;
 pub mod pacing;
 pub mod wire;
 
+#[cfg(test)]
+mod figures_tests;
+#[cfg(test)]
+mod follow_tests;
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod pacing_tests;
 

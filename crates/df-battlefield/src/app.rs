@@ -4,8 +4,9 @@
 //! panel, 1, 3 and 0 lock the frame rate at 24 or 30 frames a second or unlock it (also
 //! `?fps=24|30|0`, kept in the address), and P, N and R pause the battle's paced ticks, play the
 //! next turn and restart it (the host's dev actions). The page reads the battle again at the
-//! host's tick pace and moves tokens smoothly to their new squares. It never decides anything
-//! about the fight.
+//! host's tick pace; each combatant is a stand-in figure (`figures`) that walks its move square
+//! by square and lunges at the target of its attacks (`motion`). It never decides anything about
+//! the fight.
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -21,11 +22,16 @@ use web_sys::{
 use crate::camera::OrbitCamera;
 use crate::fetch;
 use crate::hud::{Hud, show_message};
-use crate::overlay::{Overlay, Token};
+use crate::figures::{Figure, Pose, add_figure, height_m};
+use crate::motion::{Lunge, Walk, heading_between, space_centre};
+use crate::overlay::Overlay;
 use crate::pacing::{Due, FrameLock, Pacer};
 use crate::perf::PerfPanel;
 use crate::splat::{Cutaway, SplatLevel, depth_target};
-use crate::wire::{BattleView, DevReply, LevelEntry, LevelList, dev_address, path, state_address};
+use crate::wire::{
+    BattleView, CombatantView, DevReply, LevelEntry, LevelList, Side, dev_address, path,
+    state_address,
+};
 
 /// The canvas's element id in `index.html`.
 const CANVAS_ID: &str = "battlefield";
@@ -38,8 +44,10 @@ const DRAG_START_PX: f32 = 2.0;
 /// have ceilings 2.1 to 2.3 m above its floor (measured from its voxels), so the cut is below them.
 const CUTAWAY_HEIGHT_M: f32 = 2.0;
 const CUTAWAY_MARGIN_M: f32 = 1.5;
-/// How long a token takes to slide to its new square, in milliseconds.
-const MOVE_MS: f64 = 400.0;
+/// A label stands this far above its figure's head, in metres.
+const LABEL_ABOVE_HEAD_M: f32 = 0.15;
+/// The rules' event name of an attack roll, whose attacker lunges at its target.
+const ATTACK_EVENT: &str = "attack_roll";
 /// How often the battle is read when the host has not said its pace yet, in milliseconds.
 const DEFAULT_POLL_MS: u32 = 1200;
 /// The page address's frame-rate lock parameter.
@@ -92,10 +100,12 @@ struct App {
     camera: OrbitCamera,
     /// The newest battle read from the host.
     battle: Option<BattleView>,
-    /// Each combatant's token slide, by id.
-    motions: BTreeMap<String, Motion>,
-    /// Whether the tokens must be built again on the next frame.
-    tokens_stale: bool,
+    /// Each combatant's figure movement, by id.
+    movers: BTreeMap<String, Mover>,
+    /// The newest feed event the figures have acted out.
+    acted_seq: u64,
+    /// Whether the figures must be built again on the next frame.
+    figures_stale: bool,
     /// The app itself, for the dev actions keys start.
     this: Weak<RefCell<App>>,
     drag: Option<(Drag, f32, f32, bool)>,
@@ -189,8 +199,9 @@ async fn run(document: &Document) -> Result<(), String> {
         cutaway_on: true,
         camera,
         battle: None,
-        motions: BTreeMap::new(),
-        tokens_stale: false,
+        movers: BTreeMap::new(),
+        acted_seq: 0,
+        figures_stale: false,
         this: Weak::new(),
         drag: None,
         frames: 0,
@@ -211,23 +222,50 @@ async fn run(document: &Document) -> Result<(), String> {
     start_frames(app, &window)
 }
 
-/// A token sliding from one point to another (metres), from `started_ms`.
-#[derive(Clone, Copy, PartialEq)]
-struct Motion {
-    from: [f32; 3],
-    to: [f32; 3],
-    started_ms: f64,
+/// How a combatant's figure moves: its walk, its newest lunge and the way it faces.
+#[derive(Clone, Debug, PartialEq)]
+struct Mover {
+    walk: Walk,
+    lunge: Option<Lunge>,
+    /// Radians about the vertical; 0 faces +Z.
+    heading: f32,
 }
 
-impl Motion {
+impl Mover {
+    /// Where the figure stands at `now_ms`, lunge included.
     fn at(&self, now_ms: f64) -> [f32; 3] {
-        let t = ((now_ms - self.started_ms) / MOVE_MS).clamp(0.0, 1.0) as f32;
-        let eased = t * t * (3.0 - 2.0 * t);
-        [0, 1, 2].map(|axis| self.from[axis] + (self.to[axis] - self.from[axis]) * eased)
+        let position = self.walk.at(now_ms);
+        let lunge = self.lunge.map_or([0.0; 3], |lunge| lunge.offset(now_ms));
+        std::array::from_fn(|axis| position[axis] + lunge[axis])
     }
 
-    fn moving(&self, now_ms: f64) -> bool {
-        now_ms - self.started_ms < MOVE_MS && self.from != self.to
+    fn animating(&self, now_ms: f64) -> bool {
+        self.walk.moving(now_ms) || self.lunge.is_some_and(|lunge| lunge.active(now_ms))
+    }
+
+    /// Turns the figure toward its lunge or along its walk at `now_ms`.
+    fn turn(&mut self, now_ms: f64) {
+        if let Some(lunge) = self.lunge.filter(|lunge| lunge.active(now_ms)) {
+            self.heading = lunge.heading;
+        } else if self.walk.moving(now_ms)
+            && let Some(heading) = self.walk.heading(now_ms)
+        {
+            self.heading = heading;
+        }
+    }
+}
+
+/// How `combatant` stands: dead, down (unconscious or dying), prone or standing.
+fn pose_of(combatant: &CombatantView) -> Pose {
+    let has = |key: &str| combatant.conditions.iter().any(|condition| condition == key);
+    if has("dead") {
+        Pose::Dead
+    } else if combatant.hit_points <= 0 || has("unconscious") {
+        Pose::Down
+    } else if has("prone") {
+        Pose::Prone
+    } else {
+        Pose::Standing
     }
 }
 
@@ -381,64 +419,157 @@ impl Gpu {
 }
 
 impl App {
-    /// Shows `battle`, read at `now_ms`: the grid when it changed, a slide for each token whose
-    /// square changed, the labels, turn, errors and feed.
+    /// Shows `battle`, read at `now_ms`: the grid when it changed, the figures' walks along the
+    /// moves and their lunges at the attacks the feed shows since the last read, the labels,
+    /// turn, errors and feed.
     fn show_battle(&mut self, battle: BattleView, now_ms: f64) {
         let grid_changed = self.battle.as_ref().map(|shown| &shown.grid) != Some(&battle.grid);
         if grid_changed {
             self.overlay.set_grid(&self.gpu.device, &battle.grid);
         }
-        let mut motions = BTreeMap::new();
-        for combatant in &battle.combatants {
-            let to = battle.grid.square_centre_m(combatant.col, combatant.row);
-            let motion = match self.motions.get(&combatant.id) {
-                Some(motion) if motion.to == to => *motion,
-                Some(motion) => Motion {
-                    from: motion.at(now_ms),
-                    to,
-                    started_ms: now_ms,
-                },
-                None => Motion {
-                    from: to,
-                    to,
-                    started_ms: now_ms,
-                },
-            };
-            motions.insert(combatant.id.clone(), motion);
-        }
-        self.motions = motions;
-        self.hud.set_battle(&battle);
-        self.battle = Some(battle);
-        self.tokens_stale = true;
-    }
-
-    /// Builds the tokens at their places at `now_ms` when they moved, and returns each
-    /// combatant's point for its label.
-    fn place_tokens(&mut self, now_ms: f64) -> BTreeMap<String, [f32; 3]> {
-        let anchors: BTreeMap<String, [f32; 3]> = self
-            .motions
-            .iter()
-            .map(|(id, motion)| (id.clone(), motion.at(now_ms)))
-            .collect();
-        let moving = self.motions.values().any(|motion| motion.moving(now_ms));
-        if let (true, Some(battle)) = (self.tokens_stale || moving, &self.battle) {
-            let tokens: Vec<Token> = battle
+        let newest_seq = battle.feed.last().map_or(0, |line| line.seq);
+        // A restarted battle counts its events from 1 again: nothing of it is acted out twice.
+        let fresh: Vec<_> = if newest_seq < self.acted_seq {
+            Vec::new()
+        } else {
+            battle
+                .feed
+                .iter()
+                .filter(|line| line.seq > self.acted_seq)
+                .collect()
+        };
+        self.acted_seq = newest_seq;
+        let grid = &battle.grid;
+        let place = |combatant: &CombatantView| {
+            space_centre(grid, combatant.col, combatant.row, combatant.size)
+        };
+        let middle_of = |side: Side| {
+            let points: Vec<[f32; 3]> = battle
                 .combatants
                 .iter()
-                .filter_map(|combatant| {
-                    Some(Token {
-                        centre: *anchors.get(&combatant.id)?,
-                        side: combatant.side,
-                        fallen: combatant.hit_points <= 0,
-                        active: battle.active.as_ref() == Some(&combatant.id),
-                    })
-                })
+                .filter(|combatant| combatant.side == side)
+                .map(place)
                 .collect();
-            self.overlay
-                .set_tokens(&self.gpu.device, battle.grid.square_m, &tokens);
+            let count = points.len().max(1) as f32;
+            std::array::from_fn::<f32, 3, _>(|axis| {
+                points.iter().map(|point| point[axis]).sum::<f32>() / count
+            })
+        };
+        let mut movers = BTreeMap::new();
+        for combatant in &battle.combatants {
+            let to = place(combatant);
+            let mover = match self.movers.remove(&combatant.id) {
+                Some(mover) if mover.walk.destination() == to => mover,
+                Some(mover) => {
+                    // The newest move it made since the last read, square by square.
+                    let squares: Vec<[f32; 3]> = fresh
+                        .iter()
+                        .rev()
+                        .find(|line| {
+                            line.actor.as_ref() == Some(&combatant.id) && !line.path.is_empty()
+                        })
+                        .map(|line| {
+                            line.path
+                                .iter()
+                                .map(|&[col, row]| space_centre(grid, col, row, combatant.size))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut points = squares;
+                    if points.last() != Some(&to) {
+                        points.push(to);
+                    }
+                    Mover {
+                        walk: Walk::along(mover.at(now_ms), &points, now_ms),
+                        lunge: None,
+                        heading: mover.heading,
+                    }
+                }
+                None => {
+                    let foes = match combatant.side {
+                        Side::Heroes => Side::Enemies,
+                        Side::Enemies => Side::Heroes,
+                    };
+                    Mover {
+                        walk: Walk::still(to),
+                        lunge: None,
+                        heading: heading_between(to, middle_of(foes)).unwrap_or(0.0),
+                    }
+                }
+            };
+            movers.insert(combatant.id.clone(), mover);
         }
-        // A frame that moved tokens is followed by one more, which lays them at rest.
-        self.tokens_stale = moving;
+        // Each attack since the last read: the attacker lunges at its target once it has walked.
+        for line in fresh.iter().filter(|line| line.kind == ATTACK_EVENT) {
+            let (Some(attacker), Some(target)) = (&line.actor, &line.target) else {
+                continue;
+            };
+            let Some(aim) = movers.get(target).map(|mover| mover.walk.destination()) else {
+                continue;
+            };
+            if let Some(mover) = movers.get_mut(attacker) {
+                let from = mover.walk.destination();
+                let walked_ms = mover.walk.finished_ms().max(now_ms);
+                if let Some(heading) = heading_between(from, aim) {
+                    mover.lunge = Some(Lunge {
+                        heading,
+                        started_ms: walked_ms,
+                    });
+                }
+            }
+        }
+        self.movers = movers;
+        self.hud.set_battle(&battle);
+        self.battle = Some(battle);
+        self.figures_stale = true;
+    }
+
+    /// Builds the figures at their places at `now_ms` when they move, and returns each
+    /// combatant's label point above its head.
+    fn place_figures(&mut self, now_ms: f64) -> BTreeMap<String, [f32; 3]> {
+        let animating = self.movers.values().any(|mover| mover.animating(now_ms));
+        for mover in self.movers.values_mut() {
+            mover.turn(now_ms);
+        }
+        let mut anchors = BTreeMap::new();
+        let Some(battle) = &self.battle else {
+            return anchors;
+        };
+        let mut triangles = Vec::new();
+        for combatant in &battle.combatants {
+            let Some(mover) = self.movers.get(&combatant.id) else {
+                continue;
+            };
+            let base = mover.at(now_ms);
+            let pose = pose_of(combatant);
+            let top = match pose {
+                Pose::Standing => height_m(combatant.size),
+                _ => height_m(combatant.size) * 0.3,
+            };
+            anchors.insert(
+                combatant.id.clone(),
+                [base[0], base[1] + top + LABEL_ABOVE_HEAD_M, base[2]],
+            );
+            if self.figures_stale || animating {
+                add_figure(
+                    &mut triangles,
+                    &Figure {
+                        base,
+                        heading: mover.heading,
+                        size: combatant.size,
+                        side: combatant.side,
+                        active: battle.active.as_ref() == Some(&combatant.id),
+                        pose,
+                    },
+                    battle.grid.square_m,
+                );
+            }
+        }
+        if self.figures_stale || animating {
+            self.overlay.set_figures(&self.gpu.device, &triangles);
+        }
+        // A frame that moved figures is followed by one more, which lays them at rest.
+        self.figures_stale = animating;
         anchors
     }
 
@@ -519,7 +650,7 @@ impl App {
             format: Some(self.gpu.view_format),
             ..Default::default()
         });
-        let anchors = self.place_tokens(now_ms);
+        let anchors = self.place_figures(now_ms);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.perf.begin_gpu(&self.gpu.device, &mut encoder, now_ms);
         let cutaway = self.cutaway.as_ref().filter(|_| self.cutaway_on);
@@ -582,6 +713,10 @@ impl App {
                 self.hud.set_cutaway(self.cutaway_on);
             }
             "KeyF" => self.perf.toggle(),
+            "KeyG" => {
+                let shown = !self.overlay.marks_shown();
+                self.overlay.show_marks(shown);
+            }
             "Digit1" | "Numpad1" => self.set_lock(FrameLock::Fps24),
             "Digit3" | "Numpad3" => self.set_lock(FrameLock::Fps30),
             "Digit0" | "Numpad0" => self.set_lock(FrameLock::Unlocked),

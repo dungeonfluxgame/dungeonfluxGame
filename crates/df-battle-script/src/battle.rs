@@ -33,10 +33,10 @@ impl Battle {
         root: &Path,
         seed: u64,
         grid: Arc<dyn BattleGrid>,
-        battle_config: Value,
+        reset_resources: Vec<(&'static str, Value)>,
     ) -> Result<Self, BattleError> {
         let grid_snapshot = GridSnapshot::of(grid.as_ref());
-        let engine = Engine::new(root, seed, grid, battle_config)
+        let engine = Engine::new(root, seed, grid, reset_resources)
             .map_err(|message| BattleError::Start { message })?;
         let mut battle = Self {
             engine,

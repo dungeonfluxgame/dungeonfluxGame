@@ -5,7 +5,7 @@ use crate::{
     battle::Battle,
     grid::BattleGrid,
     limits::{COMMAND_QUEUE_CAPACITY, RELOAD_POLL},
-    snapshot::BattleSnapshot,
+    snapshot::{BattleSnapshot, CONFIG_RESOURCE, PARTY_RESOURCE},
 };
 use serde_json::json;
 use std::{
@@ -27,6 +27,10 @@ pub struct BattleConfig {
     /// Written to the `battle.config` resource with the seed.
     pub level_id: String,
     pub scene_id: String,
+    /// The game's hero sheets as the table host writes them, put unchanged into the `battle.party`
+    /// resource (a list) before `turns.start` and again after every reset. Empty for a battle
+    /// without the game's heroes.
+    pub party: Vec<serde_json::Value>,
 }
 
 /// Why a battle call failed.
@@ -168,8 +172,16 @@ fn run_owner(
         "level_id": config.level_id,
         "scene_id": config.scene_id,
     });
-    let mut battle = match Battle::new(&config.assets_root, config.seed, config.grid, battle_config)
-    {
+    let reset_resources = vec![
+        (CONFIG_RESOURCE, battle_config),
+        (PARTY_RESOURCE, serde_json::Value::Array(config.party)),
+    ];
+    let mut battle = match Battle::new(
+        &config.assets_root,
+        config.seed,
+        config.grid,
+        reset_resources,
+    ) {
         Ok(battle) => battle,
         Err(error) => {
             // The caller is waiting in `new`; if it went away there is no one to tell.

@@ -16,7 +16,8 @@ fn the_manifest_naming_a_level_gives_its_scene_and_look() {
         "scenes/barn.json",
         r#"{ "version": 1, "resources": { "battle": { "scene_id": "barn", "level_id": "58d333ae",
             "cutaway": { "clip_height_m": 2.0, "margin_m": 1.5 },
-            "post": { "tilt_shift": { "enabled": true, "centre": 0.5, "blur_px": 10 } } } } }"#,
+            "post": { "tilt_shift": { "enabled": true, "centre": 0.5, "blur_px": 10 } },
+            "camera": { "follow": { "resume_s": 6.0 } } } } }"#,
     );
     write(assets.path(), "scenes/a_broken.json", "{ not json");
     write(assets.path(), "scenes/notes.txt", "ignored");
@@ -28,6 +29,8 @@ fn the_manifest_naming_a_level_gives_its_scene_and_look() {
     assert!(tilt.enabled);
     assert_eq!((tilt.centre, tilt.blur_px), (0.5, 10.0));
     assert_eq!(tilt.saturation, 1.2, "a setting the manifest leaves out takes its default");
+    let follow = scene.follow.expect("a camera follow");
+    assert_eq!((follow.enabled, follow.resume_s), (true, 6.0));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(problems[0].starts_with("scene a_broken.json:"), "{problems:?}");
     assert_eq!(scene_for(assets.path(), "aaaaaaaa").0, None);

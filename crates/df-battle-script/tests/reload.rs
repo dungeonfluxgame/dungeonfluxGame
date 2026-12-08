@@ -1,5 +1,6 @@
-//! Live reload through the public runtime: a saved rules module changes the next action, a broken
-//! save keeps the last good code and reports its file and line.
+//! The public runtime: a saved rules module changes the next action, a broken save keeps the last
+//! good code and reports its file and line, a reset replays the fight, and the game's heroes reach
+//! the scripts as `battle.party`.
 use df_battle_script::{BattleConfig, BattleRuntime, BattleSnapshot, FlatGrid};
 use std::{
     path::{Path, PathBuf},
@@ -45,12 +46,17 @@ fn copy_folder(from: &Path, to: &Path) {
 }
 
 fn start(assets: &ScratchAssets) -> BattleRuntime {
+    start_with_party(assets, Vec::new())
+}
+
+fn start_with_party(assets: &ScratchAssets, party: Vec<serde_json::Value>) -> BattleRuntime {
     BattleRuntime::new(BattleConfig {
         assets_root: assets.0.clone(),
         seed: 11,
         grid: Arc::new(FlatGrid::new(8, 8)),
         level_id: "test_level".to_owned(),
         scene_id: "test_scene".to_owned(),
+        party,
     })
     .unwrap()
 }
@@ -148,4 +154,37 @@ fn a_script_error_is_in_the_snapshot_and_the_next_tick_after_a_fix_recovers() {
             .unwrap()
             .starts_with("scripts/turns.lua:")
     );
+}
+
+#[test]
+fn the_party_is_in_battle_party_unchanged_before_start_and_after_a_reset() {
+    let assets = ScratchAssets::copy("party_resource");
+    let turns = std::fs::read_to_string(assets.0.join("scripts/turns.lua"))
+        .unwrap()
+        .replace(
+            "    rules.begin(encounter)",
+            "    host.event(\"party\", { heroes = ecs.get_resource(\"battle.party\") })
+             rules.begin(encounter)",
+        );
+    assets.write("scripts/turns.lua", &turns);
+    let sheet = serde_json::json!({
+        "name": "Brin",
+        "class": "fighter",
+        "level": 3,
+        "hit_points": { "current": 28, "maximum": 28 },
+        "attacks": [{ "name": "Longsword", "bonus": 5 }],
+    });
+
+    let battle = start_with_party(&assets, vec![sheet.clone()]);
+    let first = battle.snapshot().unwrap();
+    battle.reset().unwrap();
+    let again = battle.snapshot().unwrap();
+
+    for snapshot in [first, again] {
+        assert_eq!(snapshot.feed[0].name, "party");
+        assert_eq!(
+            snapshot.feed[0].payload["heroes"],
+            serde_json::json!([sheet])
+        );
+    }
 }

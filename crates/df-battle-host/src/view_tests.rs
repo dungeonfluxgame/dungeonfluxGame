@@ -38,7 +38,8 @@ fn combatant(
     json!({
         "entity": entity,
         "components": {
-            "Combatant": { "id": id, "name": name, "side": side, "kind": "x", "level": 1 },
+            "Combatant": { "id": id, "name": name, "side": side, "kind": "x", "level": 1,
+                "size": "medium" },
             "Position": { "col": square.0, "row": square.1 },
             "Health": { "hp": hp, "max": 10, "temp": 0 },
             "Conditions": {},
@@ -105,7 +106,8 @@ fn feed_events_read_as_lines_with_names() {
             "target": "goblin_1", "source": "hero", "critical": false, "total": 3, "hp_before": 10,
             "hp_after": 7, "parts": [ { "type": "slashing", "rolled": 6, "taken": 3, "defense": "resistance" } ] } },
         { "seq": 3, "name": "move", "payload": {
-            "who": "goblin_2", "from": { "col": 5, "row": 2 }, "to": { "col": 4, "row": 2 }, "cost_ft": 5 } },
+            "who": "goblin_2", "from": { "col": 5, "row": 2 }, "to": { "col": 4, "row": 2 }, "cost_ft": 5,
+            "path": [ { "col": 4, "row": 2, "cost": 5 } ] } },
         { "seq": 4, "name": "death_save", "payload": {
             "who": "hero", "kept": 4, "result": "failure", "successes": 1, "failures": 2 } },
         { "seq": 5, "name": "initiative", "payload": { "who": "hero", "total": 17 } },
@@ -123,6 +125,14 @@ fn feed_events_read_as_lines_with_names() {
         ]
     );
     assert_eq!(view.feed[0].kind, "attack_roll");
+    assert_eq!(
+        (view.feed[0].actor.as_deref(), view.feed[0].target.as_deref()),
+        (Some("hero"), Some("goblin_1"))
+    );
+    assert_eq!(view.feed[1].actor.as_deref(), Some("hero"), "damage is by its source");
+    assert_eq!(view.feed[2].actor.as_deref(), Some("goblin_2"));
+    assert_eq!(view.feed[2].path, [[4, 2]]);
+    assert!(view.feed[0].path.is_empty());
 }
 
 #[test]

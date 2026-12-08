@@ -127,6 +127,7 @@ rows={rows}",
             grid,
             level_id: level.to_owned(),
             scene_id,
+            party: Vec::new(),
         };
         let arena = Arena::start(level.to_owned(), config, self.settings.tick)
             .await

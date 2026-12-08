@@ -13,6 +13,7 @@ pub(crate) const TURN_RESOURCE: &str = "battle.turn";
 pub(crate) const STATE_RESOURCE: &str = "battle.state";
 pub(crate) const FEED_RESOURCE: &str = "battle.feed";
 pub(crate) const CONFIG_RESOURCE: &str = "battle.config";
+pub(crate) const PARTY_RESOURCE: &str = "battle.party";
 
 /// One point-in-time view of the battle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

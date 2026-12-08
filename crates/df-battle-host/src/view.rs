@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 
 use df_battle_script::{BattleSnapshot, CombatantSnapshot};
 use df_battlefield::wire::{
-    BattleView, CombatantView, FeedLine, GridView, ReloadView, SceneView, Side,
+    BattleView, CombatantView, CreatureSize, FeedLine, GridView, ReloadView, SceneView, Side,
 };
 use serde_json::Value;
 
-use crate::feed::describe;
+use crate::feed::{actor_of, describe, path_of, target_of};
 use crate::limits::FEED_LINES;
 
 /// What the view adds to a snapshot: where it is, how it is paced and how it looks.
@@ -78,6 +78,9 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
                 seq: event.seq,
                 kind: event.name.clone(),
                 text: describe(&event.name, &event.payload, &name_of),
+                actor: actor_of(&event.payload),
+                target: target_of(&event.payload),
+                path: path_of(&event.payload),
             })
             .collect(),
         reload: ReloadView {
@@ -121,6 +124,9 @@ fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantView, String
     };
     let side_key = text(info, "side")?;
     let side = Side::from_key(&side_key).ok_or_else(|| format!("unknown side {side_key}"))?;
+    let size_key = text(info, "size")?;
+    let size =
+        CreatureSize::from_key(&size_key).ok_or_else(|| format!("unknown size {size_key}"))?;
     let mut conditions: Vec<String> = combatant
         .components
         .get("Conditions")
@@ -148,6 +154,8 @@ fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantView, String
         id: text(info, "id")?,
         name: text(info, "name")?,
         side,
+        kind: text(info, "kind")?,
+        size,
         col: square("col")?,
         row: square("row")?,
         hit_points,

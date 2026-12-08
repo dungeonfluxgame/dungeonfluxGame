@@ -7,7 +7,7 @@ use crate::{
     host_api::{Draws, HostState, install_host_api},
     limits::{INSTRUCTION_BUDGET, MEMORY_LIMIT_BYTES},
     modules::{MODULE_PATHS, find_module},
-    snapshot::{CONFIG_RESOURCE, Feed},
+    snapshot::Feed,
 };
 use countersplat_ecs::{Value, World, WorldOperation, WorldOutcome};
 use countersplat_scripting_lua::{LuaRuntime, ScriptOptions, WorldBridge};
@@ -40,17 +40,17 @@ pub(crate) struct Engine {
     internals: Table,
     root: PathBuf,
     seed: u64,
-    config_resource: Value,
+    reset_resources: Vec<(&'static str, Value)>,
 }
 
 impl Engine {
-    /// A VM with every module unloaded and an empty world. `battle_config` becomes the
-    /// `battle.config` resource after each reset.
+    /// A VM with every module unloaded and an empty world. `reset_resources` are written into the
+    /// world after each reset, before the battle starts.
     pub(crate) fn new(
         root: &Path,
         seed: u64,
         grid: Arc<dyn BattleGrid>,
-        battle_config: Value,
+        reset_resources: Vec<(&'static str, Value)>,
     ) -> Result<Self, String> {
         let state = Rc::new(HostState {
             world: RefCell::new(World::new()),
@@ -74,7 +74,7 @@ impl Engine {
             internals,
             root: root.to_path_buf(),
             seed,
-            config_resource: battle_config,
+            reset_resources,
         };
         engine.reset_world();
         Ok(engine)
@@ -87,7 +87,9 @@ impl Engine {
     /// An empty world, the dice back at the seed, no draws and an empty feed. Loaded modules stay.
     pub(crate) fn reset_world(&self) {
         let mut world = World::new();
-        world.set_dynamic_resource(CONFIG_RESOURCE, self.config_resource.clone());
+        for (name, value) in &self.reset_resources {
+            world.set_dynamic_resource(name, value.clone());
+        }
         *self.state.world.borrow_mut() = world;
         *self.state.dice.borrow_mut() = SeededDice::new(self.seed);
         *self.state.draws.borrow_mut() = Draws::default();
