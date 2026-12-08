@@ -200,6 +200,11 @@ local function area_lists(action)
     return foes or {}, allies or {}
 end
 
+local function feature_on(me, id)
+    local f = me.stats.features
+    return f ~= nil and f[id] ~= nil and f[id] ~= false
+end
+
 local function careful_or_sculpt(me)
     local f = me.stats.features or {}
     return f.sculpt_spells or f.careful_spell
@@ -283,6 +288,19 @@ local function control_score(me, action, world)
 end
 
 ---------------------------------------------------------------- scoring attacks
+
+local FALL_MIN_M = 3.0 -- a drop above this is a fall (data/movement.lua)
+
+--- Whether a push of up to `squares` squares from `target` in direction (sc, sr) ends in a fall:
+--- no floor there (nil height) or a floor more than FALL_MIN_M lower.
+local function ledge_beyond(target, sc, sr, squares)
+    local here = host.grid.height(target.col, target.row)
+    for step = 1, squares do
+        local there = host.grid.height(target.col + sc * step, target.row + sr * step)
+        if there == nil or (here ~= nil and here - there > FALL_MIN_M) then return true end
+    end
+    return false
+end
 
 local function score_attack(me, action, world, foes, ctx)
     if (action.kind == "monster_action" or spell_condition(action)) and (action.damage or 0) == 0 then
@@ -375,7 +393,7 @@ local function score_attack(me, action, world, foes, ctx)
         if mastery == "push" and host and host.grid and host.grid.height then
             local dc, dr = target.col - me.col, target.row - me.row
             local sc, sr = (dc > 0 and 1) or (dc < 0 and -1) or 0, (dr > 0 and 1) or (dr < 0 and -1) or 0
-            if host.grid.height(target.col + sc * 2, target.row + sr * 2) == nil then
+            if ledge_beyond(target, sc, sr, 2) then
                 score = score + 60
                 action.push = true -- Push mastery: shove the foe 10 ft, off the ledge
             end
@@ -395,10 +413,12 @@ local function score_attack(me, action, world, foes, ctx)
         end
     end
     -- Repelling Blast: push a foe off a ledge (the square beyond it has no floor).
-    if (action.spell == "eldritch_blast" or action.spell == "eldritch-blast") and host and host.grid and host.grid.height then
+    if (action.spell == "eldritch_blast" or action.spell == "eldritch-blast") and feature_on(me, "repelling_blast")
+        and host and host.grid and host.grid.height then
         local dc, dr = target.col - me.col, target.row - me.row
         local sc, sr = (dc > 0 and 1) or (dc < 0 and -1) or 0, (dr > 0 and 1) or (dr < 0 and -1) or 0
-        if host.grid.height(target.col + sc, target.row + sr) == nil then score = score + 60 end
+        -- The push is up to 10 ft (two squares): a missing floor on either one drops the foe.
+        if ledge_beyond(target, sc, sr, 2) then score = score + 60 end
     end
 
     -- A recharging or limited stat-block action that is ready is worth using over a plain attack.
@@ -561,7 +581,12 @@ local function choose_action(id, actions, world, ctx)
     local reaction_attacks, decline = {}, nil
     for _, action in ipairs(actions) do
         if action.reaction then
-            if action.kind == "decline" then decline = action else reaction_attacks[#reaction_attacks + 1] = action end
+            local protective = require("styles").REACTIONS[tostring(action.feature or action.spell)]
+            if action.kind == "decline" then
+                decline = action
+            elseif not protective then
+                reaction_attacks[#reaction_attacks + 1] = action
+            end
         elseif action.kind == "legendary" and world.by_id[cast_target(action)] then
             -- A legendary action between turns: take it like a free attack on a foe.
             reaction_attacks[#reaction_attacks + 1] = action
@@ -574,7 +599,17 @@ local function choose_action(id, actions, world, ctx)
         -- A protective reaction (Shield, Counterspell, Uncanny Dodge ...) beats an attack when its style says so.
         for _, action in ipairs(actions) do
             if action.reaction and action.kind ~= "decline" and action ~= best then
-                local score = styles.react_score({ me = me, world = world, foes = foes, offer = action, ctx = ctx })
+                -- The pause that offers the reaction says what is being cast (Counterspell's `against`).
+                local offer = action
+                local turn = ecs.get_resource("battle.turn")
+                for _, pending in ipairs(turn and turn.pending and turn.pending.offers or {}) do
+                    if pending.reactor == id and pending.spell == action.spell and pending.against then
+                        offer = {}
+                        for key, value in pairs(action) do offer[key] = value end
+                        offer.against = pending.against
+                    end
+                end
+                local score = styles.react_score({ me = me, world = world, foes = foes, offer = offer, ctx = ctx })
                 if score > 0 and (best == nil or score >= 80) then best, best_score = action, score end
             end
         end
@@ -977,11 +1012,6 @@ function M.next_action(id, ctx)
 end
 
 ---------------------------------------------------------------- Metamagic and Sculpt Spells
-
-local function feature_on(me, id)
-    local f = me.stats.features
-    return f ~= nil and f[id] ~= nil and f[id] ~= false
-end
 
 local function sorcery_points(me)
     local uses = me.resources and me.resources.uses

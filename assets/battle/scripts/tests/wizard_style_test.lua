@@ -14,9 +14,12 @@ function T.shield_and_counterspell_reactions_are_taken_a_cleric_can_decline_othe
     local pick = tactics.choose("w", { { kind = "cast", spell = "shield", reaction = true, target = "w" },
         { kind = "decline", reaction = true } }, world, {})
     t.eq(pick.spell, "shield")
-    local counter = tactics.choose("w", { { kind = "feature", feature = "counterspell", reaction = true },
-        { kind = "decline", reaction = true } }, world, {})
+    local counter = tactics.choose("w", { { kind = "feature", feature = "counterspell", reaction = true, target = "g",
+        against = { spell = "fireball", level = 3 } }, { kind = "decline", reaction = true } }, world, {})
     t.eq(counter.feature, "counterspell")
+    local cantrip = tactics.choose("w", { { kind = "feature", feature = "counterspell", reaction = true, target = "g",
+        against = { spell = "fire_bolt", level = 0 } }, { kind = "decline", reaction = true } }, world, {})
+    t.eq(cantrip.kind, "decline")
 end
 
 function T.sculpt_spells_lets_a_fireball_ignore_nearby_allies()
@@ -52,10 +55,11 @@ function T.seeded_wizard_counterspells_a_foes_fireball()
     t.ok(#H.named(events, "spell_countered") >= 1, "the Fireball was not countered")
 end
 
-function T.scenario_counterspell_of_a_cantrip()
-    -- The core answers a cast with Counterspell by itself, cantrips included (a Level 0 spell is
-    -- countered too), and never offers the reaction to tactics, so the wizard cannot choose.
-    print("PENDING wizard scenario: Counterspell is automatic in the core and counters a cantrip; tactics get no offer to decline")
+function T.seeded_wizard_declines_to_counterspell_a_cantrip()
+    local events = foe_mage_casts("fire_bolt", 0)
+    t.ok(#H.named(events, "spell_cast") >= 1, "the foe mage cast nothing")
+    t.eq(H.named(events, "spell_countered")[1], nil)
+    t.eq(H.named(events, "reaction_offer")[1] ~= nil, true)
 end
 
 local function evoker_fireball(with_sculpt, apply)

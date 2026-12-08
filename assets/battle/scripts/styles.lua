@@ -143,7 +143,17 @@ end
 -- Reactions: accept when the feature protects its owner or an ally from a real loss.
 local REACTIONS = {
     shield = function(c) return c.me.hp > 0 and 80 or 0 end,
-    counterspell = function(c) return 90 end,
+    -- Counter a foe's levelled spell that matters; let a cantrip pass, and a 1st-level spell when
+    -- the Counterspell slots are down to one.
+    counterspell = function(c)
+        local caster = c.world.by_id[c.offer.target]
+        local against = c.offer.against or {}
+        if not caster or caster.side == c.me.side or (against.level or 0) < 1 then return 0 end
+        if (against.level or 0) >= 2 then return 90 end
+        local slots = c.me.resources and c.me.resources.slots
+        local left = type(slots) == "table" and slots[c.offer.level or 3] or 0
+        return (type(left) == "number" and left >= 2) and 85 or 0
+    end,
     uncanny_dodge = function(c) return 85 end,
     cutting_words = function(c) return 70 end,
     deflect_attacks = function(c) return 85 end,
