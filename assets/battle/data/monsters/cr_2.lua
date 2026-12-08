@@ -99,7 +99,7 @@ return {
         defenses = { immunities = { "fire", "poison" }, condition_immunities = { "poisoned" } },
         senses = { passive_perception = 11 },
         cr = "2", xp = 450,
-        traits = { fire_aura = { area = { shape = "emanation", size = 5, origin = "self" }, damage = { part(1, 10, 0, "fire") } }, illumination = true },
+        traits = { fire_aura = { area = { shape = "emanation", size = 5, origin = "self" }, damage = { part(1, 10, 0, "fire") }, not_while_incapacitated = true }, illumination = true },
         attacks = {
             { id = "burning_hammer", name = "Burning Hammer", melee = true, to_hit = 5, reach = 5,
               damage = { part(1, 10, 3, "bludgeoning"), part(1, 6, 0, "fire") } },
