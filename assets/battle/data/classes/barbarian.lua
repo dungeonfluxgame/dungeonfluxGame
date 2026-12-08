@@ -16,7 +16,7 @@ return {
         rage = 1, unarmored_defense = 1, weapon_mastery = 1, danger_sense = 2, reckless_attack = 2,
         primal_knowledge = 3, extra_attack = 5, fast_movement = 5, feral_instinct = 7, instinctive_pounce = 7,
         brutal_strike = 9, relentless_rage = 11, improved_brutal_strike = 13, persistent_rage = 15,
-        indomitable_might = 18, primal_champion = 20,
+        indomitable_might = 18, epic_boon = 19, primal_champion = 20,
     },
     subclass_features = { frenzy = 3, mindless_rage = 6, retaliation = 10, intimidating_presence = 14 },
     brutal_strike_effects = { forceful_blow = 9, hamstring_blow = 9, staggering_blow = 13, sundering_blow = 13 },

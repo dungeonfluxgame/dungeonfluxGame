@@ -34,6 +34,7 @@ return {
     pact_weapon_types = { "necrotic", "psychic", "radiant" },
     repelling_blast_ft = 10,
     eldritch_spear_ft_per_level = 30,
+    devils_sight_ft = 120,
     dark_ones_blessing_ft = 10,
     hurl_through_hell = { dice = { 8, 10 }, type = "psychic" },
     dark_ones_own_luck_dice = { 1, 10 },
