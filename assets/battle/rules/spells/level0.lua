@@ -72,7 +72,7 @@ M.produce_flame = {
     resolve = function(ctx, caster, spell)
         conditions.remove(ctx, caster, "produce_flame", "cast_again")
         conditions.add(ctx, caster, "produce_flame", { source = caster.id, spell = spell.id,
-            ends = { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spell.duration_rounds } })
+            ends = { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + require("rules.spells").rounds_of(ctx, spell) } })
     end,
 }
 

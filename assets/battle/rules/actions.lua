@@ -185,7 +185,7 @@ end
 
 -- Grapple or Shove with an Unarmed Strike (p. 190): the target makes a Strength or Dexterity save
 -- (its better bonus) against 8 + STR modifier + PB; it must be no more than one size larger.
-local function unarmed_option(ctx, view, action, option)
+local function unarmed_option(ctx, view, action, option, opts)
     local entry = stats_mod.attack(view.stats, "unarmed_strike")
     local target = action.target and state.get(ctx, action.target)
     if not target then return false, "unknown_target" end
@@ -195,9 +195,12 @@ local function unarmed_option(ctx, view, action, option)
         return false, "target_too_large"
     end
     if option == "grapple" and conditions.from(target, "grappled", view.id) then return false, "already_grappled" end
-    local economy, why = attack_economy(view, entry)
-    if not economy then return false, why end
-    take_attack(view, entry, economy)
+    -- `opts.free`: a feature's effect within an attack it already paid for (Grappler's Punch and Grab).
+    if not (opts and opts.free) then
+        local economy, why = attack_economy(view, entry)
+        if not economy then return false, why end
+        take_attack(view, entry, economy)
+    end
     local dc = 8 + util.modifier(view.stats.abilities.str) + view.stats.proficiency
     local ability = (target.stats.saves.dex or 0) > (target.stats.saves.str or 0) and "dex" or "str"
     local result = saves.roll(ctx, target, ability, dc, { reason = option, source = view.id })
@@ -214,7 +217,8 @@ local function unarmed_option(ctx, view, action, option)
     return true
 end
 
-function M.grapple(ctx, view, action) return unarmed_option(ctx, view, action, "grapple") end
+--- Grapple (`opts = { free = true }` from feature code only: no attack spent, Punch and Grab p. 87).
+function M.grapple(ctx, view, action, opts) return unarmed_option(ctx, view, action, "grapple", opts) end
 function M.shove(ctx, view, action) return unarmed_option(ctx, view, action, "shove") end
 
 -- Escape a grapple (p. 182): an action, Athletics or Acrobatics against the escape DC.

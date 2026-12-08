@@ -3,7 +3,11 @@
 -- one creature within a range (Enthralling Panache, Scare). The data is `actions` in
 -- data/monsters/*.lua: { id, name, save = { ability, dc }, area = { shape, size, origin = "self" |
 -- "point", range, height, width } or range = feet, damage = parts, half, riders, recharge =
--- "recharge_5_6", per_day = n, bonus_action }. The damage is rolled once for every creature in the
+-- "recharge_5_6", per_day = n, bonus_action, excludes = a creature type the area skips (Disrupt
+-- Life: "undead"), push_feet (a failed save pushes the target straight away: Repulsion Breath),
+-- second_failure = rider (the target repeats the save at the end of its next turn; a second
+-- failure gives this rider: Paralyzing Breath), auto_success_after = { minutes } (riders that
+-- repeat the save end after that long: "After 1 minute, it succeeds automatically") }. The damage is rolled once for every creature in the
 -- area (p. 9 "Areas of Effect"). Riders apply on a failed save (rules/attack.lua apply_riders).
 -- Actions with other fields (a spell, a move, forms, swallowing) are not run here: their own
 -- feature code offers them (rules/features/monsters/).
@@ -108,7 +112,7 @@ function M.aimed(ctx, view, entry, base, out)
         end
     else
         for _, target in ipairs(state.all(ctx)) do
-            if hostile(view, target) and not target.conditions.dead
+            if hostile(view, target) and not target.conditions.dead and not target.info.token
                 and grid.distance(view, target) <= entry.range and sight.can_see(ctx, view, target) then
                 local option = util.copy(base)
                 option.target = target.id
@@ -133,7 +137,9 @@ end
 local function reached(ctx, view, entry, action)
     if not entry.area then
         local target = action.target and state.get(ctx, action.target)
-        if not target or target.conditions.dead or target.id == view.id then return nil, nil, "invalid_target" end
+        if not target or target.conditions.dead or target.info.token or target.id == view.id then
+            return nil, nil, "invalid_target"
+        end
         if grid.distance(view, target) > entry.range then return nil, nil, "out_of_range" end
         if not sight.can_see(ctx, view, target) then return nil, nil, "unseen_target" end
         return { { view = target, cover = "none" } }, nil
@@ -161,6 +167,22 @@ local function halved(rolled)
     return out
 end
 
+-- The action's riders and its second-failure rider; with `auto_success_after`, each copy carries
+-- `stop` (when a rider that repeats the save ends by itself).
+local function timed(view, entry)
+    local after = entry.auto_success_after
+    if not after then return entry.riders, entry.second_failure end
+    local stop = { at = "turn_start", of = view.id, turn = (view.res.turn_count or 0) + after.minutes * 10 }
+    local function stamp(rider)
+        local copy = util.copy(rider)
+        copy.stop = stop
+        return copy
+    end
+    local riders = {}
+    for index, rider in ipairs(entry.riders or {}) do riders[index] = stamp(rider) end
+    return riders, entry.second_failure and stamp(entry.second_failure) or nil
+end
+
 --- The stat-block action `id` of `view`, or nil.
 M.entry_of = entry_of
 
@@ -179,9 +201,10 @@ function M.resolve(ctx, view, entry, action, pay, event)
     state.emit(ctx, "monster_action", shown)
     local rolled = entry.damage and dice.parts(view, "damage", entry.damage) or nil
     local attack = require("rules.attack")
+    local riders, second = timed(view, entry)
     for _, hit in ipairs(affected) do
         local target = hit.view
-        if not target.conditions.dead then
+        if not target.conditions.dead and target.stats.creature_type ~= entry.excludes then
             local opts = { reason = entry.id, source = view.id, half = (entry.half and rolled ~= nil) or false }
             if entry.save.ability == "dex" then opts.cover = hit.cover end
             local result = saves.roll(ctx, target, entry.save.ability, entry.save.dc, opts)
@@ -191,7 +214,10 @@ function M.resolve(ctx, view, entry, action, pay, event)
                 dealt = damage.apply(ctx, target, taken, { source = view.id, cause = entry.id }).total
             end
             if not result.success then
-                attack.apply_riders(ctx, view, target, entry.riders, dealt, entry.save, entry.id)
+                if entry.push_feet and not target.conditions.dead then attack.push(ctx, view, target, entry.push_feet) end
+                local again = second and { repeat_save = { ability = entry.save.ability, dc = entry.save.dc,
+                    fail = { second } }, repeat_turn = (target.res.turn_count or 0) + 1 } or nil
+                attack.apply_riders(ctx, view, target, riders, dealt, entry.save, entry.id, again)
             end
         end
     end

@@ -19,7 +19,9 @@ return {
     arcane_hand = { name = "Arcane Hand", level = 5, school = "evocation", page = 110, cast = "action",
         classes = { "sorcerer", "wizard" },
         components = { "v", "s", "m" }, duration = "1_minute", range = 120, concentration = true, duration_rounds = 10,
-        damage = { { dice = { 5, 8 }, type = "force" } }, upcast = { dice = 2 } },
+        attack = "melee", damage = { { dice = { 5, 8 }, type = "force" } }, upcast = { dice = 2 },
+        token = { cost = "bonus_action", move = 60 }, custom = true },
+        -- The token `arcane_hand`; its command makes the Clenched Fist (the other three hands: effect code).
     cloudkill = { name = "Cloudkill", level = 5, school = "conjuration", page = 116, cast = "action",
         classes = { "sorcerer", "wizard" },
         components = { "v", "s" }, duration = "10_minutes", range = 120, concentration = true, duration_rounds = 100,

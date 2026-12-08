@@ -6,8 +6,9 @@ local state = require("rules.state")
 
 local M = {}
 
+-- A spell token (`info.token`) and a creature banished off the grid (rules/banish.lua) are not in the fight.
 function M.in_fight(view)
-    if view.conditions.dead then return false end
+    if view.conditions.dead or view.info.token or view.conditions.banished then return false end
     if view.conditions.unconscious then
         local regeneration = view.stats.traits and view.stats.traits.regeneration
         return regeneration ~= nil and view.conditions.knocked_out == nil

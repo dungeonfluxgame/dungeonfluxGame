@@ -83,6 +83,10 @@ A hook runs for every owner listed, so check who you are: `if ctx.attacker.id ~=
 | `death_save` | `(ctx, me, params, rules_ctx)` | before the d20 of a Death Saving Throw | the dying creature; auras on it |
 | `condition_immunity` | `(ctx, me, params, rules_ctx)` | before one of the 15 conditions is added | the target; auras on it |
 | `action_done` | `(ctx, me, params, rules_ctx)` | after `rules.apply` resolves an action or a reaction answer | the actor |
+| `damage_dice` | `(ctx, me, params, rules_ctx)` | before a weapon attack's damage dice are rolled | attacker |
+| `concentration` | `(ctx, me, params, rules_ctx)` | when damage calls for a Concentration save, before it | the concentrating creature; auras on it |
+| `initiative_order` | `(ctx, me, params, rules_ctx)` | right after Initiative sets the turn order | every combatant |
+| `heal_roll`, `slot_spend`, `spell_hit` | `(ctx, me, params, rules_ctx)` | spell healing dice, a slot being spent, each spell attack beam: run by G's `rules/spells.lua` (see "Spell engines (G)") | the caster |
 | `reduced_to_zero` | `(ctx, me, params, rules_ctx)` | when damage would drop the creature from above 0 to 0 HP | target |
 | `turn_start` | `(me, params, rules_ctx)` | start of the owner's turn: after actions refresh, timed effects end, Regeneration and uses recharge; before a Death Saving Throw | the creature |
 | `turn_end` | `(me, params, rules_ctx)` | end of the owner's turn, after repeated saves (living creatures) | the creature |
@@ -114,7 +118,9 @@ your own reason from `advantage` or `disadvantage` is allowed too.
 type = "fire" }`; dice double on a Critical Hit; the parts are rolled by the attacker with the
 attack's damage), `after_damage` (list of functions with no arguments: on a hit they run right
 after the attack's damage is dealt, in order, for weapon and spell attacks; Cunning Strike's
-effects. They close over the views they need; write back with `state.put` and emit as usual).
+effects. They close over the views they need; write back with `state.put` and emit as usual),
+`total` (a changed total decides the hit when no feature set `hit` itself; a natural 1 still misses
+and a Critical Hit still hits: Boon of Fate).
 
 **damage_roll** — `attacker`, `target`, `entry`, `weapon` (true unless a natural weapon),
 `critical`, `parts` (the parts that were rolled), `options` (the action's options, e.g.
@@ -137,7 +143,10 @@ the save is against, or nil), `natural` (the kept d20, nil when the save failed 
 `total` (nil when the save failed automatically), `auto_fail` (the condition that failed it, or nil), `half` (true when the
 effect's damage halves on a success). *May change:* `success`, `damage_multiplier` (0, 0.5 or 1:
 the share of the effect's damage taken; default 1 on a failure, 0.5 on a halving success, 0 on any
-other success), `changed_by` (your id, when you change `success`).
+other success), `changed_by` (your id, when you change `success`), `natural` and `total` (a reroll
+or a die added after the roll: Countercharm, Boon of Fate; the `saving_throw` event shows the new
+numbers with `rerolled_from = { kept, total }`, and when you leave `success` alone it follows the new
+total, as does the default damage share).
 
 **check_roll** — `checker`, `ability`, `skill` (or nil), `dc` (or nil), `reason`, `initiative` (true
 for an Initiative roll), `proficient` (true when the skill is in `Stats.skill_proficiencies`).
@@ -167,6 +176,16 @@ Steps offers, Merge with Shadows ends, Fleet Step).
 **reduced_to_zero** — `target`, `source`, `total` (the damage), `critical`, `melee`, `types` (damage
 types that got through). *May change:* `hp_after` (starts 0; set it above 0 to keep the creature up),
 `kept_up_by` (your id). A melee attacker's choice to knock out wins first.
+
+**damage_dice** — `attacker`, `target`, `entry`, `critical`, `options`. *May change:* `parts` (the
+damage parts before they are rolled: Martial Arts replaces the die).
+
+**concentration** — `caster`, `spell` (the spell concentrated on), `damage`, `dc`. *May change:*
+`keep` (true: no save, Concentration holds; event `concentration_kept`: Relentless Hunter).
+
+**initiative_order** — `order` (ids, first to act first), `initiative` (`by_id` totals). *May
+change:* `order` and `initiative` (Alert's Initiative Swap), `notes` (ids, shown in the
+`initiative_order` event, emitted only when the order changed).
 
 **speed** — `ctx.speed` (*may change*), `ctx.base` (`Stats.speed`). There is no rules context.
 Conditions with Speed 0, Exhaustion, Slow and the like apply after the hook.
@@ -216,7 +235,8 @@ Write a changed component back with `state.put(view, "res")` (`"health"`, `"cond
 
 ### Limited uses
 
-`Resources.uses[id] = { left, max, recharge }`, recharge one of `"short"`, `"long"`, `"dawn"` (no
+`Resources.uses[id] = { left, max, recharge }`, recharge one of `"short"`, `"short_one"` (one use
+back on a Short Rest, all on a Long Rest: Channel Divinity), `"long"`, `"dawn"` (no
 recharge during a fight), `"turn"` (refills at the start of the owner's turn) or a stat block's
 Recharge: `"recharge_4_6"`, `"recharge_5_6"`, `"recharge_6"` (at the start of the owner's turn a d6
 is rolled; `features.RECHARGE_FACE[recharge]` or higher refills it, with a `recharge` event).
@@ -226,6 +246,9 @@ is rolled; `features.RECHARGE_FACE[recharge]` or higher refills it, with a `rech
 - Read: `features.left(view, id)`; spend: `features.spend(view, id, count)` (false when too few).
   Both raise an error naming the combatant when `Resources.uses[id]` is anything but a record:
   a test or script that empties a use sets `uses[id].left = 0`, never `uses[id] = 0`.
+- Rests happen outside the fight: `features.rest(view, "short" | "long")` refills the records as
+  above (a Long Rest refills every record). A record with `long_rests = n` (set by its feature after
+  use: Greater Divine Intervention's 2d4) stays spent until n more Long Rests have finished.
 - A sheet's `limited_uses` entries become the same records (`recharge` from the sheet, else
   `"long"`).
 
@@ -414,6 +437,9 @@ save actions and stat-block actions call it). A rider list in data:
 | `save` | `ability`, `dc`, `fail` (riders on a failure), `fail_by` + `fail_by_riders` (instead of `fail` when the save misses by that much), `repeat_save = { ability, dc, fail }` (at the end of the target's next turn: a success ends the effect, a failure replaces it with `fail`), `not_creature_type`, `not_species`, `humanoid_only` |
 | `reduce_max_hp` | the Hit Point maximum drops by the damage dealt |
 | `attach` | `drain` (damage parts at the start of the attacher's turns), `covers` (a condition on the target while attached), `max_size`, `needs = "advantage"`; see `attack.attach` |
+| `push`, `pull` | `feet`, `max_size`: straight away from (or toward) the attacker (`attack.push(ctx, from, target, feet, pull)`) |
+| `exhaustion` | `levels` (default 1) |
+| status riders | a status named after the kind, lasting as `condition` riders do (`ends`, `rounds`, `minutes`): `no_reactions`, `speed_halved`, `speed_zero`, `speed_reduced` (`feet`), `one_action_or_bonus_action`, `one_action_or_move`, `no_bonus_action_or_reaction`, `ac_penalty` (`amount`), `concentration_disadvantage`, `strength_tests_disadvantage`, `damage_reduction` (`dice`), `d20_penalty` (`dice`), `disadvantage_next_attack`, `grant_advantage`; each sets the status fields below |
 
 Any other kind emits `rider_not_modelled { who, target, rider, cause }`: nothing is dropped silently.
 
@@ -424,7 +450,15 @@ within `area.range`) or a single-target `range`, plus `damage`, `half`, `riders`
 foes, allies, damage, damage_type }`; refusals `recharging`, `no_uses`, `no_action`,
 `no_bonus_action`, `out_of_range`, `unseen_target`, `invalid_target`. Damage is rolled once for all
 targets; event `monster_action { who, action, cost, area, targets, uses_left }`. Entries with a
-`spell`, `move`, `attack` or `forms` field are left to feature code.
+`spell`, `move`, `attack` or `forms` field are left to feature code. More action fields: `excludes`
+(a creature type the area skips: Disrupt Life), `push_feet` (a failed save pushes the target that
+far straight away, before the riders), `second_failure` (a rider: the failed target repeats the save
+at the end of its next turn, a second failure gives it), `auto_success_after = { minutes }` (riders
+that repeat the save, and the second failure, end by themselves that long after the action). A
+stat-block attack may carry `push_feet` (pushed on a hit: Hammer Throw) and `bloodied = { damage }`
+(used while the attacker itself is Bloodied: swarms). Spell tokens (`info.token`: Spiritual Weapon)
+can't be targeted, occupy no space, are in no area and are not in the fight (`outcome.in_fight`,
+which also leaves out a `banished` creature).
 
 **Status fields the core reads** (any status instance, whatever its name):
 - `resistance = { damage types }`: Resistance while it lasts (Protection from Energy);
@@ -439,6 +473,25 @@ targets; event `monster_action { who, action, cost, area, targets, uses_left }`.
 - `one_thing = true`: on its turn the creature can move, take an action or take a Bonus Action,
   only one; the first one used removes the other two (event `one_thing_used { who, used, lost,
   action_kind }`; Cunning Strike's Daze, Abjure Foes).
+- `ends_on_source = { "incapacitated", "dead" }` (either or both): the instance ends when its
+  source is Incapacitated or dies (Turn Undead); `conditions.source_ended(ctx, id, why)`.
+- `attacks_made = "advantage" | "disadvantage"` on the attacker, `attacks_against = ...` on the
+  target (`against_by = <id>`: only that attacker's rolls); `once = true` removes the instance after
+  the next such roll (`attack.marks(attacker, target)` lists them).
+- `disadvantage_ability = "str"`: Disadvantage on that ability's checks and saves (and attack
+  rolls made with it). `d20_penalty = { count, sides }`: the die is subtracted from every D20 Test
+  (`saves.d20_penalty(view)`; events show `d20_penalty`).
+- `speed_zero`, `speed_halved`, `speed_penalty = feet` (after the `speed` hook); `fly_speed = feet`.
+- `one_thing` may also be a list, `{ "action", "bonus_action" }` or `{ "action", "movement_ft" }`:
+  only those are limited. `no_bonus_action = true`: no Bonus Action on its turns.
+- `no_opportunity_attacks = true`: no Opportunity Attacks, other reactions still allowed (Addle).
+- `ac_penalty = n` (lower AC), `concentration_disadvantage = true` (Concentration saves),
+  `damage_penalty = { count, sides }` (the die is taken off its weapon damage).
+- Zone statuses (G's `rules/zones.lua`) add `blocks_sight`, `half_cover`, `three_quarters_cover`,
+  `total_cover` and `move_multiplier` (feet of movement per foot), read by sight, cover and
+  movement. Senses: `Stats.senses.blindsight`, `truesight` (`sight.can_see`).
+- A status of the same id as a feature carries its hooks, offers, apply and aura while it lasts
+  (`status = true` on the definition; every definition in `rules/spells/` is one).
 - `base_ac = { base, ability, unarmored }`: another base AC calculation, used when higher (Mage
   Armor `{ base = 13, ability = "dex", unarmored = true }`: not while wearing armor; a shield still
   adds +2). `ac_floor = n`: the AC can't be less than n before cover (Barkskin 17).
@@ -563,6 +616,7 @@ Run through `features.run(hook, rules_ctx, ctx, { caster })`, for the caster's f
 | `cast_options` `(ctx, me, params, rules_ctx)` | before a cast is planned | read: `caster`, `spell`, `spell_data`, `slot`, `action`, `how`. *May change:* `cost` (`"bonus_action"`: Quickened), `reach` (feet: Distant), `extra_targets` (Twinned), `dc_bonus` (Innate Sorcery), `duration_rounds` (Extended), `max_damage` (Overchannel), `careful` (set of target ids that auto-succeed, no damage), `disadvantage` (set of target ids: Heightened), `subtle`, `refuse` (a reason: refused, nothing spent), `notes` (ids shown in `spell_cast.options`), `data` (free table), `commit` (functions run once the cast is paid: spend Sorcery Points there, never in the hook) |
 | `spell_damage` | once per spell damage roll (once for all targets of a save or area spell; once per attack roll) | read: `caster`, `spell`, `spell_data`, `slot`, `parts`, `critical`, `mods` (the cast's options, `mods.data` is yours). *May change:* `rolled` (list of `{ type, sides, faces, bonus, total }`: reroll dice, add a bonus: Empowered Spell, Agonizing Blast, Elemental Affinity) |
 | `spell_resolved` | after the spell's effect | `caster`, `spell`, `slot`, `plan`, `mods` (Blessed Healer, Potent Spellcasting) |
+| `spell_hit` | after each spell attack beam that hits (damage and on-hit effects done) | `caster`, `target`, `spell`, `spell_data`, `slot`, `beam` (1-based), `critical` (Repelling Blast pushes per hit; needs the name in `features.HOOKS`) |
 
 ### Zones (`rules/zones.lua`)
 
@@ -636,3 +690,14 @@ right after the current one (Time Stop; the spell rolls 1d4 + 1 and ends itself 
   `{ kind = "cast", spell, move = true, point }` for a zone with `persist.move = { cost, ft }`.
 - `spells.duration_ends`, `spells.target_list`, `spells.dry_run(ctx, caster, id, slot, action)` (checks a
   cast, spends nothing), `spells.cancel_extra_turns`, `spells.break_time_stop(ctx, caster_id, why)`.
+
+### Wave 3 (G): zone and summon additions
+- `persist.include_origin = true` keeps the caster's own square in a `follows` emanation (Antimagic Field refuses its caster's casts). `persist.blocks_types` / `blocks_except_types` limit which creature types a `blocks` zone stops (Antilife Shell).
+- `persist.move = { cost, ft, ram = true }`: a moved zone stops at the first creature's space and that creature saves at once (`zones.ram_path`, `zones.ram`). Flaming Sphere is a 5-ft sphere (zone size 5: the squares within 5 ft).
+- `def.area_forms = { ring = <area>, ... }` with `action.form` picks the area at cast time (`plan.area_form`); Blade Barrier `form = "ring"` uses `persist.shell`.
+- `spell.upcast.parts = { 1, 2 }` lists the damage parts that gain `upcast.dice` (default: the first only).
+- Data buffs copy `condition_immunity`, `resistance`, `ac_floor`, `base_ac` onto the status.
+- `summons.create` spec adds `slot`, `form`, `damage_type`: a stat block with a `summon` block (data/monsters/summons.lua) gets AC/HP/Multiattack/Fly by slot, the form's fields, "spell_attack"/"spell_dc" and add_level/add_modifier/upcast_dice/"chosen" resolved from the caster. `forms.assume` refuses them (`not_a_shape`).
+- Spell tokens: a monster entry with `token = {}` (no HP, `info.token`) is not targetable (`not_targetable`), occupies no turn, and is commanded with `{ kind = "cast", spell, token_command = true, target }`; the spell data says `token = { cost = "bonus_action", move = 20 }`; it makes the spell's own attack from the square it moves to.
+- Counterspell is an offer: `spell_cast` events (`{ caster, spell, level, components, point }`) go through `reactions.interrupt` from `spells.cast` (plain casts only); the offer is `{ reactor, kind = "reaction", spell = "counterspell", level, target, against }`. A failed save sets `Resources.countered`; the resumed cast then fails, spends the action and no slot.
+- Token variants: the monster entry's `token = { targetable = true, ac, hp = n | "caster_max" }` makes an object that can be attacked and destroyed (Arcane Hand) but takes no turn; the spell's `token.move` is feet, `{ speed_multiple = n }` times the caster's Speed, or absent (the token attacks from where it stands).

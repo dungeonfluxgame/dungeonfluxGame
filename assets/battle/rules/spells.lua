@@ -73,6 +73,7 @@ local function duration_ends(caster, rounds)
     return { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + rounds }
 end
 M.duration_ends = duration_ends
+M.rounds_of = rounds_of
 
 -- Whether `view` can cast `id` (a cantrip it knows or a prepared spell).
 function M.known(view, id)
@@ -99,11 +100,14 @@ local function slot_spent_this_turn(view)
     return view.res.slot_turn == stamp()
 end
 
-local function spend_slot(view, level)
+-- Spend a slot of `level`. A cast marks the turn (one slot per turn, Quickened Spell); a feature that
+-- only expends a slot (Font of Inspiration) passes `not_a_cast`.
+local function spend_slot(view, level, not_a_cast)
     view.res.slots[level] = view.res.slots[level] - 1
-    view.res.slot_turn = stamp()
+    if not not_a_cast then view.res.slot_turn = stamp() end
     state.put(view, "res")
 end
+M.spend_slot = spend_slot
 
 local function upcast(spell, field, slot)
     if not spell.upcast or not spell.upcast[field] or slot <= spell.level then return 0 end
@@ -377,7 +381,7 @@ M.reach_of = reach_of
 -- Whether `target` is a valid single target of `spell` for `caster` now.
 local function valid_target(ctx, caster, spell, target)
     if not target then return false, "unknown_target" end
-    if target.info.token then return false, "not_targetable" end
+    if target.info.token and not target.info.targetable then return false, "not_targetable" end
     if target.conditions.dead and not spell.revive then return false, "target_dead" end
     if spell.revive and not target.conditions.dead then return false, "not_dead" end
     if spell.revive then
@@ -460,7 +464,7 @@ end
 
 -- A spell attack with its damage and on-hit effects. Returns the attack result, or nil when Total
 -- Cover refuses it.
-local function spell_attack(ctx, caster, target, spell_id, spell, slot, from)
+local function spell_attack(ctx, caster, target, spell_id, spell, slot, from, beam)
     local attack = require("rules.attack")
     local result, hooked = roll_spell_attack(ctx, caster, target, spell_id, spell, from)
     if not result then return nil end
@@ -475,6 +479,9 @@ local function spell_attack(ctx, caster, target, spell_id, spell, slot, from)
             cause = "spell", spell = spell_id, attack_roll = true })
         attack.after_damage(hooked)
         apply_effects(ctx, caster, target, spell_id, spell, spell.on_hit)
+        -- Each beam that hits (Repelling Blast pushes per hit).
+        features.run("spell_hit", ctx, { caster = caster, target = target, spell = spell_id, spell_data = spell,
+            slot = slot, beam = beam or 1, critical = result.critical }, { caster })
     elseif spell.level == 0 and caster.stats.features.potent_cantrip and #parts > 0 then
         -- Potent Cantrip (Evoker, p. 80): half damage on a miss, no other effect.
         local rolled = halved(roll_damage(ctx, caster, spell_id, spell, slot, parts, 1))
@@ -620,8 +627,8 @@ function RESOLVE.aid(ctx, caster, spell_id, spell, slot, targets)
 end
 
 function RESOLVE.attack(ctx, caster, spell_id, spell, slot, targets)
-    for _, target in ipairs(targets) do
-        if not target.conditions.dead then spell_attack(ctx, caster, target, spell_id, spell, slot) end
+    for beam, target in ipairs(targets) do
+        if not target.conditions.dead then spell_attack(ctx, caster, target, spell_id, spell, slot, nil, beam) end
     end
 end
 
@@ -1306,15 +1313,24 @@ function M.command_token(ctx, caster, action, spell)
     if not target or target.conditions.dead or target.info.token or not hostile(caster, target) then
         return false, "no_target"
     end
-    local col, row = summons.free_square(ctx, target.pos.col, target.pos.row, 1, {}, token)
-    if not col or grid.distance_between(token.pos.col, token.pos.row, 1, col, row, 1) > rules.move then
-        return false, "too_far"
+    -- `move` is feet, or { speed_multiple = n } times the caster's Speed (Mislead's double); a token with
+    -- no `move` attacks from where it stands (Conjure Elemental's spirit).
+    local feet = rules.move
+    if type(feet) == "table" then feet = caster.stats.speed * feet.speed_multiple end
+    local col, row = token.pos.col, token.pos.row
+    if feet then
+        col, row = summons.free_square(ctx, target.pos.col, target.pos.row, 1, {}, token)
+        if not col or grid.distance_between(token.pos.col, token.pos.row, 1, col, row, 1) > feet then
+            return false, "too_far"
+        end
     end
     caster.res[cost] = caster.res[cost] - 1
     state.put(caster, "res")
-    token.pos.col, token.pos.row = col, row
-    state.put(token, "pos")
-    state.emit(ctx, "token_moved", { who = token.id, spell = spell.id, to = { col = col, row = row } })
+    if feet then
+        token.pos.col, token.pos.row = col, row
+        state.put(token, "pos")
+        state.emit(ctx, "token_moved", { who = token.id, spell = spell.id, to = { col = col, row = row } })
+    end
     spell_attack(ctx, caster, target, spell.id, spell, token.conditions.summoned.instances[1].slot or spell.level,
         { col = col, row = row })
     return true

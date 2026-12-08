@@ -28,7 +28,11 @@ return {
     conjure_fey = { name = "Conjure Fey", level = 6, school = "conjuration", page = 118, cast = "action",
         classes = { "druid" },
         components = { "v", "s" }, duration = "10_minutes", range = 60, concentration = true, duration_rounds = 100,
-        damage = { { dice = { 3, 12 }, type = "psychic", add_modifier = true } }, upcast = { dice = 1 } },
+        attack = "melee", damage = { { dice = { 3, 12 }, type = "psychic", add_modifier = true } },
+        upcast = { dice = 1 },
+        on_hit = { { kind = "condition", condition = "frightened", ends = "start_of_caster_next_turn" } },
+        token = { cost = "bonus_action", move = 30 }, custom = true },
+        -- The token `fey_spirit`: it teleports (the command's move) and makes the spell's attack.
     contingency = { name = "Contingency", level = 6, school = "abjuration", page = 119, cast = "minute",
         classes = { "wizard" },
         components = { "v", "s", "m" }, duration = "10_days", range = "self" },

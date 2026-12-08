@@ -204,7 +204,7 @@ M.divine_favor = {
     target = "self",
     resolve = function(ctx, caster, spell)
         conditions.add(ctx, caster, "divine_favor", { source = caster.id, spell = spell.id,
-            ends = { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spell.duration_rounds } })
+            ends = { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + require("rules.spells").rounds_of(ctx, spell) } })
     end,
 }
 

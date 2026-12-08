@@ -342,11 +342,12 @@ end
 
 ---------------------------------------------------------------- movement cost and paths
 
--- The creatures a mover must respect: everyone else who is not dead.
+-- The creatures a mover must respect: everyone else who is not dead. A spell token (Spiritual
+-- Weapon: `info.token`) occupies no space.
 function M.occupants(mover, everyone)
     local list = {}
     for _, other in ipairs(everyone) do
-        if other.id ~= mover.id and not other.conditions.dead then list[#list + 1] = other end
+        if other.id ~= mover.id and not other.conditions.dead and not other.info.token then list[#list + 1] = other end
     end
     return list
 end

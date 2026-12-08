@@ -114,8 +114,30 @@ features.define("bardic_inspiration", {
 })
 
 -- Font of Inspiration (p. 32): the short rest that refills Bardic Inspiration is in its `recharge`
--- (level 5). Expending a spell slot for one use is a request (requests-bard.md).
-features.define("font_of_inspiration", { name = "Font of Inspiration", page = 32 })
+-- (level 5). Expending a spell slot (no action) regains one expended use: action { kind = "feature",
+-- feature = "font_of_inspiration", slot = <level> }.
+features.define("font_of_inspiration", {
+    name = "Font of Inspiration", page = 32,
+    offers = function(view, list)
+        local record = view.res.uses and view.res.uses.bardic_inspiration
+        if not record or record.left >= record.max then return end
+        for level, left in ipairs(view.res.slots or {}) do
+            if left > 0 then
+                list[#list + 1] = { kind = "feature", feature = "font_of_inspiration", slot = level, uses = 0 }
+            end
+        end
+    end,
+    apply = function(me, action)
+        local record = me.res.uses and me.res.uses.bardic_inspiration
+        if not record or record.left >= record.max then return false, "no_expended_use" end
+        local level = action.slot
+        if math.type(level) ~= "integer" or ((me.res.slots or {})[level] or 0) <= 0 then return false, "no_slot" end
+        require("rules.spells").spend_slot(me, level, true)
+        record.left = record.left + 1
+        state.put(me, "res")
+        return true
+    end,
+})
 
 -- Jack of All Trades (p. 32): half the Proficiency Bonus (round down) on a check with a skill the Bard
 -- lacks proficiency in. The check_roll hook gives `proficient`; Initiative names no skill.

@@ -191,3 +191,65 @@ H.test("Charge (Goat Ram): 20 ft straight toward the target replaces the damage;
     t.eq(#H.named(events, "charge"), 0)
     t.eq(H.named(events, "damage")[1].total, 1)
 end)
+
+local monster_actions = require("rules.monster_actions")
+
+-- Resolve `view`'s stat-block action `id` toward the hero, with no economy check.
+local function breathe(id, aim)
+    local view = H.view("m")
+    return monster_actions.resolve(H.ctx(), view, monster_actions.entry_of(view, id), aim, function() end)
+end
+
+H.test("Paralyzing Breath: a second failure Paralyzes, which ends by itself after 1 minute (p. 324)", function()
+    fight("young_silver_dragon", 8)
+    H.constant(1)
+    t.eq(breathe("paralyzing_breath", { toward = { col = 8, row = 5 } }), true)
+    local first = H.view("hero").conditions.incapacitated.instances[1]
+    t.eq(first.repeat_save.ability, "con")
+    t.eq(first.repeat_save.fail[1].condition, "paralyzed")
+    H.activate("hero")
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.incapacitated, nil)
+    local paralyzed = H.view("hero").conditions.paralyzed.instances[1]
+    t.eq(paralyzed.save, { ability = "con", dc = 17, at = "turn_end" }, "it repeats the save each turn")
+    t.eq(paralyzed.ends, { at = "turn_start", of = "m", turn = H.view("m").res.turn_count + 10 }, "after 1 minute")
+    H.constant(20)
+    H.activate("hero")
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.paralyzed, nil, "a success ends it")
+end)
+
+H.test("Paralyzing Breath: a success on the second save ends the effect", function()
+    fight("young_silver_dragon", 8)
+    H.constant(1)
+    breathe("paralyzing_breath", { toward = { col = 8, row = 5 } })
+    H.activate("hero")
+    H.constant(20)
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.incapacitated, nil)
+    t.eq(H.view("hero").conditions.paralyzed, nil)
+end)
+
+H.test("Repulsion Breath: a failed save pushes the target straight away, then Prone (p. 270)", function()
+    fight("adult_bronze_dragon", 9)
+    H.constant(1)
+    t.eq(breathe("repulsion_breath", { toward = { col = 9, row = 5 } }), true)
+    t.ok(H.view("hero").pos.col > 9, "pushed away")
+    t.ok(H.view("hero").conditions.prone)
+end)
+
+H.test("Disrupt Life skips Undead (excludes, Lich p. 304)", function()
+    fight("lich", 6, { { id = "ghoul_friend", col = 4, row = 5 } })
+    H.patch("ghoul_friend", "stats", { creature_type = "undead" })
+    H.constant(1)
+    local ctx = H.ctx()
+    local view = H.view("m")
+    local entry = nil
+    for _, candidate in ipairs(view.stats.legendary.actions) do
+        if candidate.id == "disrupt_life" then entry = candidate end
+    end
+    t.eq(monster_actions.resolve(ctx, view, entry, {}, function() end), true)
+    local hurt = {}
+    for _, event in ipairs(H.named(ctx.events, "damage")) do hurt[#hurt + 1] = event.target end
+    t.eq(hurt, { "hero" })
+end)

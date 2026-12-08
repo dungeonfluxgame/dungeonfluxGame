@@ -24,6 +24,12 @@ local function provokes(mover)
     return not (traits.agile or traits.flyby)
 end
 
+-- A status with `no_opportunity_attacks` (Open Hand's Addle, p. 52) stops the reactor's Opportunity
+-- Attacks only; `no_reactions` stops every reaction.
+local function can_opportunity(reactor)
+    return not conditions.any_instance(reactor, "no_opportunity_attacks")
+end
+
 local function order_of(ctx)
     local turn = state.turn()
     local out = {}
@@ -39,7 +45,7 @@ end
 function M.opportunity_offers(ctx, mover, square)
     local offers = {}
     for _, reactor in ipairs(order_of(ctx)) do
-        if reactor.info.side ~= mover.info.side and can_react(reactor) and provokes(mover)
+        if reactor.info.side ~= mover.info.side and can_react(reactor) and can_opportunity(reactor) and provokes(mover)
             and sight.can_see(ctx, reactor, mover) then
             local now = grid.distance(reactor, mover)
             local after = grid.distance_between(square.col, square.row, grid.width(mover.info.size),
@@ -167,7 +173,8 @@ function M.respond(ctx, reactor, action)
             state.emit(ctx, offer.kind == "readied" and "readied_attack" or "opportunity_attack",
                 { reactor = reactor.id, target = mover.id, attack = attack_id })
             local result, reason = require("rules.attack").weapon_attack(ctx, reactor, mover, entry,
-                { mode = "melee", knockout = action.knockout, mastery = action.mastery, spend = "reaction" })
+                { mode = "melee", knockout = action.knockout, mastery = action.mastery, spend = "reaction",
+                    opportunity = offer.kind == "opportunity" })
             if not result then return false, reason end
             if offer.kind == "readied" then conditions.remove(ctx, reactor, "readied", "used") end
         end

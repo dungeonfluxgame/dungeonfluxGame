@@ -9,7 +9,9 @@ return {
     arcane_sword = { name = "Arcane Sword", level = 7, school = "evocation", page = 110, cast = "action",
         classes = { "bard", "wizard" },
         components = { "v", "s", "m" }, duration = "1_minute", range = 90, concentration = true,
-        duration_rounds = 10 }, -- WAITING L7-2: melee spell attack, 4d12 + mod Force; the sword moves 30 ft
+        duration_rounds = 10, attack = "melee", damage = { { dice = { 4, 12 }, type = "force", add_modifier = true } },
+        token = { cost = "bonus_action", move = 30 }, custom = true },
+        -- The token `arcane_sword` (data/monsters/summons.lua) attacks at the cast and on each command.
     conjure_celestial = { name = "Conjure Celestial", level = 7, school = "conjuration", page = 118, cast = "action",
         classes = { "cleric" },
         components = { "v", "s" }, duration = "10_minutes", range = 90, concentration = true,

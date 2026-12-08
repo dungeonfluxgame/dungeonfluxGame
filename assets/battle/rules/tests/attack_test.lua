@@ -395,3 +395,99 @@ H.test("a save rider skips the creature types and species it names (Ghoul Claw: 
     attack.apply_riders(H.ctx(), H.view("foe"), H.view("hero"), rider, 3, nil, "claw")
     t.ok(H.view("hero").conditions.paralyzed, "a Human is")
 end)
+
+H.test("status riders: Speed, AC, Reactions, Bonus Action and D20 Test penalties last for their duration", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 } })
+    local riders = {
+        { kind = "speed_reduced", feet = 10, ends = "end_of_target_next_turn" },
+        { kind = "ac_penalty", amount = 2, ends = "end_of_target_next_turn" },
+        { kind = "no_bonus_action_or_reaction", ends = "end_of_target_next_turn" },
+        { kind = "d20_penalty", dice = { 1, 6 }, ends = "end_of_target_next_turn" },
+    }
+    local speed, ac = movement.speed(H.view("hero")), attack.armor_class(H.view("hero"))
+    local ctx = H.ctx()
+    attack.apply_riders(ctx, H.view("foe"), H.view("hero"), riders, 3, nil, "test")
+    t.eq(H.named(ctx.events, "rider_not_modelled"), {})
+    t.eq(movement.speed(H.view("hero")), speed - 10)
+    t.eq(attack.armor_class(H.view("hero")), ac - 2)
+    H.activate("hero")
+    t.eq(H.view("hero").res.bonus_action, 0, "no Bonus Action on its turn")
+    t.ok(H.view("hero").conditions.no_bonus_action_or_reaction.instances[1].no_reactions)
+    H.rig({ { 15 }, { 4 } })
+    local result = require("rules.saves").roll(H.ctx(), H.view("hero"), "wis", 10, { reason = "test" })
+    t.eq(result.d20_penalty, 4)
+    t.eq(result.total, 15 + H.view("hero").stats.saves.wis - 4)
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.speed_reduced, nil, "ends at the end of the target's next turn")
+    t.eq(movement.speed(H.view("hero")), speed)
+end)
+
+H.test("disadvantage_next_attack and grant_advantage are spent by the next attack roll", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 } })
+    attack.apply_riders(H.ctx(), H.view("foe"), H.view("hero"),
+        { { kind = "disadvantage_next_attack", ends = "end_of_target_next_turn" } }, 3, nil, "test")
+    t.eq(select(2, reasons("hero", "foe", "melee", 5)), { "disadvantage_next_attack" })
+    H.rig({ { 12, 2 } })
+    t.eq(swing("hero", "foe", "greatsword", "melee", { savage = false, mastery = false }).roll_mode, "disadvantage")
+    t.eq(H.view("hero").conditions.disadvantage_next_attack, nil, "spent")
+    attack.apply_riders(H.ctx(), H.view("hero"), H.view("foe"),
+        { { kind = "grant_advantage", ends = "start_of_source_next_turn" } }, 3, nil, "test")
+    t.eq((reasons("hero", "foe", "melee", 5)), { "grant_advantage" })
+end)
+
+H.test("damage_reduction: the attacker's damage is lowered by the penalty die (Weakening Breath)", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 } })
+    attack.apply_riders(H.ctx(), H.view("foe"), H.view("hero"),
+        { { kind = "damage_reduction", dice = { 1, 6 } } }, 3, nil, "test")
+    H.patch("foe", "stats", { ac = 1 })
+    H.rig({ { 15 }, { 3, 3 }, { 4 } })
+    local result = swing("hero", "foe", "greatsword", "melee", { savage = false, mastery = false })
+    t.eq(H.left(), 0)
+    t.eq(result.damage.total, 3 + 3 + util.modifier(H.view("hero").stats.abilities.str) - 4)
+end)
+
+H.test("push and pull riders move a target that is small enough; exhaustion adds levels", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 } })
+    attack.apply_riders(H.ctx(), H.view("hero"), H.view("foe"), { { kind = "push", feet = 10, max_size = "large" } }, 0, nil, "test")
+    t.eq(H.view("foe").pos.col, 8)
+    attack.apply_riders(H.ctx(), H.view("hero"), H.view("foe"), { { kind = "pull", feet = 10 } }, 0, nil, "test")
+    t.eq(H.view("foe").pos.col, 6)
+    attack.apply_riders(H.ctx(), H.view("hero"), H.view("foe"), { { kind = "push", feet = 10, max_size = "small" } }, 0, nil, "test")
+    t.eq(H.view("foe").pos.col, 6, "a Medium target is too big")
+    attack.apply_riders(H.ctx(), H.view("hero"), H.view("foe"), { { kind = "exhaustion", levels = 2 } }, 0, nil, "test")
+    t.eq(require("rules.conditions").exhaustion(H.view("foe")), 2)
+end)
+
+H.test("a stat block's damage while the attacker is Bloodied (Swarm of Bats Bites, p. 361)", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "bats", kind = "swarm_of_bats", col = 6, row = 5 } })
+    H.patch("hero", "stats", { ac = 1 })
+    H.rig({ { 15 }, { 2, 2 } })
+    t.eq(swing("bats", "hero", "bites", "melee").damage.parts[1].dice, "2d4")
+    H.patch("bats", "health", { hp = H.view("bats").health.max // 2 })
+    H.rig({ { 15 }, { 2 } })
+    t.eq(swing("bats", "hero", "bites", "melee").damage.parts[1].dice, "1d4")
+end)
+
+H.test("a stat-block attack with push_feet pushes on a hit (Fire Giant Hammer Throw, p. 285)", function()
+    start({ { id = "hero", col = 10, row = 5 } }, { { id = "giant", kind = "fire_giant", col = 2, row = 5 } })
+    H.patch("hero", "stats", { ac = 1 })
+    local before = H.view("hero").pos.col
+    H.rig({ { 15 }, { 1, 1, 1 }, { 1 } })
+    local result = swing("giant", "hero", "hammer_throw", "ranged")
+    t.eq(result.hit, true)
+    t.eq(H.view("hero").pos.col, before + 3, "15 ft straight away")
+    t.ok(H.view("hero").conditions.disadvantage_next_attack, "and Disadvantage on its next attack roll")
+end)
+
+H.test("a spell token can't be targeted, occupies no space and is not in an area or the fight", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 } })
+    H.patch("foe", "info", { token = true })
+    local foe = H.view("foe")
+    t.eq(select(2, attack.check(H.ctx(), H.view("hero"), stats.attack(H.view("hero").stats, "greatsword"), foe, "melee")),
+        "not_targetable")
+    t.eq(#require("rules.grid").occupants(H.view("hero"), { foe }), 0)
+    local area = require("rules.area")
+    local template = area.template(H.ctx(), { shape = "sphere", size = 20, origin = { col = 6, row = 5 } })
+    for _, hit in ipairs(area.affected(H.ctx(), template, {})) do t.ok(hit.view.id ~= "foe", "not in the area") end
+    t.eq(require("rules.outcome").in_fight(foe), false)
+end)

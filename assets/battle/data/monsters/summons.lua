@@ -23,11 +23,14 @@
 -- `ac` and `hp` are the values at summon.level, so each entry is the block of a base-level cast.
 -- The PB-free numbers (abilities, saves, senses) are copied as printed.
 --
--- Not here, because the SRD gives them no stat block (they are spell effects, not creatures with Hit
--- Points and turns): Spiritual Weapon's and Arcane Sword's spectral weapons, Faithful Hound (it
--- "can't be harmed"), Conjure Fey's spirit (a melee spell attack from a point), and Arcane Hand (an
--- object with AC 20 and HP equal to the caster's maximum that "doesn't occupy its space" and acts on
--- the caster's Bonus Action).
+--
+-- Spell tokens (`token = {}`, rules/features/HOOKS.md "Spell tokens"): the things a spell places that
+-- the SRD gives no stat block, intangible or a spell's own force (Spiritual Weapon, Arcane Sword, Arcane
+-- Hand, Faithful Hound, Conjure Fey, Conjure Elemental, Mislead). A token has no Hit Points, cannot be
+-- targeted and takes no turn; the caster commands it through the spell's `token = { cost, move }`, and
+-- the attack it makes is the spell's own. Only the size, senses, the Fey and Elemental types and Arcane
+-- Hand's AC, Strength and Dexterity come from the spell text; the rest (and "construct" where the text
+-- names no type) are neutral placeholders no rule reads for a token (stats.monster needs a whole block).
 
 local function abilities(str, dex, con, int, wis, cha)
     return { str = str, dex = dex, con = con, int = int, wis = wis, cha = cha }
@@ -42,6 +45,15 @@ local SPELL_LEVEL = { add_level = true }
 local function scaled(base, fields)
     for key, value in pairs(fields) do base[key] = value end
     return base
+end
+
+-- A spell token's block: the text's own fields over neutral placeholders.
+local function token(fields)
+    local entry = { size = "medium", alignment = "unaligned", ac = 10, speed = 0, initiative = 0,
+        abilities = abilities(10, 10, 10, 10, 10, 10), saves = abilities(0, 0, 0, 0, 0, 0), senses = {},
+        cr = "0", xp = 0, attacks = {}, token = {} }
+    for key, value in pairs(fields) do entry[key] = value end
+    return entry
 end
 
 -- Otherworldly Slam: 1d8 + the spell's level, Radiant (Celestial), Psychic (Fey) or Necrotic (Fiend).
@@ -157,4 +169,29 @@ return {
               half = true },
         },
     },
+
+    -- Spell tokens. Spiritual Weapon (p. 165): "a floating, spectral force that resembles a weapon".
+    spiritual_weapon = token({ name = "Spiritual Weapon", page = 165, creature_type = "construct",
+        summon = { spell = "spiritual_weapon", level = 2 } }),
+    -- Arcane Sword (p. 110): "a spectral sword that hovers within range".
+    arcane_sword = token({ name = "Arcane Sword", page = 110, creature_type = "construct",
+        summon = { spell = "arcane_sword", level = 7 } }),
+    -- Arcane Hand (p. 110): "a Large hand", an object with AC 20, Strength 26 and Dexterity 10 that
+    -- "doesn't occupy its space". Disclosed: the SRD hand has Hit Points equal to the caster's maximum
+    -- and can be attacked; as a token it cannot.
+    arcane_hand = token({ name = "Arcane Hand", page = 110, size = "large", creature_type = "construct", ac = 20,
+        abilities = abilities(26, 10, 10, 10, 10, 10), saves = abilities(8, 0, 0, 0, 0, 0),
+        summon = { spell = "arcane_hand", level = 5 } }),
+    -- Faithful Hound (p. 129): "a phantom watchdog", "intangible and invulnerable", Truesight 30 ft.
+    phantom_hound = token({ name = "Phantom Hound", page = 129, creature_type = "construct",
+        senses = { truesight = 30 }, summon = { spell = "faithful_hound", level = 4 } }),
+    -- Conjure Fey (p. 118): "a Medium spirit from the Feywild" that "looks like a Fey creature".
+    fey_spirit = token({ name = "Fey Spirit", page = 118, creature_type = "fey",
+        summon = { spell = "conjure_fey", level = 6 } }),
+    -- Conjure Elemental (p. 118): "a Large, intangible spirit from the Elemental Planes".
+    elemental_spirit = token({ name = "Elemental Spirit", page = 118, size = "large", creature_type = "elemental",
+        summon = { spell = "conjure_elemental", level = 5 } }),
+    -- Mislead (p. 150): "an illusory double of you", "intangible and invulnerable".
+    illusory_double = token({ name = "Illusory Double", page = 150, creature_type = "construct",
+        summon = { spell = "mislead", level = 5 } }),
 }

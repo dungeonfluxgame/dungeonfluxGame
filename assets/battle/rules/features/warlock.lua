@@ -14,11 +14,9 @@
 --   for saves).
 -- - Hurl Through Hell (p. 76) is used on the first hit each turn while it has a use; with none left,
 --   one Pact Magic slot restores it, as the feature says. The target is taken off the grid with
---   banish.send and comes back when the Warlock's next turn starts (the core's turn_start end; SRD says
---   the end of that turn, a core gap the requests file names). It is Incapacitated until the end of the
---   Warlock's next turn.
--- - Repelling Blast (p. 74) pushes on the hit of its beam, after the damage: attack_hit's after_damage
---   (spell_damage and spell_resolved carry no target or hit per beam, see requests-warlock.md).
+--   banish.send and comes back at the end of the Warlock's next turn (ends_at). It is Incapacitated
+--   until the end of the Warlock's next turn.
+-- - Repelling Blast (p. 74) pushes on the hit of each beam, after the damage: the spell_hit hook.
 -- - Pact of the Blade (p. 74): the bond covers the melee weapon the Warlock attacks with; Charisma
 --   replaces Strength or Dexterity only when it gives the higher modifier, and the damage type is
 --   the one the attack chose (`options.pact_damage`, one of the Pact Weapon types) or the weapon's.
@@ -108,16 +106,14 @@ features.define("eldritch_spear", {
 
 -- Repelling Blast (p. 74): on a hit with the chosen cantrip against a Large or smaller target, push
 -- it up to 10 feet straight away after the damage (the core's push: a drop is the core's fall).
--- It stays on attack_hit: the beam's target and hit are only known there (requests-warlock.md).
+-- It runs on spell_hit: once for each beam that hits, with the beam's target.
 features.define("repelling_blast", {
     name = "Repelling Blast", page = 74,
-    attack_hit = function(ctx, me, params, rules_ctx)
-        if ctx.attacker.id ~= me.id or not ctx.hit or ctx.spell ~= cantrip_of(params) then return end
+    spell_hit = function(ctx, me, params, rules_ctx)
+        if ctx.caster.id ~= me.id or ctx.spell ~= cantrip_of(params) then return end
         local target = ctx.target
         if (util.SIZE_RANK[target.info.size] or 2) > util.SIZE_RANK.large then return end
-        ctx.after_damage[#ctx.after_damage + 1] = function()
-            if not target.conditions.dead then movement.push(rules_ctx, me, target, warlock.repelling_blast_ft) end
-        end
+        if not target.conditions.dead then movement.push(rules_ctx, me, target, warlock.repelling_blast_ft) end
     end,
 })
 
@@ -324,8 +320,9 @@ features.define("hurl_through_hell", {
                     { cause = "feature" })
             end
             if target.conditions.dead then return end
-            -- Off the grid until the Warlock's next turn starts (banish.send's rounds; see the header).
-            banish.send(rules_ctx, target, { spell = "hurl_through_hell", source = me.id, rounds = 1 })
+            -- Off the grid until the end of the Warlock's next turn.
+            banish.send(rules_ctx, target, { spell = "hurl_through_hell", source = me.id,
+                ends_at = "end_of_source_next_turn" })
             conditions.add(rules_ctx, target, "incapacitated",
                 { source = me.id, ends = conditions.next_turn(me, "turn_end") })
             state.emit(rules_ctx, "hurl_through_hell", { who = me.id, target = target.id, dc = dc,

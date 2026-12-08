@@ -122,9 +122,10 @@ function M.add(ctx, view, name, opts)
     if name == "unconscious" and not view.conditions.prone then
         M.add(ctx, view, "prone", { source = opts.source })
     end
-    if fresh and data.conditions[name] and (name == "incapacitated"
+    if data.conditions[name] and (name == "incapacitated"
         or util.contains(data.conditions[name].implies, "incapacitated")) then
-        require("rules.concentration").stop(ctx, view, "incapacitated")
+        if fresh then require("rules.concentration").stop(ctx, view, "incapacitated") end
+        M.source_ended(ctx, view.id, "incapacitated")
     end
     if name == "exhaustion" and entry.level >= data.conditions.exhaustion.dies_at then
         require("rules.damage").die(ctx, view, "exhaustion")
@@ -183,6 +184,18 @@ function M.expire(ctx, at, of, turn)
             M.remove(ctx, view, name, "expired", function(instance)
                 local ends = instance.ends
                 return ends ~= nil and ends.at == at and ends.of == of and ends.turn <= turn
+            end)
+        end
+    end
+end
+
+--- Remove every instance whose source is `source_id` and whose `ends_on_source` lists `why`
+--- ("incapacitated" or "dead": Turn Undead p. 37 ends when the Cleric is Incapacitated or dies).
+function M.source_ended(ctx, source_id, why)
+    for _, view in ipairs(state.all(ctx)) do
+        for _, name in ipairs(M.present(view)) do
+            M.remove(ctx, view, name, "source_" .. why, function(instance)
+                return instance.source == source_id and util.contains(instance.ends_on_source or {}, why)
             end)
         end
     end

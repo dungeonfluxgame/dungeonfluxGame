@@ -22,6 +22,8 @@ function M.check(ctx, attacker, entry, target, mode, at)
     if conditions.incapacitated(attacker) then return false, "incapacitated" end
     if target.id == attacker.id or not hostile(attacker, target) then return false, "invalid_target" end
     if target.conditions.dead then return false, "target_dead" end
+    -- A spell token (Spiritual Weapon, Arcane Sword) can't be targeted.
+    if target.info.token then return false, "not_targetable" end
     if conditions.from(attacker, "charmed", target.id) then return false, "charmed" end
     local attached = M.attachment(attacker)
     if attached and attached.attack == entry.id then return false, "attached" end
@@ -252,7 +254,8 @@ function M.roll(ctx, attacker, target, spec, info)
         bane = dice.faces(attacker, "bane", penalty[1], penalty[2])[1]
     end
     local exhaustion = 2 * conditions.exhaustion(attacker)
-    local total = roll.kept + spec.to_hit + before.bonus + bless - bane - exhaustion
+    local d20_penalty = require("rules.saves").d20_penalty(attacker)
+    local total = roll.kept + spec.to_hit + before.bonus + bless - bane - exhaustion - d20_penalty
     -- Sanctuary (p. 159) ends when the warded creature makes an attack roll.
     require("rules.spells").end_sanctuary(ctx, attacker, "attacked")
     local ac = M.armor_class(target, info.cover)
@@ -275,18 +278,26 @@ function M.roll(ctx, attacker, target, spec, info)
         end
         critical = auto_critical
     end
-    -- Hook attack_hit: extra damage dice, a miss made a hit, a changed Critical Hit.
+    -- Hook attack_hit: extra damage dice, a miss made a hit, a changed Critical Hit or total.
+    local before_hit = hit
     local after = features.run("attack_hit", ctx, { attacker = attacker, target = target, mode = spec.mode,
         spell = spec.spell, entry = spec.entry, options = spec.options, total = total, ac = ac, natural = roll.kept,
         roll_mode = roll.mode, advantage = advantage, disadvantage = disadvantage, hit = hit, critical = critical,
         extra_damage = {}, after_damage = {} }, { attacker, target }, { attacker, target })
     hit = after.hit
+    -- A feature that changed the total (Boon of Fate's 2d4) without deciding the hit itself: the
+    -- hit follows the new total (a natural 1 still misses, a Critical Hit still hits).
+    if after.total ~= total and after.hit == (before_hit) then
+        total = after.total
+        hit = roll.kept ~= 1 and (roll.kept >= crit_range or total >= ac)
+    end
     critical = hit and after.critical
     local result = {
         attacker = attacker.id, target = target.id, attack = spec.attack, name = spec.name, mode = spec.mode,
         spell = spec.spell, distance = info.distance, cover = info.cover, ac = ac,
         faces = roll.faces, kept = roll.kept, roll_mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
-        bonus = spec.to_hit, bless = bless, bane = bane, exhaustion_penalty = exhaustion, total = total,
+        bonus = spec.to_hit, bless = bless, bane = bane, exhaustion_penalty = exhaustion,
+        d20_penalty = d20_penalty > 0 and d20_penalty or nil, total = total,
         hit = hit, critical = critical, auto_critical = auto_critical, shield = shielded,
         natural = roll.kept == 20 and "twenty" or (roll.kept == 1 and "one" or nil),
         bonus_features = before.bonus, crit_range = crit_range, notes = before.notes,
@@ -302,8 +313,8 @@ function M.after_damage(hooked)
 end
 
 -- Push a creature up to `feet` straight away from `from` (rules/movement.lua).
-function M.push(ctx, from, target, feet)
-    return require("rules.movement").push(ctx, from, target, feet)
+function M.push(ctx, from, target, feet, pull)
+    return require("rules.movement").push(ctx, from, target, feet, pull)
 end
 
 local function weapon_parts(attacker, entry, opts, roll_mode, target)
@@ -311,6 +322,8 @@ local function weapon_parts(attacker, entry, opts, roll_mode, target)
     if opts.mode == "ranged" and entry.thrown_damage then source = entry.thrown_damage end
     -- A stat block's damage against a Bloodied target (half its Hit Points or fewer: Blood Hawk).
     if entry.bloodied_damage and target and target.health.hp <= target.health.max // 2 then source = entry.bloodied_damage end
+    -- A stat block's damage while the attacker itself is Bloodied (Swarm of Bats: `bloodied = { damage }`).
+    if entry.bloodied and attacker.health.hp <= attacker.health.max // 2 then source = entry.bloodied.damage end
     local parts = {}
     for index, part in ipairs(source) do
         if part.requires == nil or (part.requires == "advantage" and roll_mode == "advantage") then
@@ -388,7 +401,10 @@ local function rider_duration(attacker, target, rider, save)
     elseif ends == "start_of_target_next_turn" then out.ends = conditions.next_turn(target, "turn_start")
     elseif ends == "end_of_source_next_turn" then out.ends = conditions.next_turn(attacker, "turn_end")
     elseif ends == "start_of_source_next_turn" then out.ends = conditions.next_turn(attacker, "turn_start")
-    elseif ends == "repeat_save" and save then out.save = { ability = save.ability, dc = save.dc, at = "turn_end" }
+    elseif ends == "repeat_save" and save then
+        out.save = { ability = save.ability, dc = save.dc, at = "turn_end" }
+        -- "After 1 minute, it succeeds automatically" (monster_actions `auto_success_after`).
+        out.ends = rider.stop
     end
     local rounds = rider.rounds or (rider.minutes and rider.minutes * 10)
     if rounds then
@@ -423,6 +439,7 @@ local STATUS_RIDERS = {
     damage_reduction = function(rider) return { damage_penalty = rider.dice } end,
     disadvantage_next_attack = function() return { attacks_made = "disadvantage", once = true } end,
     grant_advantage = function() return { attacks_against = "advantage", once = true } end,
+    d20_penalty = function(rider) return { d20_penalty = rider.dice } end,
 }
 
 -- Apply an attack's riders to the target it hit (or that failed its save). Rider kinds:
@@ -606,6 +623,8 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
         })
         result.damage = event
         M.after_damage(hooked)
+        -- A stat-block attack that pushes on a hit (Fire Giant Hammer Throw).
+        if entry.push_feet and not target.conditions.dead then M.push(ctx, attacker, target, entry.push_feet) end
         M.apply_riders(ctx, attacker, target, entry.riders, event.total, nil, entry.id, nil, result.roll_mode)
         if charge then M.apply_riders(ctx, attacker, target, charge.riders, event.total, nil, entry.id, nil, result.roll_mode) end
         mastery_on_hit(ctx, attacker, target, entry, opts, event.total)

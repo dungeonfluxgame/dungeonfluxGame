@@ -173,7 +173,7 @@ M.blindness_deafness = {
                     spell = spell.id })
             if not result.success then
                 conditions.add(ctx, target, plan.choice, { source = caster.id, spell = spell.id,
-                    ends = require("rules.spells").duration_ends(caster, spell.duration_rounds), save = { ability = "con", dc = dc,
+                    ends = require("rules.spells").duration_ends(caster, require("rules.spells").rounds_of(ctx, spell)), save = { ability = "con", dc = dc,
                             at = "turn_end" } })
             end
         end
@@ -291,7 +291,7 @@ M.flaming_sphere = {
         local spells = require("rules.spells")
         -- zones.create reads the area and the duration from the spell it is given: the sphere's
         -- reach for its turn-end check (5 ft from the sphere), with the data's concentration and duration.
-        local reach = { id = spell.id, concentration = spell.concentration, duration_rounds = spell.duration_rounds,
+        local reach = { id = spell.id, concentration = spell.concentration, duration_rounds = require("rules.spells").rounds_of(ctx, spell),
             area = { shape = "sphere", size = 5, origin = "point" } }
         plan.area = area.template(ctx, { shape = "sphere", size = 5, origin = plan.point })
         require("rules.zones").create(ctx, caster, reach, slot, plan, {
@@ -306,7 +306,7 @@ M.barkskin = {
     resolve = function(ctx, caster, spell, _, plan)
         for _, target in ipairs(plan.targets) do
             conditions.add(ctx, target, "barkskin", { source = caster.id, spell = spell.id, ac_floor = spell.ac_floor,
-                ends = require("rules.spells").duration_ends(caster, spell.duration_rounds) })
+                ends = require("rules.spells").duration_ends(caster, require("rules.spells").rounds_of(ctx, spell)) })
         end
     end,
 }

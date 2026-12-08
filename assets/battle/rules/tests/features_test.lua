@@ -745,3 +745,120 @@ H.test("damage_dice: a feature changes a weapon's dice before they are rolled", 
     t.eq(result.damage.parts[1].dice, "1d10")
     t.eq(result.damage.parts[1].faces, { 7 })
 end)
+
+H.test("rests: short refills, short_one regains one, a long_rests wait holds a use for that many Long Rests", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 12, row = 5 } })
+    local view = H.view("hero")
+    view.res.uses = { a = { left = 0, max = 2, recharge = "short" }, b = { left = 0, max = 2, recharge = "short_one" },
+        c = { left = 0, max = 1, recharge = "long", long_rests = 2 } }
+    state.put(view, "res")
+    features.rest(H.view("hero"), "short")
+    t.eq({ features.left(H.view("hero"), "a"), features.left(H.view("hero"), "b"), features.left(H.view("hero"), "c") }, { 2, 1, 0 })
+    features.rest(H.view("hero"), "long")
+    t.eq({ features.left(H.view("hero"), "b"), features.left(H.view("hero"), "c") }, { 2, 0 }, "first of two Long Rests")
+    features.rest(H.view("hero"), "long")
+    t.eq(features.left(H.view("hero"), "c"), 0, "the wait is over")
+    features.rest(H.view("hero"), "long")
+    t.eq(features.left(H.view("hero"), "c"), 1)
+end)
+
+H.test("ends_on_source: the condition ends when its source is Incapacitated or dies (Turn Undead p. 37)", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 12, row = 5 } })
+    conditions.add(H.ctx(), H.view("foe"), "frightened", { source = "hero", ends_on_source = { "incapacitated", "dead" } })
+    conditions.add(H.ctx(), H.view("foe"), "poisoned", { source = "hero" })
+    conditions.add(H.ctx(), H.view("hero"), "stunned", { source = "foe" })
+    t.eq(H.view("foe").conditions.frightened, nil, "the source is Incapacitated")
+    t.ok(H.view("foe").conditions.poisoned, "an instance without ends_on_source stays")
+    conditions.add(H.ctx(), H.view("foe"), "frightened", { source = "hero", ends_on_source = { "dead" } })
+    damage.die(H.ctx(), H.view("hero"), "test")
+    t.eq(H.view("foe").conditions.frightened, nil, "the source died")
+end)
+
+features.define("test_reroll_save", {
+    save_result = function(ctx, me)
+        if ctx.saver.id ~= me.id or ctx.success then return end
+        ctx.natural, ctx.total = 18, ctx.total + 17
+    end,
+})
+
+H.test("save_result: a changed d20 and total reach the saving_throw event and decide the success", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 12, row = 5 } })
+    H.feature("hero", "test_reroll_save")
+    H.rig({ { 1 } })
+    local result = saves.roll(H.ctx(), H.view("hero"), "wis", 15, { reason = "test" })
+    t.eq(result.kept, 18)
+    t.eq(result.success, true)
+    t.eq(result.rerolled_from.kept, 1)
+    t.eq(result.damage_multiplier, 0)
+end)
+
+features.define("test_keep_focus", {
+    concentration = function(ctx, me)
+        if ctx.caster.id == me.id and ctx.spell == "hunters_mark" then ctx.keep = true end
+    end,
+})
+
+H.test("concentration hook: a feature keeps Concentration with no save", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 12, row = 5 } })
+    H.feature("hero", "test_keep_focus")
+    H.give("hero", "concentrating", { source = "hero", spell = "hunters_mark", concentration = "hero" })
+    local ctx = H.ctx()
+    damage.apply(ctx, H.view("hero"), { { type = "bludgeoning", total = 30, faces = {} } }, { source = "foe" })
+    t.ok(H.view("hero").conditions.concentrating)
+    t.eq(#H.named(ctx.events, "concentration_kept"), 1)
+    t.eq(#H.named(ctx.events, "saving_throw"), 0)
+end)
+
+features.define("test_swap", {
+    initiative_order = function(ctx, me)
+        local first = ctx.order[1]
+        if first == me.id then return end
+        for index, id in ipairs(ctx.order) do
+            if id == me.id then ctx.order[1], ctx.order[index] = me.id, first end
+        end
+        ctx.notes[#ctx.notes + 1] = "test_swap"
+    end,
+})
+
+H.test("initiative_order: a feature changes the order right after it is set", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 12, row = 5 } })
+    H.feature("hero", "test_swap")
+    H.patch("hero", "stats", { initiative = -5 })
+    local ctx = H.ctx()
+    H.constant(10)
+    local order = require("rules.initiative").roll(ctx, state.all(ctx), {})
+    t.eq(order[1], "hero")
+    t.eq(H.named(ctx.events, "initiative_order")[1].notes, { "test_swap" })
+end)
+
+features.define("test_fate", {
+    attack_hit = function(ctx, me)
+        if ctx.attacker.id == me.id and not ctx.hit then ctx.total = ctx.total + 8 end
+    end,
+})
+
+H.test("attack_hit: a changed total decides the hit", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.feature("hero", "test_fate")
+    H.patch("foe", "stats", { ac = 20 })
+    H.rig({ { 10 }, { 3, 3 } })
+    local result = swing("hero", "foe")
+    t.eq(result.total, 10 + stats.attack(H.view("hero").stats, "greatsword").to_hit + 8)
+    t.eq(result.hit, result.total >= 20)
+end)
+
+H.test("no_opportunity_attacks: the status stops Opportunity Attacks only (Addle p. 52)", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    local reactions = require("rules.reactions")
+    t.eq(#reactions.opportunity_offers(H.ctx(), H.view("hero"), { col = 3, row = 5 }), 1)
+    H.give("foe", "addled", { source = "hero", no_opportunity_attacks = true })
+    t.eq(#reactions.opportunity_offers(H.ctx(), H.view("hero"), { col = 3, row = 5 }), 0)
+end)
+
+H.test("grapple with free = true spends no attack (Punch and Grab p. 87)", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 } })
+    H.rig({ { 1 } })
+    t.ok(require("rules.actions").grapple(H.ctx(), H.view("hero"), { target = "foe" }, { free = true }))
+    t.ok(H.view("foe").conditions.grappled)
+    t.eq(H.view("hero").res.action, 1)
+end)

@@ -8,7 +8,7 @@
 -- each owner's features sorted by id; then the auras that reach the subjects.
 --
 -- Limited uses live in Resources.uses[id] = { left, max, recharge }, recharge one of "short",
--- "long", "dawn" (not in a fight), "turn" (back to max at the start of the owner's turn) or a
+-- "short_one" (one use back on a Short Rest, all on a Long Rest: Channel Divinity), "long", "dawn" (not in a fight), "turn" (back to max at the start of the owner's turn) or a
 -- stat block's Recharge X-6 (SRD p. 254): "recharge_4_6", "recharge_5_6", "recharge_6" (a d6 at the
 -- start of the owner's turn; X or higher restores it).
 --
@@ -20,7 +20,8 @@ local M = {}
 M.HOOKS = { "offers", "apply", "attack_roll", "attack_hit", "damage_roll", "damage_taken", "save_roll",
     "save_result", "check_roll", "turn_start", "turn_end", "round_start", "reaction_offers", "reduced_to_zero",
     "speed", "aura", "cast_options", "spell_damage", "spell_resolved", "check_result", "death_save",
-    "condition_immunity", "action_done", "damage_dice" }
+    "condition_immunity", "action_done", "damage_dice", "heal_roll", "concentration",
+    "initiative_order", "slot_spend", "spell_hit" }
 -- Fields of a definition that are not hooks: `name`, `page` (SRD page), `uses(stats, params)` (the
 -- starting { max, recharge } of its limited uses, or nil) and `build(stats, params)` (changes the
 -- Stats when a combatant is built: Extra Attack's attacks per action, an AC formula) and
@@ -33,7 +34,7 @@ M.MODULES = { "barbarian", "bard", "cleric", "druid", "fighter", "monk", "paladi
 
 -- The lowest d6 face that restores a Recharge use.
 M.RECHARGE_FACE = { recharge_4_6 = 4, recharge_5_6 = 5, recharge_6 = 6 }
-M.RECHARGES = { short = true, long = true, dawn = true, turn = true, recharge_4_6 = true, recharge_5_6 = true,
+M.RECHARGES = { short = true, short_one = true, long = true, dawn = true, turn = true, recharge_4_6 = true, recharge_5_6 = true,
     recharge_6 = true }
 
 local allowed = {}
@@ -304,6 +305,25 @@ function M.spend(view, id, count)
     record.left = record.left - count
     require("rules.state").put(view, "res")
     return true
+end
+
+--- Finish a rest out of the fight (`kind` "short" or "long", SRD p. 186): "short" uses refill and
+--- "short_one" uses regain one; a Long Rest refills those, "long", "dawn", "turn" and Recharge X-6
+--- uses. A record with `long_rests = n` (set by its feature: Greater Divine Intervention's 2d4) stays
+--- spent until n more Long Rests have finished.
+function M.rest(view, kind)
+    for _, record in pairs(view.res.uses or {}) do
+        if kind == "long" and record.long_rests then
+            record.long_rests = record.long_rests > 1 and record.long_rests - 1 or nil
+        elseif kind == "long" then
+            record.left = record.max
+        elseif record.recharge == "short" then
+            record.left = record.max
+        elseif record.recharge == "short_one" then
+            record.left = math.min(record.max, record.left + 1)
+        end
+    end
+    require("rules.state").put(view, "res")
 end
 
 --- Recharge at the start of `view`'s turn: "turn" uses refill; a Recharge X-6 use rolls a d6.

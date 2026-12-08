@@ -166,7 +166,7 @@ M.polymorph = {
         local result = spells.spell_save(ctx, caster, target, spell.id, "wis", {})
         if result.success then return end
         require("rules.forms").assume(ctx, target, plan.form, { spell = spell.id, source = caster.id,
-            concentration = caster.id, rounds = spell.duration_rounds })
+            concentration = caster.id, rounds = require("rules.spells").rounds_of(ctx, spell) })
     end,
 }
 

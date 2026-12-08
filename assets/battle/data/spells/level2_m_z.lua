@@ -81,7 +81,7 @@ return {
     spiritual_weapon = { name = "Spiritual Weapon", level = 2, school = "evocation", page = 165, cast = "bonus_action",
         classes = { "cleric" },
         components = { "v", "s" }, duration = "1_minute", range = 60, concentration = true, duration_rounds = 10,
-        attack = "melee", summon = "spiritual_weapon",
+        attack = "melee", summon = "spiritual_weapon", token = { cost = "bonus_action", move = 20 },
         summon_move = 20, damage = { { dice = { 1, 8 }, type = "force", add_modifier = true } }, upcast = { dice = 1 } },
     suggestion = { name = "Suggestion", level = 2, school = "enchantment", page = 166, cast = "action",
         classes = { "bard", "sorcerer", "warlock", "wizard" },

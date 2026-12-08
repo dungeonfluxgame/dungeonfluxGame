@@ -345,12 +345,12 @@ H.test("hurl_through_hell_on_a_hit_deals_8d10_psychic_and_incapacitates", functi
     t.eq(H.view("hero").res.uses.hurl_through_hell.left, 0)
 end)
 
-H.test("hurl_through_hell_returns_the_target_when_the_warlocks_next_turn_starts", function()
+H.test("hurl_through_hell_returns_the_target_at_the_end_of_the_warlocks_next_turn", function()
     start({ level = 14, features = { "hurl_through_hell" } })
     H.rig({ { 15 }, { 4 }, { 1 }, { 5, 5, 5, 5, 5, 5, 5, 5 } })
     swing()
     t.ok(require("rules.banish").away(H.view("ogre")))
-    -- The Ogre's turns pass while it is away; the next turn of the Warlock brings it back to its square.
+    -- The Ogre's turns pass while it is away; it is still away through the Warlock's next turn.
     local state = require("rules.state")
     rules.end_turn("hero")
     for _ = 1, 4 do
@@ -358,9 +358,10 @@ H.test("hurl_through_hell_returns_the_target_when_the_warlocks_next_turn_starts"
         rules.end_turn(state.turn().active)
     end
     t.eq(state.turn().active, "hero")
+    t.eq(require("rules.banish").away(H.view("ogre")), true)
+    rules.end_turn("hero")
     t.eq(require("rules.banish").away(H.view("ogre")), false)
     t.eq(H.view("ogre").pos, { col = 1, row = 0 })
-    t.ok(conditions.has(H.view("ogre"), "incapacitated"), "still Incapacitated until the end of that turn")
 end)
 
 H.test("hurl_through_hell_needs_a_use_or_a_pact_slot", function()

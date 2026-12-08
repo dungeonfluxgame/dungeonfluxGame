@@ -66,7 +66,7 @@ M.searing_smite = {
         spells.deal(ctx, caster, target, spell.id, parts, { slot = slot })
         if target.conditions.dead then return end
         conditions.add(ctx, target, "searing_smite", { source = caster.id, spell = spell.id, parts = parts,
-            ends = spells.duration_ends(caster, spell.duration_rounds) })
+            ends = spells.duration_ends(caster, require("rules.spells").rounds_of(ctx, spell)) })
     end,
 }
 
@@ -87,7 +87,7 @@ M.mage_armor = {
         local spells = require("rules.spells")
         conditions.add(ctx, plan.targets[1], "mage_armor", { source = caster.id, spell = spell.id,
             base_ac = { base = 13, ability = "dex", unarmored = true },
-            ends = spells.duration_ends(caster, spell.duration_rounds) })
+            ends = spells.duration_ends(caster, require("rules.spells").rounds_of(ctx, spell)) })
     end,
 }
 

@@ -30,7 +30,9 @@
 -- code: rules/features/monsters.lua; tests: rules/tests/monsters/cr_<band>_test.lua). This module
 -- merges them into one table by id. data/monsters/summons.lua holds the stat blocks printed inside
 -- spells (Animate Objects, Find Steed, Giant Insect, Summon Dragon): no Challenge Rating, a `summon`
--- block with the slot-level scaling (fields in that file's header; tests rules/tests/monsters/summons_test.lua).
+-- block with the slot-level scaling (fields in that file's header; tests rules/tests/monsters/summons_test.lua),
+-- and the spell tokens (`token = {}`: Spiritual Weapon, Arcane Sword and Hand, Faithful Hound, Conjure Fey's
+-- and Conjure Elemental's spirits, Mislead's double).
 
 local BANDS = { cr_0 = { "0" }, cr_1_8 = { "1/8" }, cr_1_4 = { "1/4" }, cr_1_2 = { "1/2" }, cr_1 = { "1" },
     cr_2 = { "2" }, cr_3_4 = { "3", "4" }, cr_5_8 = { "5", "6", "7", "8" }, cr_9_plus = "rest", summons = "summon" }

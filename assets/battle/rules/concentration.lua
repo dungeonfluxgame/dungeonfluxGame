@@ -27,8 +27,18 @@ function M.stop(ctx, caster, reason)
 end
 
 -- After damage: CON save, DC 10 or half the damage (round down), whichever is higher, up to 30.
+-- Hook concentration (rules/features/HOOKS.md): before the save a feature may set `keep = true`
+-- (Relentless Hunter: damage can't break Concentration on Hunter's Mark); there is no save then.
 function M.damaged(ctx, caster, damage)
     local dc = math.min(M.MAX_DC, math.max(10, damage // 2))
+    local entry = caster.conditions.concentrating
+    local spell = entry and entry.instances and entry.instances[1] and entry.instances[1].spell
+    local hooked = require("rules.features").run("concentration", ctx, { caster = caster, spell = spell,
+        damage = damage, dc = dc, keep = false }, { caster }, { caster })
+    if hooked.keep then
+        state.emit(ctx, "concentration_kept", { who = caster.id, spell = spell, damage = damage, dc = dc })
+        return { who = caster.id, success = true, kept = true, dc = dc }
+    end
     local saves = require("rules.saves")
     -- A status with `concentration_disadvantage` (a monster rider) gives the save Disadvantage.
     local result = saves.roll(ctx, caster, "con", dc, { reason = "concentration", damage = damage,

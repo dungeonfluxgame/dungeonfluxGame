@@ -40,7 +40,7 @@ M.protection_from_poison = {
             conditions.add(ctx, target, spell.effect, { source = caster.id, spell = spell.id,
                 resistance = { "poison" },
                 ends = { at = "turn_start", of = caster.id,
-                    turn = (caster.res.turn_count or 0) + spell.duration_rounds } })
+                    turn = (caster.res.turn_count or 0) + require("rules.spells").rounds_of(ctx, spell) } })
         end
     end,
 }
@@ -53,7 +53,7 @@ M.magic_weapon = {
             conditions.add(ctx, target, spell.effect, { source = caster.id, spell = spell.id,
                 bonus = magic_weapon_bonus(slot),
                 ends = { at = "turn_start", of = caster.id,
-                    turn = (caster.res.turn_count or 0) + spell.duration_rounds } })
+                    turn = (caster.res.turn_count or 0) + require("rules.spells").rounds_of(ctx, spell) } })
         end
     end,
 }
@@ -64,7 +64,7 @@ M.mirror_image = {
     resolve = function(ctx, caster, spell)
         conditions.add(ctx, caster, spell.effect, { source = caster.id, spell = spell.id,
             duplicates = DUPLICATES,
-            ends = { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spell.duration_rounds } })
+            ends = { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + require("rules.spells").rounds_of(ctx, spell) } })
     end,
 }
 

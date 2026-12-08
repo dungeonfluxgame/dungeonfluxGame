@@ -170,13 +170,20 @@ function M.create(ctx, caster, spec)
             combatant_stats.proficiency = caster.stats.proficiency
         end
         if overrides.ac then combatant_stats.ac, combatant_stats.base_ac = overrides.ac, overrides.ac end
+        -- A token with `targetable` (Arcane Hand: an object with AC and Hit Points) is attacked and
+        -- destroyed at 0; its `hp` is a number or "caster_max" (the summoner's Hit Point maximum).
         local hp = overrides.hp or source.hp or 1
+        if source.token and source.token.targetable then
+            hp = source.token.hp == "caster_max" and caster.health.max or source.token.hp or hp
+            if source.token.ac then combatant_stats.ac, combatant_stats.base_ac = source.token.ac, source.token.ac end
+        end
         local id = next_id(ctx, caster, spec.kind)
         local start = stats.starting_resources(combatant_stats, nil, nil, source)
         local entity = ecs.spawn()
         ecs.set(entity, "Combatant", { id = id, name = overrides.name or combatant_stats.name or id,
             side = caster.info.side, kind = spec.kind, level = nil, size = combatant_stats.size, player = false,
-            summoner = caster.id, spell = spec.spell, token = source.token and true or nil })
+            summoner = caster.id, spell = spec.spell, token = source.token and true or nil,
+            targetable = source.token and source.token.targetable or nil })
         ecs.set(entity, "Position", { col = col, row = row })
         ecs.set(entity, "Health", { hp = hp, max = hp, temp = 0 })
         ecs.set(entity, "Stats", combatant_stats)

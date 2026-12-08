@@ -19,13 +19,14 @@ H.test("summons: every block is in data/monsters, marked `summon`, and names a s
         t.ok(spell ~= nil, id .. ": spell " .. tostring(block.summon.spell))
         t.eq(spell.level, block.summon.level, id .. ": the spell's level")
         t.eq({ block.cr, block.xp }, { "0", 0 }, id .. ": CR None, XP 0")
-        t.eq(block.summon.proficiency, "summoner", id)
+        if not block.token then t.eq(block.summon.proficiency, "summoner", id) end
     end
-    t.eq(count, 4)
+    t.eq(count, 11, "4 stat blocks and 7 spell tokens")
 end)
 
 H.test("summons: each block loads as Stats, with spell-attack Bonuses and spell save DCs", function()
     for id, block in pairs(summons) do
+        if block.token then goto continue end
         local built = stats.monster(id)
         t.eq(built.ref, id)
         local all = { block.attacks }
@@ -39,7 +40,35 @@ H.test("summons: each block loads as Stats, with spell-attack Bonuses and spell 
             end
         end
         for _, action in ipairs(block.actions or {}) do t.eq(action.save.dc, "spell_dc", id .. " " .. action.id) end
+        ::continue::
     end
+end)
+
+-- Spell tokens (HOOKS.md "Spell tokens"): no Hit Points; the spell says how the caster commands it.
+local TOKENS = {
+    spiritual_weapon = { cost = "bonus_action", move = 20 },  -- p. 165: a Bonus Action, up to 20 feet
+    arcane_sword = { cost = "bonus_action", move = 30 },      -- p. 110: a Bonus Action, up to 30 feet
+    arcane_hand = { cost = "bonus_action", move = 60 },       -- p. 110: a Bonus Action, up to 60 feet
+    faithful_hound = { cost = "action", move = 30 },          -- p. 129: a Magic action, up to 30 feet
+    conjure_fey = { cost = "bonus_action", move = 30 },       -- p. 118: a Bonus Action, teleport 30 feet
+}
+
+H.test("summons: spell tokens have no Hit Points, load as Stats, and their spells say how they are commanded", function()
+    local count = 0
+    for id, block in pairs(summons) do
+        if block.token then
+            count = count + 1
+            t.eq(block.hp, nil, id .. " has no Hit Points")
+            t.eq(stats.monster(id).ref, id)
+            local spell = spells[block.summon.spell]
+            t.eq(spell.token, TOKENS[block.summon.spell], id .. ": " .. block.summon.spell)
+        end
+    end
+    t.eq(count, 7)
+    t.eq(summons.arcane_hand.ac, 20, "Arcane Hand: AC 20")
+    t.eq({ summons.arcane_hand.size, summons.elemental_spirit.size }, { "large", "large" })
+    t.eq(summons.phantom_hound.senses.truesight, 30)
+    t.eq(spells.conjure_fey.on_hit[1].condition, "frightened")
 end)
 
 H.test("summons: AC and HP scale with the slot level as printed, and the stored values are the base cast", function()

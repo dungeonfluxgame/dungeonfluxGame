@@ -767,3 +767,37 @@ H.test("on_end: an effect that happens when the spell ends; place and dry_run", 
         t.eq(H.view("caster").pos, { col = 3, row = 3 })
     end)
 end)
+
+H.test("spell_hit: a spell attack beam that hits runs the hook with its target and beam number", function()
+    local features = require("rules.features")
+    local real = features.run
+    local seen = {}
+    features.run = function(hook, rules_ctx, ctx, ...)
+        if hook == "spell_hit" then seen[#seen + 1] = { ctx.target.id, ctx.beam, ctx.spell } end
+        return real(hook, rules_ctx, ctx, ...)
+    end
+    local ok, err = pcall(function()
+        K.start({ spells = { "fire_bolt" }, foes = bandits({ "a", 5, 1 }) })
+        H.rig({ { 18 }, { 3, 3 } })
+        t.ok(K.cast("fire_bolt", { target = "a" }))
+        t.eq(seen, { { "a", 1, "fire_bolt" } })
+        K.next_turn()
+        H.rig({ { 2 } })
+        t.ok(K.cast("fire_bolt", { target = "a" }))
+        t.eq(#seen, 1, "a miss runs nothing")
+    end)
+    features.run = real
+    if not ok then error(err, 0) end
+end)
+
+H.test("exports: rounds_of follows Extended Spell and spend_slot can leave the one-slot rule alone", function()
+    local spells = require("rules.spells")
+    K.start({ foes = bandits({ "a", 5, 1 }) })
+    t.eq(spells.rounds_of({}, { duration_rounds = 10 }), 10)
+    t.eq(spells.rounds_of({ cast_mods = { duration_rounds = 20 } }, { duration_rounds = 10 }), 20)
+    local view = H.view("caster")
+    local before = view.res.slots[1]
+    spells.spend_slot(view, 1, true)
+    t.eq(H.view("caster").res.slots[1], before - 1)
+    t.eq(H.view("caster").res.slot_turn, nil, "not a cast: no mark on the turn")
+end)

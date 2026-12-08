@@ -69,7 +69,7 @@ M.maze = {
     target = "creatures",
     resolve = function(ctx, caster, spell, _, plan)
         require("rules.banish").send(ctx, plan.targets[1], { spell = spell.id, source = caster.id,
-            rounds = spell.duration_rounds, concentration = true })
+            rounds = require("rules.spells").rounds_of(ctx, spell), concentration = true })
     end,
 }
 
@@ -124,7 +124,7 @@ M.animal_shapes = {
         local forms = require("rules.forms")
         for _, target in ipairs(plan.targets) do
             forms.assume(ctx, target, plan.forms[target.id],
-                { spell = spell.id, source = caster.id, rounds = spell.duration_rounds })
+                { spell = spell.id, source = caster.id, rounds = require("rules.spells").rounds_of(ctx, spell) })
         end
     end,
 }

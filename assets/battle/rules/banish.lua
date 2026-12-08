@@ -18,7 +18,17 @@ local M = {}
 M.STATUS = "banished"
 M.OFF = -1000
 
---- Take `view` out of the fight. spec: { spell, source (default the view), concentration, rounds }.
+-- When a banishment ends without Concentration: `rounds` turns of the source from now, or `ends_at`:
+-- "start_of_source_next_turn" or "end_of_source_next_turn" (Hurl Through Hell).
+local function ends_of(spec, caster, source)
+    local turns = caster.res.turn_count or 0
+    if spec.ends_at == "end_of_source_next_turn" then return { at = "turn_end", of = source, turn = turns + 1 } end
+    if spec.ends_at == "start_of_source_next_turn" then return { at = "turn_start", of = source, turn = turns + 1 } end
+    if spec.rounds then return { at = "turn_start", of = source, turn = turns + spec.rounds } end
+    return nil
+end
+
+--- Take `view` out of the fight. spec: { spell, source (default the view), concentration, rounds, ends_at }.
 --- Returns true, or false and a reason ("already_banished").
 function M.send(ctx, view, spec)
     spec = spec or {}
@@ -31,8 +41,7 @@ function M.send(ctx, view, spec)
     state.put(view, "res")
     conditions.add(ctx, view, M.STATUS, { source = source, spell = spec.spell, quiet = true,
         concentration = spec.concentration and source or nil,
-        ends = spec.rounds and { at = "turn_start", of = source, turn = (caster.res.turn_count or 0) + spec.rounds }
-            or nil })
+        ends = ends_of(spec, caster, source) })
     require("rules.concentration").stop(ctx, view, "banished")
     state.emit(ctx, "banished", { who = view.id, spell = spec.spell, from = view.res.banished })
     return true

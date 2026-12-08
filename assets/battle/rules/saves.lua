@@ -10,6 +10,18 @@ local features = require("rules.features")
 
 local M = {}
 
+--- The penalty rolled for each status with `d20_penalty = { count, sides }` on `view` (a Sphinx's
+--- roar or another rider: subtract the die from every D20 Test), summed; 0 with none.
+function M.d20_penalty(view)
+    local total = 0
+    for _, instance in ipairs(conditions.instances_with(view, "d20_penalty")) do
+        for _, face in ipairs(dice.faces(view, "d20_penalty", instance.d20_penalty[1], instance.d20_penalty[2])) do
+            total = total + face
+        end
+    end
+    return total
+end
+
 local function bless(ctx, view, result)
     if view.conditions.blessed then
         local faces = dice.faces(view, "bless", 1, 4)
@@ -23,6 +35,8 @@ local function bless(ctx, view, result)
         result.bane = faces[1]
         result.total = result.total - faces[1]
     end
+    local penalty = M.d20_penalty(view)
+    if penalty > 0 then result.d20_penalty, result.total = penalty, result.total - penalty end
 end
 
 -- Hook save_result (rules/features/HOOKS.md): a feature may change the success and the share of
@@ -36,6 +50,19 @@ local function settle(ctx, view, result, opts, source)
         total = result.total, auto_fail = result.auto_fail,
         success = result.success, half = opts.half or false, damage_multiplier = multiplier }, { view, source }, { view })
     if after.success ~= result.success then result.changed_by = after.changed_by or "feature" end
+    -- A feature that rerolled the save (Countercharm) or changed its total: the event shows the new numbers.
+    if after.natural ~= result.kept or after.total ~= result.total then
+        -- The success follows the new total unless a feature decided it (Legendary Resistance).
+        if after.success == result.success and not result.auto_fail then
+            after.success = after.total >= result.dc
+            if after.damage_multiplier == multiplier then
+                after.damage_multiplier = after.success and (opts.half and 0.5 or 0) or 1
+            end
+        end
+        result.rerolled_from = { kept = result.kept, total = result.total }
+        result.kept, result.total = after.natural, after.total
+        result.changed_by = result.changed_by or after.changed_by or "feature"
+    end
     result.success = after.success
     result.damage_multiplier = after.damage_multiplier
     state.emit(ctx, "saving_throw", result)
@@ -127,6 +154,8 @@ function M.check(ctx, view, ability, skill, dc, opts)
         faces = roll.faces, kept = kept, mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
         min_d20 = kept ~= roll.kept and before.min_d20 or nil, proficient = proficient,
         bonus = bonus, exhaustion_penalty = exhaustion, total = kept + bonus - exhaustion }
+    local penalty = M.d20_penalty(view)
+    if penalty > 0 then result.d20_penalty, result.total = penalty, result.total - penalty end
     -- Guidance (p. 138): its die on checks with the chosen skill.
     local guidance = view.conditions.guidance
     for _, instance in ipairs(guidance and guidance.instances or {}) do

@@ -180,3 +180,55 @@ H.test("summons: a spell token cannot be targeted and takes no turn; the caster 
     monsters.g_blade, data.g_weapon, effects.g_weapon = nil, nil, nil
     if not ok then error(err, 0) end
 end)
+
+local function with_token_spell(token_fields, spell_token, fn)
+    local monsters = require("data.monsters")
+    monsters.g_obj = { name = "Object", size = "large", creature_type = "construct", ac = 10, speed = 0,
+        initiative = 0, abilities = { str = 10, dex = 10, con = 10, int = 1, wis = 1, cha = 1 },
+        saves = { str = 0, dex = 0, con = 0, int = 0, wis = 0, cha = 0 }, cr = "0", xp = 0, attacks = {},
+        token = token_fields }
+    data.g_tok = { id = "g_tok", name = "Tok", level = 2, school = "evocation", page = 1, cast = "bonus_action",
+        components = { "v", "s" }, duration = "1_minute", range = 60, duration_rounds = 10, attack = "melee",
+        damage = { { dice = { 1, 8 }, type = "force" } }, token = spell_token }
+    effects.g_tok = { target = "point", resolve = function(ctx, caster, spell, slot, plan)
+        summons.create(ctx, caster, { kind = "g_obj", at = plan.point, spell = spell.id, slot = slot, rounds = 10 })
+    end }
+    local ok, err = pcall(function()
+        K.start({ spells = { "g_tok" }, foes = { K.foe("a", 6, 1) } })
+        fn()
+    end)
+    monsters.g_obj, data.g_tok, effects.g_tok = nil, nil, nil
+    if not ok then error(err, 0) end
+end
+
+H.test("summons: a targetable token (Arcane Hand) has the caster's maximum Hit Points and its own AC", function()
+    with_token_spell({ targetable = true, ac = 20, hp = "caster_max" }, { cost = "bonus_action", move = 60 }, function()
+        local ok, events = K.cast("g_tok", { point = { col = 3, row = 1 } })
+        t.ok(ok, tostring(events))
+        local id = H.named(events, "summoned")[1].who
+        local view = H.view(id)
+        t.eq(view.health.max, H.view("caster").health.max)
+        t.eq(view.stats.ac, 20)
+        local ctx = H.ctx()
+        t.ok(require("rules.spells").valid_target(ctx, state.get(ctx, "a"), data.g_tok, state.get(ctx, id)) ~= nil)
+        for _, other in ipairs(state.turn().order) do t.ok(other ~= id, "still no turn") end
+    end)
+end)
+
+H.test("summons: a token's move can be a multiple of the caster's Speed, or absent", function()
+    with_token_spell({}, { cost = "bonus_action", move = { speed_multiple = 2 } }, function()
+        t.ok(K.cast("g_tok", { point = { col = 2, row = 1 } }))
+        K.next_turn()
+        H.rig({ { 15 }, { 4 } })
+        t.ok(K.cast("g_tok", { token_command = true, target = "a" }), "twice the caster's Speed reaches")
+    end)
+    with_token_spell({}, { cost = "bonus_action" }, function()
+        t.ok(K.cast("g_tok", { point = { col = 3, row = 1 } }))
+        K.next_turn()
+        H.rig({ { 15 }, { 4 } })
+        local ok = K.cast("g_tok", { token_command = true, target = "a" })
+        t.ok(ok)
+        local token = require("rules.summons").of(H.ctx(), H.view("caster"), "g_tok")[1]
+        t.eq(token.pos, { col = 3, row = 1 }, "it did not move")
+    end)
+end)

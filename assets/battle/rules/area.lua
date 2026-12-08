@@ -178,7 +178,8 @@ function M.template(ctx, spec)
     }
 end
 
---- The creatures an area affects: each living creature with any square of its space in the area.
+--- The creatures an area affects: each living creature with any square of its space in the area
+--- (never a spell token, `info.token`).
 --- opts: { source = view (the caster), include_source = true (the caster too, when the area
 --- covers it: a Sphere centred on itself) }. Returns a list of { view, cover } in the order of
 --- state.all, `cover` the terrain cover from the origin to its best square in the area (for a
@@ -189,7 +190,8 @@ function M.affected(ctx, area, opts)
     for _, square in ipairs(area.squares) do inside[grid.key(square.col, square.row)] = true end
     local out = {}
     for _, view in ipairs(state.all(ctx)) do
-        local skip = view.conditions.dead or (opts.source and view.id == opts.source.id and not opts.include_source)
+        local skip = view.conditions.dead or view.info.token
+            or (opts.source and view.id == opts.source.id and not opts.include_source)
         if not skip then
             local best = nil
             for _, square in ipairs(grid.space(view)) do

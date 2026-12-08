@@ -75,6 +75,7 @@ function M.die(ctx, view, reason)
         conditions.add(ctx, view, "unconscious", { source = reason, quiet = true })
     end
     require("rules.concentration").stop(ctx, view, "died")
+    conditions.source_ended(ctx, view.id, "dead")
     require("rules.attack").detach(ctx, view, "died")
     state.emit(ctx, "died", { who = view.id, reason = reason })
 end

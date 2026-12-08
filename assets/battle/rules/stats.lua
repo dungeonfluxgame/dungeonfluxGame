@@ -118,8 +118,10 @@ function M.unarmed_strike(abilities, proficiency)
     })
 end
 
-function M.monster(kind)
-    local source = monsters[kind]
+--- The Stats of the stat block `kind` of data/monsters.lua, or of `source` (a stat block the caller
+--- built: a summon at its slot level) recorded under `kind`.
+function M.monster(kind, source)
+    source = source or monsters[kind]
     assert(source, "unknown monster kind " .. tostring(kind))
     local proficiency = util.proficiency_for_cr(source.cr)
     -- A stat block lists only the skills the monster is proficient in.

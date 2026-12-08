@@ -62,7 +62,14 @@ function M.roll(ctx, views, surprised)
             surprised = result.surprised, shared_roll = result.shared_roll, position = position,
         })
     end
-    return order, by_id
+    -- Hook initiative_order (rules/features/HOOKS.md): right after the order is set a feature may
+    -- change `order` and the `initiative` totals (Alert's Initiative Swap with a willing ally).
+    local before = table.concat(order, ",")
+    local hooked = features.run("initiative_order", ctx, { order = order, initiative = by_id, notes = {} }, views)
+    if table.concat(hooked.order, ",") ~= before then
+        state.emit(ctx, "initiative_order", { order = hooked.order, notes = hooked.notes })
+    end
+    return hooked.order, hooked.initiative
 end
 
 return M

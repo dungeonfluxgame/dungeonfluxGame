@@ -80,9 +80,14 @@ features.define("tireless", {
     end,
 })
 
--- Relentless Hunter (p. 59): damage can't break Concentration on Hunter's Mark. Needs a core hook
--- for the Concentration check after damage (requests-ranger.md).
-features.define("relentless_hunter", { name = "Relentless Hunter", page = 59 })
+-- Relentless Hunter (p. 59): damage can't break Concentration on Hunter's Mark (core hook
+-- `concentration`: no save is made).
+features.define("relentless_hunter", {
+    name = "Relentless Hunter", page = 59,
+    concentration = function(ctx, me)
+        if ctx.caster.id == me.id and ctx.spell == "hunters_mark" then ctx.keep = true end
+    end,
+})
 
 -- Nature's Veil (p. 59): Bonus Action, Invisible until the end of the Ranger's next turn; uses equal
 -- to the Wisdom modifier (at least once) per Long Rest.
