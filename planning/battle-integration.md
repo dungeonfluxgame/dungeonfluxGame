@@ -14,6 +14,8 @@ The battle rules stay in Lua on the server (`planning/battle-lua.md`); the pages
 The crate docs (`crates/df-battle-host/src/lib.rs`) name it; rustdoc holds each contract and
 `planning/built-interfaces.md` lists it.
 
+Pace: the paced tick (`BattleSettings.tick`) waits for the TV's dice moments. After a tick, the arena holds the next one for the sum of the new rolls' `moment_ms` (initiative left to the opening's hold), logged as `BATTLE dice hold rolls=N ms=M` and `BATTLE dice hold resumed`; dev steps and a phone hero's wait are unaffected.
+
 | Item | What the table does with it |
 |---|---|
 | `routes::BattleHost::new(catalog, settings, package_directory, party, seats)` | Builds the host once at start: the level catalog, `BattleSettings` (assets folder, dice seed, pace, replays folder), the page package folder, the default party (empty for the table), and its `HeroSeats`. |

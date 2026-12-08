@@ -15,7 +15,7 @@ use df_battlefield::dice_roll::RollView;
 use df_battlefield::timeline::{SeekTarget, TimelineView};
 use df_battlefield::wire::{BattleView, DataFailureView, MusicView};
 
-use crate::dice::{DiceThrows, maxima as dice_maxima};
+use crate::dice::{DiceHold, DicePoll, DiceThrows, maxima as dice_maxima};
 use crate::feed::SliceFailures;
 use crate::hand::view::{HandContext, hand_view};
 use crate::hand::{HandInput, HandState, OfferClock};
@@ -83,6 +83,8 @@ pub struct Arena {
     opening: Arc<Mutex<OpeningClock>>,
     /// The rolls' thrown dice (`crate::dice`).
     dice: Arc<DiceThrows>,
+    /// The paced ticks' wait for the TV's dice moments (`crate::dice`).
+    dice_hold: Mutex<DiceHold>,
 }
 
 /// What a phone's request did, and the battle after it.
@@ -163,6 +165,7 @@ impl Arena {
             music_clock: Instant::now(),
             opening: Arc::new(Mutex::new(OpeningClock::default())),
             dice: Arc::new(DiceThrows::new(Arc::new(JoltTumbler::new()))),
+            dice_hold: Mutex::new(DiceHold::default()),
         });
         arena.show_opening().await;
         tokio::spawn(paced_ticks(Arc::downgrade(&arena), tick));
@@ -230,6 +233,7 @@ impl Arena {
             Ok(())
         })
         .await?;
+        self.clear_dice_hold();
         *self
             .slice_failures
             .lock()
@@ -256,6 +260,7 @@ impl Arena {
                 Ok(timeline.diverged())
             })
             .await?;
+        self.clear_dice_hold();
         if diverged {
             self.set_paused(Some(true));
         }
@@ -353,6 +358,53 @@ impl Arena {
     fn end_opening(&self, reason: HoldEnd) {
         self.opening_clock()
             .end(&self.level, reason, Instant::now());
+    }
+
+    /// Whether the paced ticks wait for the dice moments of the last tick's rolls now; logs when
+    /// the wait ends.
+    fn holds_dice(&self) -> bool {
+        let poll = self
+            .dice_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .poll(Instant::now());
+        if poll == DicePoll::Resumed {
+            record(format!("BATTLE dice hold resumed level={}", self.level));
+        }
+        poll == DicePoll::Held
+    }
+
+    fn clear_dice_hold(&self) {
+        self.dice_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
+    /// Holds the paced ticks for the dice moments of the rolls the tick just played.
+    async fn hold_for_dice(&self) {
+        let Ok(snapshot) = self.snapshot().await else {
+            return;
+        };
+        let dice = Arc::clone(&self.dice);
+        let Ok(rolls) = tokio::task::spawn_blocking(move || {
+            dice.rolls(&snapshot.feed, &|id: &str| id.to_owned(), &|_: &str| None)
+        })
+        .await
+        else {
+            return;
+        };
+        let held = self
+            .dice_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .note(&rolls, Instant::now());
+        if let Some((count, ms)) = held {
+            record(format!(
+                "BATTLE dice hold level={} rolls={count} ms={ms}",
+                self.level
+            ));
+        }
     }
 
     /// Whether the paced ticks wait for the opening now.
@@ -477,6 +529,7 @@ impl Arena {
         if let Ok(Ok(state)) = read {
             self.hand_offers.note(&self.level, &state);
         }
+        self.hold_for_dice().await;
         // The music hears every tick, whether or not a page is watching.
         let has_music = self
             .music
@@ -531,7 +584,7 @@ async fn paced_ticks(arena: Weak<Arena>, tick: Duration) {
         let Some(arena) = arena.upgrade() else {
             return;
         };
-        if arena.paused() || arena.holds_opening() {
+        if arena.paused() || arena.holds_opening() || arena.holds_dice() {
             continue;
         }
         arena.advance().await;

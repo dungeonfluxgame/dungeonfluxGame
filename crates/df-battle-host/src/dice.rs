@@ -9,7 +9,7 @@
 //! again every tick.
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use df_battle_dice::wire::DiceThrowView;
 use df_battle_dice::{DiceTumble, DieRoll, MAXIMUM_DICE, dice_for, throw_dice};
@@ -133,6 +133,71 @@ impl DiceThrows {
         roll.settle_ms = thrown.as_ref().map_or(0, |thrown| thrown.settle_ms);
         roll.moment_ms = moment_ms(roll.kind, roll.settle_ms);
         roll.throw = thrown;
+    }
+}
+
+/// What [`DiceHold::poll`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DicePoll {
+    /// No dice moment is playing; the paced ticks go on.
+    Free,
+    /// The dice moments of the last tick's rolls are still playing.
+    Held,
+    /// The hold ended with this poll.
+    Resumed,
+}
+
+/// The paced ticks' wait for the TV's dice moments: the page plays a tick's rolls one after
+/// another, each for its `moment_ms`, so the next paced tick waits for their sum, and the header,
+/// rail and health never show an outcome before its die lands. The opening's initiative rolls are
+/// not counted: the opening already holds them (`crate::intro`).
+#[derive(Debug, Default)]
+pub struct DiceHold {
+    until: Option<Instant>,
+    /// The newest roll already counted.
+    seen_seq: u64,
+}
+
+impl DiceHold {
+    /// Holds for the dice moments of the rolls in `rolls` (oldest first) not counted before,
+    /// from `now`; returns how many rolls and how many milliseconds it counted.
+    pub fn note(&mut self, rolls: &[RollView], now: Instant) -> Option<(usize, u32)> {
+        let newest = rolls.iter().map(|roll| roll.seq).max()?;
+        if newest < self.seen_seq {
+            // The battle began again: its sequence numbers start over.
+            self.seen_seq = 0;
+        }
+        let seen = self.seen_seq;
+        self.seen_seq = newest;
+        let (count, ms) = rolls
+            .iter()
+            .filter(|roll| roll.seq > seen && roll.kind != RollKind::Initiative)
+            .fold((0, 0u32), |(count, ms), roll| {
+                (count + 1, ms.saturating_add(roll.moment_ms))
+            });
+        if ms == 0 {
+            return None;
+        }
+        let from = self.until.filter(|until| *until > now).unwrap_or(now);
+        self.until = Some(from + Duration::from_millis(u64::from(ms)));
+        Some((count, ms))
+    }
+
+    /// Whether the dice moments still play at `now`; the poll that finds them over says so once.
+    pub fn poll(&mut self, now: Instant) -> DicePoll {
+        match self.until {
+            None => DicePoll::Free,
+            Some(until) if until > now => DicePoll::Held,
+            Some(_) => {
+                self.until = None;
+                DicePoll::Resumed
+            }
+        }
+    }
+
+    /// Forgets the hold and the rolls counted (the battle began again or was moved).
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }
 

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use df_battle_dice::FakeTumbler;
 use df_battle_dice::playback::pose_at;
@@ -8,7 +9,7 @@ use df_battlefield::dice_moment::moment_ms;
 use df_battlefield::dice_roll::{ChipTone, NaturalRoll, RollKind, RollMode, RollOutcome};
 use serde_json::json;
 
-use crate::dice::{DiceThrows, MOST_ROLLS, explained_rolls};
+use crate::dice::{DiceHold, DicePoll, DiceThrows, MOST_ROLLS, explained_rolls};
 
 fn event(seq: u64, name: &str, payload: serde_json::Value) -> FeedEvent {
     FeedEvent {
@@ -171,4 +172,53 @@ fn thrown_rolls_rest_on_their_values_and_carry_their_timing() {
     assert_eq!(roll.moment_ms, moment_ms(RollKind::Attack, roll.settle_ms));
     // The same feed read again gives the same throws.
     assert_eq!(throws.rolls(&feed, &name_of, &no_maximum), rolls);
+}
+
+fn thrown_attack(seq: u64, moment_ms: u32) -> df_battlefield::dice_roll::RollView {
+    let mut roll = explained_rolls(&[advantage_attack(seq)], &name_of, &no_maximum).remove(0);
+    roll.moment_ms = moment_ms;
+    roll
+}
+
+#[test]
+fn a_tick_with_rolls_holds_the_next_paced_tick_for_their_dice_moments() {
+    let start = Instant::now();
+    let mut hold = DiceHold::default();
+    let rolls = [thrown_attack(3, 4000), thrown_attack(4, 2500)];
+    assert_eq!(hold.note(&rolls, start), Some((2, 6500)));
+    assert_eq!(
+        hold.poll(start + Duration::from_millis(6499)),
+        DicePoll::Held
+    );
+    assert_eq!(
+        hold.poll(start + Duration::from_millis(6500)),
+        DicePoll::Resumed
+    );
+    assert_eq!(
+        hold.poll(start + Duration::from_millis(6600)),
+        DicePoll::Free
+    );
+}
+
+#[test]
+fn a_tick_without_new_rolls_does_not_hold() {
+    let start = Instant::now();
+    let mut hold = DiceHold::default();
+    assert_eq!(hold.note(&[], start), None);
+    assert_eq!(hold.poll(start), DicePoll::Free);
+    let rolls = [thrown_attack(3, 1000)];
+    assert!(hold.note(&rolls, start).is_some());
+    // The same roll seen again on the next tick is not counted twice.
+    assert_eq!(hold.note(&rolls, start + Duration::from_secs(2)), None);
+    // A restarted battle numbers its rolls from the start again.
+    hold.clear();
+    assert!(hold.note(&rolls, start).is_some());
+}
+
+#[test]
+fn initiative_rolls_are_left_to_the_openings_hold() {
+    let mut roll = thrown_attack(3, 5000);
+    roll.kind = df_battlefield::dice_roll::RollKind::Initiative;
+    let mut hold = DiceHold::default();
+    assert_eq!(hold.note(&[roll], Instant::now()), None);
 }
