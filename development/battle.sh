@@ -11,8 +11,8 @@ cd "$ROOT"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/artifacts/build/battle}
 # The page, the generated glue and the module, served at / and /pkg/.
 PACKAGE_DIRECTORY=${DF_BATTLE_PACKAGE_DIR:-$ROOT/artifacts/battle/pkg}
-# The SRD ruleset the host installs at startup, as development/playground.sh.
-export DF_SRD_MANIFEST=${DF_SRD_MANIFEST:-$ROOT/content/srd-5.2.1/manifest.json}
+# The battle's Lua scripts, rules and data (planning/battle-lua.md); saved edits reload live.
+export DF_BATTLE_ASSETS_DIR=${DF_BATTLE_ASSETS_DIR:-$ROOT/assets/battle}
 # The levels folder (catalog.json and one folder per level id); set it to use another checkout.
 export DF_BATTLE_LEVELS_DIR=${DF_BATTLE_LEVELS_DIR:-$HOME/Desktop/CounterSplat/assets/levels}
 # The generator must match the wasm-bindgen crate in Cargo.lock.
@@ -27,8 +27,9 @@ Usage: development/battle.sh [build|serve|run] [df-battle serve options]
   serve   Start df-battle (default port 7890, loopback only) without building.
   run     build, then serve (the default).
 
-Environment: DF_BATTLE_LEVELS_DIR (levels folder), DF_SRD_MANIFEST, DF_BATTLE_PACKAGE_DIR,
-WASM_BINDGEN (wasm-bindgen 0.2.129 executable), CARGO_TARGET_DIR.
+Environment: DF_BATTLE_LEVELS_DIR (levels folder), DF_BATTLE_ASSETS_DIR (battle scripts),
+DF_BATTLE_TICK_MS (pace, default 1200), DF_BATTLE_PACKAGE_DIR, WASM_BINDGEN (wasm-bindgen 0.2.129
+executable), CARGO_TARGET_DIR.
 USAGE
 }
 

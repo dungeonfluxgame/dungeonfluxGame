@@ -2,20 +2,23 @@
 use std::collections::BTreeMap;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use df_battlefield::wire::{BattleView, path};
+use axum::routing::{get, post};
+use df_battle_script::{BattleConfig, BattleGrid};
+use df_battlefield::wire::{DevReply, path};
+use serde::Deserialize;
 
-use crate::battle::{StagedBattle, stage};
+use crate::arena::{Arena, ArenaError};
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::floor::FloorGrid;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
-use crate::roster::Member;
+use crate::view::{ViewContext, battle_view};
 
 /// The page's file in the package directory.
 const PAGE_FILE: &str = "index.html";
@@ -23,11 +26,23 @@ const PAGE_FILE: &str = "index.html";
 const VOXEL_METADATA_FILE: &str = "scene.voxel.json";
 const VOXEL_TREE_FILE: &str = "scene.voxel.bin";
 
-/// What the routes serve: the catalog, the fight staged on each level and the page's package.
-#[derive(Debug)]
+/// How the battles run: where their scripts are, their dice seed and their pace.
+#[derive(Clone, Debug)]
+pub struct BattleSettings {
+    /// The battle assets folder (`assets/battle/`).
+    pub assets_directory: PathBuf,
+    pub seed: u64,
+    pub tick: Duration,
+}
+
+/// What the routes serve: the catalog, each level's floor grid, the battles started on them and
+/// the page's package.
 pub struct BattleHost {
     catalog: LevelCatalog,
-    battles: BTreeMap<String, StagedBattle>,
+    floors: BTreeMap<String, Arc<FloorGrid>>,
+    /// One battle per level the page has shown, started on its first state request.
+    arenas: tokio::sync::Mutex<BTreeMap<String, Arc<Arena>>>,
+    settings: BattleSettings,
     package_directory: PathBuf,
 }
 
@@ -35,13 +50,18 @@ fn record(line: String) {
     df_observe::record_audit_line("BATTLE", line);
 }
 
+/// Why a level's battle could not be reached.
+enum BattleRefusal {
+    /// The catalog has no such level, or it has no floor grid.
+    NoLevel,
+    Arena(ArenaError),
+}
+
 impl BattleHost {
-    /// Lays a grid on every served level's floor and stages `roster` on it with dice seeded by
-    /// `seed`. A level whose fight cannot be staged is still served, without a fight.
-    pub fn stage(
+    /// Lays a grid on every served level's floor. Battles start later, on demand.
+    pub fn new(
         catalog: LevelCatalog,
-        roster: &[Member],
-        seed: u64,
+        settings: BattleSettings,
         package_directory: PathBuf,
     ) -> Self {
         for skipped in catalog.skipped() {
@@ -51,38 +71,28 @@ impl BattleHost {
                 skipped.cause.key()
             ));
         }
-        let mut battles = BTreeMap::new();
+        let mut floors = BTreeMap::new();
         for level in catalog.levels() {
             let id = &level.entry.id;
             let Some(floor) = floor_of(&catalog, level) else {
                 continue;
             };
             let (cols, rows) = floor.dimensions();
-            match stage(&floor, roster, seed) {
-                Ok(battle) => {
-                    record(format!(
-                        "BATTLE level loaded id={id} splats={} open={} blocked={} grid={} cols={cols} \
-rows={rows} combatants={}",
-                        level.entry.splats,
-                        floor.open_count(),
-                        floor.blocked_count(),
-                        floor.source().key(),
-                        battle.battle().combatants().len()
-                    ));
-                    battles.insert(id.clone(), battle);
-                }
-                Err(error) => record(format!(
-                    "BATTLE level unstaged id={id} splats={} open={} blocked={} reason={} cause={error:?}",
-                    level.entry.splats,
-                    floor.open_count(),
-                    floor.blocked_count(),
-                    error.key()
-                )),
-            }
+            record(format!(
+                "BATTLE level loaded id={id} splats={} open={} blocked={} grid={} cols={cols} \
+rows={rows}",
+                level.entry.splats,
+                floor.open_count(),
+                floor.blocked_count(),
+                floor.source().key(),
+            ));
+            floors.insert(id.clone(), Arc::new(floor));
         }
         Self {
             catalog,
-            battles,
+            floors,
+            arenas: tokio::sync::Mutex::new(BTreeMap::new()),
+            settings,
             package_directory,
         }
     }
@@ -91,9 +101,39 @@ rows={rows} combatants={}",
         &self.catalog
     }
 
-    /// The fight staged on `level`, as the page draws it.
-    pub fn battle_view(&self, level: &str) -> Option<BattleView> {
-        self.battles.get(level).map(|battle| battle.view(level))
+    /// `level`'s battle, started now when it is not running yet.
+    async fn arena(&self, level: &str) -> Result<Arc<Arena>, BattleRefusal> {
+        let floor = self.floors.get(level).ok_or(BattleRefusal::NoLevel)?;
+        let mut arenas = self.arenas.lock().await;
+        if let Some(arena) = arenas.get(level) {
+            return Ok(Arc::clone(arena));
+        }
+        let grid: Arc<dyn BattleGrid> = Arc::clone(floor) as Arc<dyn BattleGrid>;
+        let config = BattleConfig {
+            assets_root: self.settings.assets_directory.clone(),
+            seed: self.settings.seed,
+            grid,
+            level_id: level.to_owned(),
+            scene_id: level.to_owned(),
+        };
+        let arena = Arena::start(level.to_owned(), config, self.settings.tick)
+            .await
+            .map_err(BattleRefusal::Arena)?;
+        record(format!(
+            "BATTLE battle started level={level} seed={} tick_ms={}",
+            self.settings.seed,
+            arena.tick_ms()
+        ));
+        arenas.insert(level.to_owned(), Arc::clone(&arena));
+        Ok(arena)
+    }
+
+    /// The battles a dev action reaches: `level`'s (started if need be), or every running one.
+    async fn targets(&self, level: Option<&str>) -> Result<Vec<Arc<Arena>>, BattleRefusal> {
+        match level {
+            Some(level) => Ok(vec![self.arena(level).await?]),
+            None => Ok(self.arenas.lock().await.values().cloned().collect()),
+        }
     }
 }
 
@@ -120,7 +160,7 @@ fn floor_of(catalog: &LevelCatalog, level: &CatalogLevel) -> Option<FloorGrid> {
         Ok(floor) => Some(floor),
         Err(error) => {
             record(format!(
-                "BATTLE level unstaged id={id} reason={}",
+                "BATTLE level unplayable id={id} reason={}",
                 error.key()
             ));
             None
@@ -136,6 +176,9 @@ pub fn router(host: Arc<BattleHost>) -> Router {
         .route(path::LEVELS, get(levels))
         .route(path::LEVEL_FILE, get(level_file))
         .route(path::STATE, get(battle_state))
+        .route(path::RESET, post(dev_reset))
+        .route(path::STEP, post(dev_step))
+        .route(path::PAUSE, post(dev_pause))
         .with_state(host)
 }
 
@@ -226,21 +269,132 @@ async fn level_file(
     }
 }
 
+fn refused(level: &str, refusal: BattleRefusal) -> Response {
+    match refusal {
+        BattleRefusal::NoLevel => {
+            record(format!(
+                "BATTLE state_refused level={level} reason=no_level"
+            ));
+            StatusCode::NOT_FOUND.into_response()
+        }
+        BattleRefusal::Arena(error) => {
+            record(format!(
+                "BATTLE state_refused level={level} reason=battle error={:?}",
+                error.to_string()
+            ));
+            (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
+        }
+    }
+}
+
 async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<String>) -> Response {
-    let Some(view) = host.battle_view(&level) else {
-        record(format!(
-            "BATTLE state_refused level={level} reason=no_battle"
-        ));
-        return StatusCode::NOT_FOUND.into_response();
+    let arena = match host.arena(&level).await {
+        Ok(arena) => arena,
+        Err(refusal) => return refused(&level, refusal),
     };
+    let snapshot = match arena.snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => return refused(&level, BattleRefusal::Arena(error)),
+    };
+    let Some(floor) = host.floors.get(&level) else {
+        return refused(&level, BattleRefusal::NoLevel);
+    };
+    let view = battle_view(
+        &snapshot,
+        ViewContext {
+            level: &level,
+            grid: floor.view(),
+            paused: arena.paused(),
+            tick_ms: arena.tick_ms(),
+        },
+    );
     record(format!(
-        "BATTLE state served level={level} round={} active={} combatants={} cols={} rows={}",
+        "BATTLE state served level={level} phase={} round={} active={} combatants={} feed={} \
+script_error={} reload_error={}",
+        view.phase,
         view.round,
-        view.active
-            .map_or_else(|| "none".to_owned(), |id| id.to_string()),
+        view.active.as_deref().unwrap_or("none"),
         view.combatants.len(),
-        view.grid.cols,
-        view.grid.rows
+        view.feed.last().map_or(0, |line| line.seq),
+        view.script_error.is_some(),
+        view.reload.error.is_some(),
     ));
     Json(view).into_response()
+}
+
+/// The query of a dev action.
+#[derive(Deserialize)]
+struct DevQuery {
+    level: Option<String>,
+    paused: Option<bool>,
+}
+
+/// Which dev action a request asks for.
+#[derive(Clone, Copy)]
+enum DevAction {
+    Reset,
+    Step,
+    Pause,
+}
+
+impl DevAction {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Reset => "reset",
+            Self::Step => "step",
+            Self::Pause => "pause",
+        }
+    }
+}
+
+async fn dev_reset(host: State<Arc<BattleHost>>, query: Query<DevQuery>) -> Response {
+    dev_action(host, query, DevAction::Reset).await
+}
+
+async fn dev_step(host: State<Arc<BattleHost>>, query: Query<DevQuery>) -> Response {
+    dev_action(host, query, DevAction::Step).await
+}
+
+async fn dev_pause(host: State<Arc<BattleHost>>, query: Query<DevQuery>) -> Response {
+    dev_action(host, query, DevAction::Pause).await
+}
+
+async fn dev_action(
+    State(host): State<Arc<BattleHost>>,
+    Query(query): Query<DevQuery>,
+    action: DevAction,
+) -> Response {
+    let level = query.level.as_deref();
+    let arenas = match host.targets(level).await {
+        Ok(arenas) => arenas,
+        Err(refusal) => return refused(level.unwrap_or("all"), refusal),
+    };
+    let mut reply = DevReply {
+        levels: Vec::new(),
+        paused: false,
+        errors: Vec::new(),
+    };
+    for arena in arenas {
+        let outcome = match action {
+            DevAction::Reset => arena.reset().await,
+            DevAction::Step => arena.step().await,
+            DevAction::Pause => {
+                arena.set_paused(query.paused);
+                Ok(())
+            }
+        };
+        reply.paused = arena.paused();
+        record(format!(
+            "BATTLE dev action={} level={} ok={} paused={}",
+            action.key(),
+            arena.level(),
+            outcome.is_ok(),
+            reply.paused
+        ));
+        if let Err(error) = outcome {
+            reply.errors.push(format!("{}: {error}", arena.level()));
+        }
+        reply.levels.push(arena.level().to_owned());
+    }
+    Json(reply).into_response()
 }

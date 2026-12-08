@@ -699,11 +699,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "countersplat-assets",
+ "df-battle-script",
  "df-battlefield",
- "df-model",
  "df-observe",
- "df-rules",
- "df-types",
  "serde",
  "serde_json",
  "tempfile",

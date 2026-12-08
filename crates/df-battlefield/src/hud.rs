@@ -1,12 +1,15 @@
-//! The page's text: the overlay panel (level, splats, frame rate, turn, level picker), a name and
+//! The page's text: the overlay panel (level, splats, frame rate, turn, battle state, reload count,
+//! script and reload errors in red, keys, level picker), the battle feed panel, a name and
 //! hit-point label over each token, and a full-page message when the battlefield cannot be shown.
 //! Text is set as text, never as markup.
+use std::collections::BTreeMap;
+
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{Document, HtmlElement, HtmlOptionElement, HtmlSelectElement};
 
 use crate::camera::CameraFrame;
-use crate::wire::{BattleView, LevelEntry};
+use crate::wire::{BattleView, CombatantView, LevelEntry};
 
 /// Labels float this far above a token's square, in metres.
 const LABEL_LIFT_M: f32 = 1.1;
@@ -36,8 +39,12 @@ pub struct Hud {
     title: HtmlElement,
     stats: HtmlElement,
     turn: HtmlElement,
+    status: HtmlElement,
+    problems: HtmlElement,
     keys: HtmlElement,
-    labels: Vec<(u32, HtmlElement, [f32; 3])>,
+    feed: HtmlElement,
+    /// A label per combatant id.
+    labels: BTreeMap<String, HtmlElement>,
     /// The level picker's change listener, kept for as long as the picker is on the page.
     _picker_listener: Closure<dyn FnMut()>,
 }
@@ -50,7 +57,10 @@ impl Hud {
         let title = element(document, "div", "hud-title")?;
         let stats = element(document, "div", "hud-line")?;
         let turn = element(document, "div", "hud-line")?;
-        let keys = element(document, "div", "hud-line")?;
+        let status = element(document, "div", "hud-line")?;
+        let problems = element(document, "div", "hud-problems")?;
+        let keys = element(document, "div", "hud-line hud-keys")?;
+        let feed = element(document, "div", "feed")?;
         let picker: HtmlSelectElement = document.create_element("select").ok()?.dyn_into().ok()?;
         for level in levels {
             let option: HtmlOptionElement =
@@ -72,19 +82,23 @@ impl Hud {
         picker
             .add_event_listener_with_callback("change", listener.as_ref().unchecked_ref())
             .ok()?;
-        for part in [&title, &stats, &turn, &keys] {
+        for part in [&title, &stats, &turn, &status, &problems, &keys] {
             panel.append_child(part).ok()?;
         }
         panel.append_child(&picker).ok()?;
         document.body()?.append_child(&panel).ok()?;
+        document.body()?.append_child(&feed).ok()?;
         title.set_text_content(Some(&format!("{} by {}", current.name, current.creator)));
         Some(Self {
             document: document.clone(),
             title,
             stats,
             turn,
+            status,
+            problems,
             keys,
-            labels: Vec::new(),
+            feed,
+            labels: BTreeMap::new(),
             _picker_listener: listener,
         })
     }
@@ -100,7 +114,8 @@ impl Hud {
     pub fn set_cutaway(&self, on: bool) {
         let state = if on { "on" } else { "off" };
         self.keys.set_text_content(Some(&format!(
-            "C roof cutaway: {state} - F performance - 1/3/0 lock 24/30/off fps - drag orbit, \n             right-drag pan, wheel zoom"
+            "C roof cutaway: {state} - F performance - 1/3/0 lock 24/30/off fps - P pause - \
+             N next turn - R restart - drag orbit, right-drag pan, wheel zoom"
         )));
     }
 
@@ -109,41 +124,39 @@ impl Hud {
         self.title.set_text_content(Some(text));
     }
 
-    /// Puts up a label per combatant of `battle` and the round and turn line.
+    /// Shows `battle`: a label per combatant (made, updated or removed), the turn and state
+    /// lines, the errors and the feed.
     pub fn set_battle(&mut self, battle: &BattleView) {
-        for (_, label, _) in self.labels.drain(..) {
-            label.remove();
-        }
-        let grid = &battle.grid;
+        self.labels.retain(|id, label| {
+            let kept = battle
+                .combatants
+                .iter()
+                .any(|combatant| &combatant.id == id);
+            if !kept {
+                label.remove();
+            }
+            kept
+        });
         for combatant in &battle.combatants {
+            let Some(label) = self.label(&combatant.id) else {
+                continue;
+            };
             let mut classes = format!("token-label {}", combatant.side.key());
-            if battle.active == Some(combatant.id) {
+            if battle.active.as_ref() == Some(&combatant.id) {
                 classes.push_str(" active");
             }
-            let Some(label) = element(&self.document, "div", &classes) else {
-                continue;
-            };
-            label.set_text_content(Some(&format!(
-                "{} {}/{}",
-                combatant.name, combatant.hit_points, combatant.maximum
-            )));
-            let Some(body) = self.document.body() else {
-                continue;
-            };
-            if body.append_child(&label).is_err() {
-                continue;
-            }
-            let mut anchor = grid.square_centre_m(combatant.col, combatant.row);
-            anchor[1] += LABEL_LIFT_M;
-            self.labels.push((combatant.id, label, anchor));
+            label.set_class_name(&classes);
+            label.set_text_content(Some(&label_text(combatant)));
         }
+        let grid = &battle.grid;
         let active = battle
             .active
+            .as_ref()
             .and_then(|id| {
                 battle
                     .combatants
                     .iter()
-                    .find(|combatant| combatant.id == id)
+                    .find(|combatant| &combatant.id == id)
             })
             .map_or("nobody", |combatant| combatant.name.as_str());
         self.turn.set_text_content(Some(&format!(
@@ -154,14 +167,71 @@ impl Hud {
             grid.rows,
             grid.source.key()
         )));
+        let outcome = match (&battle.winner, &battle.reason) {
+            (Some(winner), Some(reason)) => format!(" - {winner} win ({reason})"),
+            (Some(winner), None) => format!(" - {winner} win"),
+            _ => String::new(),
+        };
+        let pace = if battle.paused {
+            "paused".to_owned()
+        } else {
+            format!("a tick every {:.1} s", f64::from(battle.tick_ms) / 1000.0)
+        };
+        self.status.set_text_content(Some(&format!(
+            "Battle {}{outcome} - {pace} - scripts reloaded {} times",
+            battle.phase, battle.reload.count
+        )));
+        let mut problems: Vec<String> = Vec::new();
+        if let Some(error) = &battle.script_error {
+            problems.push(format!("Script error: {error}"));
+        }
+        if let Some(error) = &battle.reload.error {
+            problems.push(format!("Reload error: {error}"));
+        }
+        for unreadable in &battle.unreadable {
+            problems.push(format!("Not drawn: {unreadable}"));
+        }
+        self.problems.set_text_content(Some(&problems.join("\n")));
+        self.feed.set_text_content(None);
+        for line in &battle.feed {
+            if let Some(row) = element(&self.document, "div", &format!("feed-line {}", line.kind)) {
+                row.set_text_content(Some(&line.text));
+                // A refused line leaves the feed a line short.
+                let _ = self.feed.append_child(&row);
+            }
+        }
     }
 
-    /// Moves each label over its token for `frame` on a page `css_width` by `css_height`.
-    pub fn place_labels(&self, frame: &CameraFrame, css_width: f32, css_height: f32) {
-        for (_, label, anchor) in &self.labels {
+    /// Shows a problem reading the battle (the host unreachable) until the next battle shown.
+    pub fn show_connection_problem(&self, problem: &str) {
+        self.problems.set_text_content(Some(problem));
+    }
+
+    /// The label of combatant `id`, made and put on the page when it has none yet.
+    fn label(&mut self, id: &str) -> Option<HtmlElement> {
+        if let Some(label) = self.labels.get(id) {
+            return Some(label.clone());
+        }
+        let label = element(&self.document, "div", "token-label")?;
+        self.document.body()?.append_child(&label).ok()?;
+        self.labels.insert(id.to_owned(), label.clone());
+        Some(label)
+    }
+
+    /// Moves each label over its token, `anchors` giving each combatant's point in metres, for
+    /// `frame` on a page `css_width` by `css_height`.
+    pub fn place_labels(
+        &self,
+        frame: &CameraFrame,
+        css_width: f32,
+        css_height: f32,
+        anchors: &BTreeMap<String, [f32; 3]>,
+    ) {
+        for (id, label) in &self.labels {
             let style = label.style();
+            let anchor = anchors.get(id).map(|&[x, y, z]| [x, y + LABEL_LIFT_M, z]);
             // A style the element refuses leaves the label where it was.
-            match frame.project(*anchor, css_width, css_height) {
+            match anchor.and_then(|anchor| frame.project(anchor, css_width, css_height)) {
                 Some([x, y]) => {
                     let _ = style.set_property("display", "block");
                     let _ = style.set_property("left", &format!("{x:.1}px"));
@@ -175,11 +245,30 @@ impl Hud {
     }
 }
 
+/// A token's label: name, hit points, temporary hit points, death saves and conditions.
+fn label_text(combatant: &CombatantView) -> String {
+    let mut text = format!(
+        "{} {}/{}",
+        combatant.name, combatant.hit_points, combatant.maximum
+    );
+    if combatant.temporary > 0 {
+        text.push_str(&format!(" +{}", combatant.temporary));
+    }
+    if let Some((successes, failures)) = combatant.death_saves {
+        text.push_str(&format!(" saves {successes}/{failures}"));
+    }
+    if !combatant.conditions.is_empty() {
+        text.push_str(&format!(" ({})", combatant.conditions.join(", ")));
+    }
+    text
+}
+
 /// Elements the hud made are removed with it.
 impl Drop for Hud {
     fn drop(&mut self) {
-        for (_, label, _) in &self.labels {
+        for label in self.labels.values() {
             label.remove();
         }
+        self.feed.remove();
     }
 }

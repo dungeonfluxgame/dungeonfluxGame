@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use df_battle_host::options::{
-    BATTLE_USAGE, EnvironmentDefaults, LEVELS_DIRECTORY_VARIABLE, SRD_MANIFEST_VARIABLE, parse,
+    ASSETS_DIRECTORY_VARIABLE, BATTLE_USAGE, EnvironmentDefaults, LEVELS_DIRECTORY_VARIABLE,
+    TICK_MS_VARIABLE, parse,
 };
 use df_battle_host::serve::run_serve;
 
@@ -24,7 +25,10 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let defaults = EnvironmentDefaults {
         levels_directory: environment_path(LEVELS_DIRECTORY_VARIABLE),
-        srd_manifest: environment_path(SRD_MANIFEST_VARIABLE),
+        assets_directory: environment_path(ASSETS_DIRECTORY_VARIABLE),
+        tick_ms: std::env::var(TICK_MS_VARIABLE)
+            .ok()
+            .filter(|value| !value.is_empty()),
     };
     let options = match parse(&arguments, defaults) {
         Ok(options) => options,

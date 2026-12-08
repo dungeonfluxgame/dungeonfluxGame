@@ -17,5 +17,7 @@ pub const MAXIMUM_SIDE_SQUARES: u16 = 40;
 pub const MAXIMUM_LEVEL_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// Most path segments in a level file address (`0_0/means_l.webp` has two).
 pub const MAXIMUM_FILE_SEGMENTS: usize = 4;
-/// Ammunition each monster carries; stat blocks leave the count to the encounter.
-pub const MONSTER_AMMUNITION: u16 = 20;
+/// Feed events the page is sent: the newest, about a dozen lines of reading.
+pub const FEED_LINES: usize = 12;
+/// How many points a line of sight or cover trace samples per square it crosses.
+pub const SIGHT_SAMPLES_PER_SQUARE: f64 = 8.0;

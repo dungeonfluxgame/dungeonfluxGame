@@ -1,32 +1,89 @@
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use df_battlefield::wire::{BattleView, GridSource, LevelList};
+use df_battlefield::wire::{BattleView, DevReply, GridSource, LevelList};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::catalog::LevelCatalog;
 use crate::catalog_tests::catalog_directory;
-use crate::roster::default_roster;
-use crate::routes::{BattleHost, router};
+use crate::routes::{BattleHost, BattleSettings, router};
 
-/// A host over the test catalog, listening on a free loopback port.
-async fn serve() -> (std::net::SocketAddr, tempfile::TempDir, tempfile::TempDir) {
+/// Scripts for the runtime's protocol: two combatants taking turns; on the hero's turn it steps
+/// east.
+const ENCOUNTER: &str = r#"return {
+    { id = "hero", name = "Hero", side = "heroes", col = 0, row = 0 },
+    { id = "goblin", name = "Goblin", side = "enemies", col = 6, row = 0 },
+}"#;
+const TURNS: &str = r#"local turns = {}
+local index = {}
+function turns.start(encounter)
+    local order = {}
+    for _, spec in ipairs(encounter) do
+        local entity = ecs.spawn()
+        ecs.set(entity, "Combatant", { id = spec.id, name = spec.name, side = spec.side })
+        ecs.set(entity, "Position", { col = spec.col, row = spec.row })
+        ecs.set(entity, "Health", { hp = 7, max = 7, temp = 0 })
+        index[spec.id] = entity
+        order[#order + 1] = spec.id
+    end
+    ecs.set_resource("battle.turn", { round = 1, order = order, index = 1, active = "hero" })
+    ecs.set_resource("battle.state", { phase = "running" })
+end
+function turns.tick()
+    local turn = ecs.get_resource("battle.turn")
+    if turn.active == "hero" then
+        local hero = index["hero"]
+        local at = ecs.get(hero, "Position")
+        local from = { col = at.col, row = at.row }
+        at.col = at.col + 1
+        ecs.set(hero, "Position", at)
+        host.event("move", { who = "hero", from = from, to = { col = at.col, row = at.row }, cost_ft = 5 })
+    end
+    turn.active = turn.active == "hero" and "goblin" or "hero"
+    ecs.set_resource("battle.turn", turn)
+end
+return turns"#;
+
+fn write(directory: &Path, file: &str, text: &str) {
+    let path = directory.join(file);
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("folder");
+    std::fs::write(path, text).expect("written");
+}
+
+/// A host over the test catalog and scripts on a free loopback port; ticks every `tick`.
+async fn serve(tick: Duration) -> (std::net::SocketAddr, [tempfile::TempDir; 3]) {
     let levels = catalog_directory();
     let package = tempfile::tempdir().expect("temporary folder");
-    std::fs::write(package.path().join("index.html"), "<!doctype html>page").expect("page");
-    std::fs::write(package.path().join("df_battlefield_bg.wasm"), b"\0asm").expect("module");
+    write(package.path(), "index.html", "<!doctype html>page");
+    write(package.path(), "df_battlefield_bg.wasm", "\0asm");
+    let assets = tempfile::tempdir().expect("temporary folder");
+    write(assets.path(), "scripts/encounter.lua", ENCOUNTER);
+    write(assets.path(), "scripts/turns.lua", TURNS);
     let catalog = LevelCatalog::load(levels.path()).expect("a catalog");
-    let host = BattleHost::stage(catalog, &default_roster(), 1, package.path().to_owned());
+    let settings = BattleSettings {
+        assets_directory: assets.path().to_owned(),
+        seed: 1,
+        tick,
+    };
+    let host = BattleHost::new(catalog, settings, package.path().to_owned());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let address = listener.local_addr().expect("an address");
     tokio::spawn(async move { axum::serve(listener, router(Arc::new(host))).await });
-    (address, levels, package)
+    (address, [levels, package, assets])
 }
 
-/// The status, content type and body of `GET path`.
-async fn get(address: std::net::SocketAddr, path: &str) -> (u16, String, Vec<u8>) {
+/// The status, content type and body of `method path`.
+async fn request(
+    address: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect(address).await.expect("connected");
-    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
     stream.write_all(request.as_bytes()).await.expect("sent");
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.expect("read");
@@ -47,9 +104,32 @@ async fn get(address: std::net::SocketAddr, path: &str) -> (u16, String, Vec<u8>
     (status, content_type, response[split + 4..].to_vec())
 }
 
-#[tokio::test]
+async fn get(address: std::net::SocketAddr, path: &str) -> (u16, String, Vec<u8>) {
+    request(address, "GET", path).await
+}
+
+async fn state(address: std::net::SocketAddr) -> BattleView {
+    let (status, content_type, body) = get(address, "/battle/state/aaaaaaaa").await;
+    assert_eq!(
+        (status, content_type.as_str()),
+        (200, "application/json"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    serde_json::from_slice(&body).expect("a battle view")
+}
+
+fn hero_col(view: &BattleView) -> u16 {
+    view.combatants
+        .iter()
+        .find(|combatant| combatant.id == "hero")
+        .map(|hero| hero.col)
+        .expect("the hero")
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_page_package_levels_and_level_files_are_served() {
-    let (address, _levels, _package) = serve().await;
+    let (address, _folders) = serve(Duration::from_secs(3600)).await;
     let (status, content_type, body) = get(address, "/").await;
     assert_eq!(
         (status, content_type.as_str()),
@@ -82,24 +162,79 @@ async fn the_page_package_levels_and_level_files_are_served() {
     assert_eq!(get(address, "/battle/levels/aaaaaaaa/.hidden").await.0, 400);
 }
 
-#[tokio::test]
-async fn the_battle_state_has_every_combatant_on_an_open_square() {
-    let (address, _levels, _package) = serve().await;
-    let (status, content_type, body) = get(address, "/battle/state/aaaaaaaa").await;
-    assert_eq!((status, content_type.as_str()), (200, "application/json"));
-    let battle: BattleView = serde_json::from_slice(&body).expect("a battle view");
-    assert_eq!(battle.level, "aaaaaaaa");
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_state_request_starts_the_scripted_battle() {
+    let (address, _folders) = serve(Duration::from_secs(3600)).await;
+    let view = state(address).await;
+    assert_eq!(view.level, "aaaaaaaa");
     // No voxels in the test level: a flat grid over its 10 m bounds.
-    assert_eq!(battle.grid.source, GridSource::Flat);
-    assert_eq!((battle.grid.cols, battle.grid.rows), (7, 7));
-    assert_eq!(battle.combatants.len(), 5);
-    for combatant in &battle.combatants {
-        assert!(
-            battle.grid.is_open(combatant.col, combatant.row),
-            "{combatant:?}"
-        );
-    }
-    assert_eq!(battle.round, 1);
-    assert!(battle.active.is_some());
+    assert_eq!(view.grid.source, GridSource::Flat);
+    assert_eq!((view.grid.cols, view.grid.rows), (7, 7));
+    assert_eq!(view.phase, "running");
+    assert_eq!(view.combatants.len(), 2);
+    assert_eq!(view.active.as_deref(), Some("hero"));
+    assert_eq!(
+        (view.script_error, view.paused, view.tick_ms),
+        (None, false, 3_600_000)
+    );
     assert_eq!(get(address, "/battle/state/cccccccc").await.0, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn step_pause_and_reset_drive_the_battle() {
+    let (address, _folders) = serve(Duration::from_secs(3600)).await;
+    // The paced loop's first tick runs at once.
+    let start = hero_col(&state(address).await);
+    let (status, _, body) = request(address, "POST", "/dev/battle/step?level=aaaaaaaa").await;
+    assert_eq!(status, 200);
+    let reply: DevReply = serde_json::from_slice(&body).expect("a reply");
+    assert_eq!(
+        (reply.levels, reply.errors),
+        (vec!["aaaaaaaa".to_owned()], vec![])
+    );
+    let stepped = state(address).await;
+    assert!(hero_col(&stepped) > start, "a step moves the hero");
+    assert_eq!(
+        stepped.feed.last().map(|line| line.kind.as_str()),
+        Some("move")
+    );
+
+    let (_, _, body) = request(address, "POST", "/dev/battle/pause?level=aaaaaaaa").await;
+    let reply: DevReply = serde_json::from_slice(&body).expect("a reply");
+    assert!(reply.paused);
+    assert!(state(address).await.paused);
+    let (_, _, body) = request(address, "POST", "/dev/battle/pause?paused=false").await;
+    let reply: DevReply = serde_json::from_slice(&body).expect("a reply");
+    assert!(
+        !reply.paused,
+        "without a level the pause reaches every running battle"
+    );
+
+    let (status, _, _) = request(address, "POST", "/dev/battle/reset?level=aaaaaaaa").await;
+    assert_eq!(status, 200);
+    assert_eq!(hero_col(&state(address).await), 0, "a reset starts again");
+    assert_eq!(
+        request(address, "POST", "/dev/battle/reset?level=cccccccc")
+            .await
+            .0,
+        404
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paced_ticks_advance_the_battle_until_paused() {
+    let (address, _folders) = serve(Duration::from_millis(20)).await;
+    let first = hero_col(&state(address).await);
+    let mut moved = first;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        moved = hero_col(&state(address).await);
+        if moved > first + 1 {
+            break;
+        }
+    }
+    assert!(
+        moved > first + 1,
+        "ticks moved the hero from {first} to {moved}"
+    );
 }

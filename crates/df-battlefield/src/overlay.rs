@@ -6,7 +6,7 @@
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraFrame;
-use crate::wire::{BattleView, Side};
+use crate::wire::{GridView, Side};
 
 /// Lines and discs sit this far above the floor, in metres.
 const GRID_LIFT_M: f32 = 0.03;
@@ -45,6 +45,16 @@ struct VertexOut {
 
 /// The camera uniform: the view-projection matrix, then the eye and `TOWARD_EYE_M`.
 const CAMERA_BYTES: u64 = 80;
+
+/// A combatant's token as drawn: where its disc is now (metres, on the floor), its side, whether
+/// it is down, and whether it is its turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Token {
+    pub centre: [f32; 3],
+    pub side: Side,
+    pub fallen: bool,
+    pub active: bool,
+}
 
 /// One vertex: position then colour, seven floats.
 type Vertex = [f32; 7];
@@ -159,9 +169,8 @@ impl Overlay {
         }
     }
 
-    /// Replaces the grid and tokens with `battle`'s.
-    pub fn set_battle(&mut self, device: &wgpu::Device, battle: &BattleView) {
-        let grid = &battle.grid;
+    /// Replaces the grid lines with `grid`'s open squares.
+    pub fn set_grid(&mut self, device: &wgpu::Device, grid: &GridView) {
         let y = grid.origin_m[1] + GRID_LIFT_M;
         let corner = |col: u16, row: u16| {
             [
@@ -192,12 +201,16 @@ impl Overlay {
                 }
             }
         }
+        self.line_vertices = upload(device, "battlefield grid", &lines);
+    }
+
+    /// Replaces the tokens with `tokens`, on squares `square_m` wide.
+    pub fn set_tokens(&mut self, device: &wgpu::Device, square_m: f32, tokens: &[Token]) {
         let mut triangles: Vec<Vertex> = Vec::new();
-        for combatant in &battle.combatants {
-            let mut centre = grid.square_centre_m(combatant.col, combatant.row);
+        for token in tokens {
+            let mut centre = token.centre;
             centre[1] += TOKEN_LIFT_M;
-            let fallen = combatant.hit_points == 0;
-            let colour = match (fallen, combatant.side) {
+            let colour = match (token.fallen, token.side) {
                 (true, _) => FALLEN_COLOUR,
                 (false, Side::Heroes) => HERO_COLOUR,
                 (false, Side::Enemies) => ENEMY_COLOUR,
@@ -206,21 +219,20 @@ impl Overlay {
                 &mut triangles,
                 centre,
                 0.0,
-                TOKEN_RADIUS_SHARE * grid.square_m,
+                TOKEN_RADIUS_SHARE * square_m,
                 colour,
             );
-            if battle.active == Some(combatant.id) {
+            if token.active {
                 let (inner, outer) = RING_SHARE;
                 annulus(
                     &mut triangles,
                     centre,
-                    inner * grid.square_m,
-                    outer * grid.square_m,
+                    inner * square_m,
+                    outer * square_m,
                     ACTIVE_RING_COLOUR,
                 );
             }
         }
-        self.line_vertices = upload(device, "battlefield grid", &lines);
         self.triangle_vertices = upload(device, "battlefield tokens", &triangles);
     }
 

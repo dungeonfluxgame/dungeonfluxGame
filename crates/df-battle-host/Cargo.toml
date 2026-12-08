@@ -14,18 +14,15 @@ name = "df-battle"
 path = "src/main.rs"
 
 [dependencies]
+df-battle-script = { path = "../df-battle-script" }
 df-battlefield = { path = "../df-battlefield" }
-df-model = { path = "../df-model" }
 df-observe = { path = "../df-observe" }
-df-rules = { path = "../df-rules" }
-df-types = { path = "../df-types" }
 countersplat-assets = { path = "../../vendor/countersplat/crates/assets" }
 axum = "=0.8.9"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
-tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "net", "sync", "signal", "macros"] }
+tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "net", "sync", "signal", "macros", "time"] }
 
 [dev-dependencies]
-df-rules = { path = "../df-rules", features = ["fixtures"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "macros"] }

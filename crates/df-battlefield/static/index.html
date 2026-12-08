@@ -15,6 +15,18 @@
     border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px; font: 12px/1.35 ui-monospace, monospace; }
   .perf canvas { display: block; margin-top: 6px; }
   .hud-line { opacity: 0.85; }
+  .hud { max-width: 520px; }
+  .hud-problems { color: #ff6b5e; white-space: pre-wrap; font-weight: 600; }
+  .hud-keys { font-size: 12px; opacity: 0.7; }
+  .feed { position: fixed; left: 12px; bottom: 12px; max-width: 640px; padding: 8px 10px;
+    background: rgba(8, 10, 14, 0.72); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 6px;
+    font-size: 13px; }
+  .feed:empty { display: none; }
+  .feed-line { padding: 1px 0; }
+  .feed-line:last-child { font-weight: 600; }
+  .feed-line.attack_roll { color: #f3e3b0; }
+  .feed-line.damage { color: #ffb4a8; }
+  .feed-line.death_save, .feed-line.died { color: #d7b4ff; }
   .hud select { margin-top: 6px; width: 100%; background: #161a20; color: inherit;
     border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 4px; padding: 3px; }
   .token-label { position: fixed; transform: translate(-50%, -100%); padding: 1px 6px; white-space: nowrap;

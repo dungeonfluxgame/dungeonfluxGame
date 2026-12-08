@@ -13,8 +13,23 @@ pub mod path {
     pub const LEVELS: &str = "/battle/levels.json";
     /// GET: one file of a level from the catalog, by level id and the file's path in the level.
     pub const LEVEL_FILE: &str = "/battle/levels/{level}/{*file}";
-    /// GET: the fight the host holds on a level, a [`super::BattleView`].
+    /// GET: the fight the host holds on a level, a [`super::BattleView`]. The first request for
+    /// a level starts its battle.
     pub const STATE: &str = "/battle/state/{level}";
+    /// POST `?level=<id>`: start that level's battle again from its seed (every running battle
+    /// when `level` is not given). Answers a [`super::DevReply`].
+    pub const RESET: &str = "/dev/battle/reset";
+    /// POST `?level=<id>`: play one whole turn now (every running battle without `level`).
+    pub const STEP: &str = "/dev/battle/step";
+    /// POST `?level=<id>`: pause or resume the paced ticks (every running battle without
+    /// `level`); `&paused=true|false` sets it, without it the pause toggles.
+    pub const PAUSE: &str = "/dev/battle/pause";
+}
+
+/// The address of dev action `route` (one of [`path::RESET`], [`path::STEP`], [`path::PAUSE`])
+/// for `level`.
+pub fn dev_address(route: &str, level: &str) -> String {
+    format!("{route}?level={level}")
 }
 
 /// The address of `file` (a path inside the level, such as `0_0/means_l.webp`) of `level`.
@@ -175,15 +190,51 @@ impl GridView {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CombatantView {
-    pub id: u32,
+    /// The rules' id (`hero_fighter`, `goblin_1`, ...).
+    pub id: String,
+    /// The name shown, numbered when several combatants share one (`Goblin 2`).
     pub name: String,
     pub side: Side,
     pub col: u16,
     pub row: u16,
-    pub hit_points: u16,
-    pub maximum: u16,
-    /// The rules' condition keys (`prone`, `unconscious`, `dead`, ...).
+    pub hit_points: i64,
+    pub maximum: i64,
+    pub temporary: i64,
+    /// The rules' condition keys (`prone`, `unconscious`, `dead`, ...), sorted.
     pub conditions: Vec<String>,
+    /// Death-save successes and failures, while the combatant is making them.
+    pub death_saves: Option<(u8, u8)>,
+}
+
+/// One battle feed event as a line of text, oldest first.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FeedLine {
+    /// Counts from 1 after each reset.
+    pub seq: u64,
+    /// The rules' event name (`attack_roll`, `damage`, `move`, ...).
+    pub kind: String,
+    pub text: String,
+}
+
+/// Live reload of the battle scripts: files reloaded and the newest error still standing.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReloadView {
+    pub count: u64,
+    pub error: Option<String>,
+}
+
+/// What a dev action did.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DevReply {
+    /// The levels whose battles it reached.
+    pub levels: Vec<String>,
+    /// Whether their paced ticks are paused now.
+    pub paused: bool,
+    /// The errors of the battles it failed on, as `level: error`.
+    pub errors: Vec<String>,
 }
 
 /// The fight the host holds on one level.
@@ -194,8 +245,96 @@ pub struct BattleView {
     pub grid: GridView,
     pub round: u32,
     /// The combatant whose turn it is.
-    pub active: Option<u32>,
+    pub active: Option<String>,
     /// Combatant ids in initiative order.
-    pub initiative: Vec<u32>,
+    pub initiative: Vec<String>,
     pub combatants: Vec<CombatantView>,
+    /// `setup`, `running` or `ended` (`battle.state`), or `starting` before the rules set it.
+    pub phase: String,
+    pub winner: Option<String>,
+    pub reason: Option<String>,
+    /// The newest feed events, oldest first.
+    pub feed: Vec<FeedLine>,
+    pub reload: ReloadView,
+    /// The last error a script raised starting or advancing the battle.
+    pub script_error: Option<String>,
+    /// Combatant entities the page cannot draw (a missing or unreadable `Combatant`, `Position`
+    /// or `Health`), with why.
+    pub unreadable: Vec<String>,
+    /// Whether the paced ticks are paused.
+    pub paused: bool,
+    /// Milliseconds between paced ticks: the page polls at this pace.
+    pub tick_ms: u32,
+    /// The look the level's scene manifest sets, when one names this level.
+    pub scene: Option<SceneView>,
+}
+
+/// The look of a scene (`assets/battle/scenes/<id>.json`, `resources.battle`): its roof cutaway
+/// and post-processing. Missing settings take the page's defaults.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SceneView {
+    pub scene_id: String,
+    pub cutaway: Option<CutawaySettings>,
+    pub tilt_shift: Option<TiltShiftSettings>,
+}
+
+/// The roof cutaway: splats higher than `clip_height_m` above the grid's floor are cut over the
+/// grid and `margin_m` round it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub struct CutawaySettings {
+    pub clip_height_m: f32,
+    pub margin_m: f32,
+}
+
+impl Default for CutawaySettings {
+    fn default() -> Self {
+        Self {
+            clip_height_m: 2.0,
+            margin_m: 1.5,
+        }
+    }
+}
+
+/// The tilt-shift (miniature) look: a sharp band across the screen, blurred more with distance
+/// above and below it. Lengths are shares of the screen height.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct TiltShiftSettings {
+    pub enabled: bool,
+    /// The band's centre, from the top (0) to the bottom (1).
+    pub centre: f32,
+    /// The sharp band's height.
+    pub height: f32,
+    /// How far past the band the blur takes to reach its most.
+    pub feather: f32,
+    /// The most blur, as a radius in screen pixels.
+    pub blur_px: f32,
+    /// The band's angle in degrees; 0 is level.
+    pub angle_deg: f32,
+    /// 1 leaves the colours as they are; more saturates them.
+    pub saturation: f32,
+    /// 1 leaves the contrast as it is.
+    pub contrast: f32,
+    /// How much the corners darken, from 0.
+    pub vignette: f32,
+    /// Whether the band follows the active combatant.
+    pub auto_focus: bool,
+}
+
+impl Default for TiltShiftSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            centre: 0.55,
+            height: 0.2,
+            feather: 0.15,
+            blur_px: 12.0,
+            angle_deg: 0.0,
+            saturation: 1.2,
+            contrast: 1.0,
+            vignette: 0.0,
+            auto_focus: false,
+        }
+    }
 }

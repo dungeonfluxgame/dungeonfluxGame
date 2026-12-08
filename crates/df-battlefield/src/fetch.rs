@@ -5,7 +5,7 @@ use js_sys::Uint8Array;
 use serde::de::DeserializeOwned;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::Response;
+use web_sys::{RequestInit, Response};
 
 /// Why an address could not be read.
 #[derive(Debug)]
@@ -30,11 +30,18 @@ impl fmt::Display for FetchError {
 
 /// The bytes at `address`.
 pub async fn bytes(address: &str) -> Result<Vec<u8>, FetchError> {
+    send(address, None).await
+}
+
+/// The bytes `address` answers to `init` (a GET without one).
+async fn send(address: &str, init: Option<&RequestInit>) -> Result<Vec<u8>, FetchError> {
     let unreachable = || FetchError::Unreachable(address.to_owned());
     let window = web_sys::window().ok_or_else(unreachable)?;
-    let answer = JsFuture::from(window.fetch_with_str(address))
-        .await
-        .map_err(|_| unreachable())?;
+    let request = match init {
+        Some(init) => window.fetch_with_str_and_init(address, init),
+        None => window.fetch_with_str(address),
+    };
+    let answer = JsFuture::from(request).await.map_err(|_| unreachable())?;
     let response: Response = answer.dyn_into().map_err(|_| unreachable())?;
     if !response.ok() {
         return Err(FetchError::Status(address.to_owned(), response.status()));
@@ -43,6 +50,14 @@ pub async fn bytes(address: &str) -> Result<Vec<u8>, FetchError> {
         .await
         .map_err(|_| unreachable())?;
     Ok(Uint8Array::new(&buffer).to_vec())
+}
+
+/// The JSON `address` answers to an empty POST, read as `T`.
+pub async fn post_json<T: DeserializeOwned>(address: &str) -> Result<T, FetchError> {
+    let init = RequestInit::new();
+    init.set_method("POST");
+    let body = send(address, Some(&init)).await?;
+    serde_json::from_slice(&body).map_err(|_| FetchError::InvalidJson(address.to_owned()))
 }
 
 /// The JSON at `address`, read as `T`.

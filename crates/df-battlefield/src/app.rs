@@ -1,14 +1,18 @@
 //! The page: it checks for WebGPU, reads the level list and the fight the host holds on the chosen
 //! level (`?level=<id>`, else the first), draws them every animation frame and turns pointer input
 //! into camera moves. Keys: C toggles the roof cutaway over the battle area, F the performance
-//! panel, and 1, 3 and 0 lock the frame rate at 24 or 30 frames a second or unlock it (also
-//! `?fps=24|30|0`, kept in the address). It never decides anything about the fight.
+//! panel, 1, 3 and 0 lock the frame rate at 24 or 30 frames a second or unlock it (also
+//! `?fps=24|30|0`, kept in the address), and P, N and R pause the battle's paced ticks, play the
+//! next turn and restart it (the host's dev actions). The page reads the battle again at the
+//! host's tick pace and moves tokens smoothly to their new squares. It never decides anything
+//! about the fight.
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     AddEventListenerOptions, Document, EventTarget, HtmlCanvasElement, KeyboardEvent, PointerEvent,
     UrlSearchParams, WheelEvent, Window,
@@ -17,11 +21,11 @@ use web_sys::{
 use crate::camera::OrbitCamera;
 use crate::fetch;
 use crate::hud::{Hud, show_message};
-use crate::overlay::Overlay;
+use crate::overlay::{Overlay, Token};
 use crate::pacing::{Due, FrameLock, Pacer};
 use crate::perf::PerfPanel;
 use crate::splat::{Cutaway, SplatLevel, depth_target};
-use crate::wire::{BattleView, LevelEntry, LevelList, path, state_address};
+use crate::wire::{BattleView, DevReply, LevelEntry, LevelList, dev_address, path, state_address};
 
 /// The canvas's element id in `index.html`.
 const CANVAS_ID: &str = "battlefield";
@@ -34,6 +38,10 @@ const DRAG_START_PX: f32 = 2.0;
 /// have ceilings 2.1 to 2.3 m above its floor (measured from its voxels), so the cut is below them.
 const CUTAWAY_HEIGHT_M: f32 = 2.0;
 const CUTAWAY_MARGIN_M: f32 = 1.5;
+/// How long a token takes to slide to its new square, in milliseconds.
+const MOVE_MS: f64 = 400.0;
+/// How often the battle is read when the host has not said its pace yet, in milliseconds.
+const DEFAULT_POLL_MS: u32 = 1200;
 /// The page address's frame-rate lock parameter.
 const LOCK_PARAMETER: &str = "fps";
 
@@ -82,6 +90,14 @@ struct App {
     cutaway: Option<Cutaway>,
     cutaway_on: bool,
     camera: OrbitCamera,
+    /// The newest battle read from the host.
+    battle: Option<BattleView>,
+    /// Each combatant's token slide, by id.
+    motions: BTreeMap<String, Motion>,
+    /// Whether the tokens must be built again on the next frame.
+    tokens_stale: bool,
+    /// The app itself, for the dev actions keys start.
+    this: Weak<RefCell<App>>,
     drag: Option<(Drag, f32, f32, bool)>,
     frames: u32,
     frames_since_ms: f64,
@@ -134,7 +150,7 @@ async fn run(document: &Document) -> Result<(), String> {
         .await
         .map_err(|error| format!("{}: {error}", level.name))?;
     let mut overlay = Overlay::new(&gpu.device, gpu.view_format);
-    let mut hud = Hud::new(document, &list.levels, &level).ok_or("the page refused the panel")?;
+    let hud = Hud::new(document, &list.levels, &level).ok_or("the page refused the panel")?;
     let perf =
         PerfPanel::new(document, lock, gpu.timestamps).ok_or("the page refused the panel")?;
     let cutaway = battle
@@ -144,8 +160,7 @@ async fn run(document: &Document) -> Result<(), String> {
     hud.set_cutaway(cutaway.is_some());
     let camera = match &battle {
         Ok(battle) => {
-            overlay.set_battle(&gpu.device, battle);
-            hud.set_battle(battle);
+            overlay.set_grid(&gpu.device, &battle.grid);
             let grid = &battle.grid;
             let span_m = f32::from(grid.cols.max(grid.rows)) * grid.square_m;
             let centre = [
@@ -173,14 +188,95 @@ async fn run(document: &Document) -> Result<(), String> {
         cutaway,
         cutaway_on: true,
         camera,
+        battle: None,
+        motions: BTreeMap::new(),
+        tokens_stale: false,
+        this: Weak::new(),
         drag: None,
         frames: 0,
         frames_since_ms: 0.0,
         frames_per_second: 0.0,
         listeners: Vec::new(),
     }));
+    {
+        let mut state = app.borrow_mut();
+        state.this = Rc::downgrade(&app);
+        if let Ok(battle) = battle {
+            let now_ms = window.performance().map_or(0.0, |clock| clock.now());
+            state.show_battle(battle, now_ms);
+        }
+    }
     listen(&app, &canvas, &window)?;
+    spawn_local(poll_battle(Rc::downgrade(&app), window.clone()));
     start_frames(app, &window)
+}
+
+/// A token sliding from one point to another (metres), from `started_ms`.
+#[derive(Clone, Copy, PartialEq)]
+struct Motion {
+    from: [f32; 3],
+    to: [f32; 3],
+    started_ms: f64,
+}
+
+impl Motion {
+    fn at(&self, now_ms: f64) -> [f32; 3] {
+        let t = ((now_ms - self.started_ms) / MOVE_MS).clamp(0.0, 1.0) as f32;
+        let eased = t * t * (3.0 - 2.0 * t);
+        [0, 1, 2].map(|axis| self.from[axis] + (self.to[axis] - self.from[axis]) * eased)
+    }
+
+    fn moving(&self, now_ms: f64) -> bool {
+        now_ms - self.started_ms < MOVE_MS && self.from != self.to
+    }
+}
+
+/// Reads the battle again at the host's tick pace for as long as the page lives.
+async fn poll_battle(app: Weak<RefCell<App>>, window: Window) {
+    loop {
+        let Some(pace_ms) = app.upgrade().map(|app| {
+            app.borrow()
+                .battle
+                .as_ref()
+                .map_or(DEFAULT_POLL_MS, |battle| battle.tick_ms)
+        }) else {
+            return;
+        };
+        sleep_ms(&window, pace_ms).await;
+        refresh_battle(&app, &window).await;
+    }
+}
+
+/// Reads the battle now and shows it.
+async fn refresh_battle(app: &Weak<RefCell<App>>, window: &Window) {
+    let Some(level) = app.upgrade().map(|app| app.borrow().level.id.clone()) else {
+        return;
+    };
+    let read: Result<BattleView, _> = fetch::json(&state_address(&level)).await;
+    let Some(app) = app.upgrade() else {
+        return;
+    };
+    let mut app = app.borrow_mut();
+    match read {
+        Ok(battle) => {
+            let now_ms = window.performance().map_or(0.0, |clock| clock.now());
+            app.show_battle(battle, now_ms);
+        }
+        Err(error) => app
+            .hud
+            .show_connection_problem(&format!("Cannot read the battle: {error}")),
+    }
+}
+
+/// Resolves after `milliseconds`.
+async fn sleep_ms(window: &Window, milliseconds: u32) {
+    let delay = i32::try_from(milliseconds).unwrap_or(i32::MAX);
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        // A refused timer resolves never; the caller's loop then waits for the page to close.
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, delay);
+    });
+    // The promise only resolves.
+    let _ = JsFuture::from(promise).await;
 }
 
 /// The canvas's size in device pixels.
@@ -285,6 +381,85 @@ impl Gpu {
 }
 
 impl App {
+    /// Shows `battle`, read at `now_ms`: the grid when it changed, a slide for each token whose
+    /// square changed, the labels, turn, errors and feed.
+    fn show_battle(&mut self, battle: BattleView, now_ms: f64) {
+        let grid_changed = self.battle.as_ref().map(|shown| &shown.grid) != Some(&battle.grid);
+        if grid_changed {
+            self.overlay.set_grid(&self.gpu.device, &battle.grid);
+        }
+        let mut motions = BTreeMap::new();
+        for combatant in &battle.combatants {
+            let to = battle.grid.square_centre_m(combatant.col, combatant.row);
+            let motion = match self.motions.get(&combatant.id) {
+                Some(motion) if motion.to == to => *motion,
+                Some(motion) => Motion {
+                    from: motion.at(now_ms),
+                    to,
+                    started_ms: now_ms,
+                },
+                None => Motion {
+                    from: to,
+                    to,
+                    started_ms: now_ms,
+                },
+            };
+            motions.insert(combatant.id.clone(), motion);
+        }
+        self.motions = motions;
+        self.hud.set_battle(&battle);
+        self.battle = Some(battle);
+        self.tokens_stale = true;
+    }
+
+    /// Builds the tokens at their places at `now_ms` when they moved, and returns each
+    /// combatant's point for its label.
+    fn place_tokens(&mut self, now_ms: f64) -> BTreeMap<String, [f32; 3]> {
+        let anchors: BTreeMap<String, [f32; 3]> = self
+            .motions
+            .iter()
+            .map(|(id, motion)| (id.clone(), motion.at(now_ms)))
+            .collect();
+        let moving = self.motions.values().any(|motion| motion.moving(now_ms));
+        if let (true, Some(battle)) = (self.tokens_stale || moving, &self.battle) {
+            let tokens: Vec<Token> = battle
+                .combatants
+                .iter()
+                .filter_map(|combatant| {
+                    Some(Token {
+                        centre: *anchors.get(&combatant.id)?,
+                        side: combatant.side,
+                        fallen: combatant.hit_points <= 0,
+                        active: battle.active.as_ref() == Some(&combatant.id),
+                    })
+                })
+                .collect();
+            self.overlay
+                .set_tokens(&self.gpu.device, battle.grid.square_m, &tokens);
+        }
+        // A frame that moved tokens is followed by one more, which lays them at rest.
+        self.tokens_stale = moving;
+        anchors
+    }
+
+    /// Asks the host for dev action `route` on this level, then reads the battle again.
+    fn dev_action(&self, route: &'static str) {
+        let (app, window) = (self.this.clone(), self.window.clone());
+        let address = dev_address(route, &self.level.id);
+        spawn_local(async move {
+            let reply: Result<DevReply, _> = fetch::post_json(&address).await;
+            if let Err(error) = &reply
+                && let Some(app) = app.upgrade()
+            {
+                app.borrow()
+                    .hud
+                    .show_connection_problem(&format!("The host refused: {error}"));
+                return;
+            }
+            refresh_battle(&app, &window).await;
+        });
+    }
+
     /// An animation-frame tick: renders when the frame-rate lock's deadline is reached, and
     /// does no GPU work otherwise.
     fn tick(&mut self, now_ms: f64) -> Result<(), String> {
@@ -344,6 +519,7 @@ impl App {
             format: Some(self.gpu.view_format),
             ..Default::default()
         });
+        let anchors = self.place_tokens(now_ms);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.perf.begin_gpu(&self.gpu.device, &mut encoder, now_ms);
         let cutaway = self.cutaway.as_ref().filter(|_| self.cutaway_on);
@@ -376,7 +552,7 @@ impl App {
             self.canvas.client_width() as f32,
             self.canvas.client_height() as f32,
         );
-        self.hud.place_labels(&camera, css.0, css.1);
+        self.hud.place_labels(&camera, css.0, css.1, &anchors);
         self.count_frame(now_ms);
         Ok(())
     }
@@ -409,6 +585,9 @@ impl App {
             "Digit1" | "Numpad1" => self.set_lock(FrameLock::Fps24),
             "Digit3" | "Numpad3" => self.set_lock(FrameLock::Fps30),
             "Digit0" | "Numpad0" => self.set_lock(FrameLock::Unlocked),
+            "KeyP" => self.dev_action(path::PAUSE),
+            "KeyN" => self.dev_action(path::STEP),
+            "KeyR" => self.dev_action(path::RESET),
             _ => {}
         }
     }
