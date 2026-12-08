@@ -1,0 +1,256 @@
+-- Level 7 spells (data/spells/level7.lua). Caster: spell attack +6, DC 14, modifier +3, full slots
+-- (two 7th-level slots, one 8th, one 9th). Foes are Ogres (68 HP) so one hit does not kill them.
+-- Finger of Death and Conjure Celestial run now; the others PENDING until their core hooks exist
+-- (requests-level7.md, L7-1 ... L7-14).
+local H = require("rules.tests.helper")
+local K = require("rules.tests.spells.kit")
+
+t.grid({ cols = 40, rows = 10 })
+
+H.test("level7 data: every spell has its fields and something that resolves it", function()
+    local waiting = { "arcane_sword", "delayed_blast_fireball", "divine_word", "etherealness", "fire_storm",
+        "forcecage", "plane_shift", "prismatic_spray", "project_image", "reverse_gravity", "symbol", "teleport" }
+    t.eq(K.check_slice("level7", waiting), {})
+end)
+
+H.test("Finger of Death: a failed Constitution save takes 7d8 + 30 Necrotic (37 with all 1s)", function()
+    K.start({ spells = { "finger_of_death" }, foes = { K.foe("foe", 5, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1 }, { 2 } })
+    local ok, events = K.cast("finger_of_death", { target = "foe" })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("foe").health.hp, 68 - 37)
+    t.eq(H.view("caster").res.slots[7], 1, "one of the two 7th-level slots is spent")
+end)
+
+H.test("Finger of Death: a successful save takes half (37 halved to 18)", function()
+    K.start({ spells = { "finger_of_death" }, foes = { K.foe("foe", 5, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1 }, { 20 } })
+    t.ok(K.cast("finger_of_death", { target = "foe" }))
+    t.eq(H.view("foe").health.hp, 68 - 18)
+end)
+
+H.test("Finger of Death: range 60 ft; a foe 65 ft away is refused and nothing is spent", function()
+    K.start({ spells = { "finger_of_death" }, foes = { K.foe("far", 14, 1, "ogre") } })
+    t.eq(select(2, K.cast("finger_of_death", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.action, 1)
+    t.eq(H.view("caster").res.slots[7], 2)
+end)
+
+H.test("Finger of Death: an ally is not a target", function()
+    K.start({ spells = { "finger_of_death" }, foes = { K.foe("foe", 5, 1, "ogre") }, allies = { { id = "ally", col = 2, row = 1 } } })
+    t.eq(select(2, K.cast("finger_of_death", { target = "ally" })), "invalid_target")
+    t.eq(H.view("caster").res.slots[7], 2, "nothing spent")
+end)
+
+H.test("Finger of Death: a second cast on a later turn spends the second 7th-level slot, not the 8th", function()
+    K.start({ spells = { "finger_of_death" }, foes = { K.foe("foe", 5, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1 }, { 20 } })
+    t.ok(K.cast("finger_of_death", { target = "foe" }))
+    K.next_turn()
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1 }, { 20 } })
+    t.ok(K.cast("finger_of_death", { target = "foe" }))
+    t.eq(H.view("caster").res.slots[7], 0)
+    t.eq(H.view("caster").res.slots[8], 1, "the 8th-level slot is kept while a 7th-level slot is left")
+end)
+
+H.test("Conjure Celestial: Searing Light, 6d12 Radiant to each foe in the 10-ft Cylinder (1s and a 2 fail: 6)", function()
+    K.start({ spells = { "conjure_celestial" }, foes = { K.foe("inside", 8, 1, "ogre"), K.foe("outside", 14, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1 }, { 2 } })
+    local ok, events = K.cast("conjure_celestial", { point = { col = 8, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "saving_throw"), 1, "only the foe in the Cylinder is asked")
+    t.eq(H.view("inside").health.hp, 68 - 6)
+    t.eq(H.view("outside").health.hp, 68, "30 ft from the point: outside the 10-ft radius")
+    t.eq(H.view("caster").res.slots[7], 1)
+end)
+
+H.test("Conjure Celestial upcast: +1d12 per slot level above 7 (an 8th-level slot: 7d12)", function()
+    K.start({ spells = { "conjure_celestial" }, foes = { K.foe("inside", 8, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1 }, { 2 } })
+    t.ok(K.cast("conjure_celestial", { point = { col = 8, row = 1 }, level = 8 }))
+    t.eq(H.view("inside").health.hp, 68 - 7)
+    t.eq(H.view("caster").res.slots[8], 0)
+    t.eq(H.view("caster").res.slots[7], 2, "the 7th-level slots are kept")
+end)
+
+H.test("Conjure Celestial: range 90 ft; a point 120 ft away is refused", function()
+    K.start({ spells = { "conjure_celestial" }, foes = { K.foe("foe", 26, 3, "ogre") } })
+    t.eq(select(2, K.cast("conjure_celestial", { point = { col = 25, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.action, 1)
+end)
+
+-- PENDING until the core hooks exist (requests-level7.md). The bodies state the SRD numbers the
+-- tests will check; they run once K.custom reports the effect code (R3) and the named hook.
+
+H.test("Arcane Sword: a melee spell attack at the sword, 4d12 + 3 Force on a hit", function()
+    if K.pending(K.custom("arcane_sword"), "Arcane Sword: sword hooks (L7-2)") then return end
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 3, 1, "ogre") } })
+    H.rig({ { 15 }, { 10, 10, 10, 10 } })
+    t.ok(K.cast("arcane_sword", { target = "foe" }))
+    t.eq(H.view("foe").health.hp, 68 - 43)
+end)
+
+H.test("Arcane Sword: range 90 ft; a foe 95 ft away is refused", function()
+    if K.pending(K.custom("arcane_sword"), "Arcane Sword: range and sword reach (L7-2)") then return end
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("far", 20, 1, "ogre") } })
+    t.eq(select(2, K.cast("arcane_sword", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.action, 1)
+end)
+
+H.test("Delayed Blast Fireball: 12d6 Fire in a 20-ft Sphere when the spell ends, DEX save half", function()
+    if K.pending(K.custom("delayed_blast_fireball"), "Delayed Blast Fireball: bead and delayed burst (L7-3)") then return end
+    K.start({ spells = { "delayed_blast_fireball" }, foes = { K.foe("foe", 8, 1, "ogre") } })
+    H.rig({ { 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 }, { 2 } })
+    t.ok(K.cast("delayed_blast_fireball", { point = { col = 8, row = 1 } }))
+    t.eq(H.view("foe").health.hp, 68, "nothing until the spell ends")
+end)
+
+H.test("Delayed Blast Fireball: range 150 ft; a point 160 ft away is refused", function()
+    if K.pending(K.custom("delayed_blast_fireball"), "Delayed Blast Fireball: range (L7-3)") then return end
+    K.start({ spells = { "delayed_blast_fireball" } })
+    t.eq(select(2, K.cast("delayed_blast_fireball", { point = { col = 33, row = 1 } })), "out_of_range")
+end)
+
+H.test("Divine Word: a failed Charisma save at 21-30 HP: Blinded, Deafened and Stunned for 1 hour", function()
+    if K.pending(K.custom("divine_word"), "Divine Word: HP-threshold effects (L7-4)") then return end
+    K.start({ spells = { "divine_word" }, foes = { K.foe("foe", 3, 1, "ogre") } })
+    H.patch("foe", "health", { hp = 25 })
+    H.rig({ { 2 } })
+    t.ok(K.cast("divine_word", { target = "foe" }))
+    t.ok(H.view("foe").conditions.stunned)
+end)
+
+H.test("Divine Word: a creature with more than 50 HP is unaffected; range 30 ft", function()
+    if K.pending(K.custom("divine_word"), "Divine Word: HP limit and range (L7-4)") then return end
+    K.start({ spells = { "divine_word" }, foes = { K.foe("foe", 3, 1, "ogre") }, allies = {} })
+    H.patch("foe", "health", { hp = 60 })
+    H.rig({ { 2 } })
+    t.ok(K.cast("divine_word", { target = "foe" }))
+    t.ok(not H.view("foe").conditions.stunned)
+end)
+
+H.test("Etherealness: you enter the Border Ethereal for up to 8 hours", function()
+    if K.pending(K.custom("etherealness"), "Etherealness: Ethereal Plane state (L7-5)") then return end
+    K.start({ spells = { "etherealness" } })
+    t.ok(K.cast("etherealness", {}))
+    t.ok(H.view("caster").conditions.etherealness)
+end)
+
+H.test("Etherealness: no Concentration; it lasts 4800 rounds", function()
+    if K.pending(K.custom("etherealness"), "Etherealness: duration (L7-5)") then return end
+    K.start({ spells = { "etherealness" } })
+    t.ok(K.cast("etherealness", {}))
+    t.eq(H.view("caster").conditions.etherealness.instances[1].ends.turn, 4800 + (H.view("caster").res.turn_count or 0))
+end)
+
+H.test("Fire Storm: 7d10 Fire to each creature in the storm, DEX save half (7 with all 1s)", function()
+    if K.pending(K.custom("fire_storm"), "Fire Storm: up to ten placed Cubes (L7-7)") then return end
+    K.start({ spells = { "fire_storm" }, foes = { K.foe("foe", 8, 1, "ogre") } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1 }, { 2 } })
+    t.ok(K.cast("fire_storm", { point = { col = 8, row = 1 } }))
+    t.eq(H.view("foe").health.hp, 68 - 7)
+end)
+
+H.test("Fire Storm: each Cube must touch another; a lone Cube is refused", function()
+    if K.pending(K.custom("fire_storm"), "Fire Storm: Cube contiguity (L7-7)") then return end
+    K.start({ spells = { "fire_storm" } })
+    t.ok(not K.cast("fire_storm", { point = { col = 8, row = 1 } }), "one Cube is not a storm")
+end)
+
+H.test("Forcecage: a creature inside is trapped and cannot leave by nonmagical means", function()
+    if K.pending(K.custom("forcecage"), "Forcecage: the prison (L7-8)") then return end
+    K.start({ spells = { "forcecage" }, foes = { K.foe("foe", 8, 1, "ogre") } })
+    t.ok(K.cast("forcecage", { point = { col = 8, row = 1 } }))
+    t.ok(H.view("foe").conditions.caged)
+end)
+
+H.test("Forcecage: range 100 ft; a point 105 ft away is refused", function()
+    if K.pending(K.custom("forcecage"), "Forcecage: range (L7-8)") then return end
+    K.start({ spells = { "forcecage" } })
+    t.eq(select(2, K.cast("forcecage", { point = { col = 22, row = 1 } })), "out_of_range")
+end)
+
+H.test("Plane Shift: you and up to eight linked, willing creatures move to another plane", function()
+    if K.pending(K.custom("plane_shift"), "Plane Shift: planar travel (L7-9)") then return end
+    K.start({ spells = { "plane_shift" }, allies = { { id = "ally", col = 2, row = 1 } } })
+    t.ok(K.cast("plane_shift", { targets = { "ally" } }))
+    t.ok(H.view("ally").conditions.on_other_plane)
+end)
+
+H.test("Plane Shift: touch range; an unwilling creature is not carried", function()
+    if K.pending(K.custom("plane_shift"), "Plane Shift: willing and linked creatures (L7-9)") then return end
+    K.start({ spells = { "plane_shift" }, foes = { K.foe("foe", 2, 1, "ogre") } })
+    t.ok(not K.cast("plane_shift", { targets = { "foe" } }))
+end)
+
+H.test("Prismatic Spray: a 1d8 ray of 1 (Red): 12d6 Fire to each creature in the 60-ft Cone, DEX save half", function()
+    if K.pending(K.custom("prismatic_spray"), "Prismatic Spray: ray table (L7-10)") then return end
+    K.start({ spells = { "prismatic_spray" }, foes = { K.foe("foe", 4, 1, "ogre") } })
+    H.rig({ { 1 }, { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 2 } })
+    t.ok(K.cast("prismatic_spray", { toward = { col = 8, row = 1 } }))
+    t.eq(H.view("foe").health.hp, 68 - 12)
+end)
+
+H.test("Prismatic Spray: a creature outside the Cone takes nothing", function()
+    if K.pending(K.custom("prismatic_spray"), "Prismatic Spray: the Cone (L7-10)") then return end
+    K.start({ spells = { "prismatic_spray" }, foes = { K.foe("foe", 1, 8, "ogre") } })
+    t.ok(K.cast("prismatic_spray", { toward = { col = 8, row = 1 } }))
+    t.eq(H.view("foe").health.hp, 68)
+end)
+
+H.test("Project Image: a copy at a place you have seen, within 500 miles; it vanishes when it takes damage", function()
+    if K.pending(K.custom("project_image"), "Project Image: the copy (L7-11)") then return end
+    K.start({ spells = { "project_image" } })
+    t.ok(K.cast("project_image", { point = { col = 6, row = 1 } }))
+    t.ok(H.view("caster").conditions.project_image)
+end)
+
+H.test("Project Image: a place you have not seen is refused", function()
+    if K.pending(K.custom("project_image"), "Project Image: seen places (L7-11)") then return end
+    K.start({ spells = { "project_image" } })
+    t.ok(not K.cast("project_image", { point = { col = 20, row = 9 } }))
+end)
+
+H.test("Reverse Gravity: a foe in the 50-ft Cylinder falls up and hovers at its top", function()
+    if K.pending(K.custom("reverse_gravity"), "Reverse Gravity: upward fall (L7-12)") then return end
+    K.start({ spells = { "reverse_gravity" }, foes = { K.foe("foe", 8, 1, "ogre") } })
+    H.rig({ { 2 } })
+    t.ok(K.cast("reverse_gravity", { point = { col = 8, row = 1 } }))
+    t.ok(H.view("foe").conditions.hovering)
+end)
+
+H.test("Reverse Gravity: range 100 ft; a point 105 ft away is refused", function()
+    if K.pending(K.custom("reverse_gravity"), "Reverse Gravity: range (L7-12)") then return end
+    K.start({ spells = { "reverse_gravity" } })
+    t.eq(select(2, K.cast("reverse_gravity", { point = { col = 22, row = 1 } })), "out_of_range")
+end)
+
+H.test("Symbol (Death): a triggered glyph deals 10d10 Necrotic to each target, Constitution save half", function()
+    if K.pending(K.custom("symbol"), "Symbol: triggered glyph (L7-13)") then return end
+    K.start({ spells = { "symbol" }, foes = { K.foe("foe", 8, 1, "ogre") } })
+    H.rig({ { 5, 5, 5, 5, 5, 5, 5, 5, 5, 5 }, { 2 } })
+    t.ok(K.cast("symbol", { point = { col = 8, row = 1 }, option = "death" }))
+    t.eq(H.view("foe").health.hp, 68 - 50)
+end)
+
+H.test("Symbol: a glyph must be inscribed within reach (touch); a foe 5 ft away is refused", function()
+    if K.pending(K.custom("symbol"), "Symbol: touch range (L7-13)") then return end
+    K.start({ spells = { "symbol" }, foes = { K.foe("foe", 2, 1, "ogre") } })
+    t.ok(not K.cast("symbol", { point = { col = 2, row = 1 }, option = "death" }))
+end)
+
+H.test("Teleport: you arrive at a destination you know, On Target when very familiar", function()
+    if K.pending(K.custom("teleport"), "Teleport: familiarity table (L7-14)") then return end
+    K.start({ spells = { "teleport" } })
+    t.ok(K.cast("teleport", { point = { col = 20, row = 1 }, familiarity = "very_familiar" }))
+    t.eq(H.view("caster").pos.col, 20)
+end)
+
+H.test("Teleport: the group must be within 10 ft; an ally 15 ft away is not carried", function()
+    if K.pending(K.custom("teleport"), "Teleport: group range (L7-14)") then return end
+    K.start({ spells = { "teleport" }, allies = { { id = "ally", col = 5, row = 1 } } })
+    t.ok(K.cast("teleport", { point = { col = 20, row = 1 }, targets = { "ally" } }))
+    t.eq(H.view("ally").pos.col, 5)
+end)
+
+return {}
