@@ -6,11 +6,13 @@ local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 local state = require("rules.state")
 local rules = require("rules")
+local features = require("rules.features")
+local damage = require("rules.damage")
 
 t.grid({ cols = 40, rows = 12 })
 
 H.test("level2_m_z data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level2_m_z", { "shining_smite" }), {})
+    t.eq(K.check_slice("level2_m_z"), {})
 end)
 
 H.test("Misty Step: teleports the caster 30 ft by a Bonus Action and a 2nd-level slot", function()
@@ -335,73 +337,264 @@ H.test("Protection from Poison (effect code): ends the Poisoned condition on the
     t.ok(state.get(H.ctx(), "ally").conditions.protection_from_poison)
 end)
 
--- Status hooks (requests-level2_m_z.md): these run once the core runs statuses' hooks.
-H.test("Magic Weapon: +1 to the holder's attack and damage rolls (+2, +3 from a higher slot)", function()
-    if K.pending(K.status_hooks(), "Magic Weapon bonus: status hooks (R2) and the weapon bonus by slot") then return end
+-- Status hooks (rules/features/HOOKS.md, "Spell engines (G)"): the statuses of this slice run their hooks.
+H.test("Magic Weapon: +1 to the holder's attack and damage rolls", function()
+    K.start({ foes = { K.foe("foe", 2, 2) }, spells = { "magic_weapon" },
+        allies = { { id = "ally", class = "fighter", level = 3, col = 1, row = 2 } } })
+    H.patch("foe", "health", { hp = 30 })
+    H.constant(15)
+    H.activate("ally")
+    local ok, before = rules.apply("ally", { kind = "attack", weapon = H.view("ally").stats.attacks[1].weapon, target = "foe" })
+    t.ok(ok, tostring(before))
+    H.activate("caster")
+    t.ok(K.cast("magic_weapon", { target = "ally" }))
+    H.activate("ally")
+    local hp = H.view("foe").health.hp
+    local ok2, after = rules.apply("ally", { kind = "attack", weapon = H.view("ally").stats.attacks[1].weapon, target = "foe" })
+    t.ok(ok2, tostring(after))
+    t.eq(H.named(after, "damage")[1].parts[1].total - H.named(before, "damage")[1].parts[1].total, 1,
+        "+1 to the damage roll")
+    t.ok(H.view("foe").health.hp < hp, "the attack hits")
 end)
 
-H.test("Mirror Image: an attack that hits the caster may hit a duplicate instead (3 duplicates)", function()
-    if K.pending(K.status_hooks(), "Mirror Image duplicates: status hooks (R2)") then return end
+H.test("Magic Weapon: a 3rd-level slot gives +2 to damage rolls", function()
+    K.start({ foes = { K.foe("foe", 2, 2) }, spells = { "magic_weapon" },
+        allies = { { id = "ally", class = "fighter", level = 3, col = 1, row = 2 } } })
+    H.patch("foe", "health", { hp = 30 })
+    H.constant(15)
+    H.activate("ally")
+    local _, before = rules.apply("ally", { kind = "attack", weapon = H.view("ally").stats.attacks[1].weapon, target = "foe" })
+    H.activate("caster")
+    t.ok(K.cast("magic_weapon", { target = "ally", level = 3 }))
+    H.activate("ally")
+    local _, after = rules.apply("ally", { kind = "attack", weapon = H.view("ally").stats.attacks[1].weapon, target = "foe" })
+    t.eq(H.named(after, "damage")[1].parts[1].total - H.named(before, "damage")[1].parts[1].total, 2)
+    t.eq(H.view("caster").res.slots[3], 2, "the 3rd-level slot is spent (3 before)")
+end)
+
+H.test("Magic Weapon: a 6th-level slot gives +3 to damage rolls", function()
+    K.start({ foes = { K.foe("foe", 2, 2) }, spells = { "magic_weapon" },
+        allies = { { id = "ally", class = "fighter", level = 3, col = 1, row = 2 } } })
+    H.patch("foe", "health", { hp = 30 })
+    H.constant(15)
+    H.activate("ally")
+    local _, before = rules.apply("ally", { kind = "attack", weapon = H.view("ally").stats.attacks[1].weapon, target = "foe" })
+    H.activate("caster")
+    t.ok(K.cast("magic_weapon", { target = "ally", level = 6 }))
+    H.activate("ally")
+    local _, after = rules.apply("ally", { kind = "attack", weapon = H.view("ally").stats.attacks[1].weapon, target = "foe" })
+    t.eq(H.named(after, "damage")[1].parts[1].total - H.named(before, "damage")[1].parts[1].total, 3)
+end)
+
+H.test("Mirror Image: one d6 per remaining duplicate; a 3 or higher on any one turns a hit into a duplicate's", function()
+    K.start({ foes = { K.foe("foe", 2, 1) }, spells = { "mirror_image" } })
+    t.ok(K.cast("mirror_image", { target = "caster" }))
+    local hp = H.view("caster").health.hp
+    H.activate("foe")
+    H.rig({ { 18 }, { 1, 2, 3 } })
+    local ok, events = rules.apply("foe", { kind = "attack", weapon = H.view("foe").stats.attacks[1].weapon, target = "caster" })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("caster").health.hp, hp, "the duplicate took the hit")
+    t.eq(H.view("caster").conditions.mirror_image.instances[1].duplicates, 2, "one duplicate is gone")
+    t.eq(H.left(), 0, "three d6 were rolled, one per duplicate")
+end)
+
+H.test("Mirror Image: no 3 or higher on any of the d6s lets the hit land on the caster", function()
+    K.start({ foes = { K.foe("foe", 2, 1) }, spells = { "mirror_image" } })
+    t.ok(K.cast("mirror_image", { target = "caster" }))
+    local hp = H.view("caster").health.hp
+    H.activate("foe")
+    H.rig({ { 18 }, { 1, 2, 2 }, { 4 } })
+    t.ok(rules.apply("foe", { kind = "attack", weapon = H.view("foe").stats.attacks[1].weapon, target = "caster" }))
+    t.eq(H.view("caster").health.hp < hp, true, "the caster takes the damage")
+    t.eq(H.left(), 0)
+    t.eq(H.view("caster").conditions.mirror_image.instances[1].duplicates, 3, "all three duplicates remain")
+end)
+
+H.test("Mirror Image: a Blinded attacker is unaffected, so no d6 is rolled", function()
+    K.start({ foes = { K.foe("foe", 2, 1) }, spells = { "mirror_image" } })
+    t.ok(K.cast("mirror_image", { target = "caster" }))
+    local hp = H.view("caster").health.hp
+    H.give("foe", "blinded")
+    H.activate("foe")
+    H.rig({ { 18, 18 }, { 4 } })
+    t.ok(rules.apply("foe", { kind = "attack", weapon = H.view("foe").stats.attacks[1].weapon, target = "caster" }))
+    t.eq(H.view("caster").health.hp < hp, true, "the hit lands on the caster")
+    t.eq(H.view("caster").conditions.mirror_image.instances[1].duplicates, 3, "no duplicate was hit")
+    t.eq(H.left(), 0)
+end)
+
+H.test("Mirror Image: the last duplicate going ends the status", function()
+    K.start({ foes = { K.foe("foe", 2, 1) } })
+    H.give("caster", "mirror_image", { duplicates = 1, source = "caster" })
+    H.activate("foe")
+    H.rig({ { 18 }, { 4 } })
+    t.ok(rules.apply("foe", { kind = "attack", weapon = H.view("foe").stats.attacks[1].weapon, target = "caster" }))
+    t.eq(H.view("caster").conditions.mirror_image, nil)
 end)
 
 H.test("Mind Spike: the target cannot hide from the caster and gets no Invisible benefit", function()
-    if K.pending(K.status_hooks(), "Mind Spike: status hooks (R2) for hiding and Invisible") then return end
+    if K.pending(false, "Mind Spike: the Hide check passes no observer to check_roll, so the caster cannot be told (core)") then return end
 end)
 
 H.test("Moonbeam: the caster moves the Cylinder up to 60 ft and creatures make the save again", function()
-    if K.pending(K.status_hooks(), "Moonbeam move: a Magic action option (R3) and the enter/turn-end saves") then return end
+    if K.pending(false, "Moonbeam move: data needs persist.move (requests-level2_m_z.md C5b); the Magic action path is the core's") then return end
 end)
 
 H.test("Phantasmal Force: 2d8 Psychic each of the caster's turns while the target is near the phantasm", function()
-    if K.pending(K.status_hooks(), "Phantasmal Force damage per turn: turn hooks on the status (R2)") then return end
+    if K.pending(false, "Phantasmal Force damage: the turn hooks run on the bearer's turn, not the caster's (core; timing to confirm, SRD p. 151)") then return end
 end)
 
-H.test("Ray of Enfeeblement: Disadvantage on Strength checks and minus 1d8 on damage while enfeebled", function()
-    if K.pending(K.status_hooks(), "Ray of Enfeeblement: status hooks (R2) on checks and damage rolls") then return end
+H.test("Ray of Enfeeblement: Disadvantage on Strength checks while enfeebled", function()
+    K.start({ spells = { "ray_of_enfeeblement" }, foes = { K.foe("foe", 6, 1) } })
+    H.give("foe", "enfeebled", { source = "caster" })
+    local rules_ctx = H.ctx()
+    local foe = state.get(rules_ctx, "foe")
+    local strength = { checker = foe, ability = "str", advantage = {}, disadvantage = {}, bonus = 0 }
+    features.run("check_roll", rules_ctx, strength, { foe }, { foe })
+    t.eq(#strength.disadvantage, 1, "the Strength check has Disadvantage")
+    local dexterity = { checker = foe, ability = "dex", advantage = {}, disadvantage = {}, bonus = 0 }
+    features.run("check_roll", rules_ctx, dexterity, { foe }, { foe })
+    t.eq(#dexterity.disadvantage, 0, "a Dexterity check does not")
+end)
+
+H.test("Ray of Enfeeblement: minus 1d8 on Strength-based weapon damage while enfeebled", function()
+    if K.pending(false, "Ray of Enfeeblement damage: damage_roll has no attack ability to tell Strength-based attacks (core)") then return end
 end)
 
 H.test("Pass without Trace: the aura gives +10 Stealth to the caster and chosen creatures", function()
-    if K.pending(K.status_hooks(), "Pass without Trace: aura Stealth bonus (aura hooks, R2)") then return end
+    if K.pending(false, "Pass without Trace: status-carried auras (call_auras) have not landed in the core") then return end
 end)
 
 H.test("See Invisibility: the caster sees Invisible creatures and the Ethereal Plane", function()
-    if K.pending(K.status_hooks(), "See Invisibility: sight rules read the status (R2)") then return end
+    if K.pending(false, "See Invisibility: rules/sight.lua does not read the status yet (core)") then return end
 end)
 
 H.test("Shatter: a Construct has Disadvantage on the save", function()
-    if K.pending(K.status_hooks(), "Shatter vs Constructs: a save-disadvantage field for the spell (core)") then return end
+    if K.pending(false, "Shatter vs Constructs: data needs save.disadvantage_types = { 'construct' } (requests-level2_m_z.md C4)") then return end
 end)
 
-H.test("Shining Smite: an extra 2d6 Radiant after a melee hit, bright light, Advantage against the target", function()
-    if K.pending(false, "Shining Smite: data needs after_hit = true (requests-level2_m_z.md C5); the hit window exists") then return end
+H.test("Shining Smite: a Bonus Action after a melee hit deals 2d6 Radiant and marks the target", function()
+    K.start({ spells = { "shining_smite" }, foes = { K.foe("foe", 2, 1) } })
+    H.patch("foe", "health", { hp = 30 })
+    H.rig({ { 15 }, { 2 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    H.rig({ { 3, 4 } })
+    local smite_ok, smite_events = K.cast("shining_smite", { target = "foe" })
+    t.ok(smite_ok, tostring(smite_events))
+    local parts = H.named(smite_events, "damage")[1].parts
+    t.eq({ parts[1].type, parts[1].total }, { "radiant", 7 }, "2d6 (3 and 4)")
+    t.ok(H.view("foe").conditions.shining_smite, "the target sheds light")
+    t.eq(H.view("caster").res.bonus_action, 0)
+end)
+
+H.test("Shining Smite: without a melee hit this turn it is refused, nothing spent", function()
+    K.start({ spells = { "shining_smite" }, foes = { K.foe("foe", 2, 1) } })
+    t.eq(select(2, K.cast("shining_smite", { target = "foe" })), "no_hit_window")
+    t.eq(H.view("caster").res.bonus_action, 1)
+    t.eq(H.view("caster").res.slots[2], 3)
+end)
+
+H.test("Shining Smite: attack rolls against the target have Advantage while Concentration lasts", function()
+    K.start({ spells = { "shining_smite" }, foes = { K.foe("foe", 2, 1) } })
+    H.patch("foe", "health", { hp = 30 })
+    H.rig({ { 15 }, { 2 } })
+    t.ok(rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" }))
+    H.rig({ { 3, 4 } })
+    t.ok(K.cast("shining_smite", { target = "foe" }))
+    K.next_turn()
+    local before = H.view("foe").health.hp
+    H.rig({ { 5, 15 }, { 2 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    t.ok(H.view("foe").health.hp < before, "the 15 of the two rolled d20s (Advantage) hits; the 5 would miss")
 end)
 
 H.test("Silence: no sound inside, creatures inside are Deafened, no Verbal spell there", function()
-    if K.pending(K.status_hooks(), "Silence: zone status and the Verbal-spell block (R2 and core)") then return end
+    if K.pending(false, "Silence: data needs persist.silence (requests-level2_m_z.md), and Deafened from the zone is not modelled (core)") then return end
 end)
 
 H.test("Spider Climb: the target climbs walls and ceilings at its Speed", function()
-    if K.pending(K.status_hooks(), "Spider Climb: climb movement reads the status (R2 and movement)") then return end
-end)
-
-H.test("Spike Growth: Difficult Terrain and 2d4 Piercing for every 5 ft moved in the area", function()
-    if K.pending(false, "Spike Growth: data needs a persist block (requests-level2_m_z.md C5); zones.lua has the movement hooks") then return end
+    if K.pending(false, "Spider Climb: climb speed from a status needs the speed hook and climb movement (core)") then return end
 end)
 
 H.test("Suggestion: ends for the target when the suggested activity is complete", function()
-    if K.pending(K.status_hooks(), "Suggestion completion: the activity is not modelled (core)") then return end
+    if K.pending(false, "Suggestion completion: the activity is not modelled (core)") then return end
 end)
 
-H.test("Warding Bond: +1 AC and saves, Resistance to all damage, damage shared with the caster", function()
-    if K.pending(K.status_hooks(), "Warding Bond: status hooks (R2) for AC, saves, damage") then return end
+H.test("Warding Bond: +1 to AC: a hit that reaches exactly AC misses, a hit one above lands", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "warding_bond" },
+        allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("warding_bond", { target = "ally" }))
+    local rules_ctx = H.ctx()
+    local ally = state.get(rules_ctx, "ally")
+    local attacker = state.get(rules_ctx, "dummy")
+    local ac = ally.stats.ac
+    local ctx = { attacker = attacker, target = ally, hit = true, critical = false, total = ac, ac = ac,
+        natural = 10, roll_mode = "normal", advantage = {}, disadvantage = {}, extra_damage = {}, after_damage = {} }
+    features.run("attack_hit", rules_ctx, ctx, { attacker, ally }, { attacker, ally })
+    t.eq(ctx.hit, false, "the total equals AC: one short of the bond's AC")
+    ctx.total, ctx.hit = ac + 1, true
+    features.run("attack_hit", rules_ctx, ctx, { attacker, ally }, { attacker, ally })
+    t.eq(ctx.hit, true, "one above AC still hits")
+end)
+
+H.test("Warding Bond: +1 to the holder's saving throws", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "warding_bond" },
+        allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("warding_bond", { target = "ally" }))
+    local rules_ctx = H.ctx()
+    local ally = state.get(rules_ctx, "ally")
+    local save = { saver = ally, ability = "dex", dc = 14, advantage = {}, disadvantage = {}, bonus = 0 }
+    features.run("save_roll", rules_ctx, save, { ally }, { ally })
+    t.eq(save.bonus, 1)
+end)
+
+H.test("Warding Bond: Resistance to all damage (6 becomes 3)", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "warding_bond" },
+        allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("warding_bond", { target = "ally" }))
+    H.patch("ally", "health", { hp = 30 })
+    local ctx = H.ctx()
+    damage.apply(ctx, state.get(ctx, "ally"), { { type = "slashing", total = 6, faces = {}, sides = 0, bonus = 0 } },
+        { cause = "attack" })
+    t.eq(H.view("ally").health.hp, 27)
+end)
+
+H.test("Warding Bond: the caster takes the damage the bond's holder takes, and the bond ends past 60 ft", function()
+    if K.pending(false, "Warding Bond: shared damage and the ends (60 ft, 0 HP) need the core's damage redirect (requests-level2_m_z.md)") then return end
 end)
 
 H.test("Web: Difficult Terrain, the creature breaks free by a Strength check, and 2d4 Fire when burned", function()
-    if K.pending(K.status_hooks(), "Web: terrain, break-free and burn (R2 and core)") then return end
+    if K.pending(false, "Web: a point-origin Cube has no direction (area.lua no_direction, C1), so the burn and break-free have no fight use yet") then return end
 end)
 
-H.test("Protection from Poison: Resistance to Poison damage and Advantage on Poison saves", function()
-    if K.pending(K.status_hooks(), "Protection from Poison: status hooks (R2) for damage and saves") then return end
+H.test("Protection from Poison: Resistance to Poison damage (half)", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "protection_from_poison" },
+        allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("protection_from_poison", { target = "ally" }))
+    H.patch("ally", "health", { hp = 30 })
+    local ctx = H.ctx()
+    damage.apply(ctx, state.get(ctx, "ally"), { { type = "poison", total = 10, faces = {}, sides = 0, bonus = 0 } },
+        { cause = "spell" })
+    t.eq(H.view("ally").health.hp, 25, "half of 10")
+end)
+
+H.test("Protection from Poison: Advantage on saves against a spell that poisons", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "protection_from_poison" },
+        allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("protection_from_poison", { target = "ally" }))
+    local rules_ctx = H.ctx()
+    local ally = state.get(rules_ctx, "ally")
+    local save = { saver = ally, ability = "con", dc = 14, reason = "contagion", spell = "contagion",
+        advantage = {}, disadvantage = {}, bonus = 0 }
+    features.run("save_roll", rules_ctx, save, { ally }, { ally })
+    t.eq(#save.advantage, 1, "Contagion poisons on a failed save")
+    local other = { saver = ally, ability = "con", dc = 14, reason = "magic_weapon", spell = "magic_weapon",
+        advantage = {}, disadvantage = {}, bonus = 0 }
+    features.run("save_roll", rules_ctx, other, { ally }, { ally })
+    t.eq(#other.advantage, 0, "Magic Weapon poisons nobody")
 end)
 
 return {}
