@@ -188,3 +188,56 @@ fn the_party_is_in_battle_party_unchanged_before_start_and_after_a_reset() {
         );
     }
 }
+
+#[test]
+fn fixing_a_module_that_failed_under_pcall_reloads_its_dependents_and_clears_the_error() {
+    let assets = ScratchAssets::copy("failed_dependency");
+    std::fs::create_dir_all(assets.0.join("data")).unwrap();
+    assets.write("data/slice.lua", "return { bonus = 2\n");
+    assets.write(
+        "rules/damage.lua",
+        "local ok, slice = pcall(require, \"data.slice\")\n\
+         return { amount = function() return 3 + (ok and slice.bonus or 0) end }\n",
+    );
+    let battle = start(&assets);
+    battle.tick().unwrap();
+    assert_eq!(hit_points(&battle.snapshot().unwrap()), [30, 27]);
+
+    assets.write("data/slice.lua", "return { bonus = 2 -- still broken\n");
+    battle.tick().unwrap();
+    let still_broken = battle.snapshot().unwrap();
+    assert_eq!(hit_points(&still_broken), [27, 27]);
+    let error = still_broken.reload.error.unwrap();
+    assert!(error.starts_with("data/slice.lua:"), "{error}");
+
+    assets.write("data/slice.lua", "return { bonus = 2 }\n");
+    battle.tick().unwrap();
+    let fixed = battle.snapshot().unwrap();
+    assert_eq!(hit_points(&fixed), [27, 22]);
+    assert_eq!(fixed.reload.error, None);
+}
+
+#[test]
+fn a_saved_module_reloads_once_from_a_fresh_chunk_and_forgets_its_old_locals() {
+    let assets = ScratchAssets::copy("fresh_chunk");
+    let counter = "local runs = 0\n\
+                   host.event(\"damage_module_loaded\", {})\n\
+                   return { amount = function() runs = runs + 1; return runs end }\n";
+    assets.write("rules/damage.lua", counter);
+    let battle = start(&assets);
+    battle.tick().unwrap();
+    battle.tick().unwrap();
+    assert_eq!(hit_points(&battle.snapshot().unwrap()), [28, 29]);
+
+    assets.write("rules/damage.lua", &format!("{counter}-- edited\n"));
+    battle.tick().unwrap();
+
+    let snapshot = battle.snapshot().unwrap();
+    assert_eq!(hit_points(&snapshot), [28, 28]);
+    let loads = snapshot
+        .feed
+        .iter()
+        .filter(|event| event.name == "damage_module_loaded")
+        .count();
+    assert_eq!(loads, 2);
+}

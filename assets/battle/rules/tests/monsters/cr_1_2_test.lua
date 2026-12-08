@@ -305,6 +305,37 @@ H.test("Giant Wasp: Flyby does not stop an Opportunity Attack when the hero move
     t.eq(#reactions.opportunity_offers(H.ctx(), H.view("hero"), { col = 2, row = 5 }), 1)
 end)
 
+-- The first weapon attack of a combatant (melee, or ranged) that is not a save.
+local function weapon_attack(id, melee)
+    for _, entry in ipairs(H.view(id).stats.attacks) do
+        if not entry.save and not entry.natural and ((melee and entry.melee) or (not melee and entry.ranged)) then
+            return entry
+        end
+    end
+end
+
+H.test("Gray Ooze: Corrosive Form, a melee hit on it deals 1d8 Acid to the attacker", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "gray_ooze", col = 5, row = 5 } } })
+    H.activate("hero")
+    local entry = weapon_attack("hero", true)
+    H.constant(15)                                 -- a hit on AC 8 that is not a critical
+    local before = H.view("hero").health.hp
+    t.ok((rules.apply("hero", { kind = "attack", attack = entry.id, target = "m", mode = "melee" })))
+    t.eq(H.view("hero").health.hp, before - 8)
+end)
+
+H.test("Gray Ooze: Corrosive Form does not follow a ranged hit", function()
+    H.start({ heroes = { { id = "hero", col = 3, row = 5 } },
+        monsters = { { id = "m", kind = "gray_ooze", col = 5, row = 5 } } })
+    H.activate("hero")
+    local entry = weapon_attack("hero", false)
+    H.constant(15)
+    local before = H.view("hero").health.hp
+    t.ok((rules.apply("hero", { kind = "attack", attack = entry.id, target = "m", mode = "ranged" })))
+    t.eq(H.view("hero").health.hp, before)
+end)
+
 ---------------------------------------------------------------- actions, traits and riders the core lacks (PENDING)
 
 pending("Cockatrice: Petrifying Bite: a failed CON save (DC 11) Restrains; it repeats at the end of the "

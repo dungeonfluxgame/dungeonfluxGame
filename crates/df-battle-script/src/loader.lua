@@ -3,7 +3,8 @@
 -- ECS world is never touched here. The host passes `find(name) -> file, source`.
 local find = ...
 local loaded = package.loaded
--- files[module] = the file it was loaded from;
+-- files[module] = the file it was found in, recorded before it loads so that a module which failed
+-- (often under a caller's pcall) is reloaded with its dependents once its file is fixed;
 -- dependents[module] = { [module_that_required_it] = true }
 local files, dependents, loading = {}, {}, {}
 
@@ -26,6 +27,7 @@ function require(name)
     if value ~= nil then return value end
     if is_loading(name) then error("circular require of module '" .. name .. "'", 2) end
     local file, source = find(name)
+    files[name] = file
     local chunk, syntax_error = load(source, "@" .. file, "t")
     if not chunk then error(syntax_error, 0) end
     loading[#loading + 1] = name
@@ -34,17 +36,17 @@ function require(name)
     if not ok then error(result, 0) end
     if result == nil then result = true end
     loaded[name] = result
-    files[name] = file
     return result
 end
 
 local internals = {}
 
--- The loaded modules backed by `file`, and every module that required one of them, transitively.
+-- The modules found in `file`, loaded or failed, and every loaded module that required one of
+-- them, transitively. Each is loaded again from a fresh run of its chunk.
 local function affected_modules(file)
     local affected, queue = {}, {}
     for name, from in pairs(files) do
-        if from == file and loaded[name] ~= nil then queue[#queue + 1] = name end
+        if from == file then queue[#queue + 1] = name end
     end
     while #queue > 0 do
         local name = table.remove(queue)

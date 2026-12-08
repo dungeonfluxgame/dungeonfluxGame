@@ -23,7 +23,7 @@ local conditions = require("rules.conditions")
 --                   damage = { part(2, 4, 0, "fire") }, half = true }
 --   fire_aura = { area = { shape = "emanation", size = 10, origin = "self" }, damage = { part(1, 10, 0, "fire") },
 --                 not_while_incapacitated = true }   (the last only when the stat block says so: Azer)
---   corrosive_form = { damage = { part(1, 8, 0, "acid") } }
+--   corrosive_form = { damage = { part(1, 8, 0, "acid") } }  (or `true`: no damage back, Gray Ooze)
 -- Implemented by the core (list in `traits`, never define): pack_tactics, sunlight_sensitivity,
 -- undead_fortitude, regeneration, nimble_escape.
 -- Data only, no code (list in `traits`): amphibious, water_breathing, hold_breath, spider_climb,
@@ -39,6 +39,18 @@ end
 -- Within an emanation of `area.size` feet from `owner` (another living creature).
 local function in_emanation(owner, other, area)
     return other.id ~= owner.id and not other.conditions.dead and grid.distance(owner, other) <= area.size
+end
+
+-- The params of an area trait when they have the shared shape (area = emanation with a size, damage
+-- = parts); otherwise nil, and a `monster_trait_invalid` log line instead of a broken battle (the
+-- band test's MK.check_band names the stat block).
+local function area_params(owner, trait, params)
+    if type(params) == "table" and type(params.area) == "table" and math.type(params.area.size) == "integer"
+        and type(params.damage) == "table" then
+        return params
+    end
+    host.log("monster_trait_invalid", { who = owner.id, trait = trait })
+    return nil
 end
 
 -- Magic Resistance (e.g. the Archmage): Advantage on saving throws against spells and other
@@ -119,6 +131,8 @@ features.define("death_burst", {
     name = "Death Burst", page = 307,
     reduced_to_zero = function(ctx, owner, params, rules_ctx)
         if ctx.target.id ~= owner.id or ctx.hp_after > 0 then return end
+        params = area_params(owner, "death_burst", params)
+        if not params then return end
         local rolled = dice.parts(owner, "damage", params.damage, 1)
         local hit = {}
         for _, other in ipairs(state.all(rules_ctx)) do
@@ -142,7 +156,8 @@ features.define("death_burst", {
 features.define("fire_aura", {
     name = "Fire Aura", page = 284,
     turn_end = function(me, params, rules_ctx)
-        if conditions.incapacitated(me) and params.not_while_incapacitated then return end
+        params = area_params(me, "fire_aura", params)
+        if not params or (params.not_while_incapacitated and conditions.incapacitated(me)) then return end
         for _, other in ipairs(state.all(rules_ctx)) do
             if in_emanation(me, other, params.area) and other.health.hp > 0 then
                 damage.roll_and_apply(rules_ctx, me, other, params.damage, { source = me.id, cause = "fire_aura" })
@@ -151,12 +166,14 @@ features.define("fire_aura", {
     end,
 })
 
--- Corrosive Form (Black Pudding p. 265, Gray Ooze, ...): a creature that hits it with a melee attack
--- roll takes `damage` right after the attack's damage. Not modelled: the corroded weapon or ammunition.
+-- Corrosive Form (Black Pudding p. 265; Gray Ooze p. 293): a creature that hits it with a melee attack
+-- roll takes `damage` right after the attack's damage (the Black Pudding's 1d8 Acid; the Gray Ooze's
+-- form, `true`, deals none). Not modelled: the corroded weapon or ammunition.
 features.define("corrosive_form", {
     name = "Corrosive Form", page = 265,
     attack_hit = function(ctx, me, params, rules_ctx)
         if ctx.target.id ~= me.id or not ctx.hit or ctx.mode ~= "melee" then return end
+        if type(params) ~= "table" or type(params.damage) ~= "table" then return end
         ctx.after_damage[#ctx.after_damage + 1] = function()
             local attacker = state.get(rules_ctx, ctx.attacker.id)
             if attacker.conditions.dead then return end
