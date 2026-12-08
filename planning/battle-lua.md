@@ -155,3 +155,23 @@ Then C and D go on to the rules the Rust engine lacks:
 - spells and spell slots;
 - the other classes;
 - the Dash, Disengage, Dodge, Help, Hide, Ready, Search and Grapple actions.
+
+## Settled by the runtime (agent B, 2026-12-07)
+
+- The runtime drives the scripts like this. It calls `require("turns").start(require("encounter"))`
+  once. Then it calls `require("turns").tick()` once per tick, which plays one action. `step()`
+  plays one whole turn.
+- `host.draw_result(id)` returns the faces of a `host.request_draw` (`spec = {count, sides}`), or
+  nil while the draw is pending.
+- `package.path` is `?.lua;?/init.lua;rules/?.lua;data/?.lua;scripts/?.lua`, relative to
+  `assets/battle/`.
+- The runtime writes `battle.feed` entries as `{seq, name, payload}` and keeps the last 64.
+- The snapshot has a `script_error` field, which reports a failed script start or tick.
+- Modules must not register `ecs.on` handlers when they load: a reload would register them twice.
+- Rust side: `df_battle_script::BattleRuntime::{new, tick, step, reset, snapshot}`. The grid
+  comes in through `BattleGrid { size, open, cover, line_of_sight }` with
+  `Cover { None, Half, ThreeQuarters, Total }`. Squares outside the grid are not open, are in total
+  cover, and are out of sight.
+- Lua tests run with `CARGO_TARGET_DIR=artifacts/build/battle-script cargo test -p df-battle-script lua_tests`.
+  To run one file, add `DF_BATTLE_LUA_TEST=<file>`. A test file can return a table of named test
+  functions, or call `t.test(name, fn)`. The asserts are `t.eq`, `t.ok` and `t.fails`.
