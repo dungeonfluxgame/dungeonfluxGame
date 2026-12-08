@@ -307,7 +307,8 @@ impl PerfPanel {
             })
         });
         self.timing.set_text_content(Some(&format!(
-            "interval {latest:.1} ms (average {smoothed:.1}, worst {worst:.1}) - CPU {cpu_ms:.1} ms{gpu}"
+            "interval {latest:.1} ms (average {smoothed:.1}, worst {worst:.1}) - \
+             CPU {cpu_ms:.1} ms{gpu}"
         )));
         self.draw_graph(now_ms, lock.interval_ms().unwrap_or(UNLOCKED_REFERENCE_MS));
     }

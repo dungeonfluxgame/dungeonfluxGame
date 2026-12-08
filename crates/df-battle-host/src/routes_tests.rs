@@ -22,7 +22,8 @@ function turns.start(encounter)
     local order = {}
     for _, spec in ipairs(encounter) do
         local entity = ecs.spawn()
-        ecs.set(entity, "Combatant", { id = spec.id, name = spec.name, side = spec.side, kind = spec.id,
+        ecs.set(entity, "Combatant", { id = spec.id, name = spec.name, side = spec.side,
+            kind = spec.id,
             size = "medium" })
         ecs.set(entity, "Position", { col = spec.col, row = spec.row })
         ecs.set(entity, "Health", { hp = 7, max = 7, temp = 0 })
@@ -40,7 +41,8 @@ function turns.tick()
         local from = { col = at.col, row = at.row }
         at.col = at.col + 1
         ecs.set(hero, "Position", at)
-        host.event("move", { who = "hero", from = from, to = { col = at.col, row = at.row }, cost_ft = 5 })
+        host.event("move", { who = "hero", from = from, to = { col = at.col, row = at.row },
+            cost_ft = 5 })
     end
     turn.active = turn.active == "hero" and "goblin" or "hero"
     ecs.set_resource("battle.turn", turn)
@@ -84,7 +86,8 @@ async fn request(
 ) -> (u16, String, Vec<u8>) {
     let mut stream = TcpStream::connect(address).await.expect("connected");
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\
+         Connection: close\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.expect("sent");
     let mut response = Vec::new();

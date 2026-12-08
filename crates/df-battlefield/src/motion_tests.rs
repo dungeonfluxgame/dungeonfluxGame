@@ -68,3 +68,38 @@ fn a_lunge_reaches_out_and_comes_back() {
     assert_eq!(lunge.offset(LUNGE_MS), [0.0; 3]);
     assert!(lunge.active(10.0) && !lunge.active(LUNGE_MS));
 }
+
+fn line(kind: &str, actor: &str, path: Vec<[u16; 2]>) -> crate::wire::FeedLine {
+    crate::wire::FeedLine {
+        seq: 1,
+        kind: kind.to_owned(),
+        text: String::new(),
+        actor: Some(actor.to_owned()),
+        target: None,
+        path,
+        shots: Vec::new(),
+        area: None,
+    }
+}
+
+#[test]
+fn an_attack_before_a_move_in_the_same_read_is_acted_out_first() {
+    use crate::motion::{attacks_before_moving, moves_after};
+    let lines = [
+        line("attack_roll", "wren", Vec::new()),
+        line("move", "wren", vec![[1, 2]]),
+        line("move", "goblin", vec![[3, 2]]),
+        line("attack_roll", "goblin", Vec::new()),
+    ];
+    let lines: Vec<&crate::wire::FeedLine> = lines.iter().collect();
+    assert!(attacks_before_moving(&lines, "wren", "attack_roll"));
+    assert!(
+        !attacks_before_moving(&lines, "goblin", "attack_roll"),
+        "it moved, then attacked"
+    );
+    assert!(!attacks_before_moving(&lines, "kaelen", "attack_roll"));
+    assert!(moves_after(&lines, 0, "wren"));
+    assert!(!moves_after(&lines, 1, "wren"));
+    assert!(moves_after(&lines, 0, "goblin"));
+    assert!(!moves_after(&lines, 3, "goblin"));
+}

@@ -1,6 +1,6 @@
-//! The level's Gaussian splats, drawn by the vendored CounterSplat renderer. Its types stay in this
-//! module: the rest of the page sees a [`SplatLevel`] that loads a catalog level, streams its chunks
-//! from the battle host and draws them for a camera.
+//! The level's Gaussian splats, drawn by the vendored CounterSplat renderer. Its types stay in
+//! this module: the rest of the page sees a [`SplatLevel`] that loads a catalog level, streams its
+//! chunks from the battle host and draws them for a camera.
 //!
 //! Chunks are fetched and decoded in Rust on the page thread (no worker scripts): a single-SOG
 //! level is one chunk, a streamed level asks for the chunks its view needs, a few at a time.

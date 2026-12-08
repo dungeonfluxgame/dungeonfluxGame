@@ -1,7 +1,7 @@
 //! The scene manifests of the battle assets (`<assets>/scenes/*.json`, agent D's): the one whose
 //! `resources.battle.level_id` is a level gives its scene id, its look (roof cutaway and
-//! tilt-shift) and its camera follow (`camera.follow`), which the page applies. Read on each state request, so a saved edit shows at the
-//! next poll.
+//! tilt-shift) and its camera follow (`camera.follow`), which the page applies. Read on each
+//! state request, so a saved edit shows at the next poll.
 use std::path::Path;
 
 use df_battlefield::wire::{CutawaySettings, FollowSettings, SceneView, TiltShiftSettings};

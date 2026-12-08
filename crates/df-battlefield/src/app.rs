@@ -33,7 +33,9 @@ use crate::figures::{Figure, Pose, add_figure, height_m};
 use crate::follow::{Framing, framing};
 use crate::hud::{Hud, show_message};
 use crate::look::{tilt_from_query, tilt_query};
-use crate::motion::{Lunge, Walk, heading_between, space_centre};
+use crate::motion::{
+    LUNGE_MS, Lunge, Walk, attacks_before_moving, heading_between, moves_after, space_centre,
+};
 use crate::overlay::Overlay;
 use crate::pacing::{Due, FrameLock, Pacer};
 use crate::perf::PerfPanel;
@@ -653,8 +655,15 @@ impl App {
                     if points.last() != Some(&to) {
                         points.push(to);
                     }
+                    // An attack made before the move is acted out first: the walk waits for its
+                    // lunge.
+                    let walk_ms = if attacks_before_moving(&fresh, &combatant.id, ATTACK_EVENT) {
+                        now_ms + LUNGE_MS
+                    } else {
+                        now_ms
+                    };
                     Mover {
-                        walk: Walk::along(mover.at(now_ms), &points, now_ms),
+                        walk: Walk::along(mover.at(now_ms), &points, walk_ms),
                         lunge: None,
                         heading: mover.heading,
                     }
@@ -673,23 +682,35 @@ impl App {
             };
             movers.insert(combatant.id.clone(), mover);
         }
-        // Each attack since the last read: the attacker lunges at its target once it has walked.
-        for line in fresh.iter().filter(|line| line.kind == ATTACK_EVENT) {
+        // Each attack since the last read: the attacker lunges at its target from where both stood
+        // then. One that moves later in the read lunges at once, before its walk; otherwise it
+        // lunges once it has walked.
+        for (index, line) in fresh.iter().enumerate() {
+            if line.kind != ATTACK_EVENT {
+                continue;
+            }
             let (Some(attacker), Some(target)) = (&line.actor, &line.target) else {
                 continue;
             };
-            let Some(aim) = movers.get(target).map(|mover| mover.walk.destination()) else {
+            let stood = |id: &str| {
+                let walk = &movers.get(id)?.walk;
+                Some(if moves_after(&fresh, index, id) {
+                    (walk.at(now_ms), now_ms)
+                } else {
+                    (walk.destination(), walk.finished_ms().max(now_ms))
+                })
+            };
+            let (Some((from, started_ms)), Some((aim, _))) = (stood(attacker), stood(target))
+            else {
                 continue;
             };
-            if let Some(mover) = movers.get_mut(attacker) {
-                let from = mover.walk.destination();
-                let walked_ms = mover.walk.finished_ms().max(now_ms);
-                if let Some(heading) = heading_between(from, aim) {
-                    mover.lunge = Some(Lunge {
-                        heading,
-                        started_ms: walked_ms,
-                    });
-                }
+            if let (Some(mover), Some(heading)) =
+                (movers.get_mut(attacker), heading_between(from, aim))
+            {
+                mover.lunge = Some(Lunge {
+                    heading,
+                    started_ms,
+                });
             }
         }
         // Each line of fire and area since the last read, from where its creatures stood then: a
@@ -707,14 +728,10 @@ impl App {
             &[]
         };
         for (index, line) in marked.iter().enumerate() {
-            let later = &marked[index + 1..];
             let stood = |id: &str| {
                 let mover = movers.get(id)?;
                 let size = combatants.get(id)?.size;
-                let moves_later = later
-                    .iter()
-                    .any(|line| line.actor.as_deref() == Some(id) && !line.path.is_empty());
-                Some(if moves_later {
+                Some(if moves_after(marked, index, id) {
                     (eye_point(mover.walk.at(now_ms), size), size, now_ms)
                 } else {
                     let walked_ms = mover.walk.finished_ms().max(now_ms);
@@ -1192,7 +1209,8 @@ impl App {
             1 | 2 => Drag::Pan,
             _ => return,
         };
-        // Capture keeps the drag when the pointer leaves the canvas; without it the drag still works.
+        // Capture keeps the drag when the pointer leaves the canvas; without it the drag still
+        // works.
         let _ = self.canvas.set_pointer_capture(event.pointer_id());
         self.drag = Some((
             drag,

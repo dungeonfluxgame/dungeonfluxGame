@@ -1,7 +1,7 @@
 //! How a figure moves between the host's reads, kept free of the page so it is tested natively:
 //! a walk along its move's squares at `STEP_MS` a square (following each square's floor height),
 //! the short lunge of an attack, and the heading it faces.
-use crate::wire::{CreatureSize, GridView};
+use crate::wire::{CreatureSize, FeedLine, GridView};
 
 /// How long a figure takes to walk one square, in milliseconds.
 pub const STEP_MS: f64 = 150.0;
@@ -101,6 +101,28 @@ impl Walk {
         let (leg, _) = self.leg_at(now_ms)?;
         heading_between(self.points[leg], self.points[leg + 1])
     }
+}
+
+/// Whether combatant `id` moves in `lines` after line `index` (a later line by it with a path).
+pub fn moves_after(lines: &[&FeedLine], index: usize, id: &str) -> bool {
+    lines
+        .iter()
+        .skip(index + 1)
+        .any(|line| line.actor.as_deref() == Some(id) && !line.path.is_empty())
+}
+
+/// Whether combatant `id` made an `attack_kind` line in `lines` before its newest move there, so
+/// its attack is acted out before it walks.
+pub fn attacks_before_moving(lines: &[&FeedLine], id: &str, attack_kind: &str) -> bool {
+    let Some(moved) = lines
+        .iter()
+        .rposition(|line| line.actor.as_deref() == Some(id) && !line.path.is_empty())
+    else {
+        return false;
+    };
+    lines[..moved]
+        .iter()
+        .any(|line| line.kind == attack_kind && line.actor.as_deref() == Some(id))
 }
 
 /// The heading from `from` to `to` (radians about the vertical, 0 toward +Z); `None` when they

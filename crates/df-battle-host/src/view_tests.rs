@@ -58,9 +58,11 @@ fn snapshot(feed: serde_json::Value) -> BattleSnapshot {
             combatant("1v1", "hero", "Brannoch", "heroes", (0, 1), 0),
             combatant("2v1", "goblin_1", "Goblin", "enemies", (5, 1), 7),
             combatant("3v1", "goblin_2", "Goblin", "enemies", (5, 2), 10),
-            { "entity": "4v1", "components": { "Combatant": { "id": "ghost", "name": "Ghost", "side": "enemies" } } },
+            { "entity": "4v1", "components": {
+                "Combatant": { "id": "ghost", "name": "Ghost", "side": "enemies" } } },
         ],
-        "turn": { "round": 2, "order": ["hero", "goblin_1", "goblin_2"], "index": 2, "active": "goblin_1" },
+        "turn": { "round": 2, "order": ["hero", "goblin_1", "goblin_2"], "index": 2,
+            "active": "goblin_1" },
         "state": { "phase": "running" },
         "feed": feed,
         "reload": { "count": 3, "error": "rules/attack.lua:12: oops" },
@@ -107,10 +109,12 @@ fn feed_events_read_as_lines_with_names() {
             "hit": true, "critical": false } },
         { "seq": 2, "name": "damage", "payload": {
             "target": "goblin_1", "source": "hero", "critical": false, "total": 3, "hp_before": 10,
-            "hp_after": 7, "parts": [ { "type": "slashing", "dice": "2d6", "faces": [4, 2], "bonus": 0, "total": 6,
+            "hp_after": 7, "parts": [ { "type": "slashing", "dice": "2d6", "faces": [4, 2],
+            "bonus": 0, "total": 6,
             "taken": 3, "defense": "resistance" } ] } },
         { "seq": 3, "name": "move", "payload": {
-            "who": "goblin_2", "from": { "col": 5, "row": 2 }, "to": { "col": 4, "row": 2 }, "cost_ft": 5,
+            "who": "goblin_2", "from": { "col": 5, "row": 2 }, "to": { "col": 4, "row": 2 },
+            "cost_ft": 5,
             "path": [ { "col": 4, "row": 2, "cost": 5 } ] } },
         { "seq": 4, "name": "death_save", "payload": {
             "who": "hero", "kept": 4, "result": "failure", "successes": 1, "failures": 2 } },
@@ -121,7 +125,8 @@ fn feed_events_read_as_lines_with_names() {
     assert_eq!(
         lines,
         [
-            "Brannoch attacks Goblin 1 with Greatsword: d20 [7, 15] (advantage) kept 15 +5 = 20 vs AC 15 - hit",
+            "Brannoch attacks Goblin 1 with Greatsword: d20 [7, 15] (advantage) kept 15 +5 = 20 \
+             vs AC 15 - hit",
             "Goblin 1 takes 3: 2d6 [4, 2] = 6 slashing -> 3 (resistance) - HP 10 -> 7",
             "Goblin 2 moves (5, 2) -> (4, 2) (5 ft)",
             "Brannoch death save: d20 4 - failure (1 successes, 2 failures)",
@@ -150,9 +155,11 @@ fn feed_events_read_as_lines_with_names() {
 fn spells_heals_reactions_and_turns_read_as_words() {
     let feed = json!([
         { "seq": 1, "name": "round_start", "payload": { "round": 2 } },
-        { "seq": 2, "name": "turn_start", "payload": { "who": "hero", "round": 2, "turn_count": 1 } },
+        { "seq": 2, "name": "turn_start", "payload": {
+            "who": "hero", "round": 2, "turn_count": 1 } },
         { "seq": 3, "name": "spell_cast", "payload": {
-            "caster": "hero", "spell": "cure_wounds", "name": "Cure Wounds", "level": 1, "cast": "action",
+            "caster": "hero", "spell": "cure_wounds", "name": "Cure Wounds", "level": 1,
+            "cast": "action",
             "targets": ["hero"], "slots_left": 0 } },
         { "seq": 4, "name": "healed", "payload": {
             "who": "hero", "source": "hero", "amount": 7, "spell": "Cure Wounds", "faces": [4, 2],
