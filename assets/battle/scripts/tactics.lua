@@ -227,9 +227,45 @@ local function damaging_cast(action, world, me)
     return true
 end
 
+---------------------------------------------------------------- control actions
+
+-- What a condition on a foe is worth (frightened and charmed foes cannot or will not attack us).
+local CONDITION_VALUE = { frightened = 45, charmed = 45, paralyzed = 70, stunned = 70, restrained = 40,
+    incapacitated = 60, blinded = 30, poisoned = 15, prone = 10 }
+-- Stat-block actions whose condition is not a rider in the data (Scare frightens).
+local ACTION_CONDITION = { scare = "frightened" }
+
+--- The condition a non-damaging stat-block action puts on a foe, or nil.
+local function control_condition(me, action)
+    for _, entry in ipairs(me.stats.actions or {}) do
+        if entry.id == action.action then
+            for _, rider in ipairs(entry.riders or {}) do
+                if rider.kind == "condition" then return rider.condition end
+            end
+        end
+    end
+    return ACTION_CONDITION[action.action]
+end
+
+--- Score a save-or-condition monster action on its target: the condition's worth, more on the foe
+--- that hits hardest and again when that foe stands within reach of us. Nil when it is no use.
+local function control_score(me, action, world)
+    local condition = control_condition(me, action)
+    local value = condition and CONDITION_VALUE[condition]
+    local target = world.by_id[cast_target(action)]
+    if not (value and target) or target.conditions[condition] then return nil end
+    local strongest = 0
+    for _, attack in ipairs(target.stats.attacks or {}) do
+        if (attack.damage_avg or 0) > strongest then strongest = attack.damage_avg end
+    end
+    if distance_ft(me, target) <= 2 * SQUARE_FT then value = value * 2 end
+    return 90 + value + strongest
+end
+
 ---------------------------------------------------------------- scoring attacks
 
 local function score_attack(me, action, world, foes, ctx)
+    if action.kind == "monster_action" and (action.damage or 0) == 0 then return control_score(me, action, world) or -1000 end
     local target = world.by_id[cast_target(action)]
     if not target then return -1000 end
     local weapon = find_weapon(me, action)
@@ -560,7 +596,9 @@ function M.choose(id, actions, world, ctx)
     local can_move = #by_kind(actions, "move") > 0
     local dash_offered = has(actions, "dash") ~= nil
     for _, action in ipairs(actions) do
-        if (action.kind == "cast" or action.kind == "monster_action") and not damaging_cast(action, world, me) then
+        if action.kind == "monster_action" and (action.damage or 0) == 0 then
+            if control_score(me, action, world) then attacks[#attacks + 1] = action end
+        elseif (action.kind == "cast" or action.kind == "monster_action") and not damaging_cast(action, world, me) then
             -- a heal, buff or area spell that would hit an ally is not an attack
         elseif is_attack(action) then
             -- A melee weapon thrown is a last resort: close in instead while there is movement.

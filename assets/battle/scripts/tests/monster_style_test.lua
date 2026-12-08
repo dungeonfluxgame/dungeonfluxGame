@@ -69,6 +69,40 @@ function T.seeded_dragon_does_not_breathe_on_a_lone_hero_standing_beside_its_all
     t.ok(pick.kind ~= "monster_action" or #(pick.allies or {}) == 0, "the dragon breathed on its own goblin")
 end
 
+function T.seeded_quasit_scares_the_hero_about_to_hit_it()
+    K.start{ class = "fighter", level = 5, id = "h1", col = 4, row = 4,
+        allies = { hero("h2", 4, 8) },
+        monsters = { { id = "m", kind = "quasit", col = 5, row = 4 } } }
+    RH.activate("m")
+    RH.constant(15)
+    local pick = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
+    RH.restore()
+    t.eq(pick.action, "scare")
+    t.eq(pick.target, "h1")
+end
+
+function T.seeded_quasit_does_not_scare_a_hero_already_frightened()
+    K.start{ class = "fighter", level = 5, id = "h1", col = 4, row = 4, monsters = { { id = "m", kind = "quasit", col = 5, row = 4 } } }
+    RH.give("h1", "frightened", { source = "m" })
+    RH.activate("m")
+    local pick = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
+    RH.restore()
+    t.ok(pick.action ~= "scare", "scared a frightened hero")
+end
+
+function T.seeded_pirate_uses_panache_on_the_strongest_melee_hero()
+    K.start{ class = "fighter", level = 5, id = "h1", col = 4, row = 4,
+        allies = { { class = "wizard", level = 5, id = "h2", col = 4, row = 5,
+            spellcasting = { ability = "int", attack_bonus = 5, save_dc = 13, slots = { { level = 1, count = 2 } }, spells = {} } } },
+        monsters = { { id = "m", kind = "pirate", col = 8, row = 4 } } }
+    RH.activate("m")
+    RH.constant(15)
+    local pick = tactics.choose("m", require("rules").legal_actions("m"), tactics.read_world(), {})
+    RH.restore()
+    t.eq(pick.action, "enthralling_panache")
+    t.eq(pick.target, "h1")
+end
+
 function T.scenario_dragon_legendary_actions()
     print("PENDING dragon scenario: the core offers no legendary actions yet")
 end
