@@ -2,8 +2,8 @@
 -- by level come from data/classes/sorcerer.lua; a sheet feature set to `true` uses them, a table
 -- may override: innate_sorcery = { uses = n }, font_of_magic = { points = n }.
 --
--- Spellcasting (p. 64) is read by the core and is not defined here. "Sorcerer spell" means a spell
--- the Sorcerer casts from its own spellcasting (not a feat's or a free use's entry in by_spell).
+-- Spellcasting (p. 64) is read by the core and is not defined here. Every spell the Sorcerer casts from
+-- its sheet counts as a Sorcerer spell: the sheet does not yet mark a feat's spell apart (requests-sorcerer.md).
 --
 -- Disclosed policy: Seeking Spell rerolls the first missed spell attack roll of a caster who has a
 -- Sorcery Point to spend, and spends it; the reroll counts 20 as the crit (the attack_hit context
@@ -51,11 +51,6 @@ local function innate_active(view) return conditions.from(view, "innate_sorcery"
 
 local function wings_up(view) return conditions.from(view, "dragon_wings", view.id) ~= nil end
 
-local function sorcerer_spell(view, spell)
-    local casting = view.stats.spellcasting
-    return spell ~= nil and casting ~= nil and not (casting.by_spell and casting.by_spell[spell])
-end
-
 -- The Sorcery Points Innate Sorcery needs now (p. 66): 0 with a use left, 2 with Sorcery Incarnate
 -- and none left, else nil (no use).
 local function innate_cost(view)
@@ -96,7 +91,7 @@ features.define("innate_sorcery", {
         return true
     end,
     attack_roll = function(ctx, me)
-        if ctx.attacker.id ~= me.id or not innate_active(me) or not sorcerer_spell(me, ctx.spell) then return end
+        if ctx.attacker.id ~= me.id or not ctx.spell or not innate_active(me) or not me.stats.spellcasting then return end
         ctx.advantage[#ctx.advantage + 1] = "innate_sorcery"
     end,
 })
