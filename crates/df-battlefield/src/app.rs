@@ -36,11 +36,12 @@ use crate::controls::{Button, Choice, ControlPanel, Slider, Toggle};
 use crate::dice_stage::{DiceStage, TrayTarget};
 use crate::director::{Director, Focus};
 use crate::effects::{EYE_SHARE, Effects, eye_point};
-use crate::feel::FeelSettings;
+use crate::feel::{FeelEvent, FeelSettings};
 use crate::fetch;
 use crate::figures::{Figure, Pose, add_figure, height_m};
 use crate::follow::{Framing, framing};
 use crate::grade;
+use crate::grid_glow::{GlowEvent, GridGlow, Hold};
 use crate::hud::{Hud, show_message};
 use crate::intro_page::IntroPlayer;
 use crate::look::{
@@ -134,6 +135,8 @@ struct App {
     level: LevelEntry,
     splats: SplatLevel,
     overlay: Overlay,
+    /// When the grid's golden lines show, dim and ripple (`grid_glow`).
+    glow: GridGlow,
     hud: Hud,
     perf: PerfPanel,
     pacer: Pacer,
@@ -334,6 +337,7 @@ async fn run(document: &Document) -> Result<(), String> {
         level,
         splats,
         overlay,
+        glow: GridGlow::default(),
         hud,
         perf,
         pacer: Pacer::new(lock),
@@ -967,6 +971,8 @@ impl App {
         let grid_changed = self.battle.as_ref().map(|shown| &shown.grid) != Some(&battle.grid);
         if grid_changed {
             self.overlay.set_grid(&self.gpu.device, &battle.grid);
+            let event = self.glow.reveal(&battle.grid, now_ms);
+            self.record_glow(event);
         }
         let newest_seq = battle.feed.last().map_or(0, |line| line.seq);
         // A restarted battle counts its events from 1 again: nothing of it is acted out twice.
@@ -1270,6 +1276,53 @@ impl App {
         // motion left in the velocity buffer.
         self.figures_stale = animating || moved;
         anchors
+    }
+
+    /// What holds the screen now: the battle's end, or the scan loading, a dice moment, the opening
+    /// or a finisher.
+    fn grid_hold(&self) -> Hold {
+        if self
+            .battle
+            .as_ref()
+            .is_some_and(|battle| battle.phase == "ended" || battle.winner.is_some())
+        {
+            return Hold::Ended;
+        }
+        let document = self.window.document();
+        let dice = document
+            .as_ref()
+            .and_then(Document::body)
+            .is_some_and(|body| body.class_list().contains("dice-moment"));
+        let finisher = document
+            .as_ref()
+            .and_then(|document| document.query_selector(".finisher-on").ok().flatten())
+            .is_some();
+        let opening = self.intro.is_playing()
+            || self
+                .battle
+                .as_ref()
+                .is_some_and(|battle| battle.opening.is_some());
+        // The lines wait for the scan: until its first splats are in, the table is not shown.
+        let loading = self.splats.resident_splats() == 0;
+        if finisher || opening || loading {
+            Hold::Moment
+        } else if dice {
+            Hold::Dice
+        } else {
+            Hold::Clear
+        }
+    }
+
+    /// Adds a grid transition to the effect log, as a `feel:grid:...` recipe.
+    fn record_glow(&mut self, event: GlowEvent) {
+        self.stage.record_feel(vec![FeelEvent {
+            kick: event.recipe,
+            part: "grid",
+            start: true,
+            at_ms: event.at_ms,
+            duration_ms: event.duration_ms,
+            trauma: 0.0,
+        }]);
     }
 
     /// Moves the camera toward its director's goal for `now_ms`, on a view `aspect` wide, and
@@ -1599,6 +1652,12 @@ impl App {
             self.canvas.client_height() as f32,
         );
         self.update_effects(&camera, css, stage_ms);
+        let hold = self.grid_hold();
+        if let Some(event) = self.glow.set_hold(hold, now_ms) {
+            self.record_glow(event);
+        }
+        self.overlay
+            .set_glow(&self.gpu.queue, self.glow.uniform(now_ms));
         self.overlay
             .draw_marks(&mut encoder, marked, &self.gpu.depth);
         self.perf.mark_gpu(&mut encoder, "marks");

@@ -30,6 +30,7 @@ pub mod figures;
 pub mod finisher;
 pub mod follow;
 pub mod grade;
+pub mod grid_glow;
 pub mod intro;
 pub mod look;
 pub mod motion;
@@ -70,6 +71,8 @@ mod figures_tests;
 mod finisher_tests;
 #[cfg(test)]
 mod follow_tests;
+#[cfg(test)]
+mod grid_glow_tests;
 #[cfg(test)]
 mod intro_tests;
 #[cfg(test)]
