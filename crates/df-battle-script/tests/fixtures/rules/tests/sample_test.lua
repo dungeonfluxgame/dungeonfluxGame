@@ -1,4 +1,4 @@
--- The runner's own fixture: three passing tests, one failing at line 27, one returned test.
+-- The runner's fixture: passes, a failure at line 27, a no-check failure, a pending, a returned test.
 t.test("rolls are seeded", function()
     local first = host.roll(5, 20)
     t.eq(#first, 5)
@@ -25,6 +25,12 @@ t.test("a wrong total fails", function()
     local total = 2 + 2
 
     t.eq(total, 5)
+end)
+
+t.test("a test with no check fails", function() end)
+
+t.test("a test that prints PENDING waits", function()
+    print("PENDING: waits on a missing piece")
 end)
 
 return {

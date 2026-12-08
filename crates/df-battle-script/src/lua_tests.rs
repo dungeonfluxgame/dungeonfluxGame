@@ -81,6 +81,8 @@ struct TestOutcome {
     file: String,
     test: String,
     failure: Option<String>,
+    /// Passed without a check but printed PENDING (or is named PENDING): waits on a missing piece.
+    pending: bool,
 }
 
 fn crate_root() -> PathBuf {
@@ -120,17 +122,19 @@ fn collect_test_files(directory: &Path, relative: &str, files: &mut Vec<(PathBuf
 
 /// One line per file: its passed and failed counts.
 fn file_summary(outcomes: &[TestOutcome]) -> String {
-    let mut files: Vec<(&str, usize, usize)> = Vec::new();
+    let mut files: Vec<(&str, usize, usize, usize)> = Vec::new();
     for outcome in outcomes {
         if files
             .last()
-            .is_none_or(|(file, _, _)| *file != outcome.file)
+            .is_none_or(|(file, _, _, _)| *file != outcome.file)
         {
-            files.push((&outcome.file, 0, 0));
+            files.push((&outcome.file, 0, 0, 0));
         }
-        if let Some((_, passed, failed)) = files.last_mut() {
+        if let Some((_, passed, failed, pending)) = files.last_mut() {
             if outcome.failure.is_some() {
                 *failed += 1;
+            } else if outcome.pending {
+                *pending += 1;
             } else {
                 *passed += 1;
             }
@@ -138,9 +142,9 @@ fn file_summary(outcomes: &[TestOutcome]) -> String {
     }
     files
         .iter()
-        .map(|(file, passed, failed)| {
+        .map(|(file, passed, failed, pending)| {
             let verdict = if *failed == 0 { "PASS" } else { "FAIL" };
-            format!("{verdict} {file}: {passed} passed, {failed} failed")
+            format!("{verdict} {file}: {passed} passed, {failed} failed, {pending} pending")
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -177,6 +181,7 @@ fn run_test_file(root: &Path, path: &Path, name: &str) -> Vec<TestOutcome> {
         file: name.to_owned(),
         test: test.to_owned(),
         failure,
+        pending: false,
     };
     let config = json!({ "seed": TEST_SEED, "level_id": "lua_test", "scene_id": "lua_test" });
     let grid = Arc::new(FlatGrid::new(TEST_GRID_SIDE, TEST_GRID_SIDE));
@@ -206,7 +211,7 @@ fn run_test_file(root: &Path, path: &Path, name: &str) -> Vec<TestOutcome> {
     let mut outcomes = Vec::new();
     for (test, body) in tests {
         engine.reset_world();
-        outcomes.push(outcome(&test, engine.call(&body).err()));
+        outcomes.push(run_one_test(&engine, &registered, &test, &body, name));
     }
     if outcomes.is_empty() {
         outcomes.push(outcome(
@@ -216,6 +221,49 @@ fn run_test_file(root: &Path, path: &Path, name: &str) -> Vec<TestOutcome> {
     }
     outcomes
 }
+
+/// Runs one test and classifies it: a failure, a pass with at least one check, a pending test
+/// (no check, but it printed or is named PENDING), or a failure for a test that made no check.
+fn run_one_test(
+    engine: &Engine,
+    registered: &Table,
+    test: &str,
+    body: &Function,
+    file: &str,
+) -> TestOutcome {
+    let mut outcome = TestOutcome {
+        file: file.to_owned(),
+        test: test.to_owned(),
+        failure: None,
+        pending: false,
+    };
+    let begin = registered
+        .get::<Function>("begin")
+        .and_then(|begin| begin.call::<()>(test));
+    if let Err(error) = begin {
+        outcome.failure = Some(script_message(&error));
+        return outcome;
+    }
+    if let Err(error) = engine.call(body) {
+        outcome.failure = Some(error);
+        return outcome;
+    }
+    match registered
+        .get::<Function>("verdict")
+        .and_then(|verdict| verdict.call::<String>(()))
+    {
+        Ok(verdict) if verdict == "checked" => {}
+        Ok(verdict) if verdict == "pending" => outcome.pending = true,
+        Ok(_) => {
+            outcome.failure = Some(NO_CHECK.to_owned());
+        }
+        Err(error) => outcome.failure = Some(script_message(&error)),
+    }
+    outcome
+}
+
+/// The failure of a test that made no check and printed no PENDING line.
+const NO_CHECK: &str = "the test made no check (t.eq, t.ok, t.fails, assert) and printed no PENDING, so it cannot fail";
 
 /// The `t.test` registrations in order, then the returned table's functions in name order.
 fn collect_tests(
@@ -242,6 +290,9 @@ fn report(outcomes: &[TestOutcome]) -> String {
     let mut lines = Vec::new();
     for outcome in outcomes {
         match &outcome.failure {
+            None if outcome.pending => {
+                lines.push(format!("PEND {} > {}", outcome.file, outcome.test));
+            }
             None => lines.push(format!("ok   {} > {}", outcome.file, outcome.test)),
             Some(failure) => {
                 lines.push(format!("FAIL {} > {}", outcome.file, outcome.test));
@@ -271,11 +322,15 @@ fn lua_tests() {
         .iter()
         .filter(|outcome| outcome.failure.is_some())
         .count();
+    let pending = outcomes
+        .iter()
+        .filter(|outcome| outcome.failure.is_none() && outcome.pending)
+        .count();
     let summary = format!(
-        "{}\n\n{}\nLua tests: {} passed, {failed} failed, in {} files",
+        "{}\n\n{}\nLua tests: {} passed, {failed} failed, {pending} pending, in {} files",
         report(&outcomes),
         file_summary(&outcomes),
-        outcomes.len() - failed,
+        outcomes.len() - failed - pending,
         files.len()
     );
     println!("{summary}");
@@ -291,7 +346,7 @@ fn the_runner_names_each_test_and_gives_the_file_and_line_of_a_failure() {
 
     let passed: Vec<&str> = outcomes
         .iter()
-        .filter(|outcome| outcome.failure.is_none())
+        .filter(|outcome| outcome.failure.is_none() && !outcome.pending)
         .map(|outcome| outcome.test.as_str())
         .collect();
     assert_eq!(
@@ -312,6 +367,18 @@ fn the_runner_names_each_test_and_gives_the_file_and_line_of_a_failure() {
         message.starts_with("rules/tests/sample_test.lua:27: expected 5, got 4"),
         "{message}"
     );
+    let by_name = |name: &str| {
+        outcomes
+            .iter()
+            .find(|outcome| outcome.test == name)
+            .unwrap()
+    };
+    assert_eq!(
+        by_name("a test with no check fails").failure.as_deref(),
+        Some(NO_CHECK)
+    );
+    let pending = by_name("a test that prints PENDING waits");
+    assert!(pending.failure.is_none() && pending.pending);
 }
 
 #[test]
@@ -349,6 +416,6 @@ fn test_files_are_found_in_subfolders_and_helpers_beside_them_are_skipped() {
     let nested = run_test_file(&root, &root.join(&names[0]), &names[0]);
     assert_eq!(
         file_summary(&nested),
-        "PASS rules/tests/classes/fighter_test.lua: 1 passed, 0 failed"
+        "PASS rules/tests/classes/fighter_test.lua: 1 passed, 0 failed, 0 pending"
     );
 }

@@ -4,6 +4,35 @@
 local registered = {}
 t = {}
 
+-- Each test must make at least one check (t.eq, t.ok, t.fails or assert) or print a line that
+-- starts with PENDING; a test that does neither cannot fail and the runner reports it as failed.
+local current = { checks = 0, pending = false }
+local lua_assert, lua_print = assert, print
+
+function assert(value, ...)
+    current.checks = current.checks + 1
+    return lua_assert(value, ...)
+end
+
+function print(...)
+    local first = select("#", ...) > 0 and tostring((select(1, ...))) or ""
+    if string.find(first, "^%s*PENDING") then current.pending = true end
+    return lua_print(...)
+end
+
+-- Called by the runner before each test.
+function registered.begin(name)
+    current.checks = 0
+    current.pending = string.find(name, "^%s*PENDING") ~= nil
+end
+
+-- Called by the runner after a test that raised nothing: "checked", "pending" or "empty".
+function registered.verdict()
+    if current.checks > 0 then return "checked" end
+    if current.pending then return "pending" end
+    return "empty"
+end
+
 local function describe(value, depth)
     depth = depth or 0
     if type(value) == "string" then return string.format("%q", value) end
@@ -54,6 +83,7 @@ end
 
 -- Deep equality: tables match when every key holds an equal value.
 function t.eq(actual, expected, message)
+    current.checks = current.checks + 1
     if not same(actual, expected) then
         local text = "expected " .. describe(expected) .. ", got " .. describe(actual)
         error(with_message(message, text), 2)
@@ -61,6 +91,7 @@ function t.eq(actual, expected, message)
 end
 
 function t.ok(value, message)
+    current.checks = current.checks + 1
     if not value then error(message or ("expected a true value, got " .. describe(value)), 2) end
     return value
 end
@@ -68,6 +99,7 @@ end
 -- Calls `body` and expects it to raise an error, containing `fragment` when one is given.
 -- Returns the error.
 function t.fails(body, fragment)
+    current.checks = current.checks + 1
     local ok, raised = pcall(body)
     if ok then error("expected an error, none was raised", 2) end
     if fragment and not string.find(tostring(raised), fragment, 1, true) then
