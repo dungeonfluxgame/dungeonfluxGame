@@ -10,7 +10,7 @@ local features = require("rules.features")
 t.grid({ cols = 120, rows = 10 })
 
 H.test("level4 data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level4", { "control_water", "faithful_hound", "giant_insect" }), {})
+    t.eq(K.check_slice("level4"), {})
 end)
 
 H.test("Banishment: a failed Charisma save makes the target Incapacitated; upcast adds a target", function()
@@ -145,12 +145,17 @@ H.test("Conjure Woodland Beings: a second Concentration spell ends it", function
     t.eq(H.view("caster").conditions.woodland_beings, nil)
 end)
 
-H.test("Control Water: the water effects and the whirlpool's save wait on the core", function()
-    if K.pending(K.custom("control_water"), "Control Water: effects with a magic action (requests-level4 R5)") then return end
+H.test("Control Water: no effect code yet, so a cast in range is refused and nothing is spent", function()
+    K.start({ spells = { "control_water" }, foes = { K.foe("a", 6, 1) } })
+    t.eq(select(2, K.cast("control_water", { point = { col = 10, row = 1 } })), "waiting_on_core")
+    t.eq(H.view("caster").res.slots[4], 3, "nothing spent")
+    if K.pending(false, "Control Water: effects with a magic action (requests-level4 R5)") then return end
 end)
 
-H.test("Control Water: a 300-ft range", function()
-    if K.pending(K.custom("control_water"), "Control Water: effects with a magic action (requests-level4 R5)") then return end
+H.test("Control Water: a 300-ft range; 305 ft is refused and nothing is spent", function()
+    K.start({ spells = { "control_water" }, foes = { K.foe("a", 6, 1) } })
+    t.eq(select(2, K.cast("control_water", { point = { col = 62, row = 1 } })), "out_of_range", "305 ft")
+    t.eq(H.view("caster").res.slots[4], 3, "nothing spent")
 end)
 
 H.test("Death Ward: a touched ally keeps the ward for 8 hours", function()
@@ -200,12 +205,17 @@ H.test("Dominate Beast: the target must be within 60 ft", function()
     t.eq(select(2, K.cast("dominate_beast", { target = "far" })), "out_of_range", "75 ft")
 end)
 
-H.test("Faithful Hound: the hound bites at the start of each turn (waits on the core)", function()
-    if K.pending(K.custom("faithful_hound"), "Faithful Hound: a summoned phantom (requests-level4 R6)") then return end
+H.test("Faithful Hound: no phantom stat block yet, so a cast in range is refused and nothing is spent", function()
+    K.start({ spells = { "faithful_hound" }, foes = { K.foe("a", 6, 1) } })
+    t.eq(select(2, K.cast("faithful_hound", { point = { col = 4, row = 1 } })), "waiting_on_core")
+    t.eq(H.view("caster").res.slots[4], 3, "nothing spent")
+    if K.pending(false, "Faithful Hound: a summoned phantom (requests-level4 R6)") then return end
 end)
 
-H.test("Faithful Hound: a silver whistle within 30 ft (waits on the core)", function()
-    if K.pending(K.custom("faithful_hound"), "Faithful Hound: a summoned phantom (requests-level4 R6)") then return end
+H.test("Faithful Hound: the point must be within 30 ft; 35 ft is refused and nothing is spent", function()
+    K.start({ spells = { "faithful_hound" }, foes = { K.foe("a", 6, 1) } })
+    t.eq(select(2, K.cast("faithful_hound", { point = { col = 8, row = 1 } })), "out_of_range", "35 ft")
+    t.eq(H.view("caster").res.slots[4], 3, "nothing spent")
 end)
 
 H.test("Fire Shield: a warm shield (fire) for 10 minutes; a chill shield takes the cold type", function()
@@ -251,12 +261,17 @@ H.test("Freedom of Movement: an enemy is refused", function()
     t.eq(select(2, K.cast("freedom_of_movement", { target = "a" })), "not_an_ally")
 end)
 
-H.test("Giant Insect: the summoned insect waits on the core", function()
-    if K.pending(K.custom("giant_insect"), "Giant Insect: a summoned creature with a stat block (requests-level4 R6)") then return end
+H.test("Giant Insect: no stat block yet, so a cast in range is refused and nothing is spent", function()
+    K.start({ spells = { "giant_insect" }, foes = { K.foe("a", 6, 1) } })
+    t.eq(select(2, K.cast("giant_insect", { point = { col = 4, row = 1 } })), "waiting_on_core")
+    t.eq(H.view("caster").res.slots[4], 3, "nothing spent")
+    if K.pending(false, "Giant Insect: a summoned creature with a stat block (requests-level4 R6)") then return end
 end)
 
-H.test("Giant Insect: a Concentration spell within 60 ft (waits on the core)", function()
-    if K.pending(K.custom("giant_insect"), "Giant Insect: a summoned creature with a stat block (requests-level4 R6)") then return end
+H.test("Giant Insect: the point must be within 60 ft; 65 ft is refused and nothing is spent", function()
+    K.start({ spells = { "giant_insect" }, foes = { K.foe("a", 6, 1) } })
+    t.eq(select(2, K.cast("giant_insect", { point = { col = 14, row = 1 } })), "out_of_range", "65 ft")
+    t.eq(H.view("caster").res.slots[4], 3, "nothing spent")
 end)
 
 H.test("Greater Invisibility: a touched ally is Invisible on Concentration", function()

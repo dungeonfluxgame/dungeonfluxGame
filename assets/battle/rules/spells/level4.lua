@@ -1,15 +1,8 @@
 -- Level 4 effect code that data alone cannot express (data: data/spells/level4.lua). Statuses are
 -- features keyed by the status name (requests-F.md R2); spell defs follow rules/spells/all.lua.
--- Waiting on the core (requests in artifacts/tmp/battle-splat/requests-level4.md): Death Ward,
--- Stoneskin, Fire Shield, Phantasmal Killer, Vitriolic Sphere and Aura of Life (statuses carry hooks),
--- Control Water, Faithful Hound and Giant Insect (summoned creatures with stat blocks).
-
-local features = require("rules.features")
-local state = require("rules.state")
-local conditions = require("rules.conditions")
-local dice = require("rules.dice")
-local damage = require("rules.damage")
-local util = require("rules.util")
+-- Waiting on the core (requests in artifacts/tmp/battle-splat/requests-level4.md): Aura of Life (an aura
+-- carried by a status), Control Water (its effects on each Magic action), Faithful Hound and Giant Insect
+-- (summoned creatures whose stat blocks are not in data yet). Until then those three are refused.
 
 local features = require("rules.features")
 local state = require("rules.state")
@@ -176,5 +169,25 @@ M.polymorph = {
             concentration = caster.id, rounds = spell.duration_rounds })
     end,
 }
+
+-- Control Water (p. 119), Faithful Hound (p. 129) and Giant Insect (p. 135) wait on the core (requests-level4
+-- R5, R6). Until their effects land, a cast in range is refused with nothing spent, rather than resolving as
+-- the data's partial effect. Range is checked first, as the spell's own reach.
+local function waiting_on_core(ctx, caster, spell, _, action)
+    local spells = require("rules.spells")
+    local grid = require("rules.grid")
+    if not action.point then return nil, "no_point" end
+    local distance = grid.distance_between(caster.pos.col, caster.pos.row, grid.width(caster.info.size),
+        action.point.col, action.point.row, 1)
+    if distance > spells.reach_of(spell, caster, ctx) then return nil, "out_of_range" end
+    return nil, "waiting_on_core"
+end
+-- The plan refuses every cast, so resolve is never reached; it is required of every def.
+local function never_resolves(id)
+    return function() error(id .. " has no effect code yet: its plan refuses every cast") end
+end
+M.control_water = { target = "point", plan = waiting_on_core, resolve = never_resolves("control_water") }
+M.faithful_hound = { target = "point", plan = waiting_on_core, resolve = never_resolves("faithful_hound") }
+M.giant_insect = { target = "point", plan = waiting_on_core, resolve = never_resolves("giant_insect") }
 
 return M
