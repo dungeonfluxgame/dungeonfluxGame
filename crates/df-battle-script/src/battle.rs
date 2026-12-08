@@ -1,19 +1,23 @@
 //! The battle on its owner thread: starts it through `turns.lua`, advances it, applies saved files
 //! and builds the snapshot. Script failures are kept for the snapshot and logged once each.
+//!
+//! While a phone plays a hero, each tick is held: a draw that hero's phone must roll undoes the
+//! whole tick and waits in `battle.hand.draw_waiting` until the host writes `rolled[id]`; the
+//! tick is then played again from the same dice, so it draws the faces it would have drawn.
 use crate::{
     BattleError,
     checkpoint::BattleCheckpoint,
     engine::Engine,
     grid::BattleGrid,
-    host_api::write_line,
+    host_api::{HAND_RESOURCE, HeldTick, PendingDraw, write_line},
     limits::MAXIMUM_TICKS_PER_STEP,
     snapshot::{self, BattleSnapshot, GridSnapshot, ReloadStatus, STATE_RESOURCE, TURN_RESOURCE},
     trace::{DiceRoll, TickTrace},
     watch::SourceWatch,
 };
 use countersplat_ecs::Value;
-use serde_json::json;
-use std::{path::Path, sync::Arc};
+use serde_json::{Map, json};
+use std::{path::Path, sync::Arc, time::Instant};
 
 /// The `battle.state` phase after which ticks do nothing.
 const ENDED_PHASE: &str = "ended";
@@ -128,15 +132,100 @@ impl Battle {
         Ok(())
     }
 
-    /// One tick; whether it ran (it does nothing once the battle has ended).
+    /// One tick; whether it ran. It does nothing once the battle has ended or while a draw waits
+    /// for a phone; it is held while a phone plays a hero.
     fn advance(&mut self) -> Result<bool, BattleError> {
         self.ensure_started()?;
         if self.has_ended() {
             return Ok(false);
         }
+        let hand = self.resource(HAND_RESOURCE);
+        if !plays_a_hero(hand.as_ref()) {
+            let outcome = self.engine.tick();
+            self.note_script_outcome("tick_failed", outcome)?;
+            return Ok(true);
+        }
+        if draw_waits(hand.as_ref()) {
+            return Ok(false);
+        }
+        self.held_tick()
+    }
+
+    /// A tick from a checkpoint with its log lines held. When a phone must roll a draw, all the
+    /// tick did is undone (world, dice, draws, feed and its lines), the draw is published as
+    /// `battle.hand.draw_waiting` with a new stamp and logged as `BATTLE draw waiting`, and the
+    /// tick did not run. Otherwise its lines are written and the hand's `rolled` and
+    /// `draw_waiting` are cleared.
+    fn held_tick(&mut self) -> Result<bool, BattleError> {
+        let started = Instant::now();
+        let before = self.checkpoint();
+        let checkpoint_us = started.elapsed().as_micros();
+        *self.engine.state().held.borrow_mut() = Some(HeldTick::default());
         let outcome = self.engine.tick();
+        let held = self
+            .engine
+            .state()
+            .held
+            .borrow_mut()
+            .take()
+            .unwrap_or_default();
+        if let Some(draw) = held.pending {
+            self.restore(&before)?;
+            let stamp = self.publish_draw(&draw);
+            write_line(
+                "draw waiting",
+                &json!({
+                    "who": draw.who,
+                    "kind": draw.kind,
+                    "count": draw.count,
+                    "sides": draw.sides,
+                    "stamp": stamp,
+                    "checkpoint_us": u64::try_from(checkpoint_us).unwrap_or(u64::MAX),
+                    "undo_us": u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                }),
+            );
+            return Ok(false);
+        }
+        for line in held.lines {
+            df_observe::record_audit_line("BATTLE", line);
+        }
+        self.clear_roll();
         self.note_script_outcome("tick_failed", outcome)?;
         Ok(true)
+    }
+
+    /// Publishes `draw` as the one draw waiting for a phone, with the hand's next stamp.
+    fn publish_draw(&self, draw: &PendingDraw) -> u64 {
+        let mut hand = match self.resource(HAND_RESOURCE) {
+            Some(Value::Object(hand)) => hand,
+            _ => Map::new(),
+        };
+        let stamp = hand.get("stamp").and_then(Value::as_u64).unwrap_or(0) + 1;
+        hand.insert("stamp".to_owned(), Value::from(stamp));
+        hand.insert(
+            "draw_waiting".to_owned(),
+            json!({
+                "id": draw.who,
+                "kind": draw.kind,
+                "count": draw.count,
+                "sides": draw.sides,
+                "stamp": stamp,
+            }),
+        );
+        self.set_resource(HAND_RESOURCE, Value::Object(hand));
+        stamp
+    }
+
+    /// Forgets the phones' rolls once the tick they were for has run.
+    fn clear_roll(&self) {
+        let Some(Value::Object(mut hand)) = self.resource(HAND_RESOURCE) else {
+            return;
+        };
+        let rolled = hand.remove("rolled").is_some();
+        let waited = hand.remove("draw_waiting").is_some();
+        if rolled || waited {
+            self.set_resource(HAND_RESOURCE, Value::Object(hand));
+        }
     }
 
     /// Ticks until the active combatant changes or the battle ends.
@@ -144,10 +233,9 @@ impl Battle {
         self.ensure_started()?;
         let active = self.active_combatant();
         for _ in 0..MAXIMUM_TICKS_PER_STEP {
-            if self.has_ended() {
+            if self.has_ended() || !self.advance()? {
                 return Ok(());
             }
-            self.tick()?;
             if self.active_combatant() != active {
                 return Ok(());
             }
@@ -250,4 +338,32 @@ impl Battle {
         let world = self.engine.state().world.borrow();
         world.get_dynamic_resource(resource)?.get(field).cloned()
     }
+}
+
+/// Whether a phone plays any hero (`battle.hand.controlled`).
+fn plays_a_hero(hand: Option<&Value>) -> bool {
+    hand.and_then(|hand| hand.get("controlled"))
+        .and_then(Value::as_object)
+        .is_some_and(|controlled| {
+            controlled
+                .values()
+                .any(|played| played.as_bool() == Some(true))
+        })
+}
+
+/// Whether a draw waits for a phone that has not rolled it.
+fn draw_waits(hand: Option<&Value>) -> bool {
+    let Some(hand) = hand else {
+        return false;
+    };
+    let Some(who) = hand
+        .get("draw_waiting")
+        .and_then(|draw| draw.get("id"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    hand.get("rolled")
+        .and_then(|rolled| rolled.get(who))
+        .is_none_or(Value::is_null)
 }

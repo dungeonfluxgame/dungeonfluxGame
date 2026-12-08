@@ -11,18 +11,22 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Document, Element, Event, UrlSearchParams};
 
 use crate::draw::{
-    self, DO_ACT, DO_CLAIM, DO_HERO, DO_HEROES, DO_RELEASE, DO_SQUARE, body, header, hero_list,
-    patch,
+    self, DO_ACT, DO_CLAIM, DO_HERO, DO_HEROES, DO_RELEASE, DO_ROLL, DO_SQUARE, body, header,
+    hero_list, patch,
 };
 use crate::fetch::{self, FetchError};
 use crate::wire::{
-    ActRequest, HandReply, HandView, HeroRequest, OptionId, level_address, path, view_address,
+    ActRequest, HandReply, HandView, HeroRequest, OptionId, RollRequest, level_address, path,
+    view_address,
 };
 
 /// How often the page asks for the battle, in milliseconds.
 const POLL_MS: i32 = 700;
 /// How long a refusal or a lost link stays up, in milliseconds.
 const NOTE_MS: i32 = 5000;
+/// How long a new roll's result waits on the phone, in milliseconds: the table's dice moment
+/// tells it first (an attack's moment lasts about 3.7 s, its value shows after about 3 s).
+const ROLL_REVEAL_MS: f64 = 3000.0;
 /// The battlefield page's level list (`df_battlefield::wire::LevelList`); the hand reads only
 /// each level's id.
 const LEVELS_ADDRESS: &str = "/battle/levels.json";
@@ -50,6 +54,13 @@ struct App {
     busy: bool,
     /// Counts notes, so an older note's timer does not clear a newer one.
     note_serial: u32,
+    /// The hero's newest roll and when the page first saw it (a roll already there when the
+    /// page opened counts as seen long ago).
+    roll_seen: Option<(u64, f64)>,
+    /// Whether the last drawing showed the newest roll's result.
+    drew_roll: bool,
+    /// Whether a view has come yet.
+    viewed: bool,
     /// The page's one click listener, kept for the page's life.
     _click: Option<Closure<dyn FnMut(Event)>>,
 }
@@ -86,6 +97,9 @@ pub fn start() -> Result<(), JsValue> {
         selected: None,
         busy: false,
         note_serial: 0,
+        roll_seen: None,
+        drew_roll: true,
+        viewed: false,
         _click: None,
     }));
     let listener = Rc::clone(&app);
@@ -188,11 +202,32 @@ fn show_note(app: &Rc<RefCell<App>>, words: &str) {
 
 impl App {
     fn show(&mut self, view: HandView) {
-        if self.view.as_ref() == Some(&view) {
+        let now_ms = js_sys::Date::now();
+        let newest = view
+            .sheet
+            .as_ref()
+            .and_then(|sheet| sheet.last_roll.as_ref())
+            .map(|roll| roll.seq);
+        match (self.roll_seen, newest) {
+            (_, None) => {}
+            (Some((seen, _)), Some(seq)) if seen == seq => {}
+            (None, Some(seq)) if !self.viewed => {
+                self.roll_seen = Some((seq, f64::NEG_INFINITY));
+            }
+            (_, Some(seq)) => self.roll_seen = Some((seq, now_ms)),
+        }
+        self.viewed = true;
+        if self.view.as_ref() == Some(&view) && self.drew_roll == self.roll_shown(now_ms) {
             return;
         }
         self.view = Some(view);
         self.draw();
+    }
+
+    /// Whether the newest roll's result may show: the table has had time to throw it.
+    fn roll_shown(&self, now_ms: f64) -> bool {
+        self.roll_seen
+            .is_none_or(|(_, seen_ms)| now_ms - seen_ms >= ROLL_REVEAL_MS)
     }
 
     fn show_message(&self, title: &str, words: &str) {
@@ -209,9 +244,18 @@ impl App {
         let Some(view) = &self.view else {
             return;
         };
+        let roll_shown = self.roll_shown(js_sys::Date::now());
+        self.drew_roll = roll_shown;
         let drawn = match (&self.hero, &view.sheet) {
             (Some(_), Some(sheet)) => header(&self.document, sheet).and_then(|head| {
-                let main = body(&self.document, view, sheet, self.selected, self.busy)?;
+                let main = body(
+                    &self.document,
+                    view,
+                    sheet,
+                    self.selected,
+                    self.busy,
+                    roll_shown,
+                )?;
                 Ok((Some(head), main))
             }),
             _ => hero_list(&self.document, &view.heroes).map(|list| (None, list)),
@@ -261,6 +305,14 @@ fn on_click(app: &Rc<RefCell<App>>, event: &Event) {
                 spawn_local(act(Rc::clone(app), option));
             }
         }
+        DO_ROLL => {
+            let stamp = control
+                .get_attribute("data-stamp")
+                .and_then(|stamp| stamp.parse::<u64>().ok());
+            if let Some(stamp) = stamp {
+                spawn_local(roll(Rc::clone(app), stamp));
+            }
+        }
         _ => {}
     }
 }
@@ -307,6 +359,14 @@ async fn act(app: Rc<RefCell<App>>, option: OptionId) {
         return;
     };
     let reply = fetch::post::<_, HandReply>(&address, &ActRequest { hero, option }).await;
+    finish(&app, reply);
+}
+
+async fn roll(app: Rc<RefCell<App>>, stamp: u64) {
+    let Some((address, hero)) = begin_request(&app, path::ROLL) else {
+        return;
+    };
+    let reply = fetch::post::<_, HandReply>(&address, &RollRequest { hero, stamp }).await;
     finish(&app, reply);
 }
 

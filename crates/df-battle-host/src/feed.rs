@@ -57,11 +57,11 @@ pub fn path_of(payload: &Value) -> Vec<[u16; 2]> {
 /// The event an attack roll is, with its target and `cover` in its payload.
 pub const ATTACK_EVENT: &str = "attack_roll";
 /// The event a cast spell is, with its `targets` in its payload.
-const SPELL_EVENT: &str = "spell_cast";
+pub(crate) const SPELL_EVENT: &str = "spell_cast";
 /// The events after which an attack roll no longer belongs to the spell cast before it.
 pub const CAST_ENDS: &[&str] = &[SPELL_EVENT, "turn_start"];
 /// The event damage dealt is, with its `target` and `parts = {{type, ...}}`.
-const DAMAGE_EVENT: &str = "damage";
+pub(crate) const DAMAGE_EVENT: &str = "damage";
 /// A stat-block action that is not an attack roll (a breath, a spit), with its `area` or
 /// `targets`.
 const MONSTER_ACTION_EVENT: &str = "monster_action";

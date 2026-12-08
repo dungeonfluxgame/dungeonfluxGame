@@ -166,6 +166,7 @@ impl LevelCatalog {
                 format,
                 splats: facts.splats,
                 rotate_z_180,
+                drape_cm: Vec::new(),
             },
             facts,
         })

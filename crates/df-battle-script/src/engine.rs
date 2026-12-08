@@ -64,6 +64,7 @@ impl Engine {
             tape: RefCell::new(Tape::default()),
             grid: RefCell::new(grid),
             sight_lines: RefCell::new(SightLines::default()),
+            held: RefCell::new(None),
         });
         let options = ScriptOptions {
             memory_limit_bytes: Some(MEMORY_LIMIT_BYTES),

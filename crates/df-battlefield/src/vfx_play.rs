@@ -65,6 +65,37 @@ pub struct Aim {
     pub place: Place,
     /// Whether the attack hit, when an attack roll decided it.
     pub hit: Option<bool>,
+    /// Whether the hit was a critical one.
+    pub critical: bool,
+}
+
+/// What reached a creature or the field, and when, for the camera's feel and the floating
+/// numbers (`beats`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Landing {
+    pub seq: u64,
+    pub kind: LandingKind,
+    /// The creature reached; `None` for a release over an area.
+    pub target: Option<String>,
+    pub at_ms: f64,
+    /// Whether the attack hit, when an attack roll decided it.
+    pub hit: Option<bool>,
+    pub critical: bool,
+    /// The look's family's index in the page's family table.
+    pub family: u32,
+    /// Where it landed: a target's chest, a miss's floor point, an area's origin.
+    pub point: [f32; 3],
+}
+
+/// How something landed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LandingKind {
+    /// A missile, beam or blow (or an area's touch) reaching its target.
+    Strike,
+    /// An area spell going off; `Landing::hit` is unused.
+    Release { targets: u32 },
+    /// A form on a creature without a roll (a heal's motes, a save spell's pillar).
+    On,
 }
 
 /// One cue to play, laid out by the page.
@@ -241,6 +272,8 @@ pub struct VfxFrame {
 struct Flash {
     id: String,
     at_ms: f64,
+    /// The family it flashes in.
+    family: u32,
 }
 
 /// The effects playing and to come.
@@ -251,6 +284,8 @@ pub struct VfxPlay {
     /// When each actor may launch its next effect.
     free_ms: BTreeMap<String, f64>,
     log: Vec<VfxLogEntry>,
+    /// What landed in the cues added since the last take.
+    landings: Vec<Landing>,
 }
 
 impl VfxPlay {
@@ -271,6 +306,7 @@ impl VfxPlay {
             timing,
             parts: Vec::new(),
             flashes: Vec::new(),
+            landings: Vec::new(),
         };
         match staged.look.form {
             Form::Bolt | Form::Darts | Form::Spit | Form::Missile => layout.missiles(launch_ms),
@@ -289,6 +325,17 @@ impl VfxPlay {
         }
         self.parts.extend(layout.parts);
         self.flashes.extend(layout.flashes);
+        self.landings.extend(layout.landings);
+    }
+
+    /// What landed in the cues added since the last call, in the order they were added.
+    pub fn take_landings(&mut self) -> Vec<Landing> {
+        std::mem::take(&mut self.landings)
+    }
+
+    /// What `take_landings` would take, left in place (the sound cues read it first).
+    pub fn landings(&self) -> &[Landing] {
+        &self.landings
     }
 
     /// Forgets every effect (a restarted battle).
@@ -296,6 +343,7 @@ impl VfxPlay {
         self.parts.clear();
         self.flashes.clear();
         self.free_ms.clear();
+        self.landings.clear();
     }
 
     /// Whether anything is drawn or still to come.
@@ -317,6 +365,15 @@ impl VfxPlay {
                 }
             })
             .fold(0.0, f32::max)
+    }
+
+    /// The family combatant `id`'s brightest flash at `now_ms` is in, while it flashes.
+    pub fn flash_family(&self, id: &str, now_ms: f64) -> Option<u32> {
+        self.flashes
+            .iter()
+            .filter(|flash| flash.id == id && (0.0..FLASH_MS).contains(&(now_ms - flash.at_ms)))
+            .min_by(|a, b| (now_ms - a.at_ms).total_cmp(&(now_ms - b.at_ms)))
+            .map(|flash| flash.family)
     }
 
     /// The pieces shown at `now_ms`, the missiles also where they were at `before_ms` (the last
@@ -371,6 +428,7 @@ struct Layout<'a> {
     timing: Timing,
     parts: Vec<Part>,
     flashes: Vec<Flash>,
+    landings: Vec<Landing>,
 }
 
 impl Layout<'_> {
@@ -388,6 +446,19 @@ impl Layout<'_> {
             size_m: self.timing.size_m,
             hit,
             shown_ms: None,
+        });
+    }
+
+    fn landed(&mut self, kind: LandingKind, aim: Option<&Aim>, at_ms: f64, point: [f32; 3]) {
+        self.landings.push(Landing {
+            seq: self.staged.seq,
+            kind,
+            target: aim.map(|aim| aim.id.clone()),
+            at_ms,
+            hit: aim.and_then(|aim| aim.hit),
+            critical: aim.is_some_and(|aim| aim.critical),
+            family: self.staged.family,
+            point,
         });
     }
 
@@ -476,10 +547,12 @@ impl Layout<'_> {
     fn land(&mut self, aim: &Aim, to: [f32; 3], missed: bool, at_ms: f64) {
         let impact_ms = self.timing.impact_ms;
         self.part(Piece::Impact { at: to, missed }, at_ms, impact_ms, aim.hit);
+        self.landed(LandingKind::Strike, Some(aim), at_ms, to);
         if aim.hit == Some(true) {
             self.flashes.push(Flash {
                 id: aim.id.clone(),
                 at_ms,
+                family: self.staged.family,
             });
         }
     }
@@ -505,7 +578,14 @@ impl Layout<'_> {
                 hold_ms,
                 aim.hit,
             );
-            if aim.hit != Some(false) {
+            if aim.hit == Some(false) {
+                self.landed(
+                    LandingKind::Strike,
+                    Some(&aim),
+                    at_ms + hold_ms * 0.4,
+                    chest(&aim.place),
+                );
+            } else {
                 self.land(&aim, chest(&aim.place), false, at_ms + hold_ms * 0.4);
             }
         }
@@ -551,11 +631,17 @@ impl Layout<'_> {
             self.part(glow, start_ms, launch_ms - start_ms + CAST_GLOW_MS, None);
         }
         let hold_ms = self.timing.hold_ms + self.timing.fade_ms;
+        let origin = area.origin;
         self.part(Piece::Area { area, form, toward }, burst_ms, hold_ms, None);
+        let targets = self.staged.aims.len() as u32;
+        self.landed(LandingKind::Release { targets }, None, burst_ms, origin);
         for aim in self.staged.aims.clone() {
+            let at_ms = burst_ms + AREA_FLASH_AFTER_MS;
+            self.landed(LandingKind::Strike, Some(&aim), at_ms, chest(&aim.place));
             self.flashes.push(Flash {
                 id: aim.id,
-                at_ms: burst_ms + AREA_FLASH_AFTER_MS,
+                at_ms,
+                family: self.staged.family,
             });
         }
     }
@@ -565,6 +651,9 @@ impl Layout<'_> {
         let places: Vec<Place> = if form == Form::Glow || self.staged.aims.is_empty() {
             self.staged.actor.iter().map(|(_, place)| *place).collect()
         } else {
+            for aim in self.staged.aims.clone() {
+                self.landed(LandingKind::On, Some(&aim), launch_ms, chest(&aim.place));
+            }
             self.staged.aims.iter().map(|aim| aim.place).collect()
         };
         let hold_ms = self.timing.hold_ms + self.timing.fade_ms;

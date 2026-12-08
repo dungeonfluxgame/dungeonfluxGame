@@ -1,0 +1,524 @@
+use std::path::PathBuf;
+
+use crate::audio::{AudioManifest, AudioManifestError, Bus};
+use crate::audio_cues::{
+    AFTER_BLOW_MS, AMBIENCE_GAP_MS, AmbienceClock, Anchor, CueDirector, DropReason, Play, Shuffle,
+    Variants, VoiceLimit, most_voices,
+};
+use crate::dice_moment::DiceCue;
+use crate::motion::STEP_MS;
+use crate::vfx::VfxManifest;
+use crate::vfx_play::{Landing, LandingKind};
+use crate::wire::{
+    CombatantView, CoverView, CreatureSize, CueKind, CueView, FeedLine, ShotView, Side,
+    VfxLogEntry, VfxPhase,
+};
+
+fn assets() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/battle")
+}
+
+fn sounds() -> AudioManifest {
+    let text = std::fs::read_to_string(assets().join("audio/manifest.json")).expect("manifest");
+    serde_json::from_str(&text).expect("the sound manifest parses")
+}
+
+fn director() -> CueDirector {
+    let text = std::fs::read_to_string(assets().join("vfx/manifest.json")).expect("vfx manifest");
+    let effects: VfxManifest = serde_json::from_str(&text).expect("the vfx manifest parses");
+    let mut director = CueDirector::new(sounds(), effects, 7);
+    director.set_ambience(Some("church"));
+    director
+}
+
+fn combatant(id: &str, kind: &str, side: Side) -> CombatantView {
+    CombatantView {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        side,
+        kind: kind.to_owned(),
+        size: CreatureSize::Medium,
+        col: 0,
+        row: 0,
+        hit_points: 10,
+        maximum: 10,
+        temporary: 0,
+        conditions: Vec::new(),
+        death_saves: None,
+    }
+}
+
+fn party() -> Vec<CombatantView> {
+    vec![
+        combatant("hero-1", "fighter_melee", Side::Heroes),
+        combatant("goblin_1", "goblin", Side::Enemies),
+    ]
+}
+
+fn line(
+    seq: u64,
+    kind: &str,
+    actor: &str,
+    cue: Option<CueView>,
+    shots: &[(&str, bool)],
+) -> FeedLine {
+    FeedLine {
+        seq,
+        kind: kind.to_owned(),
+        text: String::new(),
+        actor: Some(actor.to_owned()),
+        target: shots.first().map(|(target, _)| (*target).to_owned()),
+        path: Vec::new(),
+        shots: shots
+            .iter()
+            .map(|(target, hit)| ShotView {
+                target: (*target).to_owned(),
+                cover: CoverView::None,
+                hit: Some(*hit),
+                critical: false,
+            })
+            .collect(),
+        area: None,
+        cue,
+    }
+}
+
+fn cue(kind: CueKind, attack: Option<&str>, spell: Option<&str>, damage_type: &str) -> CueView {
+    CueView {
+        kind,
+        spell: spell.map(str::to_owned),
+        attack: attack.map(str::to_owned),
+        damage_type: Some(damage_type.to_owned()),
+        condition: None,
+        from: None,
+        to: None,
+    }
+}
+
+fn part(seq: u64, part: &str, at_ms: f64, hit: Option<bool>) -> VfxLogEntry {
+    VfxLogEntry {
+        seq,
+        recipe: String::new(),
+        part: part.to_owned(),
+        phase: VfxPhase::Start,
+        at_ms,
+        duration_ms: 300.0,
+        hit,
+    }
+}
+
+fn landing(
+    seq: u64,
+    kind: LandingKind,
+    target: &str,
+    at_ms: f64,
+    hit: bool,
+    critical: bool,
+) -> Landing {
+    Landing {
+        seq,
+        kind,
+        target: Some(target.to_owned()),
+        at_ms,
+        hit: Some(hit),
+        critical,
+        family: 0,
+        point: [1.0, 0.0, 1.0],
+    }
+}
+
+/// The sounds due by a far horizon, as (sound, moment) without the ambience one-shots.
+fn heard(director: &mut CueDirector) -> Vec<(String, f64)> {
+    director
+        .due(1.0e9, 0.0)
+        .into_iter()
+        .filter(|play| play.cause != "ambience")
+        .map(|play| (play.sound, play.at_ms))
+        .collect()
+}
+
+#[test]
+fn the_shipped_library_validates_and_a_missing_sound_is_refused() {
+    let mut manifest = sounds();
+    manifest.validate().expect("the shipped manifest is whole");
+    manifest.melee_classes.get_mut("blade").expect("blade").hit = "no_such_sound".to_owned();
+    assert!(matches!(
+        manifest.validate(),
+        Err(AudioManifestError::Unknown { missing, .. }) if missing == "no_such_sound"
+    ));
+}
+
+#[test]
+fn a_blade_hit_sounds_on_its_impact_frame_and_a_critical_adds_its_stinger() {
+    let mut director = director();
+    let attack = line(
+        1,
+        "attack_roll",
+        "hero-1",
+        Some(cue(CueKind::Melee, Some("longsword"), None, "slashing")),
+        &[("goblin_1", true)],
+    );
+    director.read(&[&attack], &party(), 1000.0);
+    director.parts(&[part(1, "blow", 1160.0, Some(true))]);
+    director.landings(&[landing(
+        1,
+        LandingKind::Strike,
+        "goblin_1",
+        1260.0,
+        true,
+        true,
+    )]);
+    let heard = heard(&mut director);
+    assert!(
+        heard.contains(&("blade_swing".to_owned(), 1160.0)),
+        "{heard:?}"
+    );
+    assert!(
+        heard.contains(&("blade_hit".to_owned(), 1260.0)),
+        "the impact, not the read"
+    );
+    assert!(heard.contains(&("stinger_critical".to_owned(), 1260.0)));
+}
+
+#[test]
+fn a_melee_miss_swings_into_a_miss_sound_and_a_bite_bites() {
+    let mut director = director();
+    let swing = line(
+        2,
+        "attack_roll",
+        "hero-1",
+        Some(cue(CueKind::Melee, Some("mace"), None, "bludgeoning")),
+        &[("goblin_1", false)],
+    );
+    let bite = line(
+        3,
+        "attack_roll",
+        "goblin_1",
+        Some(cue(CueKind::Melee, Some("bite"), None, "piercing")),
+        &[("hero-1", true)],
+    );
+    director.read(&[&swing, &bite], &party(), 0.0);
+    director.parts(&[part(2, "blow", 100.0, Some(false))]);
+    director.landings(&[landing(
+        3,
+        LandingKind::Strike,
+        "hero-1",
+        500.0,
+        true,
+        false,
+    )]);
+    let heard = heard(&mut director);
+    assert!(
+        heard.contains(&("melee_miss".to_owned(), 100.0)),
+        "{heard:?}"
+    );
+    assert!(heard.contains(&("bite".to_owned(), 500.0)), "{heard:?}");
+}
+
+#[test]
+fn a_bow_releases_on_launch_and_a_miss_lands_as_a_miss() {
+    let mut director = director();
+    let shot = line(
+        4,
+        "attack_roll",
+        "hero-1",
+        Some(cue(CueKind::Ranged, Some("longbow"), None, "piercing")),
+        &[("goblin_1", false)],
+    );
+    director.read(&[&shot], &party(), 0.0);
+    director.parts(&[part(4, "missile", 300.0, Some(false))]);
+    director.landings(&[landing(
+        4,
+        LandingKind::Strike,
+        "goblin_1",
+        800.0,
+        false,
+        false,
+    )]);
+    let heard = heard(&mut director);
+    assert!(
+        heard.contains(&("bow_release".to_owned(), 300.0)),
+        "{heard:?}"
+    );
+    assert!(
+        heard.contains(&("arrow_miss".to_owned(), 800.0)),
+        "{heard:?}"
+    );
+}
+
+#[test]
+fn a_fireball_casts_once_and_bursts_on_its_release() {
+    let mut director = director();
+    let fireball = line(
+        5,
+        "spell_cast",
+        "hero-1",
+        Some(cue(CueKind::Area, None, Some("fireball"), "fire")),
+        &[],
+    );
+    director.read(&[&fireball], &party(), 0.0);
+    director.parts(&[
+        part(5, "glow", 100.0, None),
+        part(5, "projectile", 400.0, None),
+    ]);
+    let mut release = landing(
+        5,
+        LandingKind::Release { targets: 2 },
+        "goblin_1",
+        900.0,
+        true,
+        false,
+    );
+    release.target = None;
+    director.landings(&[release]);
+    let heard = heard(&mut director);
+    assert_eq!(
+        heard,
+        vec![
+            ("fire_cast".to_owned(), 100.0),
+            ("fire_impact".to_owned(), 900.0)
+        ],
+        "one cast, then the burst"
+    );
+}
+
+#[test]
+fn a_death_falls_after_the_blow_that_felled_it_and_without_one_shortly_after_the_read() {
+    let mut director = director();
+    let attack = line(
+        6,
+        "attack_roll",
+        "hero-1",
+        Some(cue(CueKind::Melee, Some("longsword"), None, "slashing")),
+        &[("goblin_1", true)],
+    );
+    let died = line(7, "died", "goblin_1", None, &[]);
+    director.read(&[&attack, &died], &party(), 1000.0);
+    director.landings(&[landing(
+        6,
+        LandingKind::Strike,
+        "goblin_1",
+        1400.0,
+        true,
+        false,
+    )]);
+    let heard = heard(&mut director);
+    let after = 1400.0 + AFTER_BLOW_MS;
+    assert!(
+        heard.contains(&("body_fall".to_owned(), after)),
+        "{heard:?}"
+    );
+    assert!(
+        heard.contains(&("voice_small_down".to_owned(), after)),
+        "{heard:?}"
+    );
+    let mut director = self::director();
+    director.read(&[&died], &party(), 2000.0);
+    let heard = self::heard(&mut director);
+    assert!(
+        heard
+            .iter()
+            .any(|(sound, at)| sound == "body_fall" && *at > 2000.0 && *at < 2500.0)
+    );
+}
+
+#[test]
+fn turns_rounds_and_walks_have_their_sounds() {
+    let mut director = director();
+    let round = line(8, "round_start", "hero-1", None, &[]);
+    let turn = line(9, "turn_start", "hero-1", None, &[]);
+    director.read(&[&round, &turn], &party(), 50.0);
+    director.walk("hero-1", 100.0, 3);
+    let heard = heard(&mut director);
+    assert!(heard.contains(&("round_start".to_owned(), 50.0)));
+    assert!(heard.contains(&("turn_chime".to_owned(), 50.0)));
+    let steps: Vec<f64> = heard
+        .iter()
+        .filter(|(sound, _)| sound.starts_with("step_"))
+        .map(|(_, at)| *at)
+        .collect();
+    assert_eq!(steps, vec![100.0, 100.0 + STEP_MS, 100.0 + 2.0 * STEP_MS]);
+    let surface = &heard
+        .iter()
+        .find(|(sound, _)| sound.starts_with("step_"))
+        .expect("a step")
+        .0;
+    assert!(
+        ["step_grass", "step_stone", "step_rubble"].contains(&surface.as_str()),
+        "the church's floors"
+    );
+}
+
+#[test]
+fn sounds_are_handed_out_when_due_in_order() {
+    let mut director = director();
+    let turn = line(10, "turn_start", "hero-1", None, &[]);
+    director.read(&[&turn], &party(), 500.0);
+    director.walk("hero-1", 600.0, 1);
+    let early: Vec<Play> = director.due(400.0, 50.0);
+    assert!(
+        early.iter().all(|play| play.cause == "ambience"),
+        "nothing is due yet"
+    );
+    let due: Vec<String> = director
+        .due(560.0, 60.0)
+        .into_iter()
+        .map(|play| play.sound)
+        .collect();
+    assert_eq!(due.first().map(String::as_str), Some("turn_chime"));
+    assert!(
+        due.iter().any(|sound| sound.starts_with("step_")),
+        "the step is within the look-ahead"
+    );
+}
+
+#[test]
+fn one_creature_cries_one_cry_at_a_time() {
+    let mut director = director();
+    let attack = |seq| {
+        line(
+            seq,
+            "attack_roll",
+            "hero-1",
+            Some(cue(CueKind::Melee, Some("longsword"), None, "slashing")),
+            &[("goblin_1", true)],
+        )
+    };
+    let (first, second) = (attack(11), attack(12));
+    director.read(&[&first, &second], &party(), 0.0);
+    for seq in 0..40 {
+        let mut strike = landing(
+            11,
+            LandingKind::Strike,
+            "goblin_1",
+            100.0 + seq as f64,
+            true,
+            false,
+        );
+        strike.seq = if seq % 2 == 0 { 11 } else { 12 };
+        director.landings(&[strike]);
+    }
+    let cries = heard(&mut director)
+        .into_iter()
+        .filter(|(sound, _)| sound.starts_with("voice_"))
+        .count();
+    assert_eq!(cries, 1, "40 blows within one cry's hold make one cry");
+}
+
+#[test]
+fn variants_never_repeat_back_to_back() {
+    let (mut variants, mut shuffle) = (Variants::default(), Shuffle::new(3));
+    let mut last = variants.pick("blade_hit", 3, &mut shuffle);
+    let mut seen = [false; 3];
+    for _ in 0..200 {
+        let next = variants.pick("blade_hit", 3, &mut shuffle);
+        assert_ne!(next, last);
+        seen[next] = true;
+        last = next;
+    }
+    assert!(seen.iter().all(|seen| *seen), "every variant comes round");
+    assert_eq!(variants.pick("single", 1, &mut shuffle), 0);
+}
+
+#[test]
+fn a_bus_holds_its_most_voices_and_a_sound_does_not_double_on_itself() {
+    let mut limit = VoiceLimit::default();
+    assert_eq!(limit.admit(Bus::Sfx, "blade_hit", 0.0, 500.0), Ok(()));
+    assert_eq!(
+        limit.admit(Bus::Sfx, "blade_hit", 10.0, 510.0),
+        Err(DropReason::TooSoon)
+    );
+    assert_eq!(limit.admit(Bus::Sfx, "blade_hit", 100.0, 600.0), Ok(()));
+    for index in 0..most_voices(Bus::Voice) {
+        let cry = format!("cry_{index}");
+        assert_eq!(limit.admit(Bus::Voice, &cry, 0.0, 1000.0), Ok(()));
+    }
+    assert_eq!(
+        limit.admit(Bus::Voice, "one_more", 10.0, 900.0),
+        Err(DropReason::BusFull)
+    );
+    assert_eq!(
+        limit.admit(Bus::Voice, "later", 1000.0, 1500.0),
+        Ok(()),
+        "ended voices free the bus"
+    );
+}
+
+#[test]
+fn ambience_one_shots_fall_at_random_within_their_ranges_sparse_and_never_together() {
+    let set = sounds().ambience["church"].clone();
+    let mut clock = AmbienceClock::new(set.clone());
+    let mut shuffle = Shuffle::new(11);
+    assert!(
+        clock.due(0.0, &mut shuffle).is_empty(),
+        "the first call only places them"
+    );
+    let mut plays: Vec<Play> = Vec::new();
+    let mut now_ms = 0.0;
+    while now_ms < 1_800_000.0 {
+        now_ms += 250.0;
+        plays.extend(clock.due(now_ms, &mut shuffle));
+    }
+    for pool in &set.one_shots {
+        let times: Vec<f64> = plays
+            .iter()
+            .filter(|play| play.sound == pool.sound)
+            .map(|play| play.at_ms)
+            .collect();
+        assert!(times.len() >= 3, "{} plays in half an hour", pool.sound);
+        for pair in times.windows(2) {
+            let gap_s = (pair[1] - pair[0]) / 1000.0;
+            assert!(
+                gap_s >= f64::from(pool.every_s[0]) - 0.3
+                    && gap_s <= f64::from(pool.every_s[1]) * 3.0,
+                "{} gap {gap_s}",
+                pool.sound
+            );
+        }
+    }
+    let mut times: Vec<f64> = plays.iter().map(|play| play.at_ms).collect();
+    times.sort_by(f64::total_cmp);
+    assert!(
+        times
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] >= AMBIENCE_GAP_MS),
+        "two one-shots never play within the gap"
+    );
+    let pans: Vec<f32> = plays
+        .iter()
+        .filter_map(|play| match play.anchor {
+            Anchor::Pan(pan) => Some(pan),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        pans.iter().any(|pan| *pan < -0.3) && pans.iter().any(|pan| *pan > 0.3),
+        "spread in stereo"
+    );
+}
+
+#[test]
+fn each_dice_beat_plays_its_sound_at_its_moment_in_the_middle() {
+    let director = director();
+    let manifest = sounds();
+    let plays = [
+        director.dice(4, DiceCue::Throw, 100.0),
+        director.dice(4, DiceCue::Reveal, 900.0),
+        director.dice(4, DiceCue::Critical, 950.0),
+    ];
+    let sounds: Vec<(&str, f64)> = plays
+        .iter()
+        .map(|play| (play.sound.as_str(), play.at_ms))
+        .collect();
+    assert_eq!(
+        sounds,
+        [
+            (manifest.dice.throw.as_str(), 100.0),
+            (manifest.dice.reveal.as_str(), 900.0),
+            (manifest.dice.critical.as_str(), 950.0),
+        ]
+    );
+    assert!(plays.iter().all(|play| play.anchor == Anchor::Pan(0.0)
+        && play.seq == Some(4)
+        && play.cause == "dice"));
+}

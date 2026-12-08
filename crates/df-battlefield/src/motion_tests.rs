@@ -1,4 +1,4 @@
-use crate::motion::{LUNGE_MS, Lunge, STEP_MS, Walk, heading_between, space_centre};
+use crate::motion::{HOP_M, LUNGE_MS, Lunge, STEP_MS, Walk, heading_between, space_centre};
 use crate::wire::{CreatureSize, GridSource, GridView};
 
 fn grid() -> GridView {
@@ -12,6 +12,7 @@ fn grid() -> GridView {
         heights,
         walls: Vec::new(),
         source: GridSource::Voxels,
+        drape_cm: Vec::new(),
     }
 }
 
@@ -37,10 +38,15 @@ fn a_space_centre_stands_on_its_floor_and_covers_its_size() {
 fn a_walk_goes_square_by_square_at_its_pace() {
     let walk = Walk::along([0.0, 0.0, 0.0], &[[1.0, 0.0, 0.0], [1.0, 0.6, 1.0]], 1000.0);
     assert_eq!(walk.at(1000.0), [0.0, 0.0, 0.0]);
-    assert_eq!(walk.at(1000.0 + STEP_MS * 0.5), [0.5, 0.0, 0.0]);
+    let halfway = walk.at(1000.0 + STEP_MS * 0.5);
+    assert_eq!([halfway[0], halfway[2]], [0.5, 0.0]);
+    assert!(
+        (halfway[1] - HOP_M).abs() < 1e-5,
+        "it hops at the middle of each step: {halfway:?}"
+    );
     let up = walk.at(1000.0 + STEP_MS * 1.5);
     assert!(
-        (up[1] - 0.3).abs() < 1e-5,
+        (up[1] - 0.3 - HOP_M).abs() < 1e-5,
         "it follows the floor up: {up:?}"
     );
     assert!(walk.moving(1000.0 + STEP_MS * 1.9));

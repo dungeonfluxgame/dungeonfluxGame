@@ -33,6 +33,17 @@
       "scene_id": "barn",
       "level_id": "58d333ae",
       "title": "The Barn",
+      "audio": {
+        "ambience": "barn_rain",
+        "mix": {
+          "ambience": -4.0,
+          "master": -3.0,
+          "music": -8.0,
+          "sfx": -2.0,
+          "ui": -6.0,
+          "voice": -1.0
+        }
+      },
       "cutaway": {
         "clip_height_m": 2.0,
         "margin_m": 1.5

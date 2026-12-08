@@ -1,6 +1,6 @@
 //! The battle hand's routes (`df_battle_hand::wire::path`): the phone page, the view and the
-//! claim, release and act requests. Each request is one `BATTLE hand` line with its outcome and
-//! time; an act also gives how long the hero waited from its offer.
+//! claim, release, act and roll requests. Each request is one `BATTLE hand` line with its outcome
+//! and time; an act also gives how long the hero waited from its offer.
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use df_battle_hand::wire::{ActRequest, HandError, HandReply, HeroRequest};
+use df_battle_hand::wire::{ActRequest, HandError, HandReply, HeroRequest, RollRequest};
 use serde::Deserialize;
 
 use crate::arena::HandAnswer;
@@ -87,6 +87,25 @@ pub async fn act(
     answer(&host, &headers, &level, request.hero, input).await
 }
 
+pub async fn roll(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<RollRequest>,
+) -> Response {
+    let input = HandInput::Roll(request.stamp);
+    answer(&host, &headers, &level, request.hero, input).await
+}
+
+/// What a request names besides its hero, for its log line.
+fn named_option(input: HandInput) -> String {
+    match input {
+        HandInput::Act(option) => option.to_string(),
+        HandInput::Roll(stamp) => format!("roll:{stamp}"),
+        HandInput::Claim | HandInput::Release => "none".to_owned(),
+    }
+}
+
 /// Plays `input` for `hero`, when the host's seats let the phone play it, and answers with the
 /// battle after it, or why it was turned down.
 async fn answer(
@@ -107,12 +126,9 @@ async fn answer(
         HandInput::Act(option) => arena
             .hand_waited_ms(&hero, option.stamp)
             .map_or_else(|| "unknown".to_owned(), |ms| ms.to_string()),
-        HandInput::Claim | HandInput::Release => "none".to_owned(),
+        HandInput::Claim | HandInput::Release | HandInput::Roll(_) => "none".to_owned(),
     };
-    let option = match input {
-        HandInput::Act(option) => option.to_string(),
-        HandInput::Claim | HandInput::Release => "none".to_owned(),
-    };
+    let option = named_option(input);
     match arena.hand(Some(hero.clone()), Some(input)).await {
         Ok(HandAnswer {
             outcome: Ok(()),
@@ -147,10 +163,7 @@ cause={:?}",
 
 /// Logs and answers a turned-down request: `input` is `None` for a view.
 fn rejected(level: &str, hero: &str, input: Option<HandInput>, error: HandError) -> Response {
-    let option = match input {
-        Some(HandInput::Act(option)) => option.to_string(),
-        Some(HandInput::Claim | HandInput::Release) | None => "none".to_owned(),
-    };
+    let option = input.map_or_else(|| "none".to_owned(), named_option);
     record(format!(
         "BATTLE hand refused level={level} hero={hero} request={} option={option} error={}",
         input.map_or("view", HandInput::key),
@@ -170,6 +183,9 @@ fn status(error: HandError) -> StatusCode {
         | HandError::Changed
         | HandError::RulesRefused
         | HandError::Reviewing
+        | HandError::Opening
+        | HandError::RollFirst
+        | HandError::NothingToRoll
         | HandError::BattleOver => StatusCode::CONFLICT,
         HandError::BattleFailed => StatusCode::INTERNAL_SERVER_ERROR,
         HandError::NotYourHero => StatusCode::FORBIDDEN,

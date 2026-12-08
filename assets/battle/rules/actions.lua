@@ -517,11 +517,13 @@ function M.legal(ctx, view)
     end
     local dragged = #grappled > 0 and movement.dragged(ctx, view, grappled) or nil
     for _, square in ipairs(movement.reachable(ctx, view)) do
-        out[#out + 1] = { kind = "move", path = square.path, col = square.col, row = square.row, cost = square.cost }
+        -- `fall_ft`: the move ends in a fall of that many feet (rules/movement.lua).
+        out[#out + 1] = { kind = "move", path = square.path, col = square.col, row = square.row, cost = square.cost,
+            fall_ft = square.fall_ft }
         local cost = dragged and movement.validate(ctx, view, square.path, dragged)
         if cost then
             out[#out + 1] = { kind = "move", path = square.path, col = square.col, row = square.row, cost = cost,
-                drag = grappled }
+                drag = grappled, fall_ft = square.fall_ft }
         end
     end
     if view.conditions.prone and movement.speed(view) > 0 and movement.speed(view) // 2 <= movement.remaining(view) then

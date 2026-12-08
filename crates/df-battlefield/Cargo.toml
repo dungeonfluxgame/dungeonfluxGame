@@ -9,7 +9,11 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+df-battle-dice = { path = "../df-battle-dice" }
 serde = { version = "=1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "=1.0.151"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 serde_json = "=1.0.151"
@@ -19,4 +23,4 @@ wgpu = "=30.0.1"
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys = "=0.3.106"
-web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlInputElement", "HtmlSelectElement", "HtmlOptionElement", "HtmlButtonElement", "Clipboard", "CssStyleDeclaration", "Node", "Location", "UrlSearchParams", "Navigator", "Performance", "Response", "Event", "EventTarget", "MouseEvent", "WheelEvent", "PointerEvent", "AddEventListenerOptions", "KeyboardEvent", "CanvasRenderingContext2d", "History", "RequestInit", "console"] }
+web-sys = { workspace = true, features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlInputElement", "HtmlSelectElement", "HtmlOptionElement", "HtmlButtonElement", "Clipboard", "CssStyleDeclaration", "Node", "Location", "UrlSearchParams", "Navigator", "Performance", "Response", "Event", "EventTarget", "MouseEvent", "WheelEvent", "PointerEvent", "AddEventListenerOptions", "KeyboardEvent", "CanvasRenderingContext2d", "ImageData", "TextMetrics", "DomTokenList", "HtmlCollection", "History", "RequestInit", "console", "AudioContext", "AudioContextState", "BaseAudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioScheduledSourceNode", "AudioNode", "AudioDestinationNode", "AudioParam", "GainNode", "StereoPannerNode", "AnalyserNode", "BiquadFilterNode", "BiquadFilterType", "ChannelSplitterNode", "Text"] }

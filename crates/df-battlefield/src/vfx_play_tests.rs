@@ -44,6 +44,7 @@ fn shot(seq: u64, look: Look, hit: Option<bool>) -> Staged {
             id: "goblin".to_owned(),
             place: place(6.0, 0.0),
             hit,
+            critical: false,
         }],
         area: None,
         from: None,

@@ -112,6 +112,19 @@ Implementation: `crates/df-tools/src/gameplay/place_music*` (server),
   timebase, or sees a path outside the served music routes, keeps the fallback. The
   tempo engine still decides the mix; the plan names only which files are mixed.
 
+## Battle music (built 2026-12-08)
+
+The battle host runs a tempo per battle (`crates/df-battle-host/src/tempo.rs`) on
+`df_tempo::run::TempoRun` and the pure director `df_tempo::cue`. Feed events become named impulses
+(hits scaled by damage over maximum hit points, a hero bloodied, down or dead, a foe or boss down,
+crits, fumbles, level 3+ spells, a boss's turn, heals, victory and defeat as releases) and the state
+sets the target (heroes' hit points lost, how even and worn the two sides are, heroes down). The
+table `assets/battle/audio/music.json` holds the policy, the impulse pushes, the cue profiles (per
+scene pools of `assets/music` layers, kept bar-aligned across a change) and stingers. The view's
+`music` field carries epoch, phase, intensity, the cue (seq, offset and elapsed for resync) and
+one-shot stingers; the page plays them and decides nothing. New variants are composed in the
+background at most once per 30 minutes (a persisted ledger, reserved before the call).
+
 ## Audience, preferences and observations
 
 Construct inputs/profiles from audience-permitted facts or a proven public cue.

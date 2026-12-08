@@ -21,8 +21,8 @@ use df_provider_api::{
 use df_providers::{
     EncodedMediaFacts, FalCancellationObservation, FalCdnPin, FalLoopFrames, FalMediaCause,
     FalMediaConfig, FalMediaFamily, FalQueueObservation, FalReferenceFrame, FalSoundProfile,
-    FalSoundRequest, FalVideoProfile, FalVideoRequest, MediaTimebase, NativeFalMediaProvider,
-    NativeHttpCause, NativeHttpLimits, registered_fal_media_provider,
+    FalSoundRequest, FalVideoProfile, FalVideoRequest, MediaContainerCause, MediaTimebase,
+    NativeFalMediaProvider, NativeHttpCause, NativeHttpLimits, registered_fal_media_provider,
 };
 use df_types::{
     OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage, UsageUnit,
@@ -1083,6 +1083,19 @@ async fn binary_acquisition_rejects_partial_size_mime_redirect_and_credentials()
     assert!(FalCdnPin::new("v3.fal.media", &["8.8.8.8".parse().unwrap()]).is_ok());
 }
 
+#[test]
+fn only_fal_media_hosts_and_the_fal_output_bucket_host_are_pinnable() {
+    let public = ["8.8.8.8".parse().unwrap()];
+    assert!(FalCdnPin::new("storage.googleapis.com", &public).is_ok());
+    for host in [
+        "evil.googleapis.com",
+        "googleapis.com",
+        "storage.googleapis.com.evil.invalid",
+    ] {
+        assert!(FalCdnPin::new(host, &public).is_err(), "{host}");
+    }
+}
+
 #[tokio::test]
 async fn png_crc_critical_animation_truncation_trailing_and_dimensions_are_checked() {
     for mutation in 0..5 {
@@ -1382,4 +1395,428 @@ fn provider_limits_build_the_transport_limits_with_the_shared_defaults() {
     );
     assert_eq!(short.read_timeout, Duration::from_secs(1));
     assert_eq!(short.maximum_chunks, 8);
+}
+
+/// A Seedance 2 provider on `fixture`, and a 640x480 (4:3, 480p) five-second request basis for
+/// `model` with `references` inline WebP pictures.
+fn seedance(
+    model: &str,
+    fixture: &Fixture,
+    references: usize,
+) -> (NativeFalMediaProvider, VideoBasis) {
+    let config =
+        FalMediaConfig::loopback_fixture(FalMediaFamily::Video, fixture.address, fixture.address)
+            .unwrap()
+            .with_video_model(model)
+            .unwrap();
+    let provider = registered_fal_media_provider(config, "fixture-private-key", limits()).unwrap();
+    let mut current = video_basis();
+    let semantic = &mut current.semantic_basis.semantic;
+    semantic.output_profile.model = model.to_owned();
+    let frame = semantic.reference_frames[0].clone();
+    semantic.reference_frames = (0..references)
+        .map(|index| FalReferenceFrame {
+            locator: format!("data:image/webp;base64,UklGR{index}"),
+            ..frame.clone()
+        })
+        .collect();
+    (provider, current)
+}
+
+fn seedance_submit(app: &str) -> Reply {
+    let prefix = format!("https://queue.fal.run/{app}/requests/{ID}");
+    Reply::json(
+        json!({"request_id":ID,"status_url":format!("{prefix}/status"),
+        "response_url":prefix.clone(),"cancel_url":format!("{prefix}/cancel")}),
+    )
+}
+
+#[tokio::test]
+async fn seedance_reference_request_sends_every_reference_h264_with_audio_at_the_profile_shape() {
+    let model = df_providers::SEEDANCE_2_FAST_REFERENCE_TO_VIDEO;
+    let mut fixture = Fixture::new(vec![seedance_submit("bytedance/seedance-2.0")]);
+    let (provider, current) = seedance(model, &fixture, 2);
+    let request = video_request(&current);
+
+    provider
+        .submit_video(&request, owner(&current), future::pending())
+        .await
+        .unwrap();
+
+    let captured = fixture.finish();
+    assert_eq!(captured.len(), 1);
+    assert!(
+        captured[0]
+            .head
+            .starts_with("POST /bytedance/seedance-2.0/fast/reference-to-video ")
+    );
+    let body: Value = serde_json::from_slice(&captured[0].body).unwrap();
+    assert_eq!(
+        body["image_urls"],
+        json!([
+            "data:image/webp;base64,UklGR0",
+            "data:image/webp;base64,UklGR1"
+        ])
+    );
+    assert_eq!(body["duration"], "5");
+    assert_eq!(body["resolution"], "480p");
+    assert_eq!(body["aspect_ratio"], "4:3");
+    assert_eq!(body["generate_audio"], true);
+    assert_eq!(body["codec"], "H264");
+    assert!(body.get("image_url").is_none());
+    assert!(body.get("seed").is_none());
+}
+
+#[tokio::test]
+async fn seedance_image_request_sends_a_first_frame_and_an_optional_end_frame() {
+    for frames in [1, 2] {
+        let model = df_providers::SEEDANCE_2_IMAGE_TO_VIDEO;
+        let mut fixture = Fixture::new(vec![seedance_submit(
+            "bytedance/seedance-2.0/image-to-video",
+        )]);
+        let (provider, current) = seedance(model, &fixture, frames);
+        let request = video_request(&current);
+
+        provider
+            .submit_video(&request, owner(&current), future::pending())
+            .await
+            .unwrap();
+
+        let captured = fixture.finish();
+        let body: Value = serde_json::from_slice(&captured[0].body).unwrap();
+        assert_eq!(body["image_url"], "data:image/webp;base64,UklGR0");
+        match frames {
+            1 => assert!(body.get("end_image_url").is_none()),
+            _ => assert_eq!(body["end_image_url"], "data:image/webp;base64,UklGR1"),
+        }
+        assert!(body.get("image_urls").is_none());
+    }
+}
+
+/// A refused Seedance request: its endpoint, the change to its profile, its reference count and
+/// the refusal.
+type SeedanceRefusal = (&'static str, fn(&mut FalVideoProfile), usize, FalMediaCause);
+
+#[tokio::test]
+async fn seedance_refuses_fast_1080p_durations_outside_four_to_fifteen_and_ten_references() {
+    let cases: [SeedanceRefusal; 4] = [
+        (
+            df_providers::SEEDANCE_2_FAST_REFERENCE_TO_VIDEO,
+            |profile| {
+                profile.resolution = "1080p".into();
+                (profile.width, profile.height) = (1920, 1080);
+            },
+            1,
+            FalMediaCause::Profile,
+        ),
+        (
+            df_providers::SEEDANCE_2_REFERENCE_TO_VIDEO,
+            |profile| profile.duration_seconds = 3,
+            1,
+            FalMediaCause::Profile,
+        ),
+        (
+            df_providers::SEEDANCE_2_REFERENCE_TO_VIDEO,
+            |_| {},
+            10,
+            FalMediaCause::Reference,
+        ),
+        (
+            df_providers::SEEDANCE_2_FAST_IMAGE_TO_VIDEO,
+            |_| {},
+            3,
+            FalMediaCause::Reference,
+        ),
+    ];
+    for (model, change, references, cause) in cases {
+        let mut fixture = Fixture::new(Vec::new());
+        let (provider, mut current) = seedance(model, &fixture, references);
+        change(&mut current.semantic_basis.semantic.output_profile);
+        let request = video_request(&current);
+
+        let error = provider
+            .submit_video(&request, owner(&current), future::pending())
+            .await
+            .err()
+            .unwrap();
+
+        assert_eq!(error.cause, cause, "{model}");
+        assert!(fixture.finish().is_empty(), "nothing is sent for {model}");
+    }
+}
+
+#[tokio::test]
+async fn an_inline_webp_reference_is_taken_by_seedance_and_refused_by_wan() {
+    let mut fixture = Fixture::new(Vec::new());
+    let provider = provider(FalMediaFamily::Video, &fixture);
+    let mut current = video_basis();
+    current.semantic_basis.semantic.reference_frames[0].locator =
+        "data:image/webp;base64,UklGR0".into();
+    let request = video_request(&current);
+
+    let error = provider
+        .submit_video(&request, owner(&current), future::pending())
+        .await
+        .err()
+        .unwrap();
+
+    assert_eq!(error.cause, FalMediaCause::Reference);
+    assert!(fixture.finish().is_empty());
+}
+
+#[tokio::test]
+async fn a_seedance_result_naming_only_its_url_is_fetched_and_checked_as_mp4() {
+    let model = df_providers::SEEDANCE_2_REFERENCE_TO_VIDEO;
+    let mut fixture = Fixture::new(vec![
+        seedance_submit("bytedance/seedance-2.0"),
+        completed(),
+        Reply::json(json!({"video":{"url":VIDEO_URL},"seed":42})),
+        Reply::binary("video/mp4", mp4()),
+    ]);
+    let (provider, current) = seedance(model, &fixture, 1);
+    let request = video_request(&current);
+
+    let mut job = provider
+        .submit_video(&request, owner(&current), future::pending())
+        .await
+        .unwrap();
+    job.status(owner(&current), future::pending())
+        .await
+        .unwrap();
+    let event = job
+        .result(owner(&current), future::pending())
+        .await
+        .unwrap()
+        .complete(owner(&current))
+        .unwrap()
+        .into_video_event()
+        .unwrap();
+
+    assert_eq!(event.usage, Usage::new(5000, UsageUnit::VideoMillisecond));
+    let captured = fixture.finish();
+    assert_eq!(captured.len(), 4);
+    assert!(
+        captured[2]
+            .head
+            .starts_with("GET /bytedance/seedance-2.0/requests/")
+    );
+    assert!(captured[3].head.starts_with("GET /output/video.mp4 "));
+}
+
+#[tokio::test]
+async fn a_wan_result_without_its_content_type_is_still_refused() {
+    let mut fixture = Fixture::new(vec![
+        submit(FalMediaFamily::Video),
+        completed(),
+        Reply::json(json!({"video":{"url":VIDEO_URL}})),
+    ]);
+    let provider = provider(FalMediaFamily::Video, &fixture);
+    let current = video_basis();
+    let request = video_request(&current);
+    let mut job = provider
+        .submit_video(&request, owner(&current), future::pending())
+        .await
+        .unwrap();
+    job.status(owner(&current), future::pending())
+        .await
+        .unwrap();
+
+    let error = job
+        .result(owner(&current), future::pending())
+        .await
+        .err()
+        .unwrap();
+
+    assert_eq!(error.cause, FalMediaCause::Metadata);
+    assert_eq!(fixture.finish().len(), 3);
+}
+
+#[test]
+fn only_known_video_endpoints_are_selectable() {
+    let address: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let config =
+        || FalMediaConfig::loopback_fixture(FalMediaFamily::Video, address, address).unwrap();
+    for model in [
+        df_providers::SEEDANCE_2_IMAGE_TO_VIDEO,
+        df_providers::SEEDANCE_2_FAST_IMAGE_TO_VIDEO,
+        df_providers::SEEDANCE_2_REFERENCE_TO_VIDEO,
+        df_providers::SEEDANCE_2_FAST_REFERENCE_TO_VIDEO,
+        df_providers::KLING_O1_IMAGE_TO_VIDEO,
+    ] {
+        assert_eq!(config().with_video_model(model).unwrap().model(), model);
+    }
+    assert!(
+        config()
+            .with_video_model("bytedance/seedance-2.0/text-to-video")
+            .is_err()
+    );
+}
+
+/// A 640x480, five-second ffmpeg clip in H.264 High profile with one AAC-LC mono track.
+const HIGH_PROFILE_AAC: &[u8] = include_bytes!("fixtures/high_profile_aac.mp4");
+/// The same picture without an audio track.
+const HIGH_PROFILE_SILENT: &[u8] = include_bytes!("fixtures/high_profile_silent.mp4");
+/// fal's documented output bucket, where Seedance results are stored.
+const BUCKET_VIDEO_URL: &str =
+    "https://storage.googleapis.com/falserverless/example_outputs/bytedance/seedance_2/output.mp4";
+
+fn high_profile_facts() -> EncodedMediaFacts {
+    EncodedMediaFacts::Mp4 {
+        width: 640,
+        height: 480,
+        frames: 20,
+        timebase: MediaTimebase {
+            ticks: 81920,
+            ticks_per_second: 16384,
+        },
+    }
+}
+
+#[test]
+fn a_high_profile_clip_is_accepted_and_an_audio_track_only_for_seedance() {
+    assert_eq!(
+        NativeFalMediaProvider::inspect_video(HIGH_PROFILE_SILENT).unwrap(),
+        high_profile_facts()
+    );
+    assert_eq!(
+        NativeFalMediaProvider::inspect_seedance_video(HIGH_PROFILE_SILENT).unwrap(),
+        (high_profile_facts(), false)
+    );
+    assert_eq!(
+        NativeFalMediaProvider::inspect_seedance_video(HIGH_PROFILE_AAC).unwrap(),
+        (high_profile_facts(), true)
+    );
+    assert_eq!(
+        NativeFalMediaProvider::inspect_video(HIGH_PROFILE_AAC)
+            .unwrap_err()
+            .cause,
+        FalMediaCause::Container(MediaContainerCause::Malformed)
+    );
+}
+
+#[test]
+fn a_damaged_audio_description_is_refused() {
+    let mut damaged = HIGH_PROFILE_AAC.to_vec();
+    let esds = damaged
+        .windows(4)
+        .position(|window| window == b"esds")
+        .expect("the fixture has an esds box");
+    // The ES descriptor tag follows the box type and the full-box header.
+    assert_eq!(damaged[esds + 8], 0x03);
+    damaged[esds + 8] = 0x05;
+    assert!(NativeFalMediaProvider::inspect_seedance_video(&damaged).is_err());
+    let mut wrong_handler = HIGH_PROFILE_AAC.to_vec();
+    let soun = wrong_handler
+        .windows(4)
+        .position(|window| window == b"soun")
+        .expect("the fixture has a sound handler");
+    wrong_handler[soun..soun + 4].copy_from_slice(b"text");
+    assert!(NativeFalMediaProvider::inspect_seedance_video(&wrong_handler).is_err());
+}
+
+/// Runs a Seedance reference job whose result names `url` and whose fetch serves `clip`.
+async fn seedance_result_at(url: &str, clip: &[u8]) -> (Result<(), FalMediaCause>, usize) {
+    let model = df_providers::SEEDANCE_2_REFERENCE_TO_VIDEO;
+    let mut fixture = Fixture::new(vec![
+        seedance_submit("bytedance/seedance-2.0"),
+        completed(),
+        Reply::json(json!({"video":{"url":url},"seed":42})),
+        Reply::binary("video/mp4", clip.to_vec()),
+    ]);
+    let (provider, current) = seedance(model, &fixture, 1);
+    let request = video_request(&current);
+    let mut job = provider
+        .submit_video(&request, owner(&current), future::pending())
+        .await
+        .unwrap();
+    job.status(owner(&current), future::pending())
+        .await
+        .unwrap();
+    let outcome = match job.result(owner(&current), future::pending()).await {
+        Ok(result) => {
+            let event = result
+                .complete(owner(&current))
+                .unwrap()
+                .into_video_event()
+                .unwrap();
+            match event.kind {
+                VideoEventKind::Completed { output, .. } => {
+                    assert_eq!(output[0].facts(), high_profile_facts());
+                    Ok(())
+                }
+                _ => panic!("completion required"),
+            }
+        }
+        Err(error) => Err(error.cause),
+    };
+    let captured = fixture.finish();
+    if captured.len() == 4 {
+        let path = url.split_once("://").unwrap().1;
+        let path = &path[path.find('/').unwrap()..];
+        assert!(captured[3].head.starts_with(&format!("GET {path} ")));
+    }
+    (outcome, captured.len())
+}
+
+#[tokio::test]
+async fn a_seedance_high_profile_clip_with_audio_on_the_output_bucket_is_accepted() {
+    assert_eq!(
+        seedance_result_at(BUCKET_VIDEO_URL, HIGH_PROFILE_AAC).await,
+        (Ok(()), 4)
+    );
+    assert_eq!(
+        seedance_result_at(VIDEO_URL, HIGH_PROFILE_SILENT).await,
+        (Ok(()), 4)
+    );
+}
+
+#[tokio::test]
+async fn a_seedance_result_on_another_bucket_or_host_is_refused_before_any_fetch() {
+    for url in [
+        "https://storage.googleapis.com/other-bucket/output.mp4",
+        "https://storage.googleapis.com/falserverless/../other/output.mp4",
+        "https://evil.googleapis.com/falserverless/output.mp4",
+        "http://storage.googleapis.com/falserverless/output.mp4",
+    ] {
+        let (outcome, requests) = seedance_result_at(url, HIGH_PROFILE_AAC).await;
+        assert_eq!(outcome, Err(FalMediaCause::Metadata), "{url}");
+        assert_eq!(requests, 3, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn a_wan_clip_with_an_audio_track_is_still_refused() {
+    let mut result = video_result();
+    let mut metadata: Value = serde_json::from_slice(&result.body).unwrap();
+    metadata["video"]["num_frames"] = json!(20);
+    metadata["video"]["fps"] = json!(4);
+    result.body = serde_json::to_vec(&metadata).unwrap();
+    let mut fixture = Fixture::new(vec![
+        submit(FalMediaFamily::Video),
+        completed(),
+        result,
+        Reply::binary("video/mp4", HIGH_PROFILE_AAC.to_vec()),
+    ]);
+    let provider = provider(FalMediaFamily::Video, &fixture);
+    let current = video_basis();
+    let request = video_request(&current);
+    let mut job = provider
+        .submit_video(&request, owner(&current), future::pending())
+        .await
+        .unwrap();
+    job.status(owner(&current), future::pending())
+        .await
+        .unwrap();
+
+    let error = job
+        .result(owner(&current), future::pending())
+        .await
+        .err()
+        .unwrap();
+
+    assert_eq!(
+        error.cause,
+        FalMediaCause::Container(MediaContainerCause::Malformed)
+    );
+    assert_eq!(fixture.finish().len(), 4);
 }

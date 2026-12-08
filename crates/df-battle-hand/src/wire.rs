@@ -20,6 +20,9 @@ pub mod path {
     pub const RELEASE: &str = "/battle/hand/{level}/release";
     /// POST an [`super::ActRequest`]: plays one option the hero is offered.
     pub const ACT: &str = "/battle/hand/{level}/act";
+    /// POST a [`super::RollRequest`]: the hero rolls the dice it is asked to roll
+    /// ([`super::HeroSheet::roll`]); the battle goes on with the server's faces.
+    pub const ROLL: &str = "/battle/hand/{level}/roll";
 }
 
 /// `route` (one of the [`path`] routes with `{level}`) for `level`.
@@ -54,6 +57,22 @@ pub struct HandView {
     pub feed: Vec<FeedEntry>,
     /// The battle shows an earlier point of its recording; choices wait until it is live again.
     pub reviewing: bool,
+    /// The table is playing the battle's opening; claims and choices wait until it ends.
+    #[serde(default)]
+    pub opening: bool,
+    /// Who acts in what order this round, first first, once initiative is rolled.
+    #[serde(default)]
+    pub turn_order: Vec<OrderEntry>,
+}
+
+/// One place in the turn order.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct OrderEntry {
+    pub id: String,
+    pub name: String,
+    pub side: HandSide,
+    /// Its initiative total, when it rolled one.
+    pub initiative: Option<i64>,
 }
 
 /// Where a battle is.
@@ -127,6 +146,41 @@ pub struct HeroSheet {
     pub uses: Vec<UseView>,
     /// What it is asked to choose now, when it waits for its player.
     pub offer: Option<Offer>,
+    /// The dice it is asked to roll now; nothing else waits on its phone meanwhile.
+    #[serde(default)]
+    pub roll: Option<RollAsk>,
+    /// Its newest roll in the battle's feed, explained.
+    #[serde(default)]
+    pub last_roll: Option<RollResult>,
+}
+
+/// Dice a hero's player rolls from the phone. The server draws the faces; the tap only lets the
+/// battle go on, and the table shows the roll.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct RollAsk {
+    /// The ask this is; a [`RollRequest`] names it.
+    pub stamp: u64,
+    /// What the roll is for, in words ("Attack roll", "Saving throw").
+    pub label: String,
+    /// The dice, in words ("1d20", "2d20").
+    pub dice: String,
+}
+
+/// One roll explained in a few words, as the table's dice tray explains it.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct RollResult {
+    /// The feed event it is.
+    pub seq: u64,
+    /// Who rolls what: "Vex attacks Goblin 2".
+    pub headline: String,
+    /// The sum: "d20 14 + 5 Longsword = 19".
+    pub sum: String,
+    /// The number needed and why: "15 to hit: Goblin 2's AC".
+    pub need: Option<String>,
+    /// How it ended: "Hit!", "Saved!".
+    pub outcome: Option<String>,
+    /// Whether the outcome is good for the roller.
+    pub favourable: Option<bool>,
 }
 
 /// What is left of a turn, as the rules count it.
@@ -233,6 +287,16 @@ pub struct MapStep {
     pub option: OptionId,
     /// The same move dragging the creatures the hero grapples, when it may.
     pub drag: Option<OptionId>,
+    /// The extra feet its path climbs (0: none).
+    #[serde(default)]
+    pub climb_ft: u32,
+    /// The feet it falls at the end, when the move ends in a fall.
+    #[serde(default)]
+    pub fall_ft: Option<u32>,
+    /// The confirm button's words: "Move here (25 ft, climb +5)", "Drop here: fall 10 ft (1d6
+    /// per 10 ft, prone)".
+    #[serde(default)]
+    pub words: String,
 }
 
 /// A combatant on the map.
@@ -317,7 +381,15 @@ pub struct ActRequest {
     pub option: OptionId,
 }
 
-/// The answer to a claim, a release or a choice.
+/// The dice a hero rolls: the ask's stamp ([`RollAsk::stamp`]).
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RollRequest {
+    pub hero: String,
+    pub stamp: u64,
+}
+
+/// The answer to a claim, a release, a choice or a roll.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum HandReply {
@@ -351,16 +423,22 @@ pub enum HandError {
     RulesRefused,
     /// The battle shows an earlier point of its recording.
     Reviewing,
+    /// The table is playing the battle's opening.
+    Opening,
     /// The battle has ended.
     BattleOver,
     /// The battle could not be reached or failed.
     BattleFailed,
     /// Another seat plays the hero (the table's seat binding).
     NotYourHero,
+    /// The hero must roll the dice it is asked for before it chooses.
+    RollFirst,
+    /// The hero is not asked to roll.
+    NothingToRoll,
 }
 
 impl HandError {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::UnknownHero,
         Self::NotClaimed,
         Self::NotWaiting,
@@ -369,9 +447,12 @@ impl HandError {
         Self::Changed,
         Self::RulesRefused,
         Self::Reviewing,
+        Self::Opening,
         Self::BattleOver,
         Self::BattleFailed,
         Self::NotYourHero,
+        Self::RollFirst,
+        Self::NothingToRoll,
     ];
 
     /// The stable key of this error, as it is serialized.
@@ -385,9 +466,12 @@ impl HandError {
             Self::Changed => "changed",
             Self::RulesRefused => "rules_refused",
             Self::Reviewing => "reviewing",
+            Self::Opening => "opening",
             Self::BattleOver => "battle_over",
             Self::BattleFailed => "battle_failed",
             Self::NotYourHero => "not_your_hero",
+            Self::RollFirst => "roll_first",
+            Self::NothingToRoll => "nothing_to_roll",
         }
     }
 
@@ -405,9 +489,12 @@ impl HandError {
             Self::UnknownOption => "That choice is not on offer. Choose again.",
             Self::RulesRefused => "The rules refused that. Choose again.",
             Self::Reviewing => "The table is reviewing the replay. Wait until it plays live.",
+            Self::Opening => "The battle is about to begin. Wait until the first turn.",
             Self::BattleOver => "The battle is over.",
             Self::BattleFailed => "The battle is not answering.",
             Self::NotYourHero => "Another player plays this hero.",
+            Self::RollFirst => "Roll your dice first.",
+            Self::NothingToRoll => "There is nothing to roll now.",
         }
     }
 }

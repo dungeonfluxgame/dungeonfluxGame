@@ -6,6 +6,11 @@
 //!
 //! It never decides what is legal and never chooses for a hero: a refused choice leaves the hero
 //! waiting, and nothing times out.
+//!
+//! A phone also rolls its hero's dice: when the rules draw for a phone-played hero, the battle
+//! undoes that tick and publishes `draw_waiting` (`df_battle_script`); the phone's roll writes
+//! `rolled[hero]` and the tick plays again with the same seeded faces. One roll lets every draw of
+//! that hero in the tick through (an attack's roll and its damage together).
 use std::time::Instant;
 
 use df_battle_hand::wire::{HandError, OptionId};
@@ -40,6 +45,17 @@ pub struct Waiting<'a> {
     pub stamp: u64,
     /// The rules' legal list as offered, in order (option index 1 is the first).
     pub offered: &'a [Value],
+}
+
+/// A draw waiting for its hero's phone (`battle.hand.draw_waiting`), not yet rolled.
+#[derive(Clone, Debug)]
+pub struct DrawWaiting<'a> {
+    pub id: &'a str,
+    /// The draw's kind as the rules name it (`attack`, `damage`, `save`).
+    pub kind: &'a str,
+    pub count: u64,
+    pub sides: u64,
+    pub stamp: u64,
 }
 
 /// The last choice the scripts refused.
@@ -85,6 +101,26 @@ impl HandState {
         })
     }
 
+    pub fn draw_waiting(&self) -> Option<DrawWaiting<'_>> {
+        let draw = self.0.get("draw_waiting")?;
+        let id = draw.get("id")?.as_str()?;
+        let rolled = self
+            .0
+            .get("rolled")
+            .and_then(|rolled| rolled.get(id))
+            .is_some_and(|stamp| !stamp.is_null());
+        if rolled {
+            return None;
+        }
+        Some(DrawWaiting {
+            id,
+            kind: draw.get("kind").and_then(Value::as_str).unwrap_or_default(),
+            count: draw.get("count").and_then(Value::as_u64).unwrap_or(1),
+            sides: draw.get("sides").and_then(Value::as_u64).unwrap_or(20),
+            stamp: draw.get("stamp")?.as_u64()?,
+        })
+    }
+
     pub fn refusal(&self) -> Option<Refusal<'_>> {
         let refused = self.0.get("refused")?;
         Some(Refusal {
@@ -119,7 +155,20 @@ impl HandState {
             edit_object(&mut state, "queued", |entries| {
                 entries.remove(hero);
             });
+            // The table rolls for a hero given back: its draw no longer waits.
+            if self.draw_waiting().is_some_and(|draw| draw.id == hero) {
+                state.remove("draw_waiting");
+            }
         }
+        resource_write(state)
+    }
+
+    /// The write that rolls `hero`'s waiting draw `stamp`.
+    fn with_rolled(&self, hero: &str, stamp: u64) -> ResourceWrite {
+        let mut state = self.0.clone();
+        edit_object(&mut state, "rolled", |entries| {
+            entries.insert(hero.to_owned(), Value::from(stamp));
+        });
         resource_write(state)
     }
 
@@ -158,10 +207,12 @@ fn resource_write(state: Map<String, Value>) -> ResourceWrite {
     }
 }
 
-/// Whether the battle holds for a phone: a combatant waits for its player. Paced ticks and turn
-/// steps do not run then, so the recording gets no empty steps; only the phone's choice moves on.
+/// Whether the battle holds for a phone: a combatant waits for its player's choice or a draw for
+/// its roll. Paced ticks and turn steps do not run then, so the recording gets no empty steps; only
+/// the phone's choice or roll moves on.
 pub fn holds(runtime: &BattleRuntime) -> Result<bool, BattleError> {
-    Ok(HandState::read(runtime)?.waiting().is_some())
+    let state = HandState::read(runtime)?;
+    Ok(state.waiting().is_some() || state.draw_waiting().is_some())
 }
 
 /// The combatant to act now: the first reactor of a paused move, else the active one
@@ -190,6 +241,8 @@ pub enum HandInput {
     Claim,
     Release,
     Act(OptionId),
+    /// Rolls the waiting draw with this stamp.
+    Roll(u64),
 }
 
 impl HandInput {
@@ -198,6 +251,7 @@ impl HandInput {
             Self::Claim => "claim",
             Self::Release => "release",
             Self::Act(_) => "act",
+            Self::Roll(_) => "roll",
         }
     }
 }
@@ -218,7 +272,7 @@ pub fn play(
     }
     let snapshot = runtime.snapshot()?;
     let over = has_ended(snapshot.state.as_ref());
-    if over && matches!(input, HandInput::Act(_)) {
+    if over && matches!(input, HandInput::Act(_) | HandInput::Roll(_)) {
         return Ok(Err(HandError::BattleOver));
     }
     if !view::is_hero(&snapshot, hero) {
@@ -230,13 +284,23 @@ pub fn play(
         HandInput::Release if !state.controls(hero) => return Ok(Ok(())),
         HandInput::Claim => state.with_control(hero, true),
         HandInput::Release => state.with_control(hero, false),
-        HandInput::Act(_) if !state.controls(hero) => return Ok(Err(HandError::NotClaimed)),
+        HandInput::Act(_) | HandInput::Roll(_) if !state.controls(hero) => {
+            return Ok(Err(HandError::NotClaimed));
+        }
+        HandInput::Act(_) if state.draw_waiting().is_some_and(|draw| draw.id == hero) => {
+            return Ok(Err(HandError::RollFirst));
+        }
         HandInput::Act(option) => {
             if state.waiting().is_none_or(|waiting| waiting.id != hero) {
                 return Ok(Err(HandError::NotWaiting));
             }
             state.with_queued(hero, option)
         }
+        HandInput::Roll(stamp) => match state.draw_waiting() {
+            Some(draw) if draw.id == hero && draw.stamp == stamp => state.with_rolled(hero, stamp),
+            Some(draw) if draw.id == hero => return Ok(Err(HandError::Stale)),
+            _ => return Ok(Err(HandError::NothingToRoll)),
+        },
     };
     if over {
         // An ended battle plays no more ticks, so nothing recorded reads the claim: it is kept for
@@ -251,7 +315,7 @@ pub fn play(
             .refusal()
             .filter(|refusal| refusal.id == hero && refusal.stamp == Some(option.stamp))
             .map(|refusal| HandError::from_key(refusal.reason).unwrap_or(HandError::RulesRefused)),
-        HandInput::Claim | HandInput::Release => None,
+        HandInput::Claim | HandInput::Release | HandInput::Roll(_) => None,
     };
     let turn = runtime.resource(TURN_RESOURCE)?;
     let ended = has_ended(runtime.resource(STATE_RESOURCE)?.as_ref());

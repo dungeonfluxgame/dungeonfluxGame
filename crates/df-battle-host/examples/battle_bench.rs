@@ -16,6 +16,7 @@ use df_battle_host::hand::HandState;
 use df_battle_host::hand::view::{HandContext, hand_view};
 use df_battle_host::party::read_party;
 use df_battle_host::replay::{ReplaySource, Timeline};
+use df_battle_host::scene::grid_fit_for;
 use df_battle_host::view::{ViewContext, battle_view};
 use df_battle_script::{BattleConfig, BattleGrid, BattleRuntime};
 
@@ -68,7 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (Some(json), Some(bin)) = (voxel("scene.voxel.json"), voxel("scene.voxel.bin")) else {
         return Err(format!("level {level} has no voxel files").into());
     };
-    let floor = Arc::new(FloorGrid::from_voxels(&json, &bin)?);
+    let fit = grid_fit_for(&assets, level).0;
+    let floor = Arc::new(FloorGrid::from_voxels(&json, &bin, &fit)?);
     let party = read_party(&PathBuf::from(party))?;
     let source = ReplaySource {
         level: level.clone(),
@@ -146,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     level,
                     hero: hero.as_deref(),
                     reviewing: false,
+                    opening: false,
                 },
             )
         });

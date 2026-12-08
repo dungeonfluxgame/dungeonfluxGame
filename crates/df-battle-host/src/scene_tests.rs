@@ -2,7 +2,8 @@ use std::path::Path;
 
 use df_battlefield::wire::{GradeSettings, TiltShiftSettings, Tonemap};
 
-use crate::scene::scene_for;
+use crate::floor::GridFit;
+use crate::scene::{default_level, grid_fit_for, scene_for};
 
 fn write(directory: &Path, file: &str, text: &str) {
     let path = directory.join(file);
@@ -56,4 +57,52 @@ fn the_manifest_naming_a_level_gives_its_scene_and_look() {
         scene_for(&assets.path().join("missing"), "58d333ae"),
         (None, vec![])
     );
+}
+
+#[test]
+fn the_manifest_naming_a_level_gives_its_grid_fit_and_the_default_level() {
+    let assets = tempfile::tempdir().expect("temporary folder");
+    write(
+        assets.path(),
+        "scenes/barn.json",
+        r#"{ "resources": { "battle": { "scene_id": "barn", "level_id": "58d333ae" } } }"#,
+    );
+    write(
+        assets.path(),
+        "scenes/church.json",
+        r#"{ "resources": { "battle": { "scene_id": "church", "level_id": "34eb266d",
+            "default": true, "grid": { "cols": 18, "rows": 22, "centre_m": [-4.0, 12.5] } } } }"#,
+    );
+    write(
+        assets.path(),
+        "scenes/odd.json",
+        r#"{ "resources": { "battle": { "scene_id": "odd", "level_id": "aaaaaaaa",
+            "grid": { "size": 3 } } } }"#,
+    );
+    let (fit, problems) = grid_fit_for(assets.path(), "34eb266d");
+    assert_eq!(
+        fit,
+        GridFit {
+            cols: Some(18),
+            rows: Some(22),
+            centre_m: Some([-4.0, 12.5]),
+        }
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        grid_fit_for(assets.path(), "58d333ae").0,
+        GridFit::default()
+    );
+    let (fit, problems) = grid_fit_for(assets.path(), "aaaaaaaa");
+    assert_eq!(
+        fit,
+        GridFit::default(),
+        "an unreadable grid takes the default"
+    );
+    assert!(
+        problems[0].starts_with("scene odd.json: grid:"),
+        "{problems:?}"
+    );
+    assert_eq!(default_level(assets.path()).as_deref(), Some("34eb266d"));
+    assert_eq!(default_level(&assets.path().join("missing")), None);
 }

@@ -32,12 +32,47 @@ pub(crate) struct HostState {
     /// Replaced only by the Lua test runner's `t.grid`, which forgets `sight_lines` with it.
     pub(crate) grid: RefCell<Arc<dyn BattleGrid>>,
     pub(crate) sight_lines: RefCell<SightLines>,
+    /// The tick that may wait for a phone's dice, while one runs (`crate::battle`).
+    pub(crate) held: RefCell<Option<HeldTick>>,
 }
 
 impl HostState {
     pub(crate) fn grid(&self) -> Arc<dyn BattleGrid> {
         Arc::clone(&self.grid.borrow())
     }
+
+    /// Writes a `BATTLE` line now, or keeps it with the held tick until the tick is kept.
+    fn write_line(&self, head: &str, fields: &JsonValue) {
+        let line = line_text(head, fields);
+        match self.held.borrow_mut().as_mut() {
+            Some(held) => held.lines.push(line),
+            None => df_observe::record_audit_line("BATTLE", line),
+        }
+    }
+}
+
+/// The ECS resource of phone control (`scripts/hand.lua`). Besides the scripts' fields it holds
+/// `rolled[id]`, written by the host when a phone rolls, and `draw_waiting`, the draw a phone is
+/// asked to roll (`crate::battle`).
+pub(crate) const HAND_RESOURCE: &str = "battle.hand";
+
+/// A tick run while a phone plays a hero: its log lines wait for its end, and the first draw a
+/// phone must roll stops it, to be undone and played again once the phone has rolled.
+#[derive(Debug, Default)]
+pub(crate) struct HeldTick {
+    pub(crate) lines: Vec<String>,
+    pub(crate) pending: Option<PendingDraw>,
+}
+
+/// A draw for a phone-played hero that has not rolled yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingDraw {
+    /// The hero's combatant id.
+    pub(crate) who: String,
+    /// The draw's kind as the rules name it (`attack`, `damage`, `save`).
+    pub(crate) kind: String,
+    pub(crate) count: u32,
+    pub(crate) sides: u32,
 }
 
 /// Two squares, each with a height in metres (as `f32` bits) above its floor.
@@ -112,14 +147,15 @@ pub(crate) fn install_host_api(lua: &Lua, state: &Rc<HostState>) -> mlua::Result
         })?,
     )?;
     host.set("grid", grid_table(lua, state)?)?;
+    let log_state = Rc::clone(state);
     host.set(
         "log",
-        lua.create_function(|lua, (kind, fields): (String, Option<Table>)| {
+        lua.create_function(move |lua, (kind, fields): (String, Option<Table>)| {
             let fields = match fields {
                 Some(table) => lua.from_value::<JsonValue>(Value::Table(table))?,
                 None => JsonValue::Null,
             };
-            record_line(&kind, &fields)
+            record_line(&log_state, &kind, &fields)
         })?,
     )?;
     let event_state = Rc::clone(state);
@@ -133,6 +169,18 @@ pub(crate) fn install_host_api(lua: &Lua, state: &Rc<HostState>) -> mlua::Result
 }
 
 fn roll(state: &HostState, count: i64, sides: i64) -> mlua::Result<Vec<u32>> {
+    let (count, sides) = dice_spec(count, sides)?;
+    let mut dice = state.dice.borrow_mut();
+    // The seed is always drawn, so the stream stays in step when recorded faces are given out.
+    let seeded: Vec<u32> = (0..count).map(|_| dice.face(sides)).collect();
+    let mut tape = state.tape.borrow_mut();
+    let faces = tape.recorded_faces(count, sides).unwrap_or(seeded);
+    tape.note_roll(count, sides, &faces);
+    Ok(faces)
+}
+
+/// A roll's dice count and sides, checked.
+fn dice_spec(count: i64, sides: i64) -> mlua::Result<(u32, u32)> {
     if !(1..=MAXIMUM_DICE_PER_ROLL).contains(&count) {
         return Err(mlua::Error::runtime(format!(
             "dice count must be 1 to {MAXIMUM_DICE_PER_ROLL}, got {count}"
@@ -151,18 +199,28 @@ fn roll(state: &HostState, count: i64, sides: i64) -> mlua::Result<Vec<u32>> {
     let count = u32::try_from(count).map_err(|_| {
         mlua::Error::runtime(format!("dice count must be 1 to {MAXIMUM_DICE_PER_ROLL}"))
     })?;
-    let mut dice = state.dice.borrow_mut();
-    // The seed is always drawn, so the stream stays in step when recorded faces are given out.
-    let seeded: Vec<u32> = (0..count).map(|_| dice.face(sides)).collect();
-    let mut tape = state.tape.borrow_mut();
-    let faces = tape.recorded_faces(count, sides).unwrap_or(seeded);
-    tape.note_roll(count, sides, &faces);
-    Ok(faces)
+    Ok((count, sides))
 }
 
+/// A hero's dice. In a held tick, a phone-played hero that has not rolled stops the tick here:
+/// the draw is kept for the phone and the tick is undone (`crate::battle`).
 fn request_draw(state: &HostState, kind: &str, who: &str, spec: &Table) -> mlua::Result<String> {
     let count: i64 = spec.get("count")?;
     let sides: i64 = spec.get("sides")?;
+    if phone_must_roll(state, who)? {
+        let (count, sides) = dice_spec(count, sides)?;
+        if let Some(held) = state.held.borrow_mut().as_mut() {
+            held.pending.get_or_insert_with(|| PendingDraw {
+                who: who.to_owned(),
+                kind: kind.to_owned(),
+                count,
+                sides,
+            });
+        }
+        return Err(mlua::Error::runtime(format!(
+            "{who}'s {kind} draw waits for its phone"
+        )));
+    }
     let faces = roll(state, count, sides)?;
     let mut draws = state.draws.borrow_mut();
     draws.last_id += 1;
@@ -170,8 +228,33 @@ fn request_draw(state: &HostState, kind: &str, who: &str, spec: &Table) -> mlua:
     let fields = serde_json::json!({ "id": id, "kind": kind, "who": who, "faces": faces });
     draws.answered.insert(id.clone(), faces);
     drop(draws);
-    record_line("draw", &fields)?;
+    record_line(state, "draw", &fields)?;
     Ok(id)
+}
+
+/// Whether `who`'s draw must wait for its phone: a tick is held, a phone plays `who`, and it has
+/// not rolled for this tick.
+fn phone_must_roll(state: &HostState, who: &str) -> mlua::Result<bool> {
+    if state.held.borrow().is_none() {
+        return Ok(false);
+    }
+    let world = state
+        .world
+        .try_borrow()
+        .map_err(|_| mlua::Error::runtime("the battle world is in use"))?;
+    let Some(hand) = world.get_dynamic_resource(HAND_RESOURCE) else {
+        return Ok(false);
+    };
+    let controlled = hand
+        .get("controlled")
+        .and_then(|controlled| controlled.get(who))
+        .and_then(JsonValue::as_bool)
+        == Some(true);
+    let rolled = hand
+        .get("rolled")
+        .and_then(|rolled| rolled.get(who))
+        .is_some_and(|stamp| !stamp.is_null());
+    Ok(controlled && !rolled)
 }
 
 fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
@@ -318,17 +401,22 @@ fn add_event(lua: &Lua, state: &HostState, name: String, payload: Value) -> mlua
 }
 
 /// `host.log`: a script's kind is one word, so its lines split the same way as the host's own.
-fn record_line(kind: &str, fields: &JsonValue) -> mlua::Result<()> {
+fn record_line(state: &HostState, kind: &str, fields: &JsonValue) -> mlua::Result<()> {
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || "_-.".contains(letter);
     if kind.is_empty() || !kind.chars().all(is_word) {
         return Err(mlua::Error::runtime(format!("invalid log kind '{kind}'")));
     }
-    write_line(kind, fields);
+    state.write_line(kind, fields);
     Ok(())
 }
 
 /// Writes `BATTLE <head> k=v ...` through the host's audit log, keys in order.
 pub(crate) fn write_line(head: &str, fields: &JsonValue) {
+    df_observe::record_audit_line("BATTLE", line_text(head, fields));
+}
+
+/// `BATTLE <head> k=v ...`, keys in order.
+fn line_text(head: &str, fields: &JsonValue) -> String {
     let mut line = format!("BATTLE {head}");
     if let JsonValue::Object(map) = fields {
         let mut keys: Vec<&String> = map.keys().collect();
@@ -337,7 +425,7 @@ pub(crate) fn write_line(head: &str, fields: &JsonValue) {
             line.push_str(&format!(" {key}={}", field_text(&map[key])));
         }
     }
-    df_observe::record_audit_line("BATTLE", line);
+    line
 }
 
 /// A plain word stays bare; text with spaces, quotes or `=` is JSON-quoted so the line still splits

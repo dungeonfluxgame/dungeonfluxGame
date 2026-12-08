@@ -169,10 +169,18 @@ fn seeking_back_and_forward_re_simulates_the_recorded_fight_on_the_real_scripts(
     );
     assert_eq!(runtime.snapshot().expect("a snapshot").feed, at_end.feed);
 
-    // Turn steps land on turn starts; an event seeks to the step that added it.
+    // Turn steps land on turn starts (back from the end: the last start before it, the end itself
+    // being a turn start when the fight stopped on one); an event seeks to the step that added it.
     assert_eq!(
         timeline.seek(&runtime, SeekTarget::Turns(-1)).ok(),
-        Some(*starts.last().unwrap_or(&0))
+        Some(
+            starts
+                .iter()
+                .rev()
+                .find(|start| **start < end)
+                .copied()
+                .unwrap_or(0)
+        )
     );
     timeline.seek(&runtime, SeekTarget::Step(0)).expect("seeks");
     assert_eq!(

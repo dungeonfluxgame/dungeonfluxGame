@@ -1,6 +1,6 @@
 use df_battle_script::{BattleGrid, Cover};
 
-use crate::floor::FloorGrid;
+use crate::floor::{FloorGrid, GridFit};
 use crate::limits::SQUARE_M;
 
 /// A floor drawn as rows of `.` (open) and `#` (no floor), six voxel columns to a square.
@@ -19,7 +19,8 @@ fn floor(map: &[&str]) -> FloorGrid {
             }
         }
     }
-    let grid = FloorGrid::from_floor_columns(&columns, column_m).expect("a floor");
+    let grid =
+        FloorGrid::from_floor_columns(&columns, column_m, &GridFit::default()).expect("a floor");
     assert_eq!(
         grid.dimensions(),
         (map[0].len() as u16, map.len() as u16),
@@ -92,7 +93,7 @@ pub(crate) fn voxel_floor(
             [x * column_m, 0.0, z * column_m]
         })
         .collect();
-    FloorGrid::from_floor_columns(&columns, column_m)
+    FloorGrid::from_floor_columns(&columns, column_m, &GridFit::default())
         .expect("a floor")
         .with_solids(std::sync::Arc::new(solid), 0.05)
 }

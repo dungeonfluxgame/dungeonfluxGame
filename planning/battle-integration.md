@@ -92,6 +92,30 @@ today. Step 1 is not done yet: it changes the development URLs everyone uses on 
 | Logging | `df_observe::record_audit_line("BATTLE", ...)` | the same shared path | Already shared. The `df-battle` binary installs its own print sink; under the table the table's sink receives the same lines. |
 | Options and environment | `options.rs` (`DF_BATTLE_*`) | the table's config | Development host only; the table passes `BattleSettings` from its own config. |
 | Levels | `catalog::LevelCatalog` over a CounterSplat level folder | none | No duplicate. The table names the level folder in its config. |
+| Dollar amounts | `finisher::settings::parse_micro_dollars` (the finisher's spend cap and per-second price: digits, at most six decimals, no `$`) | `df-table-host` `audio_cost::parse_usd_to_micro_dollars` (allows `$`, drops decimals past six); `df-account-app` `money::parse_dollars` (cents) | Move one micro-dollar parser to a crate both hosts use (beside `df-commerce`'s micro-dollar amounts), refusing a seventh decimal rather than dropping it, then delete the finisher's copy. The battle host must not depend on `df-table-host`. |
+
+### Known duplicates: tempo and music
+
+The battle's music (`crates/df-battle-host/src/tempo.rs`, `tempo/*`; table
+`assets/battle/audio/music.json`) runs on `df-tempo`, which now holds the reusable pieces:
+`df_tempo::run::TempoRun` (one live tempo over `advance_presentation`, with the recent impulses a
+cue reads) and `df_tempo::cue` (`CueCondition`, `CueMoment`, `CueRules`, `Momentum`, `wanted`,
+`decide`: first matching profile wins, hold margin, minimum dwell, an unready cue is skipped).
+The table host's journey tempo still has its own copies; they were not moved in this pass because
+`tempo/routes.rs` and `music/*` carry another agent's uncommitted edits and the battle host must not
+depend on `df-table-host` (the table will depend on the battle host).
+
+| Concept | Battle host | Table | Merge step |
+|---|---|---|---|
+| Tempo run | `df_tempo::run::TempoRun` | `df-table-host` `tempo/run.rs::TempoRun` | Make `tempo/run.rs` a thin wrapper of `df_tempo::run::TempoRun` (its `impulse(rule, strength, note, now)` scales the push and calls `TempoRun::impulse(kind, push, release, rule.target_permille, now)`; the note stays in the wrapper); `Moment` becomes `df_tempo::cue::CueMoment` plus the target and fatigue it reports. |
+| Cue choice | `df_tempo::cue::{wanted, decide}` | `tempo/cue.rs::{wanted, decide}` | Replace both functions' bodies with calls to `df_tempo::cue` over `MusicTable::conditions()` (convert `table::Condition` to `CueCondition`, `PhaseKey` to `TempoPhase`), map `CueChoice`/`CueReason` onto `Choice`/`DecisionReason`; keep `cue_tests.rs` green unchanged. |
+| Phase and momentum keys | `df_battlefield::wire::MusicPhase`, `tempo/table.rs::MomentumKey` | `tempo/request.rs::{PhaseKey, Momentum}` | Once the table host's tempo views move to the wire, use one key enum for both (same serde names). |
+| Composer port | `tempo/compose.rs::{Composer, ElevenLabsComposer}` with the 30-minute ledger | `music/backend.rs::{Composer, ElevenLabsComposer}` with the library cache and `PAUSE_MUSIC_CREATION_DEFAULT` | Move the port and the ledger to one crate both hosts use (a `df-media` music module or `df-providers`), keeping both budgets: the battle's persisted one-per-30-minutes ledger and the table's pause switch. |
+| Music table | `assets/battle/audio/music.json` (`policy`, `impulses`, `when` as the market tables; tracks by id instead of prompts) | `development/market-threads/*.music.json` | Keep both files; the shared parts already read alike. A merged reader lives with the moved run and cue. |
+
+When the table mounts the battle it gets the music with `play_router` (the battle view's `music`
+field and `GET /battle/music/{track}`); it installs its own composer with
+`tempo::compose::install` (or none, and the battle only reuses its tracks).
 
 ## Order of work
 

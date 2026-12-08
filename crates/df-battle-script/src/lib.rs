@@ -19,6 +19,8 @@ mod watch;
 #[cfg(test)]
 mod checkpoint_tests;
 #[cfg(test)]
+mod hand_draw_tests;
+#[cfg(test)]
 mod lua_tests;
 
 pub use checkpoint::BattleCheckpoint;

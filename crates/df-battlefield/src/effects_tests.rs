@@ -10,6 +10,7 @@ fn grid() -> GridView {
         heights: vec![Some(0.5); 36],
         walls: Vec::new(),
         source: GridSource::Flat,
+        drape_cm: Vec::new(),
     }
 }
 

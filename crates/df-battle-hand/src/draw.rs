@@ -6,7 +6,7 @@ use web_sys::{Document, Element, Node};
 
 use crate::wire::{
     Economy, HandOption, HandPhase, HandSide, HandView, HeroEntry, HeroSheet, MapStep, MoveMap,
-    Offer, OfferKind, OptionGroup, OptionGroupKind, OptionId,
+    Offer, OfferKind, OptionGroup, OptionGroupKind, OptionId, RollAsk, RollResult,
 };
 
 /// A tap's meaning, in `data-do`.
@@ -16,6 +16,8 @@ pub const DO_RELEASE: &str = "release";
 pub const DO_HERO: &str = "hero";
 pub const DO_HEROES: &str = "heroes";
 pub const DO_SQUARE: &str = "square";
+/// Rolls the dice asked for; `data-stamp` is the ask's stamp.
+pub const DO_ROLL: &str = "roll";
 
 /// How many feed lines show while another creature acts.
 const FEED_SHOWN: usize = 6;
@@ -371,14 +373,33 @@ pub fn hero_list(document: &Document, heroes: &[HeroEntry]) -> Result<Element, J
     Ok(section)
 }
 
-/// What the hero's player sees under the header. `selected` is the map square chosen to move to.
+/// What the hero's player sees under the header. `selected` is the map square chosen to move to;
+/// `roll_shown` is false while the table still throws the hero's newest roll.
 pub fn body(
     document: &Document,
     view: &HandView,
     sheet: &HeroSheet,
     selected: Option<[u16; 2]>,
     busy: bool,
+    roll_shown: bool,
 ) -> Result<Element, JsValue> {
+    // While the table still throws the newest roll, its lines wait too.
+    let held;
+    let view = match (&sheet.last_roll, roll_shown) {
+        (Some(result), false) => {
+            held = HandView {
+                feed: view
+                    .feed
+                    .iter()
+                    .filter(|line| line.seq < result.seq)
+                    .cloned()
+                    .collect(),
+                ..view.clone()
+            };
+            &held
+        }
+        _ => view,
+    };
     let body = element(document, "main", "bh-body")?;
     if busy {
         body.set_attribute("data-busy", "true")?;
@@ -397,6 +418,8 @@ pub fn body(
             add(&body, &claim)?;
         }
         add(&body, &feed(document, view, FEED_SHOWN)?)?;
+    } else if view.opening {
+        add(&body, &opening(document, view)?)?;
     } else if !sheet.controlled {
         add(&body, &take_control(document, view, sheet)?)?;
     } else if view.reviewing {
@@ -409,13 +432,79 @@ pub fn body(
             )?,
         )?;
         add(&body, &feed(document, view, FEED_SHOWN)?)?;
-    } else if let Some(offer) = &sheet.offer {
-        add(&body, &offer_section(document, view, offer, selected)?)?;
+    } else if let Some(roll) = &sheet.roll {
+        add(&body, &roll_section(document, roll)?)?;
     } else {
-        add(&body, &elsewhere(document, view)?)?;
+        if let Some(result) = &sheet.last_roll {
+            add(&body, &roll_result(document, result, roll_shown)?)?;
+        }
+        match &sheet.offer {
+            Some(offer) => add(&body, &offer_section(document, view, offer, selected)?)?,
+            None => add(&body, &elsewhere(document, view)?)?,
+        }
     }
     add(&body, &footer(document, sheet)?)?;
     Ok(body)
+}
+
+/// The dice the hero is asked to roll: what for, which dice, and the Roll button.
+fn roll_section(document: &Document, roll: &RollAsk) -> Result<Element, JsValue> {
+    let section = element(document, "section", "bh-roll")?;
+    let heading = banner(document, "Your roll", "bh-banner bh-banner-lit")?;
+    add(
+        &heading,
+        &text(
+            document,
+            "p",
+            "bh-banner-note",
+            &format!("{}: {}", roll.label, roll.dice),
+        )?,
+    )?;
+    add(&section, &heading)?;
+    let throw = button(
+        document,
+        "bh-btn bh-btn-primary bh-btn-big bh-btn-roll",
+        DO_ROLL,
+    )?;
+    throw.set_attribute("data-stamp", &roll.stamp.to_string())?;
+    throw.set_text_content(Some(&format!("Roll {}", roll.dice)));
+    add(&section, &throw)?;
+    add(
+        &section,
+        &text(document, "p", "bh-quiet", "Your dice land on the table.")?,
+    )?;
+    Ok(section)
+}
+
+/// The hero's newest roll explained, as the table explains it; while the table still throws it,
+/// only a line to watch the table, so the phone does not tell the ending first.
+fn roll_result(document: &Document, result: &RollResult, shown: bool) -> Result<Element, JsValue> {
+    let card = element(document, "section", "bh-roll-result")?;
+    card.set_attribute("aria-live", "polite")?;
+    if !shown {
+        card.set_attribute("data-rolling", "true")?;
+        add(
+            &card,
+            &text(document, "p", "bh-roll-headline", &result.headline)?,
+        )?;
+        add(&card, &text(document, "p", "bh-quiet", "Watch the table.")?)?;
+        return Ok(card);
+    }
+    if let Some(good) = result.favourable {
+        card.set_attribute("data-good", if good { "true" } else { "false" })?;
+    }
+    add(
+        &card,
+        &text(document, "p", "bh-roll-headline", &result.headline)?,
+    )?;
+    add(&card, &text(document, "p", "bh-roll-sum", &result.sum)?)?;
+    if let Some(need) = &result.need {
+        add(&card, &text(document, "p", "bh-roll-need", need)?)?;
+    }
+    if let Some(outcome) = &result.outcome {
+        add(&card, &text(document, "p", "bh-roll-outcome", outcome)?)?;
+    }
+    Ok(card)
 }
 
 fn notice(document: &Document, class: &str, words: &str) -> Result<Element, JsValue> {
@@ -477,6 +566,37 @@ fn elsewhere(document: &Document, view: &HandView) -> Result<Element, JsValue> {
     )?;
     add(&section, &heading)?;
     add(&section, &feed(document, view, FEED_SHOWN)?)?;
+    Ok(section)
+}
+
+/// The battle's opening on the table: the battle is about to begin, and who acts in what order.
+fn opening(document: &Document, view: &HandView) -> Result<Element, JsValue> {
+    let section = element(document, "section", "bh-elsewhere")?;
+    let heading = banner(document, "The battle is about to begin", "bh-banner")?;
+    add(
+        &heading,
+        &text(
+            document,
+            "p",
+            "bh-banner-note",
+            "Watch the table. Your phone lights up when it is your move.",
+        )?,
+    )?;
+    add(&section, &heading)?;
+    if !view.turn_order.is_empty() {
+        let list = element(document, "ol", "bh-feed")?;
+        list.set_attribute("aria-label", "Turn order")?;
+        for entry in &view.turn_order {
+            let words = match entry.initiative {
+                Some(total) => format!("{}, initiative {total}", entry.name),
+                None => entry.name.clone(),
+            };
+            let line = text(document, "li", "bh-feed-line", &words)?;
+            line.set_attribute("data-side", side_key(entry.side))?;
+            add(&list, &line)?;
+        }
+        add(&section, &list)?;
+    }
     Ok(section)
 }
 
@@ -633,9 +753,24 @@ fn map_cell(
             let cell = button(document, "bh-cell bh-cell-step", DO_SQUARE)?;
             cell.set_attribute("data-col", &col.to_string())?;
             cell.set_attribute("data-row", &row.to_string())?;
-            cell.set_attribute("aria-label", &format!("Move here, {} ft", step.cost_ft))?;
+            cell.set_attribute("aria-label", &step.words)?;
             if selected == Some([col, row]) {
                 cell.set_attribute("data-selected", "true")?;
+            }
+            if step.fall_ft.is_some() {
+                cell.set_attribute("data-fall", "true")?;
+                add(&cell, &text(document, "span", "bh-cell-mark", "!")?)?;
+            } else if step.climb_ft > 0 {
+                cell.set_attribute("data-climb", "true")?;
+                add(
+                    &cell,
+                    &text(
+                        document,
+                        "span",
+                        "bh-cell-mark",
+                        &format!("+{}", step.climb_ft),
+                    )?,
+                )?;
             }
             cell
         }
@@ -685,11 +820,7 @@ fn move_bar(
     };
     add(
         &bar,
-        &go(
-            step.option,
-            &format!("Move here ({} ft)", step.cost_ft),
-            "bh-btn bh-btn-primary",
-        )?,
+        &go(step.option, &step.words, "bh-btn bh-btn-primary")?,
     )?;
     if let Some(drag) = step.drag {
         add(&bar, &go(drag, "Move dragging your grapple", "bh-btn")?)?;

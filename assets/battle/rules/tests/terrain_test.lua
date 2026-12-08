@@ -73,36 +73,93 @@ H.test("a 2 m ledge can't be climbed without a climb speed", function()
     t.eq(H.named(events, "move")[1].cost_ft, 5)
 end)
 
-H.test("a 4 m drop is never offered; a shove over it falls 1d6 and lands Prone", function()
+H.test("a 4 m drop is a move that ends in a fall; a path on past it is refused", function()
     start({ { id = "hero", col = 1, row = 1 } }, { { id = "foe", kind = "bandit", col = 2, row = 1 } })
     local map = {}
     for col = 0, 2 do for row = 0, 19 do map[col .. "," .. row] = 4.0 end end
     floor(map)
+    local off = 0
     for _, action in ipairs(rules.legal_actions("hero")) do
-        if action.kind == "move" then t.ok(action.col <= 2, "no move leaves the 4 m plateau") end
+        if action.kind == "move" and action.col > 2 then
+            off = off + 1
+            t.eq(action.col, 3, "the fall ends the path at the foot of the drop")
+            t.eq(action.fall_ft, 13, "4 m is 13 whole feet")
+        end
     end
-    local refused, reason = move("hero", { { 1, 2 }, { 2, 2 }, { 3, 2 } })
+    t.ok(off > 0, "dropping off the plateau is offered")
+    local refused, reason = move("hero", { { 1, 2 }, { 2, 2 }, { 3, 2 }, { 4, 2 } })
     t.eq(refused, false)
-    t.eq(reason, "blocked")
-    H.rig({ { 1 }, { 4 } })
-    local ok, events = rules.apply("hero", { kind = "shove", target = "foe", shove = "push" })
+    t.eq(reason, "fall_ends_move")
+end)
+
+H.test("stepping off a 4 m ledge costs no extra feet, falls 1d6 and lands Prone", function()
+    start({ { id = "hero", col = 1, row = 1 } })
+    floor({ ["1,1"] = 4.0 })
+    H.rig({ { 5 } })
+    local ok, events = move("hero", { { 2, 1 } })
     t.ok(ok, tostring(events))
+    t.eq(H.named(events, "move")[1].cost_ft, 5)
     local fell = H.named(events, "fell")[1]
     t.eq(fell.feet, 13)
     t.eq(fell.dice, 1)
-    local foe = H.view("foe")
-    t.eq(foe.pos, { col = 3, row = 1 })
-    t.eq(foe.health.hp, 11 - 4)
-    t.ok(foe.conditions.prone ~= nil, "lands Prone")
+    local hero = H.view("hero")
+    t.eq(hero.pos, { col = 2, row = 1 })
+    t.ok(hero.conditions.prone ~= nil, "lands Prone")
+    t.eq(hero.health.hp, hero.health.max - 5)
     t.eq(H.left(), 0)
 end)
 
-H.test("a drop between 1.5 m and 3 m is climbed down at extra cost", function()
+H.test("a fall of 70 ft is 7d6; the dice stop at 20d6", function()
+    for _, case in ipairs({ { 21.4, 70, 7 }, { 100.0, 328, 20 } }) do
+        start({ { id = "hero", col = 1, row = 1 } })
+        floor({ ["1,1"] = case[1] })
+        H.constant(1)
+        local ok, events = move("hero", { { 2, 1 } })
+        H.restore()
+        t.ok(ok, tostring(events))
+        local fell = H.named(events, "fell")[1]
+        t.eq(fell.feet, case[2])
+        t.eq(fell.dice, case[3])
+    end
+end)
+
+H.test("a creature with a Climb Speed climbs down a 4 m drop without falling", function()
+    start({ { id = "hero", col = 1, row = 1 } }, { { id = "rat", kind = "giant_rat", col = 1, row = 5 } })
+    floor({ ["1,5"] = 4.0 })
+    H.activate("rat")
+    local ok, events = move("rat", { { 2, 5 }, { 3, 5 } })
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "fell"), 0)
+    t.eq(H.view("rat").conditions.prone, nil)
+end)
+
+H.test("a 2 m drop costs nothing extra and is no fall", function()
     start({ { id = "hero", col = 1, row = 1 } })
     floor({ ["1,1"] = 2.0 })
-    local ok, events = move("hero", { { 2, 1 } })
+    local ok, events = move("hero", { { 2, 1 }, { 3, 1 } })
     t.ok(ok)
-    t.eq(H.named(events, "move")[1].cost_ft, 5 + 7)
+    t.eq(H.named(events, "move")[1].cost_ft, 10)
+    t.eq(#H.named(events, "fell"), 0)
+    t.eq(H.view("hero").conditions.prone, nil)
+end)
+
+H.test("a legal move marks the squares it climbs into with the extra feet", function()
+    start({ { id = "hero", col = 1, row = 1 } })
+    floor({ ["2,1"] = 1.0 })
+    local action = H.find(rules.legal_actions("hero"), { kind = "move", col = 2, row = 1 })
+    t.eq(action.cost, 9)
+    t.eq(action.path[1].climb_ft, 4)
+    t.eq(H.find(rules.legal_actions("hero"), { kind = "move", col = 1, row = 2 }).path[1].climb_ft, nil)
+end)
+
+H.test("a melee attack reaches a foe on a 3 m ledge only with a 10-ft reach", function()
+    start({ { id = "hero", col = 2, row = 1 } }, { { id = "foe", kind = "bandit", col = 3, row = 1 } })
+    floor({ ["3,1"] = 3.0 })
+    local hero, foe = H.view("hero"), H.view("foe")
+    t.eq(require("rules.grid").distance(hero, foe), 10, "3 m up is 9.8 ft, rounded to 10")
+    local ok, reason = attack.check(H.ctx(), hero, stats.attack(hero.stats, "greatsword"), foe, "melee")
+    t.eq(ok, false)
+    t.eq(reason, "out_of_reach")
 end)
 
 H.test("a square with no floor is impassable", function()

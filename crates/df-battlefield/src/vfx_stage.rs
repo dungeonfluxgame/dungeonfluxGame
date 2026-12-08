@@ -12,17 +12,19 @@ use wasm_bindgen_futures::spawn_local;
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraFrame;
+use crate::feel::FeelEvent;
 use crate::fetch;
 use crate::figures::{Pose, Vertex};
 use crate::motion_blur::VELOCITY_FORMAT;
 use crate::post::SCENE_FORMAT;
 use crate::sprites::{Sprite, SpriteArt, SpriteVertex, add_sprite};
-use crate::vfx::{MAX_FAMILIES, VfxManifest};
-use crate::vfx_play::{Aim, Place, Staged, StagedArea, VfxPlay};
-use crate::vfx_shapes::{Mask, Paint, VfxVertex, ring};
+use crate::status::{Bearer, PictureLook, Status, add_beacon, add_shadow, add_status};
+use crate::vfx::{MAX_FAMILIES, Shader, VfxManifest};
+use crate::vfx_play::{Aim, Landing, Place, Staged, StagedArea, VfxPlay};
+use crate::vfx_shapes::{Mask, Paint, VfxVertex, billboard};
 use crate::wire::{
-    CreatureSize, CueKind, FeedLine, GridView, Side, VFX_MANIFEST_FILE, VfxLogReport,
-    vfx_file_address, vfx_log_address,
+    CreatureSize, CueKind, FeedLine, GridView, Side, VFX_MANIFEST_FILE, VfxLogEntry, VfxLogReport,
+    VfxPhase, vfx_file_address, vfx_log_address,
 };
 
 const SHADER: &str = include_str!("vfx.wgsl");
@@ -32,13 +34,23 @@ const STAGE_BYTES: u64 = 160 + MAX_FAMILIES as u64 * 32;
 const MOST_SPRITES: usize = 64;
 /// The effects' log is sent at most this often, in milliseconds.
 const LOG_EVERY_MS: f64 = 1000.0;
-/// A condition's ring round a figure's base: its radius for each square of the creature's space
-/// and the gap between rings, in metres, and how strongly it shows.
-const CONDITION_RING_M: f32 = 0.62;
-const CONDITION_RING_GAP_M: f32 = 0.09;
-const CONDITION_STRENGTH: f32 = 0.7;
-/// The condition rings lie this far above the floor, over the base.
-const CONDITION_LIFT_M: f32 = 0.08;
+/// A figure's base radius for each square of the creature's space, in metres.
+const BASE_RADIUS_M: f32 = 0.62;
+/// The families (by id in the effect library) of the active combatant's beacon for each side, of
+/// a dying figure's heartbeat and of the floating dust; a family the library lacks falls back to
+/// its first.
+const HERO_BEACON_FAMILY: &str = "hero";
+const ENEMY_BEACON_FAMILY: &str = "blood";
+const DYING_FAMILY: &str = "blood";
+const DUST_FAMILY: &str = "gold";
+/// The look of a condition the library's `conditions` table gives no family.
+const STATUS_FAMILY: &str = "arcane";
+/// How many dust motes drift over the battle area, how high they float and how big they are.
+const DUST_MOTES: u32 = 36;
+const DUST_HEIGHT_M: f32 = 3.0;
+const DUST_SIZE_M: f32 = 0.035;
+/// How the dust drifts, in metres a second.
+const DUST_DRIFT_MPS: f32 = 0.12;
 
 /// The effect library as loaded: the manifest and each sprite's decoded picture.
 pub struct Library {
@@ -100,12 +112,13 @@ struct Stood {
     bob_ms: f64,
 }
 
-/// A figure kept for its sprite and condition rings.
+/// A figure kept for its sprite and its looks.
 struct SpriteFigure {
     id: String,
     sprite: Sprite,
-    /// The family index of each condition it is marked with.
-    conditions: Vec<u32>,
+    /// Its looks, each with its family's index.
+    statuses: Vec<(Status, u32)>,
+    active: bool,
 }
 
 pub struct VfxStage {
@@ -128,6 +141,10 @@ pub struct VfxStage {
     last_frame_ms: Option<f64>,
     /// The camera's eye on this frame, from `set_camera`.
     eye: [f32; 3],
+    /// The combatant whose turn it is.
+    active: Option<String>,
+    /// The battle area's level bounds (low, high), for the dust.
+    area: Option<([f32; 3], [f32; 3])>,
     level: String,
     log: VfxLogReport,
     log_sent_ms: f64,
@@ -212,6 +229,8 @@ impl VfxStage {
             stood: BTreeMap::new(),
             last_frame_ms: None,
             eye: [0.0; 3],
+            active: None,
+            area: None,
             level: level.to_owned(),
             log: VfxLogReport::default(),
             log_sent_ms: 0.0,
@@ -292,6 +311,7 @@ impl VfxStage {
                     id: shot.target.clone(),
                     place: place_of(&shot.target)?.0,
                     hit: shot.hit,
+                    critical: shot.critical,
                 })
             })
             .collect();
@@ -318,6 +338,79 @@ impl VfxStage {
         self.play.clear();
     }
 
+    /// What landed in the cues staged since the last call (`vfx_play::Landing`).
+    pub fn take_landings(&mut self) -> Vec<Landing> {
+        self.play.take_landings()
+    }
+
+    /// What `take_landings` would take, left in place (the sound cues read it first).
+    pub fn landings(&self) -> &[Landing] {
+        self.play.landings()
+    }
+
+    /// The effect parts started and ended since the log was last sent, oldest first (the sound
+    /// cues read the ones a frame adds).
+    pub fn logged(&self) -> &[VfxLogEntry] {
+        &self.log.entries
+    }
+
+    /// Whether hits in `family` rumble (thunder and force).
+    pub fn rumbles(&self, family: u32) -> bool {
+        let Some(manifest) = &self.library else {
+            return false;
+        };
+        manifest
+            .family_order()
+            .get(family as usize)
+            .and_then(|id| manifest.families.get(*id))
+            .is_some_and(|family| matches!(family.shader, Shader::Thunder | Shader::Force))
+    }
+
+    /// Whose turn it is, for the beacon, and the battle `grid`'s area, for the dust.
+    pub fn set_battle(&mut self, active: Option<&str>, grid: &GridView) {
+        self.active = active.map(str::to_owned);
+        let floor = grid.origin_m[1];
+        self.area = Some((
+            [grid.origin_m[0], floor, grid.origin_m[2]],
+            [
+                grid.origin_m[0] + f32::from(grid.cols) * grid.square_m,
+                floor + DUST_HEIGHT_M,
+                grid.origin_m[2] + f32::from(grid.rows) * grid.square_m,
+            ],
+        ));
+    }
+
+    /// Adds the camera feel's timings to the effect log, as `feel:<kick>` recipes.
+    pub fn record_feel(&mut self, events: Vec<FeelEvent>) {
+        self.log
+            .entries
+            .extend(events.into_iter().map(|event| VfxLogEntry {
+                seq: 0,
+                recipe: format!("feel:{}", event.kick),
+                part: event.part.to_owned(),
+                phase: if event.start {
+                    VfxPhase::Start
+                } else {
+                    VfxPhase::End
+                },
+                at_ms: event.at_ms,
+                duration_ms: event.duration_ms,
+                hit: None,
+            }));
+    }
+
+    /// Family `index`'s hottest colour (linear RGB), once the library is loaded.
+    pub fn family_colour(&self, index: u32) -> Option<[f32; 3]> {
+        let manifest = self.library.as_ref()?;
+        let id = manifest.family_order().get(index as usize).copied()?;
+        Some(manifest.families.get(id)?.core)
+    }
+
+    /// The index of family `id`, else the first family.
+    fn family(&self, id: &str) -> u32 {
+        self.families.get(id).copied().unwrap_or(0)
+    }
+
     /// The figures to stand pictures for this frame (those with art), with their conditions.
     pub fn set_figures(&mut self, figures: &[FigureState<'_>], now_ms: f64) {
         let mut kept = Vec::with_capacity(figures.len());
@@ -325,8 +418,15 @@ impl VfxStage {
             let Some((layer, art)) = self.art_layer(figure.id, figure.kind, figure.size) else {
                 continue;
             };
+            let statuses = self.statuses(figure);
+            let look = statuses
+                .iter()
+                .map(|(status, _)| status.picture())
+                .fold(PictureLook::PLAIN, PictureLook::with);
             kept.push(SpriteFigure {
                 id: figure.id.to_owned(),
+                active: self.active.as_deref() == Some(figure.id),
+                statuses,
                 sprite: Sprite {
                     base: figure.base,
                     heading: figure.heading,
@@ -337,23 +437,36 @@ impl VfxStage {
                     faces: art.faces,
                     silhouette: art.silhouette,
                     flash: self.play.flash(figure.id, now_ms),
+                    flash_family: self.play.flash_family(figure.id, now_ms).unwrap_or(0),
+                    look,
                     bob_ms: now_ms + bob_phase_ms(figure.id),
                 },
-                conditions: self.condition_families(figure.conditions),
             });
         }
         self.figures = kept;
     }
 
-    fn condition_families(&self, conditions: &[String]) -> Vec<u32> {
-        let Some(manifest) = &self.library else {
+    /// The looks on `figure`, each once, in a fixed order, with the family the library gives
+    /// its condition (a dying figure's heartbeat in `DYING_FAMILY`); none on the dead.
+    fn statuses(&self, figure: &FigureState<'_>) -> Vec<(Status, u32)> {
+        let Some(manifest) = self.library.as_ref().filter(|_| figure.pose != Pose::Dead) else {
             return Vec::new();
         };
-        conditions
-            .iter()
-            .filter_map(|condition| manifest.conditions.get(condition))
-            .filter_map(|family| self.families.get(family).copied())
-            .collect()
+        let mut looks: BTreeMap<Status, u32> = BTreeMap::new();
+        for condition in figure.conditions {
+            if let Some(status) = Status::of_condition(condition) {
+                let family = manifest
+                    .conditions
+                    .get(condition)
+                    .map_or(STATUS_FAMILY, String::as_str);
+                looks.entry(status).or_insert_with(|| self.family(family));
+            }
+        }
+        if figure.pose == Pose::Down {
+            looks.remove(&Status::Asleep);
+            looks.insert(Status::Dying, self.family(DYING_FAMILY));
+        }
+        looks.into_iter().collect()
     }
 
     /// Draws the sprites, missiles and effects at `now_ms`, seen through the camera `set_camera`
@@ -371,7 +484,8 @@ impl VfxStage {
         self.log.entries.extend(self.play.take_log());
         let (sprites, sprites_before) = self.sprite_vertices(self.eye);
         let mut quads = frame.quads;
-        self.condition_rings(&mut quads);
+        self.dress_figures(&mut quads);
+        self.dust(&mut quads, now_ms);
         if sprites.is_empty() && frame.missiles.is_empty() && quads.is_empty() {
             return;
         }
@@ -468,22 +582,63 @@ impl VfxStage {
         (now, before)
     }
 
-    /// A ring round each figure's base for each condition the manifest marks.
-    fn condition_rings(&self, quads: &mut Vec<VfxVertex>) {
+    /// Each figure's contact shadow, the active one's beacon and every figure's looks.
+    fn dress_figures(&self, quads: &mut Vec<VfxVertex>) {
+        let beacon = |side: Side| match side {
+            Side::Heroes => self.family(HERO_BEACON_FAMILY),
+            Side::Enemies => self.family(ENEMY_BEACON_FAMILY),
+        };
         for figure in &self.figures {
-            let [x, y, z] = figure.sprite.base;
-            let radius = f32::from(figure.sprite.size.squares()) * CONDITION_RING_M;
-            for (index, family) in figure.conditions.iter().enumerate() {
-                let paint = Paint {
-                    family: *family,
-                    mask: Mask::Ring,
-                    life: 0.5,
-                    seed: index as f32 * 0.37,
-                    strength: CONDITION_STRENGTH,
-                };
-                let radius = radius + index as f32 * CONDITION_RING_GAP_M;
-                ring(quads, [x, y + CONDITION_LIFT_M, z], radius, &paint);
+            let sprite = &figure.sprite;
+            let bearer = Bearer {
+                base: sprite.base,
+                height_m: crate::figures::height_m(sprite.size),
+                radius_m: f32::from(sprite.size.squares()) * BASE_RADIUS_M,
+                standing: sprite.pose == Pose::Standing,
+            };
+            add_shadow(quads, 0, &bearer);
+            if figure.active {
+                add_beacon(quads, beacon(sprite.side), &bearer);
             }
+            for (index, (status, family)) in figure.statuses.iter().enumerate() {
+                add_status(quads, *status, *family, &bearer, index);
+            }
+        }
+    }
+
+    /// Dust motes drifting slowly over the battle area, each on its own loop, at `now_ms`.
+    fn dust(&self, quads: &mut Vec<VfxVertex>, now_ms: f64) {
+        let Some((low, high)) = self.area else {
+            return;
+        };
+        let family = self.family(DUST_FAMILY);
+        let seconds = (now_ms / 1000.0 % 3600.0) as f32;
+        for mote in 0..DUST_MOTES {
+            let seed = |salt: u32| {
+                let hashed = (mote.wrapping_mul(2_654_435_761) ^ salt.wrapping_mul(40_503))
+                    .wrapping_mul(2_246_822_519);
+                (hashed >> 8) as f32 / (1 << 24) as f32
+            };
+            let span = |axis: usize, share: f32| low[axis] + (high[axis] - low[axis]) * share;
+            let drift = seconds * DUST_DRIFT_MPS;
+            let wrap = |start: f32, axis: usize| {
+                let size = (high[axis] - low[axis]).max(0.1);
+                let travelled = (start - low[axis] + drift * (0.4 + seed(7 + axis as u32))) % size;
+                low[axis] + travelled
+            };
+            let at = [
+                wrap(span(0, seed(1)), 0),
+                span(1, 0.1 + 0.9 * seed(2)) + (seconds * 0.4 + seed(3) * 6.0).sin() * 0.15,
+                wrap(span(2, seed(4)), 2),
+            ];
+            let paint = Paint {
+                family,
+                mask: Mask::Dust,
+                life: 0.5,
+                seed: seed(5),
+                strength: 0.5 + 0.5 * seed(6),
+            };
+            billboard(quads, at, DUST_SIZE_M * (0.6 + seed(8)), &paint);
         }
     }
 
@@ -671,7 +826,7 @@ impl Pipelines<'_> {
 
     fn sprites(&self) -> wgpu::RenderPipeline {
         let attributes = wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Float32x2, 2 => Float32, 3 => Float32x4
+            0 => Float32x3, 1 => Float32x2, 2 => Float32, 3 => Float32x4, 5 => Float32x4
         ];
         let previous = wgpu::vertex_attr_array![4 => Float32x3];
         let buffers = [
@@ -733,7 +888,7 @@ fn mip_levels(size: [u32; 2]) -> u32 {
 }
 
 /// A sprite array of `layers` pictures `size` in pixels.
-fn sprite_array(device: &wgpu::Device, size: [u32; 2], layers: u32) -> wgpu::Texture {
+pub(crate) fn sprite_array(device: &wgpu::Device, size: [u32; 2], layers: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("battlefield sprite pictures"),
         size: wgpu::Extent3d {
@@ -751,7 +906,7 @@ fn sprite_array(device: &wgpu::Device, size: [u32; 2], layers: u32) -> wgpu::Tex
 }
 
 /// Writes picture `rgba` and its smaller mips to `layer` of `texture`.
-fn write_layer(
+pub(crate) fn write_layer(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     size: [u32; 2],

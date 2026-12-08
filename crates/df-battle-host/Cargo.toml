@@ -14,14 +14,22 @@ name = "df-battle"
 path = "src/main.rs"
 
 [dependencies]
+df-battle-dice = { path = "../df-battle-dice" }
 df-battle-hand = { path = "../df-battle-hand" }
 df-battle-script = { path = "../df-battle-script" }
 df-battlefield = { path = "../df-battlefield" }
 df-observe = { path = "../df-observe" }
+df-model = { path = "../df-model" }
+df-provider-api = { path = "../df-provider-api" }
+df-providers = { path = "../df-providers" }
+df-tempo = { path = "../df-tempo" }
+df-types = { path = "../df-types" }
 countersplat-assets = { path = "../../vendor/countersplat/crates/assets" }
 axum = "=0.8.9"
+base64 = "=0.22.1"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
+sha2 = { version = "=0.10.9", default-features = false, features = ["std"] }
 tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "net", "sync", "signal", "macros", "time"] }
 
 [dev-dependencies]

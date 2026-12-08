@@ -15,10 +15,14 @@
 //! development host's own.
 
 pub mod arena;
+pub mod audio;
 pub mod catalog;
+pub mod dice;
 pub mod feed;
+pub mod finisher;
 pub mod floor;
 pub mod hand;
+pub mod intro;
 pub mod level;
 pub mod limits;
 pub mod options;
@@ -28,15 +32,26 @@ pub mod routes;
 pub mod scene;
 pub mod serve;
 pub mod sight;
+pub mod tempo;
 pub mod vfx;
 pub mod view;
 
 #[cfg(test)]
+mod audio_tests;
+#[cfg(test)]
 mod catalog_tests;
+#[cfg(test)]
+mod dice_tests;
+#[cfg(test)]
+mod finisher_tests;
 #[cfg(test)]
 mod floor_tests;
 #[cfg(test)]
+mod hand_roll_tests;
+#[cfg(test)]
 mod hand_tests;
+#[cfg(test)]
+mod intro_tests;
 #[cfg(test)]
 mod party_tests;
 #[cfg(test)]
@@ -47,6 +62,8 @@ mod routes_tests;
 mod scene_tests;
 #[cfg(test)]
 mod sight_tests;
+#[cfg(test)]
+mod tempo_tests;
 #[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]

@@ -10,6 +10,9 @@
 --   chosen = { id, option, stamp }          a checked choice, for `tactics.choose` to return
 --   played = { id, stamp }                  the last choice `tactics.choose` returned
 --   refused = { id, stamp, option, reason } the last choice refused, for the phone to show
+--   draw_waiting = { id, kind, count, sides, stamp }  a hero's dice draw waiting for its phone's roll
+--                                           (written and cleared by the Rust runtime, not by this script)
+--   rolled[id] = stamp                       the phone has rolled (the host writes it)
 
 local M = {}
 

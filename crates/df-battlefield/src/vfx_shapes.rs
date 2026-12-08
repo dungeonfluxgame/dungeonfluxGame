@@ -49,6 +49,50 @@ pub enum Mask {
     Motes = 10,
     /// A wall's face: u along it, v up it.
     Wall = 11,
+    // The status looks and the figures' dressing below draw their own shape and motion; their
+    // family only colours them.
+    /// Drops running down and falling (bleeding, sweat): v up it.
+    Drips = 12,
+    /// A ring on the floor that beats outward.
+    Pulse = 13,
+    /// Curling wisps rising (miasma, smoke, dread): v up it.
+    Wisps = 14,
+    /// Flames licking up from the feet, with embers: v up it.
+    Flames = 15,
+    /// Frost crystals round the edges: v up it.
+    Frost = 16,
+    /// Stars orbiting over the head.
+    Stars = 17,
+    /// Hearts rising over the head.
+    Hearts = 18,
+    /// A dizzy swirl over the head.
+    Swirl = 19,
+    /// A ring of chain links on the floor, turning slowly.
+    Chains = 20,
+    /// A ring of runes, spinning.
+    Runes = 21,
+    /// A dark band over the eyes.
+    Veil = 22,
+    /// Muffled rings, struck through.
+    Hush = 23,
+    /// A heart's beat: two quick pulses, then rest.
+    Heartbeat = 24,
+    /// A ring of light over the head.
+    Halo = 25,
+    /// Speed lines sweeping by: v up it.
+    Streaks = 26,
+    /// A turning crosshair sigil.
+    Sigil = 27,
+    /// A soft round contact shadow: darkens only.
+    Shadow = 28,
+    /// The active combatant's beacon ring on the floor, beating gently.
+    Beacon = 29,
+    /// Soft light rising from the floor: v up it.
+    Uplight = 30,
+    /// A shimmering shell (a ward).
+    Ward = 31,
+    /// One floating dust mote.
+    Dust = 32,
 }
 
 /// How a piece is painted.

@@ -217,9 +217,12 @@ like this:
   - A height change of up to 0.3 m is an ordinary step.
   - A rise above 0.3 m is a climb: each foot of climbing costs 1 extra foot of movement
     (SRD 5.2.1 "Climbing"). Rises above 1.5 m cannot be climbed without a climb speed or a check.
-  - A drop of up to 1.5 m is a step down.
-  - A drop of more than 3 m (10 ft) is a fall: 1d6 bludgeoning damage per 10 ft, and the creature
-    lands Prone. Creatures avoid a fall unless pushed.
+  - A drop costs nothing extra (owner goal 2026-12-08, SRD 5.2.1 only). A drop of 10 ft or more
+    is a fall (SRD 5.2.1 "Falling"): 1d6 bludgeoning damage per 10 ft, at most 20d6, and the
+    creature lands Prone; a willing fall ends the move, and legal moves mark it (`fall_ft`). A
+    flier or a creature with a climb speed comes down without falling. Forced movement over such a
+    drop falls the same way.
+  - Legal moves mark each step that climbs with its extra feet (`climb_ft`).
   - A wall blocks the move.
   - A diagonal move may not cut a corner: both orthogonal neighbours must be passable.
   - Difficult terrain, occupied squares and creature size apply as before.
@@ -437,6 +440,11 @@ The page only draws. The Lua scripts decide what is legal, and the host re-check
   - A rules refusal of a claimed hero's choice never ends its turn.
 - **Pace.** While a phone is waiting, the host plays no paced ticks and no dev steps. There is no
   timeout default: the battle waits for the player.
+- **Rolling from the phone (agent DICE).** When a phone-played hero draws dice, the Rust runtime
+  (`df-battle-script` `battle.rs`) undoes the whole tick from a checkpoint and publishes
+  `battle.hand.draw_waiting = { id, kind, count, sides, stamp }`. The host writes `rolled[id]` when
+  the phone rolls, and the tick plays again with the same seeded faces; both fields are then
+  cleared. While a draw waits, the phone's Act is refused `roll_first`. No timeout here either.
 - **Replay.** Each claim, release or choice is one host write followed by one tick, recorded as one
   step (`RecordedStep.writes`). A re-simulated step applies its writes before the tick, so a
   hand-played battle seeks back and forth without diverging.

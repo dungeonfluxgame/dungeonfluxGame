@@ -2,8 +2,10 @@
 -- Returns the encounter table `rules.begin` takes.
 
 local SETUP = {
-    level_id = "58d333ae", -- The Barn
-    scene_id = "barn",
+    -- Used when the host's `battle.config` names no level and scene (the host names the level the
+    -- page shows; the demo is the scene manifest with `default: true`, the Church).
+    level_id = "34eb266d", -- Church of the Holy Apostles
+    scene_id = "church",
     seed = 20261207,
     preset = "default", -- one of PRESETS below
     -- Used when `battle.party` is empty.
@@ -11,9 +13,9 @@ local SETUP = {
         { id = "hero_fighter", name = "Brannoch", class = "fighter", build = "melee", level = 3 },
         { id = "hero_archer", name = "Ilsa", class = "fighter", build = "longbow", level = 3 },
     },
-    -- Heroes start in the first columns from the west, monsters from the east.
-    hero_first_col = 1,
-    monster_first_col = nil, -- nil: the last columns of the grid
+    -- Heroes start in the columns from this share of the grid's width in from the west, monsters
+    -- the same share in from the east: close enough that the fight starts within a few turns.
+    start_inset_share = 0.2,
 }
 
 -- Monster groups, chosen by SETUP.preset (or by `battle.config.preset` when the host sets it).
@@ -63,7 +65,8 @@ local function height_of(col, row)
     return nil
 end
 
--- Open squares for `count` combatants: scan columns from the edge inward, rows from the middle out.
+-- Open squares for `count` combatants: scan columns from `first_col` out to its edge (`step` points
+-- inward, away from that edge), then inward from it; rows from the middle out.
 -- Everyone starts on the floor level of the first square found; if that level has too few open
 -- squares, the rest are taken from any level.
 local function pick_squares(count, first_col, step)
@@ -74,15 +77,16 @@ local function pick_squares(count, first_col, step)
         if mid - offset >= 0 then order[#order + 1] = mid - offset end
         if mid + offset <= rows - 1 then order[#order + 1] = mid + offset end
     end
+    local columns = {}
+    for col = first_col, step > 0 and 0 or cols - 1, -step do columns[#columns + 1] = col end
+    for col = first_col + step, step > 0 and cols - 1 or 0, step do columns[#columns + 1] = col end
     local open_squares = {}
-    local col = first_col
-    while col >= 0 and col < cols do
+    for _, col in ipairs(columns) do
         for _, row in ipairs(order) do
             if is_open(col, row) then
                 open_squares[#open_squares + 1] = { col = col, row = row, height = height_of(col, row) }
             end
         end
-        col = col + step
     end
     local level = open_squares[1] and open_squares[1].height
     local squares = {}
@@ -138,8 +142,10 @@ end
 local function build()
     local cols = grid_size()
     local heroes_in, monsters_in = hero_entries(), monster_entries()
-    local hero_squares = pick_squares(#heroes_in, SETUP.hero_first_col, 1)
-    local monster_squares = pick_squares(#monsters_in, SETUP.monster_first_col or (cols - 2), -1)
+    local inset = math.floor(cols * SETUP.start_inset_share)
+    local hero_squares = pick_squares(#heroes_in, inset, 1)
+    local monster_squares = pick_squares(#monsters_in, cols - 1 - inset, -1)
+    local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
     local heroes, monsters = {}, {}
     for index, entry in ipairs(heroes_in) do
         heroes[index] = copy_with_start(entry, hero_squares[index] or { col = 0, row = index })
@@ -148,8 +154,8 @@ local function build()
         monsters[index] = copy_with_start(entry, monster_squares[index] or { col = cols - 1, row = index })
     end
     return {
-        level_id = SETUP.level_id,
-        scene_id = SETUP.scene_id,
+        level_id = (config and config.level_id) or SETUP.level_id,
+        scene_id = (config and config.scene_id) or SETUP.scene_id,
         seed = SETUP.seed,
         heroes = heroes,
         monsters = monsters,

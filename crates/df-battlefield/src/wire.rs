@@ -33,6 +33,18 @@ pub mod path {
     /// POST: the effects the page played on a level, a [`super::VfxLogReport`]; the host records
     /// each as a `BATTLE vfx` line.
     pub const VFX_LOG: &str = "/battle/vfx-log/{level}";
+    /// GET: one music track by id ([`super::MusicCueView::track`], [`super::StingerView::track`]),
+    /// from the battle music table or the composed pool.
+    pub const MUSIC_FILE: &str = "/battle/music/{track}";
+    /// GET: one file of the battle's sound library (`assets/battle/audio/`): the manifest
+    /// ([`super::AUDIO_MANIFEST_FILE`]) and the files it lists, by `<source>/<file>`.
+    pub const AUDIO_FILE: &str = "/battle/audio/{*file}";
+    /// POST: the sounds the page played on a level, an [`super::AudioLogReport`]; the host
+    /// records each as a `BATTLE audio` line.
+    pub const AUDIO_LOG: &str = "/battle/audio-log/{level}";
+    /// POST (development): a level's sound mix, an [`super::AudioMix`], written into its scene
+    /// manifest as `resources.battle.audio.mix`. Answers 204, or 400/404/409 with why as text.
+    pub const AUDIO_MIX: &str = "/dev/battle/audio-mix/{level}";
 }
 
 /// The address of dev action `route` (one of [`path::RESET`], [`path::STEP`], [`path::PAUSE`])
@@ -68,6 +80,99 @@ pub fn vfx_file_address(file: &str) -> String {
 /// The address the page reports `level`'s played effects to.
 pub fn vfx_log_address(level: &str) -> String {
     format!("/battle/vfx-log/{level}")
+}
+
+/// The address of music track `track`.
+pub fn music_address(track: &str) -> String {
+    format!("/battle/music/{track}")
+}
+
+/// The sound library's manifest, the one file of it the page asks for by name: every sound is
+/// found through it by id.
+pub const AUDIO_MANIFEST_FILE: &str = "manifest.json";
+
+/// The address of `file` of the sound library (`manifest.json`, or a manifest's
+/// `<source>/<file>`).
+pub fn audio_file_address(file: &str) -> String {
+    format!("/battle/audio/{file}")
+}
+
+/// The address the page reports `level`'s played sounds to.
+pub fn audio_log_address(level: &str) -> String {
+    format!("/battle/audio-log/{level}")
+}
+
+/// The address the page saves `level`'s sound mix to (development).
+pub fn audio_mix_address(level: &str) -> String {
+    format!("/dev/battle/audio-mix/{level}")
+}
+
+/// A scene's sound mix (`resources.battle.audio.mix` in its manifest): each fader's level in
+/// decibels, 0 the files' own level. [`AudioMix::SILENT_DB`] or below is silent. A scene without
+/// one plays the [`Default`] mix.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioMix {
+    pub master: f32,
+    pub music: f32,
+    pub ambience: f32,
+    pub sfx: f32,
+    pub voice: f32,
+    pub ui: f32,
+}
+
+impl AudioMix {
+    /// A fader at or below this is silent.
+    pub const SILENT_DB: f32 = -60.0;
+    /// The loudest a fader goes.
+    pub const LOUDEST_DB: f32 = 6.0;
+
+    /// Whether every level is a number from [`Self::SILENT_DB`] to [`Self::LOUDEST_DB`].
+    pub fn is_valid(&self) -> bool {
+        self.levels()
+            .iter()
+            .all(|level| (Self::SILENT_DB..=Self::LOUDEST_DB).contains(level))
+    }
+
+    /// The levels in fader order: master, music, ambience, effects, voices, cues.
+    pub fn levels(&self) -> [f32; 6] {
+        [
+            self.master,
+            self.music,
+            self.ambience,
+            self.sfx,
+            self.voice,
+            self.ui,
+        ]
+    }
+
+    /// The mix of `levels` in fader order (as [`Self::levels`] gives them).
+    pub fn from_levels(levels: [f32; 6]) -> Self {
+        let [master, music, ambience, sfx, voice, ui] = levels;
+        Self {
+            master,
+            music,
+            ambience,
+            sfx,
+            voice,
+            ui,
+        }
+    }
+}
+
+impl Default for AudioMix {
+    /// The house mix: effects and voices in front, the music under them and the ambience a quiet
+    /// bed far below.
+    fn default() -> Self {
+        Self {
+            master: -3.0,
+            music: -8.0,
+            ambience: -3.0,
+            sfx: -2.0,
+            voice: -1.0,
+            ui: -6.0,
+        }
+    }
 }
 
 /// How a level's splats are stored.
@@ -125,6 +230,11 @@ pub struct LevelEntry {
     /// Whether the scan is turned half a turn about Z into the world (the CounterSplat catalog's
     /// `rotate_z_180`, true unless it says otherwise): world = rotation · splat space.
     pub rotate_z_180: bool,
+    /// The drape of the level's battle grid ([`GridView::drape_cm`]), sent once here instead of
+    /// with every battle state: it never changes during a battle. Empty when the grid is flat or
+    /// the level has no battle grid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drape_cm: Vec<i8>,
 }
 
 /// Which side a combatant fights for.
@@ -228,6 +338,10 @@ impl GridSource {
     }
 }
 
+/// Points along each side of a square at which its floor surface is given
+/// ([`GridView::drape_cm`]): its two corners and the thirds between them.
+pub const DRAPE_POINTS: u16 = 4;
+
 /// The five-foot rules grid laid on the level's floor, in world space (metres, Y up).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -244,6 +358,14 @@ pub struct GridView {
     /// The walls between adjacent squares: `[col, row, to_col, to_row]`, each pair once.
     pub walls: Vec<[u16; 4]>,
     pub source: GridSource,
+    /// The floor surface across each square, so the grid lies on slopes and rubble: for each
+    /// square (row by row), `DRAPE_POINTS` by `DRAPE_POINTS` points evenly spaced from its
+    /// (col, row) corner to the opposite one, rows of points toward +Z, each in centimetres above
+    /// (negative: below) the square's floor height; 0 for squares without a floor. Empty when
+    /// every square is flat at its floor height. The battle state sends it empty: the page fills
+    /// it from the level's [`LevelEntry::drape_cm`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drape_cm: Vec<i8>,
 }
 
 impl GridView {
@@ -262,6 +384,18 @@ impl GridView {
     /// Whether square (`col`, `row`) is open floor; outside the grid is not.
     pub fn is_open(&self, col: u16, row: u16) -> bool {
         self.height_m(col, row).is_some()
+    }
+
+    /// The floor surface of square (`col`, `row`) at its drape point (`x`, `z`), each below
+    /// `DRAPE_POINTS`, in metres: its floor height where the grid has no drape; `None` where the
+    /// square has no open floor and outside the grid.
+    pub fn surface_m(&self, col: u16, row: u16, x: u16, z: u16) -> Option<f32> {
+        let floor = self.height_m(col, row)?;
+        let points = usize::from(DRAPE_POINTS);
+        let square = usize::from(row) * usize::from(self.cols) + usize::from(col);
+        let index = square * points * points + usize::from(z) * points + usize::from(x);
+        let offset_cm = self.drape_cm.get(index).copied().unwrap_or(0);
+        Some(floor + f32::from(offset_cm) / 100.0)
     }
 
     /// The world centre of square (`col`, `row`) on its floor (the grid's height where it has
@@ -432,6 +566,10 @@ pub struct VfxLogEntry {
 pub enum VfxPhase {
     Start,
     End,
+    /// A die of the dice tray came to rest.
+    Settle,
+    /// The dice tray's number slammed in.
+    Reveal,
 }
 
 impl VfxPhase {
@@ -439,7 +577,69 @@ impl VfxPhase {
         match self {
             Self::Start => "start",
             Self::End => "end",
+            Self::Settle => "settle",
+            Self::Reveal => "reveal",
         }
+    }
+}
+
+/// The sounds the page started, stopped, ducked under or dropped since its last report, for the
+/// host's `BATTLE audio` lines.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioLogReport {
+    pub entries: Vec<AudioLogEntry>,
+}
+
+/// One sound's start, stop, duck or drop on the page's clock.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioLogEntry {
+    pub verb: AudioVerb,
+    /// The sound's id in the library's manifest, or a music track's id.
+    pub sound: String,
+    /// The feed line it sounds, when one caused it.
+    pub seq: Option<u64>,
+    /// What it sounds: a vfx part (`impact`, `blow`), a landing, a feed event or `ambience`.
+    pub cause: String,
+    /// When it reaches the speakers (its start plus the output latency), in milliseconds on the
+    /// page's clock.
+    pub at_ms: f64,
+    /// When the visual it goes with starts, on the same clock; `None` for a sound without one.
+    pub visual_ms: Option<f64>,
+    /// Its length (`Play`) or the duck's hold (`Duck`), in milliseconds.
+    pub duration_ms: f64,
+    /// Its stereo place, -1 (left) to 1 (right).
+    pub pan: f32,
+}
+
+/// What happened to a sound.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioVerb {
+    Play,
+    Stop,
+    /// The ambience and music went down under it.
+    Duck,
+    /// Not played: its bus was full, it repeated too soon, or its file did not load.
+    Drop,
+}
+
+impl AudioVerb {
+    pub const ALL: [Self; 4] = [Self::Play, Self::Stop, Self::Duck, Self::Drop];
+
+    /// Its serde name.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Play => "play",
+            Self::Stop => "stop",
+            Self::Duck => "duck",
+            Self::Drop => "drop",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|verb| verb.key() == key)
     }
 }
 
@@ -572,6 +772,23 @@ pub struct BattleView {
     pub scene: Option<SceneView>,
     /// The data files that failed to load and still stand, by file.
     pub data_failures: Vec<DataFailureView>,
+    /// The music the host's tempo engine directs for this fight; `None` without a battle music
+    /// table.
+    #[serde(default)]
+    pub music: Option<MusicView>,
+    /// The battle's opening while the host holds the first turn for it (`crate::intro`); `None`
+    /// once the hold has ended.
+    #[serde(default)]
+    pub opening: Option<crate::intro::OpeningView>,
+    /// Each combatant's place in the turn order, in initiative order (`crate::turn_order`).
+    #[serde(default)]
+    pub turn_order: Vec<crate::turn_order::TurnSlot>,
+    /// The hero waiting for its player's move on a phone, when one is.
+    #[serde(default)]
+    pub waiting_on: Option<String>,
+    /// The newest rolls with their thrown dice, for the dice tray (`crate::dice_roll`).
+    #[serde(default)]
+    pub dice_rolls: Vec<crate::dice_roll::RollView>,
 }
 
 /// A data file of the battle scripts that failed to load (the rules' `data_slice_failed` event):
@@ -596,6 +813,12 @@ pub struct SceneView {
     pub grade: Option<GradeSettings>,
     /// The camera's follow (`camera.follow`).
     pub follow: Option<FollowSettings>,
+    /// The scene's ambience set in the sound library (`audio.ambience`).
+    #[serde(default)]
+    pub ambience: Option<String>,
+    /// The scene's sound mix (`audio.mix`).
+    #[serde(default)]
+    pub mix: Option<AudioMix>,
 }
 
 /// The camera following the fight: it glides to frame the active combatant with its target or
@@ -790,4 +1013,102 @@ impl Tonemap {
             Self::Filmic => "Filmic (Hable)",
         }
     }
+}
+
+/// The battle's music as the host's tempo engine directs it. The page plays it and decides
+/// nothing: the cue to hold, when it changed and the one-shots to fire once.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MusicView {
+    /// The run of the tempo: a new battle, a restart, a seek or a loaded replay starts a new one;
+    /// the page drops the cue and stingers of an older epoch.
+    pub epoch: u64,
+    pub phase: MusicPhase,
+    /// The tempo's intensity, 0 to 1.
+    pub intensity: f32,
+    /// What plays now; `None` is silence.
+    pub cue: Option<MusicCueView>,
+    /// The one-shots fired in the last few seconds, oldest first.
+    pub stingers: Vec<StingerView>,
+}
+
+/// The tempo engine's phase.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicPhase {
+    Calm,
+    Build,
+    Anticipation,
+    Peak,
+    Release,
+}
+
+impl MusicPhase {
+    pub const ALL: [Self; 5] = [
+        Self::Calm,
+        Self::Build,
+        Self::Anticipation,
+        Self::Peak,
+        Self::Release,
+    ];
+
+    /// Its serde name.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Build => "build",
+            Self::Anticipation => "anticipation",
+            Self::Peak => "peak",
+            Self::Release => "release",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|phase| phase.key() == key)
+    }
+}
+
+/// The music cue that plays now.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MusicCueView {
+    /// Counts the cue changes of the epoch: the same `seq` keeps playing, never restarts.
+    pub seq: u64,
+    /// The music table's profile, such as `combat`.
+    pub profile: String,
+    /// The track's id.
+    pub track: String,
+    /// Where the page fetches the track ([`music_address`]).
+    pub address: String,
+    /// Where in the track the cue starts, in milliseconds.
+    pub offset_ms: u32,
+    /// How long the cue had played on the host when the view was built: the page plays from
+    /// `(offset_ms + elapsed_ms) % loop_ms`, which also resyncs a reconnected page.
+    pub elapsed_ms: u64,
+    /// The loop's length in milliseconds; 0 is the file's length.
+    pub loop_ms: u32,
+    pub looping: bool,
+    /// The old cue fades out and this one in over this many milliseconds.
+    pub crossfade_ms: u32,
+    /// The music bus gain, 0 to 1.
+    pub gain: f32,
+}
+
+/// A one-shot music sting: played once per `seq`, never replayed.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StingerView {
+    /// Counts the stingers of the epoch.
+    pub seq: u64,
+    /// The music table's stinger kind, such as `victory`.
+    pub kind: String,
+    pub track: String,
+    /// Where the page fetches the track ([`music_address`]).
+    pub address: String,
+    /// The gain, 0 to 1.
+    pub gain: f32,
+    /// Milliseconds since it fired, when the view was built.
+    pub age_ms: u64,
+    /// How long the music bus ducks under it, in milliseconds.
+    pub duck_ms: u32,
 }

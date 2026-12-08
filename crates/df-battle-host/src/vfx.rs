@@ -125,6 +125,8 @@ pub async fn log(
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
+    // The opening's beats are `BATTLE intro` lines, and its end releases the battle's hold.
+    let report = crate::intro::take_page_reports(&host, &level, report).await;
     for entry in report.entries.iter().take(MOST_LOG_ENTRIES) {
         record(log_line(&level, entry));
     }

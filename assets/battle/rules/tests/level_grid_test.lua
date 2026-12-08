@@ -23,10 +23,15 @@ H.test("the level's wall forces a detour round its end", function()
     t.ok(path ~= nil and cost > 15, "a longer way round")
 end)
 
-H.test("no move steps off the 4 m plateau; a shove off it falls", function()
+H.test("a move off the 4 m plateau ends in a fall at its foot; a shove off it falls", function()
     start({ { id = "hero", col = 5, row = 10 } }, { { id = "foe", kind = "bandit", col = 5, row = 9 } })
     for _, action in ipairs(rules.legal_actions("hero")) do
-        if action.kind == "move" then t.ok(action.row >= 9, "stays on the plateau") end
+        if action.kind == "move" and action.row < 9 then
+            t.eq(action.row, 8, "the fall ends the move at the foot of the plateau")
+            t.eq(action.fall_ft, 13)
+        elseif action.kind == "move" then
+            t.eq(action.fall_ft, nil, "no fall on the plateau")
+        end
     end
     H.rig({ { 1 }, { 2 } })
     local ok, events = rules.apply("hero", { kind = "shove", target = "foe", shove = "push" })

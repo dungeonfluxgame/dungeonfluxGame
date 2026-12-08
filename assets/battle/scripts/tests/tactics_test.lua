@@ -188,4 +188,52 @@ function T.cleric_in_melee_avoids_an_attack_roll_cantrip_at_disadvantage()
     t.eq(tactics.choose("maren", actions, world_of(me, wolf), {}).spell, "sacred_flame")
 end
 
+
+-- Heights (SRD 5.2.1 pp. 178, 181): a climb is paid in feet; a move ending in a fall is taken only to
+-- land beside a foe the mover then attacks.
+local SWORD = { attacks = { { id = "longsword", melee = true } } }
+
+function T.closing_in_takes_the_cheaper_way_round_a_climb()
+    local me = combatant("me", "heroes", 0, 3, 20, 20, SWORD)
+    local foe = combatant("foe", "enemies", 6, 3, 10, 10)
+    local actions = {
+        -- Both end beside the foe in three squares; the first climbs a 1 m step on the way.
+        { kind = "move", cost = 18, path = { { col = 1, row = 3 }, { col = 2, row = 3, climb_ft = 3 }, { col = 5, row = 3 } } },
+        { kind = "move", cost = 15, path = { { col = 1, row = 4 }, { col = 2, row = 4 }, { col = 5, row = 4 } } },
+        -- An offer without `cost` is priced from its squares' `climb_ft`.
+        { kind = "move", path = { { col = 1, row = 2 }, { col = 2, row = 2, climb_ft = 3 }, { col = 5, row = 2 } } },
+        { kind = "end_turn" },
+    }
+    local pick = tactics.choose("me", actions, world_of(me, foe), {})
+    t.eq(pick.cost, 15)
+end
+
+function T.a_move_ending_in_a_fall_short_of_a_foe_is_not_taken()
+    local me = combatant("me", "heroes", 0, 3, 20, 20, SWORD)
+    local foe = combatant("foe", "enemies", 9, 3, 10, 10)
+    local actions = {
+        { kind = "move", cost = 30, fall_ft = 13, path = { { col = 6, row = 3 } } },
+        { kind = "move", cost = 20, path = { { col = 4, row = 3 } } },
+        { kind = "end_turn" },
+    }
+    local pick = tactics.choose("me", actions, world_of(me, foe), {})
+    t.eq(pick.fall_ft, nil)
+    t.eq(pick.path[1].col, 4)
+end
+
+function T.a_fall_is_taken_to_land_beside_a_foe_before_attacking_and_not_after()
+    local me = combatant("me", "heroes", 0, 3, 20, 20, SWORD)
+    local foe = combatant("foe", "enemies", 7, 3, 10, 10)
+    local actions = {
+        { kind = "move", cost = 30, fall_ft = 13, path = { { col = 6, row = 3 } } },
+        { kind = "move", cost = 20, path = { { col = 4, row = 3 } } },
+        { kind = "end_turn" },
+    }
+    t.eq(tactics.choose("me", actions, world_of(me, foe), {}).fall_ft, 13)
+    -- Already attacked this turn, or too hurt to take the dice: it stays on foot.
+    t.eq(tactics.choose("me", actions, world_of(me, foe), { attacked = true }).fall_ft, nil)
+    local hurt = combatant("me", "heroes", 0, 3, 3, 20, SWORD)
+    t.eq(tactics.choose("me", actions, world_of(hurt, foe), {}).fall_ft, nil)
+end
+
 return T

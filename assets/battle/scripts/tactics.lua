@@ -313,15 +313,15 @@ end
 
 ---------------------------------------------------------------- scoring attacks
 
-local FALL_MIN_M = 3.0 -- a drop above this is a fall (data/movement.lua)
+local FALL_MIN_M = 3.048 -- a drop of 10 ft or more is a fall (SRD 5.2.1 p. 181; rules/movement.lua)
 
 --- Whether a push of up to `squares` squares from `target` in direction (sc, sr) ends in a fall:
---- no floor there (nil height) or a floor more than FALL_MIN_M lower.
+--- no floor there (nil height) or a floor at least FALL_MIN_M lower.
 local function ledge_beyond(target, sc, sr, squares)
     local here = host.grid.height(target.col, target.row)
     for step = 1, squares do
         local there = host.grid.height(target.col + sc * step, target.row + sr * step)
-        if there == nil or (here ~= nil and here - there > FALL_MIN_M) then return true end
+        if there == nil or (here ~= nil and here - there >= FALL_MIN_M) then return true end
     end
     return false
 end
@@ -490,6 +490,41 @@ local function moves_of(actions)
     return out
 end
 
+-- A move ending in a fall weighs this many feet more than its walk, so it is taken only when no move
+-- on foot does as well.
+local FALL_WEIGHT_FT = 100
+
+--- The feet a move spends: its `cost` (climbing and Difficult Terrain included), else 5 ft a square
+--- plus the `climb_ft` of each square climbed into; plus FALL_WEIGHT_FT when it ends in a fall.
+local function move_feet(move)
+    local feet = move.cost
+    if feet == nil then
+        feet = 0
+        for _, square in ipairs(move.path or {}) do feet = feet + SQUARE_FT + (square.climb_ft or 0) end
+    end
+    return feet + (move.fall_ft and FALL_WEIGHT_FT or 0)
+end
+
+--- `actions` without the moves that end in a fall for nothing: a fall is taken only to land beside a
+--- standing foe that `me` then attacks (no attack yet this turn), when its dice (3.5 a d6, at most
+--- 20d6, SRD p. 181) can't drop `me`.
+local function without_rash_falls(me, actions, world, ctx)
+    local foes = opposing(me, world)
+    local can_attack = not ctx.attacked and #(me.stats.attacks or {}) > 0
+    local kept = {}
+    for _, action in ipairs(actions) do
+        local worth = true
+        if action.kind == "move" and action.fall_ft then
+            local e = path_end(action)
+            local dice = math.min(20, action.fall_ft // 10)
+            worth = can_attack and e ~= nil and dice * 3.5 < me.hp
+                and (nearest_standing(me, e, foes) or math.huge) <= SQUARE_FT
+        end
+        if worth then kept[#kept + 1] = action end
+    end
+    return kept
+end
+
 local function has_bonus(actions, kind)
     for _, action in ipairs(actions) do
         if action.kind == kind and action.bonus_action then return action end
@@ -600,6 +635,7 @@ local function choose_action(id, actions, world, ctx)
         return { kind = "end_turn", reason = reason }
     end
     if not me then return idle("not in the battle") end
+    actions = without_rash_falls(me, actions, world, ctx)
 
     -- A reaction offer (opportunity or readied attack): take the best attack, else decline.
     local reaction_attacks, decline = {}, nil
@@ -677,7 +713,7 @@ local function choose_action(id, actions, world, ctx)
             for _, m in ipairs(moves_of(actions)) do
                 local e = path_end(m)
                 if e and distance_ft(e, dying) <= SQUARE_FT then
-                    local cost = #(m.path or {})
+                    local cost = move_feet(m)
                     if closest == nil or cost < closest_cost then closest, closest_cost = m, cost end
                 end
             end
@@ -830,7 +866,7 @@ local function choose_action(id, actions, world, ctx)
         if ctx.disengaged then
             local far = best_by_score(moves, function(m)
                 local e = path_end(m)
-                return e and (nearest_standing(me, e, live_foes) or 0) * 100 - #(m.path or {}) or -1
+                return e and (nearest_standing(me, e, live_foes) or 0) * 100 - move_feet(m) or -1
             end)
             if far then return far end
         end
@@ -865,7 +901,7 @@ local function choose_action(id, actions, world, ctx)
                 local e = path_end(m)
                 if not e then return -1 end
                 local d = nearest_standing(me, e, live_foes) or 0
-                return d > SQUARE_FT and d * 100 - #(m.path or {}) or -1
+                return d > SQUARE_FT and d * 100 - move_feet(m) or -1
             end)
             if away and path_end(away) then
                 local d = nearest_standing(me, path_end(away), live_foes) or 0
@@ -920,7 +956,7 @@ local function choose_action(id, actions, world, ctx)
                 local e = path_end(m)
                 local d = e and nearest_standing(me, e, live_foes)
                 if d and d > SQUARE_FT then
-                    local cost = #(m.path or {})
+                    local cost = move_feet(m)
                     if retreat == nil or d < retreat_d or (d == retreat_d and cost < retreat_cost) then
                         retreat, retreat_d, retreat_cost = m, d, cost
                     end
@@ -988,7 +1024,7 @@ local function choose_action(id, actions, world, ctx)
                 local ok = d ~= nil and (not archer or cheb > SQUARE_FT)
                 if ok and (best_move == nil
                     or d < best_d
-                    or (d == best_d and #(m.path or {}) < #(best_move.path or {}))) then
+                    or (d == best_d and move_feet(m) < move_feet(best_move))) then
                     best_move, best_d = m, d
                 end
             end
@@ -1097,7 +1133,7 @@ function M.reposition(me, moves, world, foes, hurt, has_attack)
         local e = path_end(m)
         if e then
             local s = score(e)
-            if best == nil or s < best_score or (s == best_score and #(m.path or {}) < #(best.path or {})) then
+            if best == nil or s < best_score or (s == best_score and move_feet(m) < move_feet(best)) then
                 best, best_score = m, s
             end
         end

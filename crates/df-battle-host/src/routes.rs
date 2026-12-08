@@ -16,19 +16,22 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use df_battle_hand::wire::path as hand_path;
 use df_battle_script::{BattleConfig, BattleGrid, BattleSnapshot, FeedEvent};
+use df_battlefield::finisher::path as finisher_path;
 use df_battlefield::timeline::{self, SeekTarget};
 use df_battlefield::wire::{DevReply, SceneView, path};
 use serde::Deserialize;
 
 use crate::arena::{Arena, ArenaError};
+use crate::audio;
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
-use crate::floor::FloorGrid;
+use crate::finisher::{self, FinisherDirector};
+use crate::floor::{FloorGrid, GridFit};
 use crate::hand;
 use crate::hand::seats::HeroSeats;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
 use crate::party::read_party;
 use crate::replay::{ReplayError, ReplaySource, list_replays, read_replay};
-use crate::scene::scene_for;
+use crate::scene::{default_level, grid_fit_for, scene_for};
 use crate::serve::log_party;
 use crate::vfx;
 use crate::view::{ViewContext, battle_view, inspect_view};
@@ -60,6 +63,9 @@ pub struct BattleSettings {
 pub struct BattleHost {
     catalog: LevelCatalog,
     floors: BTreeMap<String, Arc<FloorGrid>>,
+    /// The level the pages show when they ask for none (a scene manifest's `default`), listed
+    /// first.
+    default_level: Option<String>,
     /// One battle per level the page has shown, started on its first state request.
     arenas: tokio::sync::Mutex<BTreeMap<String, Arc<Arena>>>,
     settings: BattleSettings,
@@ -68,6 +74,8 @@ pub struct BattleHost {
     party: std::sync::Mutex<Vec<serde_json::Value>>,
     /// Which phone may play which hero.
     seats: Arc<dyn HeroSeats>,
+    /// The finishing-move clips, when they are on (`finisher`).
+    finisher: Option<Arc<FinisherDirector>>,
 }
 
 fn record(line: String) {
@@ -106,7 +114,7 @@ pub struct BattleOutcome {
 
 impl BattleOutcome {
     /// The outcome `snapshot` shows, when its battle has ended.
-    fn of(snapshot: &BattleSnapshot) -> Option<Self> {
+    pub(crate) fn of(snapshot: &BattleSnapshot) -> Option<Self> {
         let state = snapshot.state.as_ref()?;
         let text = |key: &str| state.get(key).and_then(serde_json::Value::as_str);
         if text("phase") != Some(ENDED_PHASE) {
@@ -147,7 +155,13 @@ impl BattleHost {
         let mut floors = BTreeMap::new();
         for level in catalog.levels() {
             let id = &level.entry.id;
-            let Some(floor) = floor_of(&catalog, level) else {
+            let (fit, problems) = grid_fit_for(&settings.assets_directory, id);
+            for problem in problems {
+                record(format!(
+                    "BATTLE scene_unreadable id={id} problem={problem:?}"
+                ));
+            }
+            let Some(floor) = floor_of(&catalog, level, &fit) else {
                 continue;
             };
             let (cols, rows) = floor.dimensions();
@@ -167,15 +181,31 @@ rows={rows}",
             ));
             floors.insert(id.clone(), Arc::new(floor));
         }
+        let default_level =
+            default_level(&settings.assets_directory).filter(|level| floors.contains_key(level));
         Self {
             catalog,
             floors,
+            default_level,
             arenas: tokio::sync::Mutex::new(BTreeMap::new()),
             settings,
             package_directory,
             party: std::sync::Mutex::new(party),
             seats,
+            finisher: None,
         }
+    }
+
+    /// The host with `finisher` making clips of its battles' finishing moves.
+    #[must_use]
+    pub fn with_finisher(mut self, finisher: Option<Arc<FinisherDirector>>) -> Self {
+        self.finisher = finisher;
+        self
+    }
+
+    /// The finisher, when it is on.
+    pub(crate) fn finisher(&self) -> Option<&FinisherDirector> {
+        self.finisher.as_deref()
     }
 
     /// Starts `level`'s battle now with `party`'s hero sheets (the schema the table host writes),
@@ -237,7 +267,7 @@ rows={rows}",
     }
 
     /// `level`'s battle when one is running; none is started.
-    async fn running(&self, level: &str) -> Option<Arc<Arena>> {
+    pub(crate) async fn running(&self, level: &str) -> Option<Arc<Arena>> {
         self.arenas.lock().await.get(level).cloned()
     }
 
@@ -322,7 +352,7 @@ rows={rows}",
     }
 
     /// `level`'s battle, started now with the host's party when it is not running yet.
-    async fn arena(&self, level: &str) -> Result<Arc<Arena>, BattleHostError> {
+    pub(crate) async fn arena(&self, level: &str) -> Result<Arc<Arena>, BattleHostError> {
         let mut arenas = self.arenas.lock().await;
         if let Some(arena) = arenas.get(level) {
             return Ok(Arc::clone(arena));
@@ -421,7 +451,7 @@ rows={rows}",
     }
 
     /// The scene manifest naming `level`, and the manifests that could not be read.
-    async fn scene(&self, level: &str) -> (Option<SceneView>, Vec<String>) {
+    pub(crate) async fn scene(&self, level: &str) -> (Option<SceneView>, Vec<String>) {
         let (assets, level) = (self.settings.assets_directory.clone(), level.to_owned());
         tokio::task::spawn_blocking(move || scene_for(&assets, &level))
             .await
@@ -442,9 +472,9 @@ rows={rows}",
     }
 }
 
-/// The level's grid: its voxels' largest open floor, or a flat grid over its bounds when it has no
-/// voxel files or they are refused (logged). `None` (logged) when neither can be laid.
-fn floor_of(catalog: &LevelCatalog, level: &CatalogLevel) -> Option<FloorGrid> {
+/// The level's grid: its voxels' open floor fitted by `fit`, or a flat grid over its bounds when it
+/// has no voxel files or they are refused (logged). `None` (logged) when neither can be laid.
+fn floor_of(catalog: &LevelCatalog, level: &CatalogLevel, fit: &GridFit) -> Option<FloorGrid> {
     let id = &level.entry.id;
     let read = |file: &str| {
         catalog
@@ -453,7 +483,7 @@ fn floor_of(catalog: &LevelCatalog, level: &CatalogLevel) -> Option<FloorGrid> {
             .and_then(|path| std::fs::read(path).ok())
     };
     if let (Some(json), Some(bin)) = (read(VOXEL_METADATA_FILE), read(VOXEL_TREE_FILE)) {
-        match FloorGrid::from_voxels(&json, &bin) {
+        match FloorGrid::from_voxels(&json, &bin, fit) {
             Ok(floor) => return Some(floor),
             Err(error) => record(format!(
                 "BATTLE grid_fallback id={id} reason={}",
@@ -494,12 +524,19 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(path::INSPECT, get(inspect))
         .route(path::VFX_FILE, get(vfx::file))
         .route(path::VFX_LOG, post(vfx::log))
+        .route(path::AUDIO_FILE, get(audio::file))
+        .route(path::AUDIO_LOG, post(audio::log))
+        .route(path::MUSIC_FILE, get(crate::tempo::music_file))
         .route(timeline::path::TIMELINE, get(timeline_view))
         .route(hand_path::PAGE, get(hand::routes::page))
         .route(hand_path::VIEW, get(hand::routes::view))
         .route(hand_path::CLAIM, post(hand::routes::claim))
         .route(hand_path::RELEASE, post(hand::routes::release))
         .route(hand_path::ACT, post(hand::routes::act))
+        .route(hand_path::ROLL, post(hand::routes::roll))
+        .route(finisher_path::LIST, get(finisher::routes::list))
+        .route(finisher_path::CLIP, get(finisher::routes::clip))
+        .route(finisher_path::LOG, post(finisher::routes::log))
         .with_state(host)
 }
 
@@ -510,10 +547,15 @@ pub fn dev_router(host: Arc<BattleHost>) -> Router {
         .route(path::RESET, post(dev_reset))
         .route(path::STEP, post(dev_step))
         .route(path::PAUSE, post(dev_pause))
+        .route(path::AUDIO_MIX, post(audio::save_mix))
         .route(timeline::path::SEEK, post(timeline_seek))
         .route(timeline::path::RESUME, post(timeline_resume))
         .route(timeline::path::REPLAYS, get(replays))
         .route(timeline::path::LOAD, post(replay_load))
+        .route(
+            finisher_path::DEV,
+            get(finisher::routes::dev_view).post(finisher::routes::ask),
+        )
         .with_state(host)
 }
 
@@ -541,6 +583,10 @@ fn content_type(file: &str) -> &'static str {
         Some("wasm") => "application/wasm",
         Some("json") => "application/json",
         Some("webp") => "image/webp",
+        Some("mp3") => "audio/mpeg",
+        Some("ogg") => "audio/ogg",
+        Some("wav") => "audio/wav",
+        Some("mp4") => "video/mp4",
         _ => "application/octet-stream",
     }
 }
@@ -581,8 +627,18 @@ async fn package_file(State(host): State<Arc<BattleHost>>, Path(file): Path<Stri
     send_file(path, &file, true).await
 }
 
+/// The served levels, the default level first: the pages show the first when asked for none.
 async fn levels(State(host): State<Arc<BattleHost>>) -> Response {
-    Json(host.catalog.list()).into_response()
+    let mut list = host.catalog.list();
+    if let Some(default) = &host.default_level {
+        list.levels.sort_by_key(|level| &level.id != default);
+    }
+    for level in &mut list.levels {
+        if let Some(floor) = host.floors.get(&level.id) {
+            level.drape_cm = floor.drape_cm();
+        }
+    }
+    Json(list).into_response()
 }
 
 async fn level_file(
@@ -636,7 +692,7 @@ async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<Str
         return refused(&level, BattleHostError::UnknownLevel);
     };
     let (scene, scene_problems) = host.scene(&level).await;
-    let view = battle_view(
+    let mut view = battle_view(
         &snapshot,
         ViewContext {
             level: &level,
@@ -649,6 +705,23 @@ async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<Str
             data_failures: arena.data_failures(&snapshot),
         },
     );
+    view.music = arena.music(&snapshot);
+    view.waiting_on = arena.waiting_on().await;
+    view.dice_rolls = arena.dice_rolls(&snapshot, &view).await;
+    view.opening = arena.opening(&view.dice_rolls);
+    if let Some(finisher) = host.finisher() {
+        let place = host
+            .catalog
+            .level(&level)
+            .map_or(level.as_str(), |entry| entry.entry.name.as_str());
+        finisher.observe(
+            &level,
+            &snapshot,
+            &view.combatants,
+            view.scene.as_ref(),
+            place,
+        );
+    }
     record(format!(
         "BATTLE state served level={level} phase={} round={} active={} combatants={} feed={} \
 script_error={} reload_error={}",

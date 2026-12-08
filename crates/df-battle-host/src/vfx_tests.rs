@@ -180,7 +180,7 @@ fn a_cue_with_nothing_named_falls_back_to_its_kind_and_a_condition_to_its_family
     };
     assert_eq!(
         manifest.look(&frightened, None).recipe,
-        "kind:condition/mark/psychic"
+        "kind:condition/mark/necrotic"
     );
     assert_eq!(
         manifest.look(&cue(CueKind::Teleport), None).recipe,

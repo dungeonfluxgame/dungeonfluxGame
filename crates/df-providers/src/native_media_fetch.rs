@@ -11,7 +11,9 @@ use crate::native_http::{
     classify_transport_error, exchange_host, hardened_client_builder, header_block_bytes,
     is_loopback_socket, read_bounded_body,
 };
-use crate::output_fetch::{MAXIMUM_LOCATOR_BYTES, strict_fal_locator};
+use crate::output_fetch::{
+    FAL_OUTPUT_BUCKET_HOST, MAXIMUM_LOCATOR_BYTES, fal_output_locator, strict_fal_locator,
+};
 use crate::{NativeHttpCause, NativeHttpLimits, ProviderName, inspect_dns_answers};
 
 /// The largest response header block a media fetcher accepts, in bytes.
@@ -36,7 +38,7 @@ impl std::fmt::Debug for FalCdnPin {
 /// Why a fal CDN pin was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FalCdnPinError {
-    /// The host is not a fal media host.
+    /// The host is neither a fal media host nor fal's output bucket host.
     InvalidHost,
     /// An address is not public, repeats, or the answer holds too many.
     InvalidAddresses,
@@ -45,7 +47,7 @@ pub enum FalCdnPinError {
 impl std::fmt::Display for FalCdnPinError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::InvalidHost => "the pin host is not a fal media host",
+            Self::InvalidHost => "the pin host is not a fal media or output bucket host",
             Self::InvalidAddresses => "the pin addresses are not distinct public addresses",
         })
     }
@@ -56,7 +58,7 @@ impl std::error::Error for FalCdnPinError {}
 impl FalCdnPin {
     /// Public, finite DNS observations are caller-supplied. No resolver fallback is enabled.
     pub fn new(host: &str, addresses: &[IpAddr]) -> Result<Self, FalCdnPinError> {
-        if !strict_fal_locator(&format!("https://{host}/pin")) {
+        if host != FAL_OUTPUT_BUCKET_HOST && !strict_fal_locator(&format!("https://{host}/pin")) {
             return Err(FalCdnPinError::InvalidHost);
         }
         let inspected =
@@ -238,7 +240,7 @@ impl NativeMediaFetch {
     }
 
     /// Whether this fetcher may read `locator`: a BFL delivery URL (or the fixture's own path)
-    /// for a BFL fetcher, a strict fal media locator otherwise.
+    /// for a BFL fetcher, a fal output locator otherwise.
     fn allows_locator(&self, locator: &str) -> bool {
         if self.bfl {
             strict_bfl_delivery(locator)
@@ -246,7 +248,7 @@ impl NativeMediaFetch {
                     .fixture
                     .is_some_and(|address| is_fixture_locator(address, locator))
         } else {
-            strict_fal_locator(locator)
+            fal_output_locator(locator)
         }
     }
 

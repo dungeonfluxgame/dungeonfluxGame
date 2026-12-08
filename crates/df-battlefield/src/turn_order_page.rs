@@ -1,0 +1,330 @@
+//! The turn-order tracker on the page (`turn_order` lays it out): a ladder on the right edge, the
+//! active combatant on top, large and lit, each row a portrait from the figures' art, the name,
+//! the initiative and the marks (next, reaction used, down, dead). Rows keep their element from
+//! read to read and glide to their new place; the one whose turn ended drops out of the top and
+//! fades back in at its new place. A turn change also sweeps a streak of its side's colour
+//! behind the banner, which names the new turn. Text is set as text, never as markup; the look
+//! is in `static/index.html`.
+use std::collections::BTreeMap;
+
+use wasm_bindgen::JsCast;
+use web_sys::{Document, HtmlElement};
+
+use crate::hud::{element, text_child};
+use crate::sprites::SpriteManifest;
+use crate::turn_order::{LadderRow, RowMark, ladder, shared_name};
+use crate::wire::{BattleView, CreatureSize, vfx_file_address};
+
+/// Paints the art of combatant `id` of `kind` and `size` into `portrait` (its `--art`, marked
+/// `data-silhouette` when the art only stands in for missing art); false when the manifest names
+/// none.
+pub(crate) fn paint_portrait(
+    portrait: &HtmlElement,
+    sprites: Option<&SpriteManifest>,
+    id: &str,
+    kind: &str,
+    size: CreatureSize,
+) -> bool {
+    let Some(art) = sprites.and_then(|sprites| sprites.art.get(sprites.art_for(id, kind, size)?))
+    else {
+        return false;
+    };
+    let address = vfx_file_address(&art.file);
+    let _ = portrait
+        .style()
+        .set_property("--art", &format!("url(\"{address}\")"));
+    let _ = portrait.toggle_attribute_with_force("data-silhouette", art.silhouette);
+    true
+}
+
+/// Restarts `class` on `element`: the class comes back after a layout read, which restarts its
+/// animation.
+pub(crate) fn restart_class(element: &HtmlElement, base: &str, class: &str) {
+    element.set_class_name(base);
+    let _ = element.offset_width();
+    element.set_class_name(&format!("{base} {class}"));
+}
+
+/// One row's element and what it showed last.
+struct RowElement {
+    root: HtmlElement,
+    portrait: HtmlElement,
+    name: HtmlElement,
+    note: HtmlElement,
+    initiative: HtmlElement,
+    mark: RowMark,
+}
+
+/// The ladder and the turn sweep.
+pub struct TurnOrderPanel {
+    document: Document,
+    root: HtmlElement,
+    round: HtmlElement,
+    list: HtmlElement,
+    divider: HtmlElement,
+    sweep: HtmlElement,
+    /// A row per first combatant id.
+    rows: BTreeMap<String, RowElement>,
+    sprites: Option<SpriteManifest>,
+    /// The active combatant and round last shown, for the sweep.
+    shown_turn: Option<(u32, String)>,
+}
+
+impl TurnOrderPanel {
+    pub fn new(document: &Document) -> Option<Self> {
+        let root = element(document, "div", "ladder")?;
+        let heading = element(document, "div", "ladder-heading")?;
+        text_child(document, &heading, "span", "ladder-title", "Turn order")?;
+        let round = text_child(document, &heading, "span", "ladder-round", "")?;
+        root.append_child(&heading).ok()?;
+        let list = element(document, "div", "ladder-list")?;
+        let divider = text_child(document, &list, "div", "ladder-divider", "")?;
+        root.append_child(&list).ok()?;
+        let sweep = element(document, "div", "turn-sweep")?;
+        document.body()?.append_child(&root).ok()?;
+        document.body()?.append_child(&sweep).ok()?;
+        Some(Self {
+            document: document.clone(),
+            root,
+            round,
+            list,
+            divider,
+            sweep,
+            rows: BTreeMap::new(),
+            sprites: None,
+            shown_turn: None,
+        })
+    }
+
+    /// The figures' art, for the portraits.
+    pub fn set_art(&mut self, sprites: SpriteManifest) {
+        self.sprites = Some(sprites);
+        self.rows.values().for_each(|row| row.root.remove());
+        self.rows.clear();
+    }
+
+    /// Hides the ladder (the opening plays), or shows it assembling row by row.
+    pub fn set_assembling(&self, hidden: bool) {
+        let class = if hidden {
+            "ladder hidden"
+        } else {
+            "ladder assembling"
+        };
+        self.root.set_class_name(class);
+    }
+
+    /// The screen point of combatant `id`'s row (its portrait's centre), in CSS pixels.
+    pub fn slot_point(&self, id: &str) -> Option<[f64; 2]> {
+        let row = self.rows.values().find(|row| {
+            row.root
+                .get_attribute("data-ids")
+                .is_some_and(|ids| ids.split(',').any(|one| one == id))
+        })?;
+        Some(page_centre(&row.portrait))
+    }
+
+    /// Shows `battle`'s turn order; a new turn sweeps a streak behind the banner unless `quiet`
+    /// (the opening announces the first turn itself).
+    pub fn show(&mut self, battle: &BattleView, quiet: bool) {
+        let running = battle.phase == "running" && battle.winner.is_none();
+        let _ = self
+            .root
+            .toggle_attribute_with_force("data-off", !running || battle.initiative.is_empty());
+        self.round.set_text_content(Some(&if battle.round > 0 {
+            format!("Round {}", battle.round)
+        } else {
+            String::new()
+        }));
+        let (rows, divider) = ladder(battle);
+        let keys: Vec<String> = rows.iter().map(|row| row.ids[0].clone()).collect();
+        self.rows.retain(|key, row| {
+            let kept = keys.contains(key);
+            if !kept {
+                row.root.remove();
+            }
+            kept
+        });
+        for (index, row) in rows.iter().enumerate() {
+            let Some(element) = self.row(&row.ids[0]) else {
+                continue;
+            };
+            fill_row(element, row, index, battle);
+        }
+        match divider {
+            Some(divider) => {
+                self.divider
+                    .set_text_content(Some(&format!("Round {}", divider.round)));
+                let _ = self
+                    .divider
+                    .style()
+                    .set_property("top", &format!("{:.2}vh", divider.top_vh));
+                let _ = self.divider.remove_attribute("hidden");
+            }
+            None => {
+                let _ = self.divider.set_attribute("hidden", "");
+            }
+        }
+        self.paint_portraits(battle);
+        self.sweep_turn(battle, quiet);
+    }
+
+    /// Sweeps a streak of the new active combatant's side behind the banner when the turn changed.
+    fn sweep_turn(&mut self, battle: &BattleView, quiet: bool) {
+        let turn = battle
+            .active
+            .as_ref()
+            .filter(|_| battle.phase == "running")
+            .map(|active| (battle.round, active.clone()));
+        if turn == self.shown_turn {
+            return;
+        }
+        let first_seen = self.shown_turn.is_none();
+        self.shown_turn = turn.clone();
+        let Some((_, active)) = turn else {
+            return;
+        };
+        if quiet || first_seen {
+            return;
+        }
+        let Some(combatant) = battle.combatants.iter().find(|one| one.id == active) else {
+            return;
+        };
+        restart_class(
+            &self.sweep,
+            &format!("turn-sweep {}", combatant.side.key()),
+            "go",
+        );
+    }
+
+    /// The row element of first combatant `key`, made when it has none yet.
+    fn row(&mut self, key: &str) -> Option<&mut RowElement> {
+        if !self.rows.contains_key(key) {
+            let document = &self.document;
+            let root = element(document, "div", "ladder-row")?;
+            let portrait = element(document, "div", "ladder-portrait")?;
+            root.append_child(&portrait).ok()?;
+            let text = element(document, "div", "ladder-text")?;
+            let name = text_child(document, &text, "div", "ladder-name", "")?;
+            let note = text_child(document, &text, "div", "ladder-note", "")?;
+            root.append_child(&text).ok()?;
+            let initiative = text_child(document, &root, "div", "ladder-initiative", "")?;
+            self.list.append_child(&root).ok()?;
+            self.rows.insert(
+                key.to_owned(),
+                RowElement {
+                    root,
+                    portrait,
+                    name,
+                    note,
+                    initiative,
+                    mark: RowMark::Later,
+                },
+            );
+        }
+        self.rows.get_mut(key)
+    }
+
+    /// Sets each row's portrait from the art, for rows that have none yet.
+    fn paint_portraits(&self, battle: &BattleView) {
+        for (key, row) in &self.rows {
+            if row.portrait.has_attribute("data-art") {
+                continue;
+            }
+            let Some(combatant) = battle.combatants.iter().find(|one| &one.id == key) else {
+                continue;
+            };
+            if paint_portrait(
+                &row.portrait,
+                self.sprites.as_ref(),
+                &combatant.id,
+                &combatant.kind,
+                combatant.size,
+            ) {
+                let _ = row.portrait.set_attribute("data-art", "");
+            }
+        }
+    }
+}
+
+/// Shows `row` (the `index`th of the ladder) in `element`.
+fn fill_row(element: &mut RowElement, row: &LadderRow, index: usize, battle: &BattleView) {
+    let mark = match row.mark {
+        RowMark::Active => "active",
+        RowMark::Next => "next",
+        RowMark::Later => "later",
+    };
+    let mut class = format!("ladder-row {} {mark}", row.side.key());
+    if row.dead {
+        class.push_str(" dead");
+    } else if row.down {
+        class.push_str(" down");
+    }
+    if row.reaction_used {
+        class.push_str(" reacted");
+    }
+    // The combatant whose turn just ended leaves the top and fades in at its new place rather
+    // than sliding through the whole ladder.
+    let rejoins = element.mark == RowMark::Active && row.mark != RowMark::Active;
+    if rejoins {
+        class.push_str(" rejoin");
+        element.root.set_class_name("ladder-row");
+        let _ = element.root.offset_width();
+    }
+    element.root.set_class_name(&class);
+    element.mark = row.mark;
+    let style = element.root.style();
+    let _ = style.set_property("top", &format!("{:.2}vh", row.top_vh));
+    let _ = style.set_property("height", &format!("{:.2}vh", row.height_vh));
+    let _ = style.set_property("--row-index", &index.to_string());
+    let _ = element.root.set_attribute("data-ids", &row.ids.join(","));
+    let name = if row.ids.len() > 1 {
+        format!("{} \u{00d7}{}", shared_name(&row.name), row.ids.len())
+    } else {
+        row.name.clone()
+    };
+    element.name.set_text_content(Some(&name));
+    let waiting = battle
+        .waiting_on
+        .as_ref()
+        .is_some_and(|id| row.ids.contains(id));
+    // The row names the hero above its note: a phone's player reads "Your move" under it.
+    let note = match row.mark {
+        _ if row.dead => "Dead",
+        _ if row.down => "Down",
+        RowMark::Active if waiting => "Your move",
+        RowMark::Active => "Acting now",
+        RowMark::Next => "Next",
+        RowMark::Later => "",
+    };
+    element.note.set_text_content(Some(note));
+    if waiting {
+        add_class(&element.root, "waiting");
+    }
+    element.initiative.set_text_content(Some(
+        &row.initiative
+            .map_or_else(String::new, |total| total.to_string()),
+    ));
+}
+
+/// Adds `class` to `element`'s classes.
+pub(crate) fn add_class(element: &HtmlElement, class: &str) {
+    element.set_class_name(&format!("{} {class}", element.class_name()));
+}
+
+/// The centre of `element` on the page, in CSS pixels, from its layout offsets (transforms not
+/// counted).
+pub(crate) fn page_centre(element: &HtmlElement) -> [f64; 2] {
+    let (mut left, mut top) = (0.0, 0.0);
+    let mut at: Option<HtmlElement> = Some(element.clone());
+    while let Some(here) = at {
+        left += f64::from(here.offset_left());
+        top += f64::from(here.offset_top());
+        at = here
+            .offset_parent()
+            .and_then(|parent| parent.dyn_into().ok());
+    }
+    [
+        left + f64::from(element.offset_width()) / 2.0,
+        top + f64::from(element.offset_height()) / 2.0,
+    ]
+}

@@ -3,19 +3,25 @@
 //! owner thread, so they run on tokio's blocking pool; every call that changes the battle goes
 //! through the timeline, one at a time, so each is recorded or checked against the recording. The
 //! paced loop is a task that ends when the arena is dropped.
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use df_battle_dice::JoltTumbler;
 use df_battle_hand::wire::{HandError, HandView};
 use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot};
+use df_battlefield::dice_roll::RollView;
 use df_battlefield::timeline::{SeekTarget, TimelineView};
-use df_battlefield::wire::DataFailureView;
+use df_battlefield::wire::{BattleView, DataFailureView, MusicView};
 
+use crate::dice::{DiceThrows, maxima as dice_maxima};
 use crate::feed::SliceFailures;
 use crate::hand::view::{HandContext, hand_view};
 use crate::hand::{HandInput, HandState, OfferClock};
+use crate::intro::{HoldEnd, OpeningClock, opening_of};
 use crate::replay::{Advance, Recording, ReplayError, ReplaySource, Timeline, log_loaded};
+use crate::tempo::{BattleMusic, compose, read_table};
 
 fn record(line: String) {
     df_observe::record_audit_line("BATTLE", line);
@@ -68,6 +74,15 @@ pub struct Arena {
     slice_failures: Mutex<SliceFailures>,
     /// When each phone offer was first seen.
     hand_offers: OfferClock,
+    /// The battle's music, when the assets have a music table.
+    music: Mutex<Option<BattleMusic>>,
+    /// The music's clock: its milliseconds count from here.
+    music_clock: Instant,
+    /// The battle's opening and its hold on the paced ticks (`crate::intro`); shared with the
+    /// work run under the timeline's lock, so a restart holds its opening before a tick can play.
+    opening: Arc<Mutex<OpeningClock>>,
+    /// The rolls' thrown dice (`crate::dice`).
+    dice: Arc<DiceThrows>,
 }
 
 /// What a phone's request did, and the battle after it.
@@ -117,13 +132,23 @@ impl Arena {
         paused: bool,
         timeline: impl FnOnce(&BattleRuntime) -> Result<Timeline, ReplayError> + Send + 'static,
     ) -> Result<Arc<Self>, ArenaError> {
-        let (runtime, timeline) = tokio::task::spawn_blocking(move || {
+        let scene = config.scene_id.clone();
+        let (runtime, timeline, music_table) = tokio::task::spawn_blocking(move || {
+            let music_table = read_table(&config.assets_root);
             let runtime = BattleRuntime::new(config).map_err(ArenaError::Runtime)?;
             let timeline = timeline(&runtime)?;
-            Ok::<_, ArenaError>((runtime, timeline))
+            Ok::<_, ArenaError>((runtime, timeline, music_table))
         })
         .await
         .map_err(|_| ArenaError::Interrupted)??;
+        let music =
+            music_table.and_then(|table| BattleMusic::new(&source.level, &scene, table, 0).ok());
+        if let (Some(composer), Some((profile, prompt, length_ms))) = (
+            compose::installed(),
+            music.as_ref().and_then(BattleMusic::compose_wish),
+        ) {
+            composer.request(&source.level, &profile, &prompt, length_ms);
+        }
         let arena = Arc::new(Self {
             level: source.level.clone(),
             runtime: Arc::new(runtime),
@@ -134,7 +159,12 @@ impl Arena {
             last_tick_error: Mutex::new(None),
             slice_failures: Mutex::new(SliceFailures::default()),
             hand_offers: OfferClock::default(),
+            music: Mutex::new(music),
+            music_clock: Instant::now(),
+            opening: Arc::new(Mutex::new(OpeningClock::default())),
+            dice: Arc::new(DiceThrows::new(Arc::new(JoltTumbler::new()))),
         });
+        arena.show_opening().await;
         tokio::spawn(paced_ticks(Arc::downgrade(&arena), tick));
         Ok(arena)
     }
@@ -174,21 +204,29 @@ impl Arena {
 
     /// Plays one whole turn now: live, recorded; while reviewing, to the next recorded turn.
     pub async fn step(&self) -> Result<(), ArenaError> {
+        self.end_opening(HoldEnd::Step);
         self.with_timeline(|runtime, timeline| timeline.step_turn(runtime))
             .await
     }
 
     /// Starts the battle again from its seed, in a new recording; heroes played by phones stay
-    /// theirs (written with the first tick).
+    /// theirs. The claims are written before the recording begins, so its step 0 holds them and
+    /// no tick plays; the new opening holds before the timeline is let go, so nothing acts before
+    /// it, and the first offer comes with the first paced tick after it.
     pub async fn reset(&self) -> Result<(), ArenaError> {
-        let source = self.source.clone();
+        let (source, level, opening) = (
+            self.source.clone(),
+            self.level.clone(),
+            Arc::clone(&self.opening),
+        );
         self.with_timeline(move |runtime, timeline| {
             let claims = HandState::read(runtime)?.claims();
             runtime.reset()?;
-            *timeline = Timeline::begin(runtime, source)?;
             if let Some(claims) = claims {
-                timeline.play_input(runtime, vec![claims])?;
+                runtime.set_resource(&claims.resource, claims.value)?;
             }
+            *timeline = Timeline::begin(runtime, source)?;
+            show_opening_of(&opening, &level, runtime);
             Ok(())
         })
         .await?;
@@ -201,9 +239,20 @@ impl Arena {
 
     /// Moves the battle to `target` of its recording; a divergence found on the way pauses it.
     pub async fn seek(&self, target: SeekTarget) -> Result<TimelineView, ArenaError> {
+        let (level, opening) = (self.level.clone(), Arc::clone(&self.opening));
         let diverged = self
             .with_timeline(move |runtime, timeline| {
                 timeline.seek(runtime, target)?;
+                // Back at its start the battle shows its opening again, held before a tick can
+                // play; anywhere else it has none.
+                if timeline.position() == 0 {
+                    show_opening_of(&opening, &level, runtime);
+                } else {
+                    opening
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .end(&level, HoldEnd::Seek, Instant::now());
+                }
                 Ok(timeline.diverged())
             })
             .await?;
@@ -237,16 +286,20 @@ impl Arena {
     }
 
     /// Plays a phone's `input` for `hero` (none: only reads), then the battle as that phone sees
-    /// it, for `hero` when one is named.
+    /// it, for `hero` when one is named. While the battle holds its opening every input is turned
+    /// down (`HandError::Opening`): a claim or a choice would play a tick under the opening, and no
+    /// offer is shown or timed until it ends.
     pub async fn hand(
         &self,
         hero: Option<String>,
         input: Option<HandInput>,
     ) -> Result<HandAnswer, ArenaError> {
         let level = self.level.clone();
+        let opening = self.holds_opening();
         let (outcome, view, state) = self
             .with_timeline(move |runtime, timeline| {
                 let outcome = match (hero.as_deref(), input) {
+                    (Some(_), Some(_)) if opening => Err(HandError::Opening),
                     (Some(hero), Some(input)) => crate::hand::play(runtime, timeline, hero, input)?,
                     _ => Ok(()),
                 };
@@ -256,13 +309,114 @@ impl Arena {
                     level: &level,
                     hero: hero.as_deref(),
                     reviewing: !timeline.is_live(),
+                    opening,
                 };
                 let view = hand_view(&snapshot, &state, &context);
                 Ok((outcome, view, state))
             })
             .await?;
-        self.hand_offers.note(&self.level, &state);
+        if !opening {
+            self.hand_offers.note(&self.level, &state);
+        }
         Ok(HandAnswer { outcome, view })
+    }
+
+    /// The music after hearing `snapshot` of this battle; `None` without a music table.
+    pub fn music(&self, snapshot: &BattleSnapshot) -> Option<MusicView> {
+        let now_ms = u64::try_from(self.music_clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let composed = compose::installed()
+            .map(|composer| composer.composed())
+            .unwrap_or_default();
+        let mut music = self
+            .music
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let music = music.as_mut()?;
+        music.observe(snapshot, now_ms, &composed);
+        Some(music.view(now_ms))
+    }
+
+    /// Shows the opening the battle is at now (none when it is not at its start), holding its
+    /// paced ticks for it; a battle that cannot be read shows none.
+    async fn show_opening(&self) {
+        let (runtime, level, opening) = (
+            Arc::clone(&self.runtime),
+            self.level.clone(),
+            Arc::clone(&self.opening),
+        );
+        // Work that stopped before showing shows no opening, as a battle that cannot be read.
+        let _shown =
+            tokio::task::spawn_blocking(move || show_opening_of(&opening, &level, &runtime)).await;
+    }
+
+    /// Ends the opening's hold for `reason`.
+    fn end_opening(&self, reason: HoldEnd) {
+        self.opening_clock()
+            .end(&self.level, reason, Instant::now());
+    }
+
+    /// Whether the paced ticks wait for the opening now.
+    pub fn holds_opening(&self) -> bool {
+        self.opening_clock().holds(&self.level, Instant::now())
+    }
+
+    /// The opening the battle holds for now, for the page; its throw lasts as long as the
+    /// initiative dice moments among `rolls` (`crate::dice`), when there are any.
+    pub fn opening(
+        &self,
+        rolls: &[df_battlefield::dice_roll::RollView],
+    ) -> Option<df_battlefield::intro::OpeningView> {
+        let throw_ms: u32 = rolls
+            .iter()
+            .filter(|roll| roll.kind == df_battlefield::dice_roll::RollKind::Initiative)
+            .map(|roll| roll.moment_ms)
+            .sum();
+        let mut clock = self.opening_clock();
+        clock.measure_throw(&self.level, throw_ms);
+        clock.view(&self.level, Instant::now())
+    }
+
+    /// A page's report of `part` of opening `number` (`crate::intro::take_page_reports`).
+    pub fn opening_report(&self, number: u64, part: &str) {
+        self.opening_clock()
+            .page_report(&self.level, number, part, Instant::now());
+    }
+
+    /// The newest rolls of `snapshot`'s feed with their dice thrown, named as `view` names its
+    /// combatants (`crate::dice`); none when the throws' task stopped.
+    pub async fn dice_rolls(&self, snapshot: &BattleSnapshot, view: &BattleView) -> Vec<RollView> {
+        let feed = snapshot.feed.clone();
+        let names: BTreeMap<String, String> = view
+            .combatants
+            .iter()
+            .map(|combatant| (combatant.id.clone(), combatant.name.clone()))
+            .collect();
+        let maxima = dice_maxima(&view.combatants);
+        let dice = Arc::clone(&self.dice);
+        tokio::task::spawn_blocking(move || {
+            let name_of = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+            let maximum_of = |id: &str| maxima.get(id).copied();
+            dice.rolls(&feed, &name_of, &maximum_of)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            record(format!("BATTLE dice task_stopped level={}", self.level));
+            Vec::new()
+        })
+    }
+
+    /// The hero waiting for its phone's move, when one is; a hand that cannot be read names none.
+    pub async fn waiting_on(&self) -> Option<String> {
+        let runtime = Arc::clone(&self.runtime);
+        let read = tokio::task::spawn_blocking(move || HandState::read(&runtime)).await;
+        let state = read.ok()?.ok()?;
+        state.waiting().map(|waiting| waiting.id.to_owned())
+    }
+
+    fn opening_clock(&self) -> std::sync::MutexGuard<'_, OpeningClock> {
+        self.opening
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Milliseconds the hero waited from offer `stamp` to now, when the offer was seen.
@@ -287,10 +441,21 @@ impl Arena {
         .map_err(ArenaError::from)
     }
 
-    /// One paced tick; a divergence pauses the battle where it was found.
+    /// One paced tick; a divergence pauses the battle where it was found. An opening shown while
+    /// the tick waited for the timeline (a restart) holds it: it plays nothing.
     async fn advance(&self) {
+        let (level, opening) = (self.level.clone(), Arc::clone(&self.opening));
         let outcome = self
-            .with_timeline(|runtime, timeline| timeline.advance(runtime))
+            .with_timeline(move |runtime, timeline| {
+                let held = opening
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .holds(&level, Instant::now());
+                if held {
+                    return Ok(Advance::default());
+                }
+                timeline.advance(runtime)
+            })
             .await;
         let outcome = match outcome {
             Ok(Advance { diverged: true, .. }) => {
@@ -311,6 +476,15 @@ impl Arena {
         // then.
         if let Ok(Ok(state)) = read {
             self.hand_offers.note(&self.level, &state);
+        }
+        // The music hears every tick, whether or not a page is watching.
+        let has_music = self
+            .music
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
+        if has_music && let Ok(snapshot) = self.snapshot().await {
+            self.music(&snapshot);
         }
     }
 
@@ -335,6 +509,19 @@ impl Arena {
     }
 }
 
+/// Shows the opening `runtime`'s battle is at now on `clock` (none when it is not at its start or
+/// cannot be read), holding the paced ticks for it.
+fn show_opening_of(clock: &Mutex<OpeningClock>, level: &str, runtime: &BattleRuntime) {
+    let opening = runtime
+        .snapshot()
+        .ok()
+        .and_then(|snapshot| opening_of(&snapshot));
+    clock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .show(level, opening, Instant::now());
+}
+
 /// One tick every `tick` while the arena lives and is not paused.
 async fn paced_ticks(arena: Weak<Arena>, tick: Duration) {
     let mut pace = tokio::time::interval(tick);
@@ -344,7 +531,7 @@ async fn paced_ticks(arena: Weak<Arena>, tick: Duration) {
         let Some(arena) = arena.upgrade() else {
             return;
         };
-        if arena.paused() {
+        if arena.paused() || arena.holds_opening() {
             continue;
         }
         arena.advance().await;

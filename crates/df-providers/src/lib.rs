@@ -109,7 +109,8 @@ pub use fal_media::{
     FalReferenceFrame, FalSoundBasis, FalSoundJob, FalSoundProfile, FalSoundRequest,
     FalSoundSemantics, FalVideoBasis, FalVideoCompletionEvent, FalVideoJob, FalVideoProfile,
     FalVideoRequest, FalVideoSemantics, KLING_O1_IMAGE_TO_VIDEO, NativeFalMediaProvider,
-    PreparedFalMediaResponse,
+    PreparedFalMediaResponse, SEEDANCE_2_FAST_IMAGE_TO_VIDEO, SEEDANCE_2_FAST_REFERENCE_TO_VIDEO,
+    SEEDANCE_2_IMAGE_TO_VIDEO, SEEDANCE_2_REFERENCE_TO_VIDEO,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use media_container::{

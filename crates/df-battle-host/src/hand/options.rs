@@ -10,11 +10,15 @@ use crate::feed::title_words;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Placement {
     /// A move: a square on the map. `drag` is the variant dragging the hero's grapples.
+    /// `climb_ft` adds up the rules' `climb_ft` of its path's steps; `fall_ft` is the fall that
+    /// ends it, when one does.
     Move {
         col: u16,
         row: u16,
         cost_ft: u32,
         drag: bool,
+        climb_ft: u32,
+        fall_ft: Option<u32>,
     },
     /// A button in a group.
     Listed {
@@ -68,6 +72,16 @@ pub fn place(option: &Value, name_of: &dyn Fn(&str) -> String) -> Placement {
                 .and_then(|cost| u32::try_from(cost).ok())
                 .unwrap_or(0),
             drag: option.get("drag").is_some(),
+            climb_ft: option
+                .get("path")
+                .and_then(Value::as_array)
+                .map_or(0, |path| {
+                    path.iter()
+                        .filter_map(|step| number(step, "climb_ft"))
+                        .filter_map(|feet| u32::try_from(feet).ok())
+                        .sum()
+                }),
+            fall_ft: number(option, "fall_ft").and_then(|feet| u32::try_from(feet).ok()),
         },
         "attack" => attack(option, name_of),
         "opportunity" | "readied" => listed(

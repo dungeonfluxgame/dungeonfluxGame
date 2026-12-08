@@ -4,6 +4,8 @@
 //! that is on), and its distance stays within its range.
 use countersplat_render::camera::{self, Mat4};
 
+use crate::feel::Feel;
+
 /// Vertical field of view, in radians.
 const FIELD_OF_VIEW: f32 = 0.9;
 const NEAR_M: f32 = 0.05;
@@ -49,6 +51,59 @@ impl CameraFrame {
     pub fn view_projection(&self) -> Mat4 {
         camera::mul(&self.projection, &self.view)
     }
+
+    /// This frame moved by the camera's `feel`: dollied along its view, shifted across it and
+    /// over the floor, rolled about it and its field of view widened.
+    pub fn felt(&self, feel: &Feel) -> Self {
+        if *feel == Feel::STILL {
+            return *self;
+        }
+        let back: [f32; 3] = std::array::from_fn(|axis| self.eye[axis] - self.target[axis]);
+        let distance = length(back).max(1e-3);
+        let forward = back.map(|value| -value / distance);
+        let right = normalized(cross(forward, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0]);
+        let up = cross(right, forward);
+        let shift: [f32; 3] = std::array::from_fn(|axis| {
+            (right[axis] * feel.shift[0] + up[axis] * feel.shift[1]) * distance
+        });
+        let nudge = [feel.nudge[0] * distance, 0.0, feel.nudge[1] * distance];
+        let target: [f32; 3] =
+            std::array::from_fn(|axis| self.target[axis] + shift[axis] + nudge[axis]);
+        let eye: [f32; 3] =
+            std::array::from_fn(|axis| target[axis] + back[axis] * feel.distance_scale);
+        let (sin, cos) = feel.roll.sin_cos();
+        let rolled: [f32; 3] = std::array::from_fn(|axis| up[axis] * cos + right[axis] * sin);
+        let aspect = self.width.max(1) as f32 / self.height.max(1) as f32;
+        Self {
+            eye,
+            target,
+            view: camera::look_at(eye, target, rolled),
+            projection: camera::perspective(
+                FIELD_OF_VIEW * feel.view_scale,
+                aspect,
+                self.near,
+                self.far,
+            ),
+            ..*self
+        }
+    }
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn length(v: [f32; 3]) -> f32 {
+    v.iter().map(|value| value * value).sum::<f32>().sqrt()
+}
+
+fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
+    let length = length(v);
+    (length > 1e-5).then(|| v.map(|value| value / length))
 }
 
 /// A camera orbiting a point on the floor.

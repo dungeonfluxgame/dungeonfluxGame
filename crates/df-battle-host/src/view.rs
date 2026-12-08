@@ -151,12 +151,21 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         tick_ms: context.tick_ms,
         scene: context.scene,
         data_failures: context.data_failures,
+        // The arena's music director fills it in (`Arena::music`).
+        music: None,
+        // The arena fills in the opening and the hero waiting for its phone (`crate::intro`).
+        opening: None,
+        turn_order: crate::intro::turn_order(snapshot),
+        waiting_on: None,
+        // The arena throws the rolls' dice (`Arena::dice_rolls`).
+        dice_rolls: Vec::new(),
     }
 }
 
 /// Square (`col`, `row`) of `snapshot`'s battle on `floor`, seen from its active combatant: the
 /// terrain cover a Medium creature there has from it, eye to eye, and the grid distance from its
-/// space (5 ft a square, diagonals included, as the rules count it in `rules/grid.lua`).
+/// space as the rules count it in `rules/grid.lua`: 5 ft a square, diagonals included, or the
+/// floor height difference from its corner square rounded to the nearest 5 ft when that is more.
 pub fn inspect_view(
     snapshot: &BattleSnapshot,
     floor: &FloorGrid,
@@ -180,7 +189,16 @@ pub fn inspect_view(
             let end = start.saturating_add(width.saturating_sub(1));
             start.saturating_sub(at).max(at.saturating_sub(end))
         };
-        let distance_ft = u32::from(gap(from.col, col).max(gap(from.row, row))) * 5;
+        let flat_ft = u32::from(gap(from.col, col).max(gap(from.row, row))) * 5;
+        let vertical_ft = floor
+            .floor_height(from.col, from.row)
+            .zip(floor.floor_height(col, row))
+            .map_or(0, |(start, end)| {
+                // Feet in a metre, as `rules/grid.lua` counts them; a floor difference is a few
+                // metres.
+                ((start - end).abs() / 0.3048 / 5.0).round() as u32 * 5
+            });
+        let distance_ft = flat_ft.max(vertical_ft);
         let cover = open.then(|| {
             let eye = |size: CreatureSize| height_m(size) * EYE_SHARE;
             cover_view(floor.cover3d(

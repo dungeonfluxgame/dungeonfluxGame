@@ -421,6 +421,25 @@ pub(crate) fn is_bounded_image_size(width: u32, height: u32) -> bool {
         && u64::from(width) * u64::from(height) <= MAXIMUM_IMAGE_PIXELS
 }
 
+/// fal's documented output bucket: model outputs may be served from
+/// `https://storage.googleapis.com/falserverless/<path>` (the Seedance 2 docs' example output,
+/// read 2026-12-08). Only this bucket on this host is accepted, nothing else on Google Storage.
+const FAL_OUTPUT_BUCKET: &str = "https://storage.googleapis.com/falserverless/";
+/// The host [`FAL_OUTPUT_BUCKET`] is on, which a fal CDN pin may name.
+pub(crate) const FAL_OUTPUT_BUCKET_HOST: &str = "storage.googleapis.com";
+
+/// A fal output locator: a strict fal media locator, or a file in fal's output bucket whose path
+/// passes the same checks.
+pub(crate) fn fal_output_locator(url: &str) -> bool {
+    if strict_fal_locator(url) {
+        return true;
+    }
+    // The bucket's path is checked exactly as a fal media path is: the same rules on the same
+    // text, under a fal media host.
+    url.strip_prefix(FAL_OUTPUT_BUCKET)
+        .is_some_and(|path| strict_fal_locator(&format!("https://fal.media/falserverless/{path}")))
+}
+
 pub(crate) fn strict_fal_locator(url: &str) -> bool {
     let Some(authority_and_path) = url.strip_prefix("https://") else {
         return false;

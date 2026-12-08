@@ -1,6 +1,7 @@
 //! The rules grid and the combatant tokens, drawn over the splats: thin lines around each open
-//! square at its own floor height, the height marks (dark ticks across the walls between squares,
-//! amber climb edges and red drop edges, shown or hidden together), and the combatants' figures
+//! square on its own floor surface (draped over slopes and rubble), the height marks (dark ticks
+//! across the walls between squares, amber climb edges and red drop edges, shown or hidden
+//! together), and the combatants' figures
 //! (`figures`). They are depth tested against the splats' depth (alpha-clipped, without the
 //! cutaway's splats), so a wall in front hides them; each grid vertex is drawn `TOWARD_EYE_M`
 //! nearer the camera so the floor's own splats never do, and each figure vertex
@@ -16,10 +17,10 @@ use crate::camera::CameraFrame;
 use crate::effects::{strip, vertex};
 use crate::figures::Vertex;
 use crate::motion_blur::VELOCITY_FORMAT;
-use crate::wire::GridView;
+use crate::wire::{DRAPE_POINTS, GridView};
 
 /// Lines sit this far above the floor, in metres.
-const GRID_LIFT_M: f32 = 0.03;
+const GRID_LIFT_M: f32 = 0.15;
 /// How far towards the camera each grid vertex is drawn, in metres: more than the floor scan's
 /// thickness, less than anything that should stand in front of the grid.
 const TOWARD_EYE_M: f32 = 0.25;
@@ -274,14 +275,28 @@ impl Overlay {
         self.marks_shown = shown;
     }
 
-    /// Replaces the grid lines and height marks with `grid`'s.
+    /// Replaces the grid lines and height marks with `grid`'s. Each square's outline follows
+    /// its floor surface (`GridView::surface_m`) through its drape points, so the grid lies on
+    /// slopes and rubble; a climb or drop edge follows the higher square's side.
     pub fn set_grid(&mut self, device: &wgpu::Device, grid: &GridView) {
-        let corner = |col: u16, row: u16, floor: f32| {
+        let last = DRAPE_POINTS - 1;
+        // Drape point (`x`, `z`) of square (`col`, `row`), lifted off its surface.
+        let point = |col: u16, row: u16, x: u16, z: u16, surface: f32| {
             [
-                grid.origin_m[0] + f32::from(col) * grid.square_m,
-                floor + GRID_LIFT_M,
-                grid.origin_m[2] + f32::from(row) * grid.square_m,
+                grid.origin_m[0]
+                    + (f32::from(col) + f32::from(x) / f32::from(last)) * grid.square_m,
+                surface + GRID_LIFT_M,
+                grid.origin_m[2]
+                    + (f32::from(row) + f32::from(z) / f32::from(last)) * grid.square_m,
             ]
+        };
+        // The drape points along each side of a square, corner to corner: north, east, south,
+        // west, as (x, z).
+        let side = |side: usize, step: u16| match side {
+            0 => (step, 0),
+            1 => (last, step),
+            2 => (last - step, last),
+            _ => (0, last - step),
         };
         let mut lines: Vec<Vertex> = Vec::new();
         let mut marks: Vec<Vertex> = Vec::new();
@@ -290,19 +305,21 @@ impl Overlay {
                 let Some(floor) = grid.height_m(col, row) else {
                     continue;
                 };
-                // Each open square outlines itself at its own height.
-                let square = [
-                    corner(col, row, floor),
-                    corner(col + 1, row, floor),
-                    corner(col + 1, row + 1, floor),
-                    corner(col, row + 1, floor),
-                ];
-                for side in 0..4 {
-                    lines.push(vertex(square[side], GRID_COLOUR));
-                    lines.push(vertex(square[(side + 1) % 4], GRID_COLOUR));
+                let along = |which: usize, step: u16| {
+                    let (x, z) = side(which, step);
+                    let surface = grid.surface_m(col, row, x, z).unwrap_or(floor);
+                    point(col, row, x, z, surface)
+                };
+                // Each open square outlines itself on its own surface.
+                for which in 0..4 {
+                    for step in 0..last {
+                        lines.push(vertex(along(which, step), GRID_COLOUR));
+                        lines.push(vertex(along(which, step + 1), GRID_COLOUR));
+                    }
                 }
-                // The edge toward the east and south neighbours, marked on the higher floor.
-                for (next, edge) in [((col + 1, row), (1, 2)), ((col, row + 1), (2, 3))] {
+                // The edge toward the east and south neighbours, marked along the higher floor's
+                // side of it.
+                for (next, mine, theirs) in [((col + 1, row), 1, 3), ((col, row + 1), 2, 0)] {
                     let Some(there) = grid.height_m(next.0, next.1) else {
                         continue;
                     };
@@ -315,11 +332,20 @@ impl Overlay {
                     } else {
                         DROP_COLOUR
                     };
-                    let mut from = square[edge.0];
-                    let mut to = square[edge.1];
-                    from[1] = floor.max(there) + GRID_LIFT_M;
-                    to[1] = from[1];
-                    strip(&mut marks, from, to, EDGE_WIDTH_M, colour);
+                    for step in 0..last {
+                        let (from, to) = if there > floor {
+                            // The neighbour's side runs the other way round its square.
+                            let neighbour = |step: u16| {
+                                let (x, z) = side(theirs, last - step);
+                                let surface = grid.surface_m(next.0, next.1, x, z).unwrap_or(there);
+                                point(next.0, next.1, x, z, surface)
+                            };
+                            (neighbour(step), neighbour(step + 1))
+                        } else {
+                            (along(mine, step), along(mine, step + 1))
+                        };
+                        strip(&mut marks, from, to, EDGE_WIDTH_M, colour);
+                    }
                 }
             }
         }

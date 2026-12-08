@@ -1,6 +1,7 @@
 //! The hand routes over the real `scripts/hand.lua` and a small turn loop: a claimed hero waits
 //! with its options in words, plays one by its id, refuses a stale or unknown id, holds the paced
 //! battle while it waits, and a replay of the hand-played battle re-simulates without divergence.
+//! While the battle holds its opening a phone sees the turn order and every input waits.
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +10,9 @@ use axum::http::HeaderMap;
 use df_battle_hand::wire::{
     ActRequest, HandError, HandPhase, HandReply, HandView, HeroRequest, OptionGroupKind, OptionId,
 };
+use df_battlefield::intro::{INTRO_END_PART, INTRO_RECIPE};
 use df_battlefield::timeline::TimelineView;
+use df_battlefield::wire::{VfxLogEntry, VfxLogReport, VfxPhase};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -20,8 +23,8 @@ use crate::routes::{BattleHost, BattleSettings};
 use crate::routes_tests::request;
 use crate::serve::dev_server_router;
 
-const LEVEL: &str = "aaaaaaaa";
-const HAND: &str = include_str!("../../../assets/battle/scripts/hand.lua");
+pub(crate) const LEVEL: &str = "aaaaaaaa";
+pub(crate) const HAND: &str = include_str!("../../../assets/battle/scripts/hand.lua");
 const ENCOUNTER: &str = "return {}";
 /// A hero and a goblin. The hero is offered a step east, a sword cut, a surrender that ends the
 /// battle and the end of its turn; the goblin only ends its turn. A choice comes from
@@ -103,12 +106,21 @@ async fn serve_seated(
     tick: Duration,
     seats: Arc<dyn HeroSeats>,
 ) -> (std::net::SocketAddr, [tempfile::TempDir; 3]) {
+    serve_scripted(tick, seats, TURNS).await
+}
+
+/// A host whose battle runs the turn script `turns`.
+pub(crate) async fn serve_scripted(
+    tick: Duration,
+    seats: Arc<dyn HeroSeats>,
+    turns: &str,
+) -> (std::net::SocketAddr, [tempfile::TempDir; 3]) {
     let levels = catalog_directory();
     let package = tempfile::tempdir().expect("temporary folder");
     write(package.path(), "hand.html", "<!doctype html>hand");
     let assets = tempfile::tempdir().expect("temporary folder");
     write(assets.path(), "scripts/encounter.lua", ENCOUNTER);
-    write(assets.path(), "scripts/turns.lua", TURNS);
+    write(assets.path(), "scripts/turns.lua", turns);
     write(assets.path(), "scripts/hand.lua", HAND);
     let catalog = LevelCatalog::load(levels.path()).expect("a catalog");
     let settings = BattleSettings {
@@ -132,9 +144,13 @@ async fn serve_seated(
 }
 
 /// No paced ticks during a test: only the phone's requests move the battle.
-const STILL: Duration = Duration::from_secs(3600);
+pub(crate) const STILL: Duration = Duration::from_secs(3600);
 
-async fn post_json(address: std::net::SocketAddr, path: &str, body: &str) -> (u16, Vec<u8>) {
+pub(crate) async fn post_json(
+    address: std::net::SocketAddr,
+    path: &str,
+    body: &str,
+) -> (u16, Vec<u8>) {
     let mut stream = TcpStream::connect(address).await.expect("connected");
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
@@ -154,13 +170,13 @@ async fn post_json(address: std::net::SocketAddr, path: &str, body: &str) -> (u1
     (status, response[split + 4..].to_vec())
 }
 
-async fn view(address: std::net::SocketAddr) -> HandView {
+pub(crate) async fn view(address: std::net::SocketAddr) -> HandView {
     let (status, _, body) = request(address, "GET", "/battle/hand/aaaaaaaa?hero=hero").await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     serde_json::from_slice(&body).expect("a hand view")
 }
 
-async fn claim(address: std::net::SocketAddr) -> HandView {
+pub(crate) async fn claim(address: std::net::SocketAddr) -> HandView {
     let body = serde_json::to_string(&HeroRequest {
         hero: "hero".to_owned(),
     })
@@ -173,7 +189,7 @@ async fn claim(address: std::net::SocketAddr) -> HandView {
     }
 }
 
-async fn act(address: std::net::SocketAddr, option: OptionId) -> (u16, HandReply) {
+pub(crate) async fn act(address: std::net::SocketAddr, option: OptionId) -> (u16, HandReply) {
     let body = serde_json::to_string(&ActRequest {
         hero: "hero".to_owned(),
         option,
@@ -184,7 +200,7 @@ async fn act(address: std::net::SocketAddr, option: OptionId) -> (u16, HandReply
 }
 
 /// The id of the offered option labelled `label` in `group`.
-fn option(view: &HandView, group: OptionGroupKind, label: &str) -> OptionId {
+pub(crate) fn option(view: &HandView, group: OptionGroupKind, label: &str) -> OptionId {
     let offer = view
         .sheet
         .as_ref()
@@ -423,4 +439,127 @@ async fn after_the_battle_ends_choices_are_refused_and_the_hero_can_be_released(
     let ended = view(address).await;
     assert_eq!(ended.phase, HandPhase::Ended);
     assert!(!ended.sheet.expect("the hero's sheet").controlled);
+}
+
+/// `TURNS` with the start events a real battle has: the battle begins and both roll initiative,
+/// so the host holds its opening.
+fn turns_with_opening() -> String {
+    let started = r#"ecs.set_resource("battle.state", { phase = "running" })
+end"#;
+    let turn = r#"index = 1, active = "hero" })"#;
+    assert!(TURNS.contains(started) && TURNS.contains(turn));
+    TURNS
+        .replacen(
+            turn,
+            r#"index = 1, active = "hero",
+            initiative = { hero = { total = 17 }, goblin = { total = 8 } } })"#,
+            1,
+        )
+        .replacen(
+            started,
+            r#"ecs.set_resource("battle.state", { phase = "running" })
+    host.event("battle_start", { heroes = 1, foes = 1 })
+    host.event("initiative", { who = "hero", faces = { 15 }, kept = 15, bonus = 2, total = 17 })
+    host.event("initiative", { who = "goblin", faces = { 6 }, kept = 6, bonus = 2, total = 8 })
+end"#,
+            1,
+        )
+}
+
+#[tokio::test]
+async fn while_the_opening_plays_a_phone_sees_the_turn_order_and_waits() {
+    let (address, _folders) =
+        serve_scripted(STILL, Arc::new(OpenSeats), &turns_with_opening()).await;
+    let opening = view(address).await;
+    assert!(opening.opening);
+    let order: Vec<(&str, Option<i64>)> = opening
+        .turn_order
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry.initiative))
+        .collect();
+    assert_eq!(order, [("hero", Some(17)), ("goblin", Some(8))]);
+    assert_eq!(opening.sheet.and_then(|sheet| sheet.offer), None);
+
+    let body = serde_json::to_string(&HeroRequest {
+        hero: "hero".to_owned(),
+    })
+    .expect("json");
+    let (status, reply) = post_json(address, "/battle/hand/aaaaaaaa/claim", &body).await;
+    assert_eq!(status, 409, "{}", String::from_utf8_lossy(&reply));
+    let reply: HandReply = serde_json::from_slice(&reply).expect("a reply");
+    assert!(
+        matches!(
+            reply,
+            HandReply::Rejected {
+                error: HandError::Opening,
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+
+    // The page plays the opening to its end: the hold lets go and the phone plays.
+    let (_, _, state) = request(address, "GET", "/battle/state/aaaaaaaa").await;
+    let state: serde_json::Value = serde_json::from_slice(&state).expect("a battle view");
+    let number = state["opening"]["number"].as_u64().expect("an opening");
+    let end = VfxLogReport {
+        entries: vec![VfxLogEntry {
+            seq: number,
+            recipe: INTRO_RECIPE.to_owned(),
+            part: INTRO_END_PART.to_owned(),
+            phase: VfxPhase::Start,
+            at_ms: 0.0,
+            duration_ms: 0.0,
+            hit: None,
+        }],
+    };
+    let report = serde_json::to_string(&end).expect("json");
+    let (status, _) = post_json(address, "/battle/vfx-log/aaaaaaaa", &report).await;
+    assert_eq!(status, 204);
+    let started = claim(address).await;
+    assert!(!started.opening);
+    assert!(started.sheet.and_then(|sheet| sheet.offer).is_some());
+}
+
+#[tokio::test]
+async fn a_move_that_climbs_or_ends_in_a_fall_says_so_in_the_servers_words() {
+    let step = r#"        { kind = "move", col = at.col + 1, row = 0, cost = 5,
+            path = { { col = at.col + 1, row = 0 } } },"#;
+    assert!(TURNS.contains(step));
+    let turns = TURNS.replacen(
+        step,
+        r#"        { kind = "move", col = at.col + 1, row = 0, cost = 10,
+            path = { { col = at.col + 1, row = 0, climb_ft = 5 } } },
+        { kind = "move", col = at.col, row = 1, cost = 5, fall_ft = 10,
+            path = { { col = at.col, row = 1 } } },"#,
+        1,
+    );
+    let (address, _folders) = serve_scripted(STILL, Arc::new(OpenSeats), &turns).await;
+    let offered = claim(address).await;
+    let map = offered
+        .sheet
+        .and_then(|sheet| sheet.offer)
+        .and_then(|offer| offer.map)
+        .expect("a map");
+    let steps: Vec<(u16, u16, u32, Option<u32>, &str)> = map
+        .steps
+        .iter()
+        .map(|step| {
+            let words = step.words.as_str();
+            (step.col, step.row, step.climb_ft, step.fall_ft, words)
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (
+                0,
+                1,
+                0,
+                Some(10),
+                "Drop here: fall 10 ft (1d6 per 10 ft, prone)"
+            ),
+            (1, 0, 5, None, "Move here (10 ft, climb +5)"),
+        ]
+    );
 }

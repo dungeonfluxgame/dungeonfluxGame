@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "fake_clip": "fixtures/strike.mp4",
+  "fake_clip_source": "development fixture: ffmpeg gradient + sprites/vex.webp + sprites/bandit.webp, 5 s 1280x720 H.264 Main, no audio (2026-12-08)"
+}

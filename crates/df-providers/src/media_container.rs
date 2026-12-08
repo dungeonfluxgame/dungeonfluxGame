@@ -429,7 +429,33 @@ fn full_zero(data: &[u8]) -> Result<(), MediaContainerCause> {
     Ok(())
 }
 
+/// Whether an MP4 may carry an audio track beside its one video track.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Mp4Audio {
+    /// One H.264 video track and nothing else.
+    Refused,
+    /// One H.264 video track and at most one AAC audio track (Seedance's clips).
+    Allowed,
+}
+
+/// The kind of one checked track.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TrackKind {
+    Video,
+    Audio,
+}
+
+/// One H.264 video track and nothing else: its facts.
 pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContainerCause> {
+    inspect_mp4_tracks(data, Mp4Audio::Refused).map(|(facts, _)| facts)
+}
+
+/// One H.264 video track, and one AAC audio track when `audio` allows it: the video's facts and
+/// whether the audio track is there.
+pub(crate) fn inspect_mp4_tracks(
+    data: &[u8],
+    audio: Mp4Audio,
+) -> Result<(EncodedMediaFacts, bool), MediaContainerCause> {
     let top = boxes(data, 0)?;
     // `udta` at the top level is user metadata (the provider's clips carry one); it has no media,
     // so it is allowed beside the boxes that do. Every sample and track is still checked below.
@@ -464,11 +490,48 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
     if movie_time.ticks == 0 || movie_time.ticks_per_second == 0 {
         return Err(MediaContainerCause::Timebase);
     }
-    let track = one(&movie_children, b"trak")?;
+    let tracks: Vec<&IsoBox<'_>> = movie_children
+        .iter()
+        .filter(|child| child.kind == b"trak")
+        .collect();
+    let most_tracks = match audio {
+        Mp4Audio::Refused => 1,
+        Mp4Audio::Allowed => 2,
+    };
+    if tracks.is_empty() || tracks.len() > most_tracks {
+        return Err(MediaContainerCause::Malformed);
+    }
+    let mut video = None;
+    let mut sound = false;
+    let mut longest = 0u64;
+    for track in tracks {
+        let (facts, duration) = inspect_track(track, movie_time, media)?;
+        longest = longest.max(duration);
+        match facts {
+            Some(_) if video.is_some() => return Err(MediaContainerCause::Malformed),
+            Some(facts) => video = Some(facts),
+            None if sound => return Err(MediaContainerCause::Malformed),
+            None => sound = true,
+        }
+    }
+    let facts = video.ok_or(MediaContainerCause::Unsupported)?;
+    if longest != movie_time.ticks {
+        return Err(MediaContainerCause::Timebase);
+    }
+    Ok((facts, sound))
+}
+
+/// Checks one track: its facts for video (`None` for audio) and its duration in movie ticks.
+fn inspect_track(
+    track: &IsoBox<'_>,
+    movie_time: MediaTimebase,
+    media: &IsoBox<'_>,
+) -> Result<(Option<EncodedMediaFacts>, u64), MediaContainerCause> {
     let track_children = boxes(track.payload, track.start)?;
     only(&track_children, &[b"tkhd", b"edts", b"mdia"])?;
     // An edit list may only start the track at its beginning (or be empty): a shifted start would
     // move the clip's frames against the clock the adapter checks, so any other list is refused.
+    let mut edit_start = 0u64;
     for edit in track_children.iter().filter(|child| child.kind == b"edts") {
         let edits = boxes(edit.payload, edit.start)?;
         only(&edits, &[b"elst"])?;
@@ -489,6 +552,7 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
         if media_time < -1 || rate != [0, 1, 0, 0] {
             return Err(MediaContainerCause::Unsupported);
         }
+        edit_start = u64::try_from(media_time).unwrap_or(0);
     }
     let header = one(&track_children, b"tkhd")?.payload;
     let (matrix_offset, width_offset) = match bytes(header, 0, 1)? {
@@ -509,7 +573,6 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
     }
     let width = width_fixed >> 16;
     let height = height_fixed >> 16;
-    dimensions(width, height)?;
     let mdia = one(&track_children, b"mdia")?;
     let mdia_children = boxes(mdia.payload, mdia.start)?;
     only(&mdia_children, &[b"mdhd", b"hdlr", b"minf"])?;
@@ -533,26 +596,48 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
     } else {
         be64(header, 28)?
     };
-    // Encoders round each duration to its own timescale, so the movie and media clocks agree to
-    // within two milliseconds; the track's duration in movie ticks must match exactly.
-    let movie_scaled = u128::from(movie_time.ticks) * u128::from(timebase.ticks_per_second);
-    let media_scaled = u128::from(timebase.ticks) * u128::from(movie_time.ticks_per_second);
+    // Encoders round each duration to its own timescale, so the track's duration in movie ticks
+    // and its media clock agree to within two milliseconds; the longest track's duration must
+    // match the movie's exactly (checked by the caller). The media clock is either the whole
+    // media or the part after the edit's start, which trims AAC's encoder priming.
+    let track_scaled = u128::from(track_duration) * u128::from(timebase.ticks_per_second);
     let tolerance =
         2 * u128::from(movie_time.ticks_per_second) * u128::from(timebase.ticks_per_second) / 1000;
-    if movie_scaled.abs_diff(media_scaled) > tolerance || track_duration != movie_time.ticks {
+    let agrees = |media_ticks: u64| {
+        let media_scaled = u128::from(media_ticks) * u128::from(movie_time.ticks_per_second);
+        track_scaled.abs_diff(media_scaled) <= tolerance
+    };
+    if track_duration > movie_time.ticks
+        || edit_start >= timebase.ticks
+        || !(agrees(timebase.ticks) || agrees(timebase.ticks - edit_start))
+    {
         return Err(MediaContainerCause::Timebase);
     }
     let handler = one(&mdia_children, b"hdlr")?.payload;
     full_zero(handler)?;
-    if bytes(handler, 8, 4)? != b"vide" {
-        return Err(MediaContainerCause::Unsupported);
-    }
+    let kind = match bytes(handler, 8, 4)? {
+        b"vide" => TrackKind::Video,
+        b"soun" => TrackKind::Audio,
+        _ => return Err(MediaContainerCause::Unsupported),
+    };
     let minf = one(&mdia_children, b"minf")?;
     let minf_children = boxes(minf.payload, minf.start)?;
-    only(&minf_children, &[b"vmhd", b"dinf", b"stbl"])?;
-    let vmhd = one(&minf_children, b"vmhd")?.payload;
-    if vmhd.len() != 12 || bytes(vmhd, 0, 4)? != [0, 0, 0, 1] {
-        return Err(MediaContainerCause::Unsupported);
+    match kind {
+        TrackKind::Video => {
+            only(&minf_children, &[b"vmhd", b"dinf", b"stbl"])?;
+            let vmhd = one(&minf_children, b"vmhd")?.payload;
+            if vmhd.len() != 12 || bytes(vmhd, 0, 4)? != [0, 0, 0, 1] {
+                return Err(MediaContainerCause::Unsupported);
+            }
+        }
+        TrackKind::Audio => {
+            only(&minf_children, &[b"smhd", b"dinf", b"stbl"])?;
+            let smhd = one(&minf_children, b"smhd")?.payload;
+            full_zero(smhd)?;
+            if smhd.len() != 8 {
+                return Err(MediaContainerCause::Unsupported);
+            }
+        }
     }
     let dinf = one(&minf_children, b"dinf")?;
     let dinf_children = boxes(dinf.payload, dinf.start)?;
@@ -572,12 +657,30 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
     }
     let stbl = one(&minf_children, b"stbl")?;
     let tables = boxes(stbl.payload, stbl.start)?;
-    only(
-        &tables,
-        &[
-            b"stsd", b"stts", b"stsc", b"stsz", b"stco", b"co64", b"stss", b"ctts",
-        ],
-    )?;
+    match kind {
+        TrackKind::Video => only(
+            &tables,
+            &[
+                b"stsd", b"stts", b"stsc", b"stsz", b"stco", b"co64", b"stss", b"ctts",
+            ],
+        )?,
+        // AAC's priming and roll groups (`sgpd`, `sbgp`) name no bytes of the file.
+        TrackKind::Audio => only(
+            &tables,
+            &[
+                b"stsd", b"stts", b"stsc", b"stsz", b"stco", b"co64", b"sgpd", b"sbgp",
+            ],
+        )?,
+    }
+    if kind == TrackKind::Audio {
+        if width != 0 || height != 0 {
+            return Err(MediaContainerCause::Dimensions);
+        }
+        inspect_aac_description(&tables)?;
+        sample_count(&tables, media, timebase)?;
+        return Ok((None, track_duration));
+    }
+    dimensions(width, height)?;
     let description = one(&tables, b"stsd")?;
     full_zero(description.payload)?;
     if be32(description.payload, 4)? != 1 {
@@ -622,7 +725,26 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
     }) {
         return Err(MediaContainerCause::Unsupported);
     }
-    let stsz = one(&tables, b"stsz")?.payload;
+    let frames = sample_count(&tables, media, timebase)?;
+    Ok((
+        Some(EncodedMediaFacts::Mp4 {
+            width,
+            height,
+            frames: frames as u64,
+            timebase,
+        }),
+        track_duration,
+    ))
+}
+
+/// Checks a track's sample tables against `media` (the `mdat` box) and its clock: every sample
+/// sized, timed and inside the media, chunks in order; its sample count.
+fn sample_count(
+    tables: &[IsoBox<'_>],
+    media: &IsoBox<'_>,
+    timebase: MediaTimebase,
+) -> Result<usize, MediaContainerCause> {
+    let stsz = one(tables, b"stsz")?.payload;
     full_zero(stsz)?;
     let common_size = be32(stsz, 4)?;
     let frames = usize::try_from(be32(stsz, 8)?).map_err(|_| MediaContainerCause::Bounds)?;
@@ -644,7 +766,7 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
         }
         sizes.push(u64::from(size));
     }
-    let stts = one(&tables, b"stts")?.payload;
+    let stts = one(tables, b"stts")?.payload;
     let timing_entries = table_count(stts, 8)?;
     let mut counted_frames = 0u64;
     let mut counted_ticks = 0u64;
@@ -669,7 +791,7 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
         return Err(MediaContainerCause::Timebase);
     }
     if let Some(ctts) = tables.iter().find(|c| c.kind == b"ctts") {
-        one(&tables, b"ctts")?;
+        one(tables, b"ctts")?;
         let count = table_count(ctts.payload, 8)?;
         let mut samples = 0u64;
         for i in 0..count {
@@ -685,7 +807,7 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
         }
     }
     if let Some(stss) = tables.iter().find(|c| c.kind == b"stss") {
-        one(&tables, b"stss")?;
+        one(tables, b"stss")?;
         let count = table_count(stss.payload, 4)?;
         let mut previous = 0;
         for i in 0..count {
@@ -701,18 +823,18 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
         tables.iter().find(|c| c.kind == b"co64"),
     ) {
         (Some(value), None) => {
-            one(&tables, b"stco")?;
+            one(tables, b"stco")?;
             value
         }
         (None, Some(value)) => {
-            one(&tables, b"co64")?;
+            one(tables, b"co64")?;
             value
         }
         _ => return Err(MediaContainerCause::Malformed),
     };
     let offset_width = if offsets_box.kind == b"stco" { 4 } else { 8 };
     let chunks = table_count(offsets_box.payload, offset_width)?;
-    let stsc = one(&tables, b"stsc")?.payload;
+    let stsc = one(tables, b"stsc")?.payload;
     let mapping_count = table_count(stsc, 12)?;
     let mut mappings = Vec::with_capacity(mapping_count);
     for i in 0..mapping_count {
@@ -772,12 +894,104 @@ pub(crate) fn inspect_mp4(data: &[u8]) -> Result<EncodedMediaFacts, MediaContain
     if sample_index != frames {
         return Err(MediaContainerCause::SampleRange);
     }
-    Ok(EncodedMediaFacts::Mp4 {
-        width,
-        height,
-        frames: frames as u64,
-        timebase,
-    })
+    Ok(frames)
+}
+
+/// Checks an audio track's one sample description: AAC (`mp4a` with an MPEG-4 audio `esds`).
+fn inspect_aac_description(tables: &[IsoBox<'_>]) -> Result<(), MediaContainerCause> {
+    let description = one(tables, b"stsd")?;
+    full_zero(description.payload)?;
+    if be32(description.payload, 4)? != 1 {
+        return Err(MediaContainerCause::Unsupported);
+    }
+    let entries = boxes(
+        bytes(
+            description.payload,
+            8,
+            description.payload.len().saturating_sub(8),
+        )?,
+        description.start + 8,
+    )?;
+    let codec = one(&entries, b"mp4a")?;
+    let entry = codec.payload;
+    let channels = u16::from_be_bytes(
+        bytes(entry, 16, 2)?
+            .try_into()
+            .map_err(|_| MediaContainerCause::Malformed)?,
+    );
+    let sample_rate = be32(entry, 24)?;
+    if entries.len() != 1
+        || entry.len() < 28
+        || bytes(entry, 0, 6)? != [0; 6]
+        || bytes(entry, 6, 2)? != [0, 1]
+        || bytes(entry, 8, 8)? != [0; 8]
+        || !(1..=8).contains(&channels)
+        || bytes(entry, 18, 2)? != [0, 16]
+        || bytes(entry, 20, 4)? != [0; 4]
+        || sample_rate == 0
+        || sample_rate & 0xffff != 0
+    {
+        return Err(MediaContainerCause::Unsupported);
+    }
+    let codec_children = boxes(bytes(entry, 28, entry.len() - 28)?, codec.start + 28)?;
+    only(&codec_children, &[b"esds", b"btrt"])?;
+    validate_esds(one(&codec_children, b"esds")?.payload)
+}
+
+/// An MPEG-4 elementary stream descriptor naming AAC audio: an `ES_Descriptor` whose
+/// `DecoderConfigDescriptor` has object type 0x40 (MPEG-4 audio) and stream type 5 (audio).
+fn validate_esds(data: &[u8]) -> Result<(), MediaContainerCause> {
+    full_zero(data)?;
+    let (tag, stream, _) = descriptor(data, 4)?;
+    if tag != ES_DESCRIPTOR_TAG {
+        return Err(MediaContainerCause::Unsupported);
+    }
+    let flags = bytes(stream, 2, 1)?[0];
+    let mut position = 3usize;
+    if flags & 0x80 != 0 {
+        position += 2;
+    }
+    if flags & 0x40 != 0 {
+        position += 1 + usize::from(bytes(stream, position, 1)?[0]);
+    }
+    if flags & 0x20 != 0 {
+        position += 2;
+    }
+    let (tag, configuration, _) = descriptor(stream, position)?;
+    if tag != DECODER_CONFIG_TAG
+        || bytes(configuration, 0, 1)? != [MPEG4_AUDIO_OBJECT_TYPE]
+        || bytes(configuration, 1, 1)?[0] >> 2 != AUDIO_STREAM_TYPE
+    {
+        return Err(MediaContainerCause::Unsupported);
+    }
+    Ok(())
+}
+
+/// `esds` descriptor tags and values (ISO/IEC 14496-1).
+const ES_DESCRIPTOR_TAG: u8 = 0x03;
+const DECODER_CONFIG_TAG: u8 = 0x04;
+const MPEG4_AUDIO_OBJECT_TYPE: u8 = 0x40;
+const AUDIO_STREAM_TYPE: u8 = 0x05;
+
+/// The descriptor at `position`: its tag, its body and where it ends. Its length is one to four
+/// bytes of seven bits each.
+fn descriptor(data: &[u8], position: usize) -> Result<(u8, &[u8], usize), MediaContainerCause> {
+    let tag = bytes(data, position, 1)?[0];
+    let mut length = 0usize;
+    let mut cursor = position + 1;
+    for index in 0..4 {
+        let byte = bytes(data, cursor, 1)?[0];
+        cursor += 1;
+        length = (length << 7) | usize::from(byte & 0x7f);
+        if byte & 0x80 == 0 {
+            break;
+        }
+        if index == 3 {
+            return Err(MediaContainerCause::Malformed);
+        }
+    }
+    let body = bytes(data, cursor, length)?;
+    Ok((tag, body, cursor + length))
 }
 
 fn table_count(data: &[u8], width: usize) -> Result<usize, MediaContainerCause> {
@@ -829,11 +1043,38 @@ fn validate_avcc(data: &[u8]) -> Result<(), MediaContainerCause> {
         }
         position += length;
     }
+    // The High profiles may add their chroma format, bit depths and sequence parameter set
+    // extensions (ISO/IEC 14496-15, 5.3.3.1.2); no other profile has bytes after the lists.
+    if position != data.len() && HIGH_PROFILES.contains(&data[1]) {
+        let extension = bytes(data, position, 4)?;
+        if extension[0] & 0xfc != 0xfc || extension[1] & 0xf8 != 0xf8 || extension[2] & 0xf8 != 0xf8
+        {
+            return Err(MediaContainerCause::Unsupported);
+        }
+        position += 4;
+        for _ in 0..extension[3] {
+            let length = u16::from_be_bytes(
+                bytes(data, position, 2)?
+                    .try_into()
+                    .map_err(|_| MediaContainerCause::Malformed)?,
+            ) as usize;
+            position += 2;
+            if length == 0 {
+                return Err(MediaContainerCause::Malformed);
+            }
+            bytes(data, position, length)?;
+            position += length;
+        }
+    }
     if position != data.len() {
         return Err(MediaContainerCause::Unsupported);
     }
     Ok(())
 }
+
+/// The H.264 profiles whose `avcC` may carry the High extension: High, High 10, High 4:2:2 and
+/// the two High 4:4:4 profiles.
+const HIGH_PROFILES: [u8; 5] = [100, 110, 122, 144, 244];
 
 #[cfg(test)]
 mod media_container_tests;

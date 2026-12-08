@@ -376,10 +376,14 @@ local function overlaps(col, row, width, other)
 end
 M.overlaps = overlaps
 
--- Cost in feet for `mover` to step its space to (to_col, to_row), or nil when it can't.
+-- Cost in feet for `mover` to step its space to (to_col, to_row), or nil when it can't; and the
+-- metres it falls on landing when the step goes over a drop it falls from.
 -- opts: { crawling, flying, incapacitated = fn(view), hostile = fn(view), extra = fn(col,row)->feet,
 -- multiplier = fn(col,row)->feet per foot,
--- height = fn(from_col, from_row, to_col, to_row) -> extra feet or nil (rules/movement.lua) }.
+-- height = fn(from_col, from_row, to_col, to_row) -> extra feet or nil (rules/movement.lua),
+-- fall = fn(from_col, from_row, to_col, to_row) -> metres fallen or nil (rules/movement.lua) }.
+-- A space falls only when every square of it does (the least drop counts); a step with some of its
+-- squares over the drop and some not can't be taken.
 -- Difficult Terrain and any other creature's space cost 5 extra feet; crawling 5 more (p. 14,
 -- p. 179 "Crawling"). A hostile creature's space can be crossed only if it is Incapacitated or
 -- two sizes apart (p. 14).
@@ -399,6 +403,19 @@ function M.step_cost(ctx, mover, from_col, from_row, to_col, to_row, occupants, 
                 if extra > climb then climb = extra end
             end
         end
+    end
+    local fall, falling = nil, 0
+    if opts.fall then
+        for dc = 0, width - 1 do
+            for dr = 0, width - 1 do
+                local metres = opts.fall(from_col + dc, from_row + dr, to_col + dc, to_row + dr)
+                if metres then
+                    falling = falling + 1
+                    if fall == nil or metres < fall then fall = metres end
+                end
+            end
+        end
+        if falling > 0 and falling < width * width then return nil end
     end
     -- The ground's Difficult Terrain does not slow a flier (`opts.flying`).
     local difficult = false
@@ -423,7 +440,7 @@ function M.step_cost(ctx, mover, from_col, from_row, to_col, to_row, occupants, 
     if factor > (difficult and 2 or 1) then cost = cost + 5 * (factor - (difficult and 2 or 1)) end
     if opts.crawling then cost = cost + 5 end
     if opts.extra then cost = cost + opts.extra(to_col, to_row) end
-    return cost
+    return cost, fall
 end
 
 function M.occupied(col, row, width, occupants)
@@ -451,7 +468,10 @@ end
 
 -- Cheapest paths from the mover's square over move cost in feet: A* toward `goal_key` (the
 -- heuristic is 5 ft per square of grid distance, never more than the true cost), or every square
--- within `max_cost` when there is no goal. Returns nodes[key] = { cost, col, row, parent }.
+-- within `max_cost` when there is no goal. Returns nodes[key] = { cost, col, row, parent, fall_m }.
+-- A square reached by a fall (`fall_m`, the metres fallen: opts.fall) ends its path: the fall
+-- leaves the creature Prone, so nothing is searched on from it, and a way there without a fall
+-- replaces it whatever it costs.
 function M.search(ctx, mover, occupants, opts, max_cost, goal_key)
     opts = setmetatable({ extra = per_square(opts.extra), multiplier = per_square(opts.multiplier) },
         { __index = opts })
@@ -465,27 +485,33 @@ function M.search(ctx, mover, occupants, opts, max_cost, goal_key)
         if not goal_col then return 0 end
         return math.max(math.abs(goal_col - col), math.abs(goal_row - row)) * 5
     end
-    local heap = { { estimate(mover.pos.col, mover.pos.row), start } }
+    local heap = { { estimate(mover.pos.col, mover.pos.row), start, 0 } }
     local done = {}
     while #heap > 0 do
         local item = heap_pop(heap)
         local k = item[2]
-        if not done[k] then
+        local node = nodes[k]
+        -- An item whose node was since reached another way is stale.
+        local current = node.cost == item[3]
+        if current and node.fall_m and k == goal_key then break end
+        if current and not node.fall_m and not done[k] then
             done[k] = true
             if k == goal_key then break end
-            local node = nodes[k]
             for dc = -1, 1 do
                 for dr = -1, 1 do
                     if dc ~= 0 or dr ~= 0 then
                         local col, row = node.col + dc, node.row + dr
                         if col >= 0 and row >= 0 and col + width <= cols and row + width <= rows then
-                            local step = M.step_cost(ctx, mover, node.col, node.row, col, row, occupants, opts)
+                            local step, fall = M.step_cost(ctx, mover, node.col, node.row, col, row, occupants, opts)
                             if step then
                                 local cost = node.cost + step
                                 local nk = key(col, row)
-                                if (not max_cost or cost <= max_cost) and (not nodes[nk] or cost < nodes[nk].cost) then
-                                    nodes[nk] = { cost = cost, col = col, row = row, parent = k }
-                                    heap_push(heap, { cost + estimate(col, row), nk })
+                                local old = nodes[nk]
+                                local better = not old or (old.fall_m and not fall)
+                                    or ((old.fall_m == nil) == (fall == nil) and cost < old.cost)
+                                if (not max_cost or cost <= max_cost) and better then
+                                    nodes[nk] = { cost = cost, col = col, row = row, parent = k, fall_m = fall }
+                                    heap_push(heap, { cost + estimate(col, row), nk, cost })
                                 end
                             end
                         end

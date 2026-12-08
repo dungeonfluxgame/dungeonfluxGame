@@ -9,15 +9,20 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::figures::{Pose, height_m};
+use crate::status::PictureLook;
 use crate::wire::{CreatureSize, Side};
 
 /// One vertex of a sprite: position, then texture u and v, its layer in the sprite array, then
-/// the tint (red, green, blue multipliers) and how white it flashes.
-pub type SpriteVertex = [f32; 10];
+/// the tint (red, green, blue multipliers), how strongly it flashes and the family it flashes in,
+/// then its looks' fade, shimmer and grey (`status::PictureLook`).
+pub type SpriteVertex = [f32; 14];
 
 /// How far a standing figure bobs, as a share of its height, and how long one bob takes.
 const BOB_SHARE: f32 = 0.012;
 const BOB_PERIOD_MS: f64 = 2400.0;
+/// A trembling figure shakes this far each way at most, as a share of its height, this fast.
+const TREMBLE_SHARE: f32 = 0.012;
+const TREMBLE_HZ: f64 = 7.0;
 /// A lying figure is drawn this far above its base's top, so it lies on it.
 const LYING_LIFT_M: f32 = 0.09;
 /// The base's top, where a standing sprite's feet are.
@@ -115,8 +120,12 @@ pub struct Sprite {
     pub layer: u32,
     pub faces: Facing,
     pub silhouette: bool,
-    /// How white it flashes now, 0 to 1.
+    /// How strongly it flashes now, 0 to 1.
     pub flash: f32,
+    /// The family (index in the page's family table) its flash is coloured by.
+    pub flash_family: u32,
+    /// What its conditions do to its picture.
+    pub look: PictureLook,
     /// Where its idle bob is, in milliseconds (its own phase included).
     pub bob_ms: f64,
 }
@@ -141,14 +150,27 @@ pub fn add_sprite(out: &mut Vec<SpriteVertex>, sprite: &Sprite, eye: [f32; 3], a
         (_, true, Side::Enemies) => ENEMY_SILHOUETTE,
         (_, false, _) => [1.0; 3],
     };
+    let tint: [f32; 3] = std::array::from_fn(|channel| tint[channel] * sprite.look.tint[channel]);
     let half = width * 0.5;
     let [x, y, z] = sprite.base;
     // A standing picture rises from the base's top; a lying one lies on it, its head away from
     // the camera, so it reads as a figure lying down.
     let (bottom, up) = if sprite.pose == Pose::Standing {
         let bob = (std::f64::consts::TAU * sprite.bob_ms / BOB_PERIOD_MS).sin() as f32;
+        // A tremble is two sines out of step, so it never settles into a sway.
+        let seconds = sprite.bob_ms / 1000.0;
+        let shake = ((std::f64::consts::TAU * TREMBLE_HZ * seconds).sin() * 0.6
+            + (std::f64::consts::TAU * TREMBLE_HZ * 1.73 * seconds).sin() * 0.4)
+            as f32
+            * sprite.look.tremble
+            * TREMBLE_SHARE
+            * height;
         (
-            [x, y + FEET_LIFT_M + bob * BOB_SHARE * height, z],
+            [
+                x + right[0] * shake,
+                y + FEET_LIFT_M + bob * BOB_SHARE * height,
+                z + right[2] * shake,
+            ],
             [0.0, height, 0.0],
         )
     } else {
@@ -175,6 +197,10 @@ pub fn add_sprite(out: &mut Vec<SpriteVertex>, sprite: &Sprite, eye: [f32; 3], a
             tint[1],
             tint[2],
             sprite.flash,
+            sprite.flash_family as f32,
+            sprite.look.fade,
+            sprite.look.shimmer,
+            sprite.look.grey,
         ]
     };
     let (a, b, c, d) = (

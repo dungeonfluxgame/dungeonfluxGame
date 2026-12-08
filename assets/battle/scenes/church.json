@@ -33,6 +33,23 @@
       "scene_id": "church",
       "level_id": "34eb266d",
       "title": "The Church",
+      "default": true,
+      "grid": {
+        "cols": 18,
+        "rows": 20,
+        "centre_m": [0.3, 17.5]
+      },
+      "audio": {
+        "ambience": "church",
+        "mix": {
+          "ambience": -3.0,
+          "master": -3.0,
+          "music": -8.0,
+          "sfx": -2.0,
+          "ui": -6.0,
+          "voice": -1.0
+        }
+      },
       "cutaway": {
         "clip_height_m": 2.0,
         "margin_m": 1.5

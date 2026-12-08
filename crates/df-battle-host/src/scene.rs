@@ -1,13 +1,18 @@
 //! The scene manifests of the battle assets (`<assets>/scenes/*.json`, agent D's): the one whose
 //! `resources.battle.level_id` is a level gives its scene id, its look (roof cutaway,
-//! tilt-shift and colour grade) and its camera follow (`camera.follow`), which the page applies.
-//! Read on each state request, so a saved edit shows at the next poll.
-use std::path::Path;
+//! tilt-shift and colour grade) and its camera follow (`camera.follow`), which the page applies,
+//! and how its battlefield is fitted to the floor (`grid`, a [`GridFit`]). The look is read on
+//! each state request, so a saved edit shows at the next poll; the fit when the host lays the
+//! level's grid at start. The manifest with `resources.battle.default` true names the level the
+//! pages show when they ask for none.
+use std::path::{Path, PathBuf};
 
 use df_battlefield::wire::{
-    CutawaySettings, FollowSettings, GradeSettings, SceneView, TiltShiftSettings,
+    AudioMix, CutawaySettings, FollowSettings, GradeSettings, SceneView, TiltShiftSettings,
 };
 use serde_json::Value;
+
+use crate::floor::GridFit;
 
 /// The scene manifests' folder in the battle assets.
 const SCENES_FOLDER: &str = "scenes";
@@ -15,9 +20,69 @@ const SCENES_FOLDER: &str = "scenes";
 /// The scene of `level`, if a manifest names it; a manifest that cannot be read is reported as
 /// `file: why` and skipped.
 pub fn scene_for(assets: &Path, level: &str) -> (Option<SceneView>, Vec<String>) {
+    let (manifests, mut problems) = battle_manifests(assets);
+    for (name, battle) in manifests {
+        if battle.get("level_id").and_then(Value::as_str) != Some(level) {
+            continue;
+        }
+        match scene_view(&battle) {
+            Ok(scene) => return (Some(scene), problems),
+            Err(error) => problems.push(format!("scene {name}: {error}")),
+        }
+    }
+    (None, problems)
+}
+
+/// The file of the first scene manifest (by file name) naming `level`.
+pub fn scene_file_for(assets: &Path, level: &str) -> Option<PathBuf> {
+    battle_manifests(assets)
+        .0
+        .into_iter()
+        .find(|(_, battle)| battle.get("level_id").and_then(Value::as_str) == Some(level))
+        .map(|(name, _)| assets.join(SCENES_FOLDER).join(name))
+}
+
+/// How `level`'s battlefield is fitted to its floor: the `grid` of the first manifest naming it
+/// that has one, else the default fit. A `grid` that cannot be read is reported as `file: why`
+/// and skipped.
+pub fn grid_fit_for(assets: &Path, level: &str) -> (GridFit, Vec<String>) {
+    let (manifests, mut problems) = battle_manifests(assets);
+    for (name, battle) in manifests {
+        if battle.get("level_id").and_then(Value::as_str) != Some(level) {
+            continue;
+        }
+        let Some(grid) = battle.get("grid").filter(|grid| !grid.is_null()) else {
+            continue;
+        };
+        match serde_json::from_value::<GridFit>(grid.clone()) {
+            Ok(fit) => return (fit, problems),
+            Err(error) => problems.push(format!("scene {name}: grid: {error}")),
+        }
+    }
+    (GridFit::default(), problems)
+}
+
+/// The level of the first manifest (by file name) whose `resources.battle.default` is true: the
+/// demo the pages open without a `?level=`.
+pub fn default_level(assets: &Path) -> Option<String> {
+    battle_manifests(assets)
+        .0
+        .into_iter()
+        .filter(|(_, battle)| battle.get("default").and_then(Value::as_bool) == Some(true))
+        .find_map(|(_, battle)| {
+            battle
+                .get("level_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
+/// Each scene manifest's file name and `resources.battle`, by file name, and the manifests that
+/// could not be read, as `scene file: why`. Manifests without `resources.battle` are left out.
+fn battle_manifests(assets: &Path) -> (Vec<(String, Value)>, Vec<String>) {
     let mut problems = Vec::new();
     let Ok(entries) = std::fs::read_dir(assets.join(SCENES_FOLDER)) else {
-        return (None, problems);
+        return (Vec::new(), problems);
     };
     let mut files: Vec<_> = entries
         .filter_map(Result::ok)
@@ -28,6 +93,7 @@ pub fn scene_for(assets: &Path, level: &str) -> (Option<SceneView>, Vec<String>)
         })
         .collect();
     files.sort();
+    let mut manifests = Vec::new();
     for file in files {
         let name = file
             .file_name()
@@ -37,25 +103,16 @@ pub fn scene_for(assets: &Path, level: &str) -> (Option<SceneView>, Vec<String>)
             .and_then(|bytes| {
                 serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
             });
-        let battle = match manifest {
-            Ok(manifest) => manifest.pointer("/resources/battle").cloned(),
-            Err(error) => {
-                problems.push(format!("scene {name}: {error}"));
-                continue;
+        match manifest {
+            Ok(manifest) => {
+                if let Some(battle) = manifest.pointer("/resources/battle") {
+                    manifests.push((name, battle.clone()));
+                }
             }
-        };
-        let Some(battle) = battle else {
-            continue;
-        };
-        if battle.get("level_id").and_then(Value::as_str) != Some(level) {
-            continue;
-        }
-        match scene_view(&battle) {
-            Ok(scene) => return (Some(scene), problems),
             Err(error) => problems.push(format!("scene {name}: {error}")),
         }
     }
-    (None, problems)
+    (manifests, problems)
 }
 
 fn scene_view(battle: &Value) -> Result<SceneView, String> {
@@ -86,11 +143,21 @@ fn scene_view(battle: &Value) -> Result<SceneView, String> {
         .map(serde_json::from_value::<FollowSettings>)
         .transpose()
         .map_err(|error| format!("camera.follow: {error}"))?;
+    let ambience = read("/audio/ambience")?
+        .map(serde_json::from_value::<String>)
+        .transpose()
+        .map_err(|error| format!("audio.ambience: {error}"))?;
+    let mix = read("/audio/mix")?
+        .map(serde_json::from_value::<AudioMix>)
+        .transpose()
+        .map_err(|error| format!("audio.mix: {error}"))?;
     Ok(SceneView {
         scene_id,
         cutaway,
         tilt_shift,
         grade,
         follow,
+        ambience,
+        mix,
     })
 }

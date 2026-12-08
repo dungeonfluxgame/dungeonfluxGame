@@ -278,9 +278,303 @@ fn pattern(shader: u32, uv: vec2f, world: vec3f, heat: f32, seed: f32, time: f32
     }
 }
 
+// ---- status looks and figure dressing (masks 12 and up): each draws its own shape and motion,
+// its family only colours it. x its cover, y its heat, z how much it darkens what is behind.
+
+const TAU: f32 = 6.2831853;
+
+fn ring_at(d: f32, radius: f32, width: f32) -> f32 {
+    return exp(-squared((d - radius) / width));
+}
+
+// Drops running down from the chest and falling to the floor (v up).
+fn drips(uv: vec2f, seed: f32, time: f32) -> vec3f {
+    let columns = 6.0;
+    let cell = floor(uv.x * columns);
+    let h = hash2(vec2f(cell, seed * 13.0 + 1.0));
+    let x = (cell + 0.3 + 0.4 * hash2(vec2f(cell, 7.0 + seed))) / columns;
+    let phase = fract(time * (0.3 + 0.25 * h) + h * 5.0);
+    let top = 0.72 - 0.22 * hash2(vec2f(cell, 3.0 + seed));
+    let y = top * (1.0 - phase * phase);
+    let offset = vec2f((uv.x - x) * columns * 2.4, (uv.y - y) * 10.0);
+    let pointed = select(1.0, 0.55, offset.y > 0.0);
+    let drop = smoothstep(1.0, 0.35, length(offset * vec2f(1.0, pointed)));
+    let trail = smoothstep(0.14, 0.0, abs(uv.x - x) * columns) * step(y, uv.y) * step(uv.y, top)
+        * 0.35 * (1.0 - phase);
+    let body = smoothstep(0.12, 0.32, uv.x) * smoothstep(0.88, 0.68, uv.x);
+    let cover = (drop + trail) * body * step(0.3, h);
+    return vec3f(cover, 0.35 + 0.65 * drop, 0.3 * cover);
+}
+
+// A ring on the floor beating outward once a second, over a steady faint ring.
+fn pulse_ring(d: f32, seed: f32, time: f32) -> vec3f {
+    let phase = fract(time * 0.9 + seed);
+    let wave = ring_at(d, 0.55 + phase * 0.38, 0.06) * (1.0 - phase);
+    let steady = ring_at(d, 0.6, 0.05) * (0.3 + 0.12 * sin(time * 5.6));
+    return vec3f(wave + steady, wave, 0.0);
+}
+
+// Curling wisps rising round the figure (v up).
+fn wisps(uv: vec2f, seed: f32, time: f32) -> vec3f {
+    let sway = vec2f(sin(uv.y * 4.0 + time * 1.1 + seed * 6.0) * 0.25, 0.0);
+    let n = fbm(vec2f(uv.x * 3.0 + seed * 5.0, uv.y * 2.2 - time * 0.55) + sway);
+    let m = fbm(vec2f(uv.x * 5.0 - time * 0.2, uv.y * 3.0 - time * 0.9) + vec2f(3.7, seed));
+    let curl = smoothstep(0.48, 0.82, n * 0.7 + m * 0.5);
+    let height = smoothstep(0.0, 0.18, uv.y) * smoothstep(1.0, 0.45, uv.y);
+    let sides = smoothstep(0.0, 0.3, uv.x) * smoothstep(1.0, 0.7, uv.x);
+    let cover = curl * height * sides;
+    return vec3f(cover * 0.85, cover * 0.45, cover * 0.55);
+}
+
+// Flames licking up from the feet with embers rising (v up).
+fn flames(uv: vec2f, seed: f32, time: f32) -> vec3f {
+    let width = 1.0 - abs(uv.x * 2.0 - 1.0);
+    let n = fbm(vec2f(uv.x * 4.0 + seed * 3.0, uv.y * 3.0 - time * 2.4));
+    let flame = smoothstep(0.0, 0.55, width * 1.15 - uv.y * 1.05 + (n - 0.5) * 0.9)
+        * smoothstep(0.0, 0.06, uv.y);
+    let cell = vec2f(uv.x * 7.0, uv.y * 5.0 - time * 1.1);
+    let j = hash2(floor(cell) + vec2f(seed * 9.0, 0.0));
+    let spot = fract(cell) - 0.5 - (vec2f(j, fract(j * 7.31)) - 0.5) * 0.6;
+    let ember = smoothstep(0.12, 0.0, length(spot)) * step(0.72, j) * (1.0 - uv.y)
+        * smoothstep(0.0, 0.25, width);
+    let heat = clamp(flame * 1.3 - uv.y * 0.45, 0.0, 1.25);
+    return vec3f(flame * 0.9 + ember, heat + ember, flame * 0.12 * uv.y);
+}
+
+// Ice shards crusting the feet and flakes drifting down (v up).
+fn frost_crust(uv: vec2f, seed: f32, time: f32) -> vec3f {
+    let shards = 11.0;
+    let at = uv.x * shards + seed * 3.0;
+    let tall = 0.12 + 0.2 * hash2(vec2f(floor(at), seed));
+    let spike = tall * (1.0 - abs(fract(at) - 0.5) * 2.0);
+    let sides = smoothstep(0.02, 0.2, uv.x) * smoothstep(0.98, 0.8, uv.x);
+    let crust = smoothstep(0.015, 0.0, uv.y - spike) * sides;
+    let facet = 0.55 + 0.45 * hash2(floor(uv * vec2f(22.0, 30.0)));
+    let cell = vec2f(uv.x * 6.0, uv.y * 7.0 + time * 0.35);
+    let j = hash2(floor(cell) + vec2f(seed * 5.0, 2.0));
+    let flake = smoothstep(0.1, 0.0, length(fract(cell) - 0.5 - (vec2f(j, fract(j * 3.7)) - 0.5) * 0.5))
+        * step(0.6, j) * sides;
+    let glint = step(0.985, hash2(floor(uv * 34.0) + floor(time * 5.0))) * crust;
+    let haze = 0.1 * sides * (1.0 - uv.y);
+    return vec3f(crust * facet + flake * 0.8 + glint + haze, crust * 0.45 + flake + glint, 0.0);
+}
+
+// Three stars orbiting over the head; the nearer ones brighter.
+fn orbit_stars(centred: vec2f, seed: f32, time: f32) -> vec3f {
+    var cover = 0.0;
+    for (var star = 0; star < 3; star++) {
+        let angle = time * 2.4 + seed * 6.0 + f32(star) * 2.0944;
+        let near = 0.5 + 0.5 * sin(angle);
+        let at = vec2f(cos(angle) * 0.62, sin(angle) * 0.22);
+        let q = (centred - at) / (0.2 + 0.08 * near);
+        let spin = atan2(q.y, q.x) + time * 3.0;
+        let points = 0.42 * (0.55 + 0.45 * cos(5.0 * spin));
+        let shape = smoothstep(0.08, 0.0, length(q) - points);
+        cover = max(cover, shape * (0.45 + 0.55 * near));
+    }
+    return vec3f(cover, cover, 0.0);
+}
+
+// Hearts rising over the head, each fading in and out.
+fn hearts(centred: vec2f, seed: f32, time: f32) -> vec3f {
+    var cover = 0.0;
+    for (var heart = 0; heart < 3; heart++) {
+        let phase = fract(time * 0.45 + f32(heart) / 3.0 + seed);
+        let at = vec2f(sin(phase * 6.0 + f32(heart) * 2.0) * 0.32, 0.55 - phase * 1.2);
+        let q = (centred - at) / 0.3;
+        let x = q.x * 1.15;
+        let y = -q.y * 1.15 + 0.3;
+        let field = pow(x * x + y * y - 1.0, 3.0) - x * x * y * y * y;
+        let shape = smoothstep(0.03, -0.06, field);
+        cover = max(cover, shape * sin(phase * PI));
+    }
+    return vec3f(cover, cover * 0.7, 0.0);
+}
+
+// A dizzy spiral over the head.
+fn swirl(centred: vec2f, seed: f32, time: f32) -> vec3f {
+    let d = length(centred * vec2f(1.0, 1.8));
+    let angle = atan2(centred.y * 1.8, centred.x);
+    let arms = pow(0.5 + 0.5 * sin(angle * 2.0 - d * 13.0 + time * 4.5 + seed * 6.0), 5.0);
+    let cover = arms * smoothstep(1.0, 0.7, d) * smoothstep(0.08, 0.25, d);
+    return vec3f(cover, cover * 0.6, 0.0);
+}
+
+// A ring of chain links on the floor, turning slowly.
+fn chains(centred: vec2f, seed: f32, time: f32) -> vec3f {
+    let d = length(centred);
+    let links = 16.0;
+    let around = (atan2(centred.y, centred.x) + time * 0.18 + seed) / TAU * links;
+    let link = floor(around);
+    let along = fract(around) - 0.5;
+    let across = (d - 0.8) / (TAU * 0.8 / links);
+    var shape = 0.0;
+    if (fract(link * 0.5) < 0.25) {
+        let e = length(vec2f(along / 0.5, across / 0.3));
+        shape = smoothstep(0.22, 0.06, abs(e - 0.72));
+    } else {
+        shape = smoothstep(0.09, 0.03, abs(across)) * smoothstep(0.55, 0.38, abs(along));
+    }
+    let glint = pow(0.5 + 0.5 * sin(around * 0.7 - time * 2.0), 12.0);
+    return vec3f(shape * (0.75 + glint), shape * (0.3 + glint), shape * 0.45);
+}
+
+// A ring of runes spinning.
+fn runes(centred: vec2f, seed: f32, time: f32) -> vec3f {
+    let d = length(centred);
+    let rims = ring_at(d, 0.95, 0.02) + ring_at(d, 0.66, 0.02) * 0.7;
+    let around = (atan2(centred.y, centred.x) + time * 0.6) / TAU * 12.0;
+    let cell = floor(around);
+    let local = vec2f(fract(around), (d - 0.69) / 0.24);
+    let g = hash2(vec2f(cell, seed * 7.0 + 3.0));
+    let inside = step(0.18, local.x) * step(local.x, 0.82) * step(0.15, local.y) * step(local.y, 0.85);
+    let upright_stroke = smoothstep(0.09, 0.0, abs(local.x - 0.5)) * step(0.25, g);
+    let level_stroke = smoothstep(0.09, 0.0, abs(local.y - 0.25 - 0.5 * fract(g * 7.0)))
+        * step(0.4, fract(g * 3.0));
+    let slant = smoothstep(0.09, 0.0, abs(local.x - local.y)) * step(0.5, fract(g * 13.0));
+    let glyph = max(max(upright_stroke, level_stroke), slant) * inside;
+    let cover = rims * 0.6 + glyph;
+    return vec3f(cover, glyph * 0.8 + rims * 0.3, 0.0);
+}
+
+// A dark band over the eyes.
+fn veil(centred: vec2f) -> vec3f {
+    let band = smoothstep(0.32, 0.18, abs(centred.y)) * smoothstep(1.0, 0.7, abs(centred.x));
+    let edge = band * smoothstep(0.1, 0.3, abs(centred.y));
+    return vec3f(edge * 0.4, 0.1, band * 0.85);
+}
+
+// Sound rings at the ears, struck through.
+fn hush(centred: vec2f, time: f32) -> vec3f {
+    let d = length(centred);
+    let ears = smoothstep(0.2, 0.6, abs(centred.x) - abs(centred.y) * 0.6);
+    let phase = fract(time * 0.7);
+    let arcs = (ring_at(d, 0.55, 0.05) + ring_at(d, 0.8, 0.05) * (1.0 - phase)) * ears * 0.7;
+    let slash = smoothstep(0.08, 0.02, abs(centred.y + centred.x * 0.7)) * smoothstep(0.95, 0.8, d);
+    return vec3f(arcs + slash, slash * 0.6, 0.0);
+}
+
+// A weak heartbeat: two quick pulses, then rest.
+fn heartbeat(centred: vec2f, time: f32) -> vec3f {
+    let phase = fract(time / 1.15);
+    let beat = exp(-squared((phase - 0.06) / 0.04)) + 0.7 * exp(-squared((phase - 0.24) / 0.05));
+    let disc = squared(clamp(1.0 - length(centred), 0.0, 1.0));
+    let cover = disc * (0.12 + beat * 0.9);
+    return vec3f(cover, beat * disc, 0.0);
+}
+
+// A ring of light over the head with sparkles running round it.
+fn halo(centred: vec2f, time: f32) -> vec3f {
+    let e = length(vec2f(centred.x, centred.y * 3.2));
+    let band = ring_at(e, 0.72, 0.08);
+    let angle = atan2(centred.y * 3.2, centred.x);
+    let spark = pow(0.5 + 0.5 * sin(angle * 6.0 + time * 2.5), 10.0) * band;
+    return vec3f(band * 0.8 + spark, band * 0.5 + spark, 0.0);
+}
+
+// Speed lines sweeping past (v up).
+fn streaks(uv: vec2f, seed: f32, time: f32) -> vec3f {
+    let rows = 12.0;
+    let row = floor(uv.y * rows);
+    let h = hash2(vec2f(row, seed * 11.0));
+    let head = fract(time * (1.2 + h) + h * 4.0) * 1.6 - 0.3;
+    let behind = head - uv.x;
+    let line = smoothstep(0.3, 0.0, behind) * step(0.0, behind)
+        * smoothstep(0.5, 0.15, abs(fract(uv.y * rows) - 0.5) * 2.0) * step(0.45, h);
+    let height = smoothstep(0.05, 0.2, uv.y) * smoothstep(1.0, 0.8, uv.y);
+    let cover = line * height;
+    return vec3f(cover, cover * 0.8, 0.0);
+}
+
+// A crosshair turning slowly over the head, breathing.
+fn sigil(centred: vec2f, seed: f32, time: f32) -> vec3f {
+    let breath = 1.0 + 0.08 * sin(time * 3.0 + seed * 6.0);
+    let p = centred * breath;
+    let d = length(p);
+    let angle = atan2(p.y, p.x) + time * 0.8;
+    let rim = ring_at(d, 0.62, 0.06);
+    let ticks = step(0.86, fract(angle / TAU * 4.0 + 0.07)) * smoothstep(0.95, 0.8, d) * step(0.35, d);
+    let middle = smoothstep(0.14, 0.06, d);
+    let cover = max(max(rim, ticks), middle);
+    return vec3f(cover, cover * 0.7, cover * 0.2);
+}
+
+// The active combatant's beacon on the floor: a lit ring beating gently once a second and a
+// soft wave running out from it.
+fn beacon(d: f32, time: f32) -> vec3f {
+    let beat = 0.78 + 0.22 * sin(time * TAU);
+    let rim = ring_at(d, 0.74, 0.07) * beat;
+    let phase = fract(time);
+    let wave = ring_at(d, 0.74 + phase * 0.22, 0.05) * (1.0 - phase) * 0.6;
+    let pool = smoothstep(0.78, 0.0, d) * 0.2 * beat;
+    return vec3f(rim + wave + pool, rim * 0.9 + wave * 0.5, 0.0);
+}
+
+// Soft light rising from the floor (v up).
+fn uplight(uv: vec2f, time: f32) -> vec3f {
+    let middle = pow(clamp(1.0 - abs(uv.x * 2.0 - 1.0), 0.0, 1.0), 1.6);
+    let cover = middle * squared(1.0 - uv.y) * (0.8 + 0.2 * sin(time * TAU));
+    return vec3f(cover, cover * 0.4, 0.0);
+}
+
+// A shimmering shell with a sheen passing over it.
+fn ward(centred: vec2f, time: f32) -> vec3f {
+    let d = length(centred);
+    let shell = smoothstep(0.7, 0.98, d) * smoothstep(1.0, 0.97, d);
+    let q = centred * 5.0;
+    let cells = abs(fract(q + vec2f(q.y * 0.5, 0.0)) - 0.5);
+    let lattice = smoothstep(0.4, 0.5, max(cells.x, cells.y)) * step(d, 0.98) * 0.25;
+    let sheen = smoothstep(0.85, 1.0, sin((centred.x + centred.y) * 3.0 - time * 2.0)) * step(d, 0.98);
+    let cover = shell * 0.8 + lattice * (0.6 + 0.4 * sin(time * 2.0)) + sheen * 0.3;
+    return vec3f(cover, shell * 0.5 + sheen * 0.3, 0.0);
+}
+
+fn status_mask(kind: u32, uv: vec2f, seed: f32, time: f32) -> vec3f {
+    let centred = uv * 2.0 - 1.0;
+    let d = length(centred);
+    switch kind {
+        case 12u: { return drips(uv, seed, time); }
+        case 13u: { return pulse_ring(d, seed, time); }
+        case 14u: { return wisps(uv, seed, time); }
+        case 15u: { return flames(uv, seed, time); }
+        case 16u: { return frost_crust(uv, seed, time); }
+        case 17u: { return orbit_stars(centred, seed, time); }
+        case 18u: { return hearts(centred, seed, time); }
+        case 19u: { return swirl(centred, seed, time); }
+        case 20u: { return chains(centred, seed, time); }
+        case 21u: { return runes(centred, seed, time); }
+        case 22u: { return veil(centred); }
+        case 23u: { return hush(centred, time); }
+        case 24u: { return heartbeat(centred, time); }
+        case 25u: { return halo(centred, time); }
+        case 26u: { return streaks(uv, seed, time); }
+        case 27u: { return sigil(centred, seed, time); }
+        case 28u: { // contact shadow: darkens only
+            return vec3f(0.0, 0.0, pow(clamp(1.0 - d, 0.0, 1.0), 1.4) * 0.6);
+        }
+        case 29u: { return beacon(d, time); }
+        case 30u: { return uplight(uv, time); }
+        case 31u: { return ward(centred, time); }
+        default: { // a dust mote, twinkling slowly
+            let twinkle = 0.6 + 0.4 * sin(time * 1.3 + seed * 40.0);
+            let cover = squared(clamp(1.0 - d, 0.0, 1.0)) * twinkle;
+            return vec3f(cover, cover * 0.5, 0.0);
+        }
+    }
+}
+
 @fragment fn fs_piece(input: PieceOut) -> @location(0) vec4f {
     let family = stage.families[u32(input.look.x + 0.5)];
-    let shape = mask(u32(input.look.y + 0.5), input.uv, input.look.z, stage.eye.w);
+    let kind = u32(input.look.y + 0.5);
+    if (kind >= 12u) {
+        let shape = status_mask(kind, input.uv, input.look.w, stage.eye.w);
+        let cover = clamp(shape.x, 0.0, 2.0) * input.strength;
+        let heat = clamp(shape.y, 0.0, 1.5);
+        let colour = mix(family.edge.rgb, family.core.rgb, clamp(heat, 0.0, 1.0))
+            * (1.0 + max(heat - 1.0, 0.0));
+        return vec4f(colour * cover, clamp(shape.z * input.strength, 0.0, 0.9));
+    }
+    let shape = mask(kind, input.uv, input.look.z, stage.eye.w);
     let shader = u32(family.core.w + 0.5);
     let look = pattern(shader, input.uv, input.world, shape.y, input.look.w, stage.eye.w);
     let cover = clamp(shape.x * look.x, 0.0, 2.0) * input.strength;
@@ -335,6 +629,8 @@ struct SpriteOut {
     @location(2) tint: vec4f,
     @location(3) now: vec4f,
     @location(4) before: vec4f,
+    // the flash's family, then the looks' fade, shimmer and grey (`status::PictureLook`)
+    @location(5) @interpolate(flat) looks: vec4f,
 };
 
 @vertex fn vs_sprite(
@@ -343,6 +639,7 @@ struct SpriteOut {
     @location(2) layer: f32,
     @location(3) tint: vec4f,
     @location(4) previous: vec3f,
+    @location(5) looks: vec4f,
 ) -> SpriteOut {
     var out: SpriteOut;
     out.position = stage.view_projection * vec4f(toward_eye(position, FIGURE_TOWARD_EYE_M), 1.0);
@@ -351,17 +648,38 @@ struct SpriteOut {
     out.uv = uv;
     out.layer = u32(layer + 0.5);
     out.tint = tint;
+    out.looks = looks;
     return out;
 }
 
 @fragment fn fs_sprite(input: SpriteOut) -> Drawn {
-    let texel = textureSample(sprite_art, sprite_sampler, input.uv, input.layer);
+    let time = stage.eye.w;
+    let shimmer = input.looks.z;
+    // A shimmering figure wavers like heat haze.
+    let waver = vec2f(
+        sin(input.uv.y * 38.0 + time * 6.0) * 0.007,
+        sin(input.uv.x * 31.0 + time * 4.3) * 0.004,
+    ) * shimmer;
+    let texel = textureSample(sprite_art, sprite_sampler, input.uv + waver, input.layer);
     if (texel.a < 0.45) {
         discard;
     }
+    // A faded figure is dithered away, a fixed pattern on the screen, so it stays solid in depth.
+    let fade = input.looks.y;
+    if (fade < 0.999 && hash2(floor(input.position.xy * 0.5)) > fade) {
+        discard;
+    }
     var out: Drawn;
-    // A hit flashes the figure toward white, brighter than the scene so the tone map keeps it.
-    let lit = mix(texel.rgb * input.tint.rgb, vec3f(2.2, 2.1, 2.0), input.tint.a);
+    var base = texel.rgb * input.tint.rgb;
+    let grey = dot(base, vec3f(0.2126, 0.7152, 0.0722));
+    base = mix(base, vec3f(grey), clamp(input.looks.w, 0.0, 1.0));
+    base += vec3f(0.25, 0.3, 0.45) * shimmer * (0.5 + 0.5 * sin(input.uv.y * 20.0 - time * 3.0)) * 0.3;
+    // A hit flashes the figure in its blow's colour, toward white at its height, brighter than the
+    // scene so the tone map keeps it.
+    let family = stage.families[u32(input.looks.x + 0.5)];
+    let hottest = max(max(family.core.r, family.core.g), max(family.core.b, 1e-3));
+    let flash = mix(family.core.rgb / hottest * 2.4, vec3f(2.4, 2.3, 2.2), input.tint.a * 0.5);
+    let lit = mix(base, flash, input.tint.a);
     out.colour = vec4f(lit, 1.0);
     out.velocity = velocity(input.now, input.before);
     return out;

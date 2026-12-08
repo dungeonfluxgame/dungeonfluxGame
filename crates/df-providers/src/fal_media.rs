@@ -12,13 +12,16 @@ use df_types::{Usage, UsageUnit};
 use serde_json::{Value, json};
 
 use crate::media_container::{
-    EncodedMediaFacts, MediaContainerCause, MediaTimebase, inspect_mp4, inspect_wave,
+    EncodedMediaFacts, MediaContainerCause, MediaTimebase, Mp4Audio, inspect_mp4,
+    inspect_mp4_tracks, inspect_wave,
 };
 use crate::native_http::{
     MAXIMUM_BODY_BYTES, NativeHttp, NativeHttpResponse, is_loopback_socket, is_valid_credential,
 };
 use crate::native_media_fetch::{FalCdnPin, MAXIMUM_MEDIA_HEADER_BYTES, NativeMediaFetch};
-use crate::output_fetch::{MAXIMUM_LOCATOR_BYTES, is_bounded_image_size, strict_fal_locator};
+use crate::output_fetch::{
+    MAXIMUM_LOCATOR_BYTES, fal_output_locator, is_bounded_image_size, strict_fal_locator,
+};
 use crate::text_schema::{TextSchemaLimits, parse_unique_json};
 use crate::{
     FalQueueObservation, HttpMethod, HttpRequest, NativeHttpCause, NativeHttpLimits,
@@ -117,6 +120,57 @@ pub struct FalMediaConfig {
 
 /// The video endpoints the adapter knows how to request and check.
 pub const KLING_O1_IMAGE_TO_VIDEO: &str = "fal-ai/kling-video/o1/image-to-video";
+/// ByteDance Seedance 2 on fal: a clip from a first frame (and an optional end frame), and the
+/// same as the fast tier (480p or 720p only). Schema: fal's queue OpenAPI for each endpoint and
+/// its `llms.txt`, read 2026-12-08.
+pub const SEEDANCE_2_IMAGE_TO_VIDEO: &str = "bytedance/seedance-2.0/image-to-video";
+pub const SEEDANCE_2_FAST_IMAGE_TO_VIDEO: &str = "bytedance/seedance-2.0/fast/image-to-video";
+/// Seedance 2 from up to nine reference images (`@Image1`.. in the prompt), and its fast tier.
+pub const SEEDANCE_2_REFERENCE_TO_VIDEO: &str = "bytedance/seedance-2.0/reference-to-video";
+pub const SEEDANCE_2_FAST_REFERENCE_TO_VIDEO: &str =
+    "bytedance/seedance-2.0/fast/reference-to-video";
+
+/// How a Seedance 2 endpoint takes its pictures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SeedanceInput {
+    /// `image_url`, and `end_image_url` for a second frame.
+    FirstFrame,
+    /// `image_urls`, one to [`MAXIMUM_SEEDANCE_REFERENCES`].
+    References,
+}
+
+/// A Seedance 2 endpoint's tier: the fast tier makes no 1080p.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SeedanceTier {
+    Standard,
+    Fast,
+}
+
+/// The Seedance 2 endpoint `model` names, when it is one.
+fn seedance(model: &str) -> Option<(SeedanceInput, SeedanceTier)> {
+    match model {
+        SEEDANCE_2_IMAGE_TO_VIDEO => Some((SeedanceInput::FirstFrame, SeedanceTier::Standard)),
+        SEEDANCE_2_FAST_IMAGE_TO_VIDEO => Some((SeedanceInput::FirstFrame, SeedanceTier::Fast)),
+        SEEDANCE_2_REFERENCE_TO_VIDEO => Some((SeedanceInput::References, SeedanceTier::Standard)),
+        SEEDANCE_2_FAST_REFERENCE_TO_VIDEO => Some((SeedanceInput::References, SeedanceTier::Fast)),
+        _ => None,
+    }
+}
+
+/// Seedance 2's `duration` choices, in seconds (it also takes `auto`, which this adapter never
+/// sends: usage is declared before the call).
+const SEEDANCE_SECONDS: std::ops::RangeInclusive<u32> = 4..=15;
+/// The most reference images a Seedance 2 reference request takes.
+const MAXIMUM_SEEDANCE_REFERENCES: usize = 9;
+/// Seedance 2's `aspect_ratio` choices, as width and height parts.
+const SEEDANCE_ASPECT_RATIOS: [(&str, u32, u32); 6] = [
+    ("21:9", 21, 9),
+    ("16:9", 16, 9),
+    ("4:3", 4, 3),
+    ("1:1", 1, 1),
+    ("3:4", 3, 4),
+    ("9:16", 9, 16),
+];
 
 // Request bounds from the queue endpoints' input contracts: supplier limits, not tuning knobs.
 /// The largest reference frame the video endpoints take, in bytes.
@@ -147,7 +201,9 @@ impl FalMediaConfig {
     /// accepted; anything else refuses before a request is built.
     pub fn with_video_model(mut self, model: &str) -> Result<Self, FalMediaError> {
         if self.family != FalMediaFamily::Video
-            || (model != FalMediaFamily::Video.model() && model != KLING_O1_IMAGE_TO_VIDEO)
+            || (model != FalMediaFamily::Video.model()
+                && model != KLING_O1_IMAGE_TO_VIDEO
+                && seedance(model).is_none())
         {
             return Err(error(FalMediaCause::Profile, None));
         }
@@ -360,6 +416,15 @@ impl NativeFalMediaProvider {
         inspect_mp4(bytes).map_err(|cause| error(FalMediaCause::Container(cause), None))
     }
 
+    /// [`Self::inspect_video`] for a Seedance clip, which may also carry one AAC audio track:
+    /// the video's facts and whether the audio track is there.
+    pub fn inspect_seedance_video(
+        bytes: &[u8],
+    ) -> Result<(EncodedMediaFacts, bool), FalMediaError> {
+        inspect_mp4_tracks(bytes, Mp4Audio::Allowed)
+            .map_err(|cause| error(FalMediaCause::Container(cause), None))
+    }
+
     pub(crate) fn new(
         config: FalMediaConfig,
         credential: &str,
@@ -396,11 +461,18 @@ impl NativeFalMediaProvider {
             "1080p" => 1080,
             _ => 0,
         };
+        let seedance_endpoint = seedance(&p.model);
+        let duration_ok = match seedance_endpoint {
+            Some(_) => SEEDANCE_SECONDS.contains(&p.duration_seconds),
+            None => matches!(p.duration_seconds, 5 | 10),
+        };
         if self.config.family != FalMediaFamily::Video
             || p.model != self.config.model()
-            || !matches!(p.duration_seconds, 5 | 10)
+            || !duration_ok
             || resolution_side == 0
             || p.width.min(p.height) != resolution_side
+            || (seedance_endpoint.is_some_and(|(_, tier)| tier == SeedanceTier::Fast)
+                && resolution_side > 720)
             || !is_bounded_image_size(p.width, p.height)
             || !valid_interval(p.accepted_duration_min, p.accepted_duration_max)
         {
@@ -410,13 +482,18 @@ impl NativeFalMediaProvider {
         let Some(frame) = frames.first() else {
             return Err(error(FalMediaCause::Reference, None));
         };
-        if frames.len() > 2
-            || (frames.len() == 2 && p.model != KLING_O1_IMAGE_TO_VIDEO)
+        let most_frames = match seedance_endpoint {
+            Some((SeedanceInput::References, _)) => MAXIMUM_SEEDANCE_REFERENCES,
+            Some((SeedanceInput::FirstFrame, _)) => 2,
+            None if p.model == KLING_O1_IMAGE_TO_VIDEO => 2,
+            None => 1,
+        };
+        if frames.len() > most_frames
             || frames.iter().any(|frame| {
                 frame.asset.kind != AssetKind::Image
                     || frame.asset.byte_length == 0
                     || frame.asset.byte_length > MAXIMUM_REFERENCE_FRAME_BYTES
-                    || !reference_locator_ok(&frame.locator)
+                    || !reference_locator_ok(&frame.locator, seedance_endpoint.is_some())
             })
         {
             return Err(error(FalMediaCause::Reference, None));
@@ -429,7 +506,9 @@ impl NativeFalMediaProvider {
         )?;
         // One reference loops back to itself; two references supply distinct bookends.
         // Kling's body has no resolution or seed fields.
-        let body = if p.model == KLING_O1_IMAGE_TO_VIDEO {
+        let body = if let Some((input, _)) = seedance_endpoint {
+            seedance_body(&semantic.prompt, p, frames, input)?
+        } else if p.model == KLING_O1_IMAGE_TO_VIDEO {
             let end = frames
                 .last()
                 .ok_or_else(|| error(FalMediaCause::Reference, None))?;
@@ -884,7 +963,10 @@ impl<'a, Semantic: Eq> FalMediaJob<'a, Semantic> {
                     Some(&self.id),
                 )
             })?;
-            let (body, facts) = match self.expected {
+            let (body, facts) = match &self.expected {
+                ExpectedMedia::Video(profile) if seedance(&profile.model).is_some() => {
+                    inspect_mp4_tracks(&body, Mp4Audio::Allowed).map(|(facts, _)| (body, facts))
+                }
                 ExpectedMedia::Video(_) => inspect_mp4(&body).map(|facts| (body, facts)),
                 ExpectedMedia::Sound(_, _) => inspect_wave(&body).map(|facts| (body, facts)),
             }
@@ -992,6 +1074,12 @@ impl ExpectedMedia {
             Self::Sound(_, _) => "audio/wav",
         }
     }
+
+    /// Whether the output file may leave out its `content_type`: Seedance's output `File` makes
+    /// only `url` required. The fetched bytes are still asked for as, and checked as, MP4.
+    fn content_type_optional(&self) -> bool {
+        matches!(self, Self::Video(profile) if seedance(&profile.model).is_some())
+    }
 }
 
 struct OutputFile {
@@ -1022,10 +1110,15 @@ fn output_files(
             .get("url")
             .and_then(Value::as_str)
             .ok_or_else(|| error(FalMediaCause::Metadata, Some(id)))?;
+        let content_type = item.get("content_type").filter(|value| !value.is_null());
+        let content_type_ok = match content_type {
+            None => expected.content_type_optional(),
+            Some(named) => named.as_str() == Some(expected.mime()),
+        };
         if !item.is_object()
             || locator.len() > MAXIMUM_LOCATOR_BYTES
-            || !strict_fal_locator(locator)
-            || item.get("content_type").and_then(Value::as_str) != Some(expected.mime())
+            || !fal_output_locator(locator)
+            || !content_type_ok
             || files
                 .iter()
                 .any(|file: &OutputFile| file.locator == locator)
@@ -1125,13 +1218,58 @@ fn validate_output(
     }
 }
 
-/// A reference frame is a fal.media locator (at most 8192 bytes), or an inline JPEG or PNG the
-/// queue accepts as a data URI. The inline form is bounded by the frame's declared byte length,
-/// and it is base64 only, so nothing else can ride in the field.
-fn reference_locator_ok(locator: &str) -> bool {
+/// The Seedance 2 request body: the profile's resolution, duration and aspect ratio, and its
+/// pictures as `input` takes them. The codec is H.264, the one video codec the container check
+/// accepts; audio is on (an AAC track, which Seedance's clips may carry) and costs the same.
+fn seedance_body(
+    prompt: &str,
+    profile: &FalVideoProfile,
+    frames: &[FalReferenceFrame],
+    input: SeedanceInput,
+) -> Result<Value, FalMediaError> {
+    let aspect_ratio = SEEDANCE_ASPECT_RATIOS
+        .iter()
+        .find(|(_, width, height)| {
+            same_frame_shape((profile.width, profile.height), (*width, *height))
+        })
+        .map(|(key, _, _)| *key)
+        .ok_or_else(|| error(FalMediaCause::Profile, None))?;
+    let mut body = json!({
+        "prompt": prompt,
+        "resolution": profile.resolution,
+        "duration": profile.duration_seconds.to_string(),
+        "aspect_ratio": aspect_ratio,
+        "generate_audio": true,
+        "codec": "H264",
+    });
+    match (input, frames) {
+        (SeedanceInput::FirstFrame, [first]) => body["image_url"] = json!(first.locator),
+        (SeedanceInput::FirstFrame, [first, end]) => {
+            body["image_url"] = json!(first.locator);
+            body["end_image_url"] = json!(end.locator);
+        }
+        (SeedanceInput::References, _) => {
+            let locators: Vec<&str> = frames.iter().map(|frame| frame.locator.as_str()).collect();
+            body["image_urls"] = json!(locators);
+        }
+        (SeedanceInput::FirstFrame, _) => return Err(error(FalMediaCause::Reference, None)),
+    }
+    Ok(body)
+}
+
+/// A reference frame is a fal.media locator (at most 8192 bytes), or an inline JPEG or PNG (and
+/// WebP where the endpoint takes it) the queue accepts as a data URI. The inline form is bounded
+/// by the frame's declared byte length, and it is base64 only, so nothing else can ride in the
+/// field.
+fn reference_locator_ok(locator: &str, takes_webp: bool) -> bool {
     let inline = locator
         .strip_prefix("data:image/jpeg;base64,")
-        .or_else(|| locator.strip_prefix("data:image/png;base64,"));
+        .or_else(|| locator.strip_prefix("data:image/png;base64,"))
+        .or_else(|| {
+            takes_webp
+                .then(|| locator.strip_prefix("data:image/webp;base64,"))
+                .flatten()
+        });
     match inline {
         Some(data) => {
             !data.is_empty()

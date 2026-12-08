@@ -10,14 +10,27 @@
 //! in [`motion`] and their shapes in [`figures`], the line-of-fire, area and inspect marks in
 //! [`effects`] and the inspect mode's square picking in [`pick`], the effect library in [`vfx`],
 //! its timing in [`vfx_play`] and pieces in [`vfx_shapes`], the missiles in [`projectiles`] and
-//! the figures' art in [`sprites`], so they are tested natively; the page itself is WebAssembly
-//! only.
+//! the figures' art in [`sprites`], the sound library in [`audio`], its cues in [`audio_cues`],
+//! the music it follows in [`audio_music`] and its meters in [`audio_levels`], the camera's feel
+//! in [`feel`], the beats that drive it in [`beats`] and the figures' condition looks in
+//! [`status`], so they are tested natively; the page itself is WebAssembly only.
 
+pub mod audio;
+pub mod audio_cues;
+pub mod audio_levels;
+pub mod audio_music;
+pub mod beats;
+pub mod dice_mesh;
+pub mod dice_moment;
+pub mod dice_roll;
 pub mod director;
 pub mod effects;
+pub mod feel;
 pub mod figures;
+pub mod finisher;
 pub mod follow;
 pub mod grade;
+pub mod intro;
 pub mod look;
 pub mod motion;
 pub mod pacing;
@@ -25,20 +38,40 @@ pub mod pick;
 pub mod projectiles;
 pub mod shutter;
 pub mod sprites;
+pub mod status;
 pub mod timeline;
+pub mod turn_order;
 pub mod vfx;
 pub mod vfx_play;
 pub mod vfx_shapes;
 pub mod wire;
 
 #[cfg(test)]
+mod audio_cues_tests;
+#[cfg(test)]
+mod audio_levels_tests;
+#[cfg(test)]
+mod audio_music_tests;
+#[cfg(test)]
+mod beats_tests;
+#[cfg(test)]
+mod dice_mesh_tests;
+#[cfg(test)]
+mod dice_moment_tests;
+#[cfg(test)]
 mod director_tests;
 #[cfg(test)]
 mod effects_tests;
 #[cfg(test)]
+mod feel_tests;
+#[cfg(test)]
 mod figures_tests;
 #[cfg(test)]
+mod finisher_tests;
+#[cfg(test)]
 mod follow_tests;
+#[cfg(test)]
+mod intro_tests;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]
@@ -54,18 +87,38 @@ mod shutter_tests;
 #[cfg(test)]
 mod sprites_tests;
 #[cfg(test)]
+mod status_tests;
+#[cfg(test)]
+mod turn_order_tests;
+#[cfg(test)]
 mod vfx_play_tests;
 
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
+mod audio_meter;
+#[cfg(target_arch = "wasm32")]
+mod audio_mixer;
+#[cfg(target_arch = "wasm32")]
 mod camera;
+#[cfg(target_arch = "wasm32")]
+mod cinema;
 #[cfg(target_arch = "wasm32")]
 mod controls;
 #[cfg(target_arch = "wasm32")]
+mod dice_stage;
+#[cfg(target_arch = "wasm32")]
+mod dice_surround;
+#[cfg(target_arch = "wasm32")]
 mod fetch;
 #[cfg(target_arch = "wasm32")]
+mod finisher_play;
+#[cfg(target_arch = "wasm32")]
+mod floaters;
+#[cfg(target_arch = "wasm32")]
 mod hud;
+#[cfg(target_arch = "wasm32")]
+mod intro_page;
 #[cfg(target_arch = "wasm32")]
 mod motion_blur;
 #[cfg(target_arch = "wasm32")]
@@ -76,5 +129,7 @@ mod perf;
 mod post;
 #[cfg(target_arch = "wasm32")]
 mod splat;
+#[cfg(target_arch = "wasm32")]
+mod turn_order_page;
 #[cfg(target_arch = "wasm32")]
 mod vfx_stage;

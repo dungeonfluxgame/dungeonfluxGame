@@ -1,5 +1,6 @@
 use crate::figures::{Pose, height_m};
 use crate::sprites::{Facing, Sprite, SpriteVertex, add_sprite, screen_right};
+use crate::status::PictureLook;
 use crate::wire::{CreatureSize, Side};
 
 /// The camera south of the figure, looking north (+Z away from it): screen right is -X.
@@ -16,6 +17,8 @@ fn sprite(heading: f32, faces: Facing, pose: Pose) -> Sprite {
         faces,
         silhouette: false,
         flash: 0.0,
+        flash_family: 0,
+        look: PictureLook::PLAIN,
         bob_ms: 0.0,
     }
 }

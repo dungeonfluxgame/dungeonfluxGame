@@ -3,14 +3,17 @@
 //! Battles start when the page first asks for a level's state.
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::catalog::{CatalogError, LevelCatalog};
+use crate::finisher::{self, settings::FinisherSetup};
 use crate::hand::seats::OpenSeats;
 use crate::options::ServeOptions;
 use crate::party::{PartyError, hero_names, read_party};
 use crate::routes::{BattleHost, BattleSettings, dev_router, play_router};
+use crate::tempo::compose::{self, DEFAULT_COMPOSED_DIRECTORY, MusicComposer};
 
 /// Why the host could not serve.
 #[derive(Debug)]
@@ -72,6 +75,10 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     if party.is_some() {
         log_party(&heroes);
     }
+    // New battle music under its budget (`tempo::compose`); off with DF_BATTLE_MUSIC_COMPOSE=off.
+    compose::install(Arc::new(MusicComposer::from_environment(PathBuf::from(
+        DEFAULT_COMPOSED_DIRECTORY,
+    ))));
     let settings = BattleSettings {
         assets_directory,
         seed,
@@ -79,6 +86,12 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         party,
         replays_directory: replays_directory.clone(),
     };
+    // Finishing-move clips: off unless DF_BATTLE_FINISHER says fake or fal (`finisher::settings`).
+    let finisher = finisher::start(
+        FinisherSetup::read(|name| std::env::var(name).ok().filter(|value| !value.is_empty())),
+        &settings.assets_directory,
+    )
+    .await;
     let host = tokio::task::spawn_blocking(move || {
         let catalog = LevelCatalog::load(&levels_directory).map_err(ServeError::Catalog)?;
         Ok(BattleHost::new(
@@ -87,7 +100,8 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
             package_directory,
             heroes,
             Arc::new(OpenSeats),
-        ))
+        )
+        .with_finisher(finisher))
     })
     .await
     .map_err(|_| ServeError::Loading)??;

@@ -1,21 +1,24 @@
 //! The [`HandView`] a phone is sent: the battle's heroes, one hero's sheet from its ECS components
 //! (`Stats`, `Resources`, `Conditions`; planning/battle-lua.md "State in the ECS") and, while it
 //! waits for its player, the options `battle.hand` offers it in words, with its move squares on a
-//! map. Nothing here judges a rule; it only words and places what the scripts wrote.
+//! map, or the dice it is asked to roll, and its newest roll explained (`crate::dice`). Nothing
+//! here judges a rule; it only words and places what the scripts wrote.
 use std::collections::BTreeMap;
 
 use df_battle_hand::wire::{
     DeathSaves, Economy, FeedEntry, HandOption, HandPhase, HandSide, HandView, HeroEntry,
     HeroSheet, MapFigure, MapStep, MoveMap, Offer, OfferKind, OptionGroup, OptionGroupKind,
-    OptionId, SlotView, TurnView, UseView,
+    OptionId, OrderEntry, RollAsk, RollResult, SlotView, TurnView, UseView,
 };
 use df_battle_script::{BattleSnapshot, CombatantSnapshot};
+use df_battlefield::dice_roll::RollView;
 use df_battlefield::wire::{CombatantView, Side};
 use serde_json::Value;
 
+use crate::dice::explained_rolls;
 use crate::feed::{HIDDEN_EVENTS, describe, title_words};
 use crate::hand::options::{Placement, place};
-use crate::hand::{HandState, Waiting, actor};
+use crate::hand::{DrawWaiting, HandState, Waiting, actor};
 use crate::limits::{
     HAND_FEED_LINES, HAND_MAP_MARGIN_SQUARES, HAND_MAP_RADIUS_SQUARES, HAND_MAP_WHOLE_SQUARES,
 };
@@ -31,6 +34,8 @@ pub struct HandContext<'a> {
     pub hero: Option<&'a str>,
     /// The battle shows an earlier point of its recording.
     pub reviewing: bool,
+    /// The battle holds its opening: no offer is shown until it ends.
+    pub opening: bool,
 }
 
 /// A combatant's view with its raw components.
@@ -159,11 +164,33 @@ pub fn hand_view(
             let fighter = fighters
                 .iter()
                 .find(|fighter| fighter.view.id == hero && fighter.is_hero())?;
-            Some(sheet(snapshot, hand, fighter, &fighters, &name_of))
+            let mut sheet = sheet(snapshot, hand, fighter, &fighters, &name_of);
+            if context.opening {
+                sheet.offer = None;
+            }
+            Some(sheet)
         }),
         feed: feed(snapshot, &name_of),
         reviewing: context.reviewing,
+        opening: context.opening,
+        turn_order: turn_order(snapshot, &fighters),
     }
+}
+
+/// The round's turn order with names, sides and initiative totals (`crate::intro::turn_order`).
+fn turn_order(snapshot: &BattleSnapshot, fighters: &[Fighter<'_>]) -> Vec<OrderEntry> {
+    crate::intro::turn_order(snapshot)
+        .into_iter()
+        .filter_map(|slot| {
+            let fighter = fighters.iter().find(|fighter| fighter.view.id == slot.id)?;
+            Some(OrderEntry {
+                id: slot.id,
+                name: fighter.view.name.clone(),
+                side: hand_side(fighter.view.side),
+                initiative: slot.initiative,
+            })
+        })
+        .collect()
 }
 
 fn feed(snapshot: &BattleSnapshot, name_of: &dyn Fn(&str) -> String) -> Vec<FeedEntry> {
@@ -203,7 +230,11 @@ fn sheet(
     let resources = fighter.component("Resources");
     let conditions = fighter.component("Conditions");
     let id = fighter.view.id.as_str();
-    let waiting = hand.waiting().filter(|waiting| waiting.id == id);
+    let draw = hand.draw_waiting().filter(|draw| draw.id == id);
+    // While its dice wait, the choice it made is being played: nothing else is offered.
+    let waiting = hand
+        .waiting()
+        .filter(|waiting| waiting.id == id && draw.is_none());
     HeroSheet {
         id: id.to_owned(),
         name: fighter.view.name.clone(),
@@ -247,6 +278,94 @@ fn sheet(
         offer: waiting
             .as_ref()
             .map(|waiting| offer(snapshot, waiting, fighter, fighters, name_of)),
+        roll: draw.as_ref().map(roll_ask),
+        last_roll: last_roll(snapshot, fighters, id, name_of),
+    }
+}
+
+/// The dice a phone is asked to roll, in words.
+fn roll_ask(draw: &DrawWaiting<'_>) -> RollAsk {
+    let label = match draw.kind {
+        "attack" => "Attack roll".to_owned(),
+        "damage" => "Damage".to_owned(),
+        "save" => "Saving throw".to_owned(),
+        "check" => "Ability check".to_owned(),
+        "death_save" => "Death saving throw".to_owned(),
+        "heal" => "Healing".to_owned(),
+        other => title_words(other),
+    };
+    RollAsk {
+        stamp: draw.stamp,
+        label,
+        dice: format!("{}d{}", draw.count, draw.sides),
+    }
+}
+
+/// `hero`'s newest roll in the feed, explained as the table's tray explains it.
+fn last_roll(
+    snapshot: &BattleSnapshot,
+    fighters: &[Fighter<'_>],
+    hero: &str,
+    name_of: &dyn Fn(&str) -> String,
+) -> Option<RollResult> {
+    let maxima: BTreeMap<&str, i64> = fighters
+        .iter()
+        .map(|fighter| (fighter.view.id.as_str(), fighter.view.maximum))
+        .collect();
+    let maximum_of = |id: &str| maxima.get(id).copied();
+    explained_rolls(&snapshot.feed, name_of, &maximum_of)
+        .iter()
+        .rev()
+        .find(|roll| roll.roller.as_deref() == Some(hero))
+        .map(roll_result)
+}
+
+/// A roll in a few words: its dice and modifiers summed, what it needed and how it ended.
+fn roll_result(roll: &RollView) -> RollResult {
+    let mut sum: Vec<String> = roll
+        .dice
+        .iter()
+        .map(|die| {
+            if die.kept {
+                format!("d{} {}", die.sides, die.value)
+            } else {
+                format!("(d{} {} set aside)", die.sides, die.value)
+            }
+        })
+        .collect();
+    sum.extend(
+        roll.chips
+            .iter()
+            .filter(|chip| chip.amount.is_some())
+            .map(|chip| chip.text.clone()),
+    );
+    let outcome = match (roll.outcome, &roll.health) {
+        (Some(outcome), _) => Some(outcome.words().to_owned()),
+        (None, Some(health)) => Some(format!(
+            "{}: {} to {} of {} HP",
+            health.name, health.before, health.after, health.maximum
+        )),
+        (None, None) => None,
+    };
+    RollResult {
+        seq: roll.seq,
+        headline: roll.headline.clone(),
+        sum: format!("{} = {}", sum.join(" "), roll.total),
+        need: roll
+            .need
+            .as_ref()
+            .map(|need| format!("{} {}: {}", need.number, need.reaching, need.from)),
+        outcome,
+        favourable: roll.outcome.map(|outcome| outcome.favours_roller()),
+    }
+}
+
+/// A move's confirm words: its cost, the feet it climbs, or the fall that ends it.
+fn move_words(cost_ft: u32, climb_ft: u32, fall_ft: Option<u32>) -> String {
+    match (fall_ft, climb_ft) {
+        (Some(fall_ft), _) => format!("Drop here: fall {fall_ft} ft (1d6 per 10 ft, prone)"),
+        (None, 0) => format!("Move here ({cost_ft} ft)"),
+        (None, climb_ft) => format!("Move here ({cost_ft} ft, climb +{climb_ft})"),
     }
 }
 
@@ -344,6 +463,8 @@ fn offer(
                 row,
                 cost_ft,
                 drag,
+                climb_ft,
+                fall_ft,
             } => {
                 let step = steps.entry((col, row)).or_insert(MapStep {
                     col,
@@ -351,12 +472,18 @@ fn offer(
                     cost_ft,
                     option: id,
                     drag: None,
+                    climb_ft,
+                    fall_ft,
+                    words: move_words(cost_ft, climb_ft, fall_ft),
                 });
                 if drag {
                     step.drag = Some(id);
                 } else {
                     step.option = id;
                     step.cost_ft = cost_ft;
+                    step.climb_ft = climb_ft;
+                    step.fall_ft = fall_ft;
+                    step.words = move_words(cost_ft, climb_ft, fall_ft);
                 }
             }
             Placement::Listed {

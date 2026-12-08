@@ -1,0 +1,194 @@
+/* The dice tray's surround (crates/df-battlefield/src/dice_surround.rs): the words around the
+   tray the page draws with WebGPU in the lower third. Read across a room: who rolls and why above
+   the tray, the brass gauge on its left with the number needed notched in it, the running total
+   and its modifiers as a ledger on its right, the stamp across the felt. Tokens are
+   battle-theme.css's. The section sits exactly over the drawn tray; everything hangs off it. */
+.dice-stage {
+  position: fixed; z-index: 4; pointer-events: none;
+  font-family: var(--ui-font); color: var(--ui-text);
+  visibility: hidden; opacity: 0;
+  transition: opacity .28s ease-out, visibility 0s linear .28s;
+}
+.dice-stage.shown { visibility: visible; opacity: 1; transition: opacity .3s ease-out; }
+.dice-stage.leaving { opacity: 0; transition: opacity .3s ease-in; }
+
+/* Who rolls what, and the number needed: above the tray, centred on it. */
+.dice-heading {
+  position: absolute; left: -6vw; right: -6vw; bottom: calc(100% + .6vw);
+  display: flex; flex-direction: column; align-items: center; gap: .25vw; text-align: center;
+  text-shadow: 0 .12vw .5vw #000c, 0 0 1.2vw #000a;
+  transform: translateY(1.2vw); opacity: 0;
+  transition: transform .38s cubic-bezier(.2, .9, .25, 1), opacity .3s;
+}
+.dice-stage.shown .dice-heading { transform: none; opacity: 1; }
+.dice-headline {
+  margin: 0; font: 600 2.3vw/1.1 var(--ui-display); color: var(--ui-ivory); letter-spacing: .02em;
+  text-wrap: balance;
+}
+.dice-detail { margin: 0; font: italic 1.35vw/1.25 var(--ui-font); color: var(--ui-muted-warm); }
+.dice-detail:empty, .dice-need:empty { display: none; }
+.dice-need {
+  margin: .2vw 0 0; padding: .2vw 1.1vw; border-radius: var(--ui-r-chip);
+  font: 600 1.5vw/1.3 var(--ui-font); color: var(--ui-brass-hi);
+  background: linear-gradient(180deg, #14203dcc, #0a1226e6); box-shadow: inset 0 0 0 .1vw #c6a36b88;
+}
+.dice-stage.breath .dice-need { animation: dice-heartbeat .82s ease-in-out infinite; }
+
+/* The gauge: a brass column left of the tray, notched at the number needed. It fills as the total
+   counts up, and the notch flares when the count reaches it. */
+.dice-gauge {
+  position: absolute; right: calc(100% + 1.6vw); top: 6%; bottom: 6%; width: 1.5vw;
+  border-radius: .75vw; background: linear-gradient(90deg, #070d1a, #14203d 60%, #070d1a);
+  box-shadow: inset 0 0 0 .13vw var(--ui-brass-deep), 0 0 0 .1vw #000a, 0 .4vw 1.2vw #000b;
+}
+.dice-stage.no-need .dice-gauge { display: none; }
+.dice-gauge-fill {
+  position: absolute; left: .22vw; right: .22vw; bottom: .22vw; height: 0;
+  max-height: calc(100% - .44vw); border-radius: .55vw;
+  background: linear-gradient(180deg, var(--ui-brass-hi), var(--ui-brass) 55%, var(--ui-brass-deep));
+  box-shadow: 0 0 1vw var(--ui-gold-glow);
+  transition: height .16s ease-out;
+}
+.dice-stage.bad .dice-gauge-fill { filter: saturate(.55) brightness(.85); }
+.dice-gauge-mark {
+  position: absolute; left: -.5vw; right: -.5vw; height: .32vw; margin-bottom: -.16vw;
+  background: var(--ui-ivory); border-radius: .16vw; box-shadow: 0 0 .5vw #000;
+}
+.dice-gauge-number {
+  position: absolute; right: calc(100% + .5vw); top: 50%; transform: translateY(-50%);
+  font: 700 2vw/1 var(--ui-display); color: var(--ui-ivory); text-shadow: 0 .1vw .5vw #000;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.dice-stage.breath .dice-gauge-mark { animation: dice-heartbeat .82s ease-in-out infinite; }
+.dice-stage.reached .dice-gauge-mark {
+  background: var(--ui-gold-bevel); box-shadow: 0 0 1.4vw .3vw var(--ui-gold-glow);
+}
+.dice-stage.reached .dice-gauge-number { color: var(--ui-gold-bevel); }
+
+/* The ledger right of the tray: the running total, then each modifier as it is counted in. */
+.dice-value {
+  position: absolute; left: calc(100% + 1.8vw); top: 4%;
+  min-width: 7vw; height: 7vw; display: grid; place-items: center; padding: 0 .9vw;
+  border-radius: 3.5vw; font: 700 4.6vw/1 var(--ui-display); color: var(--ui-ivory);
+  font-variant-numeric: lining-nums tabular-nums;
+  background: radial-gradient(circle at 50% 35%, #1e2b4f, #070d1a 75%);
+  box-shadow: inset 0 0 0 .2vw var(--ui-brass), 0 0 0 .1vw #000, 0 .6vw 1.6vw #000c;
+  opacity: 0; transform: scale(1.9); filter: blur(.4vw);
+}
+/* A compact moment (initiative) has no single total: each die's tag tells its own. */
+.dice-stage.compact .dice-value { display: none; }
+.dice-stage.revealed .dice-value {
+  opacity: 1; transform: none; filter: none;
+  transition: transform .22s cubic-bezier(.3, 1.6, .5, 1), opacity .12s, filter .18s;
+}
+.dice-stage.good.stamped .dice-value { color: var(--ui-gold-bevel); box-shadow: inset 0 0 0 .2vw var(--ui-brass-hi), 0 0 2vw var(--ui-gold-glow), 0 .6vw 1.6vw #000c; }
+.dice-stage.bad.stamped .dice-value { color: var(--ui-slate); }
+.dice-stage.natural-twenty.revealed .dice-value {
+  color: var(--ui-gold-ink); background: var(--ui-gold-fill);
+  box-shadow: inset 0 0 0 .2vw var(--ui-gold-bevel), 0 0 3vw 1vw var(--ui-gold-glow);
+}
+.dice-stage.natural-twenty.revealed .dice-value::before {
+  content: ""; position: absolute; inset: -4vw; z-index: -1; border-radius: 50%;
+  background: repeating-conic-gradient(from 0deg, #ffe9b0aa 0 4deg, transparent 4deg 18deg);
+  mask: radial-gradient(circle, #000 20%, transparent 70%);
+  animation: dice-burst 1.4s ease-out both;
+}
+.dice-stage.natural-one.revealed .dice-value {
+  color: #8c8f96; background: linear-gradient(160deg, #3a3d44, #17181c);
+  box-shadow: inset 0 0 0 .2vw #55585f, 0 .6vw 1.6vw #000c;
+  animation: dice-shudder .42s ease-out .1s both;
+}
+.dice-chips {
+  position: absolute; left: calc(100% + 1.8vw); top: calc(4% + 8vw); margin: 0; padding: 0;
+  list-style: none; display: flex; flex-direction: column; align-items: flex-start; gap: .4vw;
+  max-width: 21vw;
+}
+.dice-chip {
+  padding: .25vw .9vw; border-radius: var(--ui-r-chip);
+  font: 600 1.25vw/1.3 var(--ui-font); color: var(--ui-text);
+  background: linear-gradient(180deg, #14203dd9, #0a1226eb); box-shadow: inset 0 0 0 .1vw #c6a36b55;
+  white-space: nowrap; opacity: .62; transition: opacity .2s, transform .2s, box-shadow .2s;
+}
+.dice-chip.penalty { color: #ffb4a8; }
+.dice-chip.note { font-style: italic; font-weight: 400; color: var(--ui-muted-cool); }
+.dice-chip.applied {
+  opacity: 1; transform: translateX(.5vw);
+  box-shadow: inset 0 0 0 .12vw var(--ui-brass-hi), 0 0 1vw var(--ui-gold-glow);
+}
+.dice-chip.penalty.applied { box-shadow: inset 0 0 0 .12vw var(--ui-danger), 0 0 1vw #f05a5c55; }
+
+/* The stamp across the felt, and a close call's note under it. */
+.dice-stamp {
+  position: absolute; left: 21%; top: 34%; padding: .2vw 2vw;
+  font: 700 5.2vw/1.1 var(--ui-display); letter-spacing: .04em; white-space: nowrap;
+  color: var(--ui-gold-bevel); border: .3vw solid currentColor; border-radius: .6vw;
+  background: #070d1a99; text-shadow: 0 .2vw 1vw #000;
+  box-shadow: 0 0 2.4vw #000a, inset 0 0 1.2vw #0008;
+  transform: translate(-50%, -50%) rotate(-7deg) scale(2.4); opacity: 0;
+}
+.dice-stamp:empty { display: none; }
+.dice-stage.stamped .dice-stamp {
+  opacity: 1; transform: translate(-50%, -50%) rotate(-7deg) scale(1);
+  transition: transform .2s cubic-bezier(.5, 0, .7, 1.3), opacity .1s;
+}
+.dice-stage.bad .dice-stamp { color: #ff8a80; }
+.dice-stage.natural-twenty .dice-stamp { color: var(--ui-gold-ink); background: var(--ui-gold-fill); border-color: var(--ui-gold-bevel); text-shadow: none; }
+.dice-stage.natural-one .dice-stamp { color: #a9acb3; border-style: dashed; }
+.dice-close {
+  position: absolute; left: 0; width: 42%; top: 56%; text-align: center;
+  font: italic 600 1.7vw/1.2 var(--ui-font); color: var(--ui-ivory); text-shadow: 0 .1vw .6vw #000;
+  opacity: 0;
+}
+.dice-close:empty { display: none; }
+.dice-stage.stamped .dice-close { opacity: 1; transition: opacity .3s .18s; }
+
+/* The target's Hit Points left of the tray (a damage roll needs no gauge there): the bar drops
+   from before to after at the stamp. */
+.dice-health {
+  position: absolute; right: calc(100% + 1.8vw); bottom: 6%; width: 16vw;
+  display: none; grid-template-columns: 1fr auto; gap: .3vw .8vw; align-items: baseline;
+}
+.dice-stage.has-health .dice-health { display: grid; }
+.dice-health-name { font: 600 1.25vw/1.2 var(--ui-font); color: var(--ui-ivory); }
+.dice-health-numbers { font: 600 1.15vw/1.2 var(--ui-font); color: var(--ui-muted-warm); font-variant-numeric: tabular-nums; }
+.dice-health-track {
+  grid-column: 1 / -1; height: .7vw; border-radius: .35vw; background: #000b; overflow: hidden;
+  box-shadow: inset 0 0 0 .08vw #c6a36b55;
+}
+.dice-health-bar {
+  height: 100%; border-radius: .35vw; background: linear-gradient(90deg, #b8322f, var(--ui-danger));
+  transition: width .6s cubic-bezier(.3, .8, .3, 1) .15s;
+}
+
+/* A compact moment (initiative, a group save): a tag under each die. */
+.dice-tags { position: fixed; inset: 0; z-index: 4; pointer-events: none; display: none; }
+.dice-tags.shown { display: block; }
+.dice-tag {
+  position: absolute; left: 0; top: 0; margin: 2.2vw 0 0 -5vw; width: 10vw; text-align: center;
+  display: flex; flex-direction: column; text-shadow: 0 .1vw .5vw #000;
+}
+.dice-tag-name { font: 600 1.15vw/1.2 var(--ui-font); color: var(--ui-ivory); }
+.dice-tag-total { font: 700 1.3vw/1.2 var(--ui-font); color: var(--ui-brass-hi); font-variant-numeric: tabular-nums; }
+.dice-tag.set-aside { opacity: .45; }
+
+/* While the tray is up the name plates and floating numbers step back. */
+body.dice-moment .token-label, body.dice-moment .bf-floaters { opacity: .3; transition: opacity .3s; }
+/* The feed tells the same roll in a line; it steps out of the tray's way. */
+body.dice-moment .feed { opacity: .12; transition: opacity .3s; }
+
+@keyframes dice-heartbeat {
+  0%, 100% { transform: scale(1); }
+  14% { transform: scale(1.09); }
+  28% { transform: scale(1); }
+  42% { transform: scale(1.05); }
+}
+@keyframes dice-burst {
+  from { transform: scale(.4) rotate(0deg); opacity: 1; }
+  to { transform: scale(1.25) rotate(40deg); opacity: 0; }
+}
+@keyframes dice-shudder {
+  0%, 100% { transform: none; }
+  20% { transform: translateX(-.4vw) rotate(-3deg); }
+  45% { transform: translateX(.35vw) rotate(2deg); }
+  70% { transform: translateX(-.2vw); }
+}

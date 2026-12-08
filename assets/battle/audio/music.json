@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "policy": {
+    "inertia_half_life_ms": 6000,
+    "decay_half_life_ms": 20000,
+    "fatigue_half_life_ms": 45000,
+    "fatigue_charge_permille": 120,
+    "fatigue_attenuation_permille": 450,
+    "thresholds": [
+      220,
+      450,
+      700
+    ],
+    "hysteresis_permille": 50,
+    "rest_permille": 100,
+    "momentum_deadband_permille": 40
+  },
+  "director": {
+    "min_dwell_ms": 15000,
+    "hold_margin_permille": 60,
+    "stinger_gap_ms": 8000,
+    "confirm_ms": 2000
+  },
+  "tension": {
+    "combat_permille": 260,
+    "hero_loss_permille": 300,
+    "closeness_permille": 220,
+    "heroes_down_permille": 300,
+    "maximum_permille": 900,
+    "boss_hit_points_permille": 1500
+  },
+  "impulses": [
+    { "kind": "battle_start", "impulse_permille": 260 },
+    { "kind": "round_start", "impulse_permille": 30 },
+    { "kind": "hit_on_hero", "impulse_permille": 140 },
+    { "kind": "hit_on_foe", "impulse_permille": 60 },
+    { "kind": "hero_bloodied", "impulse_permille": 120 },
+    { "kind": "hero_down", "impulse_permille": 300 },
+    { "kind": "hero_dead", "impulse_permille": 350 },
+    { "kind": "foe_down", "impulse_permille": 40 },
+    { "kind": "boss_turn", "impulse_permille": 90 },
+    { "kind": "boss_down", "impulse_permille": 150 },
+    { "kind": "critical", "impulse_permille": 180 },
+    { "kind": "fumble", "impulse_permille": 40 },
+    { "kind": "big_spell", "impulse_permille": 200 },
+    { "kind": "heal", "impulse_permille": -60 },
+    { "kind": "victory", "impulse_permille": -400, "release": true },
+    { "kind": "defeat", "impulse_permille": -200, "release": true }
+  ],
+  "music_directory": "../../music",
+  "tracks": [
+    { "id": "score-bed", "file": "score-bed.mp3", "loop_ms": 45714 },
+    { "id": "score-bed-b", "file": "score-bed-b.mp3", "loop_ms": 45714 },
+    { "id": "b-score-bed", "file": "b-score-bed.mp3", "loop_ms": 45714 },
+    { "id": "score-tension", "file": "score-tension.mp3", "loop_ms": 45714 },
+    { "id": "b-score-tension", "file": "b-score-tension.mp3", "loop_ms": 45714 },
+    { "id": "score-combat", "file": "score-combat.mp3", "loop_ms": 45714 },
+    { "id": "b-score-combat", "file": "b-score-combat.mp3", "loop_ms": 45714 },
+    { "id": "score-motif", "file": "score-motif.mp3", "loop_ms": 45714 },
+    { "id": "score-motif-b", "file": "score-motif-b.mp3", "loop_ms": 45714 },
+    { "id": "b-score-motif", "file": "b-score-motif.mp3", "loop_ms": 45714 },
+    { "id": "sting-combat", "file": "sting-combat.mp3" },
+    { "id": "sting-combat-2", "file": "sting-combat-2.mp3" },
+    { "id": "sting-combat-3", "file": "sting-combat-3.mp3" },
+    { "id": "sting-reveal", "file": "sting-reveal.mp3" },
+    { "id": "sting-reveal-2", "file": "sting-reveal-2.mp3" },
+    { "id": "sting-reveal-3", "file": "sting-reveal-3.mp3" },
+    { "id": "sting-victory", "file": "sting-victory.mp3" },
+    { "id": "sting-victory-2", "file": "sting-victory-2.mp3" },
+    { "id": "sting-victory-3", "file": "sting-victory-3.mp3" },
+    { "id": "sting-defeat", "file": "sting-defeat.mp3" },
+    { "id": "sting-defeat-2", "file": "sting-defeat-2.mp3" },
+    { "id": "sting-defeat-3", "file": "sting-defeat-3.mp3" }
+  ],
+  "base": "calm",
+  "profiles": [
+    {
+      "id": "victory",
+      "when": { "recent": { "kinds": ["victory"], "within_ms": 3600000 } },
+      "tracks": ["score-motif", "score-motif-b"],
+      "volume_percent": 30,
+      "crossfade_ms": 4000,
+      "interrupts": true
+    },
+    {
+      "id": "defeat",
+      "when": { "recent": { "kinds": ["defeat"], "within_ms": 3600000 } },
+      "tracks": ["score-bed-b"],
+      "volume_percent": 25,
+      "crossfade_ms": 5000,
+      "interrupts": true
+    },
+    {
+      "id": "combat",
+      "when": { "phases": ["peak"] },
+      "tracks": ["b-score-combat", "score-combat"],
+      "scenes": { "church": ["score-combat", "b-score-combat"] },
+      "volume_percent": 35,
+      "crossfade_ms": 1500,
+      "compose": {
+        "prompt": "Instrumental fantasy RPG battle score. Exactly 84 BPM in D minor, rock-steady constant tempo, 4/4, 16 bars. Starts immediately on beat one with no intro, holds the same energy and texture all the way through with no ending, no outro, no fade out, no final chord, written to loop seamlessly. Warm acoustic ensemble, no vocals, no electronic drums, no synth leads. Peak of a desperate fight at constant high intensity: pounding low taiko-like frame drums on every beat, driving staccato cellos and basses in an urgent ostinato on D, defiant brass horn calls answering in D minor, fast tremolo violins, heroic and relentless. Strict timing: strong beat-one transient at sample zero and steady 84 BPM throughout.",
+        "length_ms": 45714
+      }
+    },
+    {
+      "id": "tension",
+      "when": { "phases": ["build", "anticipation"] },
+      "tracks": ["b-score-tension", "score-tension"],
+      "scenes": { "church": ["score-tension", "b-score-tension"] },
+      "volume_percent": 30,
+      "crossfade_ms": 3000,
+      "compose": {
+        "prompt": "Instrumental fantasy RPG battle score. Exactly 84 BPM in D minor, rock-steady constant tempo, 4/4, 16 bars. Starts immediately on beat one with no intro, holds the same energy and texture all the way through with no ending, no outro, no fade out, no final chord, written to loop seamlessly. Warm acoustic ensemble, no vocals, no electronic drums, no synth leads. Rising tension in the middle of a fight: a steady low frame drum heartbeat on beats one and three, pulsing low strings on D and A, tremolo violas, a quiet low horn swell every four bars, wary and suspenseful, no melody. Strict timing: strong beat-one transient at sample zero and steady 84 BPM throughout.",
+        "length_ms": 45714
+      }
+    },
+    {
+      "id": "release",
+      "when": { "phases": ["release"] },
+      "tracks": ["score-motif-b", "b-score-motif"],
+      "volume_percent": 25,
+      "crossfade_ms": 4000
+    },
+    {
+      "id": "calm",
+      "tracks": ["b-score-bed", "score-bed"],
+      "scenes": { "church": ["score-bed", "score-bed-b"], "barn": ["b-score-bed", "score-bed-b"] },
+      "volume_percent": 25,
+      "crossfade_ms": 4000
+    }
+  ],
+  "stingers": [
+    { "kind": "battle_start", "tracks": ["sting-combat", "sting-combat-2", "sting-combat-3"], "volume_percent": 45, "duck_ms": 3500 },
+    { "kind": "hero_down", "tracks": ["sting-reveal", "sting-reveal-2", "sting-reveal-3"], "volume_percent": 40, "duck_ms": 3500 },
+    { "kind": "hero_dead", "tracks": ["sting-defeat-2", "sting-defeat-3"], "volume_percent": 40, "duck_ms": 4000 },
+    { "kind": "boss_down", "tracks": ["sting-combat-3", "sting-combat-2"], "volume_percent": 40, "duck_ms": 3000 },
+    { "kind": "victory", "tracks": ["sting-victory", "sting-victory-2", "sting-victory-3"], "volume_percent": 45, "duck_ms": 4500 },
+    { "kind": "defeat", "tracks": ["sting-defeat", "sting-defeat-2", "sting-defeat-3"], "volume_percent": 45, "duck_ms": 4500 }
+  ]
+}

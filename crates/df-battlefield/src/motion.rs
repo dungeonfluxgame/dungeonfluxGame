@@ -9,6 +9,9 @@ pub const STEP_MS: f64 = 150.0;
 pub const LUNGE_MS: f64 = 450.0;
 /// How far a lunge reaches toward the target, in metres.
 pub const LUNGE_M: f32 = 0.35;
+/// How high a walking figure hops at each step, in metres (a miniature stepping across the
+/// table).
+pub const HOP_M: f32 = 0.07;
 
 /// The world point at the middle of a creature's space on the floor: its corner square
 /// (`col`, `row`) and the squares `size` covers from there, at the highest of their floors.
@@ -81,7 +84,11 @@ impl Walk {
             None => self.destination(),
             Some((leg, along)) => {
                 let (from, to) = (self.points[leg], self.points[leg + 1]);
-                std::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * along)
+                let hop = (std::f32::consts::PI * along).sin() * HOP_M;
+                std::array::from_fn(|axis| {
+                    let lift = if axis == 1 { hop } else { 0.0 };
+                    from[axis] + (to[axis] - from[axis]) * along + lift
+                })
             }
         }
     }

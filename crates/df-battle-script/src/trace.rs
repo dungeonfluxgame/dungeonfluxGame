@@ -25,7 +25,8 @@ pub struct Decision {
 /// What one `turns.tick()` did, in order within each kind.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TickTrace {
-    /// False when the battle had already ended and the tick did nothing.
+    /// False when the tick did nothing: the battle had already ended, or a draw waits for a
+    /// phone (the tick was undone; see `battle.hand.draw_waiting`).
     pub ran: bool,
     pub rolls: Vec<DiceRoll>,
     pub decisions: Vec<Decision>,

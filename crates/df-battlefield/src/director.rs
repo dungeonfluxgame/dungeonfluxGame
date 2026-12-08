@@ -97,6 +97,16 @@ impl Director {
             .then(|| now_ms + f64::from(self.settings.resume_s) * 1000.0);
     }
 
+    /// A beat on combatant `id` from `now_ms` for `hold_s` (a death beat): only while the camera
+    /// follows the fight, so a manual camera or a held focus stays as the user left it.
+    pub fn beat(&mut self, id: &str, now_ms: f64, hold_s: f32) {
+        if !self.settings.enabled || self.current(now_ms) != &Focus::Follow {
+            return;
+        }
+        self.focus = Focus::Combatant(id.to_owned());
+        self.resume_at_ms = Some(now_ms + f64::from(hold_s) * 1000.0);
+    }
+
     /// The focus at `now_ms`, after a held one gave way to the follow.
     pub fn current(&mut self, now_ms: f64) -> &Focus {
         if self.resume_at_ms.is_some_and(|resume| now_ms >= resume) {

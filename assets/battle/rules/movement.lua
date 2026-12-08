@@ -5,11 +5,12 @@
 --
 -- Floor heights (planning/battle-lua.md "Floor heights, walls and pathing"; thresholds in
 -- data/movement.lua): a change up to 0.3 m is an ordinary step; a higher rise is a climb, each
--- foot climbed costing 1 extra foot (SRD p. 178), and above 1.5 m only a creature with a climb
--- speed climbs it; a drop up to 1.5 m is a step down, up to 3 m it is climbed down (each foot
--- costs 1 extra), and a bigger drop is a fall no creature takes willingly (only a flyer moves
--- over it). Forced movement over such a drop falls: 1d6 bludgeoning per 10 ft, landing Prone
--- (p. 181). Feet climbed round up. A creature with a climb speed climbs at no extra cost.
+-- foot climbed costing 1 extra foot (SRD 5.2.1 p. 178 "Climbing"; feet round up), and above 1.5 m
+-- only a creature with a climb speed climbs it (it climbs at no extra cost). A drop costs nothing
+-- extra: the creature drops down it. A drop of 10 ft or more is a fall (p. 181 "Falling"): 1d6
+-- Bludgeoning per 10 ft fallen, at most 20d6, and the creature lands Prone unless it takes no
+-- damage; the fall ends its move. A flier flies down and a climber climbs down without falling.
+-- Forced movement over a drop of 10 ft or more falls the same way.
 
 local util = require("rules.util")
 local state = require("rules.state")
@@ -32,29 +33,48 @@ function M.height_change(ctx, from_col, from_row, to_col, to_row)
     return to - from
 end
 
+-- Whole feet fallen down a drop of `metres`, rounded down (p. 181 counts each full 10 ft).
+local function feet_down(metres)
+    return math.floor(metres * 100 + 0.5) * 100 // 3048
+end
+
 -- Extra feet a willing step from one square to the next costs `mover` for the height change, or
--- nil and a reason when it can't take the step.
+-- nil and a reason when it can't take the step. A drop costs nothing (see M.fall_m).
 function M.height_cost(ctx, mover, from_col, from_row, to_col, to_row)
     -- A flier is not held to the floor: any height, and squares with no floor.
     if M.flying(mover) then return 0 end
     local change = M.height_change(ctx, from_col, from_row, to_col, to_row)
     if change == nil then return nil, "no_floor" end
-    local climber = (mover.stats.climb or 0) > 0
     if change > heights.step_max_m then
-        if climber then return 0 end
+        if (mover.stats.climb or 0) > 0 then return 0 end
         if change > heights.climb_max_m then return nil, "too_high" end
         return feet_up(change)
-    elseif -change > heights.step_max_m then
-        local drop = -change
-        if drop <= heights.step_down_max_m then return 0 end
-        if drop > heights.fall_min_m then
-            if (mover.stats.fly or 0) > 0 then return 0 end
-            return nil, "fall"
-        end
-        if climber then return 0 end
-        return feet_up(drop)
     end
     return 0
+end
+
+--- The metres `mover` falls stepping from one square to the next (SRD 5.2.1 p. 181 "Falling"):
+--- the drop when it is 10 ft or more and the mover neither flies nor has a Climb Speed (it climbs
+--- down); nil when the step is no fall.
+function M.fall_m(ctx, mover, from_col, from_row, to_col, to_row)
+    if M.flying(mover) or (mover.stats.climb or 0) > 0 then return nil end
+    local change = M.height_change(ctx, from_col, from_row, to_col, to_row)
+    if change == nil or feet_down(-change) < heights.fall_feet_per_die then return nil end
+    return -change
+end
+
+-- The extra feet `mover`'s space climbs stepping from (from_col, from_row) to (to_col, to_row):
+-- the most any of its squares climbs.
+local function climb_ft(ctx, mover, from_col, from_row, to_col, to_row)
+    local width = grid.width(mover.info.size)
+    local most = 0
+    for dc = 0, width - 1 do
+        for dr = 0, width - 1 do
+            local extra = M.height_cost(ctx, mover, from_col + dc, from_row + dr, to_col + dc, to_row + dr) or 0
+            if extra > most then most = extra end
+        end
+    end
+    return most
 end
 
 --- The creature's Fly Speed: its Stats' `fly`, or a status instance's `fly_speed` (the Fly spell),
@@ -180,6 +200,9 @@ function M.options(ctx, mover)
         height = function(from_col, from_row, to_col, to_row)
             return (M.height_cost(ctx, mover, from_col, from_row, to_col, to_row))
         end,
+        fall = function(from_col, from_row, to_col, to_row)
+            return M.fall_m(ctx, mover, from_col, from_row, to_col, to_row)
+        end,
     }
 end
 
@@ -294,10 +317,12 @@ function M.validate(ctx, mover, path, dragged)
     if mover.conditions.frightened and mover.conditions.frightened.source then
         feared = state.get(ctx, mover.conditions.frightened.source)
     end
-    for _, square in ipairs(path) do
+    for index, square in ipairs(path) do
         if math.type(square.col) ~= "integer" or math.type(square.row) ~= "integer" then return nil, "bad_square" end
-        local step = grid.step_cost(ctx, mover, col, row, square.col, square.row, occupants, opts)
+        local step, fall = grid.step_cost(ctx, mover, col, row, square.col, square.row, occupants, opts)
         if not step then return nil, "blocked" end
+        -- A fall leaves the creature Prone: the move ends where it lands.
+        if fall and index < #path then return nil, "fall_ends_move" end
         -- Frightened (p. 182): can't willingly move closer to the source of fear.
         if feared and grid.distance_from(mover, square.col, square.row, feared)
             < grid.distance_from(mover, col, row, feared) then
@@ -311,7 +336,9 @@ function M.validate(ctx, mover, path, dragged)
     return cost
 end
 
--- Every square the mover can end its move in, with the cheapest path to it.
+-- Every square the mover can end its move in, with the cheapest path to it. Each step of a path
+-- carries its square's floor height and, when it climbs, the extra feet climbed (`climb_ft`); a
+-- path that ends in a fall carries the metres and whole feet fallen (`fall_m`, `fall_ft`).
 function M.reachable(ctx, mover)
     local remaining = M.remaining(mover)
     if remaining <= 0 then return {} end
@@ -329,8 +356,15 @@ function M.reachable(ctx, mover)
         if node.parent and not grid.occupied(node.col, node.row, width, occupants) then
             local path = grid.path_to(nodes, k)
             if not frightened or M.validate(ctx, mover, path) then
-                for _, square in ipairs(path) do square.height = grid.height(ctx, square.col, square.row) end
-                out[#out + 1] = { col = node.col, row = node.row, cost = node.cost, path = path }
+                local col, row = mover.pos.col, mover.pos.row
+                for _, square in ipairs(path) do
+                    square.height = grid.height(ctx, square.col, square.row)
+                    local climbed = climb_ft(ctx, mover, col, row, square.col, square.row)
+                    if climbed > 0 then square.climb_ft = climbed end
+                    col, row = square.col, square.row
+                end
+                out[#out + 1] = { col = node.col, row = node.row, cost = node.cost, path = path, fall_m = node.fall_m,
+                    fall_ft = node.fall_m and feet_down(node.fall_m) or nil }
             end
         end
     end
@@ -367,10 +401,11 @@ function M.continue(ctx, skip_trigger)
     local occupants = occupants_dragging(ctx, mover, dragged)
     local opts = M.options(ctx, mover)
     local walked = pending.walked or {}
+    local landed = nil
     while pending.next <= #pending.path do
         if M.speed(mover) == 0 or require("rules.outcome").decided(ctx) then break end
         local square = pending.path[pending.next]
-        local cost = grid.step_cost(ctx, mover, mover.pos.col, mover.pos.row, square.col, square.row, occupants, opts)
+        local cost, fall = grid.step_cost(ctx, mover, mover.pos.col, mover.pos.row, square.col, square.row, occupants, opts)
         if cost then cost = cost * drag_factor(mover, dragged) end
         if not cost or cost > M.remaining(mover) then
             state.emit(ctx, "move_stopped", { who = mover.id, at = mover.pos, reason = cost and "movement" or "blocked" })
@@ -406,6 +441,10 @@ function M.continue(ctx, skip_trigger)
             for _, target in ipairs(dragged) do pending.drag[#pending.drag + 1] = target.id end
         end
         spells.guardian_entered(ctx, mover, before)
+        if fall then
+            landed = fall
+            break
+        end
         local readied = reactions.readied_offers(ctx, mover, before)
         if #readied > 0 and M.speed(mover) > 0 then
             pending.offers = readied
@@ -426,6 +465,7 @@ function M.continue(ctx, skip_trigger)
     for _, step in ipairs(walked) do cost = cost + step.cost end
     state.emit(ctx, "move", { who = mover.id, from = pending.from, to = mover.pos, path = walked, cost_ft = cost,
         remaining_ft = M.remaining(mover), dragged = pending.drag and #pending.drag > 0 and pending.drag or nil })
+    if landed and not mover.conditions.dead then M.fall(ctx, mover, landed) end
     return "done"
 end
 
@@ -476,7 +516,7 @@ end
 -- `falling` event means no damage and no Prone.
 function M.fall(ctx, view, metres, source)
     local centimetres = math.floor(metres * 100 + 0.5)
-    local feet = centimetres * 100 // 3048
+    local feet = feet_down(metres)
     local falling = { kind = "falling", target = view.id, feet = feet }
     require("rules.spells").react(ctx, falling)
     local count = falling.soft_landing and 0 or math.min(heights.fall_max_dice, feet // heights.fall_feet_per_die)
@@ -494,7 +534,7 @@ end
 
 -- Forced movement (Push mastery p. 90, Thunderwave, Shove): up to `feet` straight away from
 -- `from`. It stops at a wall, a cut corner, a creature, a missing floor or a rise above a step;
--- pushed over a drop of more than 3 m the creature falls and stops there.
+-- pushed over a drop of 10 ft or more the creature falls and stops there.
 function M.push(ctx, from, target, feet, pull)
     local dc = target.pos.col - from.pos.col
     local dr = target.pos.row - from.pos.row
@@ -526,7 +566,7 @@ function M.push(ctx, from, target, feet, pull)
         if not clear or rise > heights.step_max_m then break end
         target.pos = { col = col, row = row }
         moved = moved + 5
-        if drop > heights.fall_min_m then
+        if feet_down(drop) >= heights.fall_feet_per_die then
             fall = drop
             break
         end
@@ -559,6 +599,7 @@ function M.walk(ctx, view, square, source)
     M.sync(view)
     state.emit(ctx, "move", { who = view.id, from = from, to = view.pos, path = walked, cost_ft = square.cost,
         remaining_ft = M.remaining(view), forced = source })
+    if square.fall_m and not view.conditions.dead then M.fall(ctx, view, square.fall_m) end
 end
 
 -- Move a creature to a square directly (teleport, Misty Step).

@@ -25,6 +25,25 @@ pub const OPEN_SHARE_PERCENT: u32 = 70;
 /// Most squares along each side of a battlefield: 200 feet, a wide fight that one overhead view
 /// still shows. The rules accept up to 128.
 pub const MAXIMUM_SIDE_SQUARES: u16 = 40;
+/// Squares along each side of a battlefield fitted to a voxel floor when its scene sets no size:
+/// 120 feet, a place and its surroundings that one table view shows well.
+pub const BATTLEFIELD_SIDE_SQUARES: u16 = 24;
+/// A square's structure score is the floor relief around it (the highest less the lowest floor
+/// surface over it and its eight neighbours), counted up to this many metres: walls, rubble and
+/// steps score, open meadow does not.
+pub const STRUCTURE_RELIEF_CAP_M: f32 = 3.0;
+/// The structure score of a square with less than half its area scanned: the battlefield keeps
+/// off the scan's ragged edge.
+pub const UNSCANNED_SQUARE_SCORE: f32 = -3.0;
+/// A battlefield window is chosen among those with at least this share of open squares, in
+/// percent, when any has it.
+pub const MINIMUM_FIELD_OPEN_PERCENT: u32 = 50;
+/// How many offsets within one square are tried along each axis to line the squares up with the
+/// floor's walls and steps (the offset leaving the most squares open wins).
+pub const ALIGNMENT_OFFSETS: u16 = 6;
+/// A floor surface point within this height of a square's floor drapes its grid lines (rubble and
+/// slopes within the square); surfaces farther off are walls, crates or a lower level.
+pub const DRAPE_BAND_M: f32 = 0.6;
 /// Largest level file the host reads into memory to send, in bytes (a dev bound).
 pub const MAXIMUM_LEVEL_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// Most path segments in a level file address (`0_0/means_l.webp` has two).

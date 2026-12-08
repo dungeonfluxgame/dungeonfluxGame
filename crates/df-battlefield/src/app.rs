@@ -28,17 +28,24 @@ use web_sys::{
     UrlSearchParams, WheelEvent, Window,
 };
 
+use crate::audio_cues::Anchor;
+use crate::audio_mixer::BattleAudio;
 use crate::camera::{CameraFrame, OrbitCamera};
+use crate::cinema::Cinema;
 use crate::controls::{Button, Choice, ControlPanel, Slider, Toggle};
+use crate::dice_stage::{DiceStage, TrayTarget};
 use crate::director::{Director, Focus};
 use crate::effects::{EYE_SHARE, Effects, eye_point};
+use crate::feel::FeelSettings;
 use crate::fetch;
 use crate::figures::{Figure, Pose, add_figure, height_m};
 use crate::follow::{Framing, framing};
 use crate::grade;
 use crate::hud::{Hud, show_message};
+use crate::intro_page::IntroPlayer;
 use crate::look::{
-    grade_from_query, grade_query, shutter_from_query, shutter_query, tilt_from_query, tilt_query,
+    feel_from_query, grade_from_query, grade_query, shutter_from_query, shutter_query,
+    tilt_from_query, tilt_query,
 };
 use crate::motion::{
     LUNGE_MS, Lunge, Walk, attacks_before_moving, heading_between, moves_after, space_centre,
@@ -51,12 +58,13 @@ use crate::pick::square_under;
 use crate::post::{Finish, PostPass, SCENE_FORMAT, Source};
 use crate::shutter::{self, ShutterSettings};
 use crate::splat::{Cutaway, SplatLevel, depth_target};
+use crate::turn_order_page::TurnOrderPanel;
 use crate::vfx_play::Place;
 use crate::vfx_stage::{DrawTargets, FigureState, VfxStage, load_library};
 use crate::wire::{
-    BattleView, CombatantView, CoverView, CutawaySettings, DevReply, FollowSettings, GradeSettings,
-    InspectView, LevelEntry, LevelList, Side, TiltShiftSettings, Tonemap, dev_address,
-    inspect_address, path, state_address,
+    BattleView, CombatantView, CoverView, CutawaySettings, DevReply, FeedLine, FollowSettings,
+    GradeSettings, InspectView, LevelEntry, LevelList, Side, TiltShiftSettings, Tonemap,
+    dev_address, inspect_address, path, state_address,
 };
 use countersplat_render::camera::Mat4;
 
@@ -85,6 +93,8 @@ const ATTACK_EVENT: &str = "attack_roll";
 const DEFAULT_POLL_MS: u32 = 1200;
 /// The page address's frame-rate lock parameter.
 const LOCK_PARAMETER: &str = "fps";
+/// The page address's opening parameter: `0` turns the battle's opening off.
+const INTRO_PARAMETER: &str = "intro";
 
 /// Starts the page once the module is loaded.
 #[wasm_bindgen(start)]
@@ -134,6 +144,10 @@ struct App {
     director: Director,
     controls: ControlPanel,
     camera_controls: Option<CameraControls>,
+    /// The camera's feel, the stage's clock and the floating numbers.
+    cinema: Cinema,
+    /// The battle's sound (`audio_mixer`); `None` when the page refused its controls.
+    audio: Option<BattleAudio>,
     post: PostPass,
     motion_blur: MotionBlur,
     tilt: TiltShiftSettings,
@@ -161,6 +175,8 @@ struct App {
     effects_drawn: bool,
     /// The spell effects, missiles and figure pictures (`vfx_stage`).
     stage: VfxStage,
+    /// The dice tray's moments over the finished picture (`dice_stage`).
+    dice: DiceStage,
     /// Whether the inspect mode is on (I), and the pointer's place on the canvas in CSS pixels.
     inspecting: bool,
     pointer: Option<[f32; 2]>,
@@ -172,6 +188,11 @@ struct App {
     frames_per_second: f32,
     /// Pointer and wheel listeners, kept for the page's life.
     listeners: Vec<Closure<dyn FnMut(web_sys::Event)>>,
+    /// The battle's opening, its setting and the turn-order tracker (`intro_page`,
+    /// `turn_order_page`).
+    intro: IntroPlayer,
+    intro_toggle: Option<Toggle>,
+    ladder: TurnOrderPanel,
 }
 
 async fn run(document: &Document) -> Result<(), String> {
@@ -275,11 +296,35 @@ async fn run(document: &Document) -> Result<(), String> {
     let tilt_controls = TiltControls::new(&mut controls, &tilt);
     let grade_controls = GradeControls::new(&mut controls, &grade);
     let shutter_controls = ShutterControls::new(&mut controls, &shutter);
+    let cinema = Cinema::new(
+        document,
+        &mut controls,
+        feel_from_query(FeelSettings::default(), address),
+    );
+    let audio = BattleAudio::new(document, &mut controls, &level.id);
     let post = PostPass::new(&gpu.device, gpu.view_format);
     let motion_blur = MotionBlur::new(&gpu.device);
     let mut stage = VfxStage::new(&gpu.device, &level.id);
+    let dice = DiceStage::new(
+        &gpu.device,
+        &gpu.queue,
+        document,
+        gpu.view_format,
+        &level.id,
+    );
+    let intro_on = address(INTRO_PARAMETER).as_deref() != Some("0");
+    let intro_toggle = controls
+        .section("Opening")
+        .and_then(|section| controls.toggle(&section, "Play the opening", intro_on));
+    let mut intro = IntroPlayer::new(document, &level.id, &level.name, intro_on)
+        .ok_or("the page refused the panel")?;
+    let mut ladder = TurnOrderPanel::new(document).ok_or("the page refused the panel")?;
     match load_library().await {
-        Ok(library) => stage.set_library(&gpu.device, &gpu.queue, library),
+        Ok(library) => {
+            intro.set_art(library.manifest.sprites.clone());
+            ladder.set_art(library.manifest.sprites.clone());
+            stage.set_library(&gpu.device, &gpu.queue, library);
+        }
         Err(error) => hud.set_problem(&format!("No effects or figure art: {error}")),
     }
     let app = Rc::new(RefCell::new(App {
@@ -316,6 +361,9 @@ async fn run(document: &Document) -> Result<(), String> {
         effects: Effects::default(),
         effects_drawn: false,
         stage,
+        dice,
+        cinema,
+        audio,
         inspecting: false,
         pointer: None,
         this: Weak::new(),
@@ -324,6 +372,9 @@ async fn run(document: &Document) -> Result<(), String> {
         frames_since_ms: 0.0,
         frames_per_second: 0.0,
         listeners: Vec::new(),
+        intro,
+        intro_toggle,
+        ladder,
     }));
     {
         let mut state = app.borrow_mut();
@@ -341,6 +392,7 @@ async fn run(document: &Document) -> Result<(), String> {
         spawn_local(async move { refresh_battle(&app, &window).await });
     });
     crate::timeline::start_bar(document, &window, &level_id, refresh)?;
+    crate::finisher_play::start(document, &window, &level_id)?;
     spawn_local(poll_battle(Rc::downgrade(&app), window.clone()));
     start_frames(app, &window)
 }
@@ -794,7 +846,7 @@ async fn refresh_battle(app: &Weak<RefCell<App>>, window: &Window) {
 }
 
 /// Resolves after `milliseconds`.
-async fn sleep_ms(window: &Window, milliseconds: u32) {
+pub(crate) async fn sleep_ms(window: &Window, milliseconds: u32) {
     let delay = i32::try_from(milliseconds).unwrap_or(i32::MAX);
     let promise = js_sys::Promise::new(&mut |resolve, _| {
         // A refused timer resolves never; the caller's loop then waits for the page to close.
@@ -909,7 +961,9 @@ impl App {
     /// Shows `battle`, read at `now_ms`: the grid when it changed, the figures' walks along the
     /// moves and their lunges at the attacks the feed shows since the last read, the labels,
     /// turn, errors and feed.
-    fn show_battle(&mut self, battle: BattleView, now_ms: f64) {
+    fn show_battle(&mut self, mut battle: BattleView, now_ms: f64) {
+        // The state leaves the grid's drape out; the level list carries it.
+        battle.grid.drape_cm.clone_from(&self.level.drape_cm);
         let grid_changed = self.battle.as_ref().map(|shown| &shown.grid) != Some(&battle.grid);
         if grid_changed {
             self.overlay.set_grid(&self.gpu.device, &battle.grid);
@@ -919,6 +973,9 @@ impl App {
         let fresh: Vec<_> = if newest_seq < self.acted_seq {
             self.effects.clear_marks();
             self.stage.clear();
+            if let Some(audio) = &mut self.audio {
+                audio.clear();
+            }
             Vec::new()
         } else {
             battle
@@ -973,6 +1030,7 @@ impl App {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    let walked = squares.len();
                     let mut points = squares;
                     if points.last() != Some(&to) {
                         points.push(to);
@@ -984,6 +1042,9 @@ impl App {
                     } else {
                         now_ms
                     };
+                    if let Some(audio) = self.audio.as_mut().filter(|_| walked > 0) {
+                        audio.walk(&combatant.id, walk_ms, walked);
+                    }
                     Mover {
                         walk: Walk::along(mover.at(now_ms), &points, walk_ms),
                         lunge: None,
@@ -1092,7 +1153,30 @@ impl App {
         if active_changed && let Some(square) = self.effects.inspected() {
             self.ask_inspect(square);
         }
+        // The sound reads the landings before the camera's feel takes them.
+        if let Some(audio) = &mut self.audio {
+            let heard: &[&FeedLine] = if self.battle.is_some() { &fresh } else { &[] };
+            audio.read(heard, &battle, self.stage.landings(), now_ms);
+        }
+        self.cinema.observe(
+            self.battle.as_ref(),
+            &battle,
+            &fresh,
+            &mut self.stage,
+            now_ms,
+        );
         self.hud.set_battle(&battle);
+        // The opening announces the first turn itself; later turns sweep in.
+        let quiet = self.intro.is_playing() || battle.opening.is_some();
+        self.ladder.show(&battle, quiet);
+        self.intro.offer(
+            &battle,
+            now_ms,
+            &mut self.director,
+            &self.ladder,
+            &mut self.dice,
+        );
+        self.dice.offer(&battle, now_ms);
         self.battle = Some(battle);
         self.figures_stale = true;
     }
@@ -1306,6 +1390,21 @@ impl App {
             self.set_lock(lock);
         }
         if self.controls.take_changed() {
+            if let Some(on) = self.intro_toggle.as_ref().map(Toggle::on)
+                && on != self.intro.enabled()
+            {
+                self.intro.set_enabled(
+                    on,
+                    now_ms,
+                    &mut self.director,
+                    &self.ladder,
+                    &mut self.dice,
+                );
+                remember(
+                    &self.window,
+                    &[(INTRO_PARAMETER, if on { "1" } else { "0" }.to_owned())],
+                );
+            }
             if let Some(controls) = &self.camera_controls {
                 self.director.set_settings(controls.read());
             }
@@ -1330,6 +1429,9 @@ impl App {
                     remember(&self.window, &shutter_query(&settings));
                 }
             }
+            if let Some(pairs) = self.cinema.read_controls() {
+                remember(&self.window, &pairs);
+            }
         }
         if self
             .grade_controls
@@ -1338,6 +1440,8 @@ impl App {
         {
             self.copy_look();
         }
+        self.intro
+            .frame(now_ms, &mut self.director, &self.ladder, &mut self.dice);
         let Some(due) = self.pacer.due(now_ms) else {
             return Ok(());
         };
@@ -1390,8 +1494,13 @@ impl App {
         }
         self.gpu.resize(width, height);
         let (width, height) = (self.gpu.config.width, self.gpu.config.height);
-        self.drive_camera(now_ms, width as f32 / height.max(1) as f32);
-        let camera = self.camera.frame(width, height);
+        // Figures, effects and the follow run on the stage's clock, which a hit-stop or a death
+        // beat slows (`cinema`); the frame pacing and the motion blur keep the page's.
+        let stage_ms = self
+            .cinema
+            .advance(now_ms, &mut self.director, &mut self.stage);
+        self.drive_camera(stage_ms, width as f32 / height.max(1) as f32);
+        let camera = self.cinema.film(self.camera.frame(width, height));
         self.splats.update(&camera, (now_ms / 1000.0) as f32);
         let texture = match self.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture)
@@ -1416,7 +1525,7 @@ impl App {
             format: Some(self.gpu.view_format),
             ..Default::default()
         });
-        let anchors = self.place_figures(now_ms);
+        let anchors = self.place_figures(stage_ms);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.perf.begin_gpu(&self.gpu.device, &mut encoder, now_ms);
         let cutaway = self.cutaway.as_ref().filter(|_| self.cutaway_on);
@@ -1471,10 +1580,12 @@ impl App {
             depth: &self.gpu.depth,
         };
         self.stage
-            .set_camera(&self.gpu.queue, &camera, &previous, now_ms);
+            .set_camera(&self.gpu.queue, &camera, &previous, stage_ms);
+        let logged_before = self.stage.logged().len();
         self.stage
-            .draw(&self.gpu.device, &mut encoder, &targets, now_ms);
+            .draw(&self.gpu.device, &mut encoder, &targets, stage_ms);
         self.perf.mark_gpu(&mut encoder, "vfx");
+        self.play_sound(&camera, logged_before, stage_ms, now_ms);
         self.stage.flush_log(now_ms);
         let (source, marked) = if blurring {
             self.motion_blur.draw(&mut encoder, &pictures.moved);
@@ -1487,7 +1598,7 @@ impl App {
             self.canvas.client_width() as f32,
             self.canvas.client_height() as f32,
         );
-        self.update_effects(&camera, css, now_ms);
+        self.update_effects(&camera, css, stage_ms);
         self.overlay
             .draw_marks(&mut encoder, marked, &self.gpu.depth);
         self.perf.mark_gpu(&mut encoder, "marks");
@@ -1501,15 +1612,32 @@ impl App {
         } else {
             self.tilt.centre
         };
+        let grade = self.cinema.grade(&self.grade);
         let finish = Finish {
             tilt: &self.tilt,
             centre,
-            grade: &self.grade,
+            grade: &grade,
             raw: blurring && self.shutter.show_velocity,
         };
         self.post
             .draw(&self.gpu.queue, &mut encoder, &color, source, &finish);
         self.perf.end_gpu(&mut encoder, "post");
+        let tray = TrayTarget {
+            view: &color,
+            size: [width, height],
+            css: [css.0, css.1],
+        };
+        self.dice.draw(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &mut encoder,
+            &tray,
+            now_ms,
+        );
+        let dice_cues = self.dice.take_cues();
+        if let Some(audio) = &mut self.audio {
+            audio.dice(&dice_cues, now_ms);
+        }
         self.gpu.queue.submit(Some(encoder.finish()));
         self.perf.gpu_submitted(&self.gpu.queue);
         self.gpu.queue.present(texture);
@@ -1520,8 +1648,37 @@ impl App {
         self.perf
             .presented(now_ms, due, cpu_ms, self.pacer.lock(), self.pacer.skips());
         self.hud.place_labels(&camera, css.0, css.1, &anchors);
+        self.cinema.place(&camera, css, stage_ms);
         self.count_frame(now_ms);
         Ok(())
+    }
+
+    /// Plays the sounds of the effect parts this frame started (the stage's log past
+    /// `logged_before`) and the sounds now due, each placed in stereo where `camera` shows it.
+    fn play_sound(
+        &mut self,
+        camera: &CameraFrame,
+        logged_before: usize,
+        stage_ms: f64,
+        now_ms: f64,
+    ) {
+        let Some(audio) = &mut self.audio else {
+            return;
+        };
+        let parts = self.stage.logged().get(logged_before..).unwrap_or_default();
+        let width = self.canvas.client_width() as f32;
+        let height = self.canvas.client_height() as f32;
+        let figures = &self.figures_drawn;
+        let pan_of = |anchor: &Anchor| {
+            let point = match anchor {
+                Anchor::Pan(pan) => return Some(*pan),
+                Anchor::Point(point) => *point,
+                Anchor::Combatant(id) => figures.get(id)?.0,
+            };
+            let seen = camera.project(point, width, height)?;
+            Some((seen[0] / width.max(1.0) * 2.0 - 1.0).clamp(-1.0, 1.0))
+        };
+        audio.frame(stage_ms, now_ms, parts, &pan_of);
     }
 
     /// Points the inspect mode at the square under the pointer seen through `camera` on a page
@@ -1619,6 +1776,12 @@ impl App {
             if let Some(id) = id {
                 self.director.hold(Focus::Combatant(id), now_ms);
             }
+            return;
+        }
+        if matches!(code.as_str(), "Space" | "Escape") && self.intro.is_playing() {
+            self.intro
+                .skip(now_ms, &mut self.director, &self.ladder, &mut self.dice);
+            event.prevent_default();
             return;
         }
         match code.as_str() {

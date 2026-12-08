@@ -5,9 +5,11 @@
 //! `r,g,b`), `gtm` (tonemap: `none`, `aces`, `filmic`), `gvi` (vignette), `gss`, `gsh` (split
 //! tone shadows and highlights as `r,g,b`) and `gsb` (split balance) set one value each. The
 //! motion blur: `mbp=<preset>` starts from a named preset (`shutter::PRESETS`), then `mb` (on),
-//! `mba` (shutter angle), `mbs` (samples) and `mbv` (velocity view) set one value each. A
+//! `mba` (shutter angle), `mbs` (samples) and `mbv` (velocity view) set one value each. The
+//! camera feel: `cf` (on), `cfi` (intensity) and `cfh` (longest hit-stop in milliseconds). A
 //! parameter the address leaves out keeps the scene manifest's value (or the default); one that
 //! does not read keeps it too.
+use crate::feel::FeelSettings;
 use crate::grade;
 use crate::shutter::{self, MAX_SAMPLES, ShutterSettings};
 use crate::wire::{GradeSettings, TiltShiftSettings, Tonemap};
@@ -29,6 +31,13 @@ pub const SHUTTER_PARAMETERS: [&str; 4] = ["mb", "mba", "mbs", "mbv"];
 
 /// The motion blur's preset parameter.
 pub const SHUTTER_PRESET_PARAMETER: &str = "mbp";
+
+/// The camera feel's address parameters, in the order they are written.
+pub const FEEL_PARAMETERS: [&str; 3] = ["cf", "cfi", "cfh"];
+
+/// The camera feel's intensity and hit-stop ranges.
+pub const FEEL_INTENSITY_RANGE: (f32, f32) = (0.0, 2.0);
+pub const FEEL_HIT_STOP_RANGE_MS: (f32, f32) = (0.0, 160.0);
 
 /// A finite number from `text`.
 fn number(text: Option<String>) -> Option<f32> {
@@ -165,4 +174,26 @@ pub fn shutter_query(settings: &ShutterSettings) -> Vec<(&'static str, String)> 
         flag(settings.show_velocity),
     ];
     SHUTTER_PARAMETERS.into_iter().zip(values).collect()
+}
+
+/// `base` with the camera-feel parameters `get` finds in the address.
+pub fn feel_from_query(base: FeelSettings, get: impl Fn(&str) -> Option<String>) -> FeelSettings {
+    let read = |key: &str| number(get(key));
+    let (least, most) = FEEL_INTENSITY_RANGE;
+    let (shortest, longest) = FEEL_HIT_STOP_RANGE_MS;
+    FeelSettings {
+        enabled: read("cf").map_or(base.enabled, |value| value != 0.0),
+        intensity: read("cfi").map_or(base.intensity, |value| value.clamp(least, most)),
+        hit_stop_ms: read("cfh").map_or(base.hit_stop_ms, |value| value.clamp(shortest, longest)),
+    }
+}
+
+/// `settings` as address parameters, in `FEEL_PARAMETERS` order.
+pub fn feel_query(settings: &FeelSettings) -> Vec<(&'static str, String)> {
+    let values = [
+        if settings.enabled { "1" } else { "0" }.to_owned(),
+        settings.intensity.to_string(),
+        settings.hit_stop_ms.to_string(),
+    ];
+    FEEL_PARAMETERS.into_iter().zip(values).collect()
 }
