@@ -9,7 +9,7 @@ local spells = require("rules.spells")
 t.grid({ cols = 30, rows = 10 })
 
 H.test("level1_m_z data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level1_m_z", { "mage_armor", "searing_smite" }), {})
+    t.eq(K.check_slice("level1_m_z", {}), {})
 end)
 
 -- Magic Missile
@@ -234,7 +234,6 @@ H.test("Protection from Evil and Good: touch range (5 ft); a foe is no ally", fu
 end)
 
 H.test("Protection from Evil and Good: a fiend's attack on the ward has Disadvantage; the damage of a bandit does not", function()
-    if K.pending(K.status_hooks(), "Protection from Evil and Good: Disadvantage from warded creature types (R2)") then return end
     K.start({ spells = { "protection_from_evil_and_good" }, allies = { { id = "ally", col = 2, row = 1 } },
         foes = { K.foe("fiend", 3, 1) } })
     t.ok(K.cast("protection_from_evil_and_good", { target = "ally" }))
@@ -245,12 +244,66 @@ H.test("Protection from Evil and Good: a fiend's attack on the ward has Disadvan
     t.eq(H.named(events, "attack_roll")[1].roll_mode, "disadvantage")
 end)
 
--- Searing Smite and Mage Armor: their effects wait on the core (requests-level1_m_z.md Q1, Q2)
+-- Searing Smite
 
-H.test("Searing Smite: after a hit, 1d6 Fire extra; at each turn start 1d6 Fire until a CON save succeeds", function()
-    if K.pending(false, "Searing Smite: attack code must call spells.open_hit_window (Q2, C), data after_hit, turn-start status hook (R2)") then return end
+H.test("Searing Smite: refused unless a melee hit opened the window on a foe; nothing is spent", function()
+    K.start({ spells = { "searing_smite" }, allies = { { id = "ally", col = 2, row = 1 } },
+        foes = { K.foe("foe", 6, 1) } })
+    t.eq(select(2, K.cast("searing_smite")), "no_hit_window")
+    spells.open_hit_window(H.ctx(), H.view("caster"), H.view("ally"))
+    t.eq(select(2, K.cast("searing_smite")), "invalid_target", "an ally is not smitten")
+    t.eq(H.view("caster").res.bonus_action, 1)
+    t.eq(H.view("caster").res.slots[1], 4)
 end)
 
-H.test("Mage Armor: base AC 13 + Dexterity while the target wears no armor", function()
-    if K.pending(false, "Mage Armor: base AC term in rules/attack.lua armor_class and a status to end it (Q1, core)") then return end
+H.test("Searing Smite: after a hit, 1d6 Fire now; at each turn start 1d6 Fire and a CON save (DC 14): a failure continues, a success ends it", function()
+    K.start({ spells = { "searing_smite" }, foes = { K.foe("foe", 6, 1) } })
+    spells.open_hit_window(H.ctx(), H.view("caster"), H.view("foe"))
+    H.rig({ { 4 } })
+    t.ok(K.cast("searing_smite"))
+    t.eq(H.view("foe").health.hp, 11 - 4, "the hit's extra Fire")
+    t.eq(H.view("caster").res.bonus_action, 0)
+    t.eq(H.view("foe").conditions.searing_smite.instances[1].ends.of, "caster", "lasts for the spell's duration")
+    H.rig({ { 3 }, { 5 } })
+    H.activate("foe")
+    t.eq(H.view("foe").health.hp, 11 - 4 - 3, "1d6 Fire at the start of its turn")
+    t.ok(H.view("foe").conditions.searing_smite, "5 + 1 fails the CON save (14): the spell continues")
+    H.rig({ { 2 }, { 19 } })
+    H.activate("foe")
+    t.eq(H.view("foe").health.hp, 11 - 4 - 3 - 2)
+    t.eq(H.view("foe").conditions.searing_smite, nil, "19 + 1 saves: the spell ends")
+    t.eq(H.left(), 0)
+end)
+
+H.test("Searing Smite: a 2nd-level slot adds a die to the hit (2d6) and spends that slot", function()
+    K.start({ spells = { "searing_smite" }, foes = { K.foe("foe", 6, 1) } })
+    spells.open_hit_window(H.ctx(), H.view("caster"), H.view("foe"))
+    H.rig({ { 2, 3 } })
+    t.ok(K.cast("searing_smite", { level = 2 }))
+    t.eq(H.view("foe").health.hp, 11 - 5)
+    t.eq(H.view("caster").res.slots[2], 2)
+    t.eq(H.view("caster").res.slots[1], 4, "the 1st-level slot is untouched")
+end)
+
+-- Mage Armor
+
+H.test("Mage Armor: base AC 13 + Dexterity on a willing creature touched, while it wears no armor; 8 hours", function()
+    K.start({ spells = { "mage_armor" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
+    H.patch("ally", "stats", { ac = 10, armored = false })
+    t.ok(K.cast("mage_armor", { target = "ally" }))
+    local ally = H.view("ally")
+    t.eq(attack.armor_class(ally, "none"), 13 + require("rules.util").modifier(ally.stats.abilities.dex))
+    t.eq(ally.conditions.mage_armor.instances[1].ends.of, "caster", "lasts 8 hours")
+    t.eq(H.view("caster").res.slots[1], 3)
+end)
+
+H.test("Mage Armor: a foe is no ally, 10 ft is out of touch range, and a creature in armor keeps its own AC; nothing is spent", function()
+    K.start({ spells = { "mage_armor" }, allies = { { id = "ally", col = 3, row = 1 }, { id = "near", col = 2, row = 1 } },
+        foes = { K.foe("foe", 6, 1) } })
+    t.eq(select(2, K.cast("mage_armor", { target = "foe" })), "not_an_ally")
+    t.eq(select(2, K.cast("mage_armor", { target = "ally" })), "out_of_range")
+    t.eq(H.view("caster").res.slots[1], 4)
+    H.patch("near", "stats", { ac = 16, armored = true })
+    t.ok(K.cast("mage_armor", { target = "near" }))
+    t.eq(attack.armor_class(H.view("near"), "none"), 16, "armor keeps the AC")
 end)
