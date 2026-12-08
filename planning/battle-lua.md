@@ -175,3 +175,34 @@ Then C and D go on to the rules the Rust engine lacks:
 - Lua tests run with `CARGO_TARGET_DIR=artifacts/build/battle-script cargo test -p df-battle-script lua_tests`.
   To run one file, add `DF_BATTLE_LUA_TEST=<file>`. A test file can return a table of named test
   functions, or call `t.test(name, fn)`. The asserts are `t.eq`, `t.ok` and `t.fails`.
+
+## Floor heights, walls and pathing (owner request, 2026-12-07)
+
+Movement must respect the scan's collision and its floor height changes. The work is split
+like this:
+
+- **A** works out the facts from the level's collision voxels, for each square of the floor grid:
+  - its floor height in metres (none when the square has no floor);
+  - for each pair of adjacent squares, orthogonal and diagonal, whether solid voxels stand between
+    the two square centres at body height. Body height runs from 0.3 m above the higher floor to
+    1.8 m above it.
+- **B** adds to `BattleGrid`, and to `host.grid` for Lua:
+  - `height(col, row)` returns metres, or nil when the square has no floor;
+  - `wall(from_col, from_row, to_col, to_row)` returns true when solid voxels block the way
+    between two adjacent squares.
+- **C** decides what those facts mean, in `rules/movement.lua`. Thresholds live in
+  `data/movement.lua`, not in Rust. The rules:
+  - A height change of up to 0.3 m is an ordinary step.
+  - A rise above 0.3 m is a climb: each foot of climbing costs 1 extra foot of movement
+    (SRD 5.2.1 "Climbing"). Rises above 1.5 m cannot be climbed without a climb speed or a check.
+  - A drop of up to 1.5 m is a step down.
+  - A drop of more than 3 m (10 ft) is a fall: 1d6 bludgeoning damage per 10 ft, and the creature
+    lands Prone. Creatures avoid a fall unless pushed.
+  - A wall blocks the move.
+  - A diagonal move may not cut a corner: both orthogonal neighbours must be passable.
+  - Difficult terrain, occupied squares and creature size apply as before.
+  - `rules.legal_actions` offers paths that follow these rules, found with A* over move cost,
+    with the cost in feet.
+- **D**'s tactics use those paths as they are.
+- **A**'s page shows each square at its own floor height. It draws the walls between squares, and
+  marks climb and drop edges.
