@@ -105,7 +105,8 @@ struct GpuClock {
     timer: Option<GpuFrameTimer>,
     started_ms: f64,
     latest_ms: Option<f64>,
-    /// The latest timing's named parts (splats, overlay, tilt-shift), in milliseconds.
+    /// The latest timing's named parts (splats, figures, motion blur, marks, post), in
+    /// milliseconds.
     latest_spans: Vec<(&'static str, f64)>,
 }
 
@@ -114,6 +115,8 @@ pub struct PerfPanel {
     panel: HtmlElement,
     rate: HtmlElement,
     timing: HtmlElement,
+    /// The GPU time and its parts, on their own line so the panel stays narrow.
+    gpu_timing: HtmlElement,
     lock_picker: HtmlSelectElement,
     context: CanvasRenderingContext2d,
     presents: Presents,
@@ -132,6 +135,7 @@ impl PerfPanel {
         let panel = element(document, "div", "perf")?;
         let rate = element(document, "div", "hud-line")?;
         let timing = element(document, "div", "hud-line")?;
+        let gpu_line = element(document, "div", "hud-line")?;
         let lock_picker: HtmlSelectElement =
             document.create_element("select").ok()?.dyn_into().ok()?;
         for choice in FrameLock::ALL {
@@ -164,7 +168,7 @@ impl PerfPanel {
         let context: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
         context.scale(ratio, ratio).ok()?;
         panel.append_child(&lock_picker).ok()?;
-        for part in [&rate, &timing] {
+        for part in [&rate, &timing, &gpu_line] {
             panel.append_child(part).ok()?;
         }
         panel.append_child(&canvas).ok()?;
@@ -173,6 +177,7 @@ impl PerfPanel {
             panel,
             rate,
             timing,
+            gpu_timing: gpu_line,
             lock_picker,
             context,
             presents: Presents::default(),
@@ -303,13 +308,13 @@ impl PerfPanel {
                 .map(|(label, span_ms)| format!("{label} {span_ms:.2}"))
                 .collect();
             clock.latest_ms.map_or(String::new(), |gpu_ms| {
-                format!(", GPU {gpu_ms:.2} ms ({})", parts.join(", "))
+                format!("GPU {gpu_ms:.2} ms: {}", parts.join(", "))
             })
         });
         self.timing.set_text_content(Some(&format!(
-            "interval {latest:.1} ms (average {smoothed:.1}, worst {worst:.1}) - \
-             CPU {cpu_ms:.1} ms{gpu}"
+            "interval {latest:.1} ms (average {smoothed:.1}, worst {worst:.1}) - CPU {cpu_ms:.1} ms"
         )));
+        self.gpu_timing.set_text_content(Some(&gpu));
         self.draw_graph(now_ms, lock.interval_ms().unwrap_or(UNLOCKED_REFERENCE_MS));
     }
 

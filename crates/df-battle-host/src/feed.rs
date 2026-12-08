@@ -348,10 +348,7 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
                 (true, false) => "hit",
                 _ => "miss",
             };
-            let mode = match text("roll_mode").as_str() {
-                "" | "normal" => String::new(),
-                mode => format!(" ({mode})"),
-            };
+            let mode = roll_mode(&text("roll_mode"));
             format!(
                 "{} attacks {} with {}: d20 {}{mode} kept {} {} = {} vs AC {} - {verdict}",
                 who("attacker"),
@@ -473,6 +470,100 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
             text("file"),
             text("error")
         ),
+        "saving_throw" => {
+            let verdict = if bool_of(field("success")) {
+                "success"
+            } else {
+                "failure"
+            };
+            let reason = field("reason")
+                .and_then(Value::as_str)
+                .map_or_else(String::new, |reason| {
+                    format!(" against {}", title_words(reason))
+                });
+            let mut roll = format!("d20 {}{}", text("faces"), roll_mode(&text("mode")));
+            if field("faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| faces.len() > 1)
+            {
+                roll.push_str(&format!(" kept {}", text("kept")));
+            }
+            roll.push_str(&format!(" {}", signed(field("bonus"))));
+            for (key, words) in [
+                ("cover_bonus", "cover"),
+                ("exhaustion_penalty", "exhaustion"),
+            ] {
+                if let Some(extra) = field(key)
+                    .and_then(Value::as_i64)
+                    .filter(|extra| *extra != 0)
+                {
+                    roll.push_str(&format!(" {extra:+} {words}"));
+                }
+            }
+            format!(
+                "{} makes a {} save{reason}: {roll} = {} vs DC {} - {verdict}",
+                who("who"),
+                text("ability").to_uppercase(),
+                text("total"),
+                text("dc"),
+            )
+        }
+        "initiative" => {
+            let surprised = if bool_of(field("surprised")) {
+                " (surprised)"
+            } else {
+                ""
+            };
+            format!(
+                "{} rolls initiative: d20 {}{}{surprised} {} = {}",
+                who("who"),
+                text("faces"),
+                roll_mode(&text("mode")),
+                signed(field("bonus")),
+                text("total"),
+            )
+        }
+        "battle_start" => format!(
+            "The battle begins - heroes: {}, foes: {}, {} light",
+            text("heroes"),
+            text("monsters"),
+            text("lighting"),
+        ),
+        "action_surge" => format!(
+            "{} uses Action Surge ({} left)",
+            who("who"),
+            text("uses_left")
+        ),
+        "dash" => format!(
+            "{} dashes ({}): {} ft of movement left",
+            who("who"),
+            text("cost").replace('_', " "),
+            text("remaining_ft"),
+        ),
+        "disengage" => format!(
+            "{} disengages ({})",
+            who("who"),
+            text("cost").replace('_', " ")
+        ),
+        "stand" => format!(
+            "{} stands up ({} ft): {} ft of movement left",
+            who("who"),
+            text("cost_ft"),
+            text("remaining_ft"),
+        ),
+        "bardic_inspiration" => format!(
+            "{} gives {} Bardic Inspiration (d{}, {} left)",
+            who("who"),
+            who("target"),
+            text("sides"),
+            text("uses_left"),
+        ),
+        "mastery" => format!(
+            "{} uses the {} mastery on {}",
+            who("who"),
+            title_words(&text("mastery")),
+            who("target"),
+        ),
         "savage_attacker" => {
             let rolls = |key: &str| field(key).map_or_else(String::new, plain);
             let kept_key = if text("kept") == "second" {
@@ -509,6 +600,28 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
             format!("{}: {}", name.replace('_', " "), fields.join(" "))
         }
     }
+}
+
+/// A d20 roll's mode as the line shows it: nothing when normal, else in brackets.
+fn roll_mode(mode: &str) -> String {
+    match mode {
+        "" | "normal" => String::new(),
+        mode => format!(" ({mode})"),
+    }
+}
+
+/// A rules id such as `sacred_flame` as display words: "Sacred Flame".
+fn title_words(id: &str) -> String {
+    id.split('_')
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(letters).collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A reaction kind in words: `opportunity` as "an opportunity attack", others by their name.

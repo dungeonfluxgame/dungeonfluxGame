@@ -119,7 +119,7 @@ fn feed_events_read_as_lines_with_names() {
             "path": [ { "col": 4, "row": 2, "cost": 5 } ] } },
         { "seq": 4, "name": "death_save", "payload": {
             "who": "hero", "kept": 4, "result": "failure", "successes": 1, "failures": 2 } },
-        { "seq": 5, "name": "initiative", "payload": { "who": "hero", "total": 17 } },
+        { "seq": 5, "name": "lucky_reroll", "payload": { "who": "hero", "total": 17 } },
     ]);
     let view = battle_view(&snapshot(feed), context());
     let lines: Vec<&str> = view.feed.iter().map(|line| line.text.as_str()).collect();
@@ -131,7 +131,7 @@ fn feed_events_read_as_lines_with_names() {
             "Goblin 1 takes 3: 2d6 [4, 2] = 6 slashing -> 3 (resistance) - HP 10 -> 7",
             "Goblin 2 moves (5, 2) -> (4, 2) (5 ft)",
             "Brannoch death save: d20 4 - failure (1 successes, 2 failures)",
-            "initiative: total=17 who=Brannoch",
+            "lucky reroll: total=17 who=Brannoch",
         ]
     );
     assert_eq!(view.feed[0].kind, "attack_roll");
@@ -446,5 +446,54 @@ fn each_line_carries_the_cue_the_page_draws_its_effect_from() {
             Some("poisonous_spittle"),
             Some("poison")
         ))
+    );
+}
+
+#[test]
+fn saves_initiative_and_class_actions_read_as_words() {
+    let feed = json!([
+        { "seq": 1, "name": "battle_start", "payload": {
+            "heroes": 1, "monsters": 2, "lighting": "bright", "level_id": "aaaaaaaa", "seed": 1 } },
+        { "seq": 2, "name": "initiative", "payload": {
+            "who": "hero", "faces": [14], "kept": 14, "bonus": 2, "total": 16, "mode": "normal",
+            "advantage": {}, "disadvantage": {}, "surprised": false, "position": 1 } },
+        { "seq": 3, "name": "saving_throw", "payload": {
+            "who": "goblin_1", "source": "hero", "ability": "dex", "reason": "sacred_flame",
+            "faces": [16], "kept": 16, "bonus": 2, "cover_bonus": 0, "exhaustion_penalty": 0,
+            "total": 18, "dc": 13, "success": true, "mode": "normal",
+            "advantage": {}, "disadvantage": {} } },
+        { "seq": 4, "name": "saving_throw", "payload": {
+            "who": "goblin_2", "ability": "con", "reason": "poison",
+            "faces": [3, 11], "kept": 3, "bonus": 1, "cover_bonus": 2, "exhaustion_penalty": 0,
+            "total": 6, "dc": 12, "success": false, "mode": "disadvantage",
+            "advantage": {}, "disadvantage": ["poisoned"] } },
+        { "seq": 5, "name": "dash", "payload": {
+            "who": "hero", "cost": "bonus_action", "remaining_ft": 30 } },
+        { "seq": 6, "name": "disengage", "payload": { "who": "hero", "cost": "action" } },
+        { "seq": 7, "name": "stand", "payload": {
+            "who": "hero", "cost_ft": 15, "remaining_ft": 15 } },
+        { "seq": 8, "name": "action_surge", "payload": { "who": "hero", "uses_left": 0 } },
+        { "seq": 9, "name": "bardic_inspiration", "payload": {
+            "who": "hero", "target": "hero", "sides": 6, "uses_left": 1 } },
+        { "seq": 10, "name": "mastery", "payload": {
+            "who": "hero", "mastery": "slow", "target": "goblin_1" } },
+    ]);
+    let view = battle_view(&snapshot(feed), context());
+    let lines: Vec<&str> = view.feed.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "The battle begins - heroes: 1, foes: 2, bright light",
+            "Brannoch rolls initiative: d20 [14] +2 = 16",
+            "Goblin 1 makes a DEX save against Sacred Flame: d20 [16] +2 = 18 vs DC 13 - success",
+            "Goblin 2 makes a CON save against Poison: d20 [3, 11] (disadvantage) kept 3 +1 +2 \
+             cover = 6 vs DC 12 - failure",
+            "Brannoch dashes (bonus action): 30 ft of movement left",
+            "Brannoch disengages (action)",
+            "Brannoch stands up (15 ft): 15 ft of movement left",
+            "Brannoch uses Action Surge (0 left)",
+            "Brannoch gives Brannoch Bardic Inspiration (d6, 1 left)",
+            "Brannoch uses the Slow mastery on Goblin 1",
+        ]
     );
 }
