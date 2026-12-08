@@ -285,7 +285,7 @@ fn a_test_file_gets_the_heights_missing_floors_and_walls_it_asks_for_with_t_grid
 
     assert_eq!(
         report(&outcomes).matches("ok   ").count(),
-        2,
+        3,
         "{}",
         report(&outcomes)
     );

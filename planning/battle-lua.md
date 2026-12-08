@@ -187,6 +187,13 @@ Then C and D go on to the rules the Rust engine lacks:
   `turns.start` and again after every reset, and never changes them. It is an empty list when the
   battle has no game heroes, and always empty in Lua tests. Fight state stays in the combatants'
   components.
+- `host.grid.cover3d(fc, fr, fh, tc, tr, th)` returns the same answers as `cover`, and
+  `host.grid.sight3d(fc, fr, fh, tc, tr, th)` returns a bool. `fh` is the attacker's eye height and
+  `th` is the height of the point aimed at, both in metres above that square's floor. The eye
+  height is 0.75 of the figure's height. Both are answered from the voxels. When either square is
+  off the grid they return `"total"` and false. In a `t.grid` test grid, a line is blocked by a wall
+  it crosses less than 1.8 m above the higher floor, and by any square in between whose floor is
+  above the line.
 - Lua tests run with `CARGO_TARGET_DIR=artifacts/build/battle-script cargo test -p df-battle-script lua_tests`.
   To run one file, add `DF_BATTLE_LUA_TEST=<file>`. A test file can return a table of named test
   functions, or call `t.test(name, fn)`. The asserts are `t.eq`, `t.ok` and `t.fails`.

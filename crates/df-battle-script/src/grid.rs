@@ -53,7 +53,23 @@ pub trait BattleGrid: Send + Sync {
     /// diagonal) at body height, 0.3 m to 1.8 m above the higher floor. Squares that are not
     /// adjacent may answer false; the rules only ask about neighbours.
     fn wall(&self, from: GridSquare, to: GridSquare) -> bool;
+    /// The cover a target `to_h` metres above its square's floor has against an attacker whose
+    /// eyes are `from_h` metres above its own floor. Falls back to the 2D [`BattleGrid::cover`].
+    fn cover3d(&self, from: GridSquare, _from_h: f32, to: GridSquare, _to_h: f32) -> Cover {
+        self.cover(from, to)
+    }
+    /// Whether eyes `from_h` metres above `from`'s floor see a point `to_h` metres above `to`'s
+    /// floor. Falls back to the 2D [`BattleGrid::line_of_sight`].
+    fn sight3d(&self, from: GridSquare, _from_h: f32, to: GridSquare, _to_h: f32) -> bool {
+        self.line_of_sight(from, to)
+    }
 }
+
+/// Above the higher floor, a wall between two squares stands up to this height (the body-height
+/// band of `BattleGrid::wall`).
+const WALL_TOP_M: f32 = 1.8;
+/// Points sampled along a sight line per square it crosses.
+const SIGHT_SAMPLES_PER_SQUARE: u32 = 8;
 
 /// An open rectangle at height 0 with no cover and clear sight everywhere: the grid of the Lua
 /// tests. The builders set a square's height, take away its floor, or put a wall between two
@@ -119,11 +135,60 @@ impl BattleGrid for FlatGrid {
     fn wall(&self, from: GridSquare, to: GridSquare) -> bool {
         self.walls.contains(&(from.min(to), from.max(to)))
     }
+
+    /// Total behind anything that blocks the sight line, else none.
+    fn cover3d(&self, from: GridSquare, from_h: f32, to: GridSquare, to_h: f32) -> Cover {
+        if self.sight3d(from, from_h, to, to_h) {
+            Cover::None
+        } else {
+            Cover::Total
+        }
+    }
+
+    /// The straight line between the two points, sampled across the squares it passes: a floor
+    /// above the line or a wall below its top between two squares in a row blocks it.
+    fn sight3d(&self, from: GridSquare, from_h: f32, to: GridSquare, to_h: f32) -> bool {
+        let floor = |square: GridSquare| self.height(square.0, square.1);
+        let start_m = floor(from).unwrap_or(0.0) + from_h;
+        let end_m = floor(to).unwrap_or(0.0) + to_h;
+        let (from_x, from_y) = (f32::from(from.0), f32::from(from.1));
+        let (step_x, step_y) = (f32::from(to.0) - from_x, f32::from(to.1) - from_y);
+        let samples = u32::from(from.0.abs_diff(to.0).max(from.1.abs_diff(to.1)))
+            .max(1)
+            .saturating_mul(SIGHT_SAMPLES_PER_SQUARE);
+        let mut previous = from;
+        for sample in 1..=samples {
+            let share = sample as f32 / samples as f32;
+            // Rounding a point between two square centres picks the square it lies in; both
+            // centres are u16 columns and rows, so the rounded value is one too.
+            let square = (
+                (from_x + step_x * share).round() as u16,
+                (from_y + step_y * share).round() as u16,
+            );
+            let line_m = start_m + (end_m - start_m) * share;
+            if square != previous {
+                let higher_floor_m = floor(previous)
+                    .unwrap_or(0.0)
+                    .max(floor(square).unwrap_or(0.0));
+                if self.wall(previous, square) && line_m < higher_floor_m + WALL_TOP_M {
+                    return false;
+                }
+                previous = square;
+            }
+            if square != from
+                && square != to
+                && floor(square).is_some_and(|floor_m| floor_m > line_m)
+            {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BattleGrid, Cover, FlatGrid};
+    use super::{BattleGrid, Cover, FlatGrid, GridSquare};
 
     #[test]
     fn every_cover_key_is_its_serde_name_and_reads_back() {
@@ -154,5 +219,53 @@ mod tests {
         assert!(!grid.open(2, 2));
         assert!(grid.wall((1, 0), (0, 0)));
         assert!(!grid.wall((0, 0), (0, 1)));
+    }
+
+    #[test]
+    fn a_wall_blocks_a_flat_grid_sight_line_unless_the_line_passes_over_it() {
+        let walled = FlatGrid::new(5, 2).with_wall((1, 0), (2, 0));
+        assert!(!walled.sight3d((0, 0), 1.5, (4, 0), 1.5));
+        assert_eq!(walled.cover3d((0, 0), 1.5, (4, 0), 1.5), Cover::Total);
+        assert!(walled.sight3d((0, 1), 1.5, (4, 1), 1.5));
+
+        let from_a_ledge = walled.with_height(0, 0, 3.0);
+        assert!(from_a_ledge.sight3d((0, 0), 1.5, (4, 0), 1.5));
+        assert_eq!(from_a_ledge.cover3d((0, 0), 1.5, (4, 0), 1.5), Cover::None);
+    }
+
+    #[test]
+    fn a_raised_floor_between_two_creatures_blocks_the_line_below_its_top() {
+        let grid = FlatGrid::new(5, 1).with_height(2, 0, 2.0);
+        assert!(!grid.sight3d((0, 0), 1.0, (4, 0), 1.0));
+        assert!(grid.sight3d((0, 0), 2.5, (4, 0), 2.5));
+    }
+
+    struct FlatOnly;
+
+    impl BattleGrid for FlatOnly {
+        fn size(&self) -> (u16, u16) {
+            (3, 3)
+        }
+        fn open(&self, _col: u16, _row: u16) -> bool {
+            true
+        }
+        fn cover(&self, _from: GridSquare, _to: GridSquare) -> Cover {
+            Cover::Half
+        }
+        fn line_of_sight(&self, _from: GridSquare, _to: GridSquare) -> bool {
+            false
+        }
+        fn height(&self, _col: u16, _row: u16) -> Option<f32> {
+            Some(0.0)
+        }
+        fn wall(&self, _from: GridSquare, _to: GridSquare) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_grid_without_3d_answers_falls_back_to_its_2d_cover_and_sight() {
+        assert_eq!(FlatOnly.cover3d((0, 0), 1.5, (2, 2), 1.0), Cover::Half);
+        assert!(!FlatOnly.sight3d((0, 0), 1.5, (2, 2), 1.0));
     }
 }

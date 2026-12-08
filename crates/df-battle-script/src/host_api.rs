@@ -149,6 +149,27 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
             Ok(square_pair(grid.as_ref(), squares).is_none_or(|(from, to)| grid.wall(from, to)))
         })?,
     )?;
+    let cover3d_state = Rc::clone(state);
+    grid.set(
+        "cover3d",
+        lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
+            let grid = cover3d_state.grid();
+            let cover = sight_points(grid.as_ref(), points)?
+                .map_or(Cover::Total, |(from, from_h, to, to_h)| {
+                    grid.cover3d(from, from_h, to, to_h)
+                });
+            Ok(cover.key())
+        })?,
+    )?;
+    let sight3d_state = Rc::clone(state);
+    grid.set(
+        "sight3d",
+        lua.create_function(move |_, points: (i64, i64, f64, i64, i64, f64)| {
+            let grid = sight3d_state.grid();
+            Ok(sight_points(grid.as_ref(), points)?
+                .is_some_and(|(from, from_h, to, to_h)| grid.sight3d(from, from_h, to, to_h)))
+        })?,
+    )?;
     let cover_state = Rc::clone(state);
     grid.set(
         "cover",
@@ -170,6 +191,21 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
         })?,
     )?;
     Ok(grid)
+}
+
+/// Two squares with a height above each one's floor, when both squares lie inside the grid.
+fn sight_points(
+    grid: &dyn BattleGrid,
+    (from_col, from_row, from_h, to_col, to_row, to_h): (i64, i64, f64, i64, i64, f64),
+) -> mlua::Result<Option<(GridSquare, f32, GridSquare, f32)>> {
+    if !from_h.is_finite() || !to_h.is_finite() {
+        return Err(mlua::Error::runtime(
+            "sight heights must be finite numbers of metres",
+        ));
+    }
+    let squares = square_pair(grid, (from_col, from_row, to_col, to_row));
+    // Metres above a floor fit an f32; the narrowing only rounds.
+    Ok(squares.map(|(from, to)| (from, from_h as f32, to, to_h as f32)))
 }
 
 /// The square, when it lies inside the grid.
