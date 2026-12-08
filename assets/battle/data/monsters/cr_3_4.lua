@@ -45,12 +45,12 @@ return {
         multiattack = { count = 2, attacks = { "beard", "infernal_glaive" } },
         attacks = {
             { id = "beard", name = "Beard", melee = true, to_hit = 5, reach = 5, damage = { part(1, 8, 3, "piercing") },
-              riders = { { kind = "condition", condition = "poisoned", ends = "end_of_source_next_turn" } } },
+              riders = { { kind = "condition", condition = "poisoned", ends = "start_of_source_next_turn" } } },
             { id = "infernal_glaive", name = "Infernal Glaive", melee = true, to_hit = 5, reach = 10,
               damage = { part(1, 10, 3, "slashing") },
-              -- Infernal wound on a failed Con save DC 12 (R11): 1d10 per turn, not modeled yet.
-              riders = { { kind = "save", ability = "con", dc = 12,
-                  fail = { { kind = "condition", condition = "infernal_wound" } } } } },
+              -- Infernal wound on a failed Con save DC 12 (R11): 1d10 per turn, not modeled yet (no condition
+              -- stands in for it: an unknown condition id would never end).
+              riders = { { kind = "save", ability = "con", dc = 12, fail = {} } } },
         },
     },
     black_pudding = {
@@ -245,7 +245,7 @@ return {
         actions = {
             { id = "horrific_visage", name = "Horrific Visage", save = { ability = "wis", dc = 13 },
               area = { shape = "cone", size = 60, origin = "self" }, damage = { part(2, 6, 3, "psychic") },
-              riders = { { kind = "condition", condition = "frightened" } } },
+              riders = { { kind = "condition", condition = "frightened", ends = "start_of_source_next_turn" } } },
             { id = "possession", name = "Possession", recharge = "recharge_6", save = { ability = "cha", dc = 13 },
               riders = { { kind = "condition", condition = "incapacitated" } } },
         },
@@ -457,7 +457,7 @@ return {
         },
         actions = {
             { id = "dreadful_glare", name = "Dreadful Glare", save = { ability = "wis", dc = 11 }, range = 60,
-              riders = { { kind = "condition", condition = "frightened" } } },
+              riders = { { kind = "condition", condition = "frightened", ends = "end_of_source_next_turn" } } },
         },
     },
     nightmare = {
@@ -543,11 +543,11 @@ return {
             { id = "fiendish_touch", name = "Fiendish Touch", melee = true, to_hit = 7, reach = 5,
               damage = { part(2, 10, 5, "psychic") } },
         },
-        spellcasting = { ability = "cha", dc = 15 },
-        -- Charm: Dominate Person (level 8), no components. Draining Kiss: Con save DC 15 on one Charmed creature
-        -- within 5 ft, 3d8 Psychic (half on a success), and its maximum HP falls by the damage (R2, R4).
+        -- Charm: Dominate Person cast at level 8 at will, no components (R2).
+        spellcasting = { ability = "cha", dc = 15, at_will = { { id = "dominate_person", level = 8 } } },
+        -- Draining Kiss: Con save DC 15 on one Charmed creature within 5 ft, 3d8 Psychic (half on a success),
+        -- and its maximum HP falls by the damage (R4).
         actions = {
-            { id = "charm", name = "Charm", spell = "dominate_person", spell_level = 8, ability = "cha", dc = 15 },
             { id = "draining_kiss", name = "Draining Kiss", save = { ability = "con", dc = 15 }, reach = 5,
               damage = { part(3, 8, 0, "psychic") }, half = true },
         },

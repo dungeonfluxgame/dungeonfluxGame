@@ -319,35 +319,232 @@ H.test("Guard Captain: six javelins carried", function()
     t.eq(H.view("m").res.thrown.javelin, 6)
 end)
 
----------------------------------------------------------------- PENDING: needs core (requests-cr_3_4.md)
+local conditions = require("rules.conditions")
+local features = require("rules.features")
+
+---------------------------------------------------------------- Breath weapons and visages (SRD p. 254: Saving Throw effects, Recharge)
+
+-- The monster's area action `id` with `foe` among the creatures it would hit (the option carries the aim).
+local function area_option(id, foe)
+    for _, option in ipairs(rules.legal_actions("m")) do
+        if option.kind == "monster_action" and option.action == id then
+            for _, name in ipairs(option.foes or {}) do
+                if name == foe then return option end
+            end
+        end
+    end
+    return nil
+end
+
+local function faces(count, face)
+    local out = {}
+    for i = 1, count do out[i] = face end
+    return out
+end
+
+-- A breath of `count`d`sides` (its damage rolled first, then the hero's save): a failed save (a 2) takes all of
+-- it, a success (a 19) half, and the breath recharges only on a 5 or 6 (Recharge 5-6, a d6 at the turn start).
+local function breath_tests(kind, id, label, count, sides, hero_at, dc_note)
+    H.test(label .. ": a failed save (" .. dc_note .. ") takes all " .. count * sides .. " damage", function()
+        MK.fight(kind, { hero_at = hero_at })
+        local breath = area_option(id, "hero")
+        t.ok(breath ~= nil, "the hero is in the area")
+        H.rig({ faces(count, sides), { 2 } })
+        local ok, events = rules.apply("m", breath)
+        t.eq(ok, true)
+        t.eq(H.named(events, "damage")[1].total, count * sides)
+        t.eq(features.left(H.view("m"), id), 0, "the breath is spent")
+        t.eq(select(2, rules.apply("m", breath)), "recharging", "and refused while it recharges")
+    end)
+    H.test(label .. ": a successful save (" .. dc_note .. ") takes half", function()
+        MK.fight(kind, { hero_at = hero_at })
+        H.rig({ faces(count, sides), { 19 } })
+        local _, events = rules.apply("m", area_option(id, "hero"))
+        t.eq(H.named(events, "damage")[1].total, count * sides // 2)
+    end)
+    H.test(label .. ": Recharge 5-6 refills on a 5, not on a 4", function()
+        MK.fight(kind, { hero_at = hero_at })
+        H.rig({ faces(count, sides), { 2 } })
+        rules.apply("m", area_option(id, "hero"))
+        H.rig({ { 4 } })
+        H.activate("m")
+        t.eq(features.left(H.view("m"), id), 0, "a 4 leaves it spent")
+        H.rig({ { 5 } })
+        H.activate("m")
+        t.eq(features.left(H.view("m"), id), 1, "a 5 refills it")
+    end)
+end
+
+breath_tests("blue_dragon_wyrmling", "lightning_breath", "Blue Dragon Wyrmling: Lightning Breath, 30-ft line, DEX DC 12",
+    6, 6, { 7, 5 }, "DC 12")
+breath_tests("gold_dragon_wyrmling", "fire_breath", "Gold Dragon Wyrmling: Fire Breath, 15-ft cone, DEX DC 13",
+    4, 10, { 7, 5 }, "DC 13")
+breath_tests("red_dragon_wyrmling", "fire_breath", "Red Dragon Wyrmling: Fire Breath, 15-ft cone, DEX DC 13",
+    7, 6, { 7, 5 }, "DC 13")
+breath_tests("hell_hound", "fire_breath", "Hell Hound: Fire Breath, 15-ft cone, DEX DC 12",
+    5, 6, { 7, 5 }, "DC 12")
+breath_tests("winter_wolf", "cold_breath", "Winter Wolf: Cold Breath, 15-ft cone, CON DC 12",
+    4, 8, { 7, 5 }, "DC 12")
+
+H.test("Blue Dragon Wyrmling: the line reaches no hero 35 ft away (limit)", function()
+    MK.fight("blue_dragon_wyrmling", { hero_at = { 12, 5 } })
+    t.eq(area_option("lightning_breath", "hero"), nil)
+end)
+
+H.test("Doppelganger: Unsettling Visage frightens a hero that fails its WIS save (DC 12)", function()
+    MK.fight("doppelganger")
+    local visage = area_option("unsettling_visage", "hero")
+    t.ok(visage ~= nil, "the hero is in the 15-ft Emanation")
+    H.rig({ { 2 } })
+    t.eq(rules.apply("m", visage), true)
+    t.ok(conditions.has(H.view("hero"), "frightened"), "frightened")
+end)
+
+H.test("Doppelganger: Unsettling Visage does not frighten a hero that passes its WIS save", function()
+    MK.fight("doppelganger")
+    H.rig({ { 19 } })
+    rules.apply("m", area_option("unsettling_visage", "hero"))
+    t.ok(not conditions.has(H.view("hero"), "frightened"), "not frightened")
+end)
+
+H.test("Doppelganger: Unsettling Visage recharges on a 6 only", function()
+    MK.fight("doppelganger")
+    H.rig({ { 2 } })
+    rules.apply("m", area_option("unsettling_visage", "hero"))
+    t.eq(features.left(H.view("m"), "unsettling_visage"), 0)
+    H.rig({ { 5 } })
+    H.activate("m")
+    t.eq(features.left(H.view("m"), "unsettling_visage"), 0, "a 5 leaves it spent")
+    H.rig({ { 6 } })
+    H.activate("m")
+    t.eq(features.left(H.view("m"), "unsettling_visage"), 1, "a 6 refills it")
+end)
+
+H.test("Ghost: Horrific Visage deals 2d6+3 Psychic and Frightens a hero that fails its WIS save (DC 13)", function()
+    MK.fight("ghost", { hero_at = { 7, 5 } })
+    H.rig({ { 3, 4 }, { 2 } })
+    local _, events = rules.apply("m", area_option("horrific_visage", "hero"))
+    t.eq(H.named(events, "damage")[1].total, 10)
+    t.ok(conditions.has(H.view("hero"), "frightened"), "frightened")
+    local turn = H.view("m").res.turn_count
+    t.eq(H.view("hero").conditions.frightened.instances[1].ends.at, "turn_start", "until the ghost's next turn starts")
+    conditions.expire(H.ctx(), "turn_start", "m", turn)
+    t.ok(conditions.has(H.view("hero"), "frightened"), "still Frightened before the ghost's next turn starts")
+    conditions.expire(H.ctx(), "turn_start", "m", turn + 1)
+    t.ok(not conditions.has(H.view("hero"), "frightened"), "not Frightened once it starts")
+end)
+
+H.test("Mummy: Dreadful Glare Frightens a hero that fails its WIS save, until the end of the mummy's next turn", function()
+    MK.fight("mummy")
+    local glare = H.find(rules.legal_actions("m"), { kind = "monster_action", action = "dreadful_glare", target = "hero" })
+    t.ok(glare ~= nil, "the hero is within 60 ft")
+    H.rig({ { 2 } })
+    t.eq(rules.apply("m", glare), true)
+    local turn = H.view("m").res.turn_count
+    t.eq(H.view("hero").conditions.frightened.instances[1].ends, { at = "turn_end", of = "m", turn = turn + 1 })
+    conditions.expire(H.ctx(), "turn_end", "m", turn)
+    t.ok(conditions.has(H.view("hero"), "frightened"), "still Frightened at the end of this turn")
+    conditions.expire(H.ctx(), "turn_end", "m", turn + 1)
+    t.ok(not conditions.has(H.view("hero"), "frightened"), "ends at the end of its next turn")
+end)
+
+---------------------------------------------------------------- Condition riders on attacks (SRD p. 254)
+
+H.test("Winter Wolf: a Bite that hits knocks a Large or smaller hero Prone", function()
+    MK.fight("winter_wolf")
+    H.rig({ { 19 }, { 3, 3 } })
+    local _, events = rules.apply("m", { kind = "attack", attack = "bite", target = "hero", mode = "melee" })
+    t.eq(H.named(events, "attack_roll")[1].hit, true)
+    t.ok(conditions.has(H.view("hero"), "prone"), "prone")
+end)
+
+H.test("Giant Scorpion: a Claw that hits Grapples a Large or smaller hero (escape DC 13)", function()
+    MK.fight("giant_scorpion")
+    H.rig({ { 19 }, { 4 } })
+    rules.apply("m", { kind = "attack", attack = "claw", target = "hero", mode = "melee" })
+    t.ok(conditions.has(H.view("hero"), "grappled"), "grappled")
+    t.eq(H.view("hero").conditions.grappled.instances[1].dc, 13, "escape DC 13")
+end)
+
+H.test("Couatl: a failed Strength save (DC 15) Grapples and Restrains a Medium hero", function()
+    MK.fight("couatl")
+    H.rig({ { 2 }, { 3 } })
+    local _, events = rules.apply("m", { kind = "attack", attack = "constrict", target = "hero" })
+    t.eq(H.named(events, "saving_throw")[1].dc, 15)
+    t.ok(conditions.has(H.view("hero"), "grappled"), "grappled")
+    t.ok(conditions.has(H.view("hero"), "restrained"), "restrained")
+end)
+
+H.test("Bearded Devil: Beard poisons a hit until the start of the devil's next turn", function()
+    MK.fight("bearded_devil")
+    H.rig({ { 19 }, { 4 } })
+    local _, events = rules.apply("m", { kind = "attack", attack = "beard", target = "hero", mode = "melee" })
+    t.eq(H.named(events, "attack_roll")[1].hit, true)
+    local turn = H.view("m").res.turn_count
+    t.eq(H.view("hero").conditions.poisoned.instances[1].ends, { at = "turn_start", of = "m", turn = turn + 1 })
+    conditions.expire(H.ctx(), "turn_start", "m", turn + 1)
+    t.ok(not conditions.has(H.view("hero"), "poisoned"), "not poisoned once the devil's next turn starts")
+end)
+
+---------------------------------------------------------------- Spellcasting: free casts (SRD p. 254, rules/features/HOOKS.md)
+
+H.test("Couatl: Sleep, 1/Day, is offered as a free cast and its use is spent", function()
+    MK.fight("couatl")
+    local sleep = H.find(rules.legal_actions("m"), { kind = "cast", spell = "sleep", free = true })
+    t.ok(sleep ~= nil, "offered")
+    t.eq(rules.apply("m", sleep), true)
+    t.eq(features.left(H.view("m"), "spell_sleep"), 0, "its one use is spent")
+    t.eq(H.find(rules.legal_actions("m"), { kind = "cast", spell = "sleep", free = true }), nil,
+        "not offered again that day")
+end)
+
+H.test("Green Hag: Invisibility is an at-will free cast; the spells with no data are missing", function()
+    MK.fight("green_hag")
+    t.ok(H.find(rules.legal_actions("m"), { kind = "cast", spell = "invisibility", free = true }) ~= nil,
+        "offered at will")
+    t.eq(H.view("m").res.uses.spell_invisibility, nil, "at will: no use is spent")
+    t.eq(H.view("m").stats.spellcasting.missing, { "dancing_lights", "disguise_self", "minor_illusion" })
+end)
+
+H.test("Incubus: Hypnotic Pattern, 1/Day, is offered as a free cast and its use is spent", function()
+    MK.fight("incubus")
+    local pattern = H.find(rules.legal_actions("m"), { kind = "cast", spell = "hypnotic_pattern", free = true })
+    t.ok(pattern ~= nil, "offered")
+    t.eq(rules.apply("m", pattern), true)
+    t.eq(features.left(H.view("m"), "spell_hypnotic_pattern"), 0, "its one use is spent")
+end)
+
+H.test("Succubus: Charm (Dominate Person) is offered as an at-will free cast, with no use spent", function()
+    MK.fight("succubus", { hero_at = { 7, 5 } })
+    t.ok(H.find(rules.legal_actions("m"), { kind = "cast", spell = "dominate_person", free = true }) ~= nil, "offered")
+    t.eq(H.view("m").res.uses.spell_dominate_person, nil, "at will: no use is spent")
+end)
+
+H.test("Lamia: Disguise Self, Minor Illusion, Geas, Major Image and Scrying have no spell data, so none is offered",
+    function()
+        MK.fight("lamia")
+        t.eq(H.view("m").stats.spellcasting.missing,
+            { "disguise_self", "minor_illusion", "geas", "major_image", "scrying" })
+    end)
+
+---------------------------------------------------------------- PENDING: needs core or data (requests-cr_3_4.md)
 -- Each stands for an effect test and a limit test of a stat-block action or trait that the core does not run yet.
 
-H.test("PENDING R1 Blue Dragon Wyrmling: Lightning Breath, 30-ft line, DEX DC 12, 6d6 Lightning, half; recharge "
-    .. "5-6", function() end)
-H.test("PENDING R1 Gold Dragon Wyrmling: Fire Breath, 15-ft cone, DEX DC 13, 4d10 Fire, half; recharge "
-    .. "5-6", function() end)
-H.test("PENDING R1 Gold Dragon Wyrmling: Weakening Breath, 15-ft cone, STR DC 13, -2 damage, repeat "
-    .. "save", function() end)
-H.test("PENDING R1 Red Dragon Wyrmling: Fire Breath, 15-ft cone, DEX DC 13, 7d6 Fire, half; recharge "
-    .. "5-6", function() end)
-H.test("PENDING R1 Hell Hound: Fire Breath, 15-ft cone, DEX DC 12, 5d6 Fire, half; recharge 5-6", function() end)
-H.test("PENDING R1 Winter Wolf: Cold Breath, 15-ft cone, CON DC 12, 4d8 Cold, half; recharge 5-6", function() end)
+H.test("PENDING R1 Gold Dragon Wyrmling: Weakening Breath, 15-ft cone, STR DC 13, -2 damage, repeat save (the "
+    .. "Disadvantage and -2 damage riders are not modelled)", function() end)
 H.test("PENDING R1 Basilisk: Petrifying Gaze, 30-ft cone, CON DC 12, Restrained then Petrified; recharge "
-    .. "4-6", function() end)
-H.test("PENDING R1 Ghost: Horrific Visage, 60-ft cone, WIS DC 13, 2d6+3 Psychic, Frightened, 24-hour "
-    .. "immunity", function() end)
-H.test("PENDING R1 Doppelganger: Unsettling Visage, 15-ft emanation, WIS DC 12, Frightened; recharge 6", function() end)
-H.test("PENDING R1 Mummy: Dreadful Glare, 60 ft, WIS DC 11, Frightened until the end of its next turn", function() end)
-H.test("PENDING R1 Minotaur of Baphomet: Gore recharge 5-6 limit", function() end)
-H.test("PENDING R2 Couatl: spellcasting (WIS DC 15, at will and 1/Day each); Divine Aid 2/Day", function() end)
-H.test("PENDING R2 Green Hag: spellcasting (WIS DC 12, +4 spell attack); Coven Magic needs two hag "
-    .. "allies", function() end)
-H.test("PENDING R2 Incubus: spellcasting (CHA DC 15); Dream and Hypnotic Pattern 1/Day each", function() end)
-H.test("PENDING R2 Lamia: spellcasting (CHA DC 13); Geas, Major Image, Scrying 1/Day each", function() end)
-H.test("PENDING R2 Doppelganger: Read Thoughts casts Detect Thoughts (CHA DC 12)", function() end)
-H.test("PENDING R2 Ghost: Etherealness at will", function() end)
-H.test("PENDING R2 Succubus: Charm casts Dominate Person (level 8, CHA DC 15) on a target", function() end)
-H.test("PENDING R3 Bugbear Stalker: Quick Grapple, DEX DC 13 within 10 ft, Grappled (escape DC 13)", function() end)
+    .. "4-6 (a Bonus Action with Recharge: not run by the core)", function() end)
+H.test("PENDING R1 Ghost: Horrific Visage, a success grants 24-hour immunity (no per-creature immunity "
+    .. "state)", function() end)
+H.test("PENDING R1 Minotaur of Baphomet: Gore recharge 5-6 limit (an attack's Recharge is not enforced)", function() end)
+H.test("PENDING R2 Green Hag: Coven Magic needs two hag allies (a trait with no fight effect yet)", function() end)
+H.test("PENDING R2 Doppelganger: Read Thoughts casts Detect Thoughts (CHA DC 12): no spell data for Detect Thoughts",
+    function() end)
+H.test("PENDING R2 Ghost: Etherealness at will: spell data exists but no effect code (rules/spells) yet", function() end)
+H.test("PENDING R2 Lamia: Geas, Major Image, Scrying, Disguise Self, Minor Illusion have no spell data (missing)",
+    function() end)
+H.test("PENDING R3 Bugbear Stalker: Quick Grapple, DEX DC 13 within 10 ft, Grappled (escape DC 13): a Bonus Action "
+    .. "save (R3)", function() end)
 H.test("PENDING R3 Incubus: Nightmare, recharge 6, WIS DC 15 within 60 ft; Unconscious or 4d8 Psychic", function() end)
 H.test("PENDING R3 Lamia: Leap up to 30 ft for 10 ft of movement", function() end)
 H.test("PENDING R3 Elephant: Trample, DEX DC 16 on a Prone target within 5 ft, 2d10+6, half", function() end)
@@ -398,15 +595,14 @@ H.test("PENDING R9 Phase Spider: Web Walker ignores webs and knows where webbed 
 H.test("PENDING R9 Bugbear Stalker: Abduct needs no extra movement to move a creature it grapples", function() end)
 H.test("PENDING R9 Black Pudding: Amorphous moves through a 1-inch space", function() end)
 H.test("PENDING R10 Black Pudding: Split into two puddings when Bloodied, or hit by Lightning or Slashing (10+ "
-    .. "HP)", function() end)
+    .. "HP): a Reaction trigger the core does not offer (reaction_offers has no damage trigger)", function() end)
 H.test("PENDING R10 Black Pudding: Corrosive Form destroys nonmagical ammunition and gives a weapon -1 per "
     .. "hit", function() end)
 H.test("PENDING R10 Black Pudding: Dissolving Pseudopod gives worn armour a -1 AC penalty, destroyed at AC "
     .. "10", function() end)
 H.test("PENDING R11 Bearded Devil: Infernal Glaive wound on a failed CON save DC 12: 1d10 each turn until "
-    .. "healed", function() end)
-H.test("PENDING R11 Bearded Devil: Beard poisons until the start of the devil's next turn; no HP regain while "
-    .. "poisoned", function() end)
+    .. "healed (the rider's condition is not modelled)", function() end)
+H.test("PENDING R11 Bearded Devil: no HP regain while Poisoned by the Beard", function() end)
 H.test("PENDING R11 Swarm of Crawling Claws: can't regain Hit Points or gain Temporary Hit Points", function() end)
 H.test("PENDING R12 Nightmare: Confer Fire Resistance grants Resistance to Fire to a rider", function() end)
 H.test("PENDING R12 Nightmare: Illumination sheds Bright Light 10 ft and Dim Light 10 ft further", function() end)
