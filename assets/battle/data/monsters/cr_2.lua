@@ -545,8 +545,9 @@ return {
               area = { shape = "cone", size = 15, origin = "self" }, damage = { part(4, 8, 0, "cold") }, half = true },
             { id = "paralyzing_breath", name = "Paralyzing Breath", save = { ability = "con", dc = 13 },
               area = { shape = "cone", size = 15, origin = "self" },
-              riders = { { kind = "paralysis", first_failure = "incapacitated", second_failure = "paralyzed",
-                  repeat_save = { ability = "con", dc = 13 }, ends_after = "1_minute" } } },
+              riders = { { kind = "condition", condition = "incapacitated", ends = "end_of_target_next_turn" } },
+              second_failure = { kind = "condition", condition = "paralyzed", ends = "repeat_save" },
+              auto_success_after = { minutes = 1 } },
         },
     },
     minotaur_skeleton = {
@@ -580,7 +581,8 @@ return {
         traits = { swarm = true },
         attacks = {
             { id = "bites", name = "Bites", melee = true, to_hit = 6, reach = 5,
-              damage = { part(1, 8, 4, "piercing"), part(3, 6, 0, "poison") } },
+              damage = { part(1, 8, 4, "piercing"), part(3, 6, 0, "poison") },
+              bloodied = { damage = { part(1, 4, 4, "piercing"), part(3, 6, 0, "poison") } } },
         },
     },
     wererat = {

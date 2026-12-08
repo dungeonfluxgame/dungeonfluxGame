@@ -153,18 +153,118 @@ function M.zone_multiplier(ctx, mover, col, row)
     return factor
 end
 
+--- The extra feet a step into (col, row) costs for swimming (SRD p. 189): 5, or 10 in Difficult
+--- Terrain, when any square of the mover's space there is water, unless it has a Swim Speed
+--- (`Stats.swim`) or flies over it.
+function M.swim_cost(ctx, mover, col, row)
+    if (mover.stats.swim or 0) > 0 or M.flying(mover) then return 0 end
+    local extra = 0
+    for _, cell in ipairs(grid.cells(col, row, grid.width(mover.info.size))) do
+        if grid.water(ctx, cell.col, cell.row) then
+            extra = math.max(extra, grid.difficult(ctx, cell.col, cell.row) and 10 or 5)
+        end
+    end
+    return extra
+end
+
 function M.options(ctx, mover)
     return {
         crawling = mover.conditions.prone ~= nil,
         flying = M.flying(mover),
         hostile = function(other) return hostile(mover, other) end,
         incapacitated = conditions.incapacitated,
-        extra = function(col, row) return require("rules.spells").guardian_cost(ctx, mover, col, row) end,
+        extra = function(col, row)
+            return require("rules.spells").guardian_cost(ctx, mover, col, row) + M.swim_cost(ctx, mover, col, row)
+        end,
         multiplier = function(col, row) return M.zone_multiplier(ctx, mover, col, row) end,
         height = function(from_col, from_row, to_col, to_row)
             return (M.height_cost(ctx, mover, from_col, from_row, to_col, to_row))
         end,
     }
+end
+
+---------------------------------------------------------------- dragging (Grappled p. 182)
+
+--- Whether dragging `target` costs `mover` 1 extra foot per foot (Grappled, "Movable": not when the
+--- target is Tiny or two or more sizes smaller). `Stats.drag_free` (Fast Wrestler, p. 87: set by its
+--- build) waives it for a target the mover's size or smaller.
+function M.drag_costs(mover, target)
+    local mine, theirs = util.SIZE_RANK[mover.info.size] or 2, util.SIZE_RANK[target.info.size] or 2
+    if target.info.size == "tiny" or mine - theirs >= 2 then return false end
+    if mover.stats.drag_free and theirs <= mine then return false end
+    return true
+end
+
+--- The creatures `mover` drags on a move: the ids in `drag`, each Grappled by the mover. Returns the
+--- list of views, or nil and "not_grappled_by_you".
+function M.dragged(ctx, mover, drag)
+    local out = {}
+    for _, id in ipairs(drag or {}) do
+        local target = state.get(ctx, id)
+        if not target or target.conditions.dead or not conditions.from(target, "grappled", mover.id) then
+            return nil, "not_grappled_by_you"
+        end
+        out[#out + 1] = target
+    end
+    return out
+end
+
+-- The step cost multiplier of dragging these creatures: 2 when any costs extra, else 1.
+local function drag_factor(mover, dragged)
+    for _, target in ipairs(dragged) do
+        if M.drag_costs(mover, target) then return 2 end
+    end
+    return 1
+end
+
+-- The mover's occupants less the creatures it drags (it may step where they stand: they move on).
+local function occupants_dragging(ctx, mover, dragged)
+    local skip = {}
+    for _, target in ipairs(dragged) do skip[target.id] = true end
+    local out = {}
+    for _, other in ipairs(grid.occupants(mover, state.all(ctx))) do
+        if not skip[other.id] then out[#out + 1] = other end
+    end
+    return out
+end
+
+-- After the mover's step from `before`, move each dragged creature with it: by the same step, else
+-- into the square the mover left; it must stay within 5 ft of the mover. A creature that can't
+-- follow stays (the grapple ends when the mover is out of reach). Being dragged is movement without
+-- the creature's own Speed, so it provokes no Opportunity Attack (p. 15). Returns the creatures
+-- still dragged.
+local function drag_along(ctx, mover, before, dragged)
+    local dc, dr = mover.pos.col - before.col, mover.pos.row - before.row
+    local skip = { [mover.id] = true }
+    for _, target in ipairs(dragged) do skip[target.id] = true end
+    local others = {}
+    for _, other in ipairs(state.all(ctx)) do
+        if not skip[other.id] and not other.conditions.dead and not other.info.token then others[#others + 1] = other end
+    end
+    local mover_width = grid.width(mover.info.size)
+    local kept = {}
+    for _, target in ipairs(dragged) do
+        local width = grid.width(target.info.size)
+        local from = { col = target.pos.col, row = target.pos.row }
+        local moved = false
+        for _, to in ipairs({ { col = from.col + dc, row = from.row + dr }, before }) do
+            if not moved and grid.space_open(ctx, to.col, to.row, width) and not grid.occupied(to.col, to.row, width, others)
+                and not grid.overlaps(to.col, to.row, width, mover)
+                and grid.distance_between(to.col, to.row, width, mover.pos.col, mover.pos.row, mover_width) <= 5 then
+                target.pos = { col = to.col, row = to.row }
+                state.put(target, "pos")
+                state.emit(ctx, "dragged", { who = target.id, by = mover.id, from = from, to = target.pos })
+                moved = true
+            end
+        end
+        if moved then
+            kept[#kept + 1] = target
+            others[#others + 1] = target
+        else
+            state.emit(ctx, "drag_stopped", { who = target.id, by = mover.id, at = from })
+        end
+    end
+    return kept
 end
 
 -- Normalize a path of {col=,row=} or {c, r} squares.
@@ -176,12 +276,15 @@ function M.normalize(path)
     return out
 end
 
--- Validate a whole path for `mover` now. Returns cost or nil, reason.
-function M.validate(ctx, mover, path)
+-- Validate a whole path for `mover` now, dragging the views in `dragged` (or none). Returns cost or
+-- nil, reason.
+function M.validate(ctx, mover, path, dragged)
+    dragged = dragged or {}
     if M.speed(mover) == 0 then return nil, "speed_zero" end
     if #path == 0 then return nil, "empty_path" end
     if #path > 1024 then return nil, "path_too_long" end
-    local occupants = grid.occupants(mover, state.all(ctx))
+    local occupants = occupants_dragging(ctx, mover, dragged)
+    local factor = drag_factor(mover, dragged)
     local opts = M.options(ctx, mover)
     local col, row = mover.pos.col, mover.pos.row
     local cost = 0
@@ -198,7 +301,7 @@ function M.validate(ctx, mover, path)
             < grid.distance_from(mover, col, row, feared) then
             return nil, "frightened"
         end
-        cost = cost + step
+        cost = cost + step * factor
         col, row = square.col, square.row
     end
     if grid.occupied(col, row, grid.width(mover.info.size), occupants) then return nil, "occupied" end
@@ -258,20 +361,22 @@ function M.continue(ctx, skip_trigger)
     local reactions = require("rules.reactions")
     local spells = require("rules.spells")
     local mover = state.get(ctx, pending.mover)
-    local occupants = grid.occupants(mover, state.all(ctx))
+    local dragged = M.dragged(ctx, mover, pending.drag) or {}
+    local occupants = occupants_dragging(ctx, mover, dragged)
     local opts = M.options(ctx, mover)
     local walked = pending.walked or {}
     while pending.next <= #pending.path do
         if M.speed(mover) == 0 or require("rules.outcome").decided(ctx) then break end
         local square = pending.path[pending.next]
         local cost = grid.step_cost(ctx, mover, mover.pos.col, mover.pos.row, square.col, square.row, occupants, opts)
+        if cost then cost = cost * drag_factor(mover, dragged) end
         if not cost or cost > M.remaining(mover) then
             state.emit(ctx, "move_stopped", { who = mover.id, at = mover.pos, reason = cost and "movement" or "blocked" })
             break
         end
         local free = (turn_of(mover).free_move_ft or 0) >= cost and not turn_of(mover).free_move_provokes
         if not skip_trigger and not turn_of(mover).disengaged and not free then
-            local offers = reactions.opportunity_offers(ctx, mover, square)
+            local offers = reactions.opportunity_offers(ctx, mover, square, pending.drag)
             if #offers > 0 then
                 pending.offers = offers
                 pending.walked = walked
@@ -293,6 +398,11 @@ function M.continue(ctx, skip_trigger)
         walked[#walked + 1] = { col = square.col, row = square.row, cost = cost,
             height = grid.height(ctx, square.col, square.row) }
         pending.next = pending.next + 1
+        if #dragged > 0 then
+            dragged = drag_along(ctx, mover, before, dragged)
+            pending.drag = {}
+            for _, target in ipairs(dragged) do pending.drag[#pending.drag + 1] = target.id end
+        end
         spells.guardian_entered(ctx, mover, before)
         local readied = reactions.readied_offers(ctx, mover, before)
         if #readied > 0 and M.speed(mover) > 0 then
@@ -313,14 +423,16 @@ function M.continue(ctx, skip_trigger)
     local cost = 0
     for _, step in ipairs(walked) do cost = cost + step.cost end
     state.emit(ctx, "move", { who = mover.id, from = pending.from, to = mover.pos, path = walked, cost_ft = cost,
-        remaining_ft = M.remaining(mover) })
+        remaining_ft = M.remaining(mover), dragged = pending.drag and #pending.drag > 0 and pending.drag or nil })
     return "done"
 end
 
 -- The Move action of rules.apply.
-function M.move(ctx, mover, path)
+function M.move(ctx, mover, path, drag)
     path = M.normalize(path)
-    local cost, reason = M.validate(ctx, mover, path)
+    local dragged, why = M.dragged(ctx, mover, drag)
+    if not dragged then return false, why end
+    local cost, reason = M.validate(ctx, mover, path, dragged)
     if not cost then return false, reason end
     -- An attached creature detaches by spending 5 feet of its movement (Stirge, p. 329).
     if mover.conditions.attached then
@@ -330,7 +442,8 @@ function M.move(ctx, mover, path)
         require("rules.attack").detach(ctx, mover, "moved")
     end
     local turn = state.turn()
-    turn.pending = { kind = "move", mover = mover.id, path = path, next = 1, from = { col = mover.pos.col, row = mover.pos.row } }
+    turn.pending = { kind = "move", mover = mover.id, path = path, next = 1, from = { col = mover.pos.col, row = mover.pos.row },
+        drag = #dragged > 0 and drag or nil }
     state.set_turn(turn)
     M.continue(ctx, false)
     return true

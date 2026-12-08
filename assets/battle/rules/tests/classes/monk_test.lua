@@ -15,6 +15,7 @@ local saves = require("rules.saves")
 local turn = require("rules.turn")
 local sheet = require("rules.sheet")
 local util = require("rules.util")
+local reactions = require("rules.reactions")
 local pending = require("rules.tests.spells.kit").pending
 
 local function start(opts)
@@ -85,6 +86,26 @@ H.test("martial_arts_not_for_a_non_monk_weapon", function()
     H.rig({ { 15 }, { 4 } })
     t.ok(attack_with("longsword"))
     t.eq(ogre_hp(), 61)
+end)
+
+H.test("martial_arts_die_replaces_a_monk_weapons_die", function()
+    start({ level = 5 })
+    -- Shortsword (Monk weapon): d20 15 + PB 3 + DEX 3 = 21 hits AC 11; the Martial Arts d8 in place of
+    -- the shortsword's d6: 5 + DEX 3 = 8 damage.
+    H.rig({ { 15 }, { 5 } })
+    t.ok(attack_with("shortsword"))
+    t.eq(ogre_hp(), 60)
+    t.eq(H.left(), 0)
+end)
+
+H.test("martial_arts_die_not_for_a_monk_weapon_in_armour", function()
+    start({ level = 5 })
+    H.patch("hero", "stats", { armor = "light" })
+    -- Worn armour: the shortsword keeps its own d6: 4 + DEX 3 = 7 damage.
+    H.rig({ { 15 }, { 4 } })
+    t.ok(attack_with("shortsword"))
+    t.eq(ogre_hp(), 61)
+    t.eq(H.left(), 0)
 end)
 
 H.test("martial_arts_bonus_unarmed_strike_is_a_bonus_action", function()
@@ -185,6 +206,23 @@ H.test("open_hand_technique_only_on_flurry_strikes", function()
     t.ok(attack_with("unarmed_strike", { technique = "topple" }))
     t.eq(H.view("ogre").conditions.prone, nil)
     t.eq(H.left(), 0)
+end)
+
+H.test("open_hand_technique_addle_stops_opportunity_attacks_until_its_next_turn", function()
+    start({ level = 3 })
+    -- Both Flurry strikes hit (d20 15 + 5 = 20 against AC 11; d6 4 + 3 = 7 each). Addle has no save: the
+    -- Ogre is Addled until the start of its next turn.
+    H.rig({ { 15 }, { 4 }, { 15 }, { 4 } })
+    t.ok(feature("flurry_of_blows", { technique = "addle" }))
+    t.eq(H.left(), 0)
+    local addled = H.view("ogre").conditions.addled.instances[1]
+    t.eq(addled.ends.at, "turn_start")
+    t.eq(addled.ends.of, "ogre")
+    -- The Monk steps from beside the Ogre out of its reach: no Opportunity Attack while Addled.
+    local away = { col = 0, row = 8 }
+    t.eq(#reactions.opportunity_offers(H.ctx(), H.view("hero"), away), 0)
+    H.drop("ogre", "addled")
+    t.eq(#reactions.opportunity_offers(H.ctx(), H.view("hero"), away), 1)
 end)
 
 ---------------------------------------------------------------- Patient Defense (p. 50)
@@ -404,6 +442,27 @@ H.test("stunning_strike_once_per_turn", function()
     t.eq(ogre_hp(), 68 - 16)
 end)
 
+H.test("stunning_strike_success_halves_speed_and_gives_advantage_until_the_next_turn", function()
+    start({ level = 5 })
+    -- Hit: d20 15 + 6 = 21; the Martial Arts d8 5 + 3 = 8 (Ogre 60). The Ogre's CON save 15 + 3 = 18 beats
+    -- DC 12: no Stunned, but its Speed is halved and the next attack roll against it has Advantage.
+    H.rig({ { 15 }, { 5 }, { 15 } })
+    t.ok(attack_with("unarmed_strike", { stunning_strike = true }))
+    t.eq(ogre_hp(), 60)
+    t.eq(H.view("ogre").conditions.stunned, nil)
+    t.eq(movement.speed(H.view("ogre")), H.view("ogre").stats.speed // 2)
+    local halved = H.view("ogre").conditions.stunning_speed.instances[1]
+    t.eq(halved.ends.at, "turn_start")
+    t.eq(halved.ends.of, "hero")
+    -- The Extra Attack roll has Advantage (15, 3 kept 15) and spends the mark: the shortsword's Martial Arts
+    -- d8 5 + 3 = 8 (Ogre 52).
+    H.rig({ { 15, 3 }, { 5 } })
+    t.ok(attack_with("shortsword"))
+    t.eq(ogre_hp(), 52)
+    t.eq(H.view("ogre").conditions.stunning_mark, nil)
+    t.eq(H.left(), 0)
+end)
+
 ---------------------------------------------------------------- Empowered Strikes (p. 51)
 
 H.test("empowered_strikes_force_damage_for_an_unarmed_strike", function()
@@ -428,7 +487,7 @@ end)
 
 H.test("extra_attack_two_attacks_at_level_5", function()
     start({ level = 5 })
-    -- Shortsword (Monk weapon): d20 15 + 6 = 21; damage 1d6+3 = 3 + 3 = 6 each.
+    -- Shortsword (Monk weapon): d20 15 + 6 = 21; damage the Martial Arts d8 in place of its 1d6, 3 + 3 = 6 each.
     H.rig({ { 15 }, { 3 }, { 15 }, { 3 } })
     t.ok(attack_with("shortsword"))
     t.ok(attack_with("shortsword"))
@@ -640,6 +699,19 @@ H.test("quivering_palm_needs_four_focus_points", function()
     t.eq(H.left(), 0)
 end)
 
+H.test("quivering_palm_harmless_end_needs_no_action_and_deals_no_damage", function()
+    start({ level = 17 })
+    -- The hit: d20 15 + 9 and the d12 1 + 3 = 4 (Ogre 64); the vibrations are now harmless.
+    H.rig({ { 15 }, { 1 } })
+    t.ok(attack_with("unarmed_strike", { quivering_palm = true }))
+    t.eq(ogre_hp(), 64)
+    set_res("action", 0)
+    t.ok(feature("quivering_palm", { option = "harmless" }))
+    t.eq(H.view("ogre").conditions.quivering_palm, nil)
+    t.eq(ogre_hp(), 64)
+    t.eq(H.left(), 0)
+end)
+
 ---------------------------------------------------------------- Sheet entries (no battle effect)
 
 H.test("body_and_mind_listed_from_level_20", function()
@@ -731,18 +803,9 @@ end)
 ---------------------------------------------------------------- PENDING: needs core (requests-monk.md)
 
 -- Each PENDING test prints its missing piece and asserts nothing: the core rule is not built yet.
-H.test("PENDING R1 monk weapon Martial Arts die replaces the weapon's dice", function()
-    pending(false, "R1: weapon damage dice are rolled before damage_roll, and no hook replaces them (requests-monk.md R1)")
-end)
-H.test("PENDING R2 Stunning Strike success: Speed halved and Advantage on the next attack", function()
-    pending(false, "R2: no Speed halving for a status and no Advantage mark read by attack.reasons (requests-monk.md R2)")
-end)
 H.test("PENDING R3 Step of the Wind carries a willing creature (Heightened Focus)", function()
     pending(false, "R3: moving a willing creature with the Monk is not in the core (requests-monk.md R3)")
 end)
-H.test("PENDING R5 Open Hand Technique Addle: no Opportunity Attacks until its next turn", function()
-    pending(false, "R5: no addled status for reactions.opportunity_offers to check (requests-monk.md R5)")
-end)
-H.test("PENDING R7 Quivering Palm: forgo an attack to end it, and end it harmlessly", function()
-    pending(false, "R7: ending the vibrations costs an action only; no attack-economy option or harmless end (requests-monk.md R7)")
+H.test("PENDING R7 Quivering Palm: forgo one attack of the Attack action to end the vibrations", function()
+    pending(false, "R7a: the Attack action cannot forgo one of its attacks to end the vibrations (no attack-economy hook) (requests-monk.md R7)")
 end)

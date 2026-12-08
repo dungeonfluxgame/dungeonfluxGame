@@ -170,6 +170,29 @@ H.test("Brass Dragon Wyrmling: Sleep Breath, a successful save leaves the hero a
     t.eq(conditions.has(H.view("hero"), "incapacitated"), false)
 end)
 
+H.test("Brass Dragon Wyrmling: Sleep Breath, a second failure leaves the hero Unconscious for 1 minute (p. 268)", function()
+    MK.fight("brass_dragon_wyrmling")
+    H.constant(1)
+    t.ok(rules.apply("m", { kind = "monster_action", action = "sleep_breath", toward = { col = 1, row = 5 } }))
+    H.activate("hero")
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.incapacitated, nil, "the first effect ends with the turn")
+    t.ok(conditions.has(H.view("hero"), "unconscious"), "the repeat save failed: Unconscious")
+    t.eq(H.view("hero").conditions.unconscious.instances[1].ends,
+        { at = "turn_start", of = "m", turn = H.view("m").res.turn_count + 10 }, "for 1 minute")
+end)
+
+H.test("Brass Dragon Wyrmling: Sleep Breath, a successful repeat save ends the effect with no Unconscious", function()
+    MK.fight("brass_dragon_wyrmling")
+    H.constant(1)
+    rules.apply("m", { kind = "monster_action", action = "sleep_breath", toward = { col = 1, row = 5 } })
+    H.activate("hero")
+    H.constant(20)
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(conditions.has(H.view("hero"), "incapacitated"), false)
+    t.eq(conditions.has(H.view("hero"), "unconscious"), false)
+end)
+
 H.test("Copper Dragon Wyrmling: Acid Breath, a failed Dexterity save takes 4d8 Acid", function()
     MK.fight("copper_dragon_wyrmling")
     local before = H.view("hero").health.hp
@@ -179,8 +202,29 @@ H.test("Copper Dragon Wyrmling: Acid Breath, a failed Dexterity save takes 4d8 A
     t.eq(features.left(H.view("m"), "acid_breath"), 0)
 end)
 
-pending("Copper Dragon Wyrmling: Slowing Breath",
-    "no Reaction, Speed or one-action effects (conditions and turn economy not modelled)")
+H.test("Copper Dragon Wyrmling: Slowing Breath, a failed save: no Reactions, half Speed, one action or Bonus Action, until the end of the target's next turn (p. 275)", function()
+    MK.fight("copper_dragon_wyrmling")
+    local speed = require("rules.movement").speed(H.view("hero"))
+    H.rig({ { 1 } })
+    local _, events = rules.apply("m", { kind = "monster_action", action = "slowing_breath", toward = { col = 1, row = 5 } })
+    t.eq(H.named(events, "rider_not_modelled"), {})
+    t.ok(conditions.has(H.view("hero"), "no_reactions"), "no Reactions")
+    t.eq(require("rules.movement").speed(H.view("hero")), speed // 2, "Speed halved")
+    t.ok(conditions.has(H.view("hero"), "one_action_or_bonus_action"), "one action or Bonus Action")
+    H.activate("hero")
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(conditions.has(H.view("hero"), "no_reactions"), false, "ends at the end of the target's next turn")
+    t.eq(require("rules.movement").speed(H.view("hero")), speed)
+    t.eq(conditions.has(H.view("hero"), "one_action_or_bonus_action"), false)
+end)
+
+H.test("Copper Dragon Wyrmling: Slowing Breath, a successful save leaves the hero as it was", function()
+    MK.fight("copper_dragon_wyrmling")
+    H.rig({ { 20 } })
+    rules.apply("m", { kind = "monster_action", action = "slowing_breath", toward = { col = 1, row = 5 } })
+    t.eq(conditions.has(H.view("hero"), "no_reactions"), false)
+    t.eq(conditions.has(H.view("hero"), "one_action_or_bonus_action"), false)
+end)
 
 H.test("Ghoul: Immunity to Poison damage", function()
     MK.fight("ghoul")
@@ -259,7 +303,7 @@ pending("Specter: Incorporeal Movement", "moving through creatures and the force
 pending("Giant Hyena: Rampage", "a Bonus Action after a Bloodied target, then a move and a bite (no trigger hook)")
 pending("Giant Octopus: Ink Cloud", "a Reaction to damage underwater that makes a Heavily Obscured cube (reactions do not pause on damage)")
 pending("Giant Toad: Swallow", "swallowing a grappled creature, with acid each turn")
-pending("Swarm of Piranhas: Bites Advantage and Bloodied damage", "Advantage when the target is below full HP (no roll-mode condition field)")
+pending("Swarm of Piranhas: Bites Advantage", "Advantage when the target is below full HP (no roll-mode condition field)")
 
 H.test("Dryad: Spellcasting, Druidcraft has no spell data (missing); Entangle is offered free and its per-day use is spent", function()
     MK.fight("dryad")
@@ -327,6 +371,18 @@ H.test("Quasit: Scare, 1/Day, a failed Wisdom save leaves the hero Frightened; t
     t.eq(features.left(H.view("m"), "scare"), 0)
     H.patch("m", "res", { action = 1 })
     t.eq(rules.apply("m", { kind = "monster_action", action = "scare", target = "hero" }), false)
+end)
+
+H.test("Quasit: Scare repeats the save at the end of the hero's turns, and after 1 minute it succeeds automatically (p. 317)", function()
+    MK.fight("quasit")
+    H.rig({ { 1 } })
+    rules.apply("m", { kind = "monster_action", action = "scare", target = "hero" })
+    local turn = H.view("m").res.turn_count
+    local instance = H.view("hero").conditions.frightened.instances[1]
+    t.eq(instance.save, { ability = "wis", dc = 10, at = "turn_end" })
+    t.eq(instance.ends, { at = "turn_start", of = "m", turn = turn + 10 }, "1 minute")
+    conditions.expire(H.ctx(), "turn_start", "m", turn + 10)
+    t.eq(H.view("hero").conditions.frightened, nil, "ends by itself after 1 minute")
 end)
 
 H.test("Specter: Life Drain lowers the hero's Hit Point maximum by the damage taken", function()
@@ -584,6 +640,18 @@ H.test("Swarm of Piranhas: Resistance to Bludgeoning halves it; Fire is not resi
     t.eq(damage.apply(H.ctx(), H.view("m"),
         { { type = "bludgeoning", total = 8, faces = { 8 }, sides = 8 } }, {}).total, 4)
     t.eq(damage.apply(H.ctx(), H.view("m"), { { type = "fire", total = 8, faces = { 8 }, sides = 8 } }, {}).total, 8)
+end)
+
+H.test("Swarm of Piranhas: Bites do 2d4 + 3, or 1d4 + 3 once the swarm is Bloodied (p. 362)", function()
+    MK.fight("swarm_of_piranhas", { hero_ac = 5 })
+    H.rig({ { 19 }, { 4, 4 } })
+    local _, events = rules.apply("m", { kind = "attack", attack = "bites", target = "hero", mode = "melee" })
+    t.eq(H.named(events, "damage")[1].total, 11)
+    H.patch("m", "health", { hp = H.view("m").health.max // 2 })
+    H.patch("m", "res", { action = 1 })
+    H.rig({ { 19 }, { 4 } })
+    _, events = rules.apply("m", { kind = "attack", attack = "bites", target = "hero", mode = "melee" })
+    t.eq(H.named(events, "damage")[1].total, 7)
 end)
 
 H.test("Specter: Sunlight Sensitivity gives Disadvantage on attack rolls in sunlight", function()

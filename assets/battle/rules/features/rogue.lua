@@ -122,7 +122,8 @@ end
 function CUNNING.daze(rules_ctx, me, target, dc)
     local result = require("rules.saves").roll(rules_ctx, target, "con", dc, { reason = "cunning_strike_daze", source = me.id })
     if not result.success then
-        conditions.add(rules_ctx, target, "dazed", { source = me.id, ends = conditions.next_turn(target, "turn_end") })
+        conditions.add(rules_ctx, target, "dazed", { source = me.id, one_thing = true,
+            ends = conditions.next_turn(target, "turn_end") })
     end
 end
 

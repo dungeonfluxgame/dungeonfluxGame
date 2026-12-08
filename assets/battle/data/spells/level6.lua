@@ -2,7 +2,7 @@
 -- Effect code: rules/spells/level6.lua (eyebite, heal, chain_lightning, harm, blade_barrier,
 -- wall_of_thorns, wall_of_ice: its zone and panels). Waiting on a core engine, see
 -- artifacts/tmp/battle-splat/requests-level6.md:
--- conjure_fey, contingency, create_undead, forbiddance, globe_of_invulnerability, magic_jar,
+-- contingency, create_undead, forbiddance, globe_of_invulnerability, magic_jar,
 -- move_earth, planar_ally, programmed_illusion, true_seeing, wind_walk. Their save, area and attack
 -- fields are left out until the engine exists, so the core cannot resolve them wrongly.
 -- Not listed (no use in a fight): Find the Path, Guards and Wards, Heroes' Feast, Instant Summons,

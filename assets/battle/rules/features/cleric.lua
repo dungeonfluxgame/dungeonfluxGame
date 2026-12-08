@@ -381,6 +381,11 @@ features.define("blessed_healer", {
     end,
 })
 
--- Supreme Healing (p. 40, level 17): the healing dice of Divine Spark take their maximum (the spell
--- healing dice are the core's: see requests-cleric.md).
-features.define("supreme_healing", { name = "Supreme Healing", page = 40 })
+-- Supreme Healing (p. 40, level 17): the healing dice of Divine Spark and of healing spells take their
+-- maximum (the heal_roll hook, run by rules/spells.lua).
+features.define("supreme_healing", {
+    name = "Supreme Healing", page = 40,
+    heal_roll = function(ctx, me)
+        if ctx.caster.id == me.id then ctx.maximize = true end
+    end,
+})

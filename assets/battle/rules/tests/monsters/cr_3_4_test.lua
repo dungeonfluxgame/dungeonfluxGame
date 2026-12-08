@@ -527,15 +527,137 @@ H.test("Lamia: Disguise Self, Minor Illusion, Geas, Major Image and Scrying have
             { "disguise_self", "minor_illusion", "geas", "major_image", "scrying" })
     end)
 
+---------------------------------------------------------------- Riders and charges live (SRD pp. 254, 290, 299, 338, 348)
+
+-- A charge: the monster starts at `from` on row 5, is activated, then closes to `to`; the hero stands at `hero`.
+local function charge(kind, from, to, hero)
+    H.start({ heroes = { { id = "hero", col = hero, row = 5 } }, monsters = { { id = "m", kind = kind, col = from, row = 5 } } })
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    set_ac("hero", 5)
+    H.activate("m")
+    H.place("m", to, 5)
+end
+
+H.test("Gold Dragon Wyrmling: Weakening Breath, a failed Strength save (DC 13) gives Disadvantage on Strength tests "
+    .. "and subtracts 1d4 from damage, repeated at the end of each of its turns", function()
+    MK.fight("gold_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 2 } })
+    local _, events = rules.apply("m", area_option("weakening_breath", "hero"))
+    t.eq(H.named(events, "saving_throw")[1].dc, 13)
+    local hero = H.view("hero")
+    t.ok(conditions.has(hero, "strength_tests_disadvantage"), "Disadvantage on Strength tests")
+    t.eq(hero.conditions.damage_reduction.instances[1].damage_penalty, { count = 1, sides = 4 }, "minus 1d4 damage")
+    t.eq(hero.conditions.strength_tests_disadvantage.instances[1].save, { ability = "str", dc = 13, at = "turn_end" },
+        "the Strength save is repeated at the end of each of its turns")
+end)
+
+H.test("Gold Dragon Wyrmling: Weakening Breath, a successful Strength save gives no condition", function()
+    MK.fight("gold_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 19 } })
+    rules.apply("m", area_option("weakening_breath", "hero"))
+    t.ok(not conditions.has(H.view("hero"), "strength_tests_disadvantage"), "no Disadvantage")
+    t.ok(not conditions.has(H.view("hero"), "damage_reduction"), "no damage reduction")
+end)
+
+H.test("Ghost: Horrific Visage skips an Undead hero: no damage and no Frightened", function()
+    MK.fight("ghost", { hero_at = { 7, 5 } })
+    local hero = H.view("hero")
+    hero.stats.creature_type = "undead"
+    state.put(hero, "stats")
+    local hp = H.view("hero").health.hp
+    H.rig({ { 3, 4 } })
+    rules.apply("m", area_option("horrific_visage", "hero"))
+    t.eq(H.view("hero").health.hp, hp, "no damage")
+    t.ok(not conditions.has(H.view("hero"), "frightened"), "not Frightened")
+end)
+
+H.test("PENDING R1 Ghost: Horrific Visage, a success grants 24-hour immunity (no per-creature immunity "
+    .. "state)", function() end)
+
+H.test("Lamia: Corrupting Touch, a failed Wisdom save (DC 13) leaves the hero Charmed and Poisoned for 1 hour", function()
+    MK.fight("lamia")
+    local turn = H.view("m").res.turn_count
+    H.rig({ { 2 }, { 1, 1, 1 } })
+    local _, events = rules.apply("m", { kind = "attack", attack = "corrupting_touch", target = "hero" })
+    t.eq(H.named(events, "saving_throw")[1].dc, 13)
+    t.ok(conditions.has(H.view("hero"), "charmed"), "charmed")
+    t.ok(conditions.has(H.view("hero"), "poisoned"), "poisoned")
+    t.eq(H.view("hero").conditions.poisoned.instances[1].ends.turn, turn + 600, "ten rounds a minute: 600 rounds")
+end)
+
+H.test("Minotaur of Baphomet: Gore after a straight 10-ft move adds 3d6 Piercing and Prone (Large or smaller)", function()
+    charge("minotaur_of_baphomet", 3, 5, 7)
+    H.rig({ { 19 }, { 1, 1, 1, 1 }, { 1, 1, 1 } })
+    local _, events = rules.apply("m", { kind = "attack", attack = "gore", target = "hero", mode = "melee" })
+    t.eq(H.named(events, "attack_roll")[1].hit, true)
+    t.eq(H.view("hero").health.hp, 500 - 11, "4d6+4 and 3d6")
+    t.ok(conditions.has(H.view("hero"), "prone"), "prone")
+end)
+
+H.test("Minotaur of Baphomet: Gore without a move adds no 3d6 and no Prone", function()
+    charge("minotaur_of_baphomet", 5, 5, 7)
+    H.rig({ { 19 }, { 1, 1, 1, 1 } })
+    rules.apply("m", { kind = "attack", attack = "gore", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").health.hp, 500 - 8, "4d6+4 only")
+    t.ok(not conditions.has(H.view("hero"), "prone"), "not prone")
+end)
+
+H.test("Wereboar: Tusk after a straight 20-ft move adds 2d6 Piercing and Prone (Medium or smaller)", function()
+    charge("wereboar", 1, 6, 7)
+    H.rig({ { 19 }, { 1, 1 }, { 1, 1 } })
+    rules.apply("m", { kind = "attack", attack = "tusk", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").health.hp, 500 - 7, "2d6+3 and 2d6")
+    t.ok(conditions.has(H.view("hero"), "prone"), "prone")
+end)
+
+H.test("Elephant: Gore after a straight 20-ft move knocks a Huge or smaller hero Prone", function()
+    charge("elephant", 1, 7, 10)
+    H.rig({ { 19 }, { 1, 1 } })
+    rules.apply("m", { kind = "attack", attack = "gore", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").health.hp, 500 - 8, "2d8+6")
+    t.ok(conditions.has(H.view("hero"), "prone"), "prone")
+end)
+
+H.test("Swarm of Crawling Claws: 2d8+2 Necrotic while the swarm is Bloodied", function()
+    MK.fight("swarm_of_crawling_claws")
+    H.patch("m", "health", { hp = 24, max = 49 })
+    H.rig({ { 19 }, { 8, 8 } })
+    local _, events = rules.apply("m", { kind = "attack", attack = "swarm_of_grasping_hands", target = "hero", mode = "melee" })
+    t.eq(H.named(events, "damage")[1].total, 18)
+end)
+
+H.test("Swarm of Crawling Claws: 4d8+2 Necrotic while the swarm is not Bloodied", function()
+    MK.fight("swarm_of_crawling_claws")
+    H.rig({ { 19 }, { 8, 8, 8, 8 } })
+    local _, events = rules.apply("m", { kind = "attack", attack = "swarm_of_grasping_hands", target = "hero", mode = "melee" })
+    t.eq(H.named(events, "damage")[1].total, 34)
+end)
+
+H.test("Tough Boss: a Warhammer hit pushes a Medium hero 10 ft straight away", function()
+    MK.fight("tough_boss")
+    H.rig({ { 19 }, { 1, 1 } })
+    rules.apply("m", { kind = "attack", attack = "warhammer", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").pos.col, 2, "pushed from column 4 to column 2")
+    t.eq(H.view("hero").pos.row, 5, "same row")
+end)
+
+H.test("Ettin: a Morningstar hit gives the hero Disadvantage on its next attack before its next turn ends", function()
+    MK.fight("ettin")
+    H.rig({ { 19 }, { 1, 1 } })
+    rules.apply("m", { kind = "attack", attack = "morningstar", target = "hero", mode = "melee" })
+    t.ok(conditions.has(H.view("hero"), "disadvantage_next_attack"), "marked")
+    H.activate("hero")
+    H.rig({ { 17, 3 } })
+    local _, events = rules.apply("hero", { kind = "attack", attack = melee_entry(H.view("hero")).id, target = "m", mode = "melee" })
+    t.eq(H.named(events, "attack_roll")[1].roll_mode, "disadvantage")
+    t.ok(not conditions.has(H.view("hero"), "disadvantage_next_attack"), "used up")
+end)
+
 ---------------------------------------------------------------- PENDING: needs core or data (requests-cr_3_4.md)
 -- Each stands for an effect test and a limit test of a stat-block action or trait that the core does not run yet.
 
-H.test("PENDING R1 Gold Dragon Wyrmling: Weakening Breath, 15-ft cone, STR DC 13, -2 damage, repeat save (the "
-    .. "Disadvantage and -2 damage riders are not modelled)", function() end)
 H.test("PENDING R1 Basilisk: Petrifying Gaze, 30-ft cone, CON DC 12, Restrained then Petrified; recharge "
     .. "4-6 (a Bonus Action with Recharge: not run by the core)", function() end)
-H.test("PENDING R1 Ghost: Horrific Visage, a success grants 24-hour immunity (no per-creature immunity "
-    .. "state)", function() end)
 H.test("PENDING R1 Minotaur of Baphomet: Gore recharge 5-6 limit (an attack's Recharge is not enforced)", function() end)
 H.test("PENDING R2 Green Hag: Coven Magic needs two hag allies (a trait with no fight effect yet)", function() end)
 H.test("PENDING R2 Doppelganger: Read Thoughts casts Detect Thoughts (CHA DC 12): no spell data for Detect Thoughts",
@@ -556,7 +678,6 @@ H.test("PENDING R4 Wereboar: Gore curse on a Humanoid, CON DC 12; cursed at 0 HP
 H.test("PENDING R4 Weretiger: Bite curse on a Humanoid, CON DC 13", function() end)
 H.test("PENDING R4 Werewolf: Bite curse on a Humanoid, CON DC 12", function() end)
 H.test("PENDING R4 Incubus: Restless Touch curse for 24 hours, no benefit from Short Rests", function() end)
-H.test("PENDING R4 Lamia: Corrupting Touch curse for 1 hour, Charmed and Poisoned", function() end)
 H.test("PENDING R4 Vampire Familiar: Umbral Dagger at 0 HP: Stable, Poisoned 1 hour, Paralyzed while "
     .. "Poisoned", function() end)
 H.test("PENDING R4 Phase Spider: Bite at 0 HP: Stable, Poisoned 1 hour, Paralyzed while Poisoned", function() end)
@@ -573,17 +694,8 @@ H.test("PENDING R5 Weretiger: Shape-Shift; Prowl (Tiger or hybrid, Bonus Action,
 H.test("PENDING R5 Werewolf: Shape-Shift to a Large wolf-humanoid or a Medium wolf", function() end)
 H.test("PENDING R5 Incubus: Succubus Form after a Long Rest, using that stat block", function() end)
 H.test("PENDING R5 Succubus: Incubus Form after a Long Rest; Shape-Shift keeps the stat block", function() end)
-H.test("PENDING R6 Minotaur of Baphomet: Gore after a 10-ft straight move: 3d6 Piercing and Prone (Large or "
-    .. "smaller)", function() end)
-H.test("PENDING R6 Wereboar: Tusk after a 20-ft straight move: 2d6 Piercing and Prone (Medium or "
-    .. "smaller)", function() end)
-H.test("PENDING R6 Elephant: Gore after a 20-ft straight move: Prone (Huge or smaller)", function() end)
 H.test("PENDING R7 Doppelganger: Slam has Advantage in the first round of each combat", function() end)
 H.test("PENDING R7 Bugbear Stalker: Morningstar has Advantage on a creature the bugbear grapples", function() end)
-H.test("PENDING R7 Swarm of Crawling Claws: 2d8+2 Necrotic while Bloodied, not 4d8+2", function() end)
-H.test("PENDING R8 Tough Boss: Warhammer pushes a Large or smaller target 10 ft straight away", function() end)
-H.test("PENDING R8 Ettin: Morningstar gives the target Disadvantage on its next attack before its next turn "
-    .. "ends", function() end)
 H.test("PENDING R9 Nightmare: Ethereal Stride, a willing creature within 5 ft moves to the Ethereal "
     .. "Plane", function() end)
 H.test("PENDING R9 Phase Spider: Ethereal Jaunt (Bonus Action) and Ethereal Sight 60 ft", function() end)

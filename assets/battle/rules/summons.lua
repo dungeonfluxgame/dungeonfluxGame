@@ -130,16 +130,6 @@ local function resolve_source(source, caster, spec)
     return out
 end
 
--- stats.monster reads its stat block by id: hand it the resolved block for the one call.
-local function build_stats(kind, resolved)
-    local original = monsters[kind]
-    monsters[kind] = resolved
-    local ok, result = pcall(stats.monster, kind)
-    monsters[kind] = original
-    if not ok then error(result, 0) end
-    return result
-end
-
 --- Summon creatures for `caster`. spec:
 ---   kind      a monster id of data/monsters.lua (required);
 ---   count     how many (default 1);
@@ -165,7 +155,7 @@ function M.create(ctx, caster, spec)
         local col, row = free_square(ctx, at.col, at.row, width, taken)
         if not col then break end
         for _, cell in ipairs(grid.cells(col, row, width)) do taken[grid.key(cell.col, cell.row)] = true end
-        local combatant_stats = build_stats(spec.kind, source)
+        local combatant_stats = stats.monster(spec.kind, source)
         if source.summon and source.summon.proficiency == "summoner" then
             combatant_stats.proficiency = caster.stats.proficiency
         end
@@ -199,6 +189,7 @@ function M.create(ctx, caster, spec)
         ctx.list, ctx.views[id] = nil, nil
         local view = state.get(ctx, id)
         conditions.add(ctx, view, STATUS, { source = caster.id, spell = spec.spell, slot = spec.slot,
+            made = require("rules.spells").stamp(),
             concentration = spec.concentration and caster.id or nil, quiet = true,
             ends = spec.rounds and { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spec.rounds }
                 or nil })

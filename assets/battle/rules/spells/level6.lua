@@ -9,6 +9,8 @@ local grid = require("rules.grid")
 local sight = require("rules.sight")
 local spells = require("rules.spells")
 local zones = require("rules.zones")
+local area = require("rules.area")
+local summons = require("rules.summons")
 
 -- Eyebite (p. 129): the chosen effect on one creature within 60 ft that the caster can see, after
 -- a Wisdom save. Disclosed gap: the Magic action that moves the eyes to another target later is not
@@ -56,6 +58,70 @@ M.heal = {
         local target = plan.targets[1]
         damage.heal(ctx, target, 70 + 10 * (slot - spell.level), caster.id, { spell = spell.name })
         for _, name in ipairs(HEAL_CURES) do conditions.remove(ctx, target, name, "healed") end
+    end,
+}
+
+-- Conjure Fey (p. 118): a Medium fey spirit (data/monsters/summons.lua `fey_spirit`, a spell token)
+-- appears in an unoccupied space the caster can see within 60 ft. When it appears the caster may make
+-- one melee spell attack against a creature within 5 ft of it: 3d12 Psychic plus the spellcasting
+-- modifier, and a hit Frightens the target until the start of the caster's next turn. Concentration
+-- ends the spirit. Later Bonus Actions teleport it: the core's token command (data `token`).
+-- Disclosed gaps (requests-level6.md): the core's token command does not refuse a command on the turn
+-- the spirit appears, and it moves the spirit to the first free square beside the target only.
+local FEY_RANGE = 60
+local FEY_REACH = 5
+
+local function fey_plan(ctx, caster, spell, slot, action)
+    local point = action.point
+    if type(point) ~= "table" or math.type(point.col) ~= "integer" or math.type(point.row) ~= "integer" then
+        return nil, "no_point"
+    end
+    local ok, reason = area.point_in_range(ctx, caster, point, FEY_RANGE)
+    if not ok then return nil, reason end
+    local occupants = grid.occupants(caster, state.all(ctx))
+    if not grid.space_open(ctx, point.col, point.row, 1) or grid.occupied(point.col, point.row, 1, occupants) then
+        return nil, "occupied"
+    end
+    local plan = { point = { col = point.col, row = point.row }, targets = {} }
+    if action.target then
+        local target = state.get(ctx, action.target)
+        local valid, why = spells.valid_target(ctx, caster, spell, target)
+        if not valid then return nil, why end
+        if grid.distance_between(point.col, point.row, 1, target.pos.col, target.pos.row, grid.width(target.info.size))
+            > FEY_REACH then
+            return nil, "out_of_reach"
+        end
+        plan.targets = { target }
+    end
+    return plan
+end
+
+M.conjure_fey = {
+    plan = fey_plan,
+    options = function(ctx, caster, spell, slot)
+        local out = {}
+        local function offer(point, target)
+            local action = { kind = "cast", spell = spell.id, level = slot, cast = spell.cast, point = point,
+                target = target }
+            if fey_plan(ctx, caster, spell, slot, action) then out[#out + 1] = action end
+        end
+        for _, other in ipairs(state.all(ctx)) do
+            if other.info.side ~= caster.info.side and not other.conditions.dead then
+                local col, row = summons.free_square(ctx, other.pos.col, other.pos.row, 1, {})
+                if col then offer({ col = col, row = row }, other.id) end
+            end
+        end
+        local col, row = summons.free_square(ctx, caster.pos.col, caster.pos.row, 1, {})
+        if col then offer({ col = col, row = row }, nil) end
+        return out
+    end,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local made = summons.create(ctx, caster, { kind = "fey_spirit", count = 1, at = plan.point, spell = spell.id,
+            slot = slot, concentration = true })
+        local target = plan.targets[1]
+        if #made > 0 and target and not target.conditions.dead then
+            spells.spell_attack(ctx, caster, target, spell.id, spell, slot, plan.point)
+        end
     end,
 }
 

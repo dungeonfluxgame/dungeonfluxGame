@@ -22,5 +22,6 @@ return {
     lay_on_hands_condition_cost = 5,
     restoring_touch_conditions = { "blinded", "charmed", "deafened", "frightened", "paralyzed", "stunned" },
     abjure_foes_range_ft = 60,
+    holy_nimbus_restore_level = 5,
     radiant_strikes_dice = { 1, 8 },
 }

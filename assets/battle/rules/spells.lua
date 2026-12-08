@@ -109,6 +109,20 @@ local function spend_slot(view, level, not_a_cast)
 end
 M.spend_slot = spend_slot
 
+-- Spend the slot of a cast, unless a feature makes it free (`slot_spend` hook; Boon of Spell Recall):
+-- ctx = { caster, spell, level, free (may change) }.
+local function spend_cast_slot(ctx, caster, spell_id, level)
+    local hooked = { caster = caster, spell = spell_id, level = level, free = false }
+    features.run("slot_spend", ctx, hooked, { caster })
+    if hooked.free then
+        state.emit(ctx, "slot_kept", { who = caster.id, spell = spell_id, level = level })
+        caster.res.slot_turn = stamp()
+        state.put(caster, "res")
+    else
+        spend_slot(caster, level)
+    end
+end
+
 local function upcast(spell, field, slot)
     if not spell.upcast or not spell.upcast[field] or slot <= spell.level then return 0 end
     return spell.upcast[field] * (slot - spell.level)
@@ -235,7 +249,7 @@ function M.react_shield(ctx, view)
     local slot = M.lowest_slot(view, data.shield.level)
     if not slot then return false end
     view.res.reaction = 0
-    spend_slot(view, slot)
+    spend_cast_slot(ctx, view, "shield", slot)
     state.emit(ctx, "spell_cast", { caster = view.id, spell = "shield", name = data.shield.name, level = slot,
         cast = "reaction", slots_left = view.res.slots[slot] })
     conditions.add(ctx, view, "shielded", { source = view.id, spell = "shield", ac_bonus = data.shield.ac_bonus,
@@ -534,9 +548,15 @@ local function save_against(ctx, caster, target, spell_id, spell, rolled, cover,
     return result
 end
 
-local function heal_amount(caster, spell, slot)
+local function heal_amount(ctx, caster, spell, slot)
     local count = spell.heal.dice[1] + upcast(spell, "dice", slot)
     local faces = dice.faces(caster, "heal", count, spell.heal.dice[2])
+    -- `heal_roll` hook (Supreme Healing): ctx = { caster, spell, slot, sides, maximize (may change) }.
+    local hooked = { caster = caster, spell = spell.id, slot = slot, sides = spell.heal.dice[2], maximize = false }
+    features.run("heal_roll", ctx, hooked, { caster })
+    if hooked.maximize then
+        for index = 1, #faces do faces[index] = hooked.sides end
+    end
     local amount = util.sum(faces)
     local detail = { spell = spell.name, faces = faces, modifier = 0, disciple_of_life = 0 }
     if spell.heal.add_modifier then
@@ -555,7 +575,7 @@ local RESOLVE = {}
 
 function RESOLVE.heal(ctx, caster, _, spell, slot, targets)
     for _, target in ipairs(targets) do
-        local amount, detail = heal_amount(caster, spell, slot)
+        local amount, detail = heal_amount(ctx, caster, spell, slot)
         damage.heal(ctx, target, amount, caster.id, detail)
     end
 end
@@ -695,13 +715,6 @@ function RESOLVE.teleport(ctx, caster, spell_id, _, _, _, plan)
     require("rules.movement").teleport(ctx, caster, plan.point.col, plan.point.row, spell_id)
 end
 
--- Spiritual Weapon (p. 165): the force appears and makes one melee spell attack.
-function RESOLVE.summon(ctx, caster, spell_id, spell, slot, targets, plan)
-    conditions.add(ctx, caster, "spiritual_weapon", { source = caster.id, spell = spell_id, slot = slot,
-        col = plan.point.col, row = plan.point.row, concentration = caster.id })
-    spell_attack(ctx, caster, targets[1], spell_id, spell, slot, plan.point)
-end
-
 -- A spell with effect code: the code does everything after the cast is paid for.
 function RESOLVE.custom(ctx, caster, _, spell, slot, _, plan)
     def_of(spell).resolve(ctx, caster, spell, slot, plan)
@@ -741,7 +754,6 @@ local function kind_of(spell)
     if spell.heal then return "heal" end
     if spell.hp_bonus then return "aid" end
     if spell.teleport then return "teleport" end
-    if spell.summon then return "summon" end
     if spell.area and spell.area.shape == "emanation" then return "emanation" end
     if spell.area then return "area" end
     if spell.darts then return "darts" end
@@ -942,6 +954,18 @@ local function free_pool(caster, spell_id)
     return nil
 end
 
+--- The level `view` can cast `spell_id` at as a Reaction: its lowest slot of the spell's level or higher,
+--- else the level of a free cast from its own pool (a monster's Shield or Counterspell), else nil.
+function M.reaction_level(view, spell_id)
+    local level = M.lowest_slot(view, data[spell_id].level)
+    if level then return level end
+    if free_pool(view, spell_id) then
+        local own = view.stats.spellcasting.by_spell[spell_id]
+        return own.level or data[spell_id].level
+    end
+    return nil
+end
+
 ---------------------------------------------------------------- Sanctuary
 
 -- Sanctuary (p. 159): a creature that targets the warded creature with an attack roll or a
@@ -978,7 +1002,7 @@ end
 
 local function ward_check(ctx, caster, spell, plan)
     if not spell.damage or not (plan.kind == "attack" or plan.kind == "save" or plan.kind == "darts"
-        or plan.kind == "summon") then
+        or plan.kind == "custom") then
         return nil
     end
     local seen = {}
@@ -1031,12 +1055,19 @@ local function cast_inner(ctx, caster, action, how)
     -- The slot the cast would use. A slot problem is reported after the action cost (a cast option
     -- may change the cost: Quickened Spell), so `slot_error` waits.
     local slot, pool, slot_error = 0, nil, nil
+    if how.reaction and not action.free and spell.level > 0 and not M.lowest_slot(caster, spell.level)
+        and free_pool(caster, spell_id) then
+        -- A creature with no slot left casts its Reaction spell from its own pool (a monster's Shield).
+        action = util.copy(action)
+        action.free = true
+    end
     if spell.level > 0 and how.no_slot then
         slot = how.level or spell.level
     elseif spell.level > 0 and action.free then
         pool = free_pool(caster, spell_id)
         if not pool then slot_error = "no_free_use" end
-        slot = spell.level
+        local own = caster.stats.spellcasting.by_spell and caster.stats.spellcasting.by_spell[spell_id]
+        slot = action.level or (own and own.level) or spell.level
     elseif spell.level > 0 then
         slot = action.level or M.lowest_slot(caster, spell.level)
         if slot_spent_this_turn(caster) then
@@ -1108,7 +1139,7 @@ local function cast_inner(ctx, caster, action, how)
         if pool == "pact_magic" then caster.res.slot_turn = stamp() end
         features.spend(caster, pool)
     elseif slot > 0 and not how.no_slot then
-        spend_slot(caster, slot)
+        spend_cast_slot(ctx, caster, spell_id, slot)
     else
         state.put(caster, "res")
     end
@@ -1166,7 +1197,7 @@ function M.intercept(ctx, caster, spell_id, spell, slot, plan, cost)
         if view.id ~= caster.id and casting and not view.conditions.dead and (view.res.reaction or 0) > 0 then
             for _, id in ipairs(casting.prepared or {}) do
                 local def = effects[id]
-                local reactor_slot = def and def.intercept and M.lowest_slot(view, data[id].level)
+                local reactor_slot = def and def.intercept and M.reaction_level(view, id)
                 if reactor_slot and def.intercept(ctx, view, event, reactor_slot) then return view.id end
             end
         end
@@ -1187,7 +1218,7 @@ function M.react(ctx, event)
         if casting and not view.conditions.dead and (view.res.reaction or 0) > 0 then
             for _, id in ipairs(casting.prepared or {}) do
                 local def = effects[id]
-                local slot = def and def.react and M.lowest_slot(view, data[id].level)
+                local slot = def and def.react and M.reaction_level(view, id)
                 if slot and (view.res.reaction or 0) > 0 and def.react(ctx, view, event, slot) then count = count + 1 end
             end
         end
@@ -1294,45 +1325,92 @@ function M.move_zone(ctx, caster, action, spell)
     return true
 end
 
---- Command the spell token `caster` made with `spell` (Spiritual Weapon, Arcane Sword): action { kind =
---- "cast", spell, token_command = true, target }. The token's `spell.token` = { cost = "bonus_action", move = ft }
---- is spent from the caster, the token moves up to `move` ft to a free square beside the target, and it
---- makes the spell's attack from there with the caster's numbers at the slot it was made with.
-function M.command_token(ctx, caster, action, spell)
+--- Plan the command of the spell token `caster` made with `spell` (see M.command_token): returns the plan
+--- { token, cost, to = { col, row } or nil, strike } or nil and the reason. `spell.token` = { cost =
+--- "bonus_action" | "action" | "none", move = ft | { speed_multiple = n }, strike = false }.
+function M.token_command_plan(ctx, caster, action, spell)
     local summons = require("rules.summons")
     local rules = spell.token
-    if not rules then return false, "not_a_token_spell" end
+    if not rules then return nil, "not_a_token_spell" end
     local token = nil
     for _, view in ipairs(summons.of(ctx, caster, spell.id)) do
-        if view.info.token then token = view end
+        if view.info.token and view.conditions[summons.STATUS] then token = view end
     end
-    if not token then return false, "no_token" end
+    if not token then return nil, "no_token" end
+    -- `cost = "none"`: a token nobody commands (Conjure Elemental's spirit acts only through its trigger).
+    if rules.cost == "none" then return nil, "token_not_commanded" end
+    if token.conditions[summons.STATUS].instances[1].made == stamp() then return nil, "token_made_this_turn" end
     local cost = rules.cost or "bonus_action"
-    if (caster.res[cost] or 0) <= 0 then return false, "no_" .. cost end
-    local target = state.get(ctx, action.target)
-    if not target or target.conditions.dead or target.info.token or not hostile(caster, target) then
-        return false, "no_target"
-    end
+    if (caster.res[cost] or 0) <= 0 then return nil, "no_" .. cost end
     -- `move` is feet, or { speed_multiple = n } times the caster's Speed (Mislead's double); a token with
-    -- no `move` attacks from where it stands (Conjure Elemental's spirit).
+    -- no `move` stays where it stands (Conjure Elemental's spirit).
     local feet = rules.move
     if type(feet) == "table" then feet = caster.stats.speed * feet.speed_multiple end
-    local col, row = token.pos.col, token.pos.row
-    if feet then
-        col, row = summons.free_square(ctx, target.pos.col, target.pos.row, 1, {}, token)
-        if not col or grid.distance_between(token.pos.col, token.pos.row, 1, col, row, 1) > feet then
-            return false, "too_far"
+    local occupants = grid.occupants(token, state.all(ctx))
+    local function free(col, row)
+        return grid.space_open(ctx, col, row, 1) and not grid.occupied(col, row, 1, occupants)
+    end
+    local function moved(col, row)
+        return grid.distance_between(token.pos.col, token.pos.row, 1, col, row, 1)
+    end
+    if rules.strike == false then
+        -- A move only (Faithful Hound): to `action.point`, no attack.
+        local point = point_of(action, "point")
+        if not point then return nil, "no_point" end
+        if not feet or moved(point.col, point.row) > feet then return nil, "too_far" end
+        if not free(point.col, point.row) then return nil, "occupied" end
+        return { token = token, cost = cost, to = point, strike = false }
+    end
+    local target = state.get(ctx, action.target)
+    if not target or target.conditions.dead or target.info.token or not hostile(caster, target) then
+        return nil, "no_target"
+    end
+    if not feet then return { token = token, cost = cost, strike = true, target = target } end
+    -- The free square beside the target that costs the token the least move.
+    local width = grid.width(target.info.size)
+    local best, best_cost = nil, nil
+    for row = target.pos.row - 1, target.pos.row + width do
+        for col = target.pos.col - 1, target.pos.col + width do
+            local inside = col >= target.pos.col and col < target.pos.col + width and row >= target.pos.row
+                and row < target.pos.row + width
+            if not inside and free(col, row) then
+                local cost_ft = moved(col, row)
+                if cost_ft <= feet and (not best_cost or cost_ft < best_cost) then
+                    best, best_cost = { col = col, row = row }, cost_ft
+                end
+            end
         end
     end
-    caster.res[cost] = caster.res[cost] - 1
-    state.put(caster, "res")
-    if feet then
-        token.pos.col, token.pos.row = col, row
-        state.put(token, "pos")
-        state.emit(ctx, "token_moved", { who = token.id, spell = spell.id, to = { col = col, row = row } })
+    if not best then return nil, "too_far" end
+    return { token = token, cost = cost, to = best, strike = true, target = target }
+end
+
+--- Command the spell token `caster` made with `spell` (Spiritual Weapon, Arcane Sword, Conjure Fey,
+--- Faithful Hound): action { kind = "cast", spell, token_command = true, target | point }. The cost is
+--- spent from the caster, the token moves (to the free square beside the target that costs it the least
+--- move, or to `point` when the spell's `token.strike` is false) and, unless `strike` is false, makes
+--- the spell's own attack from there with the caster's numbers at the slot it was made with. A token
+--- cannot be commanded the turn it was made (`token_made_this_turn`).
+function M.command_token(ctx, caster, action, spell)
+    local plan, reason = M.token_command_plan(ctx, caster, action, spell)
+    if not plan then return false, reason end
+    local token = plan.token
+    if plan.target then
+        local ward = M.sanctuary(ctx, caster, plan.target)
+        if ward == "refused" then return false, "sanctuary" end
+        if ward == "turned" then return true end
     end
-    spell_attack(ctx, caster, target, spell.id, spell, token.conditions.summoned.instances[1].slot or spell.level,
-        { col = col, row = row })
+    caster.res[plan.cost] = caster.res[plan.cost] - 1
+    state.put(caster, "res")
+    if plan.to then
+        token.pos.col, token.pos.row = plan.to.col, plan.to.row
+        state.put(token, "pos")
+        state.emit(ctx, "token_moved", { who = token.id, spell = spell.id, to = plan.to })
+    end
+    if plan.strike then
+        spell_attack(ctx, caster, plan.target, spell.id, spell, token.conditions.summoned.instances[1].slot or spell.level,
+            { col = token.pos.col, row = token.pos.row })
+    end
     return true
 end
 
@@ -1411,42 +1489,11 @@ function M.reaction_offers(ctx, event, list)
         if casting and not view.conditions.dead and (view.res.reaction or 0) > 0 then
             for _, id in ipairs(casting.prepared or {}) do
                 local def = effects[id]
-                local slot = def and def.reaction_offers and M.lowest_slot(view, data[id].level)
+                local slot = def and def.reaction_offers and M.reaction_level(view, id)
                 if slot then def.reaction_offers(event, list, view, slot) end
             end
         end
     end
-end
-
--- Spiritual Weapon's later turns (p. 165): a Bonus Action moves the force up to 20 feet and
--- repeats the attack. action: { kind = "spiritual_weapon", target, point (optional) }.
-function M.spiritual_weapon(ctx, caster, action)
-    local entry = caster.conditions.spiritual_weapon
-    if not entry then return false, "no_spiritual_weapon" end
-    if (caster.res.bonus_action or 0) <= 0 then return false, "no_bonus_action" end
-    if conditions.incapacitated(caster) then return false, "incapacitated" end
-    local instance = entry.instances[1]
-    local spell = data.spiritual_weapon
-    local point = point_of(action, "point") or { col = instance.col, row = instance.row }
-    if grid.distance_between(instance.col, instance.row, 1, point.col, point.row, 1) > spell.summon_move then
-        return false, "too_far"
-    end
-    local target = action.target and state.get(ctx, action.target)
-    if not target or target.conditions.dead or not hostile(caster, target) then return false, "invalid_target" end
-    if grid.distance_between(point.col, point.row, 1, target.pos.col, target.pos.row, grid.width(target.info.size)) > 5 then
-        return false, "out_of_reach"
-    end
-    local ward = M.sanctuary(ctx, caster, target)
-    if ward == "refused" then return false, "sanctuary" end
-    if ward == "turned" then return true end
-    caster.res.bonus_action = caster.res.bonus_action - 1
-    state.put(caster, "res")
-    instance.col, instance.row = point.col, point.row
-    state.put(caster, "conditions")
-    state.emit(ctx, "spell_effect", { caster = caster.id, spell = "spiritual_weapon", moved_to = point,
-        target = target.id })
-    spell_attack(ctx, caster, target, "spiritual_weapon", spell, instance.slot, point)
-    return true
 end
 
 ---------------------------------------------------------------- spells that change other rules
@@ -1631,7 +1678,7 @@ end
 --- Heal `target` by the spell's `heal` field (dice, modifier, Disciple of Life); returns the amount.
 function M.heal(ctx, caster, target, spell_id, slot)
     local spell = data[spell_id]
-    local amount, detail = heal_amount(caster, spell, slot or 0)
+    local amount, detail = heal_amount(ctx, caster, spell, slot or 0)
     damage.heal(ctx, target, amount, caster.id, detail)
     return amount
 end
@@ -1786,10 +1833,6 @@ function M.options(ctx, caster)
                         if kind == "custom_creatures" then
                             choice.target = other.id
                             try(choice)
-                        elseif kind == "summon" then
-                            if not caster.conditions.spiritual_weapon then
-                                try({ target = other.id, point = { col = other.pos.col, row = other.pos.row } })
-                            end
                         elseif spell.darts or spell.rays then
                             try({ targets = { other.id } })
                         else
@@ -1802,21 +1845,23 @@ function M.options(ctx, caster)
         end
     end
     for _, option_entry in ipairs(M.move_mark_options(ctx, caster)) do out[#out + 1] = option_entry end
-    local weapon = caster.conditions.spiritual_weapon
-    if weapon and (caster.res.bonus_action or 0) > 0 then
-        local instance = weapon.instances[1]
-        local parts = M.damage_parts(caster, data.spiritual_weapon, instance.slot)
-        for _, other in ipairs(everyone) do
-            if hostile(caster, other) and not other.conditions.dead then
-                local d = grid.distance_between(instance.col, instance.row, 1, other.pos.col, other.pos.row,
-                    grid.width(other.info.size))
-                if d <= data.spiritual_weapon.summon_move then
-                    local point = { col = instance.col, row = instance.row }
-                    if d > 5 then point = { col = other.pos.col, row = other.pos.row } end
-                    if not M.sanctuary_refused(caster, other) then
-                        out[#out + 1] = { kind = "spiritual_weapon", target = other.id, point = point,
-                            damage_type = "force", damage = average_of(parts), bonus_action = true }
+    -- Commands of the spell tokens the caster has made (Spiritual Weapon, Arcane Sword): one per target
+    -- the token can reach this turn.
+    for _, spell_id in ipairs(known) do
+        local spell = data[spell_id]
+        if spell.token and spell.token.cost ~= "none" and spell.token.strike ~= false then
+            for _, other in ipairs(everyone) do
+                if hostile(caster, other) and not other.conditions.dead and not other.info.token
+                    and not M.sanctuary_refused(caster, other)
+                    and M.token_command_plan(ctx, caster, { target = other.id }, spell) then
+                    local entry = { kind = "cast", spell = spell_id, token_command = true, target = other.id,
+                        cast = spell.token.cost or "bonus_action" }
+                    if entry.cast == "bonus_action" then entry.bonus_action = true end
+                    if spell.damage then
+                        local parts = M.damage_parts(caster, spell, spell.level)
+                        entry.damage_type, entry.damage = parts[1].type, average_of(parts)
                     end
+                    out[#out + 1] = entry
                 end
             end
         end

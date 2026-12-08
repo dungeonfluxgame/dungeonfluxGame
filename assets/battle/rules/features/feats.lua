@@ -207,9 +207,17 @@ features.define("boon_of_irresistible_offense", {
     end,
 })
 
--- Boon of Spell Recall (Epic Boon, p. 88): Free Casting rolls 1d4 on a slot cast: needs a hook in the
--- spell slot spend: PENDING, see artifacts/tmp/battle-splat/requests-feats.md.
-features.define("boon_of_spell_recall", { name = "Boon of Spell Recall", page = 88 })
+-- Boon of Spell Recall (Epic Boon, p. 88): Free Casting: casting with a level 1-4 slot rolls a d4; when
+-- it equals the slot's level the slot is not expended (the slot_spend hook).
+features.define("boon_of_spell_recall", {
+    name = "Boon of Spell Recall", page = 88,
+    slot_spend = function(ctx, me, _, rules_ctx)
+        if ctx.caster.id ~= me.id or ctx.level > 4 then return end
+        local roll = dice.faces(me, "spell_recall", 1, 4)[1]
+        state.emit(rules_ctx, "spell_recall", { who = me.id, roll = roll, level = ctx.level })
+        if roll == ctx.level then ctx.free = true end
+    end,
+})
 
 -- Boon of the Night Spirit (Epic Boon, p. 88): Shadowy Form, Resistance to all damage except Psychic
 -- and Radiant in Dim Light or Darkness; Merge with Shadows, Invisible as a Bonus Action in that light,

@@ -8,6 +8,7 @@ local conditions = require("rules.conditions")
 local state = require("rules.state")
 local grid = require("rules.grid")
 local dice = require("rules.dice")
+local area = require("rules.area")
 
 local M = {}
 
@@ -88,6 +89,66 @@ M.shining_smite = {
             conditions.add(ctx, target, "shining_smite", { source = caster.id, spell = spell.id,
                 concentration = caster.id })
         end
+    end,
+}
+
+-- Spiritual Weapon (p. 165): a floating spectral force (the `spiritual_weapon` token of
+-- data/monsters/summons.lua) appears in a free space within 60 ft and makes one melee spell attack
+-- against a creature within 5 ft of it. It lasts by Concentration. On later turns a Bonus Action
+-- commands it (spells.command_token): it moves up to 20 ft and attacks again. The damage is the spell's
+-- own (1d8 + spellcasting modifier, +1d8 per slot level above 2).
+local SPIRITUAL_WEAPON_RANGE = 60
+local SPIRITUAL_WEAPON_REACH = 5
+
+-- The plan of Spiritual Weapon's cast: { point = the free space, targets = { target } }, or nil and why.
+local function spiritual_weapon_plan(ctx, caster, _, _, action)
+    local point = action.point
+    if type(point) ~= "table" or math.type(point.col) ~= "integer" or math.type(point.row) ~= "integer" then
+        return nil, "no_point"
+    end
+    local ok, reason = area.point_in_range(ctx, caster, point, SPIRITUAL_WEAPON_RANGE)
+    if not ok then return nil, reason end
+    local occupants = grid.occupants(caster, state.all(ctx))
+    if not grid.space_open(ctx, point.col, point.row, 1) or grid.occupied(point.col, point.row, 1, occupants) then
+        return nil, "occupied"
+    end
+    local target = action.target and state.get(ctx, action.target)
+    if not target or target.conditions.dead or target.info.token or target.info.side == caster.info.side then
+        return nil, "invalid_target"
+    end
+    if grid.distance_between(point.col, point.row, 1, target.pos.col, target.pos.row, grid.width(target.info.size))
+        > SPIRITUAL_WEAPON_REACH then
+        return nil, "out_of_reach"
+    end
+    return { point = { col = point.col, row = point.row }, targets = { target } }
+end
+
+M.spiritual_weapon = {
+    target = "point",
+    plan = spiritual_weapon_plan,
+    -- The cast's own choices: each square beside a hostile creature that the cast can reach.
+    options = function(ctx, caster, spell, slot)
+        local out = {}
+        if (caster.res.bonus_action or 0) <= 0 then return out end
+        for _, other in ipairs(state.all(ctx)) do
+            if not other.conditions.dead and not other.info.token and other.info.side ~= caster.info.side then
+                for dr = -1, 1 do
+                    for dc = -1, 1 do
+                        local action = { kind = "cast", spell = spell.id, target = other.id,
+                            point = { col = other.pos.col + dc, row = other.pos.row + dr } }
+                        if spiritual_weapon_plan(ctx, caster, spell, slot, action) then out[#out + 1] = action end
+                    end
+                end
+            end
+        end
+        return out
+    end,
+    -- The force appears as a token (Concentration), then makes the spell's attack from its space.
+    resolve = function(ctx, caster, spell, slot, plan)
+        local made = require("rules.summons").create(ctx, caster, { kind = "spiritual_weapon", at = plan.point,
+            spell = spell.id, slot = slot, concentration = true })
+        assert(#made == 1, "spiritual weapon: the planned space is free")
+        require("rules.spells").spell_attack(ctx, caster, plan.targets[1], spell.id, spell, slot, plan.point)
     end,
 }
 

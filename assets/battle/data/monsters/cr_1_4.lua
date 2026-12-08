@@ -46,10 +46,8 @@ return {
         skills = { perception = 5, stealth = 5 },
         senses = { darkvision = 60, passive_perception = 15 },
         cr = "1/4", xp = 50,
-        -- Bonus Action, p. 266: teleports up to 40 ft to an unoccupied space it can see.
-        actions = {
-            { id = "teleport", name = "Teleport", bonus_action = true, recharge = "recharge_4_6", range = 40 },
-        },
+        -- Teleport (Bonus Action, Recharge 4-6, p. 266): up to 40 ft to an unoccupied space it can see.
+        traits = { blink_teleport = { range = 40 } },
         attacks = {
             { id = "bite", name = "Bite", melee = true, to_hit = 5, reach = 5, damage = { part(1, 4, 3, "piercing") } },
         },
@@ -132,7 +130,8 @@ return {
         actions = {
             { id = "steam_breath", name = "Steam Breath", recharge = "recharge_6", save = { ability = "con", dc = 10 },
                 area = { shape = "cone", size = 15, origin = "self" }, damage = { part(2, 4, 0, "fire") },
-                half = true, speed_penalty = 10 },
+                half = true,
+                riders = { { kind = "speed_reduced", feet = 10, ends = "end_of_source_next_turn" } } },
         },
         attacks = {
             { id = "claw", name = "Claw", melee = true, to_hit = 2, reach = 5,

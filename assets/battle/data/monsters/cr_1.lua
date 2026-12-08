@@ -47,10 +47,11 @@ return {
                 area = { shape = "line", size = 20, origin = "self" },
                 damage = { part(4, 6, 0, "fire") }, half = true },
             -- Sleep Breath: Incapacitated until the end of the target's next turn, then the save repeats; a second
-            -- failure makes it Unconscious for 1 minute. The repeat is not expressible yet (requests-cr_1.md).
+            -- failure makes it Unconscious for 1 minute (the Unconscious ends early on damage).
             { id = "sleep_breath", name = "Sleep Breath", save = { ability = "con", dc = 11 },
                 area = { shape = "cone", size = 15, origin = "self" },
-                riders = { { kind = "condition", condition = "incapacitated", ends = "end_of_target_next_turn" } } },
+                riders = { { kind = "condition", condition = "incapacitated", ends = "end_of_target_next_turn" } },
+                second_failure = { kind = "condition", condition = "unconscious", minutes = 1, ends_on_damage = true } },
         },
     },
     bugbear_warrior = {
@@ -92,9 +93,14 @@ return {
                 area = { shape = "line", size = 20, origin = "self" },
                 damage = { part(4, 8, 0, "acid") }, half = true },
             -- Slowing Breath: no Reactions, Speed halved, one action or Bonus Action per turn, until the end of the
-            -- target's next turn. Those effects are not expressible yet (requests-cr_1.md).
+            -- target's next turn.
             { id = "slowing_breath", name = "Slowing Breath", save = { ability = "con", dc = 11 },
-                area = { shape = "cone", size = 15, origin = "self" } },
+                area = { shape = "cone", size = 15, origin = "self" },
+                riders = {
+                    { kind = "no_reactions", ends = "end_of_target_next_turn" },
+                    { kind = "speed_halved", ends = "end_of_target_next_turn" },
+                    { kind = "one_action_or_bonus_action", ends = "end_of_target_next_turn" },
+                } },
         },
     },
     death_dog = {
@@ -263,9 +269,10 @@ return {
         },
         actions = {
             { id = "invisibility", name = "Invisibility", spell = "invisibility", self = true },
-            -- Frightened; the target repeats the save at the end of each of its turns. The one-minute limit is
-            -- not modelled (requests-cr_1.md).
+            -- Frightened; the target repeats the save at the end of each of its turns, and after 1 minute it
+            -- succeeds automatically.
             { id = "scare", name = "Scare", per_day = 1, save = { ability = "wis", dc = 10 }, range = 20,
+              auto_success_after = { minutes = 1 },
                 riders = { { kind = "condition", condition = "frightened", ends = "repeat_save" } } },
             { id = "shape_shift", name = "Shape-Shift", forms = { "bat", "centipede", "toad" } },
         },
@@ -489,11 +496,11 @@ return {
                 "stunned" } },
         cr = "1", xp = 200,
         traits = { swarm = true, water_breathing = true },
-        -- Advantage on the Bites against a target below its Hit Point maximum, and 5 (1d4 + 3) once Bloodied:
-        -- not expressible yet (requests-cr_1.md). The full-strength damage is listed.
+        -- Advantage on the Bites against a target below its Hit Point maximum is not expressible yet
+        -- (requests-cr_1.md).
         attacks = {
             { id = "bites", name = "Bites", melee = true, to_hit = 5, reach = 5,
-                damage = { part(2, 4, 3, "piercing") } },
+                damage = { part(2, 4, 3, "piercing") }, bloodied = { damage = { part(1, 4, 3, "piercing") } } },
         },
     },
     tiger = {

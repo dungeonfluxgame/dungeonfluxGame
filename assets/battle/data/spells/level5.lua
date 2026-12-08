@@ -21,7 +21,7 @@ return {
         components = { "v", "s", "m" }, duration = "1_minute", range = 120, concentration = true, duration_rounds = 10,
         attack = "melee", damage = { { dice = { 5, 8 }, type = "force" } }, upcast = { dice = 2 },
         token = { cost = "bonus_action", move = 60 }, custom = true },
-        -- The token `arcane_hand`; its command makes the Clenched Fist (the other three hands: effect code).
+        -- The token `arcane_hand`; its command makes the Clenched Fist (the other three hands: PENDING, requests-level5.md R17).
     cloudkill = { name = "Cloudkill", level = 5, school = "conjuration", page = 116, cast = "action",
         classes = { "sorcerer", "wizard" },
         components = { "v", "s" }, duration = "10_minutes", range = 120, concentration = true, duration_rounds = 100,
@@ -37,7 +37,9 @@ return {
     conjure_elemental = { name = "Conjure Elemental", level = 5, school = "conjuration", page = 118, cast = "action",
         classes = { "druid", "wizard" },
         components = { "v", "s" }, duration = "10_minutes", range = 60, concentration = true, duration_rounds = 100,
-        damage_types = { "lightning", "thunder", "fire", "cold" }, upcast = { dice = 1 } },
+        damage_types = { "lightning", "thunder", "fire", "cold" }, upcast = { dice = 1 }, token = { cost = "none" } },
+        -- The token `elemental_spirit` takes no command (`cost = "none"`): it acts only through its own trigger,
+        -- the DEX save on a creature entering its 5-ft Emanation (effect code, rules/spells/level5.lua).
     contagion = { name = "Contagion", level = 5, school = "necromancy", page = 119, cast = "action",
         classes = { "cleric", "druid" },
         components = { "v", "s" }, duration = "7_days", range = "touch", duration_rounds = 100800,
@@ -76,7 +78,9 @@ return {
         components = { "v", "s" }, duration = "instant", range = 60, upcast = { dice = 1 } },
     mislead = { name = "Mislead", level = 5, school = "illusion", page = 150, cast = "action", components = { "s" },
         classes = { "bard", "warlock", "wizard" },
-        duration = "1_hour", range = "self", concentration = true, duration_rounds = 600 },
+        duration = "1_hour", range = "self", concentration = true, duration_rounds = 600,
+        token = { cost = "action", move = { speed_multiple = 2 } } },
+        -- The token `illusory_double`, moved up to twice the caster's Speed by a Magic action.
     modify_memory = { name = "Modify Memory", level = 5, school = "enchantment", page = 150, cast = "action",
         classes = { "bard", "wizard" },
         components = { "v", "s" }, duration = "1_minute", range = 30, concentration = true, duration_rounds = 10,

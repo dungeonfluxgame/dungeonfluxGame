@@ -564,21 +564,89 @@ H.test("Steam Mephit: Steam Breath (Recharge 6): 2d4 Fire, half on a CON save, s
     t.eq(rules.apply("m", breath), false)
 end)
 
+H.test("Steam Mephit: a failed Steam Breath cuts the target's Speed by 10 ft until the end of the mephit's next turn", function()
+    mephit_fight()
+    H.activate("m")
+    H.rig({ { 4, 4 }, { 1 } })                                 -- 2d4 = 8 first, then the save fails
+    rules.apply("m", { kind = "monster_action", action = "steam_breath", toward = { col = 4, row = 5 } })
+    local speed = H.view("hero").conditions.speed_reduced.instances[1]
+    t.eq(speed.speed_penalty, 10)
+    t.eq(speed.ends, conditions.next_turn(H.view("m"), "turn_end"))
+end)
+
+H.test("Steam Mephit: a successful Steam Breath save leaves the target's Speed alone", function()
+    mephit_fight()
+    H.activate("m")
+    H.rig({ { 4, 4 }, { 20 } })
+    rules.apply("m", { kind = "monster_action", action = "steam_breath", toward = { col = 4, row = 5 } })
+    t.ok(not conditions.has(H.view("hero"), "speed_reduced"), "speed kept")
+end)
+
+-- One bite of a swarm with `hp` of its HP left; returns the damage the hero took.
+local function bite(kind, attack, hp, faces)
+    MK.fight(kind, { hero_ac = 5 })
+    H.patch("m", "health", { hp = hp })
+    H.rig({ { 19 }, faces })
+    local before = H.view("hero").health.hp
+    rules.apply("m", { kind = "attack", attack = attack, target = "hero" })
+    return before - H.view("hero").health.hp
+end
+
+H.test("Swarms: a Bite deals its Bloodied damage at half HP or less, and its full damage above that", function()
+    t.eq(bite("swarm_of_bats", "bites", 5, { 2 }), 2)          -- 1d4 Piercing (5 of 11 HP)
+    t.eq(bite("swarm_of_bats", "bites", 6, { 4, 4 }), 8)       -- 2d4 Piercing (6 of 11)
+    t.eq(bite("swarm_of_rats", "bites", 7, { 3 }), 3)          -- 1d4 Piercing (7 of 14)
+    t.eq(bite("swarm_of_rats", "bites", 8, { 4, 4 }), 8)       -- 2d4 Piercing (8 of 14)
+    t.eq(bite("swarm_of_ravens", "beaks", 5, { 3 }), 3)        -- 1d4 Piercing (5 of 11)
+    t.eq(bite("swarm_of_ravens", "beaks", 6, { 4 }), 6)        -- 1d6+2 Piercing (6 of 11)
+end)
+
+H.test("Blink Dog: Teleport moves it up to 40 ft to a space it can see; 50 ft is out of range", function()
+    MK.fight("blink_dog", { hero_ac = 5 })
+    local ok, events = rules.apply("m", { kind = "feature", feature = "blink_teleport", point = { col = 12, row = 5 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("m").pos.col, 12)
+    MK.fight("blink_dog", { hero_ac = 5 })
+    local far, reason = rules.apply("m", { kind = "feature", feature = "blink_teleport", point = { col = 15, row = 5 } })
+    t.eq(far, false)
+    t.eq(reason, "out_of_range")
+end)
+
+H.test("Blink Dog: Teleport is a Bonus Action, spent until it recharges (Recharge 4-6)", function()
+    MK.fight("blink_dog", { hero_ac = 5 })
+    t.ok(rules.apply("m", { kind = "feature", feature = "blink_teleport", point = { col = 12, row = 5 } }))
+    t.eq(H.view("m").res.bonus_action, 0)
+    H.patch("m", "res", { bonus_action = 1 })
+    local ok, reason = rules.apply("m", { kind = "feature", feature = "blink_teleport", point = { col = 12, row = 6 } })
+    t.eq(ok, false)
+    t.eq(reason, "no_uses")
+    t.eq(features.left(H.view("m"), "blink_teleport"), 0)
+end)
+
+H.test("Dretch: a Poisoned Fetid Cloud victim takes one action or Bonus Action, not both, and no Reactions", function()
+    cloud({ 7, 5 })
+    H.rig({ { 1 } })
+    rules.apply("m", { kind = "feature", feature = "fetid_cloud" })
+    local hero = H.view("hero")
+    t.eq(hero.conditions.one_action_or_bonus_action.instances[1].one_thing, { "action", "bonus_action" })
+    t.ok(conditions.has(hero, "no_reactions"), "no Reactions")
+    t.eq(hero.conditions.poisoned.instances[1].ends, conditions.next_turn(hero, "turn_end"))
+end)
+
+H.test("Giant Badger: its Burrow Speed (10 ft) is in its Stats", function()
+    MK.fight("giant_badger")
+    t.eq(H.view("m").stats.burrow, 10)
+end)
+
 pending("Pseudodragon: Sting failed by 5 or more also Unconscious until it takes damage",
-    "the attack's own fail_by is not read: the core reads fail_by only on a save rider")
-pending("Blink Dog: Teleport (Recharge 4-6)", "a Bonus Action teleport: the core has no teleport movement")
-pending("Steam Mephit: Steam Breath's Speed -10 ft until the end of its next turn",
-    "monster save actions have no Speed effect (monster_actions.lua ignores speed_penalty)")
-pending("Swarm of Bats, Rats, Ravens: Bloodied bites", "the `bloodied` damage on a bite is not read by the core")
-pending("Swarm of Ravens: Cacophony (Recharge 6, one creature in its space, Deafened)",
-    "no target_in_space shape; Deafened has no Disadvantage in the core (conditions.lua page only)")
+    "save_action reads no fail_by on the attack itself (attack.lua save_action passes the riders only)")
 pending("Giant Frog: Swallow (a grappled Small target, Blinded and Restrained, acid each turn)",
     "no swallow action or Total Cover from a creature")
 pending("Priest Acolyte: Divine Aid (1/Day, one of Bless, Healing Word, Sanctuary)",
     "one 1/Day pool shared by three spells; per_day gives each spell its own pool")
 pending("Sprite: Heart Sight (auto-fail for Celestials, Fiends and Undead) and Invisibility (self-cast)",
-    "auto_fail and spell-as-action fields are not read by the core")
-pending("Dretch: Fetid Cloud's Poisoned creature takes an action or a Bonus Action, not both",
-    "the core's Poisoned has Disadvantage only")
-pending("Giant Frog, Giant Owl, Giant Lizard: Amphibious, Standing Leap, Spider Climb, Burrow",
-    "movement modes and jumps with no fight effect in the core yet")
+    "auto_fail is not read and Heart Sight is a reach action (monster_actions runs area or range only); Invisibility is a spell action")
+pending("Swarm of Ravens: Cacophony (Recharge 6, one creature in its space, Deafened)",
+    "no one-creature-in-space aim (monster_actions runs area or range only); Deafened's Disadvantage has no rider kind")
+pending("Giant Frog, Giant Lizard, Giant Wolf Spider, Panther: Climb speed, Standing Leap, Amphibious, Spider Climb",
+    "no Climb movement or jump in the core (fly, swim, burrow and hover only); Amphibious and Spider Climb are data only")

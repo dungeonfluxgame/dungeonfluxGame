@@ -95,6 +95,12 @@ end
 STYLES.hunters_mark = function(c) return (not c.ctx.marked) and 70 or 0 end
 STYLES.hex = STYLES.hunters_mark
 
+-- Cleric: Spiritual Weapon goes up once a foe is within 60 ft (its attack each turn is a plain offer).
+STYLES.spiritual_weapon = function(c)
+    if c.me.conditions.spiritual_weapon or c.ctx.weapon_cast then return 0 end
+    return (c.nearest and c.nearest <= 60) and 72 or 0
+end
+
 -- Cleric: Spirit Guardians once two or more foes are close; Turn Undead when undead are near.
 STYLES.spirit_guardians = function(c)
     if c.me.conditions.concentrating then return 0 end
@@ -111,7 +117,13 @@ end
 -- Druid: Wild Shape when hurt (a second pool of hit points).
 STYLES.wild_shape = function(c)
     if c.offer.option == "end" then return 0 end
-    return (c.hp_frac <= 0.5 and not c.me.wild_shaped) and 80 or 0
+    if c.me.wild_shaped then return 0 end
+    if c.hp_frac <= 0.5 then return 80 end
+    -- Out of spell slots with a foe close: the beast form fights better than a cantrip.
+    local slots = c.me.resources and c.me.resources.slots
+    local left = 0
+    for _, count in pairs(type(slots) == "table" and slots or {}) do left = left + (type(count) == "number" and count or 0) end
+    return (type(slots) == "table" and left == 0 and c.nearest and c.nearest <= 30) and 60 or 0
 end
 
 -- Bard: Bardic Inspiration on an ally who is about to fight; Cutting Words is a reaction.

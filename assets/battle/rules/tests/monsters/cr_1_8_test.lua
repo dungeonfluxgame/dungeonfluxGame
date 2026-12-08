@@ -5,6 +5,8 @@ local rules = require("rules")
 local movement = require("rules.movement")
 local reactions = require("rules.reactions")
 local state = require("rules.state")
+local attack = require("rules.attack")
+local stats = require("rules.stats")
 
 -- Drops one trait from a view's features (to show that the trait, not the data, causes an effect).
 local function without(id, trait)
@@ -280,9 +282,80 @@ H.test("Flying Snake: Flyby does not stop an Opportunity Attack when the hero mo
     t.eq(#reactions.opportunity_offers(H.ctx(), H.view("hero"), { col = 2, row = 5 }), 1)
 end)
 
--- PENDING: the core cannot do these yet (requests in artifacts/tmp/battle-splat/requests-cr_1_8.md).
--- Stirge Proboscis, R1: the rider `attach` (no Proboscis while attached; 2d4 Necrotic at the start of
---   each of the Stirge's turns; detaching for 5 ft of its movement or by a creature within 5 ft).
--- Blood Hawk Beak, R3: `bloodied_damage` (1d8+2 instead of 1d4+2 while the target is Bloodied).
--- Flying and swimming speeds, R7: `stats.monster` copies only walk and climb speeds, so the Stirge's
---   fly 40 and the other fly and swim speeds are not in Stats yet (the data is correct).
+-- Stirge Proboscis (attach, SRD p. 329): a hit attaches, a miss does not.
+H.test("Stirge: a Proboscis that misses attaches to nothing", function()
+    MK.fight("stirge", { hero_ac = 30 })
+    H.rig({ { 1 } })
+    rules.apply("m", { kind = "attack", attack = "proboscis", target = "hero", mode = "melee" })
+    t.eq(H.view("m").conditions.attached, nil)
+end)
+
+H.test("Stirge: a Proboscis hit attaches, and no Proboscis is made while attached", function()
+    MK.fight("stirge", { hero_ac = 5 })
+    H.rig({ { 19 }, { 4 } })                           -- hits; 1d6+3 = 7
+    t.ok(rules.apply("m", { kind = "attack", attack = "proboscis", target = "hero", mode = "melee" }))
+    t.eq(H.view("m").conditions.attached.instances[1].target, "hero")
+    local _, reason = attack.check(H.ctx(), H.view("m"), stats.attack(H.view("m").stats, "proboscis"),
+        H.view("hero"), "melee")
+    t.eq(reason, "attached")
+end)
+
+H.test("Stirge: the target takes 2d4 Necrotic at the start of each of the Stirge's turns", function()
+    MK.fight("stirge", { hero_ac = 5 })
+    H.rig({ { 19 }, { 4 } })
+    rules.apply("m", { kind = "attack", attack = "proboscis", target = "hero", mode = "melee" })
+    local hp = H.view("hero").health.hp
+    H.rig({ { 3, 4 } })                                -- 2d4 = 7
+    local ctx = H.ctx()
+    require("rules.turn").begin(ctx, "m")
+    t.eq(H.view("hero").health.hp, hp - 7)
+    t.eq(H.named(ctx.events, "damage")[1].cause, "attach_drain")
+end)
+
+H.test("Stirge: it detaches by spending 5 ft of its movement, and the drain stops", function()
+    MK.fight("stirge", { hero_ac = 5 })
+    H.rig({ { 19 }, { 4 } })
+    rules.apply("m", { kind = "attack", attack = "proboscis", target = "hero", mode = "melee" })
+    t.ok(rules.apply("m", { kind = "move", path = { { col = 5, row = 4 } } }))
+    t.eq(H.view("m").conditions.attached, nil)
+    local hp = H.view("hero").health.hp
+    require("rules.turn").begin(H.ctx(), "m")
+    t.eq(H.view("hero").health.hp, hp, "no drain once detached")
+end)
+
+-- Blood Hawk Beak: 1d8+2 instead of 1d4+2 while the target is Bloodied (at half its Hit Points or fewer).
+H.test("Blood Hawk: the Beak does 1d4+2 to a target above half its Hit Points", function()
+    MK.fight("blood_hawk", { hero_ac = 5 })
+    H.patch("hero", "health", { hp = 30, max = 40 })
+    H.rig({ { 19 }, { 4 } })                           -- hits; 1d4+2 = 6
+    rules.apply("m", { kind = "attack", attack = "beak", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").health.hp, 24)
+end)
+
+H.test("Blood Hawk: the Beak does 1d8+2 to a Bloodied target", function()
+    MK.fight("blood_hawk", { hero_ac = 5 })
+    H.patch("hero", "health", { hp = 20, max = 40 })   -- Bloodied: 20 of 40
+    H.rig({ { 19 }, { 8 } })                           -- hits; 1d8+2 = 10
+    rules.apply("m", { kind = "attack", attack = "beak", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").health.hp, 10)
+end)
+
+-- Fly and swim speeds (Stats copies `fly` and `swim` from the stat block).
+H.test("Stirge: flies at its Fly Speed of 40 ft, not its 10 ft walk", function()
+    H.start({ heroes = { { id = "hero", col = 10, row = 10 } },
+        monsters = { { id = "m", kind = "stirge", col = 2, row = 2 } } })
+    t.eq(movement.speed(H.view("m")), 40)
+    t.eq(movement.flying(H.view("m")), true)
+end)
+
+local MOVERS = { { "blood_hawk", "fly", 60 }, { "flying_snake", "fly", 60 }, { "flying_snake", "swim", 30 },
+    { "merfolk_skirmisher", "swim", 40 }, { "giant_crab", "swim", 30 }, { "venomous_snake", "swim", 30 } }
+
+for _, row in ipairs(MOVERS) do
+    local kind, field, feet = table.unpack(row)
+    H.test(kind .. ": " .. field .. " speed " .. feet .. " ft is in its Stats", function()
+        H.start({ heroes = { { id = "hero", col = 10, row = 10 } },
+            monsters = { { id = "m", kind = kind, col = 2, row = 2 } } })
+        t.eq(H.view("m").stats[field], feet)
+    end)
+end

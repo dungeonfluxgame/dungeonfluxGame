@@ -31,7 +31,7 @@ return {
         },
         actions = {
             { id = "whirlwind", name = "Whirlwind", recharge = "recharge_4_6", save = { ability = "str", dc = 13 },
-              damage = { part(4, 10, 2, "thunder") }, half = true,
+              damage = { part(4, 10, 2, "thunder") }, half = true, push_feet = 20,
               riders = { { kind = "condition", condition = "prone", max_size = "medium" } } },
         },
     },
@@ -120,7 +120,9 @@ return {
               area = { shape = "line", size = 40, origin = "self" }, damage = { part(11, 6, 0, "fire") }, half = true },
             { id = "sleep_breath", name = "Sleep Breath", save = { ability = "con", dc = 14 },
               area = { shape = "cone", size = 30, origin = "self" },
-              riders = { { kind = "condition", condition = "incapacitated", ends = "repeat_save" } } },
+              riders = { { kind = "condition", condition = "incapacitated", ends = "repeat_save" } },
+              second_failure = { kind = "condition", condition = "unconscious", minutes = 1,
+                  ends_on_damage = true } },
         },
     },
     young_bronze_dragon = {
@@ -143,7 +145,7 @@ return {
             { id = "lightning_breath", name = "Lightning Breath", recharge = "recharge_5_6",
               save = { ability = "dex", dc = 15 }, area = { shape = "line", size = 60, origin = "self" },
               damage = { part(9, 10, 0, "lightning") }, half = true },
-            { id = "repulsion_breath", name = "Repulsion Breath", save = { ability = "str", dc = 15 },
+            { id = "repulsion_breath", name = "Repulsion Breath", save = { ability = "str", dc = 15 }, push_feet = 40,
               area = { shape = "cone", size = 30, origin = "self" },
               riders = { { kind = "condition", condition = "prone" } } },
         },
@@ -229,7 +231,8 @@ return {
         multiattack = { count = 3, attacks = { "attach", "tail" } },
         attacks = {
             { id = "attach", name = "Attach", melee = true, to_hit = 6, reach = 5, damage = { part(3, 6, 3,
-                "piercing") } },
+                "piercing") },
+              riders = { { kind = "attach", max_size = "large", covers = "blinded" } } },
             { id = "tail", name = "Tail", melee = true, to_hit = 6, reach = 10, damage = { part(1, 10, 3,
                 "slashing") } },
         },
@@ -259,7 +262,12 @@ return {
             { id = "acid_breath", name = "Acid Breath", recharge = "recharge_5_6", save = { ability = "dex", dc = 14 },
               area = { shape = "line", size = 40, origin = "self" }, damage = { part(9, 8, 0, "acid") }, half = true },
             { id = "slowing_breath", name = "Slowing Breath", save = { ability = "con", dc = 14 },
-              area = { shape = "cone", size = 30, origin = "self" } },
+              area = { shape = "cone", size = 30, origin = "self" },
+              riders = {
+                  { kind = "no_reactions", ends = "end_of_target_next_turn" },
+                  { kind = "speed_halved", ends = "end_of_target_next_turn" },
+                  { kind = "one_action_or_bonus_action", ends = "end_of_target_next_turn" },
+              } },
         },
     },
     drider = {
@@ -365,7 +373,8 @@ return {
               damage = { part(2, 12, 6, "slashing"), part(2, 8, 0, "cold") } },
             { id = "great_bow", name = "Great Bow", ranged = true, to_hit = 9, range = { 150, 600 },
                 ammunition = "arrow",
-              damage = { part(2, 10, 6, "piercing"), part(2, 6, 0, "cold") } },
+              damage = { part(2, 10, 6, "piercing"), part(2, 6, 0, "cold") },
+              riders = { { kind = "speed_reduced", feet = 10, ends = "end_of_target_next_turn" } } },
         },
         actions = {
             { id = "war_cry", name = "War Cry", bonus_action = true, recharge = "recharge_5_6",
@@ -407,7 +416,8 @@ return {
         actions = {
             { id = "petrifying_breath", name = "Petrifying Breath", recharge = "recharge_5_6",
               save = { ability = "con", dc = 15 }, area = { shape = "cone", size = 30, origin = "self" },
-              riders = { { kind = "condition", condition = "restrained", ends = "repeat_save" } } },
+              riders = { { kind = "condition", condition = "restrained", ends = "repeat_save" } },
+              second_failure = { kind = "condition", condition = "petrified" } },
             { id = "trample", name = "Trample", bonus_action = true, save = { ability = "dex", dc = 16 },
               reach = 5, damage = { part(2, 10, 5, "bludgeoning") }, half = true },
         },
@@ -587,7 +597,8 @@ return {
         actions = {
             { id = "petrifying_gaze", name = "Petrifying Gaze", bonus_action = true, recharge = "recharge_5_6",
               save = { ability = "con", dc = 13 }, area = { shape = "cone", size = 30, origin = "self" },
-              riders = { { kind = "condition", condition = "restrained", ends = "repeat_save" } } },
+              riders = { { kind = "condition", condition = "restrained", ends = "repeat_save" } },
+              second_failure = { kind = "condition", condition = "petrified" } },
         },
     },
     night_hag = {
@@ -744,7 +755,8 @@ return {
         multiattack = { count = 3, attacks = { "charged_tendril" }, replace_one = { "engulf" } },
         attacks = {
             { id = "charged_tendril", name = "Charged Tendril", melee = true, to_hit = 7, reach = 10,
-              damage = { part(1, 6, 4, "bludgeoning"), part(2, 4, 0, "lightning") } },
+              damage = { part(1, 6, 4, "bludgeoning"), part(2, 4, 0, "lightning") },
+              riders = { { kind = "pull", feet = 5, max_size = "medium" } } },
             { id = "engulf", name = "Engulf", save = { ability = "str", dc = 15 }, reach = 5, damage = {},
               riders = { { kind = "condition", condition = "grappled", max_size = "medium", escape_dc = 14 } } },
         },

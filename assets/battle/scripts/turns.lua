@@ -21,6 +21,7 @@ local function fresh_turn(state, id)
     state.left_reach = false
     state.used, state.hid, state.marked, state.inspired, state.flurried = {}, false, false, false, false
     state.last_critical = false
+    state.readied = false
     state.steps = 0
 end
 
@@ -113,6 +114,7 @@ function M.tick()
                 if tactics.beside_foe(id, world) then state.left_reach = true end
             end
             if action.kind == "dash" then state.dashed = true end
+            if action.kind == "ready" then state.readied = true end
             if action.kind == "hide" then state.hid = true end
             if action.kind == "feature" then
                 state.used = state.used or {}

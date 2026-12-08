@@ -74,9 +74,10 @@ return {
     faithful_hound = { name = "Faithful Hound", level = 4, school = "conjuration", page = 129, cast = "action",
         classes = { "wizard" },
         components = { "v", "s", "m" }, duration = "8_hours", range = 30, duration_rounds = 4800,
-        damage = { { dice = { 4, 8 }, type = "force" } }, token = { cost = "action", move = 30 } },
-        -- The token `phantom_hound`, moved by a Magic action; its bite is a DEX save at the start of the
-        -- caster's turn (effect code), not the command's attack.
+        damage = { { dice = { 4, 8 }, type = "force" } },
+        -- The token `phantom_hound` is placed and bites by effect code (rules/spells/level4.lua); the Magic
+        -- action moves it 30 ft and makes no attack (`strike = false`).
+        token = { cost = "action", move = 30, strike = false } },
     fire_shield = { name = "Fire Shield", level = 4, school = "evocation", page = 132, cast = "action",
         classes = { "druid", "sorcerer", "wizard" },
         components = { "v", "s", "m" }, duration = "10_minutes", range = "self", duration_rounds = 100,

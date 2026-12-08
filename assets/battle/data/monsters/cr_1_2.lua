@@ -24,7 +24,7 @@ return {
                 damage = { part(1, 4, 1, "piercing") },
                 riders = { { kind = "save", ability = "con", dc = 11,
                     fail = { { kind = "condition", condition = "restrained" } },
-                    repeat_save = { timing = "end_of_target_next_turn", ability = "con", dc = 11,
+                    repeat_save = { ability = "con", dc = 11,
                         fail = { { kind = "condition", condition = "petrified", rounds = 14400 } } } } } },
         },
     },
@@ -446,10 +446,11 @@ return {
             "restrained",
                 "stunned" } },
         cr = "1/2", xp = 100,
-        -- Climb or Fly 20 ft (GM's choice): fly is listed. Bloodied: 1d4+1 Poison instead (requests-cr_1_2.md).
+        -- Climb or Fly 20 ft (GM's choice): fly is listed.
         traits = { spider_climb = true, swarm = true },
         attacks = {
-            { id = "bites", name = "Bites", melee = true, to_hit = 3, reach = 5, damage = { part(2, 4, 1, "poison") } },
+            { id = "bites", name = "Bites", melee = true, to_hit = 3, reach = 5, damage = { part(2, 4, 1, "poison") },
+                bloodied = { damage = { part(1, 4, 1, "poison") } } },
         },
     },
     warhorse = {

@@ -174,9 +174,9 @@ return {
         cr = "3", xp = 700,
         traits = { swarm = true },
         attacks = {
-            -- 4d8+2 Necrotic; 2d8+2 while Bloodied (R7). A Medium or smaller target is knocked Prone.
+            -- 4d8+2 Necrotic; 2d8+2 while the swarm is Bloodied. A Medium or smaller target is knocked Prone.
             { id = "swarm_of_grasping_hands", name = "Swarm of Grasping Hands", melee = true, to_hit = 4, reach = 5,
-              damage = { part(4, 8, 2, "necrotic") },
+              damage = { part(4, 8, 2, "necrotic") }, bloodied = { damage = { part(2, 8, 2, "necrotic") } },
               riders = { { kind = "condition", condition = "prone", max_size = "medium" } } },
         },
     },
@@ -218,9 +218,9 @@ return {
             { id = "battleaxe", name = "Battleaxe", weapon = "battleaxe", melee = true, to_hit = 7, reach = 5,
               damage = { part(2, 8, 5, "slashing") },
               riders = { { kind = "condition", condition = "prone", max_size = "large" } } },
-            -- Disadvantage on the target's next attack roll before the end of its next turn (R8).
             { id = "morningstar", name = "Morningstar", weapon = "morningstar", melee = true, to_hit = 7, reach = 5,
-              damage = { part(2, 8, 5, "piercing") } },
+              damage = { part(2, 8, 5, "piercing") },
+              riders = { { kind = "disadvantage_next_attack", ends = "end_of_target_next_turn" } } },
         },
     },
     ghost = {
@@ -245,6 +245,7 @@ return {
         actions = {
             { id = "horrific_visage", name = "Horrific Visage", save = { ability = "wis", dc = 13 },
               area = { shape = "cone", size = 60, origin = "self" }, damage = { part(2, 6, 3, "psychic") },
+              excludes = "undead",
               riders = { { kind = "condition", condition = "frightened", ends = "start_of_source_next_turn" } } },
             { id = "possession", name = "Possession", recharge = "recharge_6", save = { ability = "cha", dc = 13 },
               riders = { { kind = "condition", condition = "incapacitated" } } },
@@ -271,7 +272,9 @@ return {
             { id = "fire_breath", name = "Fire Breath", recharge = "recharge_5_6", save = { ability = "dex", dc = 13 },
               area = { shape = "cone", size = 15, origin = "self" }, damage = { part(4, 10, 0, "fire") }, half = true },
             { id = "weakening_breath", name = "Weakening Breath", save = { ability = "str", dc = 13 },
-              area = { shape = "cone", size = 15, origin = "self" } },
+              area = { shape = "cone", size = 15, origin = "self" },
+              riders = { { kind = "strength_tests_disadvantage", ends = "repeat_save" },
+                  { kind = "damage_reduction", dice = { count = 1, sides = 4 }, ends = "repeat_save" } } },
         },
     },
     green_hag = {
@@ -398,9 +401,11 @@ return {
         attacks = {
             { id = "claw", name = "Claw", melee = true, to_hit = 5, reach = 5,
               damage = { part(1, 8, 3, "slashing"), part(2, 6, 0, "psychic") } },
-            -- Wis save DC 13 within 5 ft. The curse (Charmed and Poisoned for 1 hour) is R4.
+            -- Wis save DC 13 within 5 ft. The curse: Charmed and Poisoned for 1 hour (the curse itself is not modeled).
             { id = "corrupting_touch", name = "Corrupting Touch", save = { ability = "wis", dc = 13 }, reach = 5,
-              damage = { part(3, 8, 0, "psychic") } },
+              damage = { part(3, 8, 0, "psychic") },
+              riders = { { kind = "condition", condition = "charmed", minutes = 60 },
+                  { kind = "condition", condition = "poisoned", minutes = 60 } } },
         },
         spellcasting = { ability = "cha", dc = 13, at_will = { "disguise_self", "minor_illusion" },
             per_day = { { uses = 1, spells = { "geas" } }, { uses = 1, spells = { "major_image" } },
@@ -434,10 +439,11 @@ return {
         attacks = {
             { id = "abyssal_glaive", name = "Abyssal Glaive", melee = true, to_hit = 6, reach = 10,
               damage = { part(1, 12, 4, "slashing"), part(3, 6, 0, "necrotic") } },
-            -- Recharge 5-6 is not enforced yet (R1); the charge (10 ft straight) is R6.
+            -- Recharge 5-6 is not enforced yet (R1).
             { id = "gore", name = "Gore", melee = true, to_hit = 6, reach = 5, recharge = "recharge_5_6",
-              damage = { part(4, 6, 4, "piercing") }, charge = { move_ft = 10, damage = { part(3, 6, 0,
-                  "piercing") } } },
+              damage = { part(4, 6, 4, "piercing") },
+              charge = { move_ft = 10, extra_damage = { part(3, 6, 0, "piercing") },
+                  riders = { { kind = "condition", condition = "prone", max_size = "large" } } } },
         },
     },
     mummy = {
@@ -564,9 +570,9 @@ return {
         ammunition = { bolt = 20 },
         multiattack = { count = 2, attacks = { "warhammer", "heavy_crossbow" } },
         attacks = {
-            -- A Large or smaller target is pushed 10 ft straight away (R8).
             { id = "warhammer", name = "Warhammer", weapon = "warhammer", melee = true, to_hit = 5, reach = 5,
-              damage = { part(2, 8, 3, "bludgeoning") } },
+              damage = { part(2, 8, 3, "bludgeoning") },
+              riders = { { kind = "push", feet = 10, max_size = "large" } } },
             { id = "heavy_crossbow", name = "Heavy Crossbow", weapon = "heavy_crossbow", ranged = true, to_hit = 4,
               range = { 100, 400 }, ammunition = "bolt", damage = { part(2, 10, 2, "piercing") } },
         },
@@ -627,7 +633,8 @@ return {
             { id = "javelin", name = "Javelin", weapon = "javelin", melee = true, ranged = true, to_hit = 5, reach = 5,
               range = { 30, 120 }, count = 6, damage = { part(3, 6, 3, "piercing") } },
             { id = "tusk", name = "Tusk", melee = true, to_hit = 5, reach = 5, damage = { part(2, 6, 3, "piercing") },
-              charge = { move_ft = 20, damage = { part(2, 6, 0, "piercing") } } },
+              charge = { move_ft = 20, extra_damage = { part(2, 6, 0, "piercing") },
+                  riders = { { kind = "condition", condition = "prone", max_size = "medium" } } } },
         },
         bonus_actions = { shape_shift = { form = "medium_boar_humanoid_or_small_boar" } },
     },
@@ -755,7 +762,7 @@ return {
         attacks = {
             -- A Huge or smaller target is knocked Prone after a 20 ft straight move (R6).
             { id = "gore", name = "Gore", melee = true, to_hit = 8, reach = 5, damage = { part(2, 8, 6, "piercing") },
-              charge = { move_ft = 20, max_size = "huge" } },
+              charge = { move_ft = 20, riders = { { kind = "condition", condition = "prone", max_size = "huge" } } } },
         },
         bonus_actions = {
             trample = { save = { ability = "dex", dc = 16 }, reach = 5, requires = "prone",

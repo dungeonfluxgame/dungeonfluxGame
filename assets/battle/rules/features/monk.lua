@@ -94,7 +94,7 @@ local PHYSICAL = { bludgeoning = true, piercing = true, slashing = true }
 -- Attacks). A monk strike uses Dexterity for the attack roll in place of Strength (or any ability it
 -- uses lower than Dexterity). Bonus Unarmed Strike: a Bonus Action melee Unarmed Strike at an adjacent
 -- enemy. A Monk weapon's own dice are rolled by the core before the hook runs, so its Martial Arts die
--- in their place waits on requests-monk.md R1.
+-- in their place is the `damage_dice` hook: the weapon's die is replaced before it is rolled.
 features.define("martial_arts", {
     name = "Martial Arts", page = 50,
     attack_roll = function(ctx, me)
@@ -102,6 +102,11 @@ features.define("martial_arts", {
         local used = mod(me, ctx.entry.ability or "str")
         local dex = mod(me, "dex")
         if dex > used then ctx.bonus = ctx.bonus + dex - used end
+    end,
+    damage_dice = function(ctx, me)
+        if ctx.attacker.id ~= me.id or ctx.entry.id == "unarmed_strike" or not martial_strike(me, ctx.entry) then return end
+        local first = ctx.parts[1]
+        if first then first.dice = { 1, martial_die(me) } end
     end,
     damage_roll = function(ctx, me)
         if ctx.attacker.id ~= me.id or not martial_strike(me, ctx.entry) then return end
@@ -347,7 +352,8 @@ features.define("deflect_attacks", {
 
 -- Open Hand Technique (Warrior of the Open Hand p. 52): on a hit with a Flurry of Blows strike, one of
 -- Addle, Push or Topple (`technique` on the action). The saves use the Focus DC (see the header).
--- Addle (no Opportunity Attacks until its next turn) waits on requests-monk.md R5.
+-- Addle (no save): the target can't make Opportunity Attacks until the start of its next turn (the
+-- `addled` status with `no_opportunity_attacks`).
 features.define("open_hand_technique", {
     name = "Open Hand Technique", page = 52,
     attack_hit = function(ctx, me, _, rules_ctx)
@@ -357,8 +363,14 @@ features.define("open_hand_technique", {
         local technique = options.action.technique
         local target = ctx.target
         if technique == "addle" then
-            state.emit(rules_ctx, "open_hand_technique", { who = me.id, target = target.id, technique = technique,
-                applied = false, reason = "needs_core" })
+            ctx.after_damage = ctx.after_damage or {}
+            ctx.after_damage[#ctx.after_damage + 1] = function()
+                if target.conditions.dead then return end
+                conditions.add(rules_ctx, target, "addled", { source = me.id,
+                    ends = conditions.next_turn(target, "turn_start"), no_opportunity_attacks = true })
+                state.emit(rules_ctx, "open_hand_technique", { who = me.id, target = target.id, technique = technique,
+                    applied = true })
+            end
             return
         end
         if technique ~= "push" and technique ~= "topple" then return end
@@ -404,8 +416,9 @@ features.define("slow_fall", {
 
 -- Stunning Strike (p. 51): once per turn, a hit with a monk strike may spend 1 Focus Point (the
 -- action's `stunning_strike = true`). The target makes a CON save (Focus DC). On a failure it is
--- Stunned until the start of the Monk's next turn. On a success the Speed halving and the Advantage
--- on the next attack wait on requests-monk.md R2; the save is still made and reported.
+-- Stunned until the start of the Monk's next turn. On a success its Speed is halved and the next attack
+-- roll against it (by anyone) has Advantage, both until the start of the Monk's next turn: two statuses,
+-- since the Advantage mark is spent by that roll. The save is made and reported either way.
 features.define("stunning_strike", {
     name = "Stunning Strike", page = 51,
     attack_hit = function(ctx, me, _, rules_ctx)
@@ -429,8 +442,13 @@ features.define("stunning_strike", {
         ctx.after_damage[#ctx.after_damage + 1] = function()
             if target.conditions.dead then return end
             local save = saves.roll(rules_ctx, target, "con", dc, { reason = "stunning_strike", source = me.id })
+            local ends = conditions.next_turn(me, "turn_start")
             if not save.success then
-                conditions.add(rules_ctx, target, "stunned", { source = me.id, ends = conditions.next_turn(me, "turn_start") })
+                conditions.add(rules_ctx, target, "stunned", { source = me.id, ends = ends })
+            else
+                conditions.add(rules_ctx, target, "stunning_speed", { source = me.id, ends = ends, speed_halved = true })
+                conditions.add(rules_ctx, target, "stunning_mark", { source = me.id, ends = ends,
+                    attacks_against = "advantage", once = true })
             end
             state.emit(rules_ctx, "stunning_strike", { who = me.id, target = target.id, dc = dc, total = save.total,
                 success = save.success, focus_left = focus(me) })
@@ -579,8 +597,9 @@ features.define("perfect_focus", {
 -- Quivering Palm (Open Hand p. 52): on a hit with an Unarmed Strike (`quivering_palm = true` on the
 -- action), 4 Focus Points start vibrations in the target. Only one creature at a time: a new one ends
 -- the earlier vibrations harmlessly. An action on the Monk's turn ends them: the target makes a CON
--- save (Focus DC) and takes 10d12 Force damage, half on a success. Ending them by forgoing an attack
--- and ending them harmlessly wait on requests-monk.md R7; the duration in days is not modelled.
+-- save (Focus DC) and takes 10d12 Force damage, half on a success. Ending them harmlessly (`option =
+-- "harmless"`) costs nothing and deals no damage. Forgoing an attack of the Attack action to end them
+-- waits on requests-monk.md R7; the duration in days is not modelled.
 features.define("quivering_palm", {
     name = "Quivering Palm", page = 52,
     attack_hit = function(ctx, me, _, rules_ctx)
@@ -607,17 +626,25 @@ features.define("quivering_palm", {
         end
     end,
     offers = function(me, list, _, rules_ctx)
-        if (me.res.action or 0) <= 0 then return end
         for _, other in ipairs(state.all(rules_ctx)) do
             if conditions.from(other, "quivering_palm", me.id) then
-                list[#list + 1] = { kind = "feature", feature = "quivering_palm", action = true, target = other.id }
+                if (me.res.action or 0) > 0 then
+                    list[#list + 1] = { kind = "feature", feature = "quivering_palm", action = true, target = other.id }
+                end
+                list[#list + 1] = { kind = "feature", feature = "quivering_palm", option = "harmless", target = other.id }
             end
         end
     end,
     apply = function(me, action, _, rules_ctx)
-        if (me.res.action or 0) <= 0 then return false, "no_action" end
+        local harmless = action.option == "harmless"
+        if not harmless and (me.res.action or 0) <= 0 then return false, "no_action" end
         local target = action.target and state.get(rules_ctx, action.target)
         if not target or not conditions.from(target, "quivering_palm", me.id) then return false, "not_vibrating" end
+        if harmless then
+            conditions.remove(rules_ctx, target, "quivering_palm", "ended", function(i) return i.source == me.id end)
+            state.emit(rules_ctx, "quivering_palm_end", { who = me.id, target = target.id, harmless = true })
+            return true
+        end
         me.res.action = me.res.action - 1
         state.put(me, "res")
         conditions.remove(rules_ctx, target, "quivering_palm", "ended", function(i) return i.source == me.id end)

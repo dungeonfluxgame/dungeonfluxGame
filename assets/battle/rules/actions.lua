@@ -243,7 +243,7 @@ function M.escape(ctx, view, action)
 end
 
 -- A grapple ends when the grappler is Incapacitated or the two are no longer within its reach
--- (p. 182). Dragging a grappled creature is not modelled: the grappler moving away releases it.
+-- (p. 182). A grappler that moves away without dragging it (a move's `drag`) releases it.
 function M.release_grapples(ctx)
     for _, view in ipairs(state.all(ctx)) do
         if view.conditions.grappled then
@@ -257,8 +257,10 @@ end
 
 ---------------------------------------------------------------- the other actions
 
+-- action = { path, drag = { ids } }: `drag` names creatures the mover Grapples and drags along
+-- (Grappled p. 182; rules/movement.lua).
 function M.move(ctx, view, action)
-    return movement.move(ctx, view, action.path)
+    return movement.move(ctx, view, action.path, action.drag)
 end
 
 function M.dash(ctx, view, action)
@@ -411,7 +413,6 @@ function M.stand(ctx, view) return movement.stand(ctx, view) end
 function M.drop_prone(ctx, view) return movement.drop_prone(ctx, view) end
 function M.cast(ctx, view, action) return spells.cast(ctx, view, action) end
 function M.monster_action(ctx, view, action) return require("rules.monster_actions").take(ctx, view, action) end
-function M.spiritual_weapon(ctx, view, action) return spells.spiritual_weapon(ctx, view, action) end
 function M.move_mark(ctx, view, action) return spells.move_mark(ctx, view, action) end
 
 -- Detach a creature attached to you or to a creature within 5 ft (an action).
@@ -436,7 +437,7 @@ M.HANDLERS = {
     disengage = M.disengage, dodge = M.dodge, help = M.help, stabilize = M.stabilize, medicine = M.stabilize,
     wake = M.wake, hide = M.hide, search = M.search, ready = M.ready, feature = M.feature,
     stand = M.stand, drop_prone = M.drop_prone, cast = M.cast, monster_action = M.monster_action,
-    spiritual_weapon = M.spiritual_weapon, move_mark = M.move_mark, detach = M.detach,
+    move_mark = M.move_mark, detach = M.detach,
 }
 
 ---------------------------------------------------------------- legal actions
@@ -507,8 +508,19 @@ function M.legal(ctx, view)
         out[#out + 1] = { kind = "end_turn" }
         return out
     end
+    -- The creatures it Grapples, which a move may drag along (the same paths, priced with them).
+    local grappled = {}
+    for _, other in ipairs(state.all(ctx)) do
+        if not other.conditions.dead and conditions.from(other, "grappled", view.id) then grappled[#grappled + 1] = other.id end
+    end
+    local dragged = #grappled > 0 and movement.dragged(ctx, view, grappled) or nil
     for _, square in ipairs(movement.reachable(ctx, view)) do
         out[#out + 1] = { kind = "move", path = square.path, col = square.col, row = square.row, cost = square.cost }
+        local cost = dragged and movement.validate(ctx, view, square.path, dragged)
+        if cost then
+            out[#out + 1] = { kind = "move", path = square.path, col = square.col, row = square.row, cost = cost,
+                drag = grappled }
+        end
     end
     if view.conditions.prone and movement.speed(view) > 0 and movement.speed(view) // 2 <= movement.remaining(view) then
         out[#out + 1] = { kind = "stand" }

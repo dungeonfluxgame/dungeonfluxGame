@@ -446,6 +446,105 @@ H.test("Cockatrice: Petrifying Bite, a successful Con save (DC 11) applies no co
     t.ok(H.view("hero").conditions.restrained == nil)
 end)
 
+H.test("Cockatrice: a Restrained hero whose repeat Con save succeeds is free at its turn end", function()
+    MK.fight("cockatrice", { hero_ac = 5 })
+    H.rig({ { 15 }, { 2 }, { 5 } })                -- hit; 1d4+1; Con: 5 < 11 (Restrained)
+    t.ok(rules.apply("m", { kind = "attack", attack = "petrifying_bite", target = "hero" }))
+    H.activate("hero")
+    H.constant(20)                                 -- the repeat save: 20 + 4 >= 11
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.restrained, nil)
+    t.eq(H.view("hero").conditions.petrified, nil)
+end)
+
+H.test("Cockatrice: a second failed repeat save Petrifies for 24 hours instead of Restrained", function()
+    MK.fight("cockatrice", { hero_ac = 5 })
+    H.rig({ { 15 }, { 2 }, { 5 } })
+    t.ok(rules.apply("m", { kind = "attack", attack = "petrifying_bite", target = "hero" }))
+    H.activate("hero")
+    H.constant(1)                                  -- the repeat save: 1 + 4 < 11
+    require("rules.turn").finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.restrained, nil)
+    local petrified = H.view("hero").conditions.petrified
+    t.ok(petrified ~= nil)
+    t.eq(petrified.instances[1].ends.turn, H.view("m").res.turn_count + 14400, "24 hours of rounds")
+end)
+
+H.test("Satyr: Hooves on a hit pushes a Medium hero 10 ft straight away, and the hit deals 1d4+3", function()
+    MK.fight("satyr", { hero_ac = 5 })
+    H.rig({ { 15 }, { 3 } })                       -- hit; 1d4+3 = 6
+    t.ok(rules.apply("m", { kind = "attack", attack = "hooves", target = "hero" }))
+    t.eq(H.view("hero").pos.col, 2)
+    t.eq(H.view("hero").pos.row, 5)
+    t.eq(H.view("hero").health.hp, 500 - 6)
+end)
+
+H.test("Satyr: Hooves that miss push nothing", function()
+    MK.fight("satyr")
+    H.constant(3)                                  -- 3 + 5 = 8 misses the hero's AC
+    t.ok(rules.apply("m", { kind = "attack", attack = "hooves", target = "hero" }))
+    t.eq(H.view("hero").pos.col, 4)
+end)
+
+H.test("Darkmantle: Crush with Advantage attaches and Blinds the hero; the hero's detach action frees it", function()
+    MK.fight("darkmantle", { hero_ac = 5 })
+    H.give("hero", "prone")                        -- a melee attack within 5 ft of a Prone target has Advantage
+    H.rig({ { 3, 17 }, { 4 } })                    -- Advantage (kept 17 hits); 1d6+3 = 7
+    t.ok(rules.apply("m", { kind = "attack", attack = "crush", target = "hero" }))
+    t.ok(H.view("m").conditions.attached ~= nil)
+    t.ok(H.view("hero").conditions.blinded ~= nil)
+    H.activate("hero")
+    t.ok(rules.apply("hero", { kind = "detach", target = "m" }))
+    t.eq(H.view("m").conditions.attached, nil)
+    t.eq(H.view("hero").conditions.blinded, nil)
+end)
+
+H.test("Worg: its Bite gives the next attack against the hero Advantage, used up by that roll", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } }, monsters = {
+        { id = "m", kind = "worg", col = 5, row = 5 }, { id = "pal", kind = "gnoll_warrior", col = 4, row = 6 } } })
+    local view = H.view("hero")
+    view.stats.ac = 5
+    state.put(view, "stats")
+    H.activate("m")
+    H.rig({ { 15 }, { 4 } })                       -- hit; 1d8+3 = 7
+    t.ok(rules.apply("m", { kind = "attack", attack = "bite", target = "hero" }))
+    t.ok(H.view("hero").conditions.grant_advantage ~= nil)
+    H.activate("pal")
+    H.rig({ { 3, 17 }, { 4 } })                    -- Advantage (kept 17); Rend 1d6+2
+    local _, events = rules.apply("pal", { kind = "attack", attack = "rend", target = "hero" })
+    t.eq(H.named(events, "attack_roll")[1].roll_mode, "advantage")
+    t.eq(H.view("hero").conditions.grant_advantage, nil, "the one attack used it up")
+end)
+
+H.test("Worg: the Advantage ends at the start of the worg's next turn", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } }, monsters = {
+        { id = "m", kind = "worg", col = 5, row = 5 } } })
+    H.activate("m")
+    H.rig({ { 15 }, { 4 } })
+    t.ok(rules.apply("m", { kind = "attack", attack = "bite", target = "hero" }))
+    t.ok(H.view("hero").conditions.grant_advantage ~= nil)
+    H.activate("m")
+    t.eq(H.view("hero").conditions.grant_advantage, nil)
+end)
+
+H.test("Swarm of Insects: Bites deal 2d4+1 Poison, or 1d4+1 Poison while the swarm is Bloodied", function()
+    MK.fight("swarm_of_insects", { hero_ac = 5 })
+    local hero = H.view("hero")
+    hero.stats.defenses = {}                       -- the fixture hero resists Poison: not under test here
+    state.put(hero, "stats")
+    H.rig({ { 15 }, { 3, 4 } })                    -- hit; 2d4 = 7, +1 = 8
+    t.ok(rules.apply("m", { kind = "attack", attack = "bites", target = "hero" }))
+    t.eq(H.view("hero").health.hp, 500 - 8)
+    MK.fight("swarm_of_insects", { hero_ac = 5 })
+    local fresh = H.view("hero")
+    fresh.stats.defenses = {}
+    state.put(fresh, "stats")
+    H.patch("m", "health", { hp = 9 })             -- Bloodied: 9 of 19 Hit Points
+    H.rig({ { 15 }, { 2 } })                       -- hit; 1d4 = 2, +1 = 3
+    t.ok(rules.apply("m", { kind = "attack", attack = "bites", target = "hero" }))
+    t.eq(H.view("hero").health.hp, 500 - 3)
+end)
+
 H.test("Crocodile: the grapple's escape DC is 12", function()
     MK.fight("crocodile", { hero_ac = 5 })
     H.rig({ { 15 }, { 5 } })                       -- hits; 1d8 + 2
@@ -493,9 +592,8 @@ end)
 
 ---------------------------------------------------------------- actions, traits and riders the core lacks (PENDING)
 
-pending("Cockatrice: a Restrained target repeats the Con save at the end of its next turn; a second "
-    .. "failure Petrifies it for 24 hours (the repeat runs at turn end, not tested here)")
-pending("Darkmantle: Crush covers a Medium or smaller target (Blinded, suffocating): no attach rider in the core yet")
+pending("Darkmantle: Crush attaches on any hit (it covers only a Medium or smaller target, with Advantage): the "
+    .. "attach rider runs only with Advantage, so a plain hit does not attach; suffocation is not modelled")
 pending("Darkmantle: Darkness Aura (1/Day) is a 15-ft Emanation of magical darkness: no save, so monster "
     .. "actions do not run it")
 pending("Gnoll Warrior: Rampage (1/Day): bonus_actions are data only (no offer in the core)")
@@ -510,15 +608,11 @@ pending("Rust Monster: Destroy Metal destroys a 1-ft Cube of a nonmagical metal 
 pending("Rust Monster: Reflexive Antennae (Reaction) when an attack roll hits it: reactions are not copied to Stats")
 pending("Rust Monster: Multiattack is one Bite and two Antennae: the core counts attacks, not one of each")
 pending("Sahuagin Warrior: Aquatic Charge (Bonus Action) swims straight at a visible enemy: bonus_actions are data only")
-pending("Satyr: Hooves push a Medium or smaller target up to 10 ft away on a hit: no push rider in the core")
 pending("Shadow: Draining Swipe lowers the target's Strength by 1d4 (dies at 0): reduce_score rider not modelled")
 pending("Shadow: Shadow Stealth (Bonus Action Hide) only in Dim Light or Darkness: bonus_actions are data only")
 pending("Troll Limb: Troll Spawn (a limb not destroyed within 24 hours may become a Troll) happens outside a fight")
-pending("Worg: Bite gives the next attack against the target Advantage until the start of the worg's next turn: "
-    .. "grant_advantage rider not modelled")
 pending("Ape: Rock (Recharge 6): ranged 25/50 ft, 2d6+3 Bludgeoning: an attack-roll action is not offered (monster "
     .. "actions run save actions only)")
 pending("Crocodile: a Restrained rider ends with the grapple: no grapple-linked end in the core")
 pending("Giant Seahorse: Bubble Dash (Bonus Action) swims half its Swim Speed underwater: bonus_actions are data only")
-pending("Swarm of Insects: a Bloodied swarm's Bites deal 1d4+1 Poison instead of 2d4+1: no Bloodied damage variant")
 pending("Swarm of Insects: the swarm can't regain Hit Points or gain Temporary Hit Points: no heal block in the core")

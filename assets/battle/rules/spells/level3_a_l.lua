@@ -217,6 +217,7 @@ M.counterspell = {
     -- { reactor, kind = "reaction", spell, level, target, against = { caster, spell, level } }.
     reaction_offers = function(event, list, view, slot)
         if event.kind ~= "spell_cast" or #(event.components or {}) == 0 then return end
+        if not require("rules.spells").known(view, "counterspell") or (view.res.reaction or 0) <= 0 then return end
         local ctx = state.new_ctx()
         local caster = state.get(ctx, event.caster)
         if caster.info.side == view.info.side or grid.distance(view, caster) > 60 then return end

@@ -240,6 +240,26 @@ H.test("devious_strike_daze_and_obscure", function()
     t.eq(#H.view("ogre").conditions.blinded.instances, 2, "Obscure adds its own Blinded")
 end)
 
+H.test("daze_lets_its_next_turn_move_or_act_but_not_both", function()
+    local state = require("rules.state")
+    start({ level = 14 })
+    H.give("ogre", "blinded") -- Advantage without touching its DEX saves
+    H.rig({ { 15, 15 }, { 4 }, { 1, 1, 1, 1, 1 }, { 1 } }) -- 7d6 less 2d6 (Daze) = 5d6; CON save fails
+    strike(nil, nil, { cunning_strike = "daze" })
+    t.eq(H.view("ogre").conditions.dazed.instances[1].one_thing, true)
+    t.ok(rules.end_turn("hero"))
+    t.eq(state.turn().active, "ogre")
+    -- Down to (1, 1): still beside the hero, so no Opportunity Attack interrupts the move.
+    local ok, events = rules.apply("ogre", { kind = "move", path = { { col = 1, row = 1 } } })
+    t.ok(ok, tostring(events))
+    t.eq(first(events, "one_thing_used").used, "movement_ft")
+    t.eq(first(events, "one_thing_used").lost, { "action", "bonus_action" })
+    t.eq(select(2, rules.apply("ogre", { kind = "dodge" })), "no_action")
+    t.ok(H.view("ogre").conditions.dazed, "Daze lasts through its turn")
+    t.ok(rules.end_turn("ogre"))
+    t.eq(H.view("ogre").conditions.dazed, nil, "and ends at its end")
+end)
+
 H.test("cunning_strike_cost_cannot_exceed_the_dice", function()
     start({ level = 14, features = { "sneak_attack", "cunning_strike", "devious_strikes" } })
     H.patch("hero", "stats", { features = { sneak_attack = { dice = 5 }, cunning_strike = true, devious_strikes = true } })

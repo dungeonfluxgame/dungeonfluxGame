@@ -134,6 +134,8 @@ function M.create(ctx, caster, spell, slot, plan, persist)
         triggers = persist.triggers or {}, once_per_turn = persist.once_per_turn,
         affects = persist.affects or "hostile", parts = persist.parts, save = persist.save, dc = persist.dc,
         effects = persist.effects, drift = persist.drift, half_cover = persist.half_cover,
+        three_quarters_cover = persist.three_quarters_cover, total_cover = persist.total_cover,
+        move_multiplier = persist.move_multiplier,
         concentration = spell.concentration and caster.id or nil,
         ends = (not spell.concentration and spell.duration_rounds) and
             { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spell.duration_rounds } or nil,

@@ -1,9 +1,8 @@
 -- Ranger features (SRD 5.2.1 pp. 57-59) and the Hunter (p. 61): each with its effect in numbers and
 -- its limit. The hero is a sheet Ranger with Dexterity 16 (+3) and Wisdom 14 (+2) unless a test says
--- otherwise; the target is an Ogre (AC 11, 68 HP). PENDING tests wait for a core hook (requests-ranger.md).
+-- otherwise; the target is an Ogre (AC 11, 68 HP).
 local H = require("rules.tests.helper")
 local K = require("rules.tests.classes.kit")
-local P = require("rules.tests.spells.kit")
 local rules = require("rules")
 local attack = require("rules.attack")
 local damage = require("rules.damage")
@@ -163,16 +162,16 @@ H.test("tireless_needs_the_action", function()
     t.eq(reason, "no_action")
 end)
 
----------------------------------------------------------------- Relentless Hunter (p. 59): PENDING
+---------------------------------------------------------------- Relentless Hunter (p. 59)
 
 H.test("relentless_hunter_damage_keeps_concentration_on_hunters_mark", function()
     start({ level = 13 })
-    if P.pending(util.contains(features.HOOKS, "concentration"),
-        "relentless_hunter: the Concentration check after damage needs a core hook (requests-ranger.md)") then return end
     mark("ogre")
     H.give("hero", "concentrating", { source = "hero", spell = "hunters_mark", concentration = "hero" })
-    damage.apply(H.ctx(), H.view("hero"), { { type = "bludgeoning", total = 30, faces = {} } }, { source = "ogre", cause = "attack" })
+    local ctx = H.ctx()
+    damage.apply(ctx, H.view("hero"), { { type = "bludgeoning", total = 30, faces = {} } }, { source = "ogre", cause = "attack" })
     t.ok(H.view("hero").conditions.concentrating ~= nil)
+    t.ok(H.named(ctx.events, "concentration_kept")[1] ~= nil, "no save: the hook keeps it")
 end)
 
 ---------------------------------------------------------------- Nature's Veil (p. 59)
@@ -346,21 +345,27 @@ H.test("multiattack_defense_only_for_the_creature_that_hit", function()
     t.eq(first(events, "attack_roll").roll_mode, "normal")
 end)
 
----------------------------------------------------------------- Escape the Horde (Defensive Tactics, p. 61): PENDING
+---------------------------------------------------------------- Escape the Horde (Defensive Tactics, p. 61)
 
 H.test("escape_the_horde_opportunity_attacks_have_disadvantage", function()
+    -- The Ranger (2, 0) steps away from the Ogre (3, 0): the Ogre's Opportunity Attack comes through
+    -- the reaction path, which marks it `opportunity`, so it has Disadvantage.
+    start({ level = 7, col = 2, row = 0, features = with(7, { "escape_the_horde" }),
+        monsters = { { id = "ogre", kind = "ogre", col = 3, row = 0 } } })
+    rules.apply("hero", { kind = "move", path = { { col = 1, row = 0 } } })
+    H.rig({ { 15, 4 }, { 4 } })
+    local ok, events = rules.apply("ogre", { kind = "opportunity", attack = "greatclub" })
+    t.ok(ok, tostring(events))
+    t.eq(first(events, "attack_roll").roll_mode, "disadvantage")
+end)
+
+H.test("escape_the_horde_other_attacks_are_not_opportunity_attacks", function()
     start({ level = 7, features = with(7, { "escape_the_horde" }) })
     H.activate("ogre")
     local ctx = H.ctx()
     local ogre = H.view("ogre")
-    attack.weapon_attack(ctx, ogre, H.view("hero"), stats.attack(ogre.stats, "greatclub"), { mode = "melee", opportunity = true })
-    t.eq(first(ctx.events, "attack_roll").roll_mode, "disadvantage")
-end)
-
--- The reaction path (reactions.lua) does not mark its Opportunity Attack as `opportunity` yet, so the
--- feature only sees the mark when a test passes it (requests-classes-audit.md, ranger).
-H.test("PENDING core: an Opportunity Attack made from a reaction carries the opportunity mark", function()
-    P.pending(false, "escape_the_horde: reactions.lua must pass { opportunity = true } to weapon_attack")
+    attack.weapon_attack(ctx, ogre, H.view("hero"), stats.attack(ogre.stats, "greatclub"), { mode = "melee" })
+    t.eq(first(ctx.events, "attack_roll").roll_mode, "normal")
 end)
 
 ---------------------------------------------------------------- Superior Hunter's Prey (Hunter p. 61)

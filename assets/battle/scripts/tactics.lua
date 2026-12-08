@@ -200,6 +200,17 @@ local function area_lists(action)
     return foes or {}, allies or {}
 end
 
+--- A caster, or a creature whose every attack is ranged: worth grabbing before it gets away.
+local function is_ranged_foe_early(foe)
+    if foe.stats.spellcasting then return true end
+    local any = false
+    for _, attack in ipairs(foe.stats.attacks or {}) do
+        any = true
+        if attack.melee or not attack.ranged then return false end
+    end
+    return any
+end
+
 local function feature_on(me, id)
     local f = me.stats.features
     return f ~= nil and f[id] ~= nil and f[id] ~= false
@@ -727,6 +738,48 @@ local function choose_action(id, actions, world, ctx)
     local disengage = has(actions, "disengage")
     local dash = has(actions, "dash")
 
+    -- A Spiritual Weapon already out strikes each turn with the Bonus Action.
+    for _, offer in ipairs(by_kind(actions, "spiritual_weapon")) do
+        if world.by_id[offer.target] and world.by_id[offer.target].side ~= me.side then return offer end
+    end
+
+    -- Surrounded and badly hurt: Dodge (attacks against it have Disadvantage) before anything else.
+    local dodge = has(actions, "dodge")
+    if dodge and me.side == "heroes" and not ctx.attacked and me.hp <= me.max * 0.35 then
+        local beside = 0
+        for _, foe in ipairs(live_foes) do if distance_ft(me, foe) <= SQUARE_FT then beside = beside + 1 end end
+        if beside >= 2 then return dodge end
+    end
+
+    -- A weak attacker (no attack worth much) Helps an ally who is fighting the same foe.
+    if not ctx.attacked then
+        local mine = 0
+        for _, a in ipairs(attacks) do
+            mine = math.max(mine, average_damage(first(a.damage_avg, find_weapon(me, a).damage_avg, a.damage)))
+        end
+        if mine < 5 then
+            for _, offer in ipairs(by_kind(actions, "help")) do
+                local foe = world.by_id[offer.target]
+                for _, ally in ipairs(world.list) do
+                    if foe and ally.side == me.side and ally.id ~= me.id and ally.hp > 0
+                        and distance_ft(ally, foe) <= SQUARE_FT then
+                        for _, shot in ipairs(ally.stats.attacks or {}) do
+                            if (shot.damage_avg or 0) >= 6 then return offer end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- A strong creature grapples a caster or an archer beside it, so it cannot get away.
+    if not ctx.attacked and (me.stats.abilities and (me.stats.abilities.str or 10) >= 16) then
+        for _, offer in ipairs(by_kind(actions, "grapple")) do
+            local foe = world.by_id[offer.target]
+            if foe and not foe.conditions.grappled and is_ranged_foe_early(foe) then return offer end
+        end
+    end
+
     -- A badly hurt melee fighter beside a foe leaves it with Disengage, then runs.
     if me.side == "heroes" and adjacent and near_death and #live_foes > 0 and #moves > 0 then
         local leave = has_bonus(actions, "disengage") or disengage
@@ -802,7 +855,7 @@ local function choose_action(id, actions, world, ctx)
         }
         local pick, pick_score
         for _, action in ipairs(actions) do
-            if (action.kind == "feature" or (action.kind == "cast" and (action.spell == "spirit_guardians" or action.spell == "divine_smite")))
+            if (action.kind == "feature" or (action.kind == "cast" and (action.spell == "spirit_guardians" or action.spell == "divine_smite" or action.spell == "spiritual_weapon")))
                 and not (ctx.used and ctx.used[(action.feature or action.spell) .. ":" .. tostring(action.option)]) then
                 base.offer = action
                 local score = styles.score(base)
@@ -855,6 +908,21 @@ local function choose_action(id, actions, world, ctx)
     -- Out of reach and out of movement: a melee build dashes to get more, then closes in.
     if #moves == 0 and dash and not ctx.dashed and not adjacent and #live_foes > 0 and (melee_build(me) or not can_shoot(me)) then
         return dash
+    end
+
+    -- Out of reach of a melee foe that will reach us this turn: Ready an attack for when it arrives
+    -- (the first blow is ours) instead of walking into its reach.
+    if not adjacent and not ctx.readied and #live_foes > 0 then
+        local ready = has(actions, "ready")
+        local near, near_ft
+        for _, foe in ipairs(live_foes) do
+            local d = distance_ft(me, foe)
+            if near == nil or d < near_ft then near, near_ft = foe, d end
+        end
+        if ready and near and not is_ranged_foe_early(near) and near_ft > (me.stats.speed or 30) + SQUARE_FT
+            and near_ft <= (near.stats.speed or 30) + SQUARE_FT and melee_build(me) then
+            return ready
+        end
     end
 
     -- Out of reach: move toward the nearest foe by the way around pillars and walls (Dash if far).

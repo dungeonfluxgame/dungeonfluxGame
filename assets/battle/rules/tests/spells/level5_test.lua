@@ -218,20 +218,156 @@ H.test("Animate Objects: the target must be a nonmagical unattended object withi
     if K.pending(K.custom("animate_objects"), "Animate Objects: creature creation (requests-level5.md R8)") then return end
 end)
 
-H.test("Arcane Hand: Clenched Fist is a melee spell attack for 5d8 Force", function()
-    if K.pending(K.custom("arcane_hand"), "Arcane Hand: the hand object (requests-level5.md R8)") then return end
+H.test("Arcane Hand: a targetable object with AC 20 and the caster's Hit Point maximum; it takes no turn", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 14, 1) } })
+    local ok, events = K.cast("arcane_hand", { point = { col = 3, row = 1 } })
+    t.ok(ok, tostring(events))
+    local hand = H.view(H.named(events, "summoned")[1].who)
+    t.ok(hand.info.targetable, "an object that can be attacked and destroyed")
+    t.eq(hand.stats.ac, 20)
+    t.eq(hand.health.max, H.view("caster").health.max)
+    t.eq(hand.pos, { col = 3, row = 1 }, "placed on the chosen square")
+    for _, id in ipairs(require("rules.state").turn().order) do t.ok(id ~= hand.id, "no turn of its own") end
+    t.eq(H.view("caster").res.slots[5], 2, "a level 5 slot is spent")
 end)
 
-H.test("Arcane Hand: the hand is 120 ft away at most; the 5d8 upcast adds 2d8 per level", function()
-    if K.pending(K.custom("arcane_hand"), "Arcane Hand: the hand object (requests-level5.md R8)") then return end
+H.test("Arcane Hand: a Bonus Action moves it up to 60 ft and its Clenched Fist hits for 5d8 Force", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 14, 1) } })
+    t.ok(K.cast("arcane_hand", { point = { col = 3, row = 1 } }))
+    K.next_turn()
+    H.rig({ { 15 }, { 1, 1, 1, 1, 1 } })
+    local ok, events = K.cast("arcane_hand", { token_command = true, target = "a" })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 11 - 5, "a melee spell attack (21 vs AC 12) for five 1s of Force")
+    t.eq(H.view("caster").res.bonus_action, 0, "the Bonus Action is spent")
+    local hand = require("rules.summons").of(H.ctx(), H.view("caster"), "arcane_hand")[1]
+    t.ok(math.abs(hand.pos.col - 14) <= 1 and math.abs(hand.pos.row - 1) <= 1, "the hand struck from beside the foe")
+    t.eq(H.left(), 0)
 end)
 
-H.test("Conjure Elemental: the spirit restrains a creature that fails its DEX save for 8d8", function()
-    if K.pending(K.custom("conjure_elemental"), "Conjure Elemental: creature creation (requests-level5.md R8)") then return end
+H.test("Arcane Hand: the Clenched Fist gains 2d8 for each slot level above 5", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 14, 1) } })
+    t.ok(K.cast("arcane_hand", { point = { col = 3, row = 1 }, level = 6 }))
+    t.eq(H.view("caster").res.slots[6], 1, "a 6th-level slot")
+    K.next_turn()
+    H.rig({ { 15 }, { 1, 1, 1, 1, 1, 1, 1 } })
+    t.ok(K.cast("arcane_hand", { token_command = true, target = "a" }))
+    t.eq(H.view("a").health.hp, 11 - 7, "7d8: seven 1s")
 end)
 
-H.test("Conjure Elemental: 60 ft range; a farther space is refused", function()
-    if K.pending(K.custom("conjure_elemental"), "Conjure Elemental: creature creation (requests-level5.md R8)") then return end
+H.test("Arcane Hand: the hand is placed within 120 ft; a point 125 ft away is refused, nothing spent", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 14, 1) } })
+    t.eq(select(2, K.cast("arcane_hand", { point = { col = 26, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.slots[5], 3)
+end)
+
+H.test("Arcane Hand: a target 80 ft from the hand is too far for the Bonus Action; nothing is spent", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 20, 1) } })
+    t.ok(K.cast("arcane_hand", { point = { col = 3, row = 1 } }))
+    K.next_turn()
+    t.eq(select(2, K.cast("arcane_hand", { token_command = true, target = "a" })), "too_far")
+    t.eq(H.view("caster").res.bonus_action, 1)
+end)
+
+H.test("Arcane Hand: Concentration ending destroys the hand", function()
+    K.start({ spells = { "arcane_hand" }, foes = { K.foe("a", 14, 1) } })
+    local ok, events = K.cast("arcane_hand", { point = { col = 3, row = 1 } })
+    t.ok(ok, tostring(events))
+    local hand = H.named(events, "summoned")[1].who
+    local ctx = H.ctx()
+    require("rules.concentration").stop(ctx, require("rules.state").get(ctx, "caster"), "test")
+    require("rules.summons").sweep(H.ctx())
+    t.ok(H.view(hand).conditions.dead, "the hand is gone")
+end)
+
+H.test("Arcane Hand: the other hand options (Forceful, Grasping, Interposing)", function()
+    if K.pending(false, "Arcane Hand: the other three hand options need a token-command option in the core (requests-level5.md R17)") then return end
+end)
+
+H.test("Arcane Hand: the cast itself may move the hand and strike", function()
+    if K.pending(false, "Arcane Hand: the cast-time move and Clenched Fist need a cast option in the core (requests-level5.md R22)") then return end
+end)
+
+H.test("Arcane Hand: at 0 Hit Points the hand is destroyed and the spell ends", function()
+    if K.pending(false, "Arcane Hand: a destroyed hand does not end the caster's Concentration (requests-level5.md R19)") then return end
+end)
+
+H.test("Arcane Hand: a foe's weapon attack can hit the hand", function()
+    if K.pending(false, "Arcane Hand: attack.check refuses every token, so a weapon attack cannot hit a targetable one (requests-level5.md R18)") then return end
+end)
+
+H.test("Conjure Elemental: a Large intangible spirit of the chosen element; it takes no turn and no command", function()
+    K.start({ spells = { "conjure_elemental" }, foes = { K.foe("a", 12, 1) } })
+    local ok, events = K.cast("conjure_elemental", { point = { col = 5, row = 1 }, damage_type = "fire" })
+    t.ok(ok, tostring(events))
+    local spirit = require("rules.summons").of(H.ctx(), H.view("caster"), "conjure_elemental")[1]
+    t.ok(spirit.info.token, "a token")
+    t.eq(spirit.info.size, "large")
+    t.eq(spirit.pos, { col = 5, row = 1 }, "appears on the chosen square")
+    for _, id in ipairs(require("rules.state").turn().order) do t.ok(id ~= spirit.id, "no turn of its own") end
+    K.next_turn()
+    local bonus = H.view("caster").res.bonus_action
+    t.eq(select(2, K.cast("conjure_elemental", { token_command = true, target = "a" })), "token_not_commanded")
+    t.eq(H.view("caster").res.bonus_action, bonus, "nothing charged")
+end)
+
+H.test("Conjure Elemental: a creature entering the 5-ft Emanation makes a DEX save, 8d8 of the element or Restrained", function()
+    K.start({ spells = { "conjure_elemental" }, foes = { K.foe("a", 10, 1) } })
+    t.ok(K.cast("conjure_elemental", { point = { col = 5, row = 1 }, damage_type = "cold" }))
+    H.activate("a")
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1 }, { 5 } })
+    local ok, events = rules.apply("a", { kind = "move", path = { { col = 9, row = 1 }, { col = 8, row = 1 },
+        { col = 7, row = 1 } } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 11 - 8, "failed (6 < 14): eight 1s of Cold")
+    t.eq(H.named(events, "damage")[1].parts[1].type, "cold", "of the chosen element")
+    t.ok(H.view("a").conditions.restrained, "Restrained")
+    t.eq(H.left(), 0)
+end)
+
+H.test("Conjure Elemental: a DEX save of 14 or more takes no damage and no Restrained", function()
+    K.start({ spells = { "conjure_elemental" }, foes = { K.foe("a", 10, 1) } })
+    t.ok(K.cast("conjure_elemental", { point = { col = 5, row = 1 }, damage_type = "lightning" }))
+    H.activate("a")
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1 }, { 18 } })
+    rules.apply("a", { kind = "move", path = { { col = 9, row = 1 }, { col = 8, row = 1 }, { col = 7, row = 1 } } })
+    t.eq(H.view("a").health.hp, 11)
+    t.eq(H.view("a").conditions.restrained, nil)
+    t.eq(H.left(), 0)
+end)
+
+H.test("Conjure Elemental: 1d8 more for each slot level above 5", function()
+    K.start({ spells = { "conjure_elemental" }, foes = { K.foe("a", 10, 1) } })
+    t.ok(K.cast("conjure_elemental", { point = { col = 5, row = 1 }, damage_type = "thunder", level = 6 }))
+    H.activate("a")
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 5 } })
+    rules.apply("a", { kind = "move", path = { { col = 9, row = 1 }, { col = 8, row = 1 }, { col = 7, row = 1 } } })
+    t.eq(H.view("a").health.hp, 11 - 9, "9d8 at the 6th level")
+end)
+
+H.test("Conjure Elemental: 60 ft range; an element outside the four, or an occupied square, is refused", function()
+    K.start({ spells = { "conjure_elemental" }, foes = { K.foe("a", 10, 1) } })
+    t.eq(select(2, K.cast("conjure_elemental", { point = { col = 14, row = 1 }, damage_type = "fire" })), "out_of_range")
+    t.eq(select(2, K.cast("conjure_elemental", { point = { col = 5, row = 1 }, damage_type = "acid" })), "bad_element")
+    t.eq(select(2, K.cast("conjure_elemental", { point = { col = 10, row = 1 }, damage_type = "fire" })), "occupied")
+    t.eq(H.view("caster").res.slots[5], 3, "nothing spent")
+end)
+
+H.test("Conjure Elemental: the spirit and its Emanation end with Concentration", function()
+    K.start({ spells = { "conjure_elemental" }, foes = { K.foe("a", 10, 1) } })
+    local ok, events = K.cast("conjure_elemental", { point = { col = 5, row = 1 }, damage_type = "fire" })
+    t.ok(ok, tostring(events))
+    local spirit = H.named(events, "summoned")[1].who
+    local ctx = H.ctx()
+    require("rules.concentration").stop(ctx, require("rules.state").get(ctx, "caster"), "test")
+    require("rules.summons").sweep(H.ctx())
+    t.ok(H.view(spirit).conditions.dead, "the spirit is gone")
+    local zone = H.view("caster").conditions.zone_conjure_elemental
+    t.ok(zone == nil or #zone.instances == 0, "its Emanation is gone")
+end)
+
+H.test("Conjure Elemental: a creature that starts its turn in the Emanation makes the save; one Restrained is not hit again", function()
+    if K.pending(false, "Conjure Elemental: turn-start trigger, one creature Restrained at a time, and the repeat save (requests-level5.md R21)") then return end
 end)
 
 H.test("Dispel Evil and Good: Fiends have Disadvantage on attacks against the caster; a humanoid does not", function()
@@ -298,8 +434,21 @@ H.test("Mislead: a spell the caster casts ends the Invisible", function()
     t.eq(H.view("caster").conditions.invisible, nil, "the spell ends it")
 end)
 
-H.test("Mislead: the illusory double is a creature with no attacks that the caster moves", function()
-    if K.pending(false, "Mislead: the illusory double (requests-level5.md R15: no creature stat block without attacks)") then return end
+H.test("Mislead: the illusory double is an intangible token with no turn, and it ends with Concentration", function()
+    K.start({ spells = { "mislead" }, foes = { K.foe("a", 2, 1) } })
+    local ok, events = K.cast("mislead", {})
+    t.ok(ok, tostring(events))
+    local double = H.named(events, "summoned")[1].who
+    t.ok(H.view(double).info.token and not H.view(double).info.targetable, "a token that cannot be targeted")
+    for _, id in ipairs(require("rules.state").turn().order) do t.ok(id ~= double, "no turn of its own") end
+    local ctx = H.ctx()
+    require("rules.concentration").stop(ctx, require("rules.state").get(ctx, "caster"), "test")
+    require("rules.summons").sweep(H.ctx())
+    t.ok(H.view(double).conditions.dead, "gone with Concentration")
+end)
+
+H.test("Mislead: a Magic action moves the illusory double up to twice the caster's Speed", function()
+    if K.pending(false, "Mislead: a move-only token command (the double has no attack) is not in the core (requests-level5.md R17)") then return end
 end)
 
 H.test("Summon Dragon: the Draconic Spirit's Rend and Breath Weapon at the spell's level", function()

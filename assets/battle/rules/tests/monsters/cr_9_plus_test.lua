@@ -217,8 +217,7 @@ end)
 --   W3 Pursuit (nalfeshnee): a Reaction teleport within 10 ft of the mover.
 --   W4 swallow and fling (requires_grappled, swallows): a grappled target and the swallow state.
 --   W5 move and teleport on a legendary action or a Reaction (Cloaked Flight, Deathly Teleport, Teleport).
---   W6 Whirlwind of Sand's teleport and Blinded creatures; the rider kinds the core does not model
---      (no_reactions, speed_halved, d20_penalty, ...) emit rider_not_modelled and are not tested.
+--   W6 Whirlwind of Sand's teleport and Blinded creatures (its AC and Reaction are tested).
 --   W7 traits with a hook not in the core: Death Throes, Heat Aura, Divine Awareness, the Restoration traits,
 --      Reflective Carapace, Fear Aura, Misty Escape, Wishes, Inscrutable, Tunneler, Siege Monster.
 
@@ -262,7 +261,7 @@ local NOT_CAST = {
     heroes_feast = true, locate_object = true, plane_shift = true, project_image = true, raise_dead = true,
     resurrection = true, sending = true, telekinesis = true, teleport = true, tongues = true, water_breathing = true,
     chain_lightning = true, creation = true, remove_curse = true, true_seeing = true, wall_of_fire = true,
-    wind_walk = true,
+    wind_walk = true, greater_restoration = true,
 }
 
 -- Spellcasting (p. 254): every at-will spell with data is a free cast; an X/Day spell is offered while its pool
@@ -342,19 +341,56 @@ end)
 H.test("PENDING W2 lich, archmage: Protective Magic casts Counterspell or Shield for the monster", function() end)
 H.test("PENDING W3 nalfeshnee: Pursuit teleports it within 10 ft of a creature ending its move", function() end)
 
--- Condition riders (p. 254): a hit (or a failed save) applies each Condition rider whose size limit the hero meets.
-local function condition_riders(riders)
+-- Status riders (p. 254): a hit or a failed save applies each Condition rider and each status rider the core models
+-- (rules/attack.lua STATUS_RIDERS, and exhaustion), where the hero meets its size limit.
+local STATUS_KINDS = { no_reactions = true, speed_halved = true, speed_zero = true, speed_reduced = true,
+    one_action_or_bonus_action = true, one_action_or_move = true, no_bonus_action_or_reaction = true,
+    ac_penalty = true, concentration_disadvantage = true, strength_tests_disadvantage = true,
+    damage_reduction = true, d20_penalty = true, disadvantage_next_attack = true, grant_advantage = true,
+    exhaustion = true }
+
+local function status_riders(riders)
     local out = {}
     for _, rider in ipairs(riders or {}) do
         local fits = rider.max_size == nil or (util.SIZE_RANK[rider.max_size] or 2) >= 2
-        if rider.kind == "condition" and fits then out[#out + 1] = rider end
+        if (rider.kind == "condition" or STATUS_KINDS[rider.kind]) and fits then out[#out + 1] = rider end
     end
     return out
 end
 
+-- The status a rider applies is named by its condition, or by its kind (status riders).
+local function status_name(rider)
+    return rider.condition or rider.kind
+end
+
+-- The instance fields a status rider sets (rules/attack.lua STATUS_RIDERS), checked on the hero's instance.
+local function status_fields(rider)
+    local kind = rider.kind
+    if kind == "speed_reduced" then return { speed_penalty = rider.feet } end
+    if kind == "ac_penalty" then return { ac_penalty = rider.amount } end
+    if kind == "d20_penalty" then return { d20_penalty = rider.dice } end
+    if kind == "damage_reduction" then return { damage_penalty = rider.dice } end
+    if kind == "strength_tests_disadvantage" then return { disadvantage_ability = "str" } end
+    if kind == "disadvantage_next_attack" then return { attacks_made = "disadvantage", once = true } end
+    if kind == "concentration_disadvantage" then return { concentration_disadvantage = true } end
+    if kind == "speed_halved" then return { speed_halved = true } end
+    if kind == "speed_zero" then return { speed_zero = true } end
+    return {}
+end
+
+-- The hero holds the rider's status, with the fields it sets.
+local function check_status(rider)
+    local name = status_name(rider)
+    local entry = H.view("hero").conditions[name]
+    t.ok(entry ~= nil, name)
+    if entry == nil then return end
+    local instance = entry.instances[#entry.instances]
+    for field, value in pairs(status_fields(rider)) do t.eq(instance[field], value, name .. "." .. field) end
+end
+
 for _, id in ipairs(ids()) do
     for _, attack in ipairs(monsters()[id].attacks or {}) do
-        local riders = condition_riders(attack.riders)
+        local riders = status_riders(attack.riders)
         if #riders > 0 then
             H.test(id .. ": " .. attack.id .. " applies its Condition rider to the hero", function()
                 local width = util.SIZE_SQUARES[monsters()[id].size] or 1
@@ -365,9 +401,7 @@ for _, id in ipairs(ids()) do
                 local ok, events = rules.apply("m", { kind = "attack", attack = attack.id, target = "hero",
                     mode = mode })
                 t.ok(ok, tostring(events))
-                for _, rider in ipairs(riders) do
-                    t.ok(H.view("hero").conditions[rider.condition] ~= nil, rider.condition)
-                end
+                for _, rider in ipairs(riders) do check_status(rider) end
             end)
         end
     end
@@ -376,7 +410,7 @@ end
 -- Stat-block actions with a Condition rider (a saving throw action, p. 254): a failed save applies it.
 for _, id in ipairs(ids()) do
     for _, action in ipairs(monsters()[id].actions or {}) do
-        local riders = condition_riders(action.riders)
+        local riders = status_riders(action.riders)
         if action.save and #riders > 0 and (action.requires_grappled or action.swallows) then
             H.test("PENDING W4 " .. id .. ": " .. action.id .. " needs a grappled target", function() end)
         elseif action.save and #riders > 0 then
@@ -391,9 +425,7 @@ for _, id in ipairs(ids()) do
                 t.ok(option ~= nil, "the action is offered")
                 local ok, events = rules.apply("m", option)
                 t.ok(ok, tostring(events))
-                for _, rider in ipairs(riders) do
-                    t.ok(H.view("hero").conditions[rider.condition] ~= nil, rider.condition)
-                end
+                for _, rider in ipairs(riders) do check_status(rider) end
             end)
         end
     end
@@ -402,7 +434,7 @@ end
 -- Legendary Actions with a Condition rider (p. 255): the chosen legendary action applies it on a failed save.
 for _, id in ipairs(ids_where("legendary")) do
     for _, entry in ipairs(monsters()[id].legendary.actions or {}) do
-        local riders = condition_riders(entry.riders)
+        local riders = status_riders(entry.riders)
         if #riders > 0 then
             if entry.requires_grappled or entry.swallows then
                 H.test("PENDING W4 " .. id .. ": legendary " .. entry.id .. " needs a grappled target", function() end)
@@ -426,9 +458,150 @@ for _, id in ipairs(ids_where("legendary")) do
                     -- Its turn starts right after the answer, so the rider may already be over: read the event.
                     local added = {}
                     for _, event in ipairs(H.named(events, "condition_added")) do added[event.condition] = true end
-                    for _, rider in ipairs(riders) do t.ok(added[rider.condition], rider.condition) end
+                    for _, rider in ipairs(riders) do t.ok(added[status_name(rider)], status_name(rider)) end
                 end)
             end
         end
     end
 end
+
+-- Wave 3: the status riders live (above), and the rider timing, push, second failure, exhaustion and excludes
+-- of the stat blocks. Each test rolls its save with MK.lows and reads the hero's statuses.
+local function take(action_id)
+    local option = nil
+    for _, candidate in ipairs(kinds(require("rules.actions").legal(H.ctx(), H.view("m")), "monster_action")) do
+        option = option or (candidate.action == action_id and candidate or nil)
+    end
+    if option == nil then return false, "not offered" end
+    return rules.apply("m", option)
+end
+
+-- A Legendary Action taken after the hero's turn (its window), with every d20 at `d20`.
+local function take_legendary(legendary_id, d20)
+    H.activate("hero")
+    H.constant(10)
+    t.eq(rules.end_turn("hero"), true)
+    local option = nil
+    for _, candidate in ipairs(kinds(rules.legal_actions("m"), "legendary")) do
+        option = option or (candidate.legendary == legendary_id and candidate or nil)
+    end
+    if option == nil then return false, "not offered" end
+    MK.lows(d20)
+    return rules.apply("m", option)
+end
+
+local function present(name)
+    return H.view("hero").conditions[name] ~= nil
+end
+
+H.test("adult_copper_dragon: Slowing Breath, saved against, applies none of its three statuses", function()
+    fight_at("adult_copper_dragon")
+    MK.lows(20)
+    local ok, events = take("slowing_breath")
+    t.ok(ok, tostring(events))
+    t.ok(not present("no_reactions") and not present("speed_halved") and not present("one_action_or_bonus_action"))
+end)
+
+H.test("adult_copper_dragon: Slowing Breath's statuses last until the end of the hero's next turn", function()
+    fight_at("adult_copper_dragon")
+    MK.lows(1)
+    local ok, events = take("slowing_breath")
+    t.ok(ok, tostring(events))
+    t.ok(present("no_reactions") and present("speed_halved") and present("one_action_or_bonus_action"))
+    rules.end_turn("m")
+    H.activate("hero")
+    t.ok(present("speed_halved"), "still in force during the hero's turn")
+    rules.end_turn("hero")
+    t.ok(not present("no_reactions") and not present("speed_halved") and not present("one_action_or_bonus_action"))
+end)
+
+H.test("adult_silver_dragon: Paralyzing Breath, a second failure at the hero's next turn's end, paralyzes it", function()
+    fight_at("adult_silver_dragon")
+    MK.lows(1)
+    local start = H.view("m").res.turn_count or 0
+    local ok, events = take("paralyzing_breath")
+    t.ok(ok, tostring(events))
+    t.ok(present("incapacitated"))
+    t.ok(not present("paralyzed"), "the second save comes at the end of the hero's next turn")
+    rules.end_turn("m")
+    H.activate("hero")
+    rules.end_turn("hero")
+    t.ok(present("paralyzed"), "a second failure paralyzes it")
+    t.eq(H.view("hero").conditions.paralyzed.instances[1].ends.turn, start + 10, "auto success one minute on")
+end)
+
+H.test("young_gold_dragon: Weakening Breath, a failed save applies both statuses until the repeat save succeeds", function()
+    fight_at("young_gold_dragon")
+    MK.lows(1)
+    local start = H.view("m").res.turn_count or 0
+    local ok, events = take("weakening_breath")
+    t.ok(ok, tostring(events))
+    t.ok(present("strength_tests_disadvantage") and present("damage_reduction"))
+    t.eq(H.view("hero").conditions.damage_reduction.instances[1].ends.turn, start + 10, "one minute on")
+    rules.end_turn("m")
+    H.activate("hero")
+    MK.lows(1)
+    rules.end_turn("hero")
+    t.ok(present("damage_reduction"), "a failed repeat save keeps it")
+    MK.lows(20)
+    H.activate("hero")
+    rules.end_turn("hero")
+    t.ok(not present("strength_tests_disadvantage") and not present("damage_reduction"), "a successful repeat save ends it")
+end)
+
+H.test("adult_bronze_dragon: Repulsion Breath pushes a creature that fails its save 60 feet, and knocks it Prone", function()
+    MK.fight("adult_bronze_dragon", { hero_at = { 14, 9 } })
+    H.place("m", 16, 9)
+    MK.lows(1)
+    local ok, events = take("repulsion_breath")
+    t.ok(ok, tostring(events))
+    t.eq(H.view("hero").pos.col, 2, "12 squares (60 feet) straight away from the dragon")
+    t.ok(present("prone"))
+end)
+
+H.test("adult_bronze_dragon: Repulsion Breath, saved against, neither pushes nor knocks Prone", function()
+    MK.fight("adult_bronze_dragon", { hero_at = { 14, 9 } })
+    H.place("m", 16, 9)
+    MK.lows(20)
+    local ok, events = take("repulsion_breath")
+    t.ok(ok, tostring(events))
+    t.eq(H.view("hero").pos.col, 14)
+    t.ok(not present("prone"))
+end)
+
+H.test("sphinx_of_lore: Weight of Years, a failed save gives one level of Exhaustion", function()
+    fight_at("sphinx_of_lore")
+    local ok, events = take_legendary("weight_of_years", 1)
+    t.ok(ok, tostring(events))
+    t.eq(H.view("hero").conditions.exhaustion.level, 1)
+end)
+
+H.test("sphinx_of_lore: Weight of Years, saved against, gives no Exhaustion", function()
+    fight_at("sphinx_of_lore")
+    local ok, events = take_legendary("weight_of_years", 20)
+    t.ok(ok, tostring(events))
+    t.ok(not present("exhaustion"))
+end)
+
+H.test("lich: Disrupt Life skips an Undead creature (excludes = undead)", function()
+    fight_at("lich")
+    local view = H.view("hero")
+    view.stats.creature_type = "undead"
+    state.put(view, "stats")
+    local ok, events = take_legendary("disrupt_life", 1)
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "damage"), 0)
+end)
+
+H.test("lich: Disrupt Life hurts a living creature in its Emanation", function()
+    fight_at("lich")
+    local ok, events = take_legendary("disrupt_life", 1)
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "damage"), 1)
+end)
+
+-- Still PENDING (requests-cr_9_plus.md W8 and W4 to W5, W2, W3): the riders and action fields the core has no
+-- code for yet.
+H.test("PENDING W8 mummy_lord: Rotting Fist's curse (hit point maximum loss per day, no rest benefit)", function() end)
+H.test("PENDING W8 rakshasa: Cursed Touch's curse (no rest benefit, Hit Point maximum loss)", function() end)
+H.test("PENDING W8 horned_devil: Infernal Tail's infernal wound (necrotic damage, stanch check)", function() end)

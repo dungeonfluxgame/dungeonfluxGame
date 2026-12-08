@@ -7,15 +7,15 @@
 --     Paladins' auras reach it, the one giving the larger bonus applies (a tie goes to the lower id).
 --   * Sacred Weapon: the imbue lasts until it is replaced; its 10-minute clock and its end when the
 --     weapon is put down are not modelled. Its Radiant option changes the weapon's first damage part.
---   * Abjure Foes: the action names its targets (enemies within 60 ft). Frightened lasts until the end
---     of the Paladin's next turn, an approximation of 1 minute that does not end on damage.
+--   * Abjure Foes: the action names its targets (enemies within 60 ft). Frightened ends on damage and
+--     lasts until the end of the Paladin's next turn, an approximation of 1 minute. On its turn the
+--     target does one of move, action or Bonus Action (a one_thing status).
 --   * Lay On Hands is a bonus action, reaches 5 ft and draws on the pool (5 x level, Long Rest).
 --
 -- Pending, needing core hooks or spells (requests in artifacts/tmp/battle-splat/requests-paladin.md):
--- Aura of Courage and Aura of Devotion (condition immunity from an aura), Smite of Protection (half
--- cover after Divine Smite), Paladin's Smite's free Divine Smite cast, Faithful Steed's free Find
--- Steed, Holy Nimbus's Radiant Damage at the start of an enemy's turn, Sunlight, and the spell-slot
--- restore; Abjure Foes' Frightened movement limit and its end on damage.
+-- Smite of Protection (half cover after Divine Smite), Paladin's Smite's free Divine Smite cast,
+-- Faithful Steed's free Find Steed, Holy Nimbus's Radiant Damage at the start of an enemy's turn, and
+-- Sunlight.
 
 local features = require("rules.features")
 local state = require("rules.state")
@@ -247,8 +247,8 @@ features.define("abjure_foes", {
         for _, view in ipairs(views) do
             local result = saves.roll(rules_ctx, view, "wis", dc, { reason = "abjure_foes", source = me.id })
             if not result.success then
-                conditions.add(rules_ctx, view, "frightened", { source = me.id,
-                    ends = conditions.next_turn(me, "turn_end") })
+                conditions.add(rules_ctx, view, "frightened", { source = me.id, one_thing = true,
+                    ends_on_damage = true, ends = conditions.next_turn(me, "turn_end") })
             end
             state.emit(rules_ctx, "abjure_foes", { who = me.id, target = view.id, dc = dc, total = result.total,
                 success = result.success })
@@ -270,14 +270,45 @@ features.define("radiant_strikes", {
 
 features.define("restoring_touch", { name = "Restoring Touch", page = 55 })
 
--- Oath of Devotion (p. 56): Oath Spells are always prepared (sheet). Aura of Devotion's Charmed
--- immunity and Smite of Protection's half cover need core hooks (pending, see the header).
+-- Aura of Courage (p. 55) and Aura of Devotion (p. 56): the Paladin and its allies in its Aura of
+-- Protection are immune to Frightened (Courage) or Charmed (Devotion). The immunity refuses a new
+-- instance (the core's condition_immunity hook); a creature already in that condition when it enters
+-- keeps it (not modelled).
+local function immunity_aura(condition)
+    return function(me)
+        if conditions.incapacitated(me) or not features.has(me, "aura_of_protection") then return nil end
+        return {
+            range = scaled_range(me.stats), affects = "allies",
+            condition_immunity = function(ctx)
+                if ctx.condition == condition then ctx.immune = true end
+            end,
+        }
+    end
+end
+
+features.define("aura_of_courage", { name = "Aura of Courage", page = 55, aura = immunity_aura("frightened") })
+
+-- Oath of Devotion (p. 56): Oath Spells are always prepared (sheet). Smite of Protection's half cover
+-- needs a cover hook (pending, see the header).
 features.define("oath_of_devotion_spells", { name = "Oath of Devotion Spells", page = 56 })
-features.define("aura_of_devotion", { name = "Aura of Devotion", page = 56 })
+features.define("aura_of_devotion", { name = "Aura of Devotion", page = 56, aura = immunity_aura("charmed") })
 features.define("smite_of_protection", { name = "Smite of Protection", page = 57 })
 
--- Holy Nimbus (p. 57): a bonus action, once per Long Rest. Holy Ward: Advantage on saves forced by a
+-- Holy Nimbus (p. 57): a bonus action, once per Long Rest; its use comes back when the Paladin expends
+-- a level 5 spell slot (no action; `option = "restore"`). Holy Ward: Advantage on saves forced by a
 -- Fiend or an Undead, while the imbue lasts. The Radiant Damage and Sunlight parts are pending.
+local function restore_nimbus(me, rules_ctx)
+    local record = me.res.uses and me.res.uses.holy_nimbus
+    if not record or record.left >= record.max then return false, "no_expended_use" end
+    local level = paladin.holy_nimbus_restore_level
+    if ((me.res.slots or {})[level] or 0) <= 0 then return false, "no_slot" end
+    require("rules.spells").spend_slot(me, level, true)
+    record.left = record.left + 1
+    state.put(me, "res")
+    state.emit(rules_ctx, "holy_nimbus_restored", { who = me.id, slot = level })
+    return true
+end
+
 features.define("holy_nimbus", {
     name = "Holy Nimbus", page = 57,
     uses = function() return { max = 1, recharge = "long" } end,
@@ -286,8 +317,12 @@ features.define("holy_nimbus", {
             and not conditions.has(view, "holy_nimbus") then
             list[#list + 1] = { kind = "feature", feature = "holy_nimbus", bonus_action = true, uses = 1 }
         end
+        if features.left(view, "holy_nimbus") <= 0 and ((view.res.slots or {})[paladin.holy_nimbus_restore_level] or 0) > 0 then
+            list[#list + 1] = { kind = "feature", feature = "holy_nimbus", option = "restore", uses = 0 }
+        end
     end,
-    apply = function(me, _, _, rules_ctx)
+    apply = function(me, action, _, rules_ctx)
+        if action.option == "restore" then return restore_nimbus(me, rules_ctx) end
         if (me.res.bonus_action or 0) <= 0 then return false, "no_bonus_action" end
         if features.left(me, "holy_nimbus") <= 0 then return false, "no_uses" end
         me.res.bonus_action = me.res.bonus_action - 1

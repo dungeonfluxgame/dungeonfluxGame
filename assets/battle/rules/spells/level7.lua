@@ -1,7 +1,7 @@
 -- Level 7 effects that data alone cannot express (data: data/spells/level7.lua). Spell defs follow
 -- rules/spells/all.lua; statuses are features keyed by the status name (rules/features/HOOKS.md).
--- Live: Finger of Death (with its Zombie), Conjure Celestial (Searing Light), Divine Word, Fire Storm
--- and Delayed Blast Fireball. The other fight spells wait on the hooks in
+-- Live: Finger of Death (with its Zombie), Conjure Celestial (Searing Light), Divine Word, Fire Storm,
+-- Delayed Blast Fireball and Arcane Sword (a spell token, data `token`). The other fight spells wait on the hooks in
 -- artifacts/tmp/battle-splat/requests-level7.md (L7-1 ... L7-14).
 
 local features = require("rules.features")
@@ -11,6 +11,8 @@ local damage = require("rules.damage")
 
 local RISE = "finger_zombie"
 local DAY_ROUNDS = 14400
+-- Arcane Sword (p. 110): the melee spell attack reaches 5 feet of the sword.
+local SWORD_REACH_FT = 5
 
 -- Divine Word (p. 125): each creature of the caster's choice in range that it can see makes a
 -- Charisma save; on a failure, a creature with 50 Hit Points or fewer suffers the effect for its
@@ -116,6 +118,43 @@ M.divine_word = {
                 end
             end
         end
+    end,
+}
+
+-- Arcane Sword (p. 110): the sword hovers on `point` (in range, an open square) and, when it appears,
+-- makes one melee spell attack against a target within 5 feet of it (4d12 + modifier Force on a hit).
+-- It is a spell token (data `token`): the later turns' Bonus Action moves it (command_token in
+-- rules/spells.lua). It ends with Concentration. Disclosed: the 2024 "later turns" rule (no command on
+-- the turn it was made) is the core's to refuse (requests-level7.md).
+M.arcane_sword = {
+    plan = function(ctx, caster, spell, _, action)
+        local area = require("rules.area")
+        local grid = require("rules.grid")
+        local spells = require("rules.spells")
+        local summons = require("rules.summons")
+        local point = action.point
+        if type(point) ~= "table" or math.type(point.col) ~= "integer" or math.type(point.row) ~= "integer" then
+            return nil, "no_point"
+        end
+        local ok, reason = area.point_in_range(ctx, caster, point, spells.reach_of(spell, caster, ctx))
+        if not ok then return nil, reason end
+        -- The sword is placed on the point itself, so a taken point refuses the cast.
+        local col, row = summons.free_square(ctx, point.col, point.row, 1, {})
+        if col ~= point.col or row ~= point.row then return nil, "occupied" end
+        local target = action.target and state.get(ctx, action.target)
+        local valid, why = spells.valid_target(ctx, caster, spell, target)
+        if not valid then return nil, why end
+        local apart = grid.distance_between(point.col, point.row, 1, target.pos.col, target.pos.row,
+            grid.width(target.info.size))
+        if apart > SWORD_REACH_FT then return nil, "out_of_reach" end
+        return { kind = "custom", targets = { target }, point = { col = point.col, row = point.row } }
+    end,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local summons = require("rules.summons")
+        local spells = require("rules.spells")
+        summons.create(ctx, caster, { kind = "arcane_sword", count = 1, at = plan.point, spell = spell.id,
+            slot = slot, concentration = true })
+        spells.spell_attack(ctx, caster, plan.targets[1], spell.id, spell, slot, plan.point)
     end,
 }
 

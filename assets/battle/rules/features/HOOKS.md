@@ -501,6 +501,18 @@ which also leaves out a `banished` creature).
 false (a build's `armor`, E's data; a stat block's `gear.armor`). Rage, Unarmored Defense and
 Unarmored Movement read it.
 
+**Dragging and swimming** (`rules/movement.lua`): a move `{ kind = "move", path, drag = { ids } }`
+drags creatures the mover Grapples (refused with `not_grappled_by_you` otherwise); `legal_actions`
+offers each reachable path again with `drag` when it is affordable. Each step costs double unless
+every dragged creature is Tiny or two or more sizes smaller (`movement.drag_costs`); `Stats.drag_free
+= true` (Fast Wrestler's build) waives it for creatures the mover's size or smaller. A dragged
+creature moves by the mover's step (else into the square it left, staying within 5 ft; events
+`dragged`, `drag_stopped`); it provokes no Opportunity Attack, and leaving its own reach provokes
+none from it. The `move` event lists `dragged`. Water (`grid.water(ctx, col, row)`: the host's
+`host.grid.water(col, row) -> bool` when it exists, else the encounter's `water = { { col, row } }`)
+costs 5 extra feet per square (10 in Difficult Terrain) unless the mover has `Stats.swim` or flies
+(`movement.swim_cost`).
+
 **Legendary Actions** (`rules/legendary.lua`): stat block `legendary = { uses, uses_in_lair,
 actions = { { id, name, cost, attack = <attack id> | uses_action = <action id> | own save fields } }
 }`. Uses are `Resources.uses.legendary_actions` (recharge `"turn"`: full at the start of its turn;
@@ -701,3 +713,4 @@ right after the current one (Time Stop; the spell rolls 1d4 + 1 and ends itself 
 - Spell tokens: a monster entry with `token = {}` (no HP, `info.token`) is not targetable (`not_targetable`), occupies no turn, and is commanded with `{ kind = "cast", spell, token_command = true, target }`; the spell data says `token = { cost = "bonus_action", move = 20 }`; it makes the spell's own attack from the square it moves to.
 - Counterspell is an offer: `spell_cast` events (`{ caster, spell, level, components, point }`) go through `reactions.interrupt` from `spells.cast` (plain casts only); the offer is `{ reactor, kind = "reaction", spell = "counterspell", level, target, against }`. A failed save sets `Resources.countered`; the resumed cast then fails, spends the action and no slot.
 - Token variants: the monster entry's `token = { targetable = true, ac, hp = n | "caster_max" }` makes an object that can be attacked and destroyed (Arcane Hand) but takes no turn; the spell's `token.move` is feet, `{ speed_multiple = n }` times the caster's Speed, or absent (the token attacks from where it stands).
+- A token spell with `token = { cost = "none" }` is never commanded (Conjure Elemental's spirit stays where it appears and acts only through its own trigger): a `token_command` cast is refused with `token_not_commanded` and charges nothing.

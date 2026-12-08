@@ -152,6 +152,23 @@ function M.difficult(ctx, col, row)
     return cached
 end
 
+-- Water to swim in (SRD p. 189 "Swimming"): the level's, when the host reports it
+-- (host.grid.water(col, row) -> bool), else the encounter's `water = { { col, row } }` squares.
+function M.water(ctx, col, row)
+    local k = key(col, row)
+    local cached = ctx.grid.water[k]
+    if cached == nil then
+        if host.grid.water then
+            cached = host.grid.water(col, row) and true or false
+        else
+            local water = require("rules.state").rules_resource().water
+            cached = water ~= nil and water[tostring(k)] == true
+        end
+        ctx.grid.water[k] = cached
+    end
+    return cached
+end
+
 -- One square step: adjacent, the target open, and a diagonal never crosses a blocked corner (p. 13).
 function M.step_clear(ctx, from_col, from_row, to_col, to_row)
     if math.max(math.abs(from_col - to_col), math.abs(from_row - to_row)) ~= 1 then return false end

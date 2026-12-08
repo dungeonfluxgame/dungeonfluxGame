@@ -42,10 +42,12 @@ end
 
 -- Reactors whose reach the mover leaves by stepping to `square`. The reach is that of the melee
 -- attack the reactor would use (a weapon with Reach, the Troll's Rend, the Hill Giant's Tree Club).
-function M.opportunity_offers(ctx, mover, square)
+-- `dragged` lists the ids the mover drags along: they move with it, so it doesn't leave their reach.
+function M.opportunity_offers(ctx, mover, square, dragged)
     local offers = {}
+    local along = util.set(dragged)
     for _, reactor in ipairs(order_of(ctx)) do
-        if reactor.info.side ~= mover.info.side and can_react(reactor) and can_opportunity(reactor) and provokes(mover)
+        if not along[reactor.id] and reactor.info.side ~= mover.info.side and can_react(reactor) and can_opportunity(reactor) and provokes(mover)
             and sight.can_see(ctx, reactor, mover) then
             local now = grid.distance(reactor, mover)
             local after = grid.distance_between(square.col, square.row, grid.width(mover.info.size),

@@ -1,8 +1,9 @@
 -- Level 4 effect code that data alone cannot express (data: data/spells/level4.lua). Statuses are
 -- features keyed by the status name (requests-F.md R2); spell defs follow rules/spells/all.lua.
 -- Waiting on the core (requests in artifacts/tmp/battle-splat/requests-level4.md): Aura of Life (an aura
--- carried by a status), Control Water (its effects on each Magic action), Faithful Hound and Giant Insect
--- (summoned creatures whose stat blocks are not in data yet). Until then those three are refused.
+-- carried by a status), Control Water (its effects on each Magic action) and Giant Insect (its stat block
+-- is in data, its summon effect is not yet). Until then those are refused. Faithful Hound is live except
+-- its Magic-action move (requests-level4 R6).
 
 local features = require("rules.features")
 local state = require("rules.state")
@@ -170,9 +171,89 @@ M.polymorph = {
     end,
 }
 
--- Control Water (p. 119), Faithful Hound (p. 129) and Giant Insect (p. 135) wait on the core (requests-level4
--- R5, R6). Until their effects land, a cast in range is refused with nothing spent, rather than resolving as
--- the data's partial effect. Range is checked first, as the spell's own reach.
+-- Faithful Hound (p. 129): a phantom watchdog, the token `phantom_hound` (data/monsters/summons.lua), on an
+-- unoccupied square within 30 ft. The caster holds the status `faithful_hound` (one instance per hound) so
+-- that its turn-start hook runs: at the start of each of the caster's turns the hound bites one enemy within
+-- 5 ft, a Dexterity save or 4d8 Force on a failure. Disclosed: the enemy is the first in battle order (no
+-- choice is asked at turn start); the square the caster can see is not checked; the Magic-action move of the
+-- hound waits on the core (requests-level4 R6: a token command makes a spell attack, not a move).
+-- The hound is dismissed when it is more than 300 ft from the caster (the SRD's "more than 300 feet apart").
+local HOUND = "faithful_hound"
+local HOUND_BITE_FT = 5
+local HOUND_LEASH_FT = 300
+
+-- The hound's bite: the first living enemy within 5 ft (battle order) makes a Dexterity save; a failure
+-- takes 4d8 Force. The spell's own data gives the damage; no upcast.
+local function hound_bite(ctx, caster, hound)
+    local spells = require("rules.spells")
+    local grid = require("rules.grid")
+    local spell = require("data.spells").faithful_hound
+    for _, view in ipairs(state.all(ctx)) do
+        if view.info.side ~= caster.info.side and not view.conditions.dead and not view.info.token
+            and grid.distance_between(hound.pos.col, hound.pos.row, 1, view.pos.col, view.pos.row,
+                grid.width(view.info.size)) <= HOUND_BITE_FT then
+            local result = spells.spell_save(ctx, caster, view, HOUND, "dex", {})
+            if not result.success then
+                spells.deal(ctx, caster, view, HOUND, spells.damage_parts(caster, spell, spell.level),
+                    { slot = spell.level })
+            end
+            return
+        end
+    end
+end
+
+features.define(HOUND, {
+    name = "Faithful Hound", page = 129,
+    turn_start = function(me, entry, rules_ctx)
+        local summons = require("rules.summons")
+        local grid = require("rules.grid")
+        for _, instance in ipairs({ table.unpack(entry.instances) }) do
+            local hound = state.get(rules_ctx, instance.hound)
+            local gone = hound.conditions.dead or not hound.conditions[summons.STATUS]
+            if not gone and grid.distance(me, hound) > HOUND_LEASH_FT then
+                summons.dismiss(rules_ctx, hound, "too_far")
+                gone = true
+            end
+            if gone then
+                conditions.remove(rules_ctx, me, HOUND, "hound_gone", function(i) return i.hound == instance.hound end)
+            else
+                hound_bite(rules_ctx, me, hound)
+            end
+        end
+    end,
+})
+
+M.faithful_hound = {
+    target = "point",
+    plan = function(ctx, caster, spell, _, action)
+        local spells = require("rules.spells")
+        local grid = require("rules.grid")
+        if not action.point then return nil, "no_point" end
+        local point = action.point
+        if grid.distance_between(caster.pos.col, caster.pos.row, grid.width(caster.info.size),
+            point.col, point.row, 1) > spells.reach_of(spell, caster, ctx) then
+            return nil, "out_of_range"
+        end
+        local occupants = grid.occupants(caster, state.all(ctx))
+        if not grid.space_open(ctx, point.col, point.row, 1) or grid.occupied(point.col, point.row, 1, occupants) then
+            return nil, "occupied"
+        end
+        return { kind = "custom", targets = {}, point = { col = point.col, row = point.row } }
+    end,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local summons = require("rules.summons")
+        local spells = require("rules.spells")
+        local rounds = spells.rounds_of(ctx, spell)
+        local made = summons.create(ctx, caster, { kind = "phantom_hound", count = 1, at = plan.point,
+            spell = spell.id, slot = slot, rounds = rounds })
+        conditions.add(ctx, caster, HOUND, { source = caster.id, spell = spell.id, hound = made[1],
+            ends = spells.duration_ends(caster, rounds) })
+    end,
+}
+
+-- Control Water (p. 119) and Giant Insect (p. 135) wait on the core (requests-level4 R5, R6). Until their
+-- effects land, a cast in range is refused with nothing spent, rather than resolving as the data's partial
+-- effect. Range is checked first, as the spell's own reach.
 local function waiting_on_core(ctx, caster, spell, _, action)
     local spells = require("rules.spells")
     local grid = require("rules.grid")
@@ -187,7 +268,6 @@ local function never_resolves(id)
     return function() error(id .. " has no effect code yet: its plan refuses every cast") end
 end
 M.control_water = { target = "point", plan = waiting_on_core, resolve = never_resolves("control_water") }
-M.faithful_hound = { target = "point", plan = waiting_on_core, resolve = never_resolves("faithful_hound") }
 M.giant_insect = { target = "point", plan = waiting_on_core, resolve = never_resolves("giant_insect") }
 
 return M

@@ -304,6 +304,133 @@ end)
 H.test("Gorgon and Medusa: Petrifying breath and gaze are Restrained, repeating the save each turn", function()
     t.eq(BAND.gorgon.actions[1].riders[1].ends, "repeat_save")
     t.eq(BAND.medusa.actions[1].riders[1].ends, "repeat_save")
+    t.eq(BAND.gorgon.actions[1].second_failure.condition, "petrified")
+    t.eq(BAND.medusa.actions[1].second_failure.condition, "petrified")
+end)
+
+-- Breaths, pushes, pulls, attaches and Speed riders (rules/monster_actions.lua, rules/attack.lua). Each
+-- breath is resolved toward the hero with no economy check; the hero is unhurt so damage can't end a test.
+local monster_actions = require("rules.monster_actions")
+local turn = require("rules.turn")
+
+local function breathe(id, aim)
+    local view = H.view("m")
+    return monster_actions.resolve(H.ctx(), view, monster_actions.entry_of(view, id), aim, function() end)
+end
+
+local function fight_at(kind, hero_col)
+    H.start({ heroes = { { id = "hero", col = hero_col, row = 5 } }, monsters = { { id = "m", kind = kind, col = 5,
+        row = 5 } } })
+    H.activate("m")
+    H.patch("hero", "health", { hp = 500, max = 500 })
+end
+
+H.test("Young Brass Dragon: Sleep Breath, a failed save is Incapacitated; the failed repeat save is Unconscious 1 minute",
+    function()
+    fight_at("young_brass_dragon", 7)
+    H.constant(1)
+    t.eq(breathe("sleep_breath", { toward = { col = 7, row = 5 } }), true)
+    t.ok(H.view("hero").conditions.incapacitated ~= nil, "Incapacitated after the failed save")
+    H.activate("hero")
+    turn.finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.incapacitated, nil, "the repeat save turns it into the failure")
+    local asleep = H.view("hero").conditions.unconscious.instances[1]
+    t.eq(asleep.ends, { at = "turn_start", of = "m", turn = H.view("m").res.turn_count + 10 }, "for 1 minute")
+    t.eq(asleep.ends_on_damage, true, "damage wakes it")
+end)
+
+H.test("Young Brass Dragon: Sleep Breath, a successful save leaves the target awake", function()
+    fight_at("young_brass_dragon", 7)
+    H.constant(20)
+    t.eq(breathe("sleep_breath", { toward = { col = 7, row = 5 } }), true)
+    t.eq(H.view("hero").conditions.incapacitated, nil)
+    t.eq(H.view("hero").conditions.unconscious, nil)
+end)
+
+H.test("Gorgon: Petrifying Breath, a failed save is Restrained; the failed repeat save Petrifies it instead", function()
+    fight_at("gorgon", 7)
+    H.constant(1)
+    t.eq(breathe("petrifying_breath", { toward = { col = 7, row = 5 } }), true)
+    t.ok(H.view("hero").conditions.restrained ~= nil, "Restrained after the failed save")
+    H.activate("hero")
+    turn.finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.restrained, nil, "the Restrained effect turns into the failure")
+    t.ok(H.view("hero").conditions.petrified ~= nil, "Petrified on the second failure")
+end)
+
+H.test("Gorgon: Petrifying Breath, a successful save leaves the target free", function()
+    fight_at("gorgon", 7)
+    H.constant(20)
+    t.eq(breathe("petrifying_breath", { toward = { col = 7, row = 5 } }), true)
+    t.eq(H.view("hero").conditions.restrained, nil)
+    t.eq(H.view("hero").conditions.petrified, nil)
+end)
+
+H.test("Young Copper Dragon: Slowing Breath, a failed save gives no Reactions, halved Speed and one action or Bonus Action",
+    function()
+    fight_at("young_copper_dragon", 7)
+    H.constant(1)
+    t.eq(breathe("slowing_breath", { toward = { col = 7, row = 5 } }), true)
+    local hero = H.view("hero")
+    t.ok(hero.conditions.no_reactions ~= nil, "no Reactions")
+    t.ok(hero.conditions.speed_halved ~= nil, "Speed halved")
+    t.ok(hero.conditions.one_action_or_bonus_action ~= nil, "one action or Bonus Action")
+    H.activate("hero")
+    turn.finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.no_reactions, nil, "ends at the end of its next turn")
+    t.eq(H.view("hero").conditions.speed_halved, nil)
+    t.eq(H.view("hero").conditions.one_action_or_bonus_action, nil)
+end)
+
+H.test("Young Copper Dragon: Slowing Breath, a successful save applies none of it", function()
+    fight_at("young_copper_dragon", 7)
+    H.constant(20)
+    t.eq(breathe("slowing_breath", { toward = { col = 7, row = 5 } }), true)
+    t.eq(H.view("hero").conditions.speed_halved, nil)
+    t.eq(H.view("hero").conditions.no_reactions, nil)
+end)
+
+H.test("Young Bronze Dragon: Repulsion Breath, a failed save pushes the target away (40 ft) and Prones it", function()
+    fight_at("young_bronze_dragon", 7)
+    H.constant(1)
+    t.eq(breathe("repulsion_breath", { toward = { col = 7, row = 5 } }), true)
+    t.ok(H.view("hero").pos.col > 7, "pushed away from the dragon")
+    t.ok(H.view("hero").conditions.prone ~= nil, "Prone")
+end)
+
+H.test("Frost Giant: a Great Bow hit cuts the target's Speed by 10 feet until the end of its next turn", function()
+    H.start({ heroes = { { id = "hero", col = 8, row = 5 } }, monsters = { { id = "m", kind = "frost_giant", col = 5,
+        row = 5 } } })
+    H.activate("m")
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.constant(20)
+    t.eq(rules.apply("m", { kind = "attack", attack = "great_bow", target = "hero" }), true)
+    t.eq(H.view("hero").conditions.speed_reduced.instances[1].speed_penalty, 10)
+    H.activate("hero")
+    turn.finish(H.ctx(), "hero")
+    t.eq(H.view("hero").conditions.speed_reduced, nil, "ends at the end of its next turn")
+end)
+
+H.test("Shambling Mound: Charged Tendril's hit pulls a Medium target 5 feet toward the mound", function()
+    -- The Large mound covers cols 5-6, so the hero starts at col 8 (in reach) and is pulled to col 7.
+    H.start({ heroes = { { id = "hero", col = 8, row = 5 } }, monsters = { { id = "m", kind = "shambling_mound", col = 5,
+        row = 5 } } })
+    H.activate("m")
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.constant(20)
+    t.eq(rules.apply("m", { kind = "attack", attack = "charged_tendril", target = "hero" }), true)
+    t.eq(H.view("hero").pos, { col = 7, row = 5 }, "one square (5 ft) toward the mound")
+end)
+
+H.test("Cloaker: Attach hits and attaches; the target is Blinded while the cloaker is attached", function()
+    H.start({ heroes = { { id = "hero", col = 6, row = 5 } }, monsters = { { id = "m", kind = "cloaker", col = 5,
+        row = 5 } } })
+    H.activate("m")
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    H.constant(20)
+    t.eq(rules.apply("m", { kind = "attack", attack = "attach", target = "hero" }), true)
+    t.ok(H.view("hero").conditions.blinded ~= nil, "Blinded while attached")
+    t.ok(H.view("m").conditions.attached ~= nil, "the cloaker is attached")
 end)
 
 -- Spellcasting (Stats.spellcasting, rules/spells.lua free casts): an X/Day spell is offered as a free
@@ -377,8 +504,9 @@ H.test("Pirate Captain: Riposte's +3 AC is the Parry trait, live on the stat blo
 end)
 
 -- PENDING: each names the core piece it waits for. The data is checked so the stat block stays right.
-H.test("PENDING (no whirlwind area in the data: single-target only, not runnable): Air Elemental Whirlwind", function()
-    t.eq(BAND.air_elemental.actions[1].recharge, "recharge_4_6")
+H.test("PENDING (no area for one creature in the elemental's own space: Whirlwind not runnable): Air Elemental Whirlwind",
+    function()
+    t.eq(BAND.air_elemental.actions[1].push_feet, 20)
 end)
 
 H.test("PENDING (spell entry, left to spell code): Drider Magic of the Spider Queen",
@@ -412,6 +540,11 @@ end)
 
 H.test("PENDING (buffs in legendary windows not offered): Unicorn Shimmering Shield", function()
     t.eq(BAND.unicorn.legendary.actions[2].temp_hp[1], 3)
+end)
+
+H.test("PENDING (the cloaker's halved damage and the target's shared damage while attached are not modelled): Cloaker Attach",
+    function()
+    t.eq(BAND.cloaker.attacks[1].riders[1].covers, "blinded")
 end)
 
 -- Traits with no effect hook yet: PENDING. The data lists the trait; the effect is not run (see the hand-off).

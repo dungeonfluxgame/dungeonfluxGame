@@ -108,7 +108,13 @@ function M.begin(encounter)
     add(encounter.heroes, "heroes", "hero")
     add(encounter.monsters, "enemies", "monster")
     assert(#ids > 0, "an encounter needs combatants")
-    state.set_rules_resource({ index = index, ids = ids, lighting = lighting })
+    -- Water squares the level data gives the encounter (`water = { { col, row } }`, keyed by the grid key as a string) until the host
+    -- reports them (rules/grid.lua M.water).
+    local water = {}
+    for _, square in ipairs(encounter.water or {}) do
+        water[tostring(require("rules.grid").key(square.col or square[1], square.row or square[2]))] = true
+    end
+    state.set_rules_resource({ index = index, ids = ids, lighting = lighting, water = water })
     local ctx = state.new_ctx()
     local surprised = util.set(encounter.surprised)
     for _, view in ipairs(state.all(ctx)) do

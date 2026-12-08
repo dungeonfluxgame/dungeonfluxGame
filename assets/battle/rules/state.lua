@@ -15,7 +15,7 @@ M.COMPONENTS = COMPONENTS
 local RULES = "battle.rules"
 
 function M.new_ctx()
-    return { events = {}, views = {}, grid = { open = {}, difficult = {}, height = {}, wall = {} }, list = nil }
+    return { events = {}, views = {}, grid = { open = {}, difficult = {}, water = {}, height = {}, wall = {} }, list = nil }
 end
 
 -- Add an event to the feed (host.event), the log (host.log) and this call's result. Every payload

@@ -173,3 +173,64 @@ H.test("a zone's move_multiplier makes each foot cost more (Wall of Thorns: 4), 
     t.eq(moved(events).path[1].cost, 20)
     t.eq(moved(events).cost_ft, 25)
 end)
+
+local function drag(id, squares, ids)
+    local path = {}
+    for _, square in ipairs(squares) do path[#path + 1] = { col = square[1], row = square[2] } end
+    return rules.apply(id, { kind = "move", path = path, drag = ids })
+end
+
+H.test("dragging a Grappled creature: it follows step by step, each foot costs 1 extra foot (p. 182)", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 },
+        { id = "far", kind = "bandit", col = 19, row = 19 } })
+    H.give("foe", "grappled", { source = "hero", dc = 13 })
+    local option = H.find(rules.legal_actions("hero"), { kind = "move", col = 3, row = 5, cost = 20 })
+    t.ok(option ~= nil and option.drag ~= nil and option.drag[1] == "foe", "a drag move is offered at double cost")
+    local ok, events = drag("hero", { { 4, 5 }, { 3, 5 } }, { "foe" })
+    t.eq(ok, true)
+    t.eq(moved(events).cost_ft, 20)
+    t.eq(moved(events).dragged, { "foe" })
+    t.eq(#H.named(events, "dragged"), 2)
+    t.eq({ H.view("foe").pos.col, H.view("foe").pos.row }, { 4, 5 })
+    t.ok(H.view("foe").conditions.grappled, "still Grappled: it stayed within reach")
+    t.eq(#H.named(events, "reaction_offer"), 0, "being dragged provokes no Opportunity Attack")
+end)
+
+H.test("dragging: no extra cost with drag_free (Fast Wrestler) for a creature the mover's size", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 },
+        { id = "far", kind = "bandit", col = 19, row = 19 } })
+    H.give("foe", "grappled", { source = "hero", dc = 13 })
+    H.patch("hero", "stats", { drag_free = true })
+    local _, events = drag("hero", { { 4, 5 } }, { "foe" })
+    t.eq(moved(events).cost_ft, 5)
+end)
+
+H.test("dragging refuses a creature the mover doesn't Grapple", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 },
+        { id = "far", kind = "bandit", col = 19, row = 19 } })
+    t.eq(select(2, drag("hero", { { 4, 5 } }, { "foe" })), "not_grappled_by_you")
+end)
+
+H.test("dragging: another foe whose reach the mover leaves still gets its Opportunity Attack", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "bandit", col = 6, row = 5 },
+        { id = "other", kind = "bandit", col = 6, row = 6 } })
+    H.give("foe", "grappled", { source = "hero", dc = 13 })
+    local _, events = drag("hero", { { 4, 5 }, { 3, 5 } }, { "foe" })
+    local offers = H.named(events, "reaction_offer")
+    t.eq(#offers, 1)
+    t.eq(offers[1].reactor, "other")
+end)
+
+H.test("swimming: each foot in water costs 1 extra foot unless the swimmer has a Swim Speed (p. 189)", function()
+    H.start({ heroes = { { id = "hero", col = 5, row = 5 } },
+        monsters = { { id = "far", kind = "bandit", col = 19, row = 19 } }, water = { { 4, 5 }, { 3, 5 } } })
+    H.activate("hero")
+    local _, events = move("hero", { { 4, 5 }, { 3, 5 } })
+    t.eq(moved(events).cost_ft, 20)
+    H.activate("hero")
+    H.patch("hero", "stats", { swim = 30 })
+    _, events = move("hero", { { 2, 5 } })
+    t.eq(moved(events).cost_ft, 5, "out of the water")
+    _, events = move("hero", { { 3, 5 } })
+    t.eq(moved(events).cost_ft, 5, "a Swim Speed swims at no extra cost")
+end)

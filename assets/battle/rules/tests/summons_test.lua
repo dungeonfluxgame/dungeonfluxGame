@@ -232,3 +232,13 @@ H.test("summons: a token's move can be a multiple of the caster's Speed, or abse
         t.eq(token.pos, { col = 3, row = 1 }, "it did not move")
     end)
 end)
+
+H.test("summons: a token with cost none is never commanded and nothing is charged", function()
+    with_token_spell({}, { cost = "none" }, function()
+        t.ok(K.cast("g_tok", { point = { col = 3, row = 1 } }))
+        K.next_turn()
+        local bonus = H.view("caster").res.bonus_action
+        t.eq(select(2, K.cast("g_tok", { token_command = true, target = "a" })), "token_not_commanded")
+        t.eq(H.view("caster").res.bonus_action, bonus)
+    end)
+end)

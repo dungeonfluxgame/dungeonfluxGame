@@ -47,7 +47,7 @@ function T.patient_defense_when_surrounded()
 end
 
 function T.seeded_monk_flurries_after_attacking()
-    begin{ class = "monk", level = 5, id = "hero", col = 2, row = 8, monsters = { goblin(3, 8) } }
+    begin{ class = "monk", level = 5, id = "hero", col = 2, row = 8, monsters = { { id = "g", kind = "ogre", col = 3, row = 8 } } }
     local events = H.run_turn("hero")
     RH.restore()
     t.ok(event_with(events, "flurry_of_blows"), "no Flurry of Blows")

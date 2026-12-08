@@ -9,7 +9,7 @@ local K = require("rules.tests.spells.kit")
 t.grid({ cols = 40, rows = 10 })
 
 H.test("level7 data: every spell has its fields and something that resolves it", function()
-    local waiting = { "arcane_sword", "etherealness", "forcecage", "plane_shift", "prismatic_spray",
+    local waiting = { "etherealness", "forcecage", "plane_shift", "prismatic_spray",
         "project_image", "reverse_gravity", "symbol", "teleport" }
     t.eq(K.check_slice("level7", waiting), {})
 end)
@@ -105,19 +105,87 @@ end)
 -- PENDING until the core hooks exist (requests-level7.md). The bodies state the SRD numbers the
 -- tests will check; they run once K.custom reports the effect code (R3) and the named hook.
 
-H.test("Arcane Sword: a melee spell attack at the sword, 4d12 + 3 Force on a hit", function()
-    if K.pending(K.custom("arcane_sword"), "Arcane Sword: sword hooks (L7-2)") then return end
-    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 3, 1, "ogre") } })
+H.test("Arcane Sword: the sword hovers on the point and its melee attack hits the foe 5 ft away: 4d12 + 3 Force (43)", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 2, 1, "ogre") } })
     H.rig({ { 15 }, { 10, 10, 10, 10 } })
-    t.ok(K.cast("arcane_sword", { target = "foe" }))
+    local ok, events = K.cast("arcane_sword", { point = { col = 4, row = 1 }, target = "foe" })
+    t.ok(ok, tostring(events))
     t.eq(H.view("foe").health.hp, 68 - 43)
+    local made = require("rules.summons").of(H.ctx(), H.view("caster"), "arcane_sword")
+    t.eq(#made, 1, "one sword")
+    t.eq(made[1].pos, { col = 4, row = 1 }, "it hovers on the point")
+    t.eq(H.view("caster").res.slots[7], 1, "a 7th-level slot is spent")
 end)
 
-H.test("Arcane Sword: range 90 ft; a foe 95 ft away is refused", function()
-    if K.pending(K.custom("arcane_sword"), "Arcane Sword: range and sword reach (L7-2)") then return end
-    K.start({ spells = { "arcane_sword" }, foes = { K.foe("far", 20, 1, "ogre") } })
-    t.eq(select(2, K.cast("arcane_sword", { target = "far" })), "out_of_range")
+H.test("Arcane Sword: range 90 ft; a sword placed 95 ft away is refused and nothing is spent", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("far", 21, 1, "ogre") } })
+    t.eq(select(2, K.cast("arcane_sword", { point = { col = 20, row = 1 }, target = "far" })), "out_of_range")
     t.eq(H.view("caster").res.action, 1)
+    t.eq(H.view("caster").res.slots[7], 2)
+end)
+
+H.test("Arcane Sword: the foe must be within 5 ft of the sword; 10 ft away is out of reach", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 6, 1, "ogre") } })
+    t.eq(select(2, K.cast("arcane_sword", { point = { col = 4, row = 1 }, target = "foe" })), "out_of_reach")
+    t.eq(H.view("caster").res.slots[7], 2, "nothing spent")
+end)
+
+H.test("Arcane Sword: the point must be an open square; a creature standing on it refuses the cast", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("on", 4, 1), K.foe("foe", 6, 1, "ogre") } })
+    t.eq(select(2, K.cast("arcane_sword", { point = { col = 4, row = 1 }, target = "foe" })), "occupied")
+    t.eq(H.view("caster").res.action, 1)
+end)
+
+H.test("Arcane Sword: the sword is a token: nobody can target it and it takes no turn", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 6, 1, "ogre") } })
+    H.rig({ { 15 }, { 1, 1, 1, 1 } })
+    t.ok(K.cast("arcane_sword", { point = { col = 5, row = 1 }, target = "foe" }))
+    local ctx = H.ctx()
+    local sword = require("rules.summons").of(ctx, H.view("caster"), "arcane_sword")[1]
+    for _, id in ipairs(require("rules.state").turn().order) do t.ok(id ~= sword.id, "no turn of its own") end
+    local _, why = require("rules.spells").valid_target(ctx, require("rules.state").get(ctx, "caster"),
+        require("data.spells").arcane_sword, require("rules.state").get(ctx, sword.id))
+    t.eq(why, "not_targetable")
+end)
+
+H.test("Arcane Sword: the sword ends with Concentration", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 6, 1, "ogre") } })
+    H.rig({ { 15 }, { 1, 1, 1, 1 } })
+    t.ok(K.cast("arcane_sword", { point = { col = 5, row = 1 }, target = "foe" }))
+    t.eq(#require("rules.summons").of(H.ctx(), H.view("caster"), "arcane_sword"), 1)
+    require("rules.concentration").stop(H.ctx(), H.view("caster"), "ended")
+    require("rules.spells").sweep(H.ctx())
+    t.eq(#require("rules.summons").of(H.ctx(), H.view("caster"), "arcane_sword"), 0)
+end)
+
+H.test("Arcane Sword: on a later turn a Bonus Action moves it and attacks again (4d12 + 3, 7 with all 1s)", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 6, 1, "ogre") } })
+    H.rig({ { 15 }, { 10, 10, 10, 10 } })
+    t.ok(K.cast("arcane_sword", { point = { col = 5, row = 1 }, target = "foe" }))
+    K.next_turn()
+    H.rig({ { 15 }, { 1, 1, 1, 1 } })
+    t.ok(K.cast("arcane_sword", { token_command = true, target = "foe" }))
+    t.eq(H.view("foe").health.hp, 68 - 43 - 7)
+    t.eq(H.view("caster").res.bonus_action, 0)
+    t.eq(select(2, K.cast("arcane_sword", { token_command = true, target = "foe" })), "no_bonus_action")
+end)
+
+H.test("Arcane Sword: its Bonus Action move is at most 30 ft; a foe 75 ft from the sword is too far", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 6, 1, "ogre") } })
+    H.rig({ { 15 }, { 1, 1, 1, 1 } })
+    t.ok(K.cast("arcane_sword", { point = { col = 5, row = 1 }, target = "foe" }))
+    K.next_turn()
+    H.place("foe", 20, 1)
+    t.eq(select(2, K.cast("arcane_sword", { token_command = true, target = "foe" })), "too_far")
+    t.eq(H.view("caster").res.bonus_action, 1, "nothing spent")
+end)
+
+-- The 2024 "later turns" rule: a sword made this turn cannot be commanded until the caster's next turn.
+H.test("Arcane Sword: no Bonus Action command on the turn the sword was made", function()
+    K.start({ spells = { "arcane_sword" }, foes = { K.foe("foe", 6, 1, "ogre") } })
+    H.rig({ { 15 }, { 1, 1, 1, 1 } })
+    t.ok(K.cast("arcane_sword", { point = { col = 5, row = 1 }, target = "foe" }))
+    t.eq(select(2, K.cast("arcane_sword", { token_command = true, target = "foe" })), "token_made_this_turn")
 end)
 
 -- The bead's burst comes when Concentration ends: the caster stops it, then the spells sweep runs.

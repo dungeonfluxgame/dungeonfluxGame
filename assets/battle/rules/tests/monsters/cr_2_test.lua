@@ -596,12 +596,101 @@ H.test("Priest: Spirit Guardians 1/Day is offered, spent, and not offered again"
     t.eq(H.find(rules.legal_actions("m"), { kind = "cast", spell = "spirit_guardians", free = true }), nil)
 end)
 
+-- Push, pull, second failures and Bloodied damage (attack.lua riders, monster_actions.lua) -----------
+
+H.test("Bronze Dragon Wyrmling: a failed STR save (DC 12) pushes the hero 30 ft straight away and Prones it", function()
+    MK.fight("bronze_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 1 } })                                   -- 1 + the hero's STR save is under 12
+    local ok, events = rules.apply("m", monster_action("repulsion_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.view("hero").pos.col, 13, "6 squares straight away from the dragon")
+    t.eq(H.view("hero").pos.row, 5)
+    t.eq(H.named(events, "pushed")[1].feet, 30)
+    t.ok(H.view("hero").conditions.prone ~= nil, "Prone after the push")
+end)
+
+H.test("Bronze Dragon Wyrmling: a Repulsion Breath the hero saves against neither pushes nor Prones it", function()
+    MK.fight("bronze_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 20 } })
+    local ok, events = rules.apply("m", monster_action("repulsion_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.view("hero").pos.col, 7)
+    t.eq(H.view("hero").conditions.prone, nil)
+    t.eq(#H.named(events, "pushed"), 0)
+end)
+
+H.test("Merrow: a Harpoon that hits a Large or smaller hero pulls it up to 15 ft toward the merrow, stopping beside it", function()
+    MK.fight("merrow", { hero_ac = 5, hero_at = { 9, 5 } })
+    H.rig({ { 15 }, { 3, 4 } })                        -- hit at 20 ft; 2d6+4 = 11
+    local ok, events = rules.apply("m", { kind = "attack", attack = "harpoon", target = "hero", mode = "ranged" })
+    t.eq(ok, true, tostring(events))
+    t.eq(H.view("hero").pos.col, 7, "the Large merrow fills (5-6, 5-6): the hero stops at (7, 5), 10 ft")
+    t.eq(H.named(events, "pulled")[1].feet, 10)
+end)
+
+H.test("Merrow: a Harpoon that misses pulls nothing", function()
+    MK.fight("merrow", { hero_ac = 15, hero_at = { 9, 5 } })
+    H.rig({ { 2 } })                                   -- 2 + 6 = 8 misses AC 15
+    rules.apply("m", { kind = "attack", attack = "harpoon", target = "hero", mode = "ranged" })
+    t.eq(H.view("hero").pos.col, 9)
+end)
+
+H.test("Swarm of Venomous Snakes: a Bite at full Hit Points deals 1d8+4 Piercing and 3d6 Poison (halved: the dwarf hero resists Poison)", function()
+    MK.fight("swarm_of_venomous_snakes", { hero_ac = 5 })
+    H.rig({ { 15 }, { 8 }, { 4, 4, 4 } })              -- hit; 8+4 = 12; 3d6 = 12, halved to 6
+    local ok, events = rules.apply("m", { kind = "attack", attack = "bites", target = "hero", mode = "melee" })
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 18)
+end)
+
+H.test("Swarm of Venomous Snakes: Bloodied (18 of 36), a Bite deals 1d4+4 Piercing and still 3d6 Poison (halved)", function()
+    MK.fight("swarm_of_venomous_snakes", { hero_ac = 5 })
+    H.patch("m", "health", { hp = 18 })
+    H.rig({ { 15 }, { 3 }, { 4, 4, 4 } })              -- hit; 3+4 = 7; 3d6 = 12, halved to 6
+    local ok, events = rules.apply("m", { kind = "attack", attack = "bites", target = "hero", mode = "melee" })
+    t.eq(ok, true, tostring(events))
+    t.eq(H.named(events, "damage")[1].total, 13)
+end)
+
+H.test("Silver Dragon Wyrmling: a failed CON save (DC 13) on Paralyzing Breath leaves the hero Incapacitated, repeating", function()
+    MK.fight("silver_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 1 } })                                   -- 1 + the hero's CON save is under 13
+    local ok, events = rules.apply("m", monster_action("paralyzing_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    local hero = H.view("hero")
+    t.ok(hero.conditions.incapacitated ~= nil, "Incapacitated after the first failure")
+    t.eq(hero.conditions.paralyzed, nil)
+    t.eq(hero.conditions.incapacitated.instances[1].repeat_save.dc, 13)
+    t.eq(hero.conditions.incapacitated.instances[1].repeat_save.ability, "con")
+end)
+
+H.test("Silver Dragon Wyrmling: a successful CON save (DC 13) on Paralyzing Breath applies no condition", function()
+    MK.fight("silver_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 20 } })
+    local ok, events = rules.apply("m", monster_action("paralyzing_breath", { col = 6, row = 5 }))
+    t.eq(ok, true, tostring(events))
+    t.eq(H.view("hero").conditions.incapacitated, nil)
+    t.eq(H.view("hero").conditions.paralyzed, nil)
+end)
+
+H.test("Silver Dragon Wyrmling: the hero's repeat save at the end of its next turn fails, so it is Paralyzed", function()
+    MK.fight("silver_dragon_wyrmling", { hero_at = { 7, 5 } })
+    H.rig({ { 1 } })
+    rules.apply("m", monster_action("paralyzing_breath", { col = 6, row = 5 }))
+    H.activate("hero")
+    H.rig({ { 1 } })                                   -- the repeat save fails
+    rules.end_turn("hero")
+    local hero = H.view("hero")
+    t.ok(hero.conditions.paralyzed ~= nil, "Paralyzed after the second failure")
+    t.eq(hero.conditions.incapacitated, nil, "the first condition is replaced")
+    t.eq(hero.conditions.paralyzed.instances[1].save.at, "turn_end", "repeats the save at the end of each turn")
+end)
+
 -- Effects the core does not run yet (PENDING; see requests-cr_2.md) ----------------------------
 
 local PENDING_TESTS = {
     { "Animated Rug of Smothering: Smother's grapple replaces its damage; Blinded, Restrained, suffocation and damage each turn until the grapple ends (R6)" },
     { "Animated Rug of Smothering: Smother grapples a Medium or smaller creature only (grapple-linked conditions, R6)" },
-    { "Bronze Dragon Wyrmling: Repulsion Breath pushes 30 ft and Prones on a failed Strength save DC 12 (R2, R6)" },
     { "Centaur Trooper: Trampling Charge, Bonus Action, Recharge 5-6, moves through Medium creatures, Strength save DC 14 (R2)" },
     { "Cultist Fanatic: Spiritual Weapon 2/Day, a Bonus Action cast of a spell not in the Spellcasting list (R7)" },
     { "Ettercap: Web Strand restrains a Large or smaller creature until the web is destroyed (Dexterity save DC 12, R2, R6)" },
@@ -610,7 +699,6 @@ local PENDING_TESTS = {
     { "Gelatinous Cube: Ooze Cube holds up to four Medium creatures; Transparent noticing check (R8)" },
     { "Ghast: Stench, Constitution save DC 10 for each creature starting its turn within 5 ft (R2 aura, R6)" },
     { "Gibbering Mouther: Gibbering, Wisdom save DC 10 for creatures within 20 ft that start a turn (R2)" },
-    { "Merrow: Harpoon pulls a Large or smaller target 15 ft (R6 pull)" },
     { "Mimic: Shape-Shift and Adhesive (R8)" },
     { "Mimic: a Bite on a grappled creature deals 2d8+3 Piercing (damage variant, R6)" },
     { "Ochre Jelly: Split, a Reaction when Bloodied or hit by Lightning or Slashing damage (R2)" },
@@ -618,9 +706,7 @@ local PENDING_TESTS = {
     { "Sea Hag: Death Glare, Recharge 5-6, Wisdom save DC 11 on a Frightened creature, 0 HP at 20 or fewer (R2; not in the data)" },
     { "Sea Hag: Vile Appearance, Frightened aura within 30 ft (R2, R8)" },
     { "Sea Hag: Coven Magic and Illusory Appearance (R7)" },
-    { "Silver Dragon Wyrmling: Paralyzing Breath, two failures and repeated saves (R2, R6)" },
     { "Allosaurus: Claws' charge (30 ft) Prones and adds one Bite (R6 charge)" },
-    { "Swarm of Venomous Snakes: Bloodied Bites deal 1d4+4 Piercing instead (damage variant, R6)" },
     { "Wererat: Bite curses a Humanoid on a failed Constitution save DC 11 (R6 save riders)" },
     { "Wererat: Bite is form-limited (Rat or Hybrid form) and Shape-Shift (R8)" },
     { "Will-o'-Wisp: Consume Life, a Bonus Action on a 0 HP creature within 5 ft: Constitution DC 10, the wisp regains 3d6 HP (R2)" },
