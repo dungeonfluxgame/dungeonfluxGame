@@ -380,7 +380,29 @@ pub fn describe(name: &str, payload: &Value, name_of: &dyn Fn(&str) -> String) -
                 text("hp_after"),
             )
         }
-        "move" => format!("{} moves {} ft", who("who"), text("cost_ft")),
+        "move" => {
+            let climbed: f64 = field("path")
+                .and_then(Value::as_array)
+                .map(|path| {
+                    path.iter()
+                        .filter_map(|square| square.get("climb_ft").and_then(Value::as_f64))
+                        .sum()
+                })
+                .unwrap_or(0.0);
+            let climbing = if climbed > 0.0 {
+                format!(", climbing {} ft", climbed.round())
+            } else {
+                String::new()
+            };
+            format!("{} moves {} ft{climbing}", who("who"), text("cost_ft"))
+        }
+        // Prone is worded by its own `condition_added` line, which a creature killed by the
+        // fall never gets.
+        "fell" if bool_of(field("soft_landing")) => {
+            format!("{} falls {} ft and lands softly", who("who"), text("feet"))
+        }
+        "fell" => format!("{} falls {} ft", who("who"), text("feet")),
+        "move_cancelled" => format!("{} stops moving", who("who")),
         "death_save" => format!(
             "{} death save: d20 {} - {} ({} successes, {} failures)",
             who("who"),

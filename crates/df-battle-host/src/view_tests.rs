@@ -498,3 +498,44 @@ fn saves_initiative_and_class_actions_read_as_words() {
         ]
     );
 }
+
+#[test]
+fn a_climbing_move_a_fall_and_a_cancelled_move_have_words() {
+    let name_of = |id: &str| id.to_uppercase();
+    let words =
+        |name: &str, payload: serde_json::Value| crate::feed::describe(name, &payload, &name_of);
+    assert_eq!(
+        words(
+            "move",
+            json!({ "who": "maren", "cost_ft": 25, "path": [
+                { "col": 1, "row": 1, "cost": 5 },
+                { "col": 2, "row": 1, "cost": 10, "climb_ft": 3 } ] })
+        ),
+        "MAREN moves 25 ft, climbing 3 ft"
+    );
+    assert_eq!(
+        words(
+            "move",
+            json!({ "who": "maren", "cost_ft": 5, "path": [ { "col": 1, "row": 1 } ] })
+        ),
+        "MAREN moves 5 ft"
+    );
+    assert_eq!(
+        words(
+            "fell",
+            json!({ "who": "vex", "feet": 12, "dice": 1, "soft_landing": false })
+        ),
+        "VEX falls 12 ft"
+    );
+    assert_eq!(
+        words(
+            "fell",
+            json!({ "who": "vex", "feet": 12, "dice": 0, "soft_landing": true })
+        ),
+        "VEX falls 12 ft and lands softly"
+    );
+    assert_eq!(
+        words("move_cancelled", json!({ "who": "vex" })),
+        "VEX stops moving"
+    );
+}
