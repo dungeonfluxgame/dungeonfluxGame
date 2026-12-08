@@ -11,6 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use df_battle_script::{BattleConfig, BattleGrid};
+use df_battlefield::timeline::{self, SeekTarget};
 use df_battlefield::wire::{DevReply, SceneView, path};
 use serde::Deserialize;
 
@@ -19,8 +20,10 @@ use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::floor::FloorGrid;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
 use crate::party::read_party;
+use crate::replay::{ReplayError, ReplaySource, list_replays, read_replay};
 use crate::scene::scene_for;
 use crate::serve::log_party;
+use crate::vfx;
 use crate::view::{ViewContext, battle_view, inspect_view};
 
 /// The page's file in the package directory.
@@ -39,6 +42,8 @@ pub struct BattleSettings {
     /// Where the party's hero sheets are read again on a restart, if the battle has the game's
     /// heroes.
     pub party: Option<PathBuf>,
+    /// Where every battle's replay is written and saved replays are read from.
+    pub replays_directory: PathBuf,
 }
 
 /// What the routes serve: the catalog, each level's floor grid, the battles started on them and
@@ -161,6 +166,11 @@ rows={rows}",
         &self.catalog
     }
 
+    /// The battle assets folder (`assets/battle/`).
+    pub(crate) fn assets_directory(&self) -> &FilePath {
+        &self.settings.assets_directory
+    }
+
     /// `level`'s battle, started now when it is not running yet.
     async fn arena(&self, level: &str) -> Result<Arc<Arena>, BattleRefusal> {
         let floor = self.floors.get(level).ok_or(BattleRefusal::NoLevel)?;
@@ -174,15 +184,15 @@ rows={rows}",
             .await
             .0
             .map_or_else(|| level.to_owned(), |scene| scene.scene_id);
-        let config = BattleConfig {
-            assets_root: self.settings.assets_directory.clone(),
+        let source = ReplaySource {
+            level: level.to_owned(),
+            scene: scene_id,
             seed: self.settings.seed,
-            grid,
-            level_id: level.to_owned(),
-            scene_id,
             party: self.party(),
+            assets_directory: self.settings.assets_directory.clone(),
+            directory: self.settings.replays_directory.clone(),
         };
-        let arena = Arena::start(level.to_owned(), config, self.settings.tick)
+        let arena = Arena::start(self.config(&source, grid), source, self.settings.tick)
             .await
             .map_err(BattleRefusal::Arena)?;
         record(format!(
@@ -190,6 +200,58 @@ rows={rows}",
             self.settings.seed,
             arena.tick_ms()
         ));
+        arenas.insert(level.to_owned(), Arc::clone(&arena));
+        Ok(arena)
+    }
+
+    /// The battle `source` describes, on `grid`.
+    fn config(&self, source: &ReplaySource, grid: Arc<dyn BattleGrid>) -> BattleConfig {
+        BattleConfig {
+            assets_root: self.settings.assets_directory.clone(),
+            seed: source.seed,
+            grid,
+            level_id: source.level.clone(),
+            scene_id: source.scene.clone(),
+            party: source.party.clone(),
+        }
+    }
+
+    /// Replaces `level`'s battle with saved replay `id`, shown from its step 0 and paused. The
+    /// battle it replaces was recorded as it went, so nothing of it is lost.
+    async fn load_replay(&self, level: &str, id: &str) -> Result<Arc<Arena>, BattleRefusal> {
+        let floor = self.floors.get(level).ok_or(BattleRefusal::NoLevel)?;
+        let (directory, wanted) = (self.settings.replays_directory.clone(), id.to_owned());
+        let recording = tokio::task::spawn_blocking(move || read_replay(&directory, &wanted))
+            .await
+            .map_err(|_| BattleRefusal::Arena(ArenaError::Interrupted))?
+            .map_err(|error| BattleRefusal::Arena(ArenaError::Replay(error)))?;
+        let header = &recording.header;
+        if header.level != level {
+            return Err(BattleRefusal::Arena(ArenaError::Replay(
+                ReplayError::OtherLevel {
+                    id: header.id.clone(),
+                    level: header.level.clone(),
+                },
+            )));
+        }
+        let source = ReplaySource {
+            level: level.to_owned(),
+            scene: header.scene.clone(),
+            seed: header.seed,
+            party: header.party.clone(),
+            assets_directory: self.settings.assets_directory.clone(),
+            directory: self.settings.replays_directory.clone(),
+        };
+        let grid: Arc<dyn BattleGrid> = Arc::clone(floor) as Arc<dyn BattleGrid>;
+        let mut arenas = self.arenas.lock().await;
+        let arena = Arena::load(
+            self.config(&source, grid),
+            source,
+            self.settings.tick,
+            recording,
+        )
+        .await
+        .map_err(BattleRefusal::Arena)?;
         arenas.insert(level.to_owned(), Arc::clone(&arena));
         Ok(arena)
     }
@@ -259,6 +321,13 @@ pub fn router(host: Arc<BattleHost>) -> Router {
         .route(path::RESET, post(dev_reset))
         .route(path::STEP, post(dev_step))
         .route(path::PAUSE, post(dev_pause))
+        .route(path::VFX_FILE, get(vfx::file))
+        .route(path::VFX_LOG, post(vfx::log))
+        .route(timeline::path::TIMELINE, get(timeline_view))
+        .route(timeline::path::SEEK, post(timeline_seek))
+        .route(timeline::path::RESUME, post(timeline_resume))
+        .route(timeline::path::REPLAYS, get(replays))
+        .route(timeline::path::LOAD, post(replay_load))
         .with_state(host)
 }
 
@@ -290,7 +359,7 @@ fn content_type(file: &str) -> &'static str {
 }
 
 /// Sends the file at `path` (named `file` for its type); `fresh` asks the browser not to cache it.
-async fn send_file(path: PathBuf, file: &str, fresh: bool) -> Response {
+pub(crate) async fn send_file(path: PathBuf, file: &str, fresh: bool) -> Response {
     let read = tokio::task::spawn_blocking(move || read_bounded(&path)).await;
     match read {
         Ok(Ok(bytes)) => {
@@ -524,4 +593,148 @@ async fn dev_action(
         reply.levels.push(arena.level().to_owned());
     }
     Json(reply).into_response()
+}
+
+/// Logs a refused replay request and answers it: 404 for an unknown level or replay, 400 for a bad
+/// request, 500 for a battle that failed.
+fn replay_refused(action: &str, level: &str, refusal: BattleRefusal) -> Response {
+    let (status, reason) = match &refusal {
+        BattleRefusal::NoLevel => (StatusCode::NOT_FOUND, "no level".to_owned()),
+        BattleRefusal::Arena(ArenaError::Replay(
+            error @ (ReplayError::Unknown(_) | ReplayError::OtherLevel { .. }),
+        )) => (StatusCode::NOT_FOUND, error.to_string()),
+        BattleRefusal::Arena(ArenaError::Replay(error)) => {
+            (StatusCode::BAD_REQUEST, error.to_string())
+        }
+        BattleRefusal::Arena(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
+    record(format!(
+        "BATTLE replay refused action={action} level={level} status={} reason={reason:?}",
+        status.as_u16()
+    ));
+    (status, reason).into_response()
+}
+
+async fn timeline_view(State(host): State<Arc<BattleHost>>, Path(level): Path<String>) -> Response {
+    let arena = match host.arena(&level).await {
+        Ok(arena) => arena,
+        Err(refusal) => return replay_refused("timeline", &level, refusal),
+    };
+    match arena.timeline().await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => replay_refused("timeline", &level, BattleRefusal::Arena(error)),
+    }
+}
+
+/// Where a seek request goes: exactly one of the fields.
+#[derive(Deserialize)]
+struct SeekQuery {
+    level: String,
+    step: Option<u32>,
+    event: Option<u64>,
+    steps: Option<i32>,
+    turns: Option<i32>,
+    end: Option<bool>,
+}
+
+impl SeekQuery {
+    fn target(&self) -> Option<SeekTarget> {
+        let targets = [
+            self.step.map(SeekTarget::Step),
+            self.event.map(SeekTarget::Event),
+            self.steps.map(SeekTarget::Steps),
+            self.turns.map(SeekTarget::Turns),
+            self.end.filter(|end| *end).map(|_| SeekTarget::End),
+        ];
+        let mut given = targets.into_iter().flatten();
+        match (given.next(), given.next()) {
+            (Some(target), None) => Some(target),
+            _ => None,
+        }
+    }
+}
+
+async fn timeline_seek(
+    State(host): State<Arc<BattleHost>>,
+    Query(query): Query<SeekQuery>,
+) -> Response {
+    let Some(target) = query.target() else {
+        record(format!(
+            "BATTLE replay refused action=seek level={} status=400 reason=\"one target needed\"",
+            query.level
+        ));
+        return (
+            StatusCode::BAD_REQUEST,
+            "give one of step, event, steps, turns or end=true",
+        )
+            .into_response();
+    };
+    let arena = match host.arena(&query.level).await {
+        Ok(arena) => arena,
+        Err(refusal) => return replay_refused("seek", &query.level, refusal),
+    };
+    match arena.seek(target).await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => replay_refused("seek", &query.level, BattleRefusal::Arena(error)),
+    }
+}
+
+/// The level a timeline request is about.
+#[derive(Deserialize)]
+struct LevelQuery {
+    level: String,
+}
+
+async fn timeline_resume(
+    State(host): State<Arc<BattleHost>>,
+    Query(query): Query<LevelQuery>,
+) -> Response {
+    let arena = match host.arena(&query.level).await {
+        Ok(arena) => arena,
+        Err(refusal) => return replay_refused("resume", &query.level, refusal),
+    };
+    match arena.resume().await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => replay_refused("resume", &query.level, BattleRefusal::Arena(error)),
+    }
+}
+
+/// The level whose saved replays are listed; every level's without one.
+#[derive(Deserialize)]
+struct ReplaysQuery {
+    level: Option<String>,
+}
+
+async fn replays(
+    State(host): State<Arc<BattleHost>>,
+    Query(query): Query<ReplaysQuery>,
+) -> Response {
+    let directory = host.settings.replays_directory.clone();
+    let listed =
+        tokio::task::spawn_blocking(move || list_replays(&directory, query.level.as_deref())).await;
+    match listed {
+        Ok(list) => Json(list).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The replay to load and the level it is shown on.
+#[derive(Deserialize)]
+struct LoadQuery {
+    level: String,
+    id: String,
+}
+
+async fn replay_load(
+    State(host): State<Arc<BattleHost>>,
+    Query(query): Query<LoadQuery>,
+) -> Response {
+    let arena = match host.load_replay(&query.level, &query.id).await {
+        Ok(arena) => arena,
+        Err(refusal) => return replay_refused("load", &query.level, refusal),
+    };
+    match arena.timeline().await {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => replay_refused("load", &query.level, BattleRefusal::Arena(error)),
+    }
 }

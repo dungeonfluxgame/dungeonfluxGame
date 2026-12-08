@@ -91,8 +91,25 @@ function internals.start()
     turns.start(require("encounter"))
 end
 
-function internals.tick()
-    require("turns").tick()
+-- One `turns.tick()`. Each answer `tactics.choose(id, ...)` gives during it (an action, or a
+-- reactor's answer to an offer) is passed to `note(id, action)` for the replay; the tactics module
+-- is put back as it was when the tick ends, even when it fails. Scripts without a tactics module
+-- tick as before.
+function internals.tick(note)
+    local found, tactics = pcall(require, "tactics")
+    local choose = found and type(tactics) == "table" and tactics.choose
+    if not note or type(choose) ~= "function" then
+        require("turns").tick()
+        return
+    end
+    tactics.choose = function(id, ...)
+        local action = choose(id, ...)
+        note(tostring(id), action)
+        return action
+    end
+    local ok, failure = pcall(function() require("turns").tick() end)
+    tactics.choose = choose
+    if not ok then error(failure, 0) end
 end
 
 return internals

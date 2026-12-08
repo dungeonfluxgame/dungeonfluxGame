@@ -6,12 +6,16 @@
 //! nearer the camera so the floor's own splats never do, and each figure vertex
 //! `FIGURE_TOWARD_EYE_M`. Figures write depth, so they hide one another and their own far side.
 //! The effects (`effects`: lines of fire, areas, the inspected square) are drawn last, like the
-//! grid.
+//! grid. The figures are drawn before the motion blur (`motion_blur`) and write their own motion
+//! since the last frame to its velocity buffer; the grid, marks and effects are drawn after it,
+//! so they stay sharp.
+use countersplat_render::camera::Mat4;
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraFrame;
 use crate::effects::{strip, vertex};
 use crate::figures::Vertex;
+use crate::motion_blur::VELOCITY_FORMAT;
 use crate::wire::GridView;
 
 /// Lines sit this far above the floor, in metres.
@@ -37,7 +41,15 @@ const STEP_M: f32 = 0.3;
 const CLIMB_M: f32 = 1.5;
 
 const SHADER: &str = "
-struct Camera { view_projection: mat4x4<f32>, eye: vec4f };
+struct Camera {
+    view_projection: mat4x4<f32>,
+    // the eye, then how far toward it each vertex is drawn
+    eye: vec4f,
+    // the last frame's view-projection, for the figures' motion
+    previous: mat4x4<f32>,
+    // the view's width and height in pixels
+    size: vec4f,
+};
 @group(0) @binding(0) var<uniform> camera: Camera;
 struct VertexOut {
     @builtin(position) position: vec4f,
@@ -53,16 +65,51 @@ struct VertexOut {
 @fragment fn fs_main(input: VertexOut) -> @location(0) vec4f {
     return input.colour;
 }
+
+struct FigureOut {
+    @builtin(position) position: vec4f,
+    @location(0) colour: vec4f,
+    @location(1) now: vec4f,
+    @location(2) before: vec4f,
+};
+@vertex fn vs_figure(
+    @location(0) position: vec3f,
+    @location(1) colour: vec4f,
+    @location(2) previous: vec3f,
+) -> FigureOut {
+    var out: FigureOut;
+    let toward = normalize(camera.eye.xyz - position) * camera.eye.w;
+    out.position = camera.view_projection * vec4f(position + toward, 1.0);
+    out.now = out.position;
+    out.before = camera.previous * vec4f(previous + toward, 1.0);
+    out.colour = colour;
+    return out;
+}
+struct FigureColour {
+    @location(0) colour: vec4f,
+    @location(1) velocity: vec4f,
+};
+// The velocity is the pixels moved since the last frame, x right and y down, then the distance
+// from the eye's plane (the clip position's w).
+@fragment fn fs_figure(input: FigureOut) -> FigureColour {
+    var out: FigureColour;
+    out.colour = input.colour;
+    let now = input.now.xy / input.now.w;
+    let before = input.before.xy / max(input.before.w, 1e-4);
+    let moved = (now - before) * vec2f(0.5, -0.5) * camera.size.xy;
+    out.velocity = vec4f(moved, input.now.w, 0.0);
+    return out;
+}
 ";
 
-/// The camera uniform: the view-projection matrix, then the eye and `TOWARD_EYE_M`.
-const CAMERA_BYTES: u64 = 80;
+/// The camera uniform: the view-projection matrix, the eye and how far toward it vertices are
+/// drawn, the last frame's view-projection and the view's size.
+const CAMERA_BYTES: u64 = 160;
 
 /// The overlay's pipelines and its current lines and triangles.
 pub struct Overlay {
     lines: wgpu::RenderPipeline,
     triangles: wgpu::RenderPipeline,
-    solids: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     figure_bind_group: wgpu::BindGroup,
@@ -70,6 +117,9 @@ pub struct Overlay {
     line_vertices: Option<(wgpu::Buffer, u32)>,
     mark_vertices: Option<(wgpu::Buffer, u32)>,
     figure_vertices: Option<(wgpu::Buffer, u32)>,
+    /// Each figure vertex's position on the last frame.
+    figure_previous: Option<wgpu::Buffer>,
+    figures: wgpu::RenderPipeline,
     effect_vertices: Option<(wgpu::Buffer, u32)>,
     marks_shown: bool,
 }
@@ -89,7 +139,8 @@ impl Overlay {
             label: Some("battlefield overlay bindings"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                // The figures' fragments read the view's size for their motion.
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -118,41 +169,68 @@ impl Overlay {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |topology, writes_depth: bool| {
-            let attributes = [
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x3,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                wgpu::VertexAttribute {
-                    format: wgpu::VertexFormat::Float32x4,
-                    offset: 12,
-                    shader_location: 1,
-                },
-            ];
+        let attributes = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 12,
+                shader_location: 1,
+            },
+        ];
+        let previous_attributes = [wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 2,
+        }];
+        let vertices = Some(wgpu::VertexBufferLayout {
+            array_stride: 28,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attributes,
+        });
+        let previous = Some(wgpu::VertexBufferLayout {
+            array_stride: 12,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &previous_attributes,
+        });
+        let colour = Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let velocity = Some(wgpu::ColorTargetState {
+            format: VELOCITY_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        });
+        let marks = [vertices.clone()];
+        let figure_buffers = [vertices, previous];
+        let mark_targets = [colour.clone()];
+        let figure_targets = [colour, velocity];
+        // The marks' pipelines, or the figures' (`figure`) with their motion.
+        let pipeline = |topology, figure: bool| {
+            let (entries, buffers, targets): (_, &[_], &[_]) = if figure {
+                (("vs_figure", "fs_figure"), &figure_buffers, &figure_targets)
+            } else {
+                (("vs_main", "fs_main"), &marks, &mark_targets)
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("battlefield overlay"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_main"),
+                    entry_point: Some(entries.0),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 28,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attributes,
-                    })],
+                    buffers,
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(entries.1),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets,
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology,
@@ -160,7 +238,7 @@ impl Overlay {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: countersplat_render::DEPTH_FORMAT,
-                    depth_write_enabled: Some(writes_depth),
+                    depth_write_enabled: Some(figure),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -173,7 +251,7 @@ impl Overlay {
         Self {
             lines: pipeline(wgpu::PrimitiveTopology::LineList, false),
             triangles: pipeline(wgpu::PrimitiveTopology::TriangleList, false),
-            solids: pipeline(wgpu::PrimitiveTopology::TriangleList, true),
+            figures: pipeline(wgpu::PrimitiveTopology::TriangleList, true),
             bind_group,
             uniform,
             figure_bind_group,
@@ -181,6 +259,7 @@ impl Overlay {
             line_vertices: None,
             mark_vertices: None,
             figure_vertices: None,
+            figure_previous: None,
             effect_vertices: None,
             marks_shown: true,
         }
@@ -271,9 +350,37 @@ impl Overlay {
         self.mark_vertices = upload(device, "battlefield height marks", &marks);
     }
 
-    /// Replaces the figures with `triangles` (`figures::add_figure`'s).
-    pub fn set_figures(&mut self, device: &wgpu::Device, triangles: &[Vertex]) {
+    /// Replaces the figures with `triangles` (`figures::add_figure`'s), each vertex at
+    /// `previous` on the last frame (the same count; otherwise the figures stood still).
+    pub fn set_figures(
+        &mut self,
+        device: &wgpu::Device,
+        triangles: &[Vertex],
+        previous: &[[f32; 3]],
+    ) {
         self.figure_vertices = upload(device, "battlefield figures", triangles);
+        let still: Vec<[f32; 3]>;
+        let previous = if previous.len() == triangles.len() {
+            previous
+        } else {
+            still = triangles
+                .iter()
+                .map(|vertex| [vertex[0], vertex[1], vertex[2]])
+                .collect();
+            &still
+        };
+        self.figure_previous = (!previous.is_empty()).then(|| {
+            let bytes: Vec<u8> = previous
+                .iter()
+                .flatten()
+                .flat_map(|value| value.to_le_bytes())
+                .collect();
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("battlefield figures before"),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
     }
 
     /// Replaces the lines of fire, areas and inspect outline with `triangles` (`Effects::build`'s).
@@ -281,17 +388,11 @@ impl Overlay {
         self.effect_vertices = upload(device, "battlefield effects", triangles);
     }
 
-    /// Draws the grid, marks, figures and effects over `color` (loaded, not cleared), tested
-    /// against the splats' `depth`.
-    pub fn draw(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        color: &wgpu::TextureView,
-        depth: &wgpu::TextureView,
-        frame: &CameraFrame,
-    ) {
+    /// Gives the overlay this frame's camera and the last frame's view-projection, `previous`,
+    /// before `draw_figures` and `draw_marks`.
+    pub fn set_camera(&self, queue: &wgpu::Queue, frame: &CameraFrame, previous: &Mat4) {
         let matrix = frame.view_projection();
+        let size = [frame.width as f32, frame.height as f32, 0.0, 0.0];
         for (buffer, toward_eye_m) in [
             (&self.uniform, TOWARD_EYE_M),
             (&self.figure_uniform, FIGURE_TOWARD_EYE_M),
@@ -300,12 +401,73 @@ impl Overlay {
             let bytes: Vec<u8> = matrix
                 .iter()
                 .chain(&eye)
+                .chain(previous)
+                .chain(&size)
                 .flat_map(|value| value.to_le_bytes())
                 .collect();
             queue.write_buffer(buffer, 0, &bytes);
         }
+    }
+
+    /// Draws the figures over `color` (loaded, not cleared), tested against and writing `depth`,
+    /// and writes their motion since the last frame to `velocity` (cleared first when
+    /// `clear_velocity`, as when the motion blur did not write the camera's motion there).
+    pub fn draw_figures(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        velocity: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        clear_velocity: bool,
+    ) {
+        let attachment = |view, load| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        let velocity_load = if clear_velocity {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("battlefield overlay"),
+            label: Some("battlefield figures"),
+            color_attachments: &[
+                attachment(color, wgpu::LoadOp::Load),
+                attachment(velocity, velocity_load),
+            ],
+            depth_stencil_attachment: Some(depth_attachment(depth)),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if let (Some((buffer, count)), Some(previous)) =
+            (&self.figure_vertices, &self.figure_previous)
+        {
+            pass.set_bind_group(0, &self.figure_bind_group, &[]);
+            pass.set_pipeline(&self.figures);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.set_vertex_buffer(1, previous.slice(..));
+            pass.draw(0..*count, 0..1);
+        }
+    }
+
+    /// Draws the grid, marks and effects over `color` (loaded, not cleared), tested against
+    /// `depth`.
+    pub fn draw_marks(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("battlefield marks"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: color,
                 depth_slice: None,
@@ -315,14 +477,7 @@ impl Overlay {
                     store: wgpu::StoreOp::Store,
                 },
             })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
+            depth_stencil_attachment: Some(depth_attachment(depth)),
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
@@ -332,19 +487,30 @@ impl Overlay {
         } else {
             &None
         };
-        for (pipeline, bind_group, vertices) in [
-            (&self.lines, &self.bind_group, &self.line_vertices),
-            (&self.triangles, &self.bind_group, marks),
-            (&self.solids, &self.figure_bind_group, &self.figure_vertices),
-            (&self.triangles, &self.bind_group, &self.effect_vertices),
+        for (pipeline, vertices) in [
+            (&self.lines, &self.line_vertices),
+            (&self.triangles, marks),
+            (&self.triangles, &self.effect_vertices),
         ] {
             if let Some((buffer, count)) = vertices {
-                pass.set_bind_group(0, bind_group, &[]);
+                pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_pipeline(pipeline);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..*count, 0..1);
             }
         }
+    }
+}
+
+/// The depth the overlay tests against, kept for the passes after it.
+fn depth_attachment(depth: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+    wgpu::RenderPassDepthStencilAttachment {
+        view: depth,
+        depth_ops: Some(wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        }),
+        stencil_ops: None,
     }
 }
 

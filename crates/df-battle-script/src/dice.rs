@@ -10,6 +10,11 @@ impl SeededDice {
         Self { state: seed }
     }
 
+    /// Where the stream stands; [`SeededDice::new`] with it continues the same faces.
+    pub(crate) fn position(&self) -> u64 {
+        self.state
+    }
+
     /// One face from 1 to `sides`, without modulo bias. `sides` is at least 1.
     pub(crate) fn face(&mut self, sides: u32) -> u32 {
         let sides = u64::from(sides.max(1));

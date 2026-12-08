@@ -13,7 +13,7 @@ use df_battlefield::wire::{
 use serde_json::Value;
 
 use crate::feed::{
-    ATTACK_EVENT, CAST_ENDS, HIDDEN_EVENTS, actor_of, area_of, describe, path_of, shots_of,
+    ATTACK_EVENT, CAST_ENDS, HIDDEN_EVENTS, actor_of, area_of, cue_of, describe, path_of, shots_of,
     target_of,
 };
 use crate::floor::FloorGrid;
@@ -67,19 +67,24 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
             .collect();
         shots_of(name, payload)
             .into_iter()
-            .filter(|(target, cover)| cover.is_some() || !rolled.contains(target))
-            .map(|(target, cover)| {
-                let cover = cover.unwrap_or_else(|| {
+            .filter(|shot| shot.cover.is_some() || !rolled.contains(&shot.target))
+            .map(|shot| {
+                let cover = shot.cover.unwrap_or_else(|| {
                     let ends = actor
                         .as_deref()
                         .and_then(|actor| by_id.get(actor))
-                        .zip(by_id.get(target.as_str()));
+                        .zip(by_id.get(shot.target.as_str()));
                     match (context.floor, ends) {
                         (Some(floor), Some((from, to))) => terrain_cover(floor, from, to),
                         _ => CoverView::None,
                     }
                 });
-                ShotView { target, cover }
+                ShotView {
+                    target: shot.target,
+                    cover,
+                    hit: shot.hit,
+                    critical: shot.critical,
+                }
             })
             .collect()
     };
@@ -109,6 +114,7 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
             path: path_of(&event.payload),
             shots: shots(&event.name, &event.payload, &shown[first + index + 1..]),
             area: area_of(&event.payload),
+            cue: cue_of(&event.name, &event.payload, &shown[first + index + 1..]),
         })
         .collect();
     BattleView {

@@ -1,0 +1,138 @@
+//! The battle's effect library and the page's effect log. The library is
+//! `assets/battle/vfx/manifest.json` and the sprite pictures it names
+//! (`df_battlefield::vfx::VfxManifest`); the host serves only those files, so a request reaches
+//! nothing the manifest does not list. The page reports each effect it plays (its start and end on
+//! the page's clock) and the host records them as `BATTLE vfx` lines, beside the battle's own.
+use std::path::{Path as FilePath, PathBuf};
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use df_battlefield::vfx::VfxManifest;
+use df_battlefield::wire::{VFX_MANIFEST_FILE, VfxLogEntry, VfxLogReport};
+
+use crate::routes::{BattleHost, send_file};
+
+/// The effect library's folder in the battle assets folder.
+pub const VFX_DIRECTORY: &str = "vfx";
+/// The most entries one report is recorded with; the rest are counted as dropped.
+pub const MOST_LOG_ENTRIES: usize = 512;
+
+/// The files of the library `manifest` names: itself and every sprite picture.
+pub fn library_files(manifest: &VfxManifest) -> Vec<&str> {
+    std::iter::once(VFX_MANIFEST_FILE)
+        .chain(manifest.sprites.art.values().map(|art| art.file.as_str()))
+        .collect()
+}
+
+/// The library manifest in `assets_directory`, or why it cannot be read.
+pub fn read_manifest(assets_directory: &FilePath) -> Result<VfxManifest, String> {
+    let path = assets_directory.join(VFX_DIRECTORY).join(VFX_MANIFEST_FILE);
+    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let manifest: VfxManifest =
+        serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    manifest.validate().map_err(|error| error.to_string())?;
+    Ok(manifest)
+}
+
+/// `text` the page sent, fit for a log line: anything but letters, digits and `_:/.-` becomes `_`.
+fn token(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || "_:/.-".contains(character) {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The `BATTLE vfx` line of one played effect part on `level`.
+pub fn log_line(level: &str, entry: &VfxLogEntry) -> String {
+    let hit = entry
+        .hit
+        .map_or("none", |hit| if hit { "true" } else { "false" });
+    format!(
+        "BATTLE vfx {} level={level} seq={} recipe={} part={} at_ms={:.0} duration_ms={:.0} \
+         hit={hit}",
+        entry.phase.key(),
+        entry.seq,
+        token(&entry.recipe),
+        token(&entry.part),
+        entry.at_ms,
+        entry.duration_ms,
+    )
+}
+
+fn record(line: String) {
+    df_observe::record_audit_line("BATTLE", line);
+}
+
+/// GET `wire::path::VFX_FILE`: a file of the library, when its manifest lists it.
+pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>) -> Response {
+    let assets = host.assets_directory().to_owned();
+    let listed = tokio::task::spawn_blocking(move || {
+        read_manifest(&assets).map(|manifest| {
+            let listed = library_files(&manifest).contains(&file.as_str());
+            (manifest, file, listed)
+        })
+    })
+    .await;
+    let (manifest, file, listed) = match listed {
+        Ok(Ok(read)) => read,
+        Ok(Err(error)) => {
+            record(format!("BATTLE vfx manifest_unreadable error={error}"));
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if !listed {
+        record(format!("BATTLE vfx file_refused file={file}"));
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if file == VFX_MANIFEST_FILE {
+        let missing = manifest.sprites.missing_art();
+        record(format!(
+            "BATTLE vfx manifest served families={} spells={} attacks={} art={} missing_art={}",
+            manifest.families.len(),
+            manifest.spells.len(),
+            manifest.attacks.len(),
+            manifest.sprites.art.len(),
+            missing.join(","),
+        ));
+    }
+    let path: PathBuf = host.assets_directory().join(VFX_DIRECTORY).join(&file);
+    send_file(path, &file, true).await
+}
+
+/// POST `wire::path::VFX_LOG`: records the page's played effects on `level`.
+pub async fn log(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    body: String,
+) -> Response {
+    if host.catalog().level(&level).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let report: VfxLogReport = match serde_json::from_str(&body) {
+        Ok(report) => report,
+        Err(error) => {
+            record(format!(
+                "BATTLE vfx log_refused level={level} error={error}"
+            ));
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+    };
+    for entry in report.entries.iter().take(MOST_LOG_ENTRIES) {
+        record(log_line(&level, entry));
+    }
+    let dropped = report.entries.len().saturating_sub(MOST_LOG_ENTRIES);
+    if dropped > 0 {
+        record(format!(
+            "BATTLE vfx log_dropped level={level} entries={dropped}"
+        ));
+    }
+    StatusCode::NO_CONTENT.into_response()
+}

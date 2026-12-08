@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// The usage of `df-battle`.
 pub const BATTLE_USAGE: &str = "usage: df-battle serve [--port N] [--levels DIR] [--package DIR] \
-[--assets DIR] [--seed N] [--tick-ms N] [--party PATH]
+[--assets DIR] [--seed N] [--tick-ms N] [--party PATH] [--replays DIR]
 
 Serves the development battlefield on 127.0.0.1 (default port 7890): the page and its package
 (--package, default artifacts/battle/pkg), the levels of the CounterSplat catalog in --levels
@@ -12,12 +12,15 @@ Serves the development battlefield on 127.0.0.1 (default port 7890): the page an
 in --assets (default: DF_BATTLE_ASSETS_DIR) with seeded dice (--seed, default 1), one action every
 --tick-ms milliseconds (default: DF_BATTLE_TICK_MS, else 1200). The heroes are the game's hero
 sheets in --party (default: DF_BATTLE_PARTY): a sheet file, or a folder's sheet-*.json files,
-read at start and again on each restart; without one the scripts' own heroes fight.";
+read at start and again on each restart; without one the scripts' own heroes fight. Every battle is
+recorded as a replay in --replays (default: DF_BATTLE_REPLAYS_DIR, else artifacts/battle/replays).";
 
 /// The port `df-battle serve` listens on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 7890;
 /// The page's package directory when `--package` is not given.
 pub const DEFAULT_PACKAGE_DIRECTORY: &str = "artifacts/battle/pkg";
+/// The replay folder when neither `--replays` nor `DF_BATTLE_REPLAYS_DIR` is given.
+pub const DEFAULT_REPLAYS_DIRECTORY: &str = "artifacts/battle/replays";
 /// The dice seed when `--seed` is not given.
 pub const DEFAULT_SEED: u64 = 1;
 /// Milliseconds between paced battle ticks when neither `--tick-ms` nor `DF_BATTLE_TICK_MS` is
@@ -31,6 +34,8 @@ pub const ASSETS_DIRECTORY_VARIABLE: &str = "DF_BATTLE_ASSETS_DIR";
 pub const TICK_MS_VARIABLE: &str = "DF_BATTLE_TICK_MS";
 /// The environment variable naming the party's hero sheets when `--party` is not given.
 pub const PARTY_VARIABLE: &str = "DF_BATTLE_PARTY";
+/// The environment variable naming the replay folder when `--replays` is not given.
+pub const REPLAYS_DIRECTORY_VARIABLE: &str = "DF_BATTLE_REPLAYS_DIR";
 
 /// What `df-battle serve` is asked to do.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,6 +49,8 @@ pub struct ServeOptions {
     pub tick_ms: u32,
     /// The game's hero sheets: a sheet file or a folder of `sheet-*.json`.
     pub party: Option<PathBuf>,
+    /// Where every battle's replay is written and saved replays are read from.
+    pub replays_directory: PathBuf,
 }
 
 /// The settings the binary read from the environment, the defaults of their flags.
@@ -54,6 +61,7 @@ pub struct EnvironmentDefaults {
     /// `DF_BATTLE_TICK_MS` as set, checked like `--tick-ms`.
     pub tick_ms: Option<String>,
     pub party: Option<PathBuf>,
+    pub replays_directory: Option<PathBuf>,
 }
 
 /// Why the command line was refused.
@@ -119,6 +127,9 @@ pub fn parse(
     let mut assets_directory = defaults.assets_directory;
     let mut seed = DEFAULT_SEED;
     let mut party = defaults.party;
+    let mut replays_directory = defaults
+        .replays_directory
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_REPLAYS_DIRECTORY));
     let mut tick_ms = match defaults.tick_ms {
         Some(text) => tick_pace(text)?,
         None => DEFAULT_TICK_MS,
@@ -148,6 +159,7 @@ pub fn parse(
             }
             "--tick-ms" => tick_ms = tick_pace(value()?)?,
             "--party" => party = Some(PathBuf::from(value()?)),
+            "--replays" => replays_directory = PathBuf::from(value()?),
             _ => return Err(OptionError::Unknown(flag.clone())),
         }
     }
@@ -159,6 +171,7 @@ pub fn parse(
         seed,
         tick_ms,
         party,
+        replays_directory,
     })
 }
 

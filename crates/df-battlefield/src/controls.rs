@@ -1,12 +1,15 @@
-//! The page's settings panel (bottom right): collapsible sections of labelled sliders and
-//! toggles. A change only raises a flag; the app reads the values on its next frame, so the
-//! listeners never borrow the app.
+//! The page's settings panel (bottom right): collapsible sections of labelled sliders, toggles,
+//! choices and buttons. A change only raises a flag (a button press its own); the app reads the
+//! values on its next frame, so the listeners never borrow the app.
 use std::cell::Cell;
 use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
-use web_sys::{Document, Element, HtmlElement, HtmlInputElement};
+use web_sys::{
+    Document, Element, HtmlButtonElement, HtmlElement, HtmlInputElement, HtmlOptionElement,
+    HtmlSelectElement,
+};
 
 use crate::hud::element;
 
@@ -46,6 +49,39 @@ impl Toggle {
 
     pub fn set(&self, on: bool) {
         self.input.set_checked(on);
+    }
+}
+
+/// One choice from a list.
+pub struct Choice {
+    select: HtmlSelectElement,
+}
+
+impl Choice {
+    /// The chosen option's key.
+    pub fn value(&self) -> String {
+        self.select.value()
+    }
+
+    pub fn set(&self, key: &str) {
+        self.select.set_value(key);
+    }
+}
+
+/// One button and whether it was pressed since the last look.
+#[derive(Clone)]
+pub struct Button {
+    element: HtmlButtonElement,
+    pressed: Rc<Cell<bool>>,
+}
+
+impl Button {
+    pub fn take_pressed(&self) -> bool {
+        self.pressed.replace(false)
+    }
+
+    pub fn set_label(&self, label: &str) {
+        self.element.set_text_content(Some(label));
     }
 }
 
@@ -130,6 +166,53 @@ impl ControlPanel {
         Some(Toggle { input })
     }
 
+    /// A choice of `options` (key and label), showing `chosen`.
+    pub fn choice(
+        &mut self,
+        section: &Element,
+        label: &str,
+        options: &[(&str, &str)],
+        chosen: &str,
+    ) -> Option<Choice> {
+        let row = self.row(section, label)?;
+        let select: HtmlSelectElement = self
+            .document
+            .create_element("select")
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        for (key, text) in options {
+            let option = HtmlOptionElement::new_with_text_and_value(text, key).ok()?;
+            select.append_child(&option).ok()?;
+        }
+        select.set_value(chosen);
+        row.append_child(&select).ok()?;
+        let changed = Rc::clone(&self.changed);
+        self.listen(&select, "change", move || changed.set(true))?;
+        Some(Choice { select })
+    }
+
+    /// A button reading `label`.
+    pub fn button(&mut self, section: &Element, label: &str) -> Option<Button> {
+        let button: HtmlButtonElement = self
+            .document
+            .create_element("button")
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        button.set_type("button");
+        button.set_text_content(Some(label));
+        button.set_class_name("control-button");
+        section.append_child(&button).ok()?;
+        let pressed = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&pressed);
+        self.listen(&button, "click", move || flag.set(true))?;
+        Some(Button {
+            element: button,
+            pressed,
+        })
+    }
+
     fn row(&self, section: &Element, label: &str) -> Option<HtmlElement> {
         let row = element(&self.document, "label", "control")?;
         let name = element(&self.document, "span", "control-name")?;
@@ -152,7 +235,7 @@ impl ControlPanel {
 
     fn listen(
         &mut self,
-        input: &HtmlInputElement,
+        input: &web_sys::EventTarget,
         kind: &str,
         handler: impl FnMut() + 'static,
     ) -> Option<()> {

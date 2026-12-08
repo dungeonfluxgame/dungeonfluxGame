@@ -3,9 +3,11 @@
 //! calls them from a blocking task. Between calls the thread reloads saved files.
 use crate::{
     battle::Battle,
+    checkpoint::BattleCheckpoint,
     grid::BattleGrid,
     limits::{COMMAND_QUEUE_CAPACITY, RELOAD_POLL},
     snapshot::{BattleSnapshot, CONFIG_RESOURCE, PARTY_RESOURCE},
+    trace::{DiceRoll, TickTrace},
 };
 use serde_json::json;
 use std::{
@@ -48,6 +50,8 @@ pub enum BattleError {
     Busy,
     /// The owner thread has stopped.
     Stopped,
+    /// A checkpoint could not be restored; the battle is as it was.
+    Checkpoint { message: String },
 }
 
 impl fmt::Display for BattleError {
@@ -71,6 +75,9 @@ impl fmt::Display for BattleError {
             }
             BattleError::Busy => write!(formatter, "the battle runtime is busy"),
             BattleError::Stopped => write!(formatter, "the battle runtime has stopped"),
+            BattleError::Checkpoint { message } => {
+                write!(formatter, "the checkpoint could not be restored: {message}")
+            }
         }
     }
 }
@@ -84,6 +91,9 @@ enum Command {
     Step(Reply<Result<(), BattleError>>),
     Reset(Reply<Result<(), BattleError>>),
     Snapshot(Reply<BattleSnapshot>),
+    TracedTick(Vec<DiceRoll>, Reply<TickTrace>),
+    Checkpoint(Reply<BattleCheckpoint>),
+    Restore(Box<BattleCheckpoint>, Reply<Result<(), BattleError>>),
 }
 
 /// A running battle: its ECS world, its Lua scripts and their live reload.
@@ -136,6 +146,26 @@ impl BattleRuntime {
 
     pub fn snapshot(&self) -> Result<BattleSnapshot, BattleError> {
         self.ask(Command::Snapshot)
+    }
+
+    /// One `turns.tick()` traced for a replay: its dice, `tactics.choose` decisions and events.
+    /// `recorded` dice are handed out in order while each asks for the same dice as the script
+    /// does (a re-simulation); empty for live play. A script error is in the trace; `Err` is only
+    /// a runtime that cannot answer.
+    pub fn traced_tick(&self, recorded: Vec<DiceRoll>) -> Result<TickTrace, BattleError> {
+        self.ask(|reply| Command::TracedTick(recorded, reply))
+    }
+
+    /// The battle's whole state now, to come back to with [`BattleRuntime::restore`].
+    pub fn checkpoint(&self) -> Result<BattleCheckpoint, BattleError> {
+        self.ask(Command::Checkpoint)
+    }
+
+    /// Puts the battle back to `checkpoint` (from this runtime or another one on the same
+    /// scripts). Loaded modules and live reload carry on.
+    pub fn restore(&self, checkpoint: &BattleCheckpoint) -> Result<(), BattleError> {
+        let checkpoint = Box::new(checkpoint.clone());
+        self.ask(|reply| Command::Restore(checkpoint, reply))?
     }
 
     fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, BattleError> {
@@ -207,6 +237,9 @@ fn run_owner(
             Command::Step(reply) => answer(&reply, battle.step()),
             Command::Reset(reply) => answer(&reply, battle.reset()),
             Command::Snapshot(reply) => answer(&reply, battle.snapshot()),
+            Command::TracedTick(recorded, reply) => answer(&reply, battle.traced_tick(recorded)),
+            Command::Checkpoint(reply) => answer(&reply, battle.checkpoint()),
+            Command::Restore(checkpoint, reply) => answer(&reply, battle.restore(&checkpoint)),
         }
     }
 }

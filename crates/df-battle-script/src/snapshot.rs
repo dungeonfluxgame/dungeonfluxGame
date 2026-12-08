@@ -100,7 +100,7 @@ pub(crate) fn combatants(world: &World) -> Vec<CombatantSnapshot> {
 }
 
 /// The runtime's bounded feed; `battle.feed` mirrors it for scripts that read the feed.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Feed {
     events: VecDeque<FeedEvent>,
     last_seq: u64,
@@ -117,6 +117,11 @@ impl Feed {
         while self.events.len() > limit {
             self.events.pop_front();
         }
+    }
+
+    /// The event pushed last.
+    pub(crate) fn newest(&self) -> Option<&FeedEvent> {
+        self.events.back()
     }
 
     pub(crate) fn events(&self) -> Vec<FeedEvent> {

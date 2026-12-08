@@ -70,6 +70,7 @@ async fn serve(tick: Duration) -> (std::net::SocketAddr, [tempfile::TempDir; 3])
         seed: 1,
         tick,
         party: None,
+        replays_directory: package.path().join("replays"),
     };
     let host = BattleHost::new(catalog, settings, package.path().to_owned(), Vec::new());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
@@ -79,7 +80,7 @@ async fn serve(tick: Duration) -> (std::net::SocketAddr, [tempfile::TempDir; 3])
 }
 
 /// The status, content type and body of `method path`.
-async fn request(
+pub(crate) async fn request(
     address: std::net::SocketAddr,
     method: &str,
     path: &str,

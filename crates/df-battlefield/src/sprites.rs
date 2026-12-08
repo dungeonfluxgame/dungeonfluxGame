@@ -1,0 +1,198 @@
+//! The figures' art: each combatant is a picture standing on its base, turned to the camera,
+//! found by id through the effect library's manifest (`sprites` in `assets/battle/vfx/
+//! manifest.json`): by the combatant's id, else its creature kind, else a silhouette for its size.
+//! The picture faces the way its figure faces (flipped toward its target), bobs while it stands,
+//! lies down when the creature does and flashes when it is hit. Kept free of the GPU, so the
+//! shapes are tested natively; the base, its side's ring and the active highlight stay `figures`'.
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+use crate::figures::{Pose, height_m};
+use crate::wire::{CreatureSize, Side};
+
+/// One vertex of a sprite: position, then texture u and v, its layer in the sprite array, then
+/// the tint (red, green, blue multipliers) and how white it flashes.
+pub type SpriteVertex = [f32; 10];
+
+/// How far a standing figure bobs, as a share of its height, and how long one bob takes.
+const BOB_SHARE: f32 = 0.012;
+const BOB_PERIOD_MS: f64 = 2400.0;
+/// A lying figure is drawn this far above its base's top, so it lies on it.
+const LYING_LIFT_M: f32 = 0.09;
+/// The base's top, where a standing sprite's feet are.
+const FEET_LIFT_M: f32 = 0.07;
+const DOWN_TINT: [f32; 3] = [0.55, 0.55, 0.58];
+const DEAD_TINT: [f32; 3] = [0.22, 0.2, 0.2];
+/// A silhouette is drawn in a pale tint of its side's colour, so it stands out on its base.
+const HERO_SILHOUETTE: [f32; 3] = [0.75, 0.88, 1.35];
+const ENEMY_SILHOUETTE: [f32; 3] = [1.35, 0.8, 0.72];
+
+/// The way a picture's figure looks.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Facing {
+    Left,
+    Right,
+    /// Straight out of the picture: never flipped.
+    Front,
+}
+
+/// One picture (`sprites.art.<id>`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SpriteArt {
+    /// Its file in the effect library: WebP with alpha, `layer_px` in size, the figure's feet at
+    /// the bottom edge and a Medium figure's head at the top.
+    pub file: String,
+    pub faces: Facing,
+    /// A grey silhouette drawn in its side's colour, standing in for missing art.
+    #[serde(default)]
+    pub silhouette: bool,
+    /// Where the picture came from (the art it was cut from, or how it was drawn).
+    pub source: String,
+}
+
+/// The figures' art (`sprites` in the manifest).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SpriteManifest {
+    /// Every picture's size in pixels, width then height: they share one texture array.
+    pub layer_px: [u32; 2],
+    /// The pictures, by art id.
+    pub art: BTreeMap<String, SpriteArt>,
+    /// The art of a combatant, by the rules' combatant id (`hero_fighter`, `hero-3`).
+    pub combatants: BTreeMap<String, String>,
+    /// The art of a creature kind, by the rules' kind (`goblin`, `fighter_longbow`).
+    pub kinds: BTreeMap<String, String>,
+    /// The silhouette of a creature with no art, by its size's key (`small`, `medium`, ...).
+    pub silhouettes: BTreeMap<String, String>,
+}
+
+impl SpriteManifest {
+    /// The art id of combatant `id` of creature `kind` and `size`: its own, its kind's, or its
+    /// size's silhouette; `None` when none of those names art the manifest has.
+    pub fn art_for(&self, id: &str, kind: &str, size: CreatureSize) -> Option<&str> {
+        [
+            self.combatants.get(id),
+            self.kinds.get(kind),
+            self.silhouettes.get(size.key()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|art| self.art.contains_key(*art))
+        .map(String::as_str)
+    }
+
+    /// Every art id a combatant or kind names that the manifest does not have.
+    pub fn missing_art(&self) -> Vec<String> {
+        self.combatants
+            .values()
+            .chain(self.kinds.values())
+            .chain(self.silhouettes.values())
+            .filter(|art| !self.art.contains_key(*art))
+            .cloned()
+            .collect()
+    }
+
+    /// The width of a picture as a share of its height.
+    pub fn aspect(&self) -> f32 {
+        self.layer_px[0] as f32 / self.layer_px[1].max(1) as f32
+    }
+}
+
+/// One sprite to draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sprite {
+    /// The middle of its base on the floor, in metres.
+    pub base: [f32; 3],
+    /// Radians about the vertical; 0 faces +Z.
+    pub heading: f32,
+    pub size: CreatureSize,
+    pub side: Side,
+    pub pose: Pose,
+    /// Its picture's layer in the sprite array.
+    pub layer: u32,
+    pub faces: Facing,
+    pub silhouette: bool,
+    /// How white it flashes now, 0 to 1.
+    pub flash: f32,
+    /// Where its idle bob is, in milliseconds (its own phase included).
+    pub bob_ms: f64,
+}
+
+/// The sprite's two triangles, seen from `eye`, appended to `out`; a picture `aspect` as wide as
+/// it is high.
+pub fn add_sprite(out: &mut Vec<SpriteVertex>, sprite: &Sprite, eye: [f32; 3], aspect: f32) {
+    let height = height_m(sprite.size);
+    let width = height * aspect;
+    let right = screen_right(sprite.base, eye);
+    let facing = [sprite.heading.sin(), sprite.heading.cos()];
+    let looks_right = facing[0] * right[0] + facing[1] * right[2] >= 0.0;
+    let flipped = match sprite.faces {
+        Facing::Front => false,
+        Facing::Right => !looks_right,
+        Facing::Left => looks_right,
+    };
+    let tint = match (sprite.pose, sprite.silhouette, sprite.side) {
+        (Pose::Dead, _, _) => DEAD_TINT,
+        (Pose::Down, _, _) => DOWN_TINT,
+        (_, true, Side::Heroes) => HERO_SILHOUETTE,
+        (_, true, Side::Enemies) => ENEMY_SILHOUETTE,
+        (_, false, _) => [1.0; 3],
+    };
+    let half = width * 0.5;
+    let [x, y, z] = sprite.base;
+    // A standing picture rises from the base's top; a lying one lies on it, its head away from
+    // the camera, so it reads as a figure lying down.
+    let (bottom, up) = if sprite.pose == Pose::Standing {
+        let bob = (std::f64::consts::TAU * sprite.bob_ms / BOB_PERIOD_MS).sin() as f32;
+        (
+            [x, y + FEET_LIFT_M + bob * BOB_SHARE * height, z],
+            [0.0, height, 0.0],
+        )
+    } else {
+        let away = [right[2], 0.0, -right[0]];
+        (
+            [
+                x - away[0] * height * 0.5,
+                y + LYING_LIFT_M,
+                z - away[2] * height * 0.5,
+            ],
+            [away[0] * height, 0.0, away[2] * height],
+        )
+    };
+    let (left_u, right_u) = if flipped { (1.0, 0.0) } else { (0.0, 1.0) };
+    let corner = |side: f32, rise: f32, u: f32, v: f32| -> SpriteVertex {
+        [
+            bottom[0] + right[0] * half * side + up[0] * rise,
+            bottom[1] + up[1] * rise,
+            bottom[2] + right[2] * half * side + up[2] * rise,
+            u,
+            v,
+            sprite.layer as f32,
+            tint[0],
+            tint[1],
+            tint[2],
+            sprite.flash,
+        ]
+    };
+    let (a, b, c, d) = (
+        corner(-1.0, 0.0, left_u, 1.0),
+        corner(1.0, 0.0, right_u, 1.0),
+        corner(1.0, 1.0, right_u, 0.0),
+        corner(-1.0, 1.0, left_u, 0.0),
+    );
+    out.extend([a, b, c, a, c, d]);
+}
+
+/// The level unit vector to the right on the screen of a viewer at `eye` looking at `at`; +X
+/// when the eye is straight above.
+pub fn screen_right(at: [f32; 3], eye: [f32; 3]) -> [f32; 3] {
+    let (x, z) = (eye[0] - at[0], eye[2] - at[2]);
+    let length = x.hypot(z);
+    if length <= 1e-5 {
+        return [1.0, 0.0, 0.0];
+    }
+    [z / length, 0.0, -x / length]
+}

@@ -1,7 +1,8 @@
-//! Stand-in miniatures: one figure per combatant on its square, until a scene's figure slots give
-//! art by creature kind. A figure is a round base in its side's colour (the active one's rim
-//! brighter) and a simple body (a cylinder with a head and a nose toward its heading), as tall as
-//! its size (Small 0.9 m, Medium 1.7 m, Large 2.6 m, ...) with a base covering its space. A prone
+//! The miniatures' bases, and stand-in bodies for figures without art: one figure per combatant on
+//! its square. A figure is a round base in its side's colour (the active one's rim brighter); a
+//! figure without a picture (`sprites`) also gets a simple body (a cylinder with a head and a nose
+//! toward its heading), as tall as its size (Small 0.9 m, Medium 1.7 m, Large 2.6 m, ...) with a
+//! base covering its space. A prone
 //! figure lies down; an unconscious or dying one lies greyed; a dead one lies dark with a cross on
 //! its base. Shading is baked into the vertex colours from one light. Kept free of the GPU, so
 //! the shapes are tested natively.
@@ -33,6 +34,8 @@ pub struct Figure {
     pub side: Side,
     pub active: bool,
     pub pose: Pose,
+    /// Whether it gets the stand-in body: false when its picture stands on the base instead.
+    pub body: bool,
 }
 
 /// The light's direction (toward it), normalised.
@@ -57,11 +60,12 @@ const CROSS: [f32; 3] = [0.92, 0.9, 0.86];
 /// How much brighter the active figure's rim is.
 const ACTIVE_RIM_GAIN: f32 = 1.9;
 
-/// How tall a figure of `size` stands, in metres.
+/// How tall a figure of `size` stands, in metres: a miniature's scale, so a Small or Tiny
+/// creature stands a little shorter than a Medium one and still reads on its base.
 pub fn height_m(size: CreatureSize) -> f32 {
     match size {
-        CreatureSize::Tiny => 0.5,
-        CreatureSize::Small => 0.9,
+        CreatureSize::Tiny => 1.0,
+        CreatureSize::Small => 1.35,
         CreatureSize::Medium => 1.7,
         CreatureSize::Large => 2.6,
         CreatureSize::Huge => 3.6,
@@ -116,6 +120,9 @@ pub fn add_figure(out: &mut Vec<Vertex>, figure: &Figure, square_m: f32) {
         for angle in [FRAC_PI_2 * 0.5, -FRAC_PI_2 * 0.5] {
             flat_bar(out, &place, BASE_HEIGHT_M + 0.004, angle, arm, width, CROSS);
         }
+    }
+    if !figure.body {
+        return;
     }
     let body_radius = height * 0.13;
     let head_radius = height * 0.12;

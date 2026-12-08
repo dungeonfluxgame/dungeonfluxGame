@@ -53,3 +53,31 @@ fn a_framing_holds_its_points_and_fits_the_view() {
     assert!((wide - 3.0 / 0.45_f32.sin()).abs() < 1e-3, "{wide}");
     assert!(tall > wide, "a narrow view must stand further back");
 }
+
+#[test]
+fn a_spring_tracks_a_moving_goal_evenly_at_uneven_frame_gaps() {
+    // A 24 fps lock on a 60 Hz screen draws frames two and three refreshes apart; the motion
+    // blur smears whatever the camera does each frame, so its speed must not wobble with them.
+    let mut spring = Spring::at(0.0);
+    let (mut now_s, mut previous) = (0.0_f32, 0.0_f32);
+    let mut speeds = Vec::new();
+    for frame in 0..120 {
+        let gap_s = if frame % 2 == 0 {
+            2.0 / 60.0
+        } else {
+            3.0 / 60.0
+        };
+        now_s += gap_s;
+        // The goal walks 3 m a second.
+        let value = spring.step(now_s * 3.0, 0.8, gap_s);
+        speeds.push((value - previous) / gap_s);
+        previous = value;
+    }
+    let late = &speeds[80..];
+    let (low, high) = late
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(low, high), speed| {
+            (low.min(*speed), high.max(*speed))
+        });
+    assert!(high - low < 0.03, "even metres a second: {late:?}");
+}

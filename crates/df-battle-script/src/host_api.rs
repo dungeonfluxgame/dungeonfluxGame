@@ -5,9 +5,11 @@ use crate::{
     grid::{BattleGrid, Cover, GridSquare},
     limits::{FEED_EVENTS, MAXIMUM_DICE_PER_ROLL, MAXIMUM_DIE_SIDES},
     snapshot::{FEED_RESOURCE, Feed},
+    trace::Tape,
 };
 use countersplat_ecs::World;
 use mlua::{Lua, LuaSerdeExt, Table, Value};
+use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
@@ -18,6 +20,8 @@ pub(crate) struct HostState {
     pub(crate) dice: RefCell<SeededDice>,
     pub(crate) draws: RefCell<Draws>,
     pub(crate) feed: RefCell<Feed>,
+    /// A traced tick's rolls, decisions and events.
+    pub(crate) tape: RefCell<Tape>,
     /// Replaced only by the Lua test runner's `t.grid`.
     pub(crate) grid: RefCell<Arc<dyn BattleGrid>>,
 }
@@ -29,7 +33,7 @@ impl HostState {
 }
 
 /// Dice the player rolls themselves; the dev runtime answers each at once from the seeded dice.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Draws {
     answered: BTreeMap<String, Vec<u32>>,
     last_id: u64,
@@ -99,8 +103,16 @@ fn roll(state: &HostState, count: i64, sides: i64) -> mlua::Result<Vec<u32>> {
             "die sides must be 1 to {MAXIMUM_DIE_SIDES}, got {sides}"
         )));
     }
+    let count = u32::try_from(count).map_err(|_| {
+        mlua::Error::runtime(format!("dice count must be 1 to {MAXIMUM_DICE_PER_ROLL}"))
+    })?;
     let mut dice = state.dice.borrow_mut();
-    Ok((0..count).map(|_| dice.face(sides)).collect())
+    // The seed is always drawn, so the stream stays in step when recorded faces are given out.
+    let seeded: Vec<u32> = (0..count).map(|_| dice.face(sides)).collect();
+    let mut tape = state.tape.borrow_mut();
+    let faces = tape.recorded_faces(count, sides).unwrap_or(seeded);
+    tape.note_roll(count, sides, &faces);
+    Ok(faces)
 }
 
 fn request_draw(state: &HostState, kind: &str, who: &str, spec: &Table) -> mlua::Result<String> {
@@ -236,6 +248,9 @@ fn add_event(lua: &Lua, state: &HostState, name: String, payload: Value) -> mlua
     };
     let mut feed = state.feed.borrow_mut();
     feed.push(name, payload, FEED_EVENTS);
+    if let Some(event) = feed.newest() {
+        state.tape.borrow_mut().note_event(event);
+    }
     let mut world = state
         .world
         .try_borrow_mut()

@@ -27,6 +27,12 @@ pub mod path {
     /// POST `?level=<id>`: pause or resume the paced ticks (every running battle without
     /// `level`); `&paused=true|false` sets it, without it the pause toggles.
     pub const PAUSE: &str = "/dev/battle/pause";
+    /// GET: one file of the battle's effect library (`assets/battle/vfx/`), by its path there:
+    /// the manifest ([`super::VFX_MANIFEST_FILE`]) and the sprites it names.
+    pub const VFX_FILE: &str = "/battle/vfx/{*file}";
+    /// POST: the effects the page played on a level, a [`super::VfxLogReport`]; the host records
+    /// each as a `BATTLE vfx` line.
+    pub const VFX_LOG: &str = "/battle/vfx-log/{level}";
 }
 
 /// The address of dev action `route` (one of [`path::RESET`], [`path::STEP`], [`path::PAUSE`])
@@ -48,6 +54,20 @@ pub fn state_address(level: &str) -> String {
 /// The address of square (`col`, `row`) of `level`'s battle, seen from its active combatant.
 pub fn inspect_address(level: &str, col: u16, row: u16) -> String {
     format!("/battle/inspect/{level}?col={col}&row={row}")
+}
+
+/// The effect library's manifest, the one file of it the page asks for by name: every recipe,
+/// projectile and sprite is found through it by id.
+pub const VFX_MANIFEST_FILE: &str = "manifest.json";
+
+/// The address of `file` (a path inside the effect library, such as `manifest.json`).
+pub fn vfx_file_address(file: &str) -> String {
+    format!("/battle/vfx/{file}")
+}
+
+/// The address the page reports `level`'s played effects to.
+pub fn vfx_log_address(level: &str) -> String {
+    format!("/battle/vfx-log/{level}")
 }
 
 /// How a level's splats are stored.
@@ -300,6 +320,127 @@ pub struct FeedLine {
     pub shots: Vec<ShotView>,
     /// The area of effect the event covered, when it names one.
     pub area: Option<AreaView>,
+    /// What the event looks like on the battlefield (a spell, a missile, a blow, a summoning...),
+    /// for the page's effects; `None` for an event with nothing to show.
+    pub cue: Option<CueView>,
+}
+
+/// The facts of an event the page shows an effect for. The host reads them from the rules'
+/// events; the page picks the look from its effect library by them and decides nothing else.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CueView {
+    pub kind: CueKind,
+    /// The spell's id (`fire_bolt`), when a spell made the event.
+    pub spell: Option<String>,
+    /// The weapon or stat-block action's id (`longbow`, `bite`), when one made the event.
+    pub attack: Option<String>,
+    /// The damage type it deals (`fire`, `piercing`, ...), when the events say one.
+    pub damage_type: Option<String>,
+    /// The condition put on the event's combatant (`frightened`), for a condition cue.
+    pub condition: Option<String>,
+    /// Where it starts, as (col, row): a teleport's square of departure.
+    pub from: Option<[u16; 2]>,
+    /// Where it lands, as (col, row): a teleport's destination, a summoned creature's square.
+    pub to: Option<[u16; 2]>,
+}
+
+/// How an event reaches the battlefield.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CueKind {
+    /// A ranged attack roll: a missile or a spell attack flying at its target.
+    Ranged,
+    /// A melee attack roll, weapon or spell.
+    Melee,
+    /// An area of effect (`FeedLine::area`).
+    Area,
+    /// A spell or action on its targets without an attack roll (a save, a buff, a heal).
+    Target,
+    /// A spell on its caster alone, or the casting of a spell whose attack rolls follow.
+    Caster,
+    /// A condition put on a combatant.
+    Condition,
+    Teleport,
+    Summon,
+    /// A lasting area left on the battlefield (`FeedLine::area`).
+    Zone,
+}
+
+impl CueKind {
+    pub const ALL: [Self; 9] = [
+        Self::Ranged,
+        Self::Melee,
+        Self::Area,
+        Self::Target,
+        Self::Caster,
+        Self::Condition,
+        Self::Teleport,
+        Self::Summon,
+        Self::Zone,
+    ];
+
+    /// The stable key of this kind, as it is serialized.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ranged => "ranged",
+            Self::Melee => "melee",
+            Self::Area => "area",
+            Self::Target => "target",
+            Self::Caster => "caster",
+            Self::Condition => "condition",
+            Self::Teleport => "teleport",
+            Self::Summon => "summon",
+            Self::Zone => "zone",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+}
+
+/// The effects the page played since its last report, for the host's `BATTLE vfx` lines.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VfxLogReport {
+    pub entries: Vec<VfxLogEntry>,
+}
+
+/// One effect's start or end on the page's clock.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VfxLogEntry {
+    /// The feed line it shows.
+    pub seq: u64,
+    /// The recipe drawn (`fire_bolt`, `fallback:fire:area`, ...).
+    pub recipe: String,
+    /// What was drawn: `projectile`, `beam`, `area`, `impact`, `sprite_flash`, ...
+    pub part: String,
+    pub phase: VfxPhase,
+    /// Milliseconds on the page's clock.
+    pub at_ms: f64,
+    /// How long the part lasts (`Start`) or lasted (`End`), in milliseconds.
+    pub duration_ms: f64,
+    /// Whether the attack it shows hit, when an attack roll decided it.
+    pub hit: Option<bool>,
+}
+
+/// The two moments of an effect the page reports.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum VfxPhase {
+    Start,
+    End,
+}
+
+impl VfxPhase {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+        }
+    }
 }
 
 /// Cover between two squares, by the SRD's degrees (the rules' names).
@@ -331,12 +472,16 @@ impl CoverView {
     }
 }
 
-/// One line of fire: the combatant aimed at and the cover it had.
+/// One line of fire: the combatant aimed at, the cover it had and whether the attack hit.
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ShotView {
     pub target: String,
     pub cover: CoverView,
+    /// Whether the attack hit, when an attack roll decided it (`None` for a spell's target
+    /// without one).
+    pub hit: Option<bool>,
+    pub critical: bool,
 }
 
 /// An area of effect as the rules' event gives it (`area = { shape, origin = {col, row, h},
@@ -447,6 +592,8 @@ pub struct SceneView {
     pub scene_id: String,
     pub cutaway: Option<CutawaySettings>,
     pub tilt_shift: Option<TiltShiftSettings>,
+    /// The colour grade (`post.grade`).
+    pub grade: Option<GradeSettings>,
     /// The camera's follow (`camera.follow`).
     pub follow: Option<FollowSettings>,
 }
@@ -509,12 +656,6 @@ pub struct TiltShiftSettings {
     pub blur_px: f32,
     /// The band's angle in degrees; 0 is level.
     pub angle_deg: f32,
-    /// 1 leaves the colours as they are; more saturates them.
-    pub saturation: f32,
-    /// 1 leaves the contrast as it is.
-    pub contrast: f32,
-    /// How much the corners darken, from 0.
-    pub vignette: f32,
     /// Whether the band follows the active combatant.
     pub auto_focus: bool,
 }
@@ -528,10 +669,125 @@ impl Default for TiltShiftSettings {
             feather: 0.15,
             blur_px: 12.0,
             angle_deg: 0.0,
-            saturation: 1.2,
-            contrast: 1.0,
-            vignette: 0.0,
             auto_focus: false,
+        }
+    }
+}
+
+/// The colour grade of the picture, worked in linear light before the screen's sRGB encoding
+/// (`post.grade` in a scene manifest). The default is the battlefield's own grade; the
+/// identity grade is `GradeSettings::NEUTRAL`.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GradeSettings {
+    /// Exposure in stops; 0 leaves the brightness as it is.
+    pub exposure_ev: f32,
+    /// White balance: below 0 cools, above 0 warms (-100 to 100).
+    pub temperature: f32,
+    /// White balance: below 0 toward green, above 0 toward magenta (-100 to 100).
+    pub tint: f32,
+    /// Contrast about middle grey; 1 leaves it as it is.
+    pub contrast: f32,
+    /// 1 leaves the colours as they are; 0 is grey.
+    pub saturation: f32,
+    /// Saturation added to the dull colours more than the vivid ones; 0 adds none.
+    pub vibrance: f32,
+    /// Shadows: added toward black, per channel; 0 leaves them.
+    pub lift: [f32; 3],
+    /// Midtones: a power per channel; 1 leaves them.
+    pub gamma: [f32; 3],
+    /// Highlights: a gain per channel; 1 leaves them.
+    pub gain: [f32; 3],
+    pub tonemap: Tonemap,
+    /// How much the corners darken, from 0.
+    pub vignette: f32,
+    /// Split tone: the shadows' and the highlights' tint (1, 1, 1 leaves them), and where the
+    /// split lies (below 0 toward the shadows' tint, above 0 toward the highlights').
+    pub split_shadows: [f32; 3],
+    pub split_highlights: [f32; 3],
+    pub split_balance: f32,
+}
+
+impl GradeSettings {
+    /// The grade that leaves the picture as it is.
+    pub const NEUTRAL: Self = Self {
+        exposure_ev: 0.0,
+        temperature: 0.0,
+        tint: 0.0,
+        contrast: 1.0,
+        saturation: 1.0,
+        vibrance: 0.0,
+        lift: [0.0; 3],
+        gamma: [1.0; 3],
+        gain: [1.0; 3],
+        tonemap: Tonemap::None,
+        vignette: 0.0,
+        split_shadows: [1.0; 3],
+        split_highlights: [1.0; 3],
+        split_balance: 0.0,
+    };
+}
+
+impl Default for GradeSettings {
+    /// The battlefield's grade: the ACES curve keeps the lit floor from clipping, a touch cooler
+    /// and a little more contrast so the blue and red figures stand off the warm splats, blacks
+    /// kept black (a lift shows as haze), cool shadows, warm highlights and a vignette that
+    /// draws the eye to the middle of the fight.
+    fn default() -> Self {
+        Self {
+            exposure_ev: 0.0,
+            temperature: -6.0,
+            tint: 0.0,
+            contrast: 1.12,
+            saturation: 1.0,
+            vibrance: 0.15,
+            lift: [0.0, 0.0, 0.002],
+            gamma: [1.0; 3],
+            gain: [1.0; 3],
+            tonemap: Tonemap::Aces,
+            vignette: 0.25,
+            split_shadows: [0.97, 1.0, 1.04],
+            split_highlights: [1.03, 1.0, 0.97],
+            split_balance: 0.0,
+        }
+    }
+}
+
+/// The curve that brings the scene's light into the screen's range.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Tonemap {
+    /// Clips at white.
+    #[default]
+    None,
+    /// The fitted ACES reference and output transforms (Stephen Hill's fit).
+    Aces,
+    /// John Hable's filmic curve.
+    Filmic,
+}
+
+impl Tonemap {
+    pub const ALL: [Self; 3] = [Self::None, Self::Aces, Self::Filmic];
+
+    /// Its name in the address and the manifest.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Aces => "aces",
+            Self::Filmic => "filmic",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tonemap| tonemap.key() == key)
+    }
+
+    /// Its name in the settings panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None (clip)",
+            Self::Aces => "ACES (fitted)",
+            Self::Filmic => "Filmic (Hable)",
         }
     }
 }

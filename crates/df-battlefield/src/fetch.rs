@@ -60,6 +60,14 @@ pub async fn post_json<T: DeserializeOwned>(address: &str) -> Result<T, FetchErr
     serde_json::from_slice(&body).map_err(|_| FetchError::InvalidJson(address.to_owned()))
 }
 
+/// POSTs `body` (JSON text) to `address`; the answer's body is not read.
+pub async fn post_text(address: &str, body: &str) -> Result<(), FetchError> {
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_body(&wasm_bindgen::JsValue::from_str(body));
+    send(address, Some(&init)).await.map(|_| ())
+}
+
 /// The JSON at `address`, read as `T`.
 pub async fn json<T: DeserializeOwned>(address: &str) -> Result<T, FetchError> {
     let body = bytes(address).await?;

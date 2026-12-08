@@ -1,5 +1,5 @@
 use df_battle_script::BattleSnapshot;
-use df_battlefield::wire::{CoverView, GridSource, GridView, ShotView, Side};
+use df_battlefield::wire::{CoverView, CueKind, CueView, GridSource, GridView, ShotView, Side};
 use serde_json::json;
 
 use crate::limits::SQUARE_M;
@@ -230,7 +230,8 @@ fn a_battle_before_its_rules_start_has_no_turn_and_shows_the_script_error() {
 fn attacks_and_spells_carry_their_lines_of_fire_and_areas() {
     let feed = json!([
         { "seq": 1, "name": "attack_roll", "payload": {
-            "attacker": "hero", "target": "goblin_1", "name": "Longbow", "cover": "half" } },
+            "attacker": "hero", "target": "goblin_1", "name": "Longbow", "cover": "half",
+            "hit": true, "critical": true } },
         { "seq": 2, "name": "spell_cast", "payload": {
             "caster": "hero", "name": "Bless", "level": 1, "targets": ["hero", "goblin_1"] } },
         { "seq": 4, "name": "spell_cast", "payload": {
@@ -253,25 +254,31 @@ fn attacks_and_spells_carry_their_lines_of_fire_and_areas() {
             ..context()
         },
     );
-    let shot = |target: &str, cover| ShotView {
+    let shot = |target: &str, cover, hit, critical| ShotView {
         target: target.to_owned(),
         cover,
+        hit,
+        critical,
     };
     assert_eq!(
         view.feed[0].shots,
-        [shot("goblin_1", CoverView::Half)],
-        "an attack's cover is the rules'"
+        [shot("goblin_1", CoverView::Half, Some(true), true)],
+        "an attack's cover and hit are the rules'"
     );
     assert_eq!(
         view.feed[1].shots,
-        [shot("goblin_1", CoverView::Total)],
+        [shot("goblin_1", CoverView::Total, None, false)],
         "a spell's cover comes from the voxels, and its caster is no target of a line"
     );
     assert!(
         view.feed[2].shots.is_empty(),
         "a spell attack's line is its attack roll's"
     );
-    assert_eq!(view.feed[3].shots, [shot("goblin_1", CoverView::None)]);
+    assert_eq!(
+        view.feed[3].shots,
+        [shot("goblin_1", CoverView::None, Some(false), false)],
+        "an attack roll without a hit missed"
+    );
     let area = view.feed[4].area.as_ref().expect("an area");
     assert_eq!(
         (area.shape.as_str(), area.origin, area.size_ft),
@@ -343,5 +350,101 @@ fn a_data_file_that_failed_reads_as_a_line_and_stands_until_a_clean_reload_or_re
     assert!(
         failures.update(&with(json!([]), 0, None)).is_empty(),
         "a restarted battle starts clean"
+    );
+}
+
+#[test]
+fn each_line_carries_the_cue_the_page_draws_its_effect_from() {
+    let feed = json!([
+        { "seq": 1, "name": "attack_roll", "payload": {
+            "attacker": "hero", "target": "goblin_1", "attack": "longbow", "mode": "ranged",
+            "hit": false } },
+        { "seq": 2, "name": "spell_cast", "payload": {
+            "caster": "hero", "spell": "fire_bolt", "targets": ["goblin_1"] } },
+        { "seq": 3, "name": "attack_roll", "payload": {
+            "attacker": "hero", "target": "goblin_1", "attack": "fire_bolt", "mode": "ranged",
+            "spell": "fire_bolt", "hit": true } },
+        { "seq": 4, "name": "damage", "payload": {
+            "target": "goblin_1", "parts": [ { "type": "fire", "amount": 7 } ] } },
+        { "seq": 5, "name": "spell_cast", "payload": {
+            "caster": "hero", "spell": "sacred_flame", "targets": ["goblin_1"] } },
+        { "seq": 6, "name": "damage", "payload": {
+            "target": "goblin_1", "parts": [ { "type": "radiant", "amount": 4 } ] } },
+        { "seq": 7, "name": "condition_added", "payload": {
+            "target": "goblin_1", "condition": "frightened" } },
+        { "seq": 8, "name": "teleport", "payload": {
+            "who": "hero", "from": { "col": 1, "row": 1 }, "to": { "col": 3, "row": 2 },
+            "source": "misty_step" } },
+        { "seq": 9, "name": "monster_action", "payload": {
+            "who": "goblin_1", "action": "poisonous_spittle", "targets": ["hero"] } },
+        { "seq": 10, "name": "damage", "payload": {
+            "target": "hero", "parts": [ { "type": "poison", "amount": 9 } ] } },
+    ]);
+    let view = battle_view(&snapshot(feed), context());
+    let cues: Vec<Option<CueView>> = view.feed.iter().map(|line| line.cue.clone()).collect();
+    let cue =
+        |kind, spell: Option<&str>, attack: Option<&str>, damage_type: Option<&str>| CueView {
+            kind,
+            spell: spell.map(str::to_owned),
+            attack: attack.map(str::to_owned),
+            damage_type: damage_type.map(str::to_owned),
+            condition: None,
+            from: None,
+            to: None,
+        };
+    assert_eq!(
+        cues[0],
+        Some(cue(CueKind::Ranged, None, Some("longbow"), None)),
+        "a miss deals no damage"
+    );
+    assert_eq!(
+        cues[1],
+        Some(cue(CueKind::Caster, Some("fire_bolt"), None, Some("fire"))),
+        "a spell whose attack roll follows only glows round its caster"
+    );
+    assert_eq!(
+        cues[2],
+        Some(cue(
+            CueKind::Ranged,
+            Some("fire_bolt"),
+            Some("fire_bolt"),
+            Some("fire")
+        )),
+        "an attack takes its damage type from the damage that follows it"
+    );
+    assert_eq!(view.feed[2].shots[0].hit, Some(true));
+    assert_eq!(cues[3], None, "damage draws nothing of its own");
+    assert_eq!(
+        cues[4],
+        Some(cue(
+            CueKind::Target,
+            Some("sacred_flame"),
+            None,
+            Some("radiant")
+        ))
+    );
+    assert_eq!(
+        cues[6],
+        Some(CueView {
+            condition: Some("frightened".to_owned()),
+            ..cue(CueKind::Condition, None, None, None)
+        })
+    );
+    assert_eq!(
+        cues[7],
+        Some(CueView {
+            from: Some([1, 1]),
+            to: Some([3, 2]),
+            ..cue(CueKind::Teleport, None, None, None)
+        })
+    );
+    assert_eq!(
+        cues[8],
+        Some(cue(
+            CueKind::Target,
+            None,
+            Some("poisonous_spittle"),
+            Some("poison")
+        ))
     );
 }

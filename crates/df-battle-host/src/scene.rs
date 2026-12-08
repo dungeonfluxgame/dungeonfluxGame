@@ -1,10 +1,12 @@
 //! The scene manifests of the battle assets (`<assets>/scenes/*.json`, agent D's): the one whose
-//! `resources.battle.level_id` is a level gives its scene id, its look (roof cutaway and
-//! tilt-shift) and its camera follow (`camera.follow`), which the page applies. Read on each
-//! state request, so a saved edit shows at the next poll.
+//! `resources.battle.level_id` is a level gives its scene id, its look (roof cutaway,
+//! tilt-shift and colour grade) and its camera follow (`camera.follow`), which the page applies.
+//! Read on each state request, so a saved edit shows at the next poll.
 use std::path::Path;
 
-use df_battlefield::wire::{CutawaySettings, FollowSettings, SceneView, TiltShiftSettings};
+use df_battlefield::wire::{
+    CutawaySettings, FollowSettings, GradeSettings, SceneView, TiltShiftSettings,
+};
 use serde_json::Value;
 
 /// The scene manifests' folder in the battle assets.
@@ -76,6 +78,10 @@ fn scene_view(battle: &Value) -> Result<SceneView, String> {
         .map(serde_json::from_value::<TiltShiftSettings>)
         .transpose()
         .map_err(|error| format!("post.tilt_shift: {error}"))?;
+    let grade = read("/post/grade")?
+        .map(serde_json::from_value::<GradeSettings>)
+        .transpose()
+        .map_err(|error| format!("post.grade: {error}"))?;
     let follow = read("/camera/follow")?
         .map(serde_json::from_value::<FollowSettings>)
         .transpose()
@@ -84,6 +90,7 @@ fn scene_view(battle: &Value) -> Result<SceneView, String> {
         scene_id,
         cutaway,
         tilt_shift,
+        grade,
         follow,
     })
 }

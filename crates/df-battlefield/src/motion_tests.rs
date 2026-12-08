@@ -79,6 +79,7 @@ fn line(kind: &str, actor: &str, path: Vec<[u16; 2]>) -> crate::wire::FeedLine {
         path,
         shots: Vec::new(),
         area: None,
+        cue: None,
     }
 }
 

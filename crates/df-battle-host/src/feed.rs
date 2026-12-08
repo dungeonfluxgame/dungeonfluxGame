@@ -3,8 +3,8 @@
 //! words, any other as its name and fields, so a new event shows before it has its own words.
 use std::collections::BTreeMap;
 
-use df_battle_script::BattleSnapshot;
-use df_battlefield::wire::{AreaView, CoverView, DataFailureView};
+use df_battle_script::{BattleSnapshot, FeedEvent};
+use df_battlefield::wire::{AreaView, CoverView, CueKind, CueView, DataFailureView};
 use serde_json::Value;
 
 /// Payload fields that hold a combatant id, shown as the combatant's name.
@@ -60,6 +60,11 @@ pub const ATTACK_EVENT: &str = "attack_roll";
 const SPELL_EVENT: &str = "spell_cast";
 /// The events after which an attack roll no longer belongs to the spell cast before it.
 pub const CAST_ENDS: &[&str] = &[SPELL_EVENT, "turn_start"];
+/// The event damage dealt is, with its `target` and `parts = {{type, ...}}`.
+const DAMAGE_EVENT: &str = "damage";
+/// A stat-block action that is not an attack roll (a breath, a spit), with its `area` or
+/// `targets`.
+const MONSTER_ACTION_EVENT: &str = "monster_action";
 
 /// The event a data file that failed to load is, with its `file` and `error` in its payload.
 const SLICE_FAILED_EVENT: &str = "data_slice_failed";
@@ -114,10 +119,21 @@ impl SliceFailures {
     }
 }
 
-/// The lines of fire of event `name`: each combatant aimed at, with the cover the payload gives
-/// (`None` when it gives none, for the caller to work out from the grid). An attack roll has its
-/// target and cover; a spell its targets other than its caster.
-pub fn shots_of(name: &str, payload: &Value) -> Vec<(String, Option<CoverView>)> {
+/// One line of fire of an event, before the caller fills in the cover the payload does not give.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AimedShot {
+    pub target: String,
+    /// `None` when the payload gives none, for the caller to work out from the grid.
+    pub cover: Option<CoverView>,
+    /// Whether the attack hit, when an attack roll decided it.
+    pub hit: Option<bool>,
+    pub critical: bool,
+}
+
+/// The lines of fire of event `name`: each combatant aimed at, with the cover and the hit the
+/// payload gives. An attack roll has its target, cover and hit; a spell its targets other than its
+/// caster.
+pub fn shots_of(name: &str, payload: &Value) -> Vec<AimedShot> {
     match name {
         ATTACK_EVENT => {
             let cover = payload
@@ -125,7 +141,14 @@ pub fn shots_of(name: &str, payload: &Value) -> Vec<(String, Option<CoverView>)>
                 .and_then(Value::as_str)
                 .and_then(CoverView::from_key);
             target_of(payload)
-                .map(|target| vec![(target, cover)])
+                .map(|target| {
+                    vec![AimedShot {
+                        target,
+                        cover,
+                        hit: Some(bool_of(payload.get("hit"))),
+                        critical: bool_of(payload.get("critical")),
+                    }]
+                })
                 .unwrap_or_default()
         }
         SPELL_EVENT => {
@@ -138,13 +161,136 @@ pub fn shots_of(name: &str, payload: &Value) -> Vec<(String, Option<CoverView>)>
                         .iter()
                         .filter_map(Value::as_str)
                         .filter(|target| Some(*target) != caster)
-                        .map(|target| (target.to_owned(), None))
+                        .map(|target| AimedShot {
+                            target: target.to_owned(),
+                            cover: None,
+                            hit: None,
+                            critical: false,
+                        })
                         .collect()
                 })
                 .unwrap_or_default()
         }
         _ => Vec::new(),
     }
+}
+
+/// What event `name` with `payload` looks like on the battlefield, for the page's effects; `None`
+/// for an event with nothing to show. `later` are the events after it in the feed: an attack roll,
+/// a spell or an action that names no damage type takes the one of the damage it deals there, and
+/// a spell whose attack rolls follow is only its casting.
+pub fn cue_of(name: &str, payload: &Value, later: &[&FeedEvent]) -> Option<CueView> {
+    let text = |key: &str| payload.get(key).and_then(Value::as_str).map(str::to_owned);
+    let named_type =
+        || text("damage_type").or_else(|| area_of(payload).and_then(|area| area.damage_type));
+    let actor = actor_of(payload);
+    let cue = |kind: CueKind| CueView {
+        kind,
+        spell: text("spell"),
+        attack: None,
+        damage_type: None,
+        condition: None,
+        from: None,
+        to: None,
+    };
+    match name {
+        ATTACK_EVENT => {
+            let kind = if text("mode").as_deref() == Some("melee") {
+                CueKind::Melee
+            } else {
+                CueKind::Ranged
+            };
+            let target = target_of(payload);
+            Some(CueView {
+                attack: text("attack"),
+                damage_type: named_type()
+                    .or_else(|| damage_type_after(later, target.as_deref(), &[ATTACK_EVENT])),
+                ..cue(kind)
+            })
+        }
+        SPELL_EVENT => {
+            let rolled = later
+                .iter()
+                .take_while(|event| !CAST_ENDS.contains(&event.name.as_str()))
+                .any(|event| event.name == ATTACK_EVENT && actor_of(&event.payload) == actor);
+            let aimed = !shots_of(name, payload).is_empty();
+            let kind = match (payload.get("area").is_some(), rolled, aimed) {
+                (true, _, _) => CueKind::Area,
+                (false, true, _) | (false, false, false) => CueKind::Caster,
+                (false, false, true) => CueKind::Target,
+            };
+            Some(CueView {
+                damage_type: named_type().or_else(|| damage_type_after(later, None, &[])),
+                ..cue(kind)
+            })
+        }
+        MONSTER_ACTION_EVENT => {
+            let kind = if payload.get("area").is_some() {
+                CueKind::Area
+            } else {
+                CueKind::Target
+            };
+            Some(CueView {
+                attack: text("action"),
+                damage_type: named_type().or_else(|| damage_type_after(later, None, &[])),
+                ..cue(kind)
+            })
+        }
+        "condition_added" => Some(CueView {
+            condition: text("condition"),
+            ..cue(CueKind::Condition)
+        }),
+        "teleport" => Some(CueView {
+            from: payload.get("from").and_then(grid_square),
+            to: payload.get("to").and_then(grid_square),
+            ..cue(CueKind::Teleport)
+        }),
+        "summoned" => Some(CueView {
+            to: payload.get("at").and_then(grid_square),
+            ..cue(CueKind::Summon)
+        }),
+        "zone_created" => Some(CueView {
+            damage_type: named_type(),
+            ..cue(CueKind::Zone)
+        }),
+        _ => None,
+    }
+}
+
+/// The type of the first damage part dealt in `later` (to `target` when one is given), before the
+/// next event that starts something else: a cast, a turn, or one of `also_ends`.
+fn damage_type_after(
+    later: &[&FeedEvent],
+    target: Option<&str>,
+    also_ends: &[&str],
+) -> Option<String> {
+    later
+        .iter()
+        .take_while(|event| {
+            !CAST_ENDS.contains(&event.name.as_str()) && !also_ends.contains(&event.name.as_str())
+        })
+        .filter(|event| event.name == DAMAGE_EVENT)
+        .filter(|event| target.is_none() || target_of(&event.payload).as_deref() == target)
+        .find_map(|event| {
+            event
+                .payload
+                .get("parts")
+                .and_then(Value::as_array)?
+                .iter()
+                .find_map(|part| part.get("type").and_then(Value::as_str))
+                .map(str::to_owned)
+        })
+}
+
+/// A square `{col, row}` of the grid, as (col, row).
+fn grid_square(value: &Value) -> Option<[u16; 2]> {
+    let number = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+    };
+    Some([number("col")?, number("row")?])
 }
 
 /// The area of effect in `payload` (`area = { shape, origin = {col, row, h}, size_ft, squares =

@@ -334,7 +334,8 @@ async fn decode_chunk(
     staged.finish().ok()
 }
 
-/// A depth target the splats can be drawn with, `width` by `height` pixels.
+/// A depth target the splats can be drawn with, `width` by `height` pixels, which the motion
+/// blur also reads.
 pub fn depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -348,7 +349,8 @@ pub fn depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Tex
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: countersplat_render::DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // The motion blur reads it.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         })
         .create_view(&Default::default())

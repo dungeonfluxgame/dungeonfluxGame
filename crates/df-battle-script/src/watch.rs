@@ -50,6 +50,32 @@ impl SourceWatch {
     }
 }
 
+/// The revision of the battle scripts and data under `root`: an FNV-1a 64 hash of every watched
+/// `.lua` and `.json` file's path and bytes, in path order, as 16 hex digits. Two roots with the
+/// same files have the same revision; a replay records it to tell when the scripts changed since.
+pub fn script_revision(root: &Path) -> String {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut files = BTreeMap::new();
+    for folder in WATCHED_FOLDERS {
+        collect_files(&root.join(folder), folder, &mut files);
+    }
+    let mut hash = OFFSET;
+    let mut add = |bytes: &[u8]| {
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(PRIME);
+        }
+    };
+    for file in files.keys() {
+        add(file.as_bytes());
+        add(&[0]);
+        // A file that vanished between the scan and the read counts as empty.
+        add(&std::fs::read(root.join(file)).unwrap_or_default());
+        add(&[0]);
+    }
+    format!("{hash:016x}")
+}
+
 /// A folder that cannot be read (not created yet, or removed) holds no files for this scan.
 fn collect_files(directory: &Path, relative: &str, found: &mut BTreeMap<String, Stamp>) {
     let Ok(entries) = std::fs::read_dir(directory) else {

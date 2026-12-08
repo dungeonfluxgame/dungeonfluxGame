@@ -2,16 +2,18 @@
 //! through `package.path`, and module reload. Script errors come back as Lua's text, which starts
 //! with the file and line.
 use crate::{
+    checkpoint::{self, BattleCheckpoint},
     dice::SeededDice,
     grid::BattleGrid,
     host_api::{Draws, HostState, install_host_api},
     limits::{INSTRUCTION_BUDGET, MEMORY_LIMIT_BYTES},
     modules::{MODULE_PATHS, find_module},
     snapshot::Feed,
+    trace::Tape,
 };
 use countersplat_ecs::{Value, World, WorldOperation, WorldOutcome};
 use countersplat_scripting_lua::{LuaRuntime, ScriptOptions, WorldBridge};
-use mlua::{Function, IntoLuaMulti, Table};
+use mlua::{DeserializeOptions, Function, IntoLuaMulti, LuaSerdeExt, Table};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -38,6 +40,8 @@ pub(crate) struct Engine {
     runtime: LuaRuntime,
     state: Rc<HostState>,
     internals: Table,
+    /// Passed to the loader's `tick`, which hands it each `tactics.choose` answer.
+    note_decision: Function,
     root: PathBuf,
     seed: u64,
     reset_resources: Vec<(&'static str, Value)>,
@@ -57,6 +61,7 @@ impl Engine {
             dice: RefCell::new(SeededDice::new(seed)),
             draws: RefCell::new(Draws::default()),
             feed: RefCell::new(Feed::default()),
+            tape: RefCell::new(Tape::default()),
             grid: RefCell::new(grid),
         });
         let options = ScriptOptions {
@@ -68,10 +73,13 @@ impl Engine {
             .map_err(|error| script_message(&error))?;
         let internals =
             install_globals(&runtime, root, &state).map_err(|error| script_message(&error))?;
+        let note_decision =
+            decision_note(&runtime, &state).map_err(|error| script_message(&error))?;
         let engine = Self {
             runtime,
             state,
             internals,
+            note_decision,
             root: root.to_path_buf(),
             seed,
             reset_resources,
@@ -103,7 +111,17 @@ impl Engine {
 
     /// One `turns.tick()`.
     pub(crate) fn tick(&self) -> Result<(), String> {
-        self.call_internal("tick", ())
+        self.call_internal("tick", self.note_decision.clone())
+    }
+
+    /// The world, dice, draws and feed as they are now.
+    pub(crate) fn checkpoint(&self, started: bool) -> BattleCheckpoint {
+        checkpoint::capture(&self.state, started)
+    }
+
+    /// Puts the world, dice, draws and feed back as `saved` holds them. Loaded modules stay.
+    pub(crate) fn restore(&self, saved: &BattleCheckpoint) -> Result<(), String> {
+        checkpoint::restore(&self.state, saved)
     }
 
     /// Reloads a saved file and the modules that required it; returns how many modules reloaded.
@@ -203,6 +221,26 @@ fn install_globals(
         .set_name("=battle_loader")
         .into_function()?;
     runtime.call(&loader, find)
+}
+
+/// `note(combatant, action)`: puts a decision on the tape. An action that is not plain data is
+/// kept with its functions left out; one that cannot be read at all is kept as the reason.
+fn decision_note(runtime: &LuaRuntime, state: &Rc<HostState>) -> mlua::Result<Function> {
+    let state = Rc::clone(state);
+    runtime
+        .lua()
+        .create_function(move |lua, (combatant, action): (String, mlua::Value)| {
+            let options = DeserializeOptions::new()
+                .deny_unsupported_types(false)
+                .deny_recursive_tables(false);
+            let action = lua
+                .from_value_with::<Value>(action, options)
+                .unwrap_or_else(|error| {
+                    Value::String(format!("unreadable action: {}", script_message(&error)))
+                });
+            state.tape.borrow_mut().note_decision(combatant, action);
+            Ok(())
+        })
 }
 
 /// Lua's own text for a script error, without mlua's wrapping.

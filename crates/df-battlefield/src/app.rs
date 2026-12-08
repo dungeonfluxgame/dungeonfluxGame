@@ -6,9 +6,13 @@
 //! ticks, play the next turn and restart it (the host's dev actions). The camera follows the fight
 //! (`director`): V toggles the follow, Home frames the whole battle, Tab the next combatant and 1
 //! to 9 a combatant by initiative; a drag, pan or zoom holds it for the resume delay, and a
-//! Shift-drag only turns it. T toggles the tilt-shift look (`tilt`), whose settings are in the
-//! panel and the address (`look`), over the scene manifest's. The settings panel adjusts the
-//! follow and the look. The page reads the battle again at the
+//! Shift-drag only turns it. The scene is drawn in linear light into an off-screen picture
+//! (`post`); the camera motion blur (`motion_blur`) blurs it by a film shutter's angle, then the
+//! grid, marks and effects are drawn on it, and the post pass adds the tilt-shift and the colour
+//! grade onto the screen. T toggles the tilt-shift, K opens the colour grade's panel section and
+//! M the motion blur's; their settings are in the panel and the address (`look`), over the scene
+//! manifest's. The settings panel adjusts the follow and the look. The page reads the battle
+//! again at the
 //! host's tick pace; each combatant is a stand-in figure (`figures`) that walks its move square
 //! by square and lunges at the target of its attacks (`motion`). It never decides anything about
 //! the fight.
@@ -25,28 +29,36 @@ use web_sys::{
 };
 
 use crate::camera::{CameraFrame, OrbitCamera};
-use crate::controls::{ControlPanel, Slider, Toggle};
+use crate::controls::{Button, Choice, ControlPanel, Slider, Toggle};
 use crate::director::{Director, Focus};
-use crate::effects::{Effects, eye_point};
+use crate::effects::{EYE_SHARE, Effects, eye_point};
 use crate::fetch;
 use crate::figures::{Figure, Pose, add_figure, height_m};
 use crate::follow::{Framing, framing};
+use crate::grade;
 use crate::hud::{Hud, show_message};
-use crate::look::{tilt_from_query, tilt_query};
+use crate::look::{
+    grade_from_query, grade_query, shutter_from_query, shutter_query, tilt_from_query, tilt_query,
+};
 use crate::motion::{
     LUNGE_MS, Lunge, Walk, attacks_before_moving, heading_between, moves_after, space_centre,
 };
+use crate::motion_blur::{Exposure, MotionBlur};
 use crate::overlay::Overlay;
 use crate::pacing::{Due, FrameLock, Pacer};
 use crate::perf::PerfPanel;
 use crate::pick::square_under;
+use crate::post::{Finish, PostPass, SCENE_FORMAT, Source};
+use crate::shutter::{self, ShutterSettings};
 use crate::splat::{Cutaway, SplatLevel, depth_target};
-use crate::tilt::TiltShift;
+use crate::vfx_play::Place;
+use crate::vfx_stage::{DrawTargets, FigureState, VfxStage, load_library};
 use crate::wire::{
-    BattleView, CombatantView, CoverView, CutawaySettings, DevReply, FollowSettings, InspectView,
-    LevelEntry, LevelList, Side, TiltShiftSettings, dev_address, inspect_address, path,
-    state_address,
+    BattleView, CombatantView, CoverView, CutawaySettings, DevReply, FollowSettings, GradeSettings,
+    InspectView, LevelEntry, LevelList, Side, TiltShiftSettings, Tonemap, dev_address,
+    inspect_address, path, state_address,
 };
+use countersplat_render::camera::Mat4;
 
 /// What the inspect mode shows before it points at a square.
 const INSPECT_HINT: &str = "Inspect: point at a square";
@@ -122,9 +134,18 @@ struct App {
     director: Director,
     controls: ControlPanel,
     camera_controls: Option<CameraControls>,
-    tilt: TiltShift,
-    look: TiltShiftSettings,
+    post: PostPass,
+    motion_blur: MotionBlur,
+    tilt: TiltShiftSettings,
     tilt_controls: Option<TiltControls>,
+    grade: GradeSettings,
+    grade_controls: Option<GradeControls>,
+    shutter: ShutterSettings,
+    shutter_controls: Option<ShutterControls>,
+    /// The last frame's view-projection and when it was drawn, for the motion blur.
+    previous_view: Option<(Mat4, f64)>,
+    /// Where each figure stood and faced on the last frame drawn, by id, for its motion.
+    figures_drawn: BTreeMap<String, ([f32; 3], f32)>,
     /// The newest feed event before the active combatant's turn began.
     turn_started_seq: u64,
     /// The newest battle read from the host.
@@ -138,6 +159,8 @@ struct App {
     /// The lines of fire, areas and inspected square shown, and whether the overlay holds any.
     effects: Effects,
     effects_drawn: bool,
+    /// The spell effects, missiles and figure pictures (`vfx_stage`).
+    stage: VfxStage,
     /// Whether the inspect mode is on (I), and the pointer's place on the canvas in CSS pixels.
     inspecting: bool,
     pointer: Option<[f32; 2]>,
@@ -191,10 +214,10 @@ async fn run(document: &Document) -> Result<(), String> {
     let gpu = Gpu::new(&canvas, width, height)
         .await
         .map_err(|problem| format!("{NO_WEBGPU} ({problem})"))?;
-    let splats = SplatLevel::load(&gpu.device, &gpu.queue, gpu.view_format, &level)
+    let splats = SplatLevel::load(&gpu.device, &gpu.queue, SCENE_FORMAT, &level)
         .await
         .map_err(|error| format!("{}: {error}", level.name))?;
-    let mut overlay = Overlay::new(&gpu.device, gpu.view_format);
+    let mut overlay = Overlay::new(&gpu.device, SCENE_FORMAT);
     let hud = Hud::new(document, &list.levels, &level).ok_or("the page refused the panel")?;
     let perf =
         PerfPanel::new(document, lock, gpu.timestamps).ok_or("the page refused the panel")?;
@@ -235,17 +258,30 @@ async fn run(document: &Document) -> Result<(), String> {
     let director = Director::new(follow, camera.distance_m());
     let mut controls = ControlPanel::new(document).ok_or("the page refused the panel")?;
     let camera_controls = CameraControls::new(&mut controls, follow);
-    let manifest_look = battle
+    let scene = battle
         .as_ref()
         .ok()
-        .and_then(|battle| battle.scene.as_ref())
-        .and_then(|scene| scene.tilt_shift)
-        .unwrap_or_default();
-    let look = tilt_from_query(manifest_look, |key| {
-        query.as_ref().and_then(|query| query.get(key))
-    });
-    let tilt_controls = TiltControls::new(&mut controls, &look);
-    let tilt = TiltShift::new(&gpu.device, gpu.view_format);
+        .and_then(|battle| battle.scene.as_ref());
+    let address = |key: &str| query.as_ref().and_then(|query| query.get(key));
+    let tilt = tilt_from_query(
+        scene.and_then(|scene| scene.tilt_shift).unwrap_or_default(),
+        address,
+    );
+    let grade = grade_from_query(
+        scene.and_then(|scene| scene.grade).unwrap_or_default(),
+        address,
+    );
+    let shutter = shutter_from_query(ShutterSettings::default(), address);
+    let tilt_controls = TiltControls::new(&mut controls, &tilt);
+    let grade_controls = GradeControls::new(&mut controls, &grade);
+    let shutter_controls = ShutterControls::new(&mut controls, &shutter);
+    let post = PostPass::new(&gpu.device, gpu.view_format);
+    let motion_blur = MotionBlur::new(&gpu.device);
+    let mut stage = VfxStage::new(&gpu.device, &level.id);
+    match load_library().await {
+        Ok(library) => stage.set_library(&gpu.device, &gpu.queue, library),
+        Err(error) => hud.set_problem(&format!("No effects or figure art: {error}")),
+    }
     let app = Rc::new(RefCell::new(App {
         window: window.clone(),
         canvas: canvas.clone(),
@@ -262,9 +298,16 @@ async fn run(document: &Document) -> Result<(), String> {
         director,
         controls,
         camera_controls,
+        post,
+        motion_blur,
         tilt,
-        look,
         tilt_controls,
+        grade,
+        grade_controls,
+        shutter,
+        shutter_controls,
+        previous_view: None,
+        figures_drawn: BTreeMap::new(),
         turn_started_seq: 0,
         battle: None,
         movers: BTreeMap::new(),
@@ -272,6 +315,7 @@ async fn run(document: &Document) -> Result<(), String> {
         figures_stale: false,
         effects: Effects::default(),
         effects_drawn: false,
+        stage,
         inspecting: false,
         pointer: None,
         this: Weak::new(),
@@ -290,6 +334,13 @@ async fn run(document: &Document) -> Result<(), String> {
         }
     }
     listen(&app, &canvas, &window)?;
+    let level_id = app.borrow().level.id.clone();
+    let (moved_app, moved_window) = (Rc::downgrade(&app), window.clone());
+    let refresh: Rc<dyn Fn()> = Rc::new(move || {
+        let (app, window) = (moved_app.clone(), moved_window.clone());
+        spawn_local(async move { refresh_battle(&app, &window).await });
+    });
+    crate::timeline::start_bar(document, &window, &level_id, refresh)?;
     spawn_local(poll_battle(Rc::downgrade(&app), window.clone()));
     start_frames(app, &window)
 }
@@ -390,9 +441,6 @@ struct TiltControls {
     feather: Slider,
     blur: Slider,
     angle: Slider,
-    saturation: Slider,
-    contrast: Slider,
-    vignette: Slider,
     auto_focus: Toggle,
 }
 
@@ -406,15 +454,6 @@ impl TiltControls {
             feather: panel.slider(&section, "Feather", (0.0, 0.6, 0.01), 2, look.feather)?,
             blur: panel.slider(&section, "Blur px", (0.0, 40.0, 0.5), 1, look.blur_px)?,
             angle: panel.slider(&section, "Angle", (-60.0, 60.0, 1.0), 0, look.angle_deg)?,
-            saturation: panel.slider(
-                &section,
-                "Saturation",
-                (0.0, 2.0, 0.05),
-                2,
-                look.saturation,
-            )?,
-            contrast: panel.slider(&section, "Contrast", (0.5, 1.6, 0.01), 2, look.contrast)?,
-            vignette: panel.slider(&section, "Vignette", (0.0, 1.0, 0.01), 2, look.vignette)?,
             auto_focus: panel.toggle(&section, "Auto focus", look.auto_focus)?,
         })
     }
@@ -427,11 +466,293 @@ impl TiltControls {
             feather: self.feather.value(),
             blur_px: self.blur.value(),
             angle_deg: self.angle.value(),
-            saturation: self.saturation.value(),
-            contrast: self.contrast.value(),
-            vignette: self.vignette.value(),
             auto_focus: self.auto_focus.on(),
         }
+    }
+}
+
+/// The choice of `presets` (key and label) that heads a panel section, with a last "Custom"
+/// option for values no preset has.
+struct PresetChoice {
+    choice: Choice,
+    /// The key shown when the values were last read.
+    shown: String,
+}
+
+/// The preset choice's key for values no preset has.
+const CUSTOM: &str = "custom";
+
+impl PresetChoice {
+    fn new(
+        panel: &mut ControlPanel,
+        section: &web_sys::Element,
+        presets: &[(&str, &str)],
+        shown: &str,
+    ) -> Option<Self> {
+        let mut options = presets.to_vec();
+        options.push((CUSTOM, "Custom"));
+        Some(Self {
+            choice: panel.choice(section, "Preset", &options, shown)?,
+            shown: shown.to_owned(),
+        })
+    }
+
+    /// The preset picked since the values were last read, if one was.
+    fn picked(&self) -> Option<String> {
+        let key = self.choice.value();
+        (key != self.shown && key != CUSTOM).then_some(key)
+    }
+
+    /// Shows `key` (a preset's, or `CUSTOM`).
+    fn show(&mut self, key: &str) {
+        self.choice.set(key);
+        self.shown = key.to_owned();
+    }
+}
+
+/// The key of the first of `presets` whose values `matches`, or `CUSTOM`.
+fn preset_key<'a>(presets: &[(&'a str, &str)], matches: impl Fn(&str) -> bool) -> &'a str {
+    presets
+        .iter()
+        .map(|(key, _)| *key)
+        .find(|key| matches(key))
+        .unwrap_or(CUSTOM)
+}
+
+/// Three sliders, one per colour channel.
+type Channels = [Slider; 3];
+
+/// Sliders for `label`'s red, green and blue from `range.0` to `range.1` in steps of `range.2`,
+/// showing `decimals` places, at `values`.
+fn channels(
+    panel: &mut ControlPanel,
+    section: &web_sys::Element,
+    label: &str,
+    range: (f32, f32, f32),
+    decimals: usize,
+    values: [f32; 3],
+) -> Option<Channels> {
+    let mut sliders = Vec::with_capacity(3);
+    for (name, value) in ["R", "G", "B"].iter().zip(values) {
+        let label = format!("{label} {name}");
+        sliders.push(panel.slider(section, &label, range, decimals, value)?);
+    }
+    sliders.try_into().ok()
+}
+
+/// The colour-grade section of the settings panel (K opens and closes it).
+struct GradeControls {
+    section: web_sys::Element,
+    preset: PresetChoice,
+    exposure: Slider,
+    temperature: Slider,
+    tint: Slider,
+    contrast: Slider,
+    saturation: Slider,
+    vibrance: Slider,
+    tonemap: Choice,
+    lift: Channels,
+    gamma: Channels,
+    gain: Channels,
+    vignette: Slider,
+    shadows: Channels,
+    highlights: Channels,
+    balance: Slider,
+    copy: Button,
+}
+
+impl GradeControls {
+    fn new(panel: &mut ControlPanel, grade: &GradeSettings) -> Option<Self> {
+        let section = panel.section("Colour grade (K)")?;
+        let shown = preset_key(&grade::PRESETS, |key| {
+            grade::preset(key).as_ref() == Some(grade)
+        });
+        let preset = PresetChoice::new(panel, &section, &grade::PRESETS, shown)?;
+        let tonemaps: Vec<(&str, &str)> = Tonemap::ALL
+            .iter()
+            .map(|tonemap| (tonemap.key(), tonemap.label()))
+            .collect();
+        // Made in the order they are shown.
+        let exposure = panel.slider(
+            &section,
+            "Exposure EV",
+            (-3.0, 3.0, 0.05),
+            2,
+            grade.exposure_ev,
+        )?;
+        let temperature = panel.slider(
+            &section,
+            "Temperature",
+            (-100.0, 100.0, 1.0),
+            0,
+            grade.temperature,
+        )?;
+        let tint = panel.slider(&section, "Tint", (-100.0, 100.0, 1.0), 0, grade.tint)?;
+        let contrast = panel.slider(&section, "Contrast", (0.5, 2.0, 0.01), 2, grade.contrast)?;
+        let saturation = panel.slider(
+            &section,
+            "Saturation",
+            (0.0, 2.0, 0.01),
+            2,
+            grade.saturation,
+        )?;
+        let vibrance = panel.slider(&section, "Vibrance", (-1.0, 1.0, 0.01), 2, grade.vibrance)?;
+        let tonemap = panel.choice(&section, "Tonemap", &tonemaps, grade.tonemap.key())?;
+        let lift = channels(panel, &section, "Lift", (-0.2, 0.2, 0.002), 3, grade.lift)?;
+        let gamma = channels(panel, &section, "Gamma", (0.5, 2.0, 0.01), 2, grade.gamma)?;
+        let gain = channels(panel, &section, "Gain", (0.5, 1.5, 0.01), 2, grade.gain)?;
+        let vignette = panel.slider(&section, "Vignette", (0.0, 1.0, 0.01), 2, grade.vignette)?;
+        let shadows = channels(
+            panel,
+            &section,
+            "Shadows",
+            (0.5, 1.5, 0.01),
+            2,
+            grade.split_shadows,
+        )?;
+        let highlights = channels(
+            panel,
+            &section,
+            "Highlights",
+            (0.5, 1.5, 0.01),
+            2,
+            grade.split_highlights,
+        )?;
+        let balance = panel.slider(
+            &section,
+            "Split balance",
+            (-1.0, 1.0, 0.01),
+            2,
+            grade.split_balance,
+        )?;
+        Some(Self {
+            exposure,
+            temperature,
+            tint,
+            contrast,
+            saturation,
+            vibrance,
+            tonemap,
+            lift,
+            gamma,
+            gain,
+            vignette,
+            shadows,
+            highlights,
+            balance,
+            copy: panel.button(&section, "Copy look as URL")?,
+            preset,
+            section,
+        })
+    }
+
+    /// The grade the controls show; a preset picked since the last read sets them all first.
+    fn read(&mut self) -> GradeSettings {
+        if let Some(grade) = self.preset.picked().and_then(|key| grade::preset(&key)) {
+            self.show(&grade);
+        }
+        let values = |channels: &Channels| channels.each_ref().map(Slider::value);
+        let grade = GradeSettings {
+            exposure_ev: self.exposure.value(),
+            temperature: self.temperature.value(),
+            tint: self.tint.value(),
+            contrast: self.contrast.value(),
+            saturation: self.saturation.value(),
+            vibrance: self.vibrance.value(),
+            lift: values(&self.lift),
+            gamma: values(&self.gamma),
+            gain: values(&self.gain),
+            tonemap: Tonemap::from_key(&self.tonemap.value()).unwrap_or_default(),
+            vignette: self.vignette.value(),
+            split_shadows: values(&self.shadows),
+            split_highlights: values(&self.highlights),
+            split_balance: self.balance.value(),
+        };
+        let key = preset_key(&grade::PRESETS, |key| grade::preset(key) == Some(grade));
+        self.preset.show(key);
+        grade
+    }
+
+    fn show(&self, grade: &GradeSettings) {
+        let show = |channels: &Channels, values: [f32; 3]| {
+            for (slider, value) in channels.iter().zip(values) {
+                slider.set(value);
+            }
+        };
+        self.exposure.set(grade.exposure_ev);
+        self.temperature.set(grade.temperature);
+        self.tint.set(grade.tint);
+        self.contrast.set(grade.contrast);
+        self.saturation.set(grade.saturation);
+        self.vibrance.set(grade.vibrance);
+        self.tonemap.set(grade.tonemap.key());
+        show(&self.lift, grade.lift);
+        show(&self.gamma, grade.gamma);
+        show(&self.gain, grade.gain);
+        self.vignette.set(grade.vignette);
+        show(&self.shadows, grade.split_shadows);
+        show(&self.highlights, grade.split_highlights);
+        self.balance.set(grade.split_balance);
+    }
+}
+
+/// The motion-blur section of the settings panel (M opens and closes it).
+struct ShutterControls {
+    section: web_sys::Element,
+    preset: PresetChoice,
+    enabled: Toggle,
+    angle: Slider,
+    samples: Slider,
+    show_velocity: Toggle,
+}
+
+impl ShutterControls {
+    fn new(panel: &mut ControlPanel, settings: &ShutterSettings) -> Option<Self> {
+        let section = panel.section("Motion blur (M)")?;
+        let shown = preset_key(&shutter::PRESETS, |key| {
+            shutter::preset(key).as_ref() == Some(settings)
+        });
+        Some(Self {
+            preset: PresetChoice::new(panel, &section, &shutter::PRESETS, shown)?,
+            enabled: panel.toggle(&section, "On", settings.enabled)?,
+            angle: panel.slider(
+                &section,
+                "Shutter angle",
+                (0.0, 360.0, 5.0),
+                0,
+                settings.angle_deg,
+            )?,
+            samples: panel.slider(
+                &section,
+                "Samples",
+                (4.0, shutter::MAX_SAMPLES as f32, 1.0),
+                0,
+                settings.samples as f32,
+            )?,
+            show_velocity: panel.toggle(&section, "Velocity view", settings.show_velocity)?,
+            section,
+        })
+    }
+
+    /// The motion blur the controls show; a preset picked since the last read sets them first.
+    fn read(&mut self) -> ShutterSettings {
+        if let Some(settings) = self.preset.picked().and_then(|key| shutter::preset(&key)) {
+            self.enabled.set(settings.enabled);
+            self.angle.set(settings.angle_deg);
+            self.samples.set(settings.samples as f32);
+            self.show_velocity.set(settings.show_velocity);
+        }
+        let settings = ShutterSettings {
+            enabled: self.enabled.on(),
+            angle_deg: self.angle.value(),
+            samples: self.samples.value().round() as u32,
+            show_velocity: self.show_velocity.on(),
+        };
+        let key = preset_key(&shutter::PRESETS, |key| {
+            shutter::preset(key) == Some(settings)
+        });
+        self.preset.show(key);
+        settings
     }
 }
 
@@ -597,6 +918,7 @@ impl App {
         // A restarted battle counts its events from 1 again: nothing of it is acted out twice.
         let fresh: Vec<_> = if newest_seq < self.acted_seq {
             self.effects.clear_marks();
+            self.stage.clear();
             Vec::new()
         } else {
             battle
@@ -751,6 +1073,20 @@ impl App {
                 let started_ms = actor.map_or(now_ms, |(_, _, started_ms)| started_ms);
                 self.effects.add_area(area.clone(), started_ms);
             }
+            let place_of = |id: &str| {
+                let (eye, size, ready_ms) = stood(id)?;
+                let height_m = height_m(size);
+                let base = [eye[0], eye[1] - height_m * EYE_SHARE, eye[2]];
+                Some((
+                    Place {
+                        base,
+                        eye,
+                        height_m,
+                    },
+                    ready_ms,
+                ))
+            };
+            self.stage.stage(line, grid, &place_of, now_ms);
         }
         self.movers = movers;
         if active_changed && let Some(square) = self.effects.inspected() {
@@ -773,6 +1109,9 @@ impl App {
             return anchors;
         };
         let mut triangles = Vec::new();
+        let mut previous: Vec<[f32; 3]> = Vec::new();
+        let mut moved = false;
+        let mut pictured = Vec::new();
         for combatant in &battle.combatants {
             let Some(mover) = self.movers.get(&combatant.id) else {
                 continue;
@@ -787,26 +1126,65 @@ impl App {
                 combatant.id.clone(),
                 [base[0], base[1] + top + LABEL_ABOVE_HEAD_M, base[2]],
             );
+            pictured.push(FigureState {
+                id: &combatant.id,
+                kind: &combatant.kind,
+                base,
+                heading: mover.heading,
+                size: combatant.size,
+                side: combatant.side,
+                pose,
+                conditions: &combatant.conditions,
+            });
             if self.figures_stale || animating {
+                let figure = Figure {
+                    base,
+                    heading: mover.heading,
+                    size: combatant.size,
+                    side: combatant.side,
+                    active: battle.active.as_ref() == Some(&combatant.id),
+                    pose,
+                    body: !self
+                        .stage
+                        .has_art(&combatant.id, &combatant.kind, combatant.size),
+                };
+                let first = triangles.len();
+                add_figure(&mut triangles, &figure, battle.grid.square_m);
+                // The same figure where it stood on the last frame, for its motion.
+                let now = (base, mover.heading);
+                let then = self.figures_drawn.insert(combatant.id.clone(), now);
+                moved |= then.is_some_and(|then| then != now);
+                let (base, heading) = then.unwrap_or(now);
+                let mut before = Vec::new();
                 add_figure(
-                    &mut triangles,
+                    &mut before,
                     &Figure {
                         base,
-                        heading: mover.heading,
-                        size: combatant.size,
-                        side: combatant.side,
-                        active: battle.active.as_ref() == Some(&combatant.id),
-                        pose,
+                        heading,
+                        ..figure
                     },
                     battle.grid.square_m,
+                );
+                let before = if before.len() == triangles.len() - first {
+                    &before[..]
+                } else {
+                    &triangles[first..]
+                };
+                previous.extend(
+                    before
+                        .iter()
+                        .map(|vertex| [vertex[0], vertex[1], vertex[2]]),
                 );
             }
         }
         if self.figures_stale || animating {
-            self.overlay.set_figures(&self.gpu.device, &triangles);
+            self.overlay
+                .set_figures(&self.gpu.device, &triangles, &previous);
         }
-        // A frame that moved figures is followed by one more, which lays them at rest.
-        self.figures_stale = animating;
+        self.stage.set_figures(&pictured, now_ms);
+        // A frame that moved figures is followed by one more, which lays them at rest with no
+        // motion left in the velocity buffer.
+        self.figures_stale = animating || moved;
         anchors
     }
 
@@ -932,12 +1310,33 @@ impl App {
                 self.director.set_settings(controls.read());
             }
             if let Some(controls) = &self.tilt_controls {
-                let look = controls.read();
-                if look != self.look {
-                    self.look = look;
-                    remember(&self.window, &tilt_query(&look));
+                let tilt = controls.read();
+                if tilt != self.tilt {
+                    self.tilt = tilt;
+                    remember(&self.window, &tilt_query(&tilt));
                 }
             }
+            if let Some(controls) = &mut self.grade_controls {
+                let grade = controls.read();
+                if grade != self.grade {
+                    self.grade = grade;
+                    remember(&self.window, &grade_query(&grade));
+                }
+            }
+            if let Some(controls) = &mut self.shutter_controls {
+                let settings = controls.read();
+                if settings != self.shutter {
+                    self.shutter = settings;
+                    remember(&self.window, &shutter_query(&settings));
+                }
+            }
+        }
+        if self
+            .grade_controls
+            .as_ref()
+            .is_some_and(|controls| controls.copy.take_pressed())
+        {
+            self.copy_look();
         }
         let Some(due) = self.pacer.due(now_ms) else {
             return Ok(());
@@ -950,6 +1349,30 @@ impl App {
             )));
         }
         self.frame(now_ms, due)
+    }
+
+    /// Copies the page address, which holds the whole look, to the clipboard, and says so on the
+    /// grade's copy button.
+    fn copy_look(&self) {
+        let (Ok(address), Some(button)) = (
+            self.window.location().href(),
+            self.grade_controls
+                .as_ref()
+                .map(|controls| controls.copy.clone()),
+        ) else {
+            return;
+        };
+        let written = self.window.navigator().clipboard().write_text(&address);
+        spawn_local(async move {
+            let (label, outcome) = match JsFuture::from(written).await {
+                Ok(_) => ("Copied", "copied"),
+                Err(_) => ("Copy refused: use the address bar", "refused"),
+            };
+            button.set_label(label);
+            web_sys::console::info_1(&JsValue::from_str(&format!(
+                "BATTLE look copy {outcome} address={address}"
+            )));
+        });
     }
 
     fn set_lock(&mut self, lock: FrameLock) {
@@ -997,51 +1420,96 @@ impl App {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.perf.begin_gpu(&self.gpu.device, &mut encoder, now_ms);
         let cutaway = self.cutaway.as_ref().filter(|_| self.cutaway_on);
-        // With the tilt-shift on, the scene is drawn off screen and the pass draws it on.
-        let scene = if self.look.enabled {
-            self.tilt.scene_target(&self.gpu.device, width, height)
-        } else {
-            color.clone()
-        };
+        let pictures = self.post.pictures(&self.gpu.device, width, height);
+        let velocity = self.motion_blur.velocity_target(
+            &self.gpu.device,
+            (width, height),
+            &self.gpu.depth,
+            &pictures.scene,
+        );
         self.splats.draw(
             &self.gpu.queue,
             &mut encoder,
-            &scene,
+            &pictures.scene,
             &self.gpu.depth,
             &camera,
             cutaway,
         );
         self.perf.mark_gpu(&mut encoder, "splats");
+        let view_projection = camera.view_projection();
+        let (previous, elapsed_ms) = self
+            .previous_view
+            .map_or((view_projection, 0.0), |(matrix, at_ms)| {
+                (matrix, now_ms - at_ms)
+            });
+        self.previous_view = Some((view_projection, now_ms));
+        let exposure = Exposure {
+            frame: &camera,
+            previous: &previous,
+            share: self
+                .shutter
+                .exposure_share(self.pacer.lock().interval_ms(), elapsed_ms),
+            samples: self.shutter.samples,
+            show_velocity: self.shutter.show_velocity,
+        };
+        let blurring = self.shutter.active()
+            && self
+                .motion_blur
+                .write_velocity(&self.gpu.queue, &mut encoder, &exposure);
+        self.overlay.set_camera(&self.gpu.queue, &camera, &previous);
+        self.overlay.draw_figures(
+            &mut encoder,
+            &pictures.scene,
+            &velocity,
+            &self.gpu.depth,
+            !blurring,
+        );
+        self.perf.mark_gpu(&mut encoder, "figures");
+        let targets = DrawTargets {
+            colour: &pictures.scene,
+            velocity: &velocity,
+            depth: &self.gpu.depth,
+        };
+        self.stage
+            .set_camera(&self.gpu.queue, &camera, &previous, now_ms);
+        self.stage
+            .draw(&self.gpu.device, &mut encoder, &targets, now_ms);
+        self.perf.mark_gpu(&mut encoder, "vfx");
+        self.stage.flush_log(now_ms);
+        let (source, marked) = if blurring {
+            self.motion_blur.draw(&mut encoder, &pictures.moved);
+            self.perf.mark_gpu(&mut encoder, "motion blur");
+            (Source::Moved, &pictures.moved)
+        } else {
+            (Source::Scene, &pictures.scene)
+        };
         let css = (
             self.canvas.client_width() as f32,
             self.canvas.client_height() as f32,
         );
         self.update_effects(&camera, css, now_ms);
-        self.overlay.draw(
-            &self.gpu.queue,
-            &mut encoder,
-            &scene,
-            &self.gpu.depth,
-            &camera,
-        );
-        if self.look.enabled {
-            self.perf.mark_gpu(&mut encoder, "overlay");
-            // Auto focus centres the band on the camera's framed point.
-            let centre = if self.look.auto_focus {
-                camera
-                    .project(self.camera.target(), css.0, css.1)
-                    .map_or(self.look.centre, |point| {
-                        (point[1] / css.1.max(1.0)).clamp(0.0, 1.0)
-                    })
-            } else {
-                self.look.centre
-            };
-            self.tilt
-                .draw(&self.gpu.queue, &mut encoder, &color, &self.look, centre);
-            self.perf.end_gpu(&mut encoder, "tilt-shift");
+        self.overlay
+            .draw_marks(&mut encoder, marked, &self.gpu.depth);
+        self.perf.mark_gpu(&mut encoder, "marks");
+        // Auto focus centres the tilt-shift's band on the camera's framed point.
+        let centre = if self.tilt.auto_focus {
+            camera
+                .project(self.camera.target(), css.0, css.1)
+                .map_or(self.tilt.centre, |point| {
+                    (point[1] / css.1.max(1.0)).clamp(0.0, 1.0)
+                })
         } else {
-            self.perf.end_gpu(&mut encoder, "overlay");
-        }
+            self.tilt.centre
+        };
+        let finish = Finish {
+            tilt: &self.tilt,
+            centre,
+            grade: &self.grade,
+            raw: blurring && self.shutter.show_velocity,
+        };
+        self.post
+            .draw(&self.gpu.queue, &mut encoder, &color, source, &finish);
+        self.perf.end_gpu(&mut encoder, "post");
         self.gpu.queue.submit(Some(encoder.finish()));
         self.perf.gpu_submitted(&self.gpu.queue);
         self.gpu.queue.present(texture);
@@ -1155,11 +1623,21 @@ impl App {
         }
         match code.as_str() {
             "KeyT" => {
-                self.look.enabled = !self.look.enabled;
+                self.tilt.enabled = !self.tilt.enabled;
                 if let Some(controls) = &self.tilt_controls {
-                    controls.enabled.set(self.look.enabled);
+                    controls.enabled.set(self.tilt.enabled);
                 }
-                remember(&self.window, &tilt_query(&self.look));
+                remember(&self.window, &tilt_query(&self.tilt));
+            }
+            "KeyK" => {
+                if let Some(controls) = &self.grade_controls {
+                    toggle_open(&controls.section);
+                }
+            }
+            "KeyM" => {
+                if let Some(controls) = &self.shutter_controls {
+                    toggle_open(&controls.section);
+                }
             }
             "KeyV" => {
                 let mut settings = self.director.settings();
@@ -1360,6 +1838,12 @@ fn remember(window: &Window, pairs: &[(&str, String)]) {
         // A refused address change only means a reload forgets the setting.
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&address));
     }
+}
+
+/// Opens a closed panel `section`, or closes an open one.
+fn toggle_open(section: &web_sys::Element) {
+    // A refused attribute change leaves the section as it was.
+    let _ = section.toggle_attribute("open");
 }
 
 /// Runs `App::tick` on every animation frame. The frame callback holds itself, so the loop lives

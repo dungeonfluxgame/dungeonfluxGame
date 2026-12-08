@@ -56,6 +56,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         seed,
         tick_ms,
         party,
+        replays_directory,
     } = options;
     let heroes = match &party {
         Some(path) => read_party(path).map_err(ServeError::Party)?,
@@ -69,6 +70,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         seed,
         tick: Duration::from_millis(u64::from(tick_ms)),
         party,
+        replays_directory: replays_directory.clone(),
     };
     let host = tokio::task::spawn_blocking(move || {
         let catalog = LevelCatalog::load(&levels_directory).map_err(ServeError::Catalog)?;
@@ -88,8 +90,9 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
     df_observe::record_audit_line(
         "BATTLE",
         format!(
-            "BATTLE serve port={port} levels={} seed={seed} tick_ms={tick_ms}",
-            host.catalog().levels().len()
+            "BATTLE serve port={port} levels={} seed={seed} tick_ms={tick_ms} replays={:?}",
+            host.catalog().levels().len(),
+            replays_directory.display().to_string()
         ),
     );
     axum::serve(listener, router(Arc::new(host)))

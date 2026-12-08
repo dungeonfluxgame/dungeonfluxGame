@@ -2,11 +2,13 @@
 //! and builds the snapshot. Script failures are kept for the snapshot and logged once each.
 use crate::{
     BattleError,
+    checkpoint::BattleCheckpoint,
     engine::Engine,
     grid::BattleGrid,
     host_api::write_line,
     limits::MAXIMUM_TICKS_PER_STEP,
     snapshot::{self, BattleSnapshot, GridSnapshot, ReloadStatus, STATE_RESOURCE, TURN_RESOURCE},
+    trace::{DiceRoll, TickTrace},
     watch::SourceWatch,
 };
 use countersplat_ecs::Value;
@@ -73,12 +75,63 @@ impl Battle {
 
     /// One `turns.tick()`; nothing once the battle has ended.
     pub(crate) fn tick(&mut self) -> Result<(), BattleError> {
+        self.advance().map(|_| ())
+    }
+
+    /// One tick traced for a replay, given `recorded` dice to hand out before the seed's. A script
+    /// error is in the trace, not returned: what the tick changed before it stays.
+    pub(crate) fn traced_tick(&mut self, recorded: Vec<DiceRoll>) -> TickTrace {
+        self.engine.state().tape.borrow_mut().begin(recorded);
+        let outcome = self.advance();
+        let mut trace = self.engine.state().tape.borrow_mut().finish();
+        match outcome {
+            Ok(ran) => trace.ran = ran,
+            Err(error) => {
+                trace.ran = true;
+                trace.error = Some(match error {
+                    BattleError::Script { message } => message,
+                    other => other.to_string(),
+                });
+            }
+        }
+        trace.turn = self
+            .engine
+            .state()
+            .world
+            .borrow()
+            .get_dynamic_resource(TURN_RESOURCE)
+            .cloned();
+        trace.phase = self
+            .resource_field(STATE_RESOURCE, "phase")
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        trace
+    }
+
+    pub(crate) fn checkpoint(&self) -> BattleCheckpoint {
+        self.engine.checkpoint(self.is_started)
+    }
+
+    /// Goes back (or forward) to `saved`; the standing script error is cleared.
+    pub(crate) fn restore(&mut self, saved: &BattleCheckpoint) -> Result<(), BattleError> {
+        self.engine
+            .restore(saved)
+            .map_err(|message| BattleError::Checkpoint { message })?;
+        self.is_started = saved.started();
+        self.script_error = None;
+        Ok(())
+    }
+
+    /// One tick; whether it ran (it does nothing once the battle has ended).
+    fn advance(&mut self) -> Result<bool, BattleError> {
         self.ensure_started()?;
         if self.has_ended() {
-            return Ok(());
+            return Ok(false);
         }
         let outcome = self.engine.tick();
-        self.note_script_outcome("tick_failed", outcome)
+        self.note_script_outcome("tick_failed", outcome)?;
+        Ok(true)
     }
 
     /// Ticks until the active combatant changes or the battle ends.

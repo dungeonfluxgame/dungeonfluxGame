@@ -9,6 +9,7 @@ fn figure(size: CreatureSize, pose: Pose) -> Figure {
         side: Side::Heroes,
         active: false,
         pose,
+        body: true,
     }
 }
 
@@ -52,4 +53,35 @@ fn fallen_figures_lie_low() {
         let (top, _) = extent(&figure(CreatureSize::Medium, pose));
         assert!(top < 0.8, "{pose:?} lies down: {top}");
     }
+}
+
+#[test]
+fn a_figure_with_a_picture_keeps_only_its_base_and_ring() {
+    let with_body = figure(CreatureSize::Medium, Pose::Standing);
+    let base_only = Figure {
+        body: false,
+        ..with_body
+    };
+    let (mut full, mut bare) = (Vec::new(), Vec::new());
+    add_figure(&mut full, &with_body, 1.524);
+    add_figure(&mut bare, &base_only, 1.524);
+    assert!(!bare.is_empty() && bare.len() < full.len());
+    let highest = bare.iter().map(|vertex| vertex[1]).fold(f32::MIN, f32::max);
+    assert!(
+        highest - with_body.base[1] < 0.1,
+        "only the base: {highest}"
+    );
+    // The motion blur builds each figure twice, now and on the last frame: the same flags give
+    // the same count wherever it stands.
+    let mut moved = Vec::new();
+    add_figure(
+        &mut moved,
+        &Figure {
+            base: [0.0, 0.0, 0.0],
+            heading: -2.0,
+            ..base_only
+        },
+        1.524,
+    );
+    assert_eq!(moved.len(), bare.len());
 }

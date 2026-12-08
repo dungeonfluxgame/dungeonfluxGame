@@ -1,14 +1,18 @@
-//! One level's running battle: the Lua runtime (`df_battle_script::BattleRuntime`), its paced
-//! ticks and their pause. The runtime's calls block on its owner thread, so they run on tokio's
-//! blocking pool; the paced loop is a task that ends when the arena is dropped.
+//! One level's running battle: the Lua runtime (`df_battle_script::BattleRuntime`), its recorded
+//! timeline (`crate::replay`), its paced ticks and their pause. The runtime's calls block on its
+//! owner thread, so they run on tokio's blocking pool; every call that changes the battle goes
+//! through the timeline, one at a time, so each is recorded or checked against the recording. The
+//! paced loop is a task that ends when the arena is dropped.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot};
+use df_battlefield::timeline::{SeekTarget, TimelineView};
 use df_battlefield::wire::DataFailureView;
 
 use crate::feed::SliceFailures;
+use crate::replay::{Advance, Recording, ReplayError, ReplaySource, Timeline, log_loaded};
 
 fn record(line: String) {
     df_observe::record_audit_line("BATTLE", line);
@@ -18,6 +22,7 @@ fn record(line: String) {
 #[derive(Debug)]
 pub enum ArenaError {
     Runtime(BattleError),
+    Replay(ReplayError),
     /// The blocking task running the call stopped before it answered.
     Interrupted,
 }
@@ -26,6 +31,7 @@ impl std::fmt::Display for ArenaError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Runtime(error) => write!(formatter, "{error}"),
+            Self::Replay(error) => write!(formatter, "{error}"),
             Self::Interrupted => formatter.write_str("the battle call was interrupted"),
         }
     }
@@ -33,40 +39,88 @@ impl std::fmt::Display for ArenaError {
 
 impl std::error::Error for ArenaError {}
 
+impl From<ReplayError> for ArenaError {
+    fn from(error: ReplayError) -> Self {
+        match error {
+            ReplayError::Runtime(error) => Self::Runtime(error),
+            other => Self::Replay(other),
+        }
+    }
+}
+
 /// A level's battle and its pace.
 pub struct Arena {
     level: String,
     runtime: Arc<BattleRuntime>,
+    /// The battle's recording and the point of it shown; held for the whole of each call that
+    /// changes the battle.
+    timeline: Arc<Mutex<Timeline>>,
+    /// What a new recording (after a reset) is of.
+    source: ReplaySource,
     paused: AtomicBool,
     tick: Duration,
     /// The last tick error logged, so a standing error is logged once, not every tick.
     last_tick_error: Mutex<Option<String>>,
-    /// The hero sheets the battle started with.
-    party: Vec<serde_json::Value>,
     /// The data files that failed to load and still stand.
     slice_failures: Mutex<SliceFailures>,
 }
 
 impl Arena {
-    /// Starts the battle `config` describes and its paced ticks, one every `tick`.
+    /// Starts the battle `config` describes, recorded into `source.directory`, and its paced
+    /// ticks, one every `tick`.
     pub async fn start(
-        level: String,
         config: BattleConfig,
+        source: ReplaySource,
         tick: Duration,
     ) -> Result<Arc<Self>, ArenaError> {
-        let party = config.party.clone();
-        let runtime = tokio::task::spawn_blocking(move || BattleRuntime::new(config))
-            .await
-            .map_err(|_| ArenaError::Interrupted)?
-            .map_err(ArenaError::Runtime)?;
+        let begin_source = source.clone();
+        Self::launch(config, source, tick, false, move |runtime| {
+            Timeline::begin(runtime, begin_source)
+        })
+        .await
+    }
+
+    /// Starts a battle on `config` (the replay's level, seed and party) showing `recording` from
+    /// its step 0, paused.
+    pub async fn load(
+        config: BattleConfig,
+        source: ReplaySource,
+        tick: Duration,
+        recording: Recording,
+    ) -> Result<Arc<Self>, ArenaError> {
+        let open_source = source.clone();
+        let started = Instant::now();
+        Self::launch(config, source, tick, true, move |runtime| {
+            let timeline = Timeline::open(runtime, recording, open_source)?;
+            log_loaded(&timeline, started.elapsed().as_millis());
+            Ok(timeline)
+        })
+        .await
+    }
+
+    async fn launch(
+        config: BattleConfig,
+        source: ReplaySource,
+        tick: Duration,
+        paused: bool,
+        timeline: impl FnOnce(&BattleRuntime) -> Result<Timeline, ReplayError> + Send + 'static,
+    ) -> Result<Arc<Self>, ArenaError> {
+        let (runtime, timeline) = tokio::task::spawn_blocking(move || {
+            let runtime = BattleRuntime::new(config).map_err(ArenaError::Runtime)?;
+            let timeline = timeline(&runtime)?;
+            Ok::<_, ArenaError>((runtime, timeline))
+        })
+        .await
+        .map_err(|_| ArenaError::Interrupted)??;
         let arena = Arc::new(Self {
-            level,
+            level: source.level.clone(),
             runtime: Arc::new(runtime),
-            paused: AtomicBool::new(false),
+            timeline: Arc::new(Mutex::new(timeline)),
+            source,
+            paused: AtomicBool::new(paused),
             tick,
             last_tick_error: Mutex::new(None),
             slice_failures: Mutex::new(SliceFailures::default()),
-            party,
         });
         tokio::spawn(paced_ticks(Arc::downgrade(&arena), tick));
         Ok(arena)
@@ -78,14 +132,15 @@ impl Arena {
 
     /// The hero sheets the battle started with.
     pub fn party(&self) -> &[serde_json::Value] {
-        &self.party
+        &self.source.party
     }
 
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
     }
 
-    /// Pauses or resumes the paced ticks; `None` toggles. Returns whether they are paused now.
+    /// Pauses or resumes the paced ticks (live play, or playing the recording while reviewing);
+    /// `None` toggles. Returns whether they are paused now.
     pub fn set_paused(&self, paused: Option<bool>) -> bool {
         let now = paused.unwrap_or(!self.paused());
         self.paused.store(now, Ordering::Relaxed);
@@ -97,22 +152,62 @@ impl Arena {
     }
 
     pub async fn snapshot(&self) -> Result<BattleSnapshot, ArenaError> {
-        self.call(|runtime| runtime.snapshot()).await
+        let runtime = Arc::clone(&self.runtime);
+        tokio::task::spawn_blocking(move || runtime.snapshot())
+            .await
+            .map_err(|_| ArenaError::Interrupted)?
+            .map_err(ArenaError::Runtime)
     }
 
-    /// Plays one whole turn now.
+    /// Plays one whole turn now: live, recorded; while reviewing, to the next recorded turn.
     pub async fn step(&self) -> Result<(), ArenaError> {
-        self.call(|runtime| runtime.step()).await
+        self.with_timeline(|runtime, timeline| timeline.step_turn(runtime))
+            .await
     }
 
-    /// Starts the battle again from its seed.
+    /// Starts the battle again from its seed, in a new recording.
     pub async fn reset(&self) -> Result<(), ArenaError> {
-        self.call(|runtime| runtime.reset()).await?;
+        let source = self.source.clone();
+        self.with_timeline(move |runtime, timeline| {
+            runtime.reset()?;
+            *timeline = Timeline::begin(runtime, source)?;
+            Ok(())
+        })
+        .await?;
         *self
             .slice_failures
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = SliceFailures::default();
         Ok(())
+    }
+
+    /// Moves the battle to `target` of its recording; a divergence found on the way pauses it.
+    pub async fn seek(&self, target: SeekTarget) -> Result<TimelineView, ArenaError> {
+        let diverged = self
+            .with_timeline(move |runtime, timeline| {
+                timeline.seek(runtime, target)?;
+                Ok(timeline.diverged())
+            })
+            .await?;
+        if diverged {
+            self.set_paused(Some(true));
+        }
+        self.timeline().await
+    }
+
+    /// Plays on live from the point shown, in a branch of the recording, and unpauses.
+    pub async fn resume(&self) -> Result<TimelineView, ArenaError> {
+        self.with_timeline(|runtime, timeline| timeline.resume(runtime))
+            .await?;
+        self.set_paused(Some(false));
+        self.timeline().await
+    }
+
+    /// The timeline as the page draws it.
+    pub async fn timeline(&self) -> Result<TimelineView, ArenaError> {
+        let (playing, tick_ms) = (!self.paused(), self.tick_ms());
+        self.with_timeline(move |_, timeline| Ok(timeline.view(playing, tick_ms)))
+            .await
     }
 
     /// The data files that failed to load and still stand, after reading `snapshot`.
@@ -123,15 +218,41 @@ impl Arena {
             .update(snapshot)
     }
 
-    async fn call<T: Send + 'static>(
+    /// Runs `work` on the blocking pool with the runtime and the timeline held.
+    async fn with_timeline<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&BattleRuntime) -> Result<T, BattleError> + Send + 'static,
+        work: impl FnOnce(&BattleRuntime, &mut Timeline) -> Result<T, ReplayError> + Send + 'static,
     ) -> Result<T, ArenaError> {
-        let runtime = Arc::clone(&self.runtime);
-        tokio::task::spawn_blocking(move || work(&runtime))
-            .await
-            .map_err(|_| ArenaError::Interrupted)?
-            .map_err(ArenaError::Runtime)
+        let (runtime, timeline) = (Arc::clone(&self.runtime), Arc::clone(&self.timeline));
+        tokio::task::spawn_blocking(move || {
+            let mut timeline = timeline
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            work(&runtime, &mut timeline)
+        })
+        .await
+        .map_err(|_| ArenaError::Interrupted)?
+        .map_err(ArenaError::from)
+    }
+
+    /// One paced tick; a divergence pauses the battle where it was found.
+    async fn advance(&self) {
+        let outcome = self
+            .with_timeline(|runtime, timeline| timeline.advance(runtime))
+            .await;
+        let outcome = match outcome {
+            Ok(Advance { diverged: true, .. }) => {
+                self.set_paused(Some(true));
+                Ok(())
+            }
+            Ok(Advance {
+                error: Some(message),
+                ..
+            }) => Err(ArenaError::Runtime(BattleError::Script { message })),
+            Ok(Advance { error: None, .. }) => Ok(()),
+            Err(error) => Err(error),
+        };
+        self.note_tick(outcome);
     }
 
     /// Logs a tick's outcome when it differs from the last one logged.
@@ -167,7 +288,6 @@ async fn paced_ticks(arena: Weak<Arena>, tick: Duration) {
         if arena.paused() {
             continue;
         }
-        let outcome = arena.call(|runtime| runtime.tick()).await;
-        arena.note_tick(outcome);
+        arena.advance().await;
     }
 }

@@ -44,3 +44,14 @@ pub const SIGHT_STEP_M: f32 = 0.1;
 /// How far a corner of a square is drawn in toward its middle for a cover line, as a share of the
 /// square: a line to a corner touching a wall beside it is not blocked by that wall alone.
 pub const CORNER_INSET_SHARE: f32 = 0.1;
+/// Largest replay file the host reads back in, in bytes (a dev bound: a long fight with a
+/// checkpoint at every turn start is a few megabytes).
+pub const MAXIMUM_REPLAY_FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// Most saved replays the replay list names, newest first.
+pub const MAXIMUM_LISTED_REPLAYS: usize = 200;
+/// Longest replay id accepted in an address.
+pub const MAXIMUM_REPLAY_ID_CHARS: usize = 96;
+/// Most characters of a recorded and a re-simulated value a divergence report shows.
+pub const MAXIMUM_DIVERGENCE_TEXT_CHARS: usize = 400;
+/// Most ticks a live step plays while waiting for the next combatant's turn.
+pub const MAXIMUM_TICKS_PER_TURN: u32 = 200;
