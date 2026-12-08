@@ -57,7 +57,7 @@ impl Engine {
             dice: RefCell::new(SeededDice::new(seed)),
             draws: RefCell::new(Draws::default()),
             feed: RefCell::new(Feed::default()),
-            grid,
+            grid: RefCell::new(grid),
         });
         let options = ScriptOptions {
             memory_limit_bytes: Some(MEMORY_LIMIT_BYTES),
@@ -144,6 +144,12 @@ impl Engine {
         self.runtime
             .call(&chunk, ())
             .map_err(|error| script_message(&error))
+    }
+
+    /// The Lua test runner's `t.grid`.
+    #[cfg(test)]
+    pub(crate) fn replace_grid(&self, grid: Arc<dyn BattleGrid>) {
+        *self.state.grid.borrow_mut() = grid;
     }
 
     /// Calls a Lua function with a fresh instruction budget.

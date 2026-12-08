@@ -18,7 +18,14 @@ pub(crate) struct HostState {
     pub(crate) dice: RefCell<SeededDice>,
     pub(crate) draws: RefCell<Draws>,
     pub(crate) feed: RefCell<Feed>,
-    pub(crate) grid: Arc<dyn BattleGrid>,
+    /// Replaced only by the Lua test runner's `t.grid`.
+    pub(crate) grid: RefCell<Arc<dyn BattleGrid>>,
+}
+
+impl HostState {
+    pub(crate) fn grid(&self) -> Arc<dyn BattleGrid> {
+        Arc::clone(&self.grid.borrow())
+    }
 }
 
 /// Dice the player rolls themselves; the dev runtime answers each at once from the seeded dice.
@@ -115,24 +122,41 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     let size_state = Rc::clone(state);
     grid.set(
         "size",
-        lua.create_function(move |_, ()| Ok(size_state.grid.size()))?,
+        lua.create_function(move |_, ()| Ok(size_state.grid().size()))?,
     )?;
     let open_state = Rc::clone(state);
     grid.set(
         "open",
         lua.create_function(move |_, (col, row): (i64, i64)| {
-            Ok(square_on(open_state.grid.as_ref(), col, row)
-                .is_some_and(|(col, row)| open_state.grid.open(col, row)))
+            let grid = open_state.grid();
+            Ok(square_on(grid.as_ref(), col, row).is_some_and(|(col, row)| grid.open(col, row)))
+        })?,
+    )?;
+    let height_state = Rc::clone(state);
+    grid.set(
+        "height",
+        lua.create_function(move |_, (col, row): (i64, i64)| {
+            let grid = height_state.grid();
+            Ok(square_on(grid.as_ref(), col, row).and_then(|(col, row)| grid.height(col, row)))
+        })?,
+    )?;
+    let wall_state = Rc::clone(state);
+    grid.set(
+        "wall",
+        lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
+            let grid = wall_state.grid();
+            // Nothing passes to or from beyond the grid's edge.
+            Ok(square_pair(grid.as_ref(), squares).is_none_or(|(from, to)| grid.wall(from, to)))
         })?,
     )?;
     let cover_state = Rc::clone(state);
     grid.set(
         "cover",
         lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
-            let grid = cover_state.grid.as_ref();
+            let grid = cover_state.grid();
             // Nothing can be targeted off the grid.
-            let cover =
-                square_pair(grid, squares).map_or(Cover::Total, |(from, to)| grid.cover(from, to));
+            let cover = square_pair(grid.as_ref(), squares)
+                .map_or(Cover::Total, |(from, to)| grid.cover(from, to));
             Ok(cover.key())
         })?,
     )?;
@@ -140,8 +164,9 @@ fn grid_table(lua: &Lua, state: &Rc<HostState>) -> mlua::Result<Table> {
     grid.set(
         "line_of_sight",
         lua.create_function(move |_, squares: (i64, i64, i64, i64)| {
-            let grid = sight_state.grid.as_ref();
-            Ok(square_pair(grid, squares).is_some_and(|(from, to)| grid.line_of_sight(from, to)))
+            let grid = sight_state.grid();
+            Ok(square_pair(grid.as_ref(), squares)
+                .is_some_and(|(from, to)| grid.line_of_sight(from, to)))
         })?,
     )?;
     Ok(grid)

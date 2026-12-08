@@ -3,7 +3,9 @@
 //! types stay in this module), or a flat grid over the level's bounds when it has none.
 //!
 //! Voxel files of version 1.1 and later are in world space (Y up), the space the page draws the
-//! grid in. A square is open when most of its area is the level's main floor with headroom above.
+//! grid in. A square is open when most of its area is one floor with headroom above; each square
+//! keeps its own floor height (steps, platforms, split levels), and a wall stands between two
+//! adjacent squares where solid voxels lie between their centres at body height.
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
@@ -11,7 +13,8 @@ use countersplat_assets::svo::{self, Octree};
 use df_battlefield::wire::{GridSource, GridView};
 
 use crate::limits::{
-    CLEARANCE_M, FLOOR_BAND_M, FLOOR_BIN_M, MAXIMUM_SIDE_SQUARES, OPEN_SHARE_PERCENT, SQUARE_M,
+    BODY_HIGH_M, BODY_LOW_M, CLEARANCE_M, FLOOR_BAND_M, FLOOR_BIN_M, LINKED_RISE_M,
+    MAXIMUM_SIDE_SQUARES, MINIMUM_WALL_STEP_M, OPEN_SHARE_PERCENT, SQUARE_M, STEP_M,
 };
 
 /// A battlefield's rules grid on a level's floor, in world space.
@@ -20,9 +23,16 @@ pub struct FloorGrid {
     cols: u16,
     rows: u16,
     origin_m: [f32; 3],
-    open: Vec<bool>,
+    /// Each square's floor height in metres, row by row; `None` where it has no open floor.
+    heights: Vec<Option<f32>>,
+    /// Each square's walls toward its `FORWARD` neighbours, one bit per direction.
+    walls: Vec<u8>,
     source: GridSource,
 }
+
+/// The neighbours a square records its walls toward, as (column, row) steps: east, south-east,
+/// south and south-west. The other four are their neighbours' forward directions.
+const FORWARD: [(i32, i32); 4] = [(1, 0), (1, 1), (0, 1), (-1, 1)];
 
 /// Why no grid could be laid from the given voxels or bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,7 +77,7 @@ impl FloorError {
 }
 
 impl FloorGrid {
-    /// The largest open floor of a level's collision voxels.
+    /// The battlefield on a level's collision voxels, with the walls between its squares.
     pub fn from_voxels(json: &[u8], bin: &[u8]) -> Result<Self, FloorError> {
         let metadata: serde_json::Value =
             serde_json::from_slice(json).map_err(|_| FloorError::InvalidVoxelMetadata)?;
@@ -91,44 +101,65 @@ impl FloorGrid {
                 ]
             })
             .collect();
-        Self::from_floor_columns(&columns, cell_m)
+        let mut grid = Self::from_floor_columns(&columns, cell_m)?;
+        // Points inside the grid's bounds are far below 2^31 cells from its corner.
+        let solid = |point: [f32; 3]| {
+            octree.is_solid(std::array::from_fn(|axis| {
+                ((point[axis] - meta.grid_min[axis]) / cell_m).floor() as i32
+            }))
+        };
+        grid.find_walls(solid, cell_m);
+        Ok(grid)
     }
 
-    /// The grid over floor columns `[x, top of floor, z]` (world metres), each `column_m` wide:
-    /// the main floor is the height most columns stand at, and the grid is the largest connected
-    /// run of open squares on it, at most `MAXIMUM_SIDE_SQUARES` along each side.
+    /// The grid over floor columns `[x, top of floor, z]` (world metres), each `column_m` wide,
+    /// without walls. A square has a floor at the height most of its columns stand at when at
+    /// least `OPEN_SHARE_PERCENT` of its area is there; the battlefield is the largest run of such
+    /// squares joined by rises of at most `LINKED_RISE_M`, at most `MAXIMUM_SIDE_SQUARES` along
+    /// each side. The grid's own height is the floor most of the battlefield stands on.
     pub fn from_floor_columns(columns: &[[f32; 3]], column_m: f32) -> Result<Self, FloorError> {
-        let floor_y = main_floor_height(columns).ok_or(FloorError::NoFloor)?;
-        let floor: Vec<[f32; 2]> = columns
+        let columns: Vec<&[f32; 3]> = columns
             .iter()
-            .filter(|column| (column[1] - floor_y).abs() <= FLOOR_BAND_M)
-            .map(|column| [column[0], column[2]])
+            .filter(|column| column.iter().all(|value| value.is_finite()))
             .collect();
         let mut min = [f32::INFINITY; 2];
         let mut max = [f32::NEG_INFINITY; 2];
-        for point in &floor {
-            for axis in 0..2 {
-                min[axis] = min[axis].min(point[axis]);
-                max[axis] = max[axis].max(point[axis]);
+        for column in &columns {
+            for (axis, value) in [column[0], column[2]].into_iter().enumerate() {
+                min[axis] = min[axis].min(value);
+                max[axis] = max[axis].max(value);
             }
         }
+        if columns.is_empty() {
+            return Err(FloorError::NoFloor);
+        }
         let origin = [min[0] - column_m * 0.5, min[1] - column_m * 0.5];
-        // The extents are finite (the floor is not empty), so the counts fit.
+        // The extents are finite (the columns are), so the counts fit.
         let squares =
             |axis: usize| (((max[axis] - min[axis] + column_m) / SQUARE_M).ceil() as usize).max(1);
         let (cols, rows) = (squares(0), squares(1));
-        let mut counts = vec![0_u32; cols * rows];
-        for point in &floor {
-            let col = (((point[0] - origin[0]) / SQUARE_M) as usize).min(cols - 1);
-            let row = (((point[1] - origin[1]) / SQUARE_M) as usize).min(rows - 1);
-            counts[row * cols + col] += 1;
+        let mut tops: Vec<Vec<f32>> = vec![Vec::new(); cols * rows];
+        for column in &columns {
+            let col = (((column[0] - origin[0]) / SQUARE_M) as usize).min(cols - 1);
+            let row = (((column[2] - origin[1]) / SQUARE_M) as usize).min(rows - 1);
+            tops[row * cols + col].push(column[1]);
         }
         let columns_per_square = (SQUARE_M / column_m).powi(2);
-        let open: Vec<bool> = counts
+        let heights: Vec<Option<f32>> = tops
             .iter()
-            .map(|&count| count as f32 * 100.0 >= OPEN_SHARE_PERCENT as f32 * columns_per_square)
+            .map(|tops| {
+                let floor = main_floor_height(tops)?;
+                let on_floor = tops
+                    .iter()
+                    .filter(|top| (*top - floor).abs() <= FLOOR_BAND_M)
+                    .count();
+                (on_floor as f32 * 100.0 >= OPEN_SHARE_PERCENT as f32 * columns_per_square)
+                    .then_some(floor)
+            })
             .collect();
-        let field = battlefield(&open, cols, rows).ok_or(FloorError::NoFloor)?;
+        let field = battlefield(&heights, cols, rows).ok_or(FloorError::NoFloor)?;
+        let floors: Vec<f32> = field.heights.iter().flatten().copied().collect();
+        let floor_y = main_floor_height(&floors).ok_or(FloorError::NoFloor)?;
         Ok(Self {
             cols: field.cols as u16,
             rows: field.rows as u16,
@@ -137,13 +168,61 @@ impl FloorGrid {
                 floor_y,
                 origin[1] + field.first_row as f32 * SQUARE_M,
             ],
-            open: field.open,
+            walls: vec![0; field.heights.len()],
+            heights: field.heights,
             source: GridSource::Voxels,
         })
     }
 
+    /// Marks a wall between each pair of adjacent squares with floors where `solid` holds at a
+    /// point between their centres at body height (`BODY_LOW_M` to `BODY_HIGH_M` above the higher
+    /// floor). The points are `step_m` apart along the line and up it.
+    pub fn find_walls(&mut self, solid: impl Fn([f32; 3]) -> bool, step_m: f32) {
+        let step_m = step_m.max(MINIMUM_WALL_STEP_M);
+        for row in 0..self.rows {
+            for col in 0..self.cols {
+                let Some(here) = self.floor_height(col, row) else {
+                    continue;
+                };
+                for (bit, (col_step, row_step)) in FORWARD.into_iter().enumerate() {
+                    let next = (
+                        i32::from(col) + col_step,
+                        i32::from(row) + row_step,
+                    );
+                    let (Ok(next_col), Ok(next_row)) = (u16::try_from(next.0), u16::try_from(next.1))
+                    else {
+                        continue;
+                    };
+                    let Some(there) = self.floor_height(next_col, next_row) else {
+                        continue;
+                    };
+                    let floor = here.max(there);
+                    let (start, end) = (self.centre(col, row), self.centre(next_col, next_row));
+                    let length = (end[0] - start[0]).hypot(end[1] - start[1]);
+                    let along = (length / step_m).ceil() as u32;
+                    let up = ((BODY_HIGH_M - BODY_LOW_M) / step_m).ceil() as u32;
+                    let blocked = (0..=along).any(|step| {
+                        let t = step as f32 / along as f32;
+                        let (x, z) = (
+                            start[0] + (end[0] - start[0]) * t,
+                            start[1] + (end[1] - start[1]) * t,
+                        );
+                        (0..=up).any(|level| {
+                            let y = floor + BODY_LOW_M + (level as f32 * step_m).min(BODY_HIGH_M - BODY_LOW_M);
+                            solid([x, y, z])
+                        })
+                    });
+                    if blocked {
+                        let index = self.index(col, row);
+                        self.walls[index] |= 1 << bit;
+                    }
+                }
+            }
+        }
+    }
+
     /// A flat, fully open grid at the bottom of a level's world bounds, centred on them and at
-    /// most `MAXIMUM_SIDE_SQUARES` along each side.
+    /// most `MAXIMUM_SIDE_SQUARES` along each side, without walls.
     pub fn flat(bounds_min_m: [f32; 3], bounds_max_m: [f32; 3]) -> Result<Self, FloorError> {
         let finite = bounds_min_m
             .iter()
@@ -157,6 +236,7 @@ impl FloorGrid {
             ((extent / SQUARE_M).ceil() as u16).clamp(1, MAXIMUM_SIDE_SQUARES)
         };
         let (cols, rows) = (squares(0), squares(2));
+        let count = usize::from(cols) * usize::from(rows);
         let centre = |axis: usize| (bounds_min_m[axis] + bounds_max_m[axis]) * 0.5;
         Ok(Self {
             cols,
@@ -166,7 +246,8 @@ impl FloorGrid {
                 bounds_min_m[1],
                 centre(2) - f32::from(rows) * SQUARE_M * 0.5,
             ],
-            open: vec![true; usize::from(cols) * usize::from(rows)],
+            heights: vec![Some(bounds_min_m[1]); count],
+            walls: vec![0; count],
             source: GridSource::Flat,
         })
     }
@@ -179,11 +260,51 @@ impl FloorGrid {
         self.source
     }
 
-    /// Whether square (`col`, `row`) is open floor; outside the grid is not.
+    /// The index of square (`col`, `row`), which is inside the grid.
+    fn index(&self, col: u16, row: u16) -> usize {
+        usize::from(row) * usize::from(self.cols) + usize::from(col)
+    }
+
+    /// The world centre of square (`col`, `row`) as `[x, z]`.
+    fn centre(&self, col: u16, row: u16) -> [f32; 2] {
+        [
+            self.origin_m[0] + (f32::from(col) + 0.5) * SQUARE_M,
+            self.origin_m[2] + (f32::from(row) + 0.5) * SQUARE_M,
+        ]
+    }
+
+    /// The floor height of square (`col`, `row`) in metres; `None` where it has no open floor and
+    /// outside the grid.
+    pub fn floor_height(&self, col: u16, row: u16) -> Option<f32> {
+        if col >= self.cols || row >= self.rows {
+            return None;
+        }
+        self.heights[self.index(col, row)]
+    }
+
+    /// Whether square (`col`, `row`) is open floor (has a floor); outside the grid is not.
     pub fn is_open(&self, col: u16, row: u16) -> bool {
-        col < self.cols
-            && row < self.rows
-            && self.open[usize::from(row) * usize::from(self.cols) + usize::from(col)]
+        self.floor_height(col, row).is_some()
+    }
+
+    /// Whether a wall stands between adjacent squares `from` and `to` (orthogonal or diagonal);
+    /// false for squares that are not adjacent or have no floor.
+    pub fn wall_between(&self, from: (u16, u16), to: (u16, u16)) -> bool {
+        let step = (
+            i32::from(to.0) - i32::from(from.0),
+            i32::from(to.1) - i32::from(from.1),
+        );
+        let (start, step) = if FORWARD.contains(&step) {
+            (from, step)
+        } else {
+            (to, (-step.0, -step.1))
+        };
+        let Some(bit) = FORWARD.iter().position(|forward| *forward == step) else {
+            return false;
+        };
+        start.0 < self.cols
+            && start.1 < self.rows
+            && self.walls[self.index(start.0, start.1)] & (1 << bit) != 0
     }
 
     /// Every open square as (column, row), row by row.
@@ -195,34 +316,75 @@ impl FloorGrid {
     }
 
     pub fn open_count(&self) -> usize {
-        self.open.iter().filter(|open| **open).count()
+        self.heights.iter().flatten().count()
     }
 
     pub fn blocked_count(&self) -> usize {
-        self.open.len() - self.open_count()
+        self.heights.len() - self.open_count()
+    }
+
+    /// The lowest and highest floor of the grid; `None` when no square has one.
+    pub fn height_range(&self) -> Option<(f32, f32)> {
+        let mut floors = self.heights.iter().flatten();
+        let first = *floors.next()?;
+        Some(floors.fold((first, first), |(low, high), &floor| {
+            (low.min(floor), high.max(floor))
+        }))
+    }
+
+    /// How many floor levels the grid has: runs of floor heights each within `STEP_M` of the
+    /// next.
+    pub fn level_count(&self) -> usize {
+        let mut floors: Vec<f32> = self.heights.iter().flatten().copied().collect();
+        floors.sort_by(f32::total_cmp);
+        if floors.is_empty() {
+            return 0;
+        }
+        1 + floors
+            .windows(2)
+            .filter(|pair| pair[1] - pair[0] > STEP_M)
+            .count()
+    }
+
+    /// How many pairs of adjacent squares have a wall between them.
+    pub fn wall_count(&self) -> usize {
+        self.walls.iter().map(|bits| bits.count_ones() as usize).sum()
     }
 
     /// The grid as the page draws it.
     pub fn view(&self) -> GridView {
+        let mut walls = Vec::new();
+        for row in 0..self.rows {
+            for col in 0..self.cols {
+                for (bit, (col_step, row_step)) in FORWARD.into_iter().enumerate() {
+                    if self.walls[self.index(col, row)] & (1 << bit) != 0 {
+                        // A wall is only marked toward a square inside the grid.
+                        let to_col = (i32::from(col) + col_step) as u16;
+                        let to_row = (i32::from(row) + row_step) as u16;
+                        walls.push([col, row, to_col, to_row]);
+                    }
+                }
+            }
+        }
         GridView {
             cols: self.cols,
             rows: self.rows,
             square_m: SQUARE_M,
             origin_m: self.origin_m,
-            open: self.open.clone(),
+            heights: self.heights.clone(),
+            walls,
             source: self.source,
         }
     }
 }
 
-/// The height most floor columns stand at: the fullest `FLOOR_BIN_M` bin (the lowest of equals),
-/// refined to the median of the columns within `FLOOR_BAND_M` of its centre.
-fn main_floor_height(columns: &[[f32; 3]]) -> Option<f32> {
+/// The height most of `tops` stand at: the fullest `FLOOR_BIN_M` bin (the lowest of equals),
+/// refined to the median of the tops within `FLOOR_BAND_M` of its centre. `None` when no top is
+/// finite.
+fn main_floor_height(tops: &[f32]) -> Option<f32> {
     let mut bins: BTreeMap<i64, usize> = BTreeMap::new();
-    for column in columns.iter().filter(|column| column[1].is_finite()) {
-        *bins
-            .entry((column[1] / FLOOR_BIN_M).floor() as i64)
-            .or_default() += 1;
+    for top in tops.iter().filter(|top| top.is_finite()) {
+        *bins.entry((top / FLOOR_BIN_M).floor() as i64).or_default() += 1;
     }
     let mut fullest: Option<(i64, usize)> = None;
     for (&bin, &count) in &bins {
@@ -231,29 +393,29 @@ fn main_floor_height(columns: &[[f32; 3]]) -> Option<f32> {
         }
     }
     let centre = (fullest?.0 as f32 + 0.5) * FLOOR_BIN_M;
-    let mut heights: Vec<f32> = columns
+    let mut near: Vec<f32> = tops
         .iter()
-        .map(|column| column[1])
-        .filter(|height| (height - centre).abs() <= FLOOR_BAND_M)
+        .copied()
+        .filter(|top| (top - centre).abs() <= FLOOR_BAND_M)
         .collect();
-    heights.sort_by(f32::total_cmp);
-    heights.get(heights.len() / 2).copied()
+    near.sort_by(f32::total_cmp);
+    near.get(near.len() / 2).copied()
 }
 
-/// A rectangle of a larger grid of squares, with its open flags row by row.
+/// A rectangle of a larger grid of squares, with its floor heights row by row.
 struct Field {
     first_col: usize,
     first_row: usize,
     cols: usize,
     rows: usize,
-    open: Vec<bool>,
+    heights: Vec<Option<f32>>,
 }
 
-/// The battlefield in a grid of open flags: the largest 4-connected run of open squares, cut to
-/// at most `MAXIMUM_SIDE_SQUARES` a side around its middle, then the largest run left in that cut,
-/// cropped to its own bounds. `None` when no square is open.
-fn battlefield(open: &[bool], cols: usize, rows: usize) -> Option<Field> {
-    let largest = largest_run(open, cols, rows);
+/// The battlefield in a grid of floor heights: the largest run of joined squares (see
+/// `largest_run`), cut to at most `MAXIMUM_SIDE_SQUARES` a side around its middle, then the
+/// largest run left in that cut, cropped to its own bounds. `None` when no square has a floor.
+fn battlefield(heights: &[Option<f32>], cols: usize, rows: usize) -> Option<Field> {
+    let largest = largest_run(heights, cols, rows);
     let (first, last) = bounds(&largest)?;
     let side = usize::from(MAXIMUM_SIDE_SQUARES);
     let mean =
@@ -270,35 +432,36 @@ fn battlefield(open: &[bool], cols: usize, rows: usize) -> Option<Field> {
         }
     };
     let ((col0, window_cols), (row0, window_rows)) = (window(0), window(1));
-    let mut cut = vec![false; window_cols * window_rows];
+    let mut cut = vec![None; window_cols * window_rows];
     for &[col, row] in &largest {
         if (col0..col0 + window_cols).contains(&col) && (row0..row0 + window_rows).contains(&row) {
-            cut[(row - row0) * window_cols + (col - col0)] = true;
+            cut[(row - row0) * window_cols + (col - col0)] = heights[row * cols + col];
         }
     }
     let kept = largest_run(&cut, window_cols, window_rows);
     let (first, last) = bounds(&kept)?;
     let (field_cols, field_rows) = (last[0] - first[0] + 1, last[1] - first[1] + 1);
-    let mut field = vec![false; field_cols * field_rows];
+    let mut field = vec![None; field_cols * field_rows];
     for &[col, row] in &kept {
-        field[(row - first[1]) * field_cols + (col - first[0])] = true;
+        field[(row - first[1]) * field_cols + (col - first[0])] = cut[row * window_cols + col];
     }
     Some(Field {
         first_col: col0 + first[0],
         first_row: row0 + first[1],
         cols: field_cols,
         rows: field_rows,
-        open: field,
+        heights: field,
     })
 }
 
-/// The squares `[col, row]` of the largest 4-connected run of open squares (the first found of
-/// equal runs); empty when none is open.
-fn largest_run(open: &[bool], cols: usize, rows: usize) -> Vec<[usize; 2]> {
-    let mut seen = vec![false; open.len()];
+/// The squares `[col, row]` of the largest run of squares with floors, joined orthogonally where
+/// their floors differ by at most `LINKED_RISE_M` (the first found of equal runs); empty when no
+/// square has a floor.
+fn largest_run(heights: &[Option<f32>], cols: usize, rows: usize) -> Vec<[usize; 2]> {
+    let mut seen = vec![false; heights.len()];
     let mut largest = Vec::new();
-    for start in 0..open.len() {
-        if !open[start] || seen[start] {
+    for start in 0..heights.len() {
+        if heights[start].is_none() || seen[start] {
             continue;
         }
         seen[start] = true;
@@ -307,6 +470,9 @@ fn largest_run(open: &[bool], cols: usize, rows: usize) -> Vec<[usize; 2]> {
         while let Some(index) = queue.pop_front() {
             let (col, row) = (index % cols, index / cols);
             run.push([col, row]);
+            let Some(here) = heights[index] else {
+                continue;
+            };
             let neighbours = [
                 (col > 0).then(|| index - 1),
                 (col + 1 < cols).then(|| index + 1),
@@ -314,7 +480,9 @@ fn largest_run(open: &[bool], cols: usize, rows: usize) -> Vec<[usize; 2]> {
                 (row + 1 < rows).then(|| index + cols),
             ];
             for next in neighbours.into_iter().flatten() {
-                if open[next] && !seen[next] {
+                let joined =
+                    heights[next].is_some_and(|there| (there - here).abs() <= LINKED_RISE_M);
+                if joined && !seen[next] {
                     seen[next] = true;
                     queue.push_back(next);
                 }

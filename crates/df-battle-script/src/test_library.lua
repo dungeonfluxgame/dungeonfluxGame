@@ -37,6 +37,15 @@ local function with_message(message, text)
     return text
 end
 
+-- The grid for every test of this file, at the file's top level:
+-- t.grid{ cols = 8, rows = 8, heights = { {col, row, metres}, ... },
+--         no_floor = { {col, row}, ... }, walls = { {from_col, from_row, to_col, to_row}, ... } }
+-- Squares not listed stand at height 0; the default grid is 20 by 20 and flat.
+function t.grid(spec)
+    if type(spec) ~= "table" then error("t.grid needs a table", 2) end
+    registered.grid = spec
+end
+
 function t.test(name, body)
     if type(name) ~= "string" or name == "" then error("t.test needs a name", 2) end
     if type(body) ~= "function" then error("t.test needs a function", 2) end

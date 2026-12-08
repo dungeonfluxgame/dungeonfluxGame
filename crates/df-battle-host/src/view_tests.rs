@@ -10,7 +10,8 @@ fn grid() -> GridView {
         rows: 4,
         square_m: 1.524,
         origin_m: [0.0, 0.0, 0.0],
-        open: vec![true; 24],
+        heights: vec![Some(0.0); 24],
+        walls: Vec::new(),
         source: GridSource::Flat,
     }
 }
@@ -21,6 +22,8 @@ fn context() -> ViewContext<'static> {
         grid: grid(),
         paused: false,
         tick_ms: 1200,
+        scene: None,
+        scene_problems: Vec::new(),
     }
 }
 

@@ -2,14 +2,16 @@
 //! `rules/tests/*_test.lua` and `scripts/tests/*_test.lua` under `assets/battle/`, each file in a
 //! fresh runtime on a flat grid with a fixed seed, and each test in an empty world. A file
 //! registers tests with `t.test(name, function)`, returns a table of named test functions, or
-//! both; returned tests run after registered ones, in name order.
+//! both; returned tests run after registered ones, in name order. `t.grid{...}` at a file's top
+//! level gives its tests floor heights, missing floors and walls (see `test_library.lua`).
 //! `DF_BATTLE_LUA_TEST=<file>` runs one file (relative to `assets/battle/`, the repository or the
 //! crate, or absolute). Add `-- --nocapture` to see the passing tests too.
 use crate::{
     engine::{Engine, script_message},
     grid::FlatGrid,
 };
-use mlua::{Function, Table};
+use mlua::{Function, LuaSerdeExt, ObjectLike, Table};
+use serde::Deserialize;
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},
@@ -22,6 +24,57 @@ const TEST_FILE_SUFFIX: &str = "_test.lua";
 const TEST_SEED: u64 = 1;
 const TEST_GRID_SIDE: u16 = 20;
 const ONE_FILE_VARIABLE: &str = "DF_BATTLE_LUA_TEST";
+
+/// What `t.grid{...}` asks for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GridSpec {
+    #[serde(default = "default_side")]
+    cols: u16,
+    #[serde(default = "default_side")]
+    rows: u16,
+    #[serde(default)]
+    heights: Vec<(u16, u16, f32)>,
+    #[serde(default)]
+    no_floor: Vec<(u16, u16)>,
+    #[serde(default)]
+    walls: Vec<(u16, u16, u16, u16)>,
+}
+
+fn default_side() -> u16 {
+    TEST_GRID_SIDE
+}
+
+impl GridSpec {
+    fn build(self) -> FlatGrid {
+        let mut grid = FlatGrid::new(self.cols, self.rows);
+        for (col, row, height_m) in self.heights {
+            grid = grid.with_height(col, row, height_m);
+        }
+        for (col, row) in self.no_floor {
+            grid = grid.without_floor(col, row);
+        }
+        for (from_col, from_row, to_col, to_row) in self.walls {
+            grid = grid.with_wall((from_col, from_row), (to_col, to_row));
+        }
+        grid
+    }
+}
+
+/// The file's `t.grid` request, when it made one.
+fn requested_grid(registered: &Table) -> Result<Option<FlatGrid>, String> {
+    let spec: mlua::Value = registered
+        .get("grid")
+        .map_err(|error| script_message(&error))?;
+    if spec.is_nil() {
+        return Ok(None);
+    }
+    let lua = registered.weak_lua().upgrade();
+    let spec: GridSpec = lua
+        .from_value(spec)
+        .map_err(|error| format!("t.grid: {}", script_message(&error)))?;
+    Ok(Some(spec.build()))
+}
 
 struct TestOutcome {
     file: String,
@@ -100,6 +153,11 @@ fn run_test_file(root: &Path, path: &Path, name: &str) -> Vec<TestOutcome> {
     let returned = std::fs::read_to_string(path)
         .map_err(|error| format!("{name}: could not be read: {error}"))
         .and_then(|source| engine.run_file::<mlua::Value>(name, &source));
+    match requested_grid(&registered) {
+        Ok(Some(grid)) => engine.replace_grid(Arc::new(grid)),
+        Ok(None) => {}
+        Err(error) => return vec![outcome("(t.grid)", Some(error))],
+    }
     let tests = match returned.and_then(|returned| {
         collect_tests(&registered, returned).map_err(|error| script_message(&error))
     }) {
@@ -213,5 +271,20 @@ fn the_runner_names_each_test_and_gives_the_file_and_line_of_a_failure() {
     assert!(
         message.starts_with("rules/tests/sample_test.lua:27: expected 5, got 4"),
         "{message}"
+    );
+}
+
+#[test]
+fn a_test_file_gets_the_heights_missing_floors_and_walls_it_asks_for_with_t_grid() {
+    let root = crate_root().join("tests/fixtures");
+    let name = "rules/tests/grid_test.lua";
+
+    let outcomes = run_test_file(&root, &root.join(name), name);
+
+    assert_eq!(
+        report(&outcomes).matches("ok   ").count(),
+        2,
+        "{}",
+        report(&outcomes)
     );
 }

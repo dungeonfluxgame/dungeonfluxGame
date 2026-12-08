@@ -55,6 +55,14 @@ impl BattleGrid for FloorGrid {
         let centre = |(col, row): GridSquare| [f64::from(col) + 0.5, f64::from(row) + 0.5];
         !self.blocked_between(centre(from), centre(to), from, to)
     }
+
+    fn height(&self, col: u16, row: u16) -> Option<f32> {
+        self.floor_height(col, row)
+    }
+
+    fn wall(&self, from: GridSquare, to: GridSquare) -> bool {
+        self.wall_between(from, to)
+    }
 }
 
 impl FloorGrid {

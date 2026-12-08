@@ -172,6 +172,16 @@ Then C and D go on to the rules the Rust engine lacks:
   comes in through `BattleGrid { size, open, cover, line_of_sight }` with
   `Cover { None, Half, ThreeQuarters, Total }`. Squares outside the grid are not open, are in total
   cover, and are out of sight.
+- `host.grid.height(col, row)` returns the floor height in metres. It returns nil when the square
+  has no floor or is off the grid. A square with no floor is not open.
+- `host.grid.wall(from_col, from_row, to_col, to_row)` returns true when solid voxels stand between
+  the centres of two adjacent squares at body height (0.3 m to 1.8 m above the higher floor). It
+  also returns true when either square is off the grid. It may return false for squares that are
+  not adjacent, so ask only about neighbours.
+- A Lua test file chooses its grid by calling `t.grid{ cols=, rows=, heights={{col,row,m},...},
+  no_floor={{col,row},...}, walls={{fc,fr,tc,tr},...} }` once at the top level. All the tests in the
+  file use that grid. Squares that are not listed stand at height 0. Walls block both ways. The
+  default grid is 20 by 20 and flat.
 - Lua tests run with `CARGO_TARGET_DIR=artifacts/build/battle-script cargo test -p df-battle-script lua_tests`.
   To run one file, add `DF_BATTLE_LUA_TEST=<file>`. A test file can return a table of named test
   functions, or call `t.test(name, fn)`. The asserts are `t.eq`, `t.ok` and `t.fails`.

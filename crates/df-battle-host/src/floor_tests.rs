@@ -34,25 +34,82 @@ fn an_open_floor_becomes_a_grid_of_open_squares_at_its_height() {
 }
 
 #[test]
-fn a_square_raised_off_the_main_floor_is_blocked() {
+fn a_raised_square_keeps_its_own_height_and_a_high_ledge_is_left_out() {
     let mut floor: Vec<[f32; 3]> = columns(0.0, 0.0, 24, 12, 0.0)
         .into_iter()
         .filter(|column| {
             !(column[0] > SQUARE_M && column[0] < 2.0 * SQUARE_M && column[2] < SQUARE_M)
         })
         .collect();
-    // A crate top over square (1, 0): solid, not floor.
+    // A crate top 1 m up over square (1, 0): a climb, part of the battlefield.
     floor.extend(columns(SQUARE_M, 0.0, 6, 6, 1.0));
+    // A ledge 4 m up past the east edge: too high to join it.
+    floor.extend(columns(4.0 * SQUARE_M, 0.0, 6, 6, 4.0));
     let grid = FloorGrid::from_floor_columns(&floor, COLUMN_M).expect("a floor");
     assert_eq!(grid.dimensions(), (4, 2));
-    assert!(!grid.is_open(1, 0));
-    assert!(grid.is_open(0, 0) && grid.is_open(2, 0) && grid.is_open(1, 1));
-    assert_eq!(grid.open_count(), 7);
+    assert_eq!(grid.floor_height(1, 0), Some(1.0));
+    assert_eq!(grid.floor_height(0, 0), Some(0.0));
+    assert_eq!(grid.open_count(), 8);
+    assert_eq!(grid.height_range(), Some((0.0, 1.0)));
+    assert_eq!(grid.level_count(), 2);
     assert_eq!(
         grid.view().origin_m[1],
         0.0,
         "the grid lies on the main floor, not the crate"
     );
+}
+
+#[test]
+fn a_square_split_between_two_heights_has_no_floor() {
+    let mut floor: Vec<[f32; 3]> = columns(0.0, 0.0, 24, 12, 0.0)
+        .into_iter()
+        .filter(|column| !(column[0] < SQUARE_M && column[2] < SQUARE_M * 0.5))
+        .collect();
+    floor.extend(columns(0.0, 0.0, 6, 3, 0.8));
+    let grid = FloorGrid::from_floor_columns(&floor, COLUMN_M).expect("a floor");
+    assert_eq!(grid.floor_height(0, 0), None);
+    assert!(!grid.is_open(0, 0));
+}
+
+#[test]
+fn walls_stand_where_solid_voxels_lie_between_centres_at_body_height() {
+    let mut grid =
+        FloorGrid::from_floor_columns(&columns(0.0, 0.0, 24, 12, 0.0), COLUMN_M).expect("a floor");
+    // A wall plane at x = 2 squares, 0 to 3 m up, along the whole grid; a low kerb (0.2 m) at
+    // x = 1 square, below body height.
+    let wall_x = 2.0 * SQUARE_M;
+    let kerb_x = SQUARE_M;
+    grid.find_walls(
+        |[x, y, _]| {
+            ((x - wall_x).abs() < 0.03 && (0.0..3.0).contains(&y))
+                || ((x - kerb_x).abs() < 0.03 && y < 0.2)
+        },
+        0.05,
+    );
+    assert!(grid.wall_between((1, 0), (2, 0)));
+    assert!(grid.wall_between((2, 0), (1, 0)), "walls read both ways");
+    assert!(grid.wall_between((1, 0), (2, 1)), "and diagonally");
+    assert!(grid.wall_between((2, 1), (1, 0)));
+    assert!(!grid.wall_between((0, 0), (1, 0)), "a kerb below body height is no wall");
+    assert!(!grid.wall_between((2, 0), (3, 0)));
+    assert!(!grid.wall_between((1, 0), (1, 1)));
+    assert!(!grid.wall_between((0, 0), (3, 0)), "squares that are not adjacent");
+    // (1,0)-(2,0), (1,1)-(2,1), (1,0)-(2,1) and (1,1)-(2,0).
+    assert_eq!(grid.wall_count(), 4);
+    let view = grid.view();
+    assert_eq!(view.walls.len(), 4);
+    assert!(view.walls.contains(&[1, 0, 2, 0]) && view.walls.contains(&[2, 0, 1, 1]));
+}
+
+#[test]
+fn a_wall_counts_body_height_above_the_higher_floor() {
+    let mut floor = columns(0.0, 0.0, 6, 6, 0.0);
+    floor.extend(columns(SQUARE_M, 0.0, 6, 6, 1.0));
+    let mut grid = FloorGrid::from_floor_columns(&floor, COLUMN_M).expect("a floor");
+    // The riser of the step, solid up to the higher floor (1 m): no wall above it.
+    let riser_x = SQUARE_M;
+    grid.find_walls(|[x, y, _]| (x - riser_x).abs() < 0.03 && y < 1.0, 0.05);
+    assert!(!grid.wall_between((0, 0), (1, 0)));
 }
 
 #[test]

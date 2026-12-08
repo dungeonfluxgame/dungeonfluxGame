@@ -11,13 +11,14 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use df_battle_script::{BattleConfig, BattleGrid};
-use df_battlefield::wire::{DevReply, path};
+use df_battlefield::wire::{DevReply, SceneView, path};
 use serde::Deserialize;
 
 use crate::arena::{Arena, ArenaError};
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::floor::FloorGrid;
 use crate::limits::MAXIMUM_LEVEL_FILE_BYTES;
+use crate::scene::scene_for;
 use crate::view::{ViewContext, battle_view};
 
 /// The page's file in the package directory.
@@ -86,6 +87,12 @@ rows={rows}",
                 floor.blocked_count(),
                 floor.source().key(),
             ));
+            let (lowest, highest) = floor.height_range().unwrap_or_default();
+            record(format!(
+                "BATTLE floor heights id={id} min={lowest:.2} max={highest:.2} levels={} walls={}",
+                floor.level_count(),
+                floor.wall_count(),
+            ));
             floors.insert(id.clone(), Arc::new(floor));
         }
         Self {
@@ -109,12 +116,17 @@ rows={rows}",
             return Ok(Arc::clone(arena));
         }
         let grid: Arc<dyn BattleGrid> = Arc::clone(floor) as Arc<dyn BattleGrid>;
+        let scene_id = self
+            .scene(level)
+            .await
+            .0
+            .map_or_else(|| level.to_owned(), |scene| scene.scene_id);
         let config = BattleConfig {
             assets_root: self.settings.assets_directory.clone(),
             seed: self.settings.seed,
             grid,
             level_id: level.to_owned(),
-            scene_id: level.to_owned(),
+            scene_id,
         };
         let arena = Arena::start(level.to_owned(), config, self.settings.tick)
             .await
@@ -126,6 +138,14 @@ rows={rows}",
         ));
         arenas.insert(level.to_owned(), Arc::clone(&arena));
         Ok(arena)
+    }
+
+    /// The scene manifest naming `level`, and the manifests that could not be read.
+    async fn scene(&self, level: &str) -> (Option<SceneView>, Vec<String>) {
+        let (assets, level) = (self.settings.assets_directory.clone(), level.to_owned());
+        tokio::task::spawn_blocking(move || scene_for(&assets, &level))
+            .await
+            .unwrap_or_else(|_| (None, vec!["the scene manifests could not be read".to_owned()]))
     }
 
     /// The battles a dev action reaches: `level`'s (started if need be), or every running one.
@@ -299,6 +319,7 @@ async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<Str
     let Some(floor) = host.floors.get(&level) else {
         return refused(&level, BattleRefusal::NoLevel);
     };
+    let (scene, scene_problems) = host.scene(&level).await;
     let view = battle_view(
         &snapshot,
         ViewContext {
@@ -306,6 +327,8 @@ async fn battle_state(State(host): State<Arc<BattleHost>>, Path(level): Path<Str
             grid: floor.view(),
             paused: arena.paused(),
             tick_ms: arena.tick_ms(),
+            scene,
+            scene_problems,
         },
     );
     record(format!(

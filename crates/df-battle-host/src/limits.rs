@@ -8,6 +8,18 @@ pub const CLEARANCE_M: f32 = 1.5;
 pub const FLOOR_BIN_M: f32 = 0.25;
 /// A surface within this height of the main floor belongs to it (a gently uneven floor).
 pub const FLOOR_BAND_M: f32 = 0.3;
+/// Squares whose floors differ by more than this are not joined when the battlefield's extent is
+/// found: the highest rise a creature climbs without a check (`data/movement.lua` decides moves).
+pub const LINKED_RISE_M: f32 = 1.5;
+/// A height change of up to this keeps two floors on one level (the `levels=` count in the log).
+pub const STEP_M: f32 = 0.3;
+/// Body height between two squares, above the higher floor: solid voxels from here...
+pub const BODY_LOW_M: f32 = 0.3;
+/// ...up to here make a wall (planning/battle-lua.md "Floor heights, walls and pathing").
+pub const BODY_HIGH_M: f32 = 1.8;
+/// The finest spacing of the points a wall test samples, in metres (fine voxels are sampled at
+/// this spacing rather than per cell).
+pub const MINIMUM_WALL_STEP_M: f32 = 0.05;
 /// The share of a square's area that must be main floor for the square to be open, in percent.
 pub const OPEN_SHARE_PERCENT: u32 = 70;
 /// Most squares along each side of a battlefield: 200 feet, a wide fight that one overhead view

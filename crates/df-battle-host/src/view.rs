@@ -5,23 +5,28 @@
 use std::collections::BTreeMap;
 
 use df_battle_script::{BattleSnapshot, CombatantSnapshot};
-use df_battlefield::wire::{BattleView, CombatantView, FeedLine, GridView, ReloadView, Side};
+use df_battlefield::wire::{
+    BattleView, CombatantView, FeedLine, GridView, ReloadView, SceneView, Side,
+};
 use serde_json::Value;
 
 use crate::feed::describe;
 use crate::limits::FEED_LINES;
 
-/// What the view adds to a snapshot: where it is and how it is paced.
+/// What the view adds to a snapshot: where it is, how it is paced and how it looks.
 pub struct ViewContext<'a> {
     pub level: &'a str,
     pub grid: GridView,
     pub paused: bool,
     pub tick_ms: u32,
+    pub scene: Option<SceneView>,
+    /// Scene manifests that could not be read, as `scene file: why`.
+    pub scene_problems: Vec<String>,
 }
 
 /// The view of `snapshot`.
 pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> BattleView {
-    let mut unreadable = Vec::new();
+    let mut unreadable = context.scene_problems;
     let mut combatants = Vec::new();
     for combatant in &snapshot.combatants {
         match combatant_view(combatant) {
@@ -83,6 +88,7 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         unreadable,
         paused: context.paused,
         tick_ms: context.tick_ms,
+        scene: context.scene,
     }
 }
 

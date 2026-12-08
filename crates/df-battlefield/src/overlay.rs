@@ -1,5 +1,7 @@
 //! The rules grid and the combatant tokens, drawn over the splats: thin lines around each open
-//! square and a disc per combatant, coloured by side, with a ring round the one whose turn it is.
+//! square at its own floor height, the height marks (dark ticks across the walls between squares,
+//! amber climb edges and red drop edges, shown or hidden together), and a disc per combatant,
+//! coloured by side, with a ring round the one whose turn it is.
 //! They are depth tested against the splats' depth (alpha-clipped, without the cutaway's splats),
 //! so a wall in front hides them; each vertex is drawn `TOWARD_EYE_M` nearer the camera so the
 //! floor's own splats never do.
@@ -23,6 +25,18 @@ const HERO_COLOUR: [f32; 4] = [0.25, 0.55, 1.0, 0.92];
 const ENEMY_COLOUR: [f32; 4] = [0.95, 0.28, 0.22, 0.92];
 const FALLEN_COLOUR: [f32; 4] = [0.45, 0.45, 0.45, 0.85];
 const ACTIVE_RING_COLOUR: [f32; 4] = [1.0, 0.95, 0.55, 1.0];
+const WALL_COLOUR: [f32; 4] = [0.04, 0.04, 0.06, 0.95];
+const CLIMB_COLOUR: [f32; 4] = [1.0, 0.68, 0.1, 0.95];
+const DROP_COLOUR: [f32; 4] = [1.0, 0.16, 0.12, 0.95];
+/// A wall tick's length as a share of a square, and its width in metres.
+const WALL_TICK_SHARE: f32 = 0.5;
+const WALL_TICK_WIDTH_M: f32 = 0.1;
+/// A climb or drop edge's width in metres.
+const EDGE_WIDTH_M: f32 = 0.08;
+/// Floors closer than this are one step; up to `CLIMB_M` apart the higher edge is a climb, and
+/// beyond it a drop. Display only: what a height change costs is the rules' (`data/movement.lua`).
+const STEP_M: f32 = 0.3;
+const CLIMB_M: f32 = 1.5;
 
 const SHADER: &str = "
 struct Camera { view_projection: mat4x4<f32>, eye: vec4f };
@@ -66,7 +80,9 @@ pub struct Overlay {
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     line_vertices: Option<(wgpu::Buffer, u32)>,
+    mark_vertices: Option<(wgpu::Buffer, u32)>,
     triangle_vertices: Option<(wgpu::Buffer, u32)>,
+    marks_shown: bool,
 }
 
 impl Overlay {
@@ -165,43 +181,95 @@ impl Overlay {
             bind_group,
             uniform,
             line_vertices: None,
+            mark_vertices: None,
             triangle_vertices: None,
+            marks_shown: true,
         }
     }
 
-    /// Replaces the grid lines with `grid`'s open squares.
+    /// Whether the height marks are drawn.
+    pub fn marks_shown(&self) -> bool {
+        self.marks_shown
+    }
+
+    pub fn show_marks(&mut self, shown: bool) {
+        self.marks_shown = shown;
+    }
+
+    /// Replaces the grid lines and height marks with `grid`'s.
     pub fn set_grid(&mut self, device: &wgpu::Device, grid: &GridView) {
-        let y = grid.origin_m[1] + GRID_LIFT_M;
-        let corner = |col: u16, row: u16| {
+        let corner = |col: u16, row: u16, floor: f32| {
             [
                 grid.origin_m[0] + f32::from(col) * grid.square_m,
-                y,
+                floor + GRID_LIFT_M,
                 grid.origin_m[2] + f32::from(row) * grid.square_m,
             ]
         };
         let mut lines: Vec<Vertex> = Vec::new();
-        let mut segment = |from: [f32; 3], to: [f32; 3]| {
-            lines.push(vertex(from, GRID_COLOUR));
-            lines.push(vertex(to, GRID_COLOUR));
-        };
+        let mut marks: Vec<Vertex> = Vec::new();
         for row in 0..grid.rows {
             for col in 0..grid.cols {
-                if !grid.is_open(col, row) {
+                let Some(floor) = grid.height_m(col, row) else {
                     continue;
+                };
+                // Each open square outlines itself at its own height.
+                let square = [
+                    corner(col, row, floor),
+                    corner(col + 1, row, floor),
+                    corner(col + 1, row + 1, floor),
+                    corner(col, row + 1, floor),
+                ];
+                for side in 0..4 {
+                    lines.push(vertex(square[side], GRID_COLOUR));
+                    lines.push(vertex(square[(side + 1) % 4], GRID_COLOUR));
                 }
-                // Each open square draws its top and left edges, and its bottom and right edges
-                // when the neighbour there is not open (which would draw them itself).
-                segment(corner(col, row), corner(col + 1, row));
-                segment(corner(col, row), corner(col, row + 1));
-                if !grid.is_open(col, row + 1) {
-                    segment(corner(col, row + 1), corner(col + 1, row + 1));
-                }
-                if !grid.is_open(col + 1, row) {
-                    segment(corner(col + 1, row), corner(col + 1, row + 1));
+                // The edge toward the east and south neighbours, marked on the higher floor.
+                for (next, edge) in [((col + 1, row), (1, 2)), ((col, row + 1), (2, 3))] {
+                    let Some(there) = grid.height_m(next.0, next.1) else {
+                        continue;
+                    };
+                    let rise = (there - floor).abs();
+                    if rise <= STEP_M {
+                        continue;
+                    }
+                    let colour = if rise <= CLIMB_M {
+                        CLIMB_COLOUR
+                    } else {
+                        DROP_COLOUR
+                    };
+                    let mut from = square[edge.0];
+                    let mut to = square[edge.1];
+                    from[1] = floor.max(there) + GRID_LIFT_M;
+                    to[1] = from[1];
+                    strip(&mut marks, from, to, EDGE_WIDTH_M, colour);
                 }
             }
         }
+        for &[col, row, to_col, to_row] in &grid.walls {
+            let (from, to) = (
+                grid.square_centre_m(col, row),
+                grid.square_centre_m(to_col, to_row),
+            );
+            let middle = [
+                (from[0] + to[0]) * 0.5,
+                from[1].max(to[1]) + GRID_LIFT_M,
+                (from[2] + to[2]) * 0.5,
+            ];
+            // Across the line between the centres.
+            let (along_x, along_z) = (to[0] - from[0], to[2] - from[2]);
+            let length = along_x.hypot(along_z).max(f32::EPSILON);
+            let half = WALL_TICK_SHARE * grid.square_m * 0.5;
+            let across = [-along_z / length * half, along_x / length * half];
+            strip(
+                &mut marks,
+                [middle[0] - across[0], middle[1], middle[2] - across[1]],
+                [middle[0] + across[0], middle[1], middle[2] + across[1]],
+                WALL_TICK_WIDTH_M,
+                WALL_COLOUR,
+            );
+        }
         self.line_vertices = upload(device, "battlefield grid", &lines);
+        self.mark_vertices = upload(device, "battlefield height marks", &marks);
     }
 
     /// Replaces the tokens with `tokens`, on squares `square_m` wide.
@@ -278,8 +346,14 @@ impl Overlay {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.bind_group, &[]);
+        let marks = if self.marks_shown {
+            &self.mark_vertices
+        } else {
+            &None
+        };
         for (pipeline, vertices) in [
             (&self.lines, &self.line_vertices),
+            (&self.triangles, marks),
             (&self.triangles, &self.triangle_vertices),
         ] {
             if let Some((buffer, count)) = vertices {
@@ -301,6 +375,26 @@ fn vertex(position: [f32; 3], colour: [f32; 4]) -> Vertex {
         colour[2],
         colour[3],
     ]
+}
+
+/// Triangles of a flat band `width` metres wide from `from` to `to` (level points).
+fn strip(out: &mut Vec<Vertex>, from: [f32; 3], to: [f32; 3], width: f32, colour: [f32; 4]) {
+    let (along_x, along_z) = (to[0] - from[0], to[2] - from[2]);
+    let length = along_x.hypot(along_z).max(f32::EPSILON);
+    let (side_x, side_z) = (-along_z / length * width * 0.5, along_x / length * width * 0.5);
+    let point = |base: [f32; 3], sign: f32| {
+        vertex(
+            [base[0] + side_x * sign, base[1], base[2] + side_z * sign],
+            colour,
+        )
+    };
+    let (a, b, c, d) = (
+        point(from, -1.0),
+        point(from, 1.0),
+        point(to, 1.0),
+        point(to, -1.0),
+    );
+    out.extend([a, b, c, a, c, d]);
 }
 
 /// Triangles of a flat ring from `inner` to `outer` metres round `centre` (a disc when `inner` is

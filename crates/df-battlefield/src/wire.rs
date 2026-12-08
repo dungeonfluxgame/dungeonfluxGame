@@ -160,27 +160,37 @@ pub struct GridView {
     /// The world corner of square (0, 0) on the floor: x, floor height, z. Columns run toward +X
     /// and rows toward +Z.
     pub origin_m: [f32; 3],
-    /// One flag per square, row by row: true when the square is open floor.
-    pub open: Vec<bool>,
+    /// Each square's floor height in metres, row by row; `None` where it has no open floor.
+    pub heights: Vec<Option<f32>>,
+    /// The walls between adjacent squares: `[col, row, to_col, to_row]`, each pair once.
+    pub walls: Vec<[u16; 4]>,
     pub source: GridSource,
 }
 
 impl GridView {
-    /// Whether square (`col`, `row`) is open floor; outside the grid is not.
-    pub fn is_open(&self, col: u16, row: u16) -> bool {
-        col < self.cols
-            && row < self.rows
-            && self
-                .open
-                .get(usize::from(row) * usize::from(self.cols) + usize::from(col))
-                == Some(&true)
+    /// The floor height of square (`col`, `row`) in metres; `None` where it has no open floor and
+    /// outside the grid.
+    pub fn height_m(&self, col: u16, row: u16) -> Option<f32> {
+        if col >= self.cols || row >= self.rows {
+            return None;
+        }
+        self.heights
+            .get(usize::from(row) * usize::from(self.cols) + usize::from(col))
+            .copied()
+            .flatten()
     }
 
-    /// The world centre of square (`col`, `row`) on the floor.
+    /// Whether square (`col`, `row`) is open floor; outside the grid is not.
+    pub fn is_open(&self, col: u16, row: u16) -> bool {
+        self.height_m(col, row).is_some()
+    }
+
+    /// The world centre of square (`col`, `row`) on its floor (the grid's height where it has
+    /// none).
     pub fn square_centre_m(&self, col: u16, row: u16) -> [f32; 3] {
         [
             self.origin_m[0] + (f32::from(col) + 0.5) * self.square_m,
-            self.origin_m[1],
+            self.height_m(col, row).unwrap_or(self.origin_m[1]),
             self.origin_m[2] + (f32::from(row) + 0.5) * self.square_m,
         ]
     }
