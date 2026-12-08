@@ -93,6 +93,7 @@ fn source(replays: &Path) -> ReplaySource {
         level: "aaaaaaaa".to_owned(),
         scene: "test".to_owned(),
         seed: 7,
+        preset: None,
         party: Vec::new(),
         directory: replays.to_owned(),
     }
@@ -105,6 +106,7 @@ fn runtime(assets: impl AsRef<Path>, source: &ReplaySource) -> BattleRuntime {
         grid: Arc::new(FlatGrid::new(20, 14)),
         level_id: source.level.clone(),
         scene_id: source.scene.clone(),
+        preset: source.preset.clone(),
         party: source.party.clone(),
     })
     .expect("the battle starts")
@@ -413,6 +415,7 @@ async fn serve_duel() -> (std::net::SocketAddr, [tempfile::TempDir; 4]) {
         assets_directory: assets.path().to_owned(),
         seed: 1,
         tick: std::time::Duration::from_secs(3600),
+        preset: None,
         party: None,
         replays_directory: replays.path().to_owned(),
     };

@@ -67,6 +67,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         tick_ms,
         party,
         replays_directory,
+        preset,
     } = options;
     let heroes = match &party {
         Some(path) => read_party(path).map_err(ServeError::Party)?,
@@ -83,6 +84,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         assets_directory,
         seed,
         tick: Duration::from_millis(u64::from(tick_ms)),
+        preset,
         party,
         replays_directory: replays_directory.clone(),
     };

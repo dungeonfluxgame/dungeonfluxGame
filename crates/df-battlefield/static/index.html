@@ -331,7 +331,28 @@
     background-size: 210% auto, cover; background-position: 50% 6%, center; background-repeat: no-repeat;
     box-shadow: 0 0 0 2px var(--row-tone), 0 0 0 4px #0b1226, 0 3px 8px #000a;
   }
-  .ladder-portrait[data-silhouette] { background-size: auto 90%, cover; background-position: 50% 80%, center; }
+  /* Stand-in for missing art: the silhouette's shape filled with a deep side-coloured shadow, a rim
+     glow, a slow sheen and the kind's initial in brass. */
+  .ladder-portrait[data-silhouette], .intro-portrait[data-silhouette] {
+    --stand-tone: var(--bt-hero); --stand-deep: #0f1c3a; position: relative; overflow: hidden;
+    background-image: radial-gradient(ellipse at 50% 40%, color-mix(in srgb, var(--stand-tone) 28%, #121c38), #0a1022 78%);
+  }
+  .ladder-row.enemies .ladder-portrait[data-silhouette], .intro-card.enemies .intro-portrait[data-silhouette] {
+    --stand-tone: var(--bt-enemy); --stand-deep: #2a0f0f;
+  }
+  .ladder-portrait[data-silhouette]::before, .intro-portrait[data-silhouette]::before {
+    content: ""; position: absolute; inset: 0;
+    -webkit-mask: var(--art) 50% 92% / auto 88% no-repeat; mask: var(--art) 50% 92% / auto 88% no-repeat;
+    background: linear-gradient(115deg, var(--stand-deep) 30%, color-mix(in srgb, var(--stand-tone) 70%, var(--stand-deep)) 50%, var(--stand-deep) 70%) 0 0 / 300% 100%;
+    animation: stand-in-sheen 5s linear infinite;
+  }
+  .ladder-portrait[data-silhouette]::after, .intro-portrait[data-silhouette]::after {
+    content: attr(data-mark); position: absolute; left: 50%; top: 40%; translate: -50% -50%;
+    font: 700 1.1em/1 var(--ui-display); color: #e8c987; text-shadow: 0 0 .5em #000, 0 0 .3em var(--stand-tone);
+  }
+  .ladder-portrait[data-silhouette]::after { font-size: clamp(11px, .9vw, 20px); top: 38%; }
+  .intro-portrait[data-silhouette]::after { font-size: 3vw; top: 24%; opacity: .85; }
+  @keyframes stand-in-sheen { from { background-position: 150% 0; } to { background-position: -150% 0; } }
   .ladder-text { min-width: 0; }
   .ladder-name {
     font: 600 clamp(13px, .95vw, 20px)/1.15 var(--bt-text); color: var(--ui-text-strong);
@@ -422,7 +443,6 @@
     background-size: 150% auto, cover; background-position: 50% 12%, center; background-repeat: no-repeat;
     box-shadow: 0 0 0 .2vw #e8c987, 0 0 0 .45vw #0b1226, 0 0 0 .55vw color-mix(in srgb, var(--card-tone) 70%, transparent), 0 1vw 2.4vw #000b;
   }
-  .intro-portrait[data-silhouette] { background-size: auto 86%, cover; background-position: 50% 92%, center; }
   .intro-card-body {
     padding: 1.1vw 1.8vw 1.2vw; margin-bottom: 1vw; min-width: 22vw;
     background: linear-gradient(180deg, color-mix(in srgb, var(--card-deep) 55%, #0f1a34f2), #0b1226f2);

@@ -16,8 +16,8 @@ use crate::turn_order::{LadderRow, RowMark, ladder, shared_name};
 use crate::wire::{BattleView, CreatureSize, vfx_file_address};
 
 /// Paints the art of combatant `id` of `kind` and `size` into `portrait` (its `--art`, marked
-/// `data-silhouette` when the art only stands in for missing art); false when the manifest names
-/// none.
+/// `data-silhouette` and the kind's initial as `data-mark` when the art only stands in for missing
+/// art); false when the manifest names none.
 pub(crate) fn paint_portrait(
     portrait: &HtmlElement,
     sprites: Option<&SpriteManifest>,
@@ -34,6 +34,12 @@ pub(crate) fn paint_portrait(
         .style()
         .set_property("--art", &format!("url(\"{address}\")"));
     let _ = portrait.toggle_attribute_with_force("data-silhouette", art.silhouette);
+    if art.silhouette {
+        let initial: String = kind.chars().take(1).flat_map(char::to_uppercase).collect();
+        let _ = portrait.set_attribute("data-mark", &initial);
+    } else {
+        let _ = portrait.remove_attribute("data-mark");
+    }
     true
 }
 

@@ -51,6 +51,8 @@ pub struct BattleSettings {
     pub assets_directory: PathBuf,
     pub seed: u64,
     pub tick: Duration,
+    /// The encounter preset new battles use (`--preset`); `None` uses the script's default.
+    pub preset: Option<String>,
     /// Where the party's hero sheets are read again on a restart, if the battle has the game's
     /// heroes.
     pub party: Option<PathBuf>,
@@ -382,6 +384,7 @@ rows={rows}",
             level: level.to_owned(),
             scene: scene_id,
             seed: self.settings.seed,
+            preset: self.settings.preset.clone(),
             party,
             directory: self.settings.replays_directory.clone(),
         };
@@ -404,6 +407,7 @@ rows={rows}",
             grid,
             level_id: source.level.clone(),
             scene_id: source.scene.clone(),
+            preset: source.preset.clone(),
             party: source.party.clone(),
         }
     }
@@ -433,6 +437,7 @@ rows={rows}",
             level: level.to_owned(),
             scene: header.scene.clone(),
             seed: header.seed,
+            preset: header.preset.clone(),
             party: header.party.clone(),
             directory: self.settings.replays_directory.clone(),
         };

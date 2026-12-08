@@ -30,6 +30,9 @@ pub struct BattleConfig {
     /// Written to the `battle.config` resource with the seed.
     pub level_id: String,
     pub scene_id: String,
+    /// The encounter preset the scripts build the monsters from (`battle.config.preset`); `None`
+    /// leaves the script's own default.
+    pub preset: Option<String>,
     /// The game's hero sheets as the table host writes them, put unchanged into the `battle.party`
     /// resource (a list) before `turns.start` and again after every reset. Empty for a battle
     /// without the game's heroes.
@@ -241,11 +244,14 @@ fn run_owner(
     commands: Receiver<Command>,
     started: Sender<Result<(), BattleError>>,
 ) {
-    let battle_config = json!({
+    let mut battle_config = json!({
         "seed": config.seed,
         "level_id": config.level_id,
         "scene_id": config.scene_id,
     });
+    if let Some(preset) = &config.preset {
+        battle_config["preset"] = json!(preset);
+    }
     let reset_resources = vec![
         (CONFIG_RESOURCE, battle_config),
         (PARTY_RESOURCE, serde_json::Value::Array(config.party)),

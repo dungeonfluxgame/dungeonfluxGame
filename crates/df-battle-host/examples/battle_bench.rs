@@ -76,6 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         level: level.clone(),
         scene: level.clone(),
         seed: 1,
+        preset: None,
         party: party.clone(),
         directory: PathBuf::from(replays),
     };
@@ -86,6 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         grid: Arc::clone(&floor) as Arc<dyn BattleGrid>,
         level_id: level.clone(),
         scene_id: level.clone(),
+        preset: None,
         party,
     })?;
     let mut timeline = Timeline::begin(&runtime, source)?;

@@ -19,6 +19,9 @@ use crate::feed::{
 use crate::floor::FloorGrid;
 use crate::limits::{EYE_SHARE, FEED_LINES};
 
+/// The condition key the host lists on a Bloodied combatant (SRD 5.2.1 rules glossary).
+const BLOODIED: &str = "bloodied";
+
 /// What the view adds to a snapshot: where it is, how it is paced and how it looks.
 pub struct ViewContext<'a> {
     pub level: &'a str,
@@ -276,8 +279,14 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
         .and_then(Value::as_object)
         .map(|conditions| conditions.keys().cloned().collect())
         .unwrap_or_default();
-    conditions.sort();
     let hit_points = number(health, "hp")?;
+    let maximum = number(health, "max")?;
+    // SRD 5.2.1 rules glossary: a creature is Bloodied while it has half its Hit Points or fewer
+    // left (and is not at 0). The server lists it; the page only draws what is listed.
+    if hit_points > 0 && hit_points <= maximum / 2 {
+        conditions.push(BLOODIED.to_owned());
+    }
+    conditions.sort();
     let dying = hit_points <= 0 && !conditions.iter().any(|condition| condition == "dead");
     let death_saves = combatant
         .components
@@ -302,7 +311,7 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
         col: square("col")?,
         row: square("row")?,
         hit_points,
-        maximum: number(health, "max")?,
+        maximum,
         temporary: number(health, "temp").unwrap_or(0),
         conditions,
         death_saves,

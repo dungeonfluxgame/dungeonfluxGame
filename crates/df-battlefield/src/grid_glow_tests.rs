@@ -65,7 +65,7 @@ fn a_dice_moment_only_dims_the_lines_part_way() {
         "grid:dip"
     );
     assert_eq!(glow.uniform(5000.0 + DIM_MS)[2], DICE_LEVEL);
-    assert!(DICE_LEVEL > 0.3 && DICE_LEVEL < 0.45);
+    const { assert!(DICE_LEVEL > 0.3 && DICE_LEVEL < 0.45) };
     // The opening or a finisher then takes the rest.
     assert_eq!(
         glow.set_hold(Hold::Moment, 6000.0).unwrap().recipe,

@@ -103,6 +103,34 @@ fn combatants_turn_and_state_come_from_the_ecs_components() {
 }
 
 #[test]
+fn a_combatant_at_half_its_hit_points_or_fewer_but_up_is_listed_bloodied() {
+    let snapshot: BattleSnapshot = serde_json::from_value(json!({
+        "grid": { "cols": 6, "rows": 4, "blocked": [] },
+        "combatants": [
+            combatant("1v1", "down", "Down", "heroes", (0, 1), 0),
+            combatant("2v1", "hurt", "Hurt", "enemies", (5, 1), 5),
+            combatant("3v1", "fine", "Fine", "enemies", (5, 2), 6),
+        ],
+        "state": { "phase": "running" },
+        "feed": [],
+        "reload": { "count": 0, "error": null },
+        "script_error": null,
+    }))
+    .expect("a snapshot");
+    let view = battle_view(&snapshot, context());
+    let listed: Vec<bool> = view
+        .combatants
+        .iter()
+        .map(|c| c.conditions.iter().any(|key| key == "bloodied"))
+        .collect();
+    assert_eq!(
+        listed,
+        [false, true, false],
+        "0 is down, 5 of 10 is half, 6 is not"
+    );
+}
+
+#[test]
 fn feed_events_read_as_lines_with_names() {
     let feed = json!([
         { "seq": 1, "name": "attack_roll", "payload": {

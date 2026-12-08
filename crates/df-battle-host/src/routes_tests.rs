@@ -87,6 +87,7 @@ fn host(tick: Duration, turns: &str) -> (BattleHost, [tempfile::TempDir; 3]) {
         assets_directory: assets.path().to_owned(),
         seed: 1,
         tick,
+        preset: None,
         party: None,
         replays_directory: package.path().join("replays"),
     };

@@ -17,6 +17,7 @@ fn runtime() -> BattleRuntime {
         grid: Arc::new(FlatGrid::new(20, 14)),
         level_id: "hand-draw-test".to_owned(),
         scene_id: "hand-draw-test".to_owned(),
+        preset: None,
         party: Vec::new(),
     })
     .expect("the battle starts")

@@ -274,6 +274,7 @@ async fn a_restart_keeps_the_claims_without_playing_a_tick_before_the_opening() 
             assets_directory: assets.path().to_owned(),
             seed: 1,
             tick: Duration::from_secs(3600),
+            preset: None,
             party: None,
             replays_directory: package.path().join("replays"),
         },

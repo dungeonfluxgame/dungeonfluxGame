@@ -127,6 +127,7 @@ pub(crate) async fn serve_scripted(
         assets_directory: assets.path().to_owned(),
         seed: 1,
         tick,
+        preset: None,
         party: None,
         replays_directory: package.path().join("replays"),
     };

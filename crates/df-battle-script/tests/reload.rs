@@ -56,6 +56,7 @@ fn start_with_party(assets: &ScratchAssets, party: Vec<serde_json::Value>) -> Ba
         grid: Arc::new(FlatGrid::new(8, 8)),
         level_id: "test_level".to_owned(),
         scene_id: "test_scene".to_owned(),
+        preset: None,
         party,
     })
     .unwrap()

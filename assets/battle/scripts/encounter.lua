@@ -34,6 +34,13 @@ local PRESETS = {
         { name = "Skeleton", kind = "skeleton" }, { name = "Skeleton", kind = "skeleton" },
         { name = "Zombie", kind = "zombie" },
     },
+    -- Poisoners: each Dretch's Fetid Cloud (1/Day, CON save, Poisoned until the end of the target's
+    -- next turn; rules/features/monsters/cr_1_4.lua), the Quasit's Rend and the Giant Vulture's Gouge
+    -- (Poisoned until the end of a turn, SRD 5.2.1 pp. 281, 317, 354).
+    poisoners = {
+        { name = "Dretch", kind = "dretch" }, { name = "Dretch", kind = "dretch" },
+        { name = "Quasit", kind = "quasit" }, { name = "Giant Vulture", kind = "giant_vulture" },
+    },
     -- There is no Bandit Captain stat block yet: a Scout leads the bandits.
     bandit_captain = {
         { name = "Captain", kind = "scout" }, { name = "Bandit", kind = "bandit" },

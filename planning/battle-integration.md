@@ -19,6 +19,7 @@ Pace: the paced tick (`BattleSettings.tick`) waits for the TV's dice moments. Af
 | Item | What the table does with it |
 |---|---|
 | `routes::BattleHost::new(catalog, settings, package_directory, party, seats)` | Builds the host once at start: the level catalog, `BattleSettings` (assets folder, dice seed, pace, replays folder), the page package folder, the default party (empty for the table), and its `HeroSeats`. |
+| `BattleSettings::preset` (`df-battle serve --preset NAME`) | The encounter preset new battles use: written to `battle.config.preset`, read by `scripts/encounter.lua`; an unknown name is refused at start with the script's preset names. Also kept in the replay header. `None` keeps the script's default. |
 | `BattleHost::start(level, party)` | Starts the battle on a level with the table's hero sheets (the schema the table host already writes; each sheet's `id` is the battle's combatant id). Replaces a battle already running there. `BattleHostError::{UnknownLevel, Battle}`. |
 | `BattleHost::outcome(level)` | `None` while the battle runs, then `BattleOutcome { winner, reason, round }`. |
 | `BattleHost::events(level, after_seq)` | The feed events after a sequence number (the newest 64 the runtime keeps; the replay file holds them all): what the table narrates or records. |

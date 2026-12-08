@@ -29,9 +29,12 @@ const LYING_LIFT_M: f32 = 0.09;
 const FEET_LIFT_M: f32 = 0.07;
 const DOWN_TINT: [f32; 3] = [0.55, 0.55, 0.58];
 const DEAD_TINT: [f32; 3] = [0.22, 0.2, 0.2];
-/// A silhouette is drawn in a pale tint of its side's colour, so it stands out on its base.
-const HERO_SILHOUETTE: [f32; 3] = [0.75, 0.88, 1.35];
-const ENEMY_SILHOUETTE: [f32; 3] = [1.35, 0.8, 0.72];
+/// A silhouette is drawn as a deep shadow in its side's colour (steel blue for heroes, ember red
+/// for enemies), so it stands out on its base.
+const HERO_SILHOUETTE: [f32; 3] = [0.3, 0.42, 0.64];
+const ENEMY_SILHOUETTE: [f32; 3] = [0.58, 0.15, 0.11];
+/// A silhouette always shimmers this much, so it reads as a shadow presence, not a flat cut-out.
+const SILHOUETTE_SHIMMER: f32 = 0.8;
 
 /// The way a picture's figure looks.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -151,6 +154,11 @@ pub fn add_sprite(out: &mut Vec<SpriteVertex>, sprite: &Sprite, eye: [f32; 3], a
         (_, false, _) => [1.0; 3],
     };
     let tint: [f32; 3] = std::array::from_fn(|channel| tint[channel] * sprite.look.tint[channel]);
+    let shimmer = if sprite.silhouette {
+        sprite.look.shimmer.max(SILHOUETTE_SHIMMER)
+    } else {
+        sprite.look.shimmer
+    };
     let half = width * 0.5;
     let [x, y, z] = sprite.base;
     // A standing picture rises from the base's top; a lying one lies on it, its head away from
@@ -199,7 +207,7 @@ pub fn add_sprite(out: &mut Vec<SpriteVertex>, sprite: &Sprite, eye: [f32; 3], a
             sprite.flash,
             sprite.flash_family as f32,
             sprite.look.fade,
-            sprite.look.shimmer,
+            shimmer,
             sprite.look.grey,
         ]
     };

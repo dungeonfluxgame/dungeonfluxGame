@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// The usage of `df-battle`.
 pub const BATTLE_USAGE: &str = "usage: df-battle serve [--port N] [--levels DIR] [--package DIR] \
-[--assets DIR] [--seed N] [--tick-ms N] [--party PATH] [--replays DIR]
+[--assets DIR] [--seed N] [--tick-ms N] [--party PATH] [--preset NAME] [--replays DIR]
 
 Serves the development battlefield on 127.0.0.1 (default port 7890): the page and its package
 (--package, default artifacts/battle/pkg), the levels of the CounterSplat catalog in --levels
@@ -12,8 +12,9 @@ Serves the development battlefield on 127.0.0.1 (default port 7890): the page an
 in --assets (default: DF_BATTLE_ASSETS_DIR) with seeded dice (--seed, default 1), one action every
 --tick-ms milliseconds (default: DF_BATTLE_TICK_MS, else 1200). The heroes are the game's hero
 sheets in --party (default: DF_BATTLE_PARTY): a sheet file, or a folder's sheet-*.json files,
-read at start and again on each restart; without one the scripts' own heroes fight. Every battle is
-recorded as a replay in --replays (default: DF_BATTLE_REPLAYS_DIR, else artifacts/battle/replays).";
+read at start and again on each restart; without one the scripts' own heroes fight. --preset
+NAME picks the monster group from the PRESETS in scripts/encounter.lua (default: the script's own);
+an unknown name shows as the battle's script error. Every battle is recorded as a replay in --replays (default: DF_BATTLE_REPLAYS_DIR, else artifacts/battle/replays).";
 
 /// The port `df-battle serve` listens on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 7890;
@@ -49,6 +50,8 @@ pub struct ServeOptions {
     pub tick_ms: u32,
     /// The game's hero sheets: a sheet file or a folder of `sheet-*.json`.
     pub party: Option<PathBuf>,
+    /// The encounter preset new battles use (a name in `scripts/encounter.lua`'s `PRESETS`).
+    pub preset: Option<String>,
     /// Where every battle's replay is written and saved replays are read from.
     pub replays_directory: PathBuf,
 }
@@ -127,6 +130,7 @@ pub fn parse(
     let mut assets_directory = defaults.assets_directory;
     let mut seed = DEFAULT_SEED;
     let mut party = defaults.party;
+    let mut preset = None;
     let mut replays_directory = defaults
         .replays_directory
         .unwrap_or_else(|| PathBuf::from(DEFAULT_REPLAYS_DIRECTORY));
@@ -159,6 +163,7 @@ pub fn parse(
             }
             "--tick-ms" => tick_ms = tick_pace(value()?)?,
             "--party" => party = Some(PathBuf::from(value()?)),
+            "--preset" => preset = Some(value()?),
             "--replays" => replays_directory = PathBuf::from(value()?),
             _ => return Err(OptionError::Unknown(flag.clone())),
         }
@@ -171,6 +176,7 @@ pub fn parse(
         seed,
         tick_ms,
         party,
+        preset,
         replays_directory,
     })
 }

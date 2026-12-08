@@ -128,6 +128,9 @@ pub struct ReplayHeader {
     pub level: String,
     pub scene: String,
     pub seed: u64,
+    /// The encounter preset the battle started with, if the host chose one.
+    #[serde(default)]
+    pub preset: Option<String>,
     /// The hero sheets the battle started with.
     pub party: Vec<serde_json::Value>,
     /// [`BattleRuntime::script_revision`] when the recording began.
@@ -262,6 +265,7 @@ pub struct ReplaySource {
     pub level: String,
     pub scene: String,
     pub seed: u64,
+    pub preset: Option<String>,
     pub party: Vec<serde_json::Value>,
     /// Where replay files are written.
     pub directory: PathBuf,
@@ -343,6 +347,7 @@ impl Timeline {
             level: source.level.clone(),
             scene: source.scene.clone(),
             seed: source.seed,
+            preset: source.preset.clone(),
             party: source.party.clone(),
             script_revision: revision.clone(),
             recorded_at_ms: now_ms(),
