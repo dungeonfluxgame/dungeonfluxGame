@@ -68,22 +68,77 @@ H.test("every monster has an Unarmed Strike (p. 190)", function()
 end)
 
 H.test("the melee fighter's numbers by level", function()
-    local hp, hits, crits = {}, {}, {}
+    local hp, hits, champion = {}, {}, {}
     for level = 1, 5 do
         local hero = stats.hero("fighter", "melee", level)
         hp[level] = require("data.heroes").builds.fighter.melee.hp[level]
         hits[level] = stats.attack(hero, "greatsword").to_hit
-        crits[level] = hero.features.improved_critical and hero.features.improved_critical.range or 20
+        champion[level] = hero.features.improved_critical == true
         t.eq(hero.ac, 17)
     end
     t.eq(hp, { 13, 22, 31, 40, 49 })
     t.eq(hits, { 5, 5, 5, 6, 7 })
-    t.eq(crits, { 20, 20, 19, 19, 19 })
+    t.eq(champion, { false, false, true, true, true }, "Improved Critical from the Champion subclass at 3")
     t.eq(stats.hero("fighter", "melee", 4).attacks_per_action, nil)
     t.eq(stats.hero("fighter", "melee", 5).attacks_per_action, 2, "Extra Attack's build hook")
+    t.eq(stats.hero("fighter", "melee", 11).attacks_per_action, 3, "Two Extra Attacks at 11")
     t.eq(stats.hero("fighter", "melee", 1).features.action_surge, nil)
-    t.eq(stats.hero("fighter", "melee", 2).features.action_surge, { uses = 1 })
+    t.eq(stats.hero("fighter", "melee", 2).features.action_surge, true)
     t.eq(stats.hero("fighter", "melee", 5).features.tactical_shift, true)
+    local uses = stats.starting_resources(stats.hero("fighter", "melee", 2)).uses
+    t.eq({ uses.second_wind.max, uses.action_surge.max }, { 2, 1 }, "uses from data/classes/fighter.lua")
+end)
+
+-- One signature feature (or more) per class, from its class data by level (requests-E.md 9-10).
+local SIGNATURE = {
+    barbarian = { [1] = { "rage", "unarmored_defense" }, [5] = { "extra_attack" }, [11] = { "relentless_rage" },
+        [20] = { "primal_champion" } },
+    bard = { [1] = { "bardic_inspiration" }, [5] = { "font_of_inspiration" }, [11] = { "magical_secrets" },
+        [20] = { "words_of_creation" } },
+    cleric = { [5] = { "channel_divinity", "disciple_of_life" }, [11] = { "divine_intervention" },
+        [20] = { "greater_divine_intervention" } },
+    druid = { [1] = { "primal_order" }, [5] = { "wild_shape" }, [11] = { "natures_ward" }, [20] = { "archdruid" } },
+    fighter = { [1] = { "second_wind", "fighting_style_defense", "savage_attacker" },
+        [5] = { "action_surge", "extra_attack" }, [11] = { "two_extra_attacks" }, [20] = { "three_extra_attacks" } },
+    monk = { [1] = { "martial_arts" }, [5] = { "stunning_strike" }, [11] = { "self_restoration" },
+        [20] = { "body_and_mind" } },
+    paladin = { [1] = { "lay_on_hands", "stone_endurance" }, [5] = { "paladins_smite" },
+        [11] = { "aura_of_devotion", "radiant_strikes" }, [20] = { "holy_nimbus" } },
+    ranger = { [1] = { "favored_enemy" }, [5] = { "colossus_slayer", "fighting_style_archery" },
+        [11] = { "multiattack_defense" }, [20] = { "foe_slayer" } },
+    rogue = { [1] = { "sneak_attack" }, [5] = { "uncanny_dodge", "cunning_action" }, [11] = { "reliable_talent" },
+        [20] = { "stroke_of_luck" } },
+    sorcerer = { [1] = { "innate_sorcery", "draconic_ancestry" }, [5] = { "font_of_magic", "quickened_spell" },
+        [11] = { "careful_spell" }, [20] = { "arcane_apotheosis" } },
+    warlock = { [1] = { "pact_magic", "armor_of_shadows" }, [5] = { "agonizing_blast" },
+        [11] = { "mystic_arcanum" }, [20] = { "eldritch_master" } },
+    wizard = { [1] = { "arcane_recovery" }, [5] = { "potent_cantrip" }, [11] = { "sculpt_spells" },
+        [20] = { "signature_spells" } },
+}
+
+H.test("every class build loads at levels 1, 5, 11 and 20 with its signature features", function()
+    local heroes = require("data.heroes")
+    for class, by_level in pairs(SIGNATURE) do
+        for _, level in ipairs({ 1, 5, 11, 20 }) do
+            local hero = stats.hero(class, heroes.default_build[class], level)
+            t.eq(hero.level, level)
+            t.eq(hero.proficiency, heroes.proficiency[level])
+            for _, id in ipairs(by_level[level] or {}) do
+                t.ok(hero.features[id] ~= nil, class .. " " .. level .. " has " .. id)
+            end
+        end
+    end
+    t.eq(stats.hero("barbarian", "berserker", 20).features.boon_of_irresistible_offense, true, "Epic Boon choice")
+    t.eq(stats.hero("sorcerer", "draconic", 1).features.draconic_ancestry, { ancestry = "red" }, "build params")
+    t.eq(stats.hero("bard", "lore", 1).features.rage, nil, "no other class's features")
+end)
+
+H.test("a level the build has no sheet for fails with its name; lineage overrides apply", function()
+    local ok, err = pcall(stats.hero, "barbarian", "berserker", 2)
+    t.eq(ok, false)
+    t.ok(tostring(err):find("no barbarian/berserker sheet at level 2", 1, true) ~= nil, tostring(err))
+    t.eq(stats.hero("ranger", "hunter", 1).speed, 35, "Wood Elf Speed 35 ft")
+    t.eq(stats.hero("bard", "lore", 1).defenses.resistances, { "poison" }, "Abyssal legacy: Poison Resistance")
 end)
 
 H.test("weapon masteries unlock by level (3 at 1, 4 at 4)", function()

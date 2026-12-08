@@ -153,13 +153,73 @@ local function hero_weapon_attack(id, abilities, proficiency, masteries, shield,
     return describe(entry)
 end
 
+-- Stats.features from feature ids (a sheet's class features and species traits, or a build's
+-- class and subclass features, species traits, feats and choices): every id a feature module
+-- defines (rules/features/) is set to `params[id]`, else true. Returns the ids in the battle
+-- (defined, or one the core reads from the stats itself: `read[id]`) and those not, both sorted.
+function M.set_features(stats, ids, params, read)
+    local features = require("rules.features")
+    local sorted, seen = {}, {}
+    for _, id in ipairs(ids) do
+        if not seen[id] then seen[id] = true; sorted[#sorted + 1] = id end
+    end
+    table.sort(sorted)
+    local in_battle, not_in_battle = {}, {}
+    for _, id in ipairs(sorted) do
+        local defined = features.get(id) ~= nil
+        if defined then
+            local value = (params or {})[id]
+            if value == nil then value = true end
+            stats.features[id] = value
+        end
+        local list = (defined or (read or {})[id]) and in_battle or not_in_battle
+        list[#list + 1] = id
+    end
+    return in_battle, not_in_battle
+end
+
+-- The feature ids of a build at `level`: class features gained by then (data/classes/<class>.lua
+-- `features`), the subclass's when the build has the class's subclass, species traits by level,
+-- the build's feats (Fighting Style `x` as `fighting_style_x`) and its choices at that level.
+local function build_feature_ids(class, build, species, level)
+    local ids = {}
+    local class_data = require("data.classes")[class]
+    local function gained(table_of)
+        for id, at in pairs(table_of or {}) do
+            if at <= level then ids[#ids + 1] = id end
+        end
+    end
+    gained(class_data.features)
+    if class_data.subclass and build.subclass == class_data.subclass.id then gained(class_data.subclass_features) end
+    gained(species.traits)
+    for feat, value in pairs(build.feats or {}) do
+        if feat == "fighting_style" then
+            ids[#ids + 1] = "fighting_style_" .. value
+        elseif value then
+            ids[#ids + 1] = feat
+        end
+    end
+    for _, id in ipairs(build.choices and build.choices[level] or {}) do ids[#ids + 1] = id end
+    return ids
+end
+
 function M.hero(class, build_id, level)
     local class_data = assert(heroes.classes[class], "unknown class " .. tostring(class))
     build_id = build_id or heroes.default_build[class]
     local build = assert(heroes.builds[class] and heroes.builds[class][build_id],
         "unknown build " .. tostring(class) .. "/" .. tostring(build_id))
-    assert(math.type(level) == "integer" and level >= 1 and level <= 5, "hero level must be 1 to 5")
+    assert(math.type(level) == "integer" and level >= 1 and level <= 20, "hero level must be 1 to 20")
+    if not build.abilities[level] then
+        error("no " .. class .. "/" .. build_id .. " sheet at level " .. level, 2)
+    end
     local species = assert(heroes.species[build.species], "unknown species " .. tostring(build.species))
+    -- Elven or Gnomish Lineage (speed, darkvision) or Fiendish Legacy (resistances), p. 84-86.
+    local lineage = build.lineage
+        and ((species.lineages or {})[build.lineage] or (species.legacies or {})[build.lineage])
+    assert(build.lineage == nil or lineage, "unknown lineage " .. tostring(build.lineage))
+    lineage = lineage or {}
+    local resistances = util.copy(species.resistances or {})
+    for _, damage_type in ipairs(lineage.resistances or {}) do resistances[#resistances + 1] = damage_type end
     local abilities = util.copy(build.abilities[level])
     local proficiency = heroes.proficiency[level]
     local saves, skills = {}, {}
@@ -169,16 +229,16 @@ function M.hero(class, build_id, level)
     for _, skill in ipairs(build.skills or {}) do
         skills[skill] = util.modifier(abilities[M.SKILL_ABILITY[skill]]) + proficiency
     end
-    local feats = build.feats or {}
     local masteries = build.masteries and build.masteries[level] or {}
     local stats = {
         source = "hero", class = class, build = build_id, level = level, subclass = build.subclass,
         species = build.species, size = species.size, creature_type = "humanoid",
-        proficiency = proficiency, ac = build.ac[level], base_ac = build.ac[level], speed = species.speed,
+        proficiency = proficiency, ac = build.ac[level], base_ac = build.ac[level],
+        speed = lineage.speed or species.speed,
         initiative = util.modifier(abilities.dex), abilities = abilities, saves = saves, skills = skills,
         skill_proficiencies = util.copy(build.skills or {}), bonus_actions = {},
-        senses = { darkvision = species.darkvision }, shield = build.shield or false,
-        defenses = defenses_of({ resistances = species.resistances }),
+        senses = { darkvision = lineage.darkvision or species.darkvision }, shield = build.shield or false,
+        defenses = defenses_of({ resistances = resistances }),
         save_advantage_against = util.copy(species.save_advantage_against or {}),
         traits = {}, attacks = {}, masteries = util.copy(masteries), features = {},
     }
@@ -190,41 +250,21 @@ function M.hero(class, build_id, level)
     end
     stats.attacks[#stats.attacks + 1] = M.unarmed_strike(abilities, proficiency)
 
-    -- Stats.features: feature id = true or its parameters (rules/features/init.lua).
-    local f = stats.features
-    if feats.savage_attacker then f.savage_attacker = true end
-    if feats.fighting_style then f["fighting_style_" .. feats.fighting_style] = true end
-    if class == "fighter" then
-        f.second_wind = { uses = class_data.second_wind[level] }
-        if class_data.attacks_per_action[level] > 1 then
-            f.extra_attack = { attacks = class_data.attacks_per_action[level] }
-        end
-        if class_data.action_surge[level] > 0 then f.action_surge = { uses = class_data.action_surge[level] } end
-        if level >= class_data.tactical_shift_level then f.tactical_shift = true end
-        if build.subclass == "champion" and level >= class_data.champion.level then
-            f.improved_critical = { range = class_data.champion.critical_range }
-            f.remarkable_athlete = true
-        end
-    end
     if class_data.spellcasting then
         local ability = class_data.spellcasting
         local mod = util.modifier(abilities[ability])
         stats.spellcasting = {
             ability = ability, modifier = mod, attack = mod + proficiency, dc = 8 + mod + proficiency,
-            cantrips = util.copy(build.cantrips or {}), prepared = util.copy(build.prepared[level] or {}),
+            cantrips = util.copy(build.cantrips or {}),
+            prepared = util.copy(build.prepared and build.prepared[level] or {}),
             slots_max = util.copy(class_data.slots and class_data.slots[level] or {}),
             pact = M.pact_slots(class, level),
         }
         -- Pact Magic slots are the `pact_magic` pool, not ordinary spell slots (p. 71).
         if stats.spellcasting.pact then stats.spellcasting.slots_max = {} end
     end
-    if class == "cleric" then
-        f.channel_divinity = class_data.channel_divinity[level] > 0
-        f.disciple_of_life = build.subclass == "life" and level >= class_data.life_domain.level
-    end
-    if class == "wizard" then
-        f.potent_cantrip = build.subclass == "evoker" and level >= 3
-    end
+    -- Stats.features: feature id = true or the build's parameters for it (rules/features/init.lua).
+    M.set_features(stats, build_feature_ids(class, build, species, level), build.params)
     require("rules.features").build(stats)
     return stats, build, class_data
 end

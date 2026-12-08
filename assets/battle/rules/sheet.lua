@@ -222,28 +222,13 @@ function M.combatant(sheet)
     -- id, or the core reads it from the sheet's own numbers (heroes.sheet_features_read). Its
     -- parameters are the sheet's choice for it, `feature_choices[id]` (Wild Shape forms, a Primal
     -- Order, a Draconic Ancestry, invocations: any value, given to the feature as `params`), else true.
-    local feature_ids, seen = {}, {}
+    local feature_ids = {}
     for _, field in ipairs({ "class_features", "species_traits" }) do
-        for id in pairs(sheet[field] or {}) do
-            if not seen[id] then
-                seen[id] = true
-                feature_ids[#feature_ids + 1] = id
-            end
-        end
+        for id in pairs(sheet[field] or {}) do feature_ids[#feature_ids + 1] = id end
     end
-    table.sort(feature_ids)
     local choices = type(sheet.feature_choices) == "table" and sheet.feature_choices or {}
-    for _, id in ipairs(feature_ids) do
-        local defined = features.get(id) ~= nil
-        if defined then
-            local choice = choices[id]
-            if choice == nil then choice = true end
-            stats.features[id] = choice
-        end
-        local list = (defined or heroes.sheet_features_read[id]) and stats.sheet_features.in_battle
-            or stats.sheet_features.not_in_battle
-        list[#list + 1] = id
-    end
+    stats.sheet_features.in_battle, stats.sheet_features.not_in_battle =
+        stats_mod.set_features(stats, feature_ids, choices, heroes.sheet_features_read)
     local lowest = 20
     for _, face in ipairs(sheet.critical_range or {}) do
         if integer(face) then lowest = math.min(lowest, face) end
