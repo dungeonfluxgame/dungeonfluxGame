@@ -6,6 +6,17 @@ local K = require("rules.tests.spells.kit")
 
 t.grid({ cols = 30, rows = 10 })
 
+-- Whether the core dispatches a status's `apply` as a feature action: rules/features/init.lua
+-- M.apply reads Stats.features only, so a status's offers and apply wait on requests-F.md R2.
+local function status_actions()
+    local features = require("rules.features")
+    if not features.get("level0_probe") then
+        features.define("level0_probe", { apply = function() return true end })
+    end
+    local view = { id = "level0_probe", stats = { features = {} }, conditions = { level0_probe = { instances = { {} } } } }
+    return features.apply({}, view, { kind = "feature", feature = "level0_probe" }) == true
+end
+
 H.test("level0 data: every cantrip has its fields and something that resolves it", function()
     t.eq(K.check_slice("level0", {}), {})
 end)
@@ -96,6 +107,12 @@ H.test("Ray of Frost: 2d8 Cold and Speed -10 ft until the start of the caster's 
     t.eq(H.view("foe").conditions.chilled, nil, "ends at the start of the caster's next turn")
 end)
 
+H.test("Ray of Frost: 60 ft range; 65 ft is refused", function()
+    K.start({ spells = { "ray_of_frost" }, foes = { K.foe("far", 14, 1) } })
+    t.eq(select(2, K.cast("ray_of_frost", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.action, 1)
+end)
+
 H.test("Sacred Flame: DEX save or 2d8 Radiant; no half on a success", function()
     K.start({ spells = { "sacred_flame" }, foes = { K.foe("a", 6, 1) } })
     H.rig({ { 4, 4 }, { 3 } })
@@ -105,6 +122,12 @@ H.test("Sacred Flame: DEX save or 2d8 Radiant; no half on a success", function()
     H.rig({ { 4, 4 }, { 13 } })
     t.ok(K.cast("sacred_flame", { target = "a" }))
     t.eq(H.view("a").health.hp, 3, "14 saves: no damage")
+end)
+
+H.test("Sacred Flame: 60 ft range; 65 ft is refused", function()
+    K.start({ spells = { "sacred_flame" }, foes = { K.foe("far", 14, 1) } })
+    t.eq(select(2, K.cast("sacred_flame", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.action, 1)
 end)
 
 H.test("Shocking Grasp: a melee spell attack for 2d8 Lightning; Touch range", function()
@@ -149,6 +172,12 @@ H.test("Starry Wisp: 2d8 Radiant; the mark lasts to the end of the caster's next
     t.eq(H.view("foe").conditions.starry_wisp, nil)
 end)
 
+H.test("Starry Wisp: 60 ft range; 65 ft is refused", function()
+    K.start({ spells = { "starry_wisp" }, foes = { K.foe("far", 14, 1) } })
+    t.eq(select(2, K.cast("starry_wisp", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.action, 1)
+end)
+
 H.test("True Strike: the dagger with Intelligence (+6), 1d4+3 plus 1d6 Radiant at level 5", function()
     if K.pending(K.custom("true_strike"), "True Strike: rules/spells.lua custom effects (R3)") then return end
     K.start({ spells = { "true_strike" }, foes = { K.foe("foe", 2, 1) } })
@@ -177,6 +206,12 @@ H.test("Vicious Mockery: WIS save or 2d6 Psychic; a success takes nothing", func
     t.ok(K.cast("vicious_mockery", { target = "a" }))
     t.eq(H.view("a").health.hp, 6)
     t.ok(H.view("a").conditions.mocked)
+end)
+
+H.test("Vicious Mockery: 60 ft range; 65 ft is refused", function()
+    K.start({ spells = { "vicious_mockery" }, foes = { K.foe("far", 14, 1) } })
+    t.eq(select(2, K.cast("vicious_mockery", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.action, 1)
 end)
 
 H.test("Vicious Mockery: Disadvantage on the target's next attack roll only", function()
@@ -216,7 +251,9 @@ H.test("Produce Flame: a Bonus Action lights the flame; casting it again replace
 end)
 
 H.test("Produce Flame: the hurl is a ranged spell attack within 60 ft for 2d8 Fire", function()
-    if K.pending(K.custom("produce_flame") and K.status_hooks(), "Produce Flame hurl: R2 and R3") then return end
+    if K.pending(status_actions(), "Produce Flame hurl: a status's offers and apply are not dispatched (R2)") then
+        return
+    end
     K.start({ spells = { "produce_flame" }, foes = { K.foe("foe", 6, 1), K.foe("far", 14, 1) } })
     t.ok(K.cast("produce_flame"))
     local rules = require("rules")
@@ -282,4 +319,44 @@ H.test("Shillelagh: a Dagger is not changed; at level 1 the die is a d8", functi
     local staff = spells.empowered(H.view("caster"), { weapon = "quarterstaff", to_hit = 2,
         damage = { { dice = { 1, 6 }, bonus = 0, type = "bludgeoning" } } })
     t.eq(staff.damage[1].dice, { 1, 8 })
+end)
+
+H.test("Shillelagh: a second Bonus Action spell is refused", function()
+    K.start({ spells = { "shillelagh" } })
+    t.ok(K.cast("shillelagh"))
+    t.eq(select(2, K.cast("shillelagh")), "no_bonus_action")
+end)
+
+H.test("Cantrip dice scale with the character level: three dice at level 11, four at level 17", function()
+    local function dice(count)
+        local faces = {}
+        for i = 1, count do faces[i] = 2 end
+        return faces
+    end
+    -- Attack cantrips: the attack roll (15 hits the Bandit's AC 12), then the damage dice.
+    local attacks = { { "chill_touch", 2 }, { "fire_bolt", 6 }, { "poison_spray", 6 }, { "ray_of_frost", 6 },
+        { "shocking_grasp", 2 }, { "starry_wisp", 6 } }
+    for _, level in ipairs({ 11, 17 }) do
+        local count = level == 11 and 3 or 4
+        for _, case in ipairs(attacks) do
+            K.start({ spells = { case[1] }, level = level, foes = { K.foe("foe", case[2], 1) } })
+            H.rig({ { 15 }, dice(count) })
+            local ok, events = K.cast(case[1], { target = "foe" })
+            t.ok(ok, case[1] .. ": " .. tostring(events))
+            t.eq(H.left(), 0, case[1] .. " rolled " .. count .. " dice at level " .. level)
+        end
+        -- Save cantrips: the damage dice first, then the Bandit's save (2 fails).
+        K.start({ spells = { "acid_splash" }, level = level, foes = { K.foe("foe", 6, 1) } })
+        H.rig({ dice(count), { 2 } })
+        t.ok(K.cast("acid_splash", { point = { col = 6, row = 1 } }))
+        t.eq(H.left(), 0, "acid_splash rolled " .. count .. " dice at level " .. level)
+        K.start({ spells = { "sacred_flame" }, level = level, foes = { K.foe("foe", 6, 1) } })
+        H.rig({ dice(count), { 2 } })
+        t.ok(K.cast("sacred_flame", { target = "foe" }))
+        t.eq(H.left(), 0, "sacred_flame rolled " .. count .. " dice at level " .. level)
+        K.start({ spells = { "vicious_mockery" }, level = level, foes = { K.foe("foe", 6, 1) } })
+        H.rig({ dice(count), { 2 } })
+        t.ok(K.cast("vicious_mockery", { target = "foe" }))
+        t.eq(H.left(), 0, "vicious_mockery rolled " .. count .. " dice at level " .. level)
+    end
 end)

@@ -245,12 +245,12 @@ H.test("Protection from Evil and Good: a fiend's attack on the ward has Disadvan
     t.eq(H.named(events, "attack_roll")[1].roll_mode, "disadvantage")
 end)
 
--- Searing Smite and Mage Armor: their effects wait on the core (requests-level1_m_z.md)
+-- Searing Smite and Mage Armor: their effects wait on the core (requests-level1_m_z.md Q1, Q2)
 
 H.test("Searing Smite: after a hit, 1d6 Fire extra; at each turn start 1d6 Fire until a CON save succeeds", function()
-    if K.pending(false, "Searing Smite: Bonus Action after a hit and turn-start damage (requests-level1_m_z.md)") then return end
+    if K.pending(false, "Searing Smite: attack code must call spells.open_hit_window (Q2, C), data after_hit, turn-start status hook (R2)") then return end
 end)
 
 H.test("Mage Armor: base AC 13 + Dexterity while the target wears no armor", function()
-    if K.pending(false, "Mage Armor: base AC formula (requests-level1_m_z.md)") then return end
+    if K.pending(false, "Mage Armor: base AC term in rules/attack.lua armor_class and a status to end it (Q1, core)") then return end
 end)
