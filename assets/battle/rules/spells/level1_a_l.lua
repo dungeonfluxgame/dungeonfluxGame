@@ -67,6 +67,21 @@ features.define("hex", {
     end,
 })
 
+-- Ensnaring Strike (p. 128): the target is Restrained while the spell lasts, and takes 1d6 Piercing
+-- (more per slot level above 1) at the start of each of its turns. A Large target's Advantage on the
+-- save is not modelled (no size model yet).
+features.define("ensnaring_strike", {
+    name = "Ensnaring Strike", page = 128,
+    turn_start = function(bearer, status, rules_ctx)
+        local instance = status.instances[1]
+        local caster = state.get(rules_ctx, instance.source)
+        if not caster then return end
+        local faces = dice.faces(caster, "damage", instance.dice, 6)
+        damage.apply(rules_ctx, bearer, { { type = "piercing", sides = 6, faces = faces, bonus = 0,
+            total = util.sum(faces) } }, { source = instance.source, cause = "spell", spell = "ensnaring_strike" })
+    end,
+})
+
 -- Divine Favor (p. 125): the caster's weapon attacks deal an extra 1d4 Radiant on a hit.
 features.define("divine_favor", {
     name = "Divine Favor", page = 125,
@@ -211,8 +226,98 @@ M.hex = {
     end,
 }
 
--- Ensnaring Strike, Divine Smite, Expeditious Retreat, Feather Fall and Jump need a rider the core
--- does not offer yet (after a weapon hit, a Reaction, a bonus Dash, a movement grant). Their data is
--- here; their casting waits on requests-level1_a_l.md. Listed as waiting in the spell tests.
+-- Divine Smite (p. 125): a Bonus Action right after a melee hit (the attacker's hit window, opened by
+-- rules/attack.lua). 2d8 Radiant, 1d8 more on a Fiend or Undead, 1d8 more per slot level above 1.
+-- action: { target } (the hit's target by default).
+M.divine_smite = {
+    target = "creatures",
+    plan = function(ctx, caster, _, _, action)
+        local window = caster.res.hit_window
+        local target = action.target and state.get(ctx, action.target)
+        if not target or target.conditions.dead or not window or window.target ~= target.id then
+            return nil, "invalid_target"
+        end
+        return { kind = "custom", targets = { target } }
+    end,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local smite = spell.weapon_rider
+        local target = plan.targets[1]
+        local extra = util.contains({ "fiend", "undead" }, target.stats.creature_type) and smite.fiend_undead_extra[1] or 0
+        local count = smite.dice[1] + spell.upcast.dice * (slot - spell.level) + extra
+        local faces = dice.faces(caster, "damage", count, smite.dice[2])
+        damage.apply(ctx, target, { { type = smite.type, sides = smite.dice[2], faces = faces, bonus = 0,
+            total = util.sum(faces) } }, { source = caster.id, cause = "spell", spell = spell.id })
+    end,
+}
+
+-- Ensnaring Strike (p. 128): a Bonus Action right after a weapon hit. The target makes a Strength save;
+-- on a failure it is Restrained and takes 1d6 Piercing at the start of each of its turns, until the
+-- spell ends (Concentration). The Athletics escape is not modelled yet.
+M.ensnaring_strike = {
+    target = "creatures",
+    plan = M.divine_smite.plan,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local spells = require("rules.spells")
+        local target = plan.targets[1]
+        if spells.spell_save(ctx, caster, target, spell.id, "str").success then return end
+        local dice_count = 1 + spell.upcast.dice * (slot - spell.level)
+        conditions.add(ctx, target, "restrained", { source = caster.id, spell = spell.id, concentration = caster.id })
+        conditions.add(ctx, target, "ensnaring_strike", { source = caster.id, spell = spell.id,
+            concentration = caster.id, dice = dice_count })
+    end,
+}
+
+-- Feather Fall (p. 130): a Reaction when a creature you can see within 60 feet falls. The creature's
+-- fall is soft: the `falling` event gets soft_landing (no damage, no Prone; movement.fall reads it).
+M.feather_fall = {
+    target = "creatures",
+    plan = function(ctx, caster, spell, _, action)
+        local target = action.target and state.get(ctx, action.target)
+        if not target or target.conditions.dead then return nil, "invalid_target" end
+        if grid.distance(caster, target) > spell.range then return nil, "out_of_range" end
+        return { kind = "custom", targets = { target } }
+    end,
+    -- The landing is decided by the falling event (react); nothing more happens after the cast.
+    resolve = function() end,
+    react = function(ctx, reactor, event, slot)
+        if event.kind ~= "falling" or event.soft_landing then return false end
+        local target = state.get(ctx, event.target)
+        if not target or not sight.can_see(ctx, reactor, target) then return false end
+        local ok = require("rules.spells").cast_reaction(ctx, reactor, "feather_fall", { target = target.id, level = slot })
+        if ok then event.soft_landing = true end
+        return ok
+    end,
+}
+
+-- Hellish Rebuke (p. 140): a Reaction when a creature you can see damages you (within 60 feet). The
+-- attacker makes a Dexterity save: 2d10 Fire, half on a success, 1d10 more per slot level above 1.
+M.hellish_rebuke = {
+    target = "creatures",
+    plan = function(ctx, caster, spell, _, action)
+        local target = action.target and state.get(ctx, action.target)
+        if not target or target.conditions.dead then return nil, "invalid_target" end
+        if grid.distance(caster, target) > spell.range then return nil, "out_of_range" end
+        return { kind = "custom", targets = { target } }
+    end,
+    react = function(ctx, reactor, event, slot)
+        local source = event.source and state.get(ctx, event.source)
+        if event.target ~= reactor.id or not source or not sight.can_see(ctx, reactor, source) then return false end
+        return require("rules.spells").cast_reaction(ctx, reactor, "hellish_rebuke", { target = source.id, level = slot })
+    end,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local spells = require("rules.spells")
+        local target = plan.targets[1]
+        local count = spell.damage[1].dice[1] + spell.upcast.dice * (slot - spell.level)
+        local faces = dice.faces(caster, "damage", count, spell.damage[1].dice[2])
+        local parts = { { type = spell.damage[1].type, sides = spell.damage[1].dice[2], faces = faces, bonus = 0,
+            total = util.sum(faces) } }
+        if spells.spell_save(ctx, caster, target, spell.id, "dex").success then parts = spells.halved(parts) end
+        damage.apply(ctx, target, parts, { source = caster.id, cause = "spell", spell = spell.id })
+    end,
+}
+
+-- Expeditious Retreat and Jump need a grant the core does not offer yet (a bonus Dash, a movement
+-- grant). Their data is here; their casting waits on requests-level1_a_l.md. Listed as waiting in the
+-- spell tests.
 
 return M

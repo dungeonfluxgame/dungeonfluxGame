@@ -4,12 +4,12 @@
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 local rules = require("rules")
+local damage = require("rules.damage")
 
 t.grid({ cols = 30, rows = 10 })
 
 H.test("level1_a_l data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level1_a_l", { "divine_smite", "ensnaring_strike", "expeditious_retreat",
-        "feather_fall", "jump" }), {})
+    t.eq(K.check_slice("level1_a_l", { "expeditious_retreat", "jump" }), {})
 end)
 
 H.test("Animal Friendship: a Beast that fails the WIS save is Charmed; a Humanoid is refused", function()
@@ -215,12 +215,79 @@ H.test("Divine Favor: weapon attacks deal an extra 1d4 Radiant", function()
     t.eq(select(2, K.cast("divine_favor")), "no_bonus_action", "a second Bonus Action is refused")
 end)
 
-H.test("Divine Smite: a Bonus Action after a melee hit deals 2d8 Radiant", function()
-    if K.pending(false, "Divine Smite: a rider after a weapon hit (requests-level1_a_l.md)") then return end
+H.test("Divine Smite: refused after a miss (no hit window)", function()
+    K.start({ spells = { "divine_smite" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 1 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    t.eq(select(2, K.cast("divine_smite", { target = "foe" })), "no_hit_window", "a miss opens no window")
 end)
 
-H.test("Ensnaring Strike: a Bonus Action after a weapon hit restrains the target", function()
-    if K.pending(false, "Ensnaring Strike: a rider after a weapon hit (requests-level1_a_l.md)") then return end
+H.test("Divine Smite: a Bonus Action after a hit deals 2d8 Radiant to the target", function()
+    K.start({ spells = { "divine_smite" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 15 }, { 2 }, { 2, 3 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    local before = H.view("foe").health.hp
+    t.ok(K.cast("divine_smite", { target = "foe" }))
+    t.eq(before - H.view("foe").health.hp, 2 + 3, "the smite's 2d8 (2 + 3)")
+    t.eq(H.view("caster").res.bonus_action, 0, "the Bonus Action is spent")
+end)
+
+H.test("Divine Smite: a 2nd-level slot adds a d8 (3d8); a Fiend or Undead takes 1d8 more", function()
+    K.start({ spells = { "divine_smite" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 15 }, { 2 }, { 1, 1, 1 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    local before = H.view("foe").health.hp
+    t.ok(K.cast("divine_smite", { target = "foe", level = 2 }))
+    t.eq(before - H.view("foe").health.hp, 3, "3d8 at the 2nd level (1 + 1 + 1)")
+    K.start({ spells = { "divine_smite" }, foes = { K.foe("ghoul", 2, 1, "ghoul") } })
+    H.rig({ { 15 }, { 2 }, { 2, 3, 4 } })
+    ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "ghoul" })
+    t.ok(ok, tostring(events))
+    before = H.view("ghoul").health.hp
+    t.ok(K.cast("divine_smite", { target = "ghoul" }))
+    t.eq(before - H.view("ghoul").health.hp, 2 + 3 + 4, "2d8 plus 1d8 on the Undead (2 + 3 + 4)")
+end)
+
+H.test("Ensnaring Strike: refused unless the attack just hit", function()
+    K.start({ spells = { "ensnaring_strike" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 1 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    t.eq(select(2, K.cast("ensnaring_strike", { target = "foe" })), "no_hit_window")
+end)
+
+H.test("Ensnaring Strike: a failed Strength save Restrains the target; 1d6 Piercing at the start of its turn", function()
+    K.start({ spells = { "ensnaring_strike" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 15 }, { 2 }, { 1 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    t.ok(K.cast("ensnaring_strike", { target = "foe" }))
+    t.ok(H.view("foe").conditions.restrained, "a 1 fails the STR save (1 + 0 < 14)")
+    local before = H.view("foe").health.hp
+    H.rig({ { 3 } })
+    require("rules.turn").begin(H.ctx(), "foe")
+    t.eq(before - H.view("foe").health.hp, 3, "1d6 Piercing at the start of its turn")
+end)
+
+H.test("Ensnaring Strike: a successful save leaves the target free; a 2nd-level slot makes it 2d6", function()
+    K.start({ spells = { "ensnaring_strike" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 15 }, { 2 }, { 20 } })
+    local ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    t.ok(K.cast("ensnaring_strike", { target = "foe" }))
+    t.eq(H.view("foe").conditions.restrained, nil, "a 20 saves: no Restrained")
+    K.start({ spells = { "ensnaring_strike" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 15 }, { 2 }, { 1 } })
+    ok, events = rules.apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    t.ok(K.cast("ensnaring_strike", { target = "foe", level = 2 }))
+    local before = H.view("foe").health.hp
+    H.rig({ { 3, 4 } })
+    require("rules.turn").begin(H.ctx(), "foe")
+    t.eq(before - H.view("foe").health.hp, 3 + 4, "2d6 at the 2nd level")
 end)
 
 H.test("Entangle: a 20-ft square; each creature (not you) makes a STR save or is Restrained", function()
@@ -233,7 +300,7 @@ H.test("Entangle: a 20-ft square; each creature (not you) makes a STR save or is
 end)
 
 H.test("Expeditious Retreat: a Bonus Action Dash each turn while Concentrating", function()
-    if K.pending(false, "Expeditious Retreat: a bonus Dash grant (requests-level1_a_l.md)") then return end
+    if K.pending(false, "Expeditious Retreat: a bonus Dash grant; a status has no build hook for Stats.bonus_actions (requests-level1_a_l.md)") then return end
 end)
 
 H.test("Faerie Fire: the cube of outlined creatures; attacks on them have Advantage", function()
@@ -264,8 +331,24 @@ H.test("False Life: 2d4 + 4 Temporary Hit Points; 5 more for each slot level abo
     t.eq(H.view("caster").health.temp, 13, "2d4 rolled 4, plus 4, plus 5 for the 2nd level")
 end)
 
-H.test("Feather Fall: a Reaction slows falling creatures to 60 ft a round", function()
-    if K.pending(false, "Feather Fall: a Reaction spell (requests-level1_a_l.md)") then return end
+H.test("Feather Fall: refused for a creature 65 ft away; the fall still hurts and drops it Prone", function()
+    K.start({ spells = { "feather_fall" }, foes = { K.foe("far", 14, 1) } })
+    H.rig({ { 4 } })
+    require("rules.movement").fall(H.ctx(), H.view("far"), 6, nil)
+    t.eq(H.view("far").health.hp, 11 - 4, "1d6 for 20 feet")
+    t.ok(H.view("far").conditions.prone, "lands Prone")
+    t.eq(H.view("caster").res.slots[1], 4, "no slot spent")
+end)
+
+H.test("Feather Fall: a falling creature in range lands softly: no damage, no Prone; a 1st-level slot", function()
+    K.start({ spells = { "feather_fall" } })
+    local ctx = H.ctx()
+    require("rules.movement").fall(ctx, H.view("caster"), 6, nil)
+    t.eq(H.view("caster").health.hp, H.view("caster").health.max, "no fall damage")
+    t.eq(H.view("caster").conditions.prone, nil, "no Prone")
+    t.eq(H.named(ctx.events, "fell")[1].soft_landing, true, "the fall is soft")
+    t.eq(H.view("caster").res.slots[1], 3, "a 1st-level slot is spent")
+    t.eq(H.view("caster").res.reaction, 0, "the Reaction is spent")
 end)
 
 H.test("Fog Cloud: a 20-ft Heavily Obscured Sphere 120 ft away; 125 ft is out of range", function()
@@ -351,10 +434,32 @@ H.test("Hellish Rebuke: a Reaction, so it is refused as a Magic action", functio
     t.eq(select(2, K.cast("hellish_rebuke", { target = "foe" })), "reaction_spell")
 end)
 
-H.test("Hellish Rebuke: 2d10 Fire to the attacker on a failed DEX save; half on a success", function()
-    if K.pending(K.custom("hellish_rebuke"), "Hellish Rebuke: cast as a Reaction (requests-level1_a_l.md)") then
-        return
-    end
+H.test("Hellish Rebuke: refused for an attacker 65 ft away; no Reaction spent", function()
+    K.start({ spells = { "hellish_rebuke" }, foes = { K.foe("far", 14, 1) } })
+    damage.apply(H.ctx(), H.view("caster"), { { type = "slashing", sides = 6, faces = { 3 }, bonus = 0, total = 3 } },
+        { source = "far", cause = "attack" })
+    t.eq(H.view("far").health.hp, 11, "out of range: no rebuke")
+    t.eq(H.view("caster").res.reaction, 1, "no Reaction spent")
+end)
+
+H.test("Hellish Rebuke: 2d10 Fire to the attacker on a failed DEX save", function()
+    K.start({ spells = { "hellish_rebuke" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 4, 5 }, { 1 } })
+    damage.apply(H.ctx(), H.view("caster"), { { type = "slashing", sides = 6, faces = { 3 }, bonus = 0, total = 3 } },
+        { source = "foe", cause = "attack" })
+    t.eq(H.view("foe").health.hp, 11 - 9, "2d10 (4 + 5) on a failed save")
+    t.eq(H.view("caster").res.reaction, 0, "the Reaction is spent")
+end)
+
+H.test("Hellish Rebuke: half on a success; the Reaction is spent, so a second hit gets nothing", function()
+    K.start({ spells = { "hellish_rebuke" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 4, 5 }, { 20 } })
+    damage.apply(H.ctx(), H.view("caster"), { { type = "slashing", sides = 6, faces = { 3 }, bonus = 0, total = 3 } },
+        { source = "foe", cause = "attack" })
+    t.eq(H.view("foe").health.hp, 11 - 4, "half of 9 on a success")
+    damage.apply(H.ctx(), H.view("caster"), { { type = "slashing", sides = 6, faces = { 3 }, bonus = 0, total = 3 } },
+        { source = "foe", cause = "attack" })
+    t.eq(H.view("foe").health.hp, 11 - 4, "no second rebuke")
 end)
 
 H.test("Heroism: an ally gets Heroism on Concentration; a foe is refused", function()
@@ -381,7 +486,7 @@ H.test("Heroism: Temporary Hit Points at the start of each turn", function()
 end)
 
 H.test("Heroism: Frightened immunity is not modelled yet", function()
-    if K.pending(false, "Heroism: Frightened immunity (requests-level1_a_l.md item 5)") then return end
+    if K.pending(false, "Heroism: Frightened immunity; RESOLVE.buff does not pass condition_immunity to the instance (requests-level1_a_l.md item 5)") then return end
 end)
 
 H.test("Hex: the caster's hits deal 1d6 Necrotic; the chosen ability has Disadvantage", function()
