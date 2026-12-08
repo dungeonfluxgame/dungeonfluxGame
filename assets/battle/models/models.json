@@ -21,6 +21,29 @@
       "task_id": "7657379b-32b0-4221-8148-f307927a1c79",
       "took_s": 315,
       "turned_degrees": -90
+    },
+    {
+      "id": "maren",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.7,
+        "skeleton_template": "mixamo",
+        "enable_animation": true,
+        "animation_action_id": 125
+      },
+      "source": "assets/battle/models/maren/maren.glb",
+      "price_usd": 0.32,
+      "at": "2026-12-08T16:35:00+00:00",
+      "request_id": "01a25682-3633-79a3-9645-176894da3e01",
+      "files": [
+        "assets/battle/models/maren/maren-rigged.glb",
+        "assets/battle/models/maren/maren-walking.glb",
+        "assets/battle/models/maren/maren-running.glb",
+        "assets/battle/models/maren/maren-action-125.glb"
+      ],
+      "rig_task_id": "01a25682-3732-751b-9fce-4467b34f8089",
+      "outcome": "ok",
+      "took_s": 61
     }
   ]
 }

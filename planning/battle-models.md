@@ -69,6 +69,50 @@ enough to retarget every frame on the page, so no per-character baking is stored
   attack, ranged attack, cast, hurt, dodge, fall/prone, death, get up. The event-to-clip table is
   data in the battle manifest. Clips crossfade over about 0.2 s; nothing snaps.
 
+## Battle animation set
+
+One clip per state below, bought once and shared by every biped through the standard skeleton.
+Ids are Meshy library action ids (docs.meshy.ai animation library, read 2026-12-08); the first is
+the pick, the rest are alternatives to compare. Walking and running come free with every rig call.
+The trigger is the server's feed event the page already receives; the page only picks and blends.
+
+| State | Trigger (feed) | Meshy clip |
+| --- | --- | --- |
+| Combat idle | between events, on the figure's own turn | 89 Combat_Stance (0 Idle off turn) |
+| Walk | `move`, short paths | free walking clip (30 Casual_Walk, 21 Walk_Fight_Forward) |
+| Run | `move` after `dash`, or long paths | free running clip (16 RunFast) |
+| Sneak / crouch | `move` while hidden or Hide action | none verified; query the library (`search: sneak`, `crouch`) |
+| Climb | `move` with height gained | 441 Climb_Stairs (438 Ladder_Climb_Loop for walls) |
+| Jump | `move` across a gap | 86 Basic_Jump |
+| Fall | `fell` | 366 falling_down, then Knock down if prone |
+| Melee, one hand | `attack_roll`, melee weapon | 4 Attack (97 Left_Slash, 240 Thrust_Slash) |
+| Melee, heavy | `attack_roll`, heavy or two-handed weapon | 237 Charged_Axe_Chop (128 Heavy_Hammer_Swing) |
+| Unarmed | `attack_roll`, unarmed strike or natural weapon | 192 Right_Jab_from_Guard |
+| Critical | `attack_roll` with `critical` | 242 Charged_Slash |
+| Bow / crossbow | `attack_roll`, ranged weapon | 224 Archery_Shot (222 Draw_and_Shoot_from_Back) |
+| Thrown | `attack_roll`, thrown weapon | 421 Over_Shoulder_Throw (239 Crouch_Pull_and_Throw) |
+| Spell, attack or save | `spell_cast` | 125 Charged_Spell_Cast (129 mage cast for cantrips) |
+| Heal / buff | `healed`, `temp_hp`, Bardic Inspiration | a soft cast: 130-137 mage casts, pick by eye |
+| Parry / block | target of a missed melee `attack_roll` | 147 Sword_Parry (138 Block1) |
+| Dodge | target of a missed ranged attack, passed Dex save, `disengage` | 156 Stand_Dodge (158 Roll_Dodge) |
+| Hurt | `damage` | 178 Hit_Reaction (179 Hit_Reaction_1) |
+| Big hit | `damage` from a critical, or over half max HP | 175 Face_Punch_Reaction_1 (7 BeHit_FlyUp) |
+| Knocked prone | `condition_added` prone | 187 Knock_Down, holds its last frame |
+| Stand up | `stand` | 344 Stand_Up1 |
+| Down at 0 HP | `damage` to 0, `death_save` | 189 dying_backwards, holds its last frame |
+| Death | `died` | 188 Fall_Dead_from_Abdominal_Injury (8 Dead) |
+| Victory | battle won | 59 Victory_Cheer (403 Victory_Fist_Pump) |
+
+Feed gap: `attack_roll` names the weapon but not its kind. The Lua attack resolution adds
+`ranged` (already an attack option in `tactics.lua`), `thrown` and `heavy` to the payload, so the
+page never guesses from a weapon's name.
+
+Buying the set: fal takes one library clip per rig call, $0.32 each, so about twenty clips cost
+about $6.40. Two cheaper routes: Meshy's own API applies up to ten library clips to an existing
+rig per request (3 credits a clip; needs a Meshy Pro account), and Mixamo's free library uses the
+same `mixamo` skeleton (needs an Adobe account; clips download as FBX, so a converter step).
+Quadruped clips (the wolf: 1257 wolf_run_fight_forward, 1250 wolf_dead) are only on Meshy's API.
+
 ## Costs (fal, 2026-12-08)
 
 Per character: mesh $0.55 + rig $0.20. Clips are bought once and shared: $0.12 per Meshy library
@@ -89,8 +133,15 @@ $1.20 plus $0.20 per rig call used to fetch them.
 
 1. Maren's mesh from Tripo: done 2026-12-08, `assets/battle/models/maren/maren.glb`
    (58,928 triangles, 0.98 units tall, textured with PBR maps, turned to face +Z).
-2. Rig Maren with Meshy, `skeleton_template: mixamo`, plus one animation, to see the skeleton and
-   its weights.
+2. Rig Maren with Meshy, `skeleton_template: mixamo`, plus one animation: done 2026-12-08 in 61 s,
+   $0.32. `maren-rigged.glb` has 28 joints (`mixamorig:` hips to toes, no fingers, plus a
+   `headfront` helper) and four weights per vertex. Clips `maren-walking.glb` (1.03 s),
+   `maren-running.glb` (0.63 s) and `maren-action-125.glb` (Charged_Spell_Cast, 2.67 s) are kept
+   as node tree and animation only (40-90 KB; the generator strips the duplicate mesh). Skinned
+   frames look clean: arms lift overhead without tearing despite the arms-down source pose; the
+   tail and robe have no bones of their own and follow the hips and legs, so the robe stretches
+   in a deep crouch and the tail swings stiffly. Clip channels animate rotation and translation on
+   every joint, so import keeps only the hips' translation.
 3. `df-rig`: GLB skeleton import, convention tables, rig profiles, standard clips, retarget,
    with tests that move a clip between two rigs of different proportions.
 4. Skinned figures on the battlefield, one clip looping.
