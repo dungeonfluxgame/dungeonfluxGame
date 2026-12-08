@@ -1,17 +1,23 @@
 //! The floor grid as the battle scripts see it (`df_battle_script::BattleGrid`, the `host.grid`
-//! calls): open squares are the level's open floor, and a square that is not open floor (a wall,
-//! a crate, a drop) blocks sight and gives cover.
+//! calls): open squares are the level's open floor. On a grid without voxels, a square that is not
+//! open floor (a wall, a crate, a drop) blocks sight and gives cover.
 //!
 //! Line of sight runs from the centre of one square to the centre of the other. Cover follows the
 //! grid reading of SRD 5.2.1 "Cover": from the attacker's best corner, lines are traced to the four
 //! corners of the target's square; none blocked is no cover, one or two half cover, three
 //! three-quarters cover, and four total cover. A line along an edge or through a corner is
-//! blocked only where every square it touches there is blocked. The traces use the squares only; the voxels' heights (low walls a
-//! creature can see over) are not read yet.
+//! blocked only where every square it touches there is blocked.
+//!
+//! On a grid with the level's voxels, sight and cover are traced in 3D through them: from eyes a
+//! given height above the attacker's floor to points a given height above the target's floor
+//! (`cover3d`, `sight3d`; the 2D calls use `STANDING_EYE_M` for both), so a low wall can be seen
+//! over, a ledge hides what is below it and a pillar gives cover. The corners are drawn
+//! `CORNER_INSET_SHARE` in toward their squares' middles, and the parts of a line inside the two
+//! ends' own squares do not count. A grid without voxels traces its squares only.
 use df_battle_script::{BattleGrid, Cover, GridSquare};
 
 use crate::floor::FloorGrid;
-use crate::limits::SIGHT_SAMPLES_PER_SQUARE;
+use crate::limits::{CORNER_INSET_SHARE, SIGHT_SAMPLES_PER_SQUARE, SIGHT_STEP_M, STANDING_EYE_M};
 
 /// A sample this close to a square's edge is on the edge, in squares.
 const EDGE: f64 = 1e-6;
@@ -26,6 +32,9 @@ impl BattleGrid for FloorGrid {
     }
 
     fn cover(&self, from: GridSquare, to: GridSquare) -> Cover {
+        if self.solids().is_some() {
+            return self.cover3d(from, STANDING_EYE_M, to, STANDING_EYE_M);
+        }
         if from == to {
             return Cover::None;
         }
@@ -43,15 +52,13 @@ impl BattleGrid for FloorGrid {
             })
             .min()
             .unwrap_or(0);
-        match fewest_blocked {
-            0 => Cover::None,
-            1 | 2 => Cover::Half,
-            3 => Cover::ThreeQuarters,
-            _ => Cover::Total,
-        }
+        cover_of(fewest_blocked)
     }
 
     fn line_of_sight(&self, from: GridSquare, to: GridSquare) -> bool {
+        if self.solids().is_some() {
+            return self.sight3d(from, STANDING_EYE_M, to, STANDING_EYE_M);
+        }
         let centre = |(col, row): GridSquare| [f64::from(col) + 0.5, f64::from(row) + 0.5];
         !self.blocked_between(centre(from), centre(to), from, to)
     }
@@ -63,9 +70,88 @@ impl BattleGrid for FloorGrid {
     fn wall(&self, from: GridSquare, to: GridSquare) -> bool {
         self.wall_between(from, to)
     }
+
+    fn cover3d(&self, from: GridSquare, from_h: f32, to: GridSquare, to_h: f32) -> Cover {
+        if self.solids().is_none() {
+            return self.cover(from, to);
+        }
+        if from == to {
+            return Cover::None;
+        }
+        let corners = |(col, row): GridSquare, height_m: f32| {
+            let (x, z) = (f32::from(col), f32::from(row));
+            let (near, far) = (CORNER_INSET_SHARE, 1.0 - CORNER_INSET_SHARE);
+            [[near, near], [far, near], [near, far], [far, far]]
+                .map(|[dx, dz]| self.point(col, row, x + dx, z + dz, height_m))
+        };
+        let fewest_blocked = corners(from, from_h)
+            .into_iter()
+            .map(|eye| {
+                corners(to, to_h)
+                    .into_iter()
+                    .filter(|&corner| self.ray_blocked(eye, corner, from, to))
+                    .count()
+            })
+            .min()
+            .unwrap_or(0);
+        cover_of(fewest_blocked)
+    }
+
+    fn sight3d(&self, from: GridSquare, from_h: f32, to: GridSquare, to_h: f32) -> bool {
+        if self.solids().is_none() {
+            return self.line_of_sight(from, to);
+        }
+        let centre = |(col, row): GridSquare, height_m: f32| {
+            self.point(
+                col,
+                row,
+                f32::from(col) + 0.5,
+                f32::from(row) + 0.5,
+                height_m,
+            )
+        };
+        !self.ray_blocked(centre(from, from_h), centre(to, to_h), from, to)
+    }
+}
+
+/// The cover the SRD corner method gives when `blocked` of the four lines are blocked.
+fn cover_of(blocked: usize) -> Cover {
+    match blocked {
+        0 => Cover::None,
+        1 | 2 => Cover::Half,
+        3 => Cover::ThreeQuarters,
+        _ => Cover::Total,
+    }
 }
 
 impl FloorGrid {
+    /// Whether solid voxels lie on the segment from world point `start` to `end`, outside the
+    /// two ends' squares `from` and `to`. False on a grid without voxels.
+    fn ray_blocked(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        from: GridSquare,
+        to: GridSquare,
+    ) -> bool {
+        let Some((solid, cell_m)) = self.solids() else {
+            return false;
+        };
+        let step_m = cell_m.max(SIGHT_STEP_M);
+        let length: f32 = (0..3)
+            .map(|axis| (end[axis] - start[axis]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        // A grid is at most 40 squares a side: a few hundred samples.
+        let samples = (length / step_m).ceil().max(1.0) as u32;
+        (1..samples).any(|step| {
+            let t = step as f32 / samples as f32;
+            let point = std::array::from_fn(|axis| start[axis] + (end[axis] - start[axis]) * t);
+            let square = self.square_at(point);
+            square != Some(from) && square != Some(to) && solid(point)
+        })
+    }
+
     /// Whether the segment from `start` to `end` (in squares) passes through a blocked square
     /// other than the two ends' squares `from` and `to`.
     fn blocked_between(

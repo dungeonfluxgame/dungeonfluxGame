@@ -76,3 +76,61 @@ fn neighbours_and_the_same_square_have_no_cover() {
     // Corner to corner past the blocked centre square: the centre line crosses it.
     assert!(!grid.line_of_sight((0, 0), (2, 2)));
 }
+
+/// A flat open floor `cols` squares by one row with `solid` as its voxels.
+fn voxel_floor(cols: usize, solid: impl Fn([f32; 3]) -> bool + Send + Sync + 'static) -> FloorGrid {
+    let column_m = SQUARE_M / 6.0;
+    let columns: Vec<[f32; 3]> = (0..cols * 6 * 6)
+        .map(|step| {
+            let (x, z) = (
+                (step % (cols * 6)) as f32 + 0.5,
+                (step / (cols * 6)) as f32 + 0.5,
+            );
+            [x * column_m, 0.0, z * column_m]
+        })
+        .collect();
+    FloorGrid::from_floor_columns(&columns, column_m)
+        .expect("a floor")
+        .with_solids(std::sync::Arc::new(solid), 0.05)
+}
+
+#[test]
+fn a_wall_in_the_voxels_blocks_sight_and_gives_total_cover() {
+    let wall_x = 2.5 * SQUARE_M;
+    let grid = voxel_floor(6, move |[x, y, _]| (x - wall_x).abs() < 0.06 && y < 3.0);
+    assert!(!grid.line_of_sight((0, 0), (5, 0)));
+    assert_eq!(grid.cover((0, 0), (5, 0)), Cover::Total);
+    assert!(
+        grid.line_of_sight((0, 0), (1, 0)),
+        "nothing between neighbours"
+    );
+    assert_eq!(grid.cover((3, 0), (5, 0)), Cover::None);
+}
+
+#[test]
+fn a_low_wall_is_seen_over_by_standing_eyes_but_hides_a_low_target() {
+    let wall_x = 2.5 * SQUARE_M;
+    let grid = voxel_floor(6, move |[x, y, _]| (x - wall_x).abs() < 0.06 && y < 1.0);
+    assert!(grid.sight3d((0, 0), 1.5, (5, 0), 1.5));
+    assert_eq!(grid.cover3d((0, 0), 1.5, (5, 0), 1.5), Cover::None);
+    assert!(
+        !grid.sight3d((0, 0), 0.5, (5, 0), 0.4),
+        "a crouching pair cannot see over"
+    );
+    assert_eq!(grid.cover3d((0, 0), 0.6, (5, 0), 0.4), Cover::Total);
+}
+
+#[test]
+fn a_pillar_in_the_voxels_gives_partial_cover() {
+    // A pillar a third of a square wide on the line between the two squares' centres.
+    let (pillar_x, pillar_z) = (2.5 * SQUARE_M, 0.5 * SQUARE_M);
+    let grid = voxel_floor(6, move |[x, y, z]| {
+        (x - pillar_x).abs() < SQUARE_M / 6.0 && (z - pillar_z).abs() < SQUARE_M / 6.0 && y < 3.0
+    });
+    assert!(!grid.line_of_sight((0, 0), (5, 0)));
+    let cover = grid.cover((0, 0), (5, 0));
+    assert!(
+        matches!(cover, Cover::Half | Cover::ThreeQuarters),
+        "a pillar hides part of the target: {cover:?}"
+    );
+}

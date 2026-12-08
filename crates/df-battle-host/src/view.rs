@@ -10,7 +10,7 @@ use df_battlefield::wire::{
 };
 use serde_json::Value;
 
-use crate::feed::{actor_of, describe, path_of, target_of};
+use crate::feed::{HIDDEN_EVENTS, actor_of, describe, path_of, target_of};
 use crate::limits::FEED_LINES;
 
 /// What the view adds to a snapshot: where it is, how it is paced and how it looks.
@@ -48,7 +48,12 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
-    let first = snapshot.feed.len().saturating_sub(FEED_LINES);
+    let shown: Vec<_> = snapshot
+        .feed
+        .iter()
+        .filter(|event| !HIDDEN_EVENTS.contains(&event.name.as_str()))
+        .collect();
+    let first = shown.len().saturating_sub(FEED_LINES);
     BattleView {
         level: context.level.to_owned(),
         grid: context.grid,
@@ -72,7 +77,7 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         phase: text(state, "phase").unwrap_or_else(|| "starting".to_owned()),
         winner: text(state, "winner"),
         reason: text(state, "reason"),
-        feed: snapshot.feed[first..]
+        feed: shown[first..]
             .iter()
             .map(|event| FeedLine {
                 seq: event.seq,

@@ -31,5 +31,13 @@ pub const MAXIMUM_LEVEL_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAXIMUM_FILE_SEGMENTS: usize = 4;
 /// Feed events the page is sent: the newest, about a dozen lines of reading.
 pub const FEED_LINES: usize = 12;
-/// How many points a line of sight or cover trace samples per square it crosses.
+/// How many points a line of sight or cover trace samples per square it crosses (grids without
+/// voxels).
 pub const SIGHT_SAMPLES_PER_SQUARE: f64 = 8.0;
+/// Eye and target height above the floor for the rules' 2D sight and cover calls, in metres.
+pub const STANDING_EYE_M: f32 = 1.5;
+/// The spacing of the points a sight line samples through the voxels, at least, in metres.
+pub const SIGHT_STEP_M: f32 = 0.1;
+/// How far a corner of a square is drawn in toward its middle for a cover line, as a share of the
+/// square: a line to a corner touching a wall beside it is not blocked by that wall alone.
+pub const CORNER_INSET_SHARE: f32 = 0.1;

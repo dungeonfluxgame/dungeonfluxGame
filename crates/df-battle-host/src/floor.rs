@@ -8,6 +8,7 @@
 //! adjacent squares where solid voxels lie between their centres at body height.
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::Arc;
 
 use countersplat_assets::svo::{self, Octree};
 use df_battlefield::wire::{GridSource, GridView};
@@ -17,8 +18,11 @@ use crate::limits::{
     MAXIMUM_SIDE_SQUARES, MINIMUM_WALL_STEP_M, OPEN_SHARE_PERCENT, SQUARE_M, STEP_M,
 };
 
+/// Whether a world point (metres) is inside solid voxels.
+pub type Solids = Arc<dyn Fn([f32; 3]) -> bool + Send + Sync>;
+
 /// A battlefield's rules grid on a level's floor, in world space.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct FloorGrid {
     cols: u16,
     rows: u16,
@@ -28,6 +32,22 @@ pub struct FloorGrid {
     /// Each square's walls toward its `FORWARD` neighbours, one bit per direction.
     walls: Vec<u8>,
     source: GridSource,
+    /// The level's solid voxels and their cell size, for walls, sight and cover; none on a flat
+    /// grid, which sees across its squares only.
+    solids: Option<(Solids, f32)>,
+}
+
+impl fmt::Debug for FloorGrid {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FloorGrid")
+            .field("cols", &self.cols)
+            .field("rows", &self.rows)
+            .field("origin_m", &self.origin_m)
+            .field("source", &self.source)
+            .field("voxels", &self.solids.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The neighbours a square records its walls toward, as (column, row) steps: east, south-east,
@@ -101,15 +121,15 @@ impl FloorGrid {
                 ]
             })
             .collect();
-        let mut grid = Self::from_floor_columns(&columns, cell_m)?;
-        // Points inside the grid's bounds are far below 2^31 cells from its corner.
-        let solid = |point: [f32; 3]| {
+        let grid = Self::from_floor_columns(&columns, cell_m)?;
+        let (grid_min, octree) = (meta.grid_min, Arc::new(octree));
+        // Points far outside the voxels saturate to cells outside them, which are empty.
+        let solid = move |point: [f32; 3]| {
             octree.is_solid(std::array::from_fn(|axis| {
-                ((point[axis] - meta.grid_min[axis]) / cell_m).floor() as i32
+                ((point[axis] - grid_min[axis]) / cell_m).floor() as i32
             }))
         };
-        grid.find_walls(solid, cell_m);
-        Ok(grid)
+        Ok(grid.with_solids(Arc::new(solid), cell_m))
     }
 
     /// The grid over floor columns `[x, top of floor, z]` (world metres), each `column_m` wide,
@@ -171,13 +191,46 @@ impl FloorGrid {
             walls: vec![0; field.heights.len()],
             heights: field.heights,
             source: GridSource::Voxels,
+            solids: None,
         })
     }
 
-    /// Marks a wall between each pair of adjacent squares with floors where `solid` holds at a
-    /// point between their centres at body height (`BODY_LOW_M` to `BODY_HIGH_M` above the higher
-    /// floor). The points are `step_m` apart along the line and up it.
-    pub fn find_walls(&mut self, solid: impl Fn([f32; 3]) -> bool, step_m: f32) {
+    /// The grid with `solids` (cells `cell_m` wide) for its sight and cover, and a wall between
+    /// each pair of adjacent squares with floors where the solids hold at a point between their
+    /// centres at body height (`BODY_LOW_M` to `BODY_HIGH_M` above the higher floor).
+    pub fn with_solids(mut self, solids: Solids, cell_m: f32) -> Self {
+        self.find_walls(&*solids, cell_m);
+        self.solids = Some((solids, cell_m));
+        self
+    }
+
+    /// The solids and their cell size, when the grid has voxels.
+    pub(crate) fn solids(&self) -> Option<&(Solids, f32)> {
+        self.solids.as_ref()
+    }
+
+    /// The world point `height_m` above the floor of square (`col`, `row`) at (`x`, `z`) in
+    /// squares from the grid's corner (the grid's own height where the square has no floor).
+    pub(crate) fn point(&self, col: u16, row: u16, x: f32, z: f32, height_m: f32) -> [f32; 3] {
+        let floor = self.floor_height(col, row).unwrap_or(self.origin_m[1]);
+        [
+            self.origin_m[0] + x * SQUARE_M,
+            floor + height_m,
+            self.origin_m[2] + z * SQUARE_M,
+        ]
+    }
+
+    /// The square under world point `point`, if it is on the grid.
+    pub(crate) fn square_at(&self, point: [f32; 3]) -> Option<(u16, u16)> {
+        let col = ((point[0] - self.origin_m[0]) / SQUARE_M).floor();
+        let row = ((point[2] - self.origin_m[2]) / SQUARE_M).floor();
+        let inside = (0.0..f32::from(self.cols)).contains(&col)
+            && (0.0..f32::from(self.rows)).contains(&row);
+        inside.then_some((col as u16, row as u16))
+    }
+
+    /// Marks the walls `solid` makes (see `with_solids`), sampling `step_m` apart.
+    fn find_walls(&mut self, solid: &dyn Fn([f32; 3]) -> bool, step_m: f32) {
         let step_m = step_m.max(MINIMUM_WALL_STEP_M);
         for row in 0..self.rows {
             for col in 0..self.cols {
@@ -249,6 +302,7 @@ impl FloorGrid {
             heights: vec![Some(bounds_min_m[1]); count],
             walls: vec![0; count],
             source: GridSource::Flat,
+            solids: None,
         })
     }
 

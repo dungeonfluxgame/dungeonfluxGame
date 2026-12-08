@@ -1,5 +1,7 @@
 use df_battlefield::wire::GridSource;
 
+use std::sync::Arc;
+
 use crate::floor::{FloorError, FloorGrid};
 use crate::limits::SQUARE_M;
 
@@ -73,17 +75,17 @@ fn a_square_split_between_two_heights_has_no_floor() {
 
 #[test]
 fn walls_stand_where_solid_voxels_lie_between_centres_at_body_height() {
-    let mut grid =
+    let grid =
         FloorGrid::from_floor_columns(&columns(0.0, 0.0, 24, 12, 0.0), COLUMN_M).expect("a floor");
     // A wall plane at x = 2 squares, 0 to 3 m up, along the whole grid; a low kerb (0.2 m) at
     // x = 1 square, below body height.
     let wall_x = 2.0 * SQUARE_M;
     let kerb_x = SQUARE_M;
-    grid.find_walls(
-        |[x, y, _]| {
+    let grid = grid.with_solids(
+        Arc::new(move |[x, y, _]: [f32; 3]| {
             ((x - wall_x).abs() < 0.03 && (0.0..3.0).contains(&y))
                 || ((x - kerb_x).abs() < 0.03 && y < 0.2)
-        },
+        }),
         0.05,
     );
     assert!(grid.wall_between((1, 0), (2, 0)));
@@ -111,10 +113,13 @@ fn walls_stand_where_solid_voxels_lie_between_centres_at_body_height() {
 fn a_wall_counts_body_height_above_the_higher_floor() {
     let mut floor = columns(0.0, 0.0, 6, 6, 0.0);
     floor.extend(columns(SQUARE_M, 0.0, 6, 6, 1.0));
-    let mut grid = FloorGrid::from_floor_columns(&floor, COLUMN_M).expect("a floor");
+    let grid = FloorGrid::from_floor_columns(&floor, COLUMN_M).expect("a floor");
     // The riser of the step, solid up to the higher floor (1 m): no wall above it.
     let riser_x = SQUARE_M;
-    grid.find_walls(|[x, y, _]| (x - riser_x).abs() < 0.03 && y < 1.0, 0.05);
+    let grid = grid.with_solids(
+        Arc::new(move |[x, y, _]: [f32; 3]| (x - riser_x).abs() < 0.03 && y < 1.0),
+        0.05,
+    );
     assert!(!grid.wall_between((0, 0), (1, 0)));
 }
 
@@ -129,36 +134,36 @@ fn a_separate_patch_of_floor_is_left_out_of_the_battlefield() {
 
 #[test]
 fn no_floor_columns_is_no_floor() {
-    assert_eq!(
+    assert!(matches!(
         FloorGrid::from_floor_columns(&[], COLUMN_M),
         Err(FloorError::NoFloor)
-    );
+    ));
 }
 
 #[test]
 fn legacy_and_invalid_voxel_metadata_are_refused() {
     let legacy = br#"{"version": "1.0"}"#;
-    assert_eq!(
+    assert!(matches!(
         FloorGrid::from_voxels(legacy, &[]),
         Err(FloorError::LegacyVoxels)
-    );
+    ));
     let unversioned = br#"{"voxelResolution": 0.05}"#;
-    assert_eq!(
+    assert!(matches!(
         FloorGrid::from_voxels(unversioned, &[]),
         Err(FloorError::LegacyVoxels)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         FloorGrid::from_voxels(br#"{"version": "3.0"}"#, &[]),
         Err(FloorError::InvalidVoxelMetadata)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         FloorGrid::from_voxels(b"not json", &[]),
         Err(FloorError::InvalidVoxelMetadata)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         FloorGrid::from_voxels(br#"{"version": "1.1"}"#, &[]),
         Err(FloorError::InvalidVoxelTree)
-    );
+    ));
 }
 
 #[test]
@@ -170,8 +175,8 @@ fn a_flat_grid_is_centred_on_the_level_and_bounded() {
     assert!((origin[0] + 2.0 * SQUARE_M).abs() < 1e-5 && origin[1] == -1.0);
     let huge = FloorGrid::flat([-1000.0, 0.0, 0.0], [1000.0, 1.0, 1.0]).expect("finite");
     assert_eq!(huge.dimensions().0, crate::limits::MAXIMUM_SIDE_SQUARES);
-    assert_eq!(
+    assert!(matches!(
         FloorGrid::flat([f32::NAN, 0.0, 0.0], [1.0, 1.0, 1.0]),
         Err(FloorError::InvalidBounds)
-    );
+    ));
 }

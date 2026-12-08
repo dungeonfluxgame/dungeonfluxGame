@@ -104,7 +104,8 @@ fn feed_events_read_as_lines_with_names() {
             "hit": true, "critical": false } },
         { "seq": 2, "name": "damage", "payload": {
             "target": "goblin_1", "source": "hero", "critical": false, "total": 3, "hp_before": 10,
-            "hp_after": 7, "parts": [ { "type": "slashing", "rolled": 6, "taken": 3, "defense": "resistance" } ] } },
+            "hp_after": 7, "parts": [ { "type": "slashing", "dice": "2d6", "faces": [4, 2], "bonus": 0, "total": 6,
+            "taken": 3, "defense": "resistance" } ] } },
         { "seq": 3, "name": "move", "payload": {
             "who": "goblin_2", "from": { "col": 5, "row": 2 }, "to": { "col": 4, "row": 2 }, "cost_ft": 5,
             "path": [ { "col": 4, "row": 2, "cost": 5 } ] } },
@@ -118,7 +119,7 @@ fn feed_events_read_as_lines_with_names() {
         lines,
         [
             "Brannoch attacks Goblin 1 with Greatsword: d20 [7, 15] (advantage) kept 15 +5 = 20 vs AC 15 - hit",
-            "Goblin 1 takes 3: 6 slashing -> 3 (resistance) - HP 10 -> 7",
+            "Goblin 1 takes 3: 2d6 [4, 2] = 6 slashing -> 3 (resistance) - HP 10 -> 7",
             "Goblin 2 moves (5, 2) -> (4, 2) (5 ft)",
             "Brannoch death save: d20 4 - failure (1 successes, 2 failures)",
             "initiative: total=17 who=Brannoch",
@@ -140,6 +141,45 @@ fn feed_events_read_as_lines_with_names() {
     assert_eq!(view.feed[2].actor.as_deref(), Some("goblin_2"));
     assert_eq!(view.feed[2].path, [[4, 2]]);
     assert!(view.feed[0].path.is_empty());
+}
+
+#[test]
+fn spells_heals_reactions_and_turns_read_as_words() {
+    let feed = json!([
+        { "seq": 1, "name": "round_start", "payload": { "round": 2 } },
+        { "seq": 2, "name": "turn_start", "payload": { "who": "hero", "round": 2, "turn_count": 1 } },
+        { "seq": 3, "name": "spell_cast", "payload": {
+            "caster": "hero", "spell": "cure_wounds", "name": "Cure Wounds", "level": 1, "cast": "action",
+            "targets": ["hero"], "slots_left": 0 } },
+        { "seq": 4, "name": "healed", "payload": {
+            "who": "hero", "source": "hero", "amount": 7, "spell": "Cure Wounds", "faces": [4, 2],
+            "modifier": 1, "disciple_of_life": 0, "hp_before": 2, "hp_after": 9 } },
+        { "seq": 5, "name": "reaction_offer", "payload": {
+            "reactor": "goblin_2", "reaction": "opportunity", "mover": "hero" } },
+        { "seq": 6, "name": "opportunity_attack", "payload": {
+            "reactor": "goblin_2", "target": "hero", "attack": "scimitar" } },
+        { "seq": 7, "name": "savage_attacker", "payload": {
+            "who": "hero", "first": [6], "second": [3], "kept": "first" } },
+        { "seq": 8, "name": "turn_end", "payload": { "who": "hero", "turn_count": 1 } },
+        { "seq": 9, "name": "spell_cast", "payload": {
+            "caster": "goblin_1", "name": "Sacred Flame", "level": 0, "targets": ["hero"] } },
+    ]);
+    let view = battle_view(&snapshot(feed), context());
+    let lines: Vec<&str> = view.feed.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "\u{2014} Round 2 \u{2014}",
+            "Brannoch's turn",
+            "Brannoch casts Cure Wounds (level 1 slot, 0 left) on Brannoch",
+            "Brannoch regains 7 HP (Cure Wounds): [4, 2] +1 - HP 2 -> 9",
+            "Goblin 2 can make an opportunity attack on Brannoch",
+            "Goblin 2 makes an opportunity attack on Brannoch",
+            "Brannoch Savage Attacker: rolled [6] and [3], kept 6",
+            "Goblin 1 casts Sacred Flame (cantrip) on Brannoch",
+        ],
+        "turn ends are left out"
+    );
 }
 
 #[test]
