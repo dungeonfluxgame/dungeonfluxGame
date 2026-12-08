@@ -684,7 +684,8 @@ return {
         defenses = { resistances = { "cold" }, immunities = { "fire", "poison" },
             condition_immunities = { "poisoned" } },
         cr = "12", xp = 8400,
-        traits = { diabolical_restoration = true, magic_resistance = true, magic_rope = true },
+        traits = { diabolical_restoration = true, magic_resistance = true, magic_rope = true,
+            parry = { ac_bonus = 4 } },
         multiattack = { count = 3, attacks = { "withering_sword" } },
         attacks = {
             { id = "withering_sword", name = "Withering Sword", melee = true, to_hit = 8, reach = 5,
@@ -694,9 +695,6 @@ return {
             { id = "entangling_rope", name = "Entangling Rope", requires = "magic_rope",
               save = { ability = "str", dc = 16 }, range = 120, damage = { part(4, 6, 0, "force") },
               riders = { { kind = "condition", condition = "restrained", ends = "rope_destroyed" } } },
-        },
-        reactions = {
-            parry = { ac_bonus = 4, trigger = "melee_hit_while_holding_weapon" },
         },
     },
     fire_giant = {
@@ -1157,7 +1155,8 @@ return {
         defenses = { resistances = { "cold", "fire", "lightning" }, immunities = { "poison" },
             condition_immunities = { "poisoned" } },
         cr = "16", xp = 15000,
-        traits = { demonic_restoration = true, magic_resistance = true, reactive = true },
+        traits = { demonic_restoration = true, magic_resistance = true, reactive = true,
+            parry = { ac_bonus = 5 } },
         multiattack = { count = 6, attacks = { "pact_blade" } },
         attacks = {
             { id = "pact_blade", name = "Pact Blade", melee = true, to_hit = 10, reach = 5,
@@ -1169,9 +1168,6 @@ return {
               riders = { { kind = "condition", condition = "grappled", escape_dc = 14 },
                   { kind = "condition", condition = "restrained" } } },
             { id = "teleport", name = "Teleport", bonus_action = true, recharge = "recharge_5_6", teleport_feet = 120 },
-        },
-        reactions = {
-            parry = { ac_bonus = 5, trigger = "melee_hit_while_holding_weapon" },
         },
     },
     mummy_lord = {

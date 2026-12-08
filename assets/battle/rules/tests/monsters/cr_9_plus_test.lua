@@ -182,6 +182,38 @@ H.test("Greater Magic Resistance: a spell attack roll automatically misses", fun
     t.eq(H.view("foe").health.hp, H.view("foe").health.max)
 end)
 
+-- Parry (shared trait, `traits` not `reactions`): a melee hit one short of AC + bonus is parried, Reaction spent.
+local function first_melee(who)
+    for _, entry in ipairs(H.view(who).stats.attacks) do
+        if entry.melee and entry.id ~= "unarmed_strike" then return entry end
+    end
+end
+
+local function parry_miss(kind, bonus)
+    H.start({ heroes = { { id = "hero", col = 5, row = 5 } }, monsters = { { id = "m", kind = kind, col = 4,
+        row = 5 } } })
+    grant("m", "parry", { ac_bonus = bonus })
+    H.activate("hero")
+    local attack = first_melee("hero")
+    H.rig({ { monsters()[kind].ac + bonus - 1 - attack.to_hit } })
+    local ok, events = rules.apply("hero", { kind = "attack", weapon = attack.id, target = "m", mode = "melee",
+        savage = false })
+    t.ok(ok)
+    t.eq(#H.named(events, "parry"), 1)
+    t.eq(#H.named(events, "damage"), 0)
+    t.eq(H.view("m").res.reaction, 0)
+end
+
+H.test("Erinyes: Parry (trait, +4 AC) turns a hit one short of AC + 4 into a miss, spends Reaction", function()
+    t.eq(monsters().erinyes.reactions, nil)
+    parry_miss("erinyes", 4)
+end)
+
+H.test("Marilith: Parry (trait, +5 AC) turns a hit one short of AC + 5 into a miss, spends Reaction", function()
+    t.eq(monsters().marilith.reactions, nil)
+    parry_miss("marilith", 5)
+end)
+
 -- PENDING (no test until the core requests in artifacts/tmp/battle-splat/requests-cr_9_plus.md land):
 --   R1 monster traits reach Stats.features (every trait by hand until then).
 --   R2 monster actions, legendary actions, reactions and spellcasting are offered and resolved by the core:
