@@ -1,0 +1,186 @@
+-- The rules interface (planning/battle-lua.md "The rules interface"): begin, legal_actions,
+-- apply, end_turn, outcome, plus pending() for a move paused on reactions. Each call reads and
+-- writes the ECS and keeps nothing between calls.
+--
+-- Encounter table: { heroes = { {id, name, class, build, level, col, row} },
+--   monsters = { {id, name, kind, col, row} }, lighting = "bright" | "dim" | "darkness" | "sunlight",
+--   surprised = { ids }, surprised_side = "heroes" | "enemies" }.
+
+local util = require("rules.util")
+local state = require("rules.state")
+local stats = require("rules.stats")
+local movement = require("rules.movement")
+local reactions = require("rules.reactions")
+local initiative = require("rules.initiative")
+local outcome = require("rules.outcome")
+local turn = require("rules.turn")
+local actions = require("rules.actions")
+local monsters = require("data.monsters")
+local heroes = require("data.heroes")
+
+local M = {}
+
+local LIGHTING = { bright = true, dim = true, darkness = true, sunlight = true }
+
+local function running()
+    local battle = ecs.get_resource("battle.state")
+    return battle ~= nil and battle.phase == "running"
+end
+
+local function check_square(entry, label)
+    assert(type(entry.id) == "string" and entry.id ~= "", label .. " needs a string id")
+    assert(math.type(entry.col) == "integer" and math.type(entry.row) == "integer",
+        label .. " " .. entry.id .. " needs integer col and row")
+end
+
+local function spawn(entry, side)
+    local combatant_stats, hp, kind, level, uses, slots
+    if side == "heroes" then
+        local class = entry.class or "fighter"
+        local build_id = entry.build or heroes.default_build[class]
+        local build, class_data
+        combatant_stats, build, class_data = stats.hero(class, build_id, entry.level or 1)
+        hp = build.hp[combatant_stats.level]
+        kind, level = class, combatant_stats.level
+        uses, slots = stats.starting_uses(combatant_stats, build, class_data, nil)
+    else
+        assert(monsters[entry.kind], "unknown monster kind " .. tostring(entry.kind))
+        combatant_stats = stats.monster(entry.kind)
+        hp = monsters[entry.kind].hp
+        kind = entry.kind
+        uses, slots = stats.starting_uses(combatant_stats, nil, nil, monsters[entry.kind])
+    end
+    local entity = ecs.spawn()
+    ecs.set(entity, "Combatant", { id = entry.id, name = entry.name or combatant_stats.name or entry.id, side = side,
+        kind = kind, level = level, size = combatant_stats.size, player = side == "heroes" })
+    ecs.set(entity, "Position", { col = entry.col, row = entry.row })
+    ecs.set(entity, "Health", { hp = hp, max = hp, temp = 0 })
+    ecs.set(entity, "Stats", combatant_stats)
+    ecs.set(entity, "DeathSaves", { successes = 0, failures = 0, stable = false })
+    ecs.set(entity, "Conditions", {})
+    ecs.set(entity, "Resources", { action = 1, bonus_action = 1, reaction = 1, movement_ft = combatant_stats.speed,
+        turn_count = 0, turn = {}, uses = uses, slots = slots })
+    return entity
+end
+
+--- Start a battle: spawn the combatants, roll initiative, start the first turn.
+function M.begin(encounter)
+    assert(type(encounter) == "table", "rules.begin needs an encounter table")
+    local lighting = encounter.lighting or "bright"
+    assert(LIGHTING[lighting], "unknown lighting " .. tostring(lighting))
+    for _, entity in ipairs(ecs.query({ "Combatant" })) do ecs.despawn(entity) end
+    local index, ids, seen = {}, {}, {}
+    local function add(list, side, label)
+        for _, entry in ipairs(list or {}) do
+            check_square(entry, label)
+            assert(not seen[entry.id], "duplicate combatant id " .. entry.id)
+            seen[entry.id] = true
+            index[entry.id] = spawn(entry, side)
+            ids[#ids + 1] = entry.id
+        end
+    end
+    add(encounter.heroes, "heroes", "hero")
+    add(encounter.monsters, "enemies", "monster")
+    assert(#ids > 0, "an encounter needs combatants")
+    state.set_rules_resource({ index = index, ids = ids, lighting = lighting })
+    local ctx = state.new_ctx()
+    local surprised = util.set(encounter.surprised)
+    for _, view in ipairs(state.all(ctx)) do
+        if encounter.surprised_side and view.info.side == encounter.surprised_side then surprised[view.id] = true end
+    end
+    state.emit(ctx, "battle_start", { heroes = #(encounter.heroes or {}), monsters = #(encounter.monsters or {}),
+        lighting = lighting, seed = encounter.seed, level_id = encounter.level_id })
+    local order, by_id = initiative.roll(ctx, state.all(ctx), surprised)
+    state.set_turn({ round = 1, order = order, index = 1, active = order[1], initiative = by_id })
+    ecs.set_resource("battle.state", { phase = "running" })
+    state.emit(ctx, "round_start", { round = 1 })
+    turn.begin(ctx, order[1])
+    if state.get(ctx, order[1]).conditions.dead then turn.advance(ctx, order[1]) end
+    return true, ctx.events
+end
+
+--- The actions `id` may take now: the reaction choices of a paused move, else the active
+--- combatant's actions (an empty list for anyone else).
+function M.legal_actions(id)
+    if not running() then return {} end
+    local ctx = state.new_ctx()
+    local current = state.turn()
+    local pending = current.pending
+    if pending and pending.offers and #pending.offers > 0 then return reactions.choices(ctx, id) end
+    if current.active ~= id or outcome.decided(ctx) then return {} end
+    local view = state.get(ctx, id)
+    if not view then return {} end
+    return actions.legal(ctx, view)
+end
+
+--- Resolve an action. Returns true, events or false, reason.
+function M.apply(id, action)
+    if not running() then return false, "not_running" end
+    if type(action) ~= "table" or type(action.kind) ~= "string" then return false, "bad_action" end
+    local ctx = state.new_ctx()
+    local view = state.get(ctx, id)
+    if not view then return false, "unknown_combatant" end
+    if outcome.decided(ctx) then return false, "battle_over" end
+    local current = state.turn()
+    local pending = current.pending
+    if pending and pending.offers and #pending.offers > 0 then
+        if pending.offers[1].reactor ~= id then return false, "pending_reaction" end
+        local ok, reason = reactions.respond(ctx, view, action)
+        if not ok then return false, reason end
+        actions.release_grapples(ctx)
+        return true, ctx.events
+    end
+    if action.kind == "decline" then return false, "no_pending_reaction" end
+    if current.active ~= id then return false, "not_your_turn" end
+    if action.kind == "end_turn" then return M.end_turn(id) end
+    if view.conditions.dead then return false, "dead" end
+    local handler = actions.HANDLERS[action.kind]
+    if not handler then return false, "unknown_action" end
+    local ok, reason = handler(ctx, view, action)
+    if not ok then return false, reason end
+    -- Movement a feature grants "immediately" (Tactical Shift, Remarkable Athlete) lasts until the
+    -- combatant does something other than move.
+    local turn_state = movement.turn_of(view)
+    if action.kind == "move" or turn_state.free_move_new then
+        turn_state.free_move_new = nil
+        state.put(view, "res")
+    else
+        movement.clear_free_move(view)
+    end
+    actions.release_grapples(ctx)
+    return true, ctx.events
+end
+
+--- End `id`'s turn (open reaction offers are declined) and start the next combatant's turn.
+function M.end_turn(id)
+    if not running() then return false, "not_running" end
+    local ctx = state.new_ctx()
+    local current = state.turn()
+    if current.active ~= id then return false, "not_your_turn" end
+    reactions.decline_all(ctx)
+    current = state.turn()
+    if current.pending then
+        current.pending = nil
+        state.set_turn(current)
+    end
+    turn.advance(ctx, id)
+    actions.release_grapples(ctx)
+    return true, ctx.events
+end
+
+--- nil while the fight is on, else { winner = "heroes" | "enemies" | "none", reason }.
+function M.outcome()
+    if not state.turn() then return nil end
+    return outcome.result(state.new_ctx())
+end
+
+--- The move paused on reactions, or nil: { mover, reactor, kind, attacks }.
+function M.pending()
+    local current = state.turn()
+    local pending = current and current.pending
+    if not pending or not pending.offers or #pending.offers == 0 then return nil end
+    local offer = pending.offers[1]
+    return { mover = pending.mover, reactor = offer.reactor, kind = offer.kind, attacks = offer.attacks }
+end
+
+return M

@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "name": "Barn battle",
+  "component_types": {
+    "LevelAssets": {
+      "storage": "native"
+    },
+    "LevelSettings": {
+      "storage": "native"
+    },
+    "TacticalCamera": {
+      "storage": "dynamic"
+    },
+    "BattleGrid": {
+      "storage": "dynamic"
+    },
+    "PropSlot": {
+      "storage": "dynamic"
+    },
+    "FigureSlot": {
+      "storage": "dynamic"
+    }
+  },
+  "resources": {
+    "assets": {
+      "level": {
+        "kind": "sog_level",
+        "catalog_id": "58d333ae",
+        "load": "streamable"
+      }
+    },
+    "battle": {
+      "scene_id": "barn",
+      "level_id": "58d333ae",
+      "title": "The Barn",
+      "cutaway": {
+        "clip_height_m": 2.0,
+        "margin_m": 1.5
+      },
+      "post": {
+        "tilt_shift": {
+          "enabled": true,
+          "centre": 0.55,
+          "height": 0.22,
+          "feather": 0.15,
+          "blur_px": 10,
+          "angle_deg": 0,
+          "saturation": 1.15
+        }
+      }
+    }
+  },
+  "entities": [
+    {
+      "id": "active_level",
+      "layer": "level",
+      "components": {
+        "LevelAssets": {
+          "source": "level"
+        },
+        "LevelSettings": {
+          "lod": null,
+          "draw_distance": 150.0
+        }
+      }
+    },
+    {
+      "id": "tactical_camera",
+      "layer": "scene",
+      "components": {
+        "TacticalCamera": {
+          "mode": "overhead_tilt",
+          "look_at": "grid_center",
+          "pitch_deg": 55,
+          "yaw_deg": 0,
+          "distance_squares": 14,
+          "fov_deg": 45,
+          "follow_active": true
+        }
+      }
+    },
+    {
+      "id": "battle_grid",
+      "layer": "scene",
+      "components": {
+        "BattleGrid": {
+          "cols": 20,
+          "rows": 14,
+          "square_ft": 5,
+          "origin": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "square_size_m": 1.5,
+          "floor_height": "level_floor",
+          "hero_edge": "west",
+          "enemy_edge": "east"
+        }
+      }
+    },
+    {
+      "id": "prop_slot_1",
+      "layer": "scene",
+      "components": {
+        "PropSlot": {
+          "prop": null,
+          "col": 9,
+          "row": 4
+        }
+      }
+    },
+    {
+      "id": "prop_slot_2",
+      "layer": "scene",
+      "components": {
+        "PropSlot": {
+          "prop": null,
+          "col": 10,
+          "row": 9
+        }
+      }
+    },
+    {
+      "id": "figure_slot_hero_melee",
+      "layer": "scene",
+      "components": {
+        "FigureSlot": {
+          "side": "heroes",
+          "kind": "fighter_melee",
+          "art": null
+        }
+      }
+    },
+    {
+      "id": "figure_slot_hero_archer",
+      "layer": "scene",
+      "components": {
+        "FigureSlot": {
+          "side": "heroes",
+          "kind": "fighter_longbow",
+          "art": null
+        }
+      }
+    },
+    {
+      "id": "figure_slot_goblin",
+      "layer": "scene",
+      "components": {
+        "FigureSlot": {
+          "side": "enemies",
+          "kind": "goblin",
+          "art": null
+        }
+      }
+    },
+    {
+      "id": "figure_slot_wolf",
+      "layer": "scene",
+      "components": {
+        "FigureSlot": {
+          "side": "enemies",
+          "kind": "wolf",
+          "art": null
+        }
+      }
+    }
+  ]
+}

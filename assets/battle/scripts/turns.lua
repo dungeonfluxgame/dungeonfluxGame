@@ -1,0 +1,114 @@
+-- The turn loop. The runtime calls `turns.tick()` at its battle pace and on a manual step.
+-- All loop state lives in the ECS resource `battle.driver`, so a live reload continues the fight.
+
+local M = {}
+
+local ROUND_CAP = 30      -- guard: a fight that runs this many rounds ends as a draw
+local ACTIONS_PER_TURN_CAP = 40 -- guard against a turn that never ends
+
+local function driver()
+    local state = ecs.get_resource("battle.driver")
+    if not state then
+        state = { begun = false, turn_id = nil, attacked = false, moved = false, dashed = false, disengaged = false, steps = 0 }
+        ecs.set_resource("battle.driver", state)
+    end
+    return state
+end
+
+local function fresh_turn(state, id)
+    state.turn_id = id
+    state.attacked, state.moved, state.dashed, state.disengaged = false, false, false, false
+    state.steps = 0
+end
+
+local function finish(reason, winner)
+    ecs.set_resource("battle.state", { phase = "ended", winner = winner, reason = reason })
+    host.log("battle_end", { winner = tostring(winner), reason = reason })
+end
+
+--- Start a battle from `encounter` (default: encounter.lua).
+function M.start(encounter)
+    local rules = require("rules")
+    local state = driver()
+    state.begun = true
+    state.turn_id = nil
+    rules.begin(encounter or require("encounter"))
+    return true
+end
+
+local function end_turn(rules, state, id, why)
+    host.log("turn_end", { id = id, why = why, steps = state.steps })
+    rules.end_turn(id)
+    state.turn_id = nil
+end
+
+--- One tick: one action (or one end of turn) for the active combatant. Returns the battle phase.
+function M.tick()
+    local rules = require("rules")
+    local tactics = require("tactics")
+    local state = driver()
+
+    local battle = ecs.get_resource("battle.state")
+    if not state.begun and (not battle or battle.phase == "setup") then
+        M.start()
+        battle = ecs.get_resource("battle.state")
+    end
+    if not battle or battle.phase ~= "running" then
+        return battle and battle.phase or "setup"
+    end
+
+    local outcome = rules.outcome()
+    if outcome then
+        finish(outcome.reason, outcome.winner)
+        return "ended"
+    end
+    local turn = ecs.get_resource("battle.turn")
+    if turn.round > ROUND_CAP then
+        finish("round cap " .. ROUND_CAP, "draw")
+        return "ended"
+    end
+
+    -- A paused move waits on the first reactor's answer (opportunity attack or decline).
+    local id = turn.active
+    local pending = turn.pending
+    local reacting = pending and pending.offers and pending.offers[1] and pending.offers[1].reactor
+    if reacting then id = reacting end
+    if not reacting and state.turn_id ~= id then fresh_turn(state, id) end
+    state.steps = state.steps + 1
+
+    local action = tactics.choose(id, rules.legal_actions(id), tactics.read_world(), state)
+    if reacting then
+        local ok, result = rules.apply(id, action)
+        if not ok then
+            host.log("action_refused", { id = id, kind = action.kind, reason = tostring(result) })
+            rules.apply(id, { kind = "decline" })
+        end
+        return "running"
+    end
+    if action.kind == "end_turn" or state.steps > ACTIONS_PER_TURN_CAP then
+        end_turn(rules, state, id, action.kind == "end_turn" and "done" or "step cap")
+    else
+        local ok, result = rules.apply(id, action)
+        if not ok then
+            host.log("action_refused", { id = id, kind = action.kind, reason = tostring(result) })
+            end_turn(rules, state, id, "refused")
+        else
+            if action.kind == "attack" or action.kind == "multiattack" then state.attacked = true end
+            if action.kind == "move" then state.moved = true end
+            if action.kind == "dash" then state.dashed = true end
+            if action.kind == "disengage" then state.disengaged = true end
+        end
+    end
+    ecs.set_resource("battle.driver", state)
+    return "running"
+end
+
+--- Run ticks until the battle ends (the dev server and tests); returns the final `battle.state`.
+function M.run_to_end(max_ticks)
+    for _ = 1, max_ticks or 5000 do
+        if M.tick() == "ended" then break end
+    end
+    return ecs.get_resource("battle.state")
+end
+
+return M

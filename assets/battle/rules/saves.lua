@@ -1,0 +1,92 @@
+-- Saving throws and ability checks (D20 Tests, SRD 5.2.1 pp. 6-8; Rules Glossary).
+
+local util = require("rules.util")
+local state = require("rules.state")
+local conditions = require("rules.conditions")
+local dice = require("rules.dice")
+local stats = require("rules.stats")
+local data = require("data.conditions")
+
+local M = {}
+
+local function bless(ctx, view, result)
+    if view.conditions.blessed then
+        local faces = dice.faces(view, "bless", 1, 4)
+        result.bless = faces[1]
+        result.total = result.total + faces[1]
+    end
+end
+
+-- A saving throw. opts: { reason, source, against = condition id, cover = cover name for DEX,
+-- advantage = bool, disadvantage = bool }. Returns the result and emits "saving_throw".
+function M.roll(ctx, view, ability, dc, opts)
+    opts = opts or {}
+    local result = { who = view.id, ability = ability, dc = dc, reason = opts.reason, source = opts.source }
+    -- Paralyzed, Petrified, Stunned and Unconscious fail STR and DEX saves automatically.
+    for name, definition in pairs(data.conditions) do
+        if view.conditions[name] and util.contains(definition.auto_fail_saves, ability) then
+            result.success = false
+            result.auto_fail = name
+            state.emit(ctx, "saving_throw", result)
+            return result
+        end
+    end
+    local advantage, disadvantage = {}, {}
+    if opts.advantage then advantage[#advantage + 1] = "effect" end
+    if opts.disadvantage then disadvantage[#disadvantage + 1] = "effect" end
+    -- Dodge: Advantage on DEX saves unless Incapacitated or Speed 0 (p. 181).
+    if ability == "dex" and view.conditions.dodging and not conditions.incapacitated(view)
+        and not conditions.speed_zero(view) then
+        advantage[#advantage + 1] = "dodging"
+    end
+    if ability == "dex" and view.conditions.restrained then disadvantage[#disadvantage + 1] = "restrained" end
+    if opts.against and util.contains(view.stats.save_advantage_against, opts.against) then
+        advantage[#advantage + 1] = "species_" .. opts.against
+    end
+    local roll = dice.d20(view, "save", #advantage > 0, #disadvantage > 0)
+    local bonus = view.stats.saves[ability] or 0
+    local cover_bonus = 0
+    if ability == "dex" and opts.cover then
+        local grid = require("rules.grid")
+        cover_bonus = grid.COVER_BONUS[opts.cover] or 0
+    end
+    local exhaustion = 2 * conditions.exhaustion(view)
+    result.faces, result.kept, result.mode = roll.faces, roll.kept, roll.mode
+    result.advantage, result.disadvantage = advantage, disadvantage
+    result.bonus, result.cover_bonus, result.exhaustion_penalty = bonus, cover_bonus, exhaustion
+    result.total = roll.kept + bonus + cover_bonus - exhaustion
+    bless(ctx, view, result)
+    result.success = result.total >= dc
+    state.emit(ctx, "saving_throw", result)
+    return result
+end
+
+-- An ability check, with a skill when it has one. opts: { reason, dc, advantage, disadvantage }.
+function M.check(ctx, view, ability, skill, dc, opts)
+    opts = opts or {}
+    local advantage, disadvantage = {}, {}
+    if opts.advantage then advantage[#advantage + 1] = opts.advantage end
+    if opts.disadvantage then disadvantage[#disadvantage + 1] = opts.disadvantage end
+    if view.conditions.poisoned then disadvantage[#disadvantage + 1] = "poisoned" end
+    if view.conditions.frightened then
+        local source = view.conditions.frightened.source
+        local feared = source and state.get(ctx, source)
+        if feared and require("rules.grid").line_of_sight(view, feared) then
+            disadvantage[#disadvantage + 1] = "frightened"
+        end
+    end
+    if skill == "athletics" and view.stats.features and view.stats.features.remarkable_athlete then
+        advantage[#advantage + 1] = "remarkable_athlete"
+    end
+    local roll = dice.d20(view, "check", #advantage > 0, #disadvantage > 0)
+    local bonus = stats.check_bonus(view.stats, ability, skill)
+    local exhaustion = 2 * conditions.exhaustion(view)
+    local result = { who = view.id, ability = ability, skill = skill, dc = dc, reason = opts.reason,
+        faces = roll.faces, kept = roll.kept, mode = roll.mode, advantage = advantage, disadvantage = disadvantage,
+        bonus = bonus, exhaustion_penalty = exhaustion, total = roll.kept + bonus - exhaustion }
+    if dc then result.success = result.total >= dc end
+    state.emit(ctx, "ability_check", result)
+    return result
+end
+
+return M

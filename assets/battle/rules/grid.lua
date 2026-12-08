@@ -1,0 +1,329 @@
+-- Geometry on the 5-foot grid (SRD "Playing on a Grid", p. 13; "Movement and Position", p. 14;
+-- "Cover", p. 15). A creature's Position is the north-west square of its space; Large covers
+-- 2 by 2 squares, Huge 3 by 3, Gargantuan 4 by 4.
+--
+-- Disclosed geometry (as in crates/df-rules tactical, `tactical.cover-centre-line`): a creature
+-- gives Half Cover when the centre-to-centre line between an attacker's square and the target's
+-- square passes through the inside of the creature's square; an attacker uses its best pair of
+-- squares. Terrain cover comes from host.grid.cover.
+
+local util = require("rules.util")
+
+local M = {}
+
+M.COVER_RANK = { none = 0, half = 1, three_quarters = 2, total = 3 }
+M.COVER_NAME = { [0] = "none", "half", "three_quarters", "total" }
+M.COVER_BONUS = { none = 0, half = 2, three_quarters = 5, total = 0 }
+
+-- Representative heights (decimetres) per size, for whether a creature covers half of a target.
+local HEIGHT = { tiny = 6, small = 12, medium = 18, large = 30, huge = 45, gargantuan = 60 }
+
+local function key(col, row) return row * 4096 + col end
+M.key = key
+
+function M.width(size)
+    return util.SIZE_SQUARES[size] or 1
+end
+
+function M.cells(col, row, width)
+    local out = {}
+    for dc = 0, width - 1 do
+        for dr = 0, width - 1 do out[#out + 1] = { col = col + dc, row = row + dr } end
+    end
+    return out
+end
+
+function M.space(view)
+    return M.cells(view.pos.col, view.pos.row, M.width(view.info.size))
+end
+
+-- Distance in feet between the nearest squares of two spaces (p. 13 "Ranges").
+function M.distance_between(a_col, a_row, a_width, b_col, b_row, b_width)
+    local dc = math.max(0, a_col - (b_col + b_width - 1), b_col - (a_col + a_width - 1))
+    local dr = math.max(0, a_row - (b_row + b_width - 1), b_row - (a_row + a_width - 1))
+    return math.max(dc, dr) * 5
+end
+
+function M.distance(a, b)
+    return M.distance_between(a.pos.col, a.pos.row, M.width(a.info.size), b.pos.col, b.pos.row, M.width(b.info.size))
+end
+
+-- Distance when `a` stands at (col, row) instead of its current square.
+function M.distance_from(a, col, row, b)
+    return M.distance_between(col, row, M.width(a.info.size), b.pos.col, b.pos.row, M.width(b.info.size))
+end
+
+function M.open(ctx, col, row)
+    local k = key(col, row)
+    local cached = ctx.grid.open[k]
+    if cached == nil then
+        cached = col >= 0 and row >= 0 and host.grid.open(col, row) or false
+        ctx.grid.open[k] = cached
+    end
+    return cached
+end
+
+-- Difficult Terrain from the level, when the host reports it (host.grid.difficult).
+function M.difficult(ctx, col, row)
+    if not host.grid.difficult then return false end
+    local k = key(col, row)
+    local cached = ctx.grid.difficult[k]
+    if cached == nil then
+        cached = host.grid.difficult(col, row) and true or false
+        ctx.grid.difficult[k] = cached
+    end
+    return cached
+end
+
+-- One square step: adjacent, the target open, and a diagonal never crosses a blocked corner (p. 13).
+function M.step_clear(ctx, from_col, from_row, to_col, to_row)
+    if math.max(math.abs(from_col - to_col), math.abs(from_row - to_row)) ~= 1 then return false end
+    if not M.open(ctx, to_col, to_row) then return false end
+    if from_col ~= to_col and from_row ~= to_row then
+        return M.open(ctx, from_col, to_row) and M.open(ctx, to_col, from_row)
+    end
+    return true
+end
+
+function M.space_open(ctx, col, row, width)
+    for _, cell in ipairs(M.cells(col, row, width)) do
+        if not M.open(ctx, cell.col, cell.row) then return false end
+    end
+    return true
+end
+
+-- Whether the centre-to-centre segment from one square to another passes through the open
+-- interior of `cell` (exact integer arithmetic; corner tangency does not count).
+function M.intersects(from_col, from_row, to_col, to_row, cell_col, cell_row)
+    local origin = { from_col * 2 + 1, from_row * 2 + 1 }
+    local finish = { to_col * 2 + 1, to_row * 2 + 1 }
+    local minimum = { cell_col * 2, cell_row * 2 }
+    local low_n, low_d = 0, 1
+    local high_n, high_d = 1, 1
+    for axis = 1, 2 do
+        local delta = finish[axis] - origin[axis]
+        if delta == 0 then
+            if origin[axis] <= minimum[axis] or origin[axis] >= minimum[axis] + 2 then return false end
+        else
+            local first_n, first_d = minimum[axis] - origin[axis], delta
+            local last_n, last_d = minimum[axis] + 2 - origin[axis], delta
+            if delta < 0 then
+                first_n, first_d = -last_n, -last_d
+                last_n, last_d = origin[axis] - minimum[axis], -delta
+            end
+            if first_n * low_d > low_n * first_d then low_n, low_d = first_n, first_d end
+            if last_n * high_d < high_n * last_d then high_n, high_d = last_n, last_d end
+        end
+    end
+    return low_n * high_d < high_n * low_d
+end
+
+local function covers_half(creature, target)
+    return (HEIGHT[creature.info.size] or 18) * 2 >= (HEIGHT[target.info.size] or 18)
+end
+
+-- Cover of `target` against an attack from `attacker` (p. 15): the best of the attacker's square
+-- pairs; terrain from host.grid.cover, intervening living creatures give Half Cover. A creature
+-- lying Prone or dead gives none.
+function M.cover(ctx, attacker, target, everyone, from_col, from_row)
+    from_col = from_col or attacker.pos.col
+    from_row = from_row or attacker.pos.row
+    local attacker_cells = M.cells(from_col, from_row, M.width(attacker.info.size))
+    local target_cells = M.space(target)
+    local blockers = {}
+    for _, other in ipairs(everyone) do
+        if other.id ~= attacker.id and other.id ~= target.id and not other.conditions.dead
+            and not other.conditions.prone and covers_half(other, target) then
+            for _, cell in ipairs(M.space(other)) do blockers[#blockers + 1] = cell end
+        end
+    end
+    local best = 3
+    for _, from in ipairs(attacker_cells) do
+        for _, to in ipairs(target_cells) do
+            local rank = M.COVER_RANK[host.grid.cover(from.col, from.row, to.col, to.row)] or 3
+            if rank < 1 then
+                for _, cell in ipairs(blockers) do
+                    if M.intersects(from.col, from.row, to.col, to.row, cell.col, cell.row) then
+                        rank = 1
+                        break
+                    end
+                end
+            end
+            if rank < best then best = rank end
+            if best == 0 then return "none" end
+        end
+    end
+    return M.COVER_NAME[best]
+end
+
+-- Whether any square of one space has line of sight to any square of the other.
+function M.line_of_sight(a, b)
+    for _, from in ipairs(M.space(a)) do
+        for _, to in ipairs(M.space(b)) do
+            if host.grid.line_of_sight(from.col, from.row, to.col, to.row) then return true end
+        end
+    end
+    return false
+end
+
+-- A melee attack between adjacent spaces needs one square pair with a clear step (no wall corner).
+function M.adjacent_reachable(ctx, a, b)
+    for _, from in ipairs(M.space(a)) do
+        for _, to in ipairs(M.space(b)) do
+            if math.max(math.abs(from.col - to.col), math.abs(from.row - to.row)) == 1 then
+                local clear = from.col == to.col or from.row == to.row
+                    or (M.open(ctx, from.col, to.row) and M.open(ctx, to.col, from.row))
+                if clear then return true end
+            end
+        end
+    end
+    return false
+end
+
+---------------------------------------------------------------- a small binary heap
+
+local function heap_less(a, b)
+    if a[1] ~= b[1] then return a[1] < b[1] end
+    return a[2] < b[2]
+end
+
+local function heap_push(heap, item)
+    heap[#heap + 1] = item
+    local index = #heap
+    while index > 1 do
+        local parent = index // 2
+        if heap_less(heap[index], heap[parent]) then
+            heap[index], heap[parent] = heap[parent], heap[index]
+            index = parent
+        else
+            break
+        end
+    end
+end
+
+local function heap_pop(heap)
+    local top = heap[1]
+    local last = table.remove(heap)
+    if #heap > 0 then
+        heap[1] = last
+        local index = 1
+        while true do
+            local left, right, smallest = index * 2, index * 2 + 1, index
+            if left <= #heap and heap_less(heap[left], heap[smallest]) then smallest = left end
+            if right <= #heap and heap_less(heap[right], heap[smallest]) then smallest = right end
+            if smallest == index then break end
+            heap[index], heap[smallest] = heap[smallest], heap[index]
+            index = smallest
+        end
+    end
+    return top
+end
+
+---------------------------------------------------------------- movement cost and paths
+
+-- The creatures a mover must respect: everyone else who is not dead.
+function M.occupants(mover, everyone)
+    local list = {}
+    for _, other in ipairs(everyone) do
+        if other.id ~= mover.id and not other.conditions.dead then list[#list + 1] = other end
+    end
+    return list
+end
+
+local function overlaps(col, row, width, other)
+    local ow = M.width(other.info.size)
+    return col < other.pos.col + ow and other.pos.col < col + width
+        and row < other.pos.row + ow and other.pos.row < row + width
+end
+M.overlaps = overlaps
+
+-- Cost in feet for `mover` to step its space to (to_col, to_row), or nil when it can't.
+-- opts: { crawling, incapacitated = fn(view), hostile = fn(view), extra = fn(col,row)->feet }.
+-- Difficult Terrain and any other creature's space cost 5 extra feet; crawling 5 more (p. 14,
+-- p. 179 "Crawling"). A hostile creature's space can be crossed only if it is Incapacitated or
+-- two sizes apart (p. 14).
+function M.step_cost(ctx, mover, from_col, from_row, to_col, to_row, occupants, opts)
+    local width = M.width(mover.info.size)
+    for dc = 0, width - 1 do
+        for dr = 0, width - 1 do
+            if not M.step_clear(ctx, from_col + dc, from_row + dr, to_col + dc, to_row + dr) then return nil end
+        end
+    end
+    local difficult = false
+    for dc = 0, width - 1 do
+        for dr = 0, width - 1 do
+            if M.difficult(ctx, to_col + dc, to_row + dr) then difficult = true end
+        end
+    end
+    for _, other in ipairs(occupants) do
+        if overlaps(to_col, to_row, width, other) then
+            if opts.hostile(other) and not opts.incapacitated(other) then
+                local gap = math.abs((util.SIZE_RANK[mover.info.size] or 2) - (util.SIZE_RANK[other.info.size] or 2))
+                if gap < 2 then return nil end
+            end
+            difficult = true
+        end
+    end
+    local cost = 5
+    if difficult then cost = cost + 5 end
+    if opts.crawling then cost = cost + 5 end
+    if opts.extra then cost = cost + opts.extra(to_col, to_row) end
+    return cost
+end
+
+function M.occupied(col, row, width, occupants)
+    for _, other in ipairs(occupants) do
+        if overlaps(col, row, width, other) then return true end
+    end
+    return false
+end
+
+-- Dijkstra from the mover's square. Returns costs[key] = { cost, col, row, parent_key }.
+function M.search(ctx, mover, occupants, opts, max_cost, goal_key)
+    local cols, rows = host.grid.size()
+    local width = M.width(mover.info.size)
+    local start = key(mover.pos.col, mover.pos.row)
+    local nodes = { [start] = { cost = 0, col = mover.pos.col, row = mover.pos.row } }
+    local heap = { { 0, start } }
+    local done = {}
+    while #heap > 0 do
+        local item = heap_pop(heap)
+        local k = item[2]
+        if not done[k] then
+            done[k] = true
+            if k == goal_key then break end
+            local node = nodes[k]
+            for dc = -1, 1 do
+                for dr = -1, 1 do
+                    if dc ~= 0 or dr ~= 0 then
+                        local col, row = node.col + dc, node.row + dr
+                        if col >= 0 and row >= 0 and col + width <= cols and row + width <= rows then
+                            local step = M.step_cost(ctx, mover, node.col, node.row, col, row, occupants, opts)
+                            if step then
+                                local cost = node.cost + step
+                                local nk = key(col, row)
+                                if (not max_cost or cost <= max_cost) and (not nodes[nk] or cost < nodes[nk].cost) then
+                                    nodes[nk] = { cost = cost, col = col, row = row, parent = k }
+                                    heap_push(heap, { cost, nk })
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nodes
+end
+
+function M.path_to(nodes, goal_key)
+    local path = {}
+    local k = goal_key
+    while nodes[k] and nodes[k].parent do
+        table.insert(path, 1, { col = nodes[k].col, row = nodes[k].row })
+        k = nodes[k].parent
+    end
+    return path
+end
+
+return M

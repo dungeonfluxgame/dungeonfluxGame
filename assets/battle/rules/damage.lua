@@ -1,0 +1,236 @@
+-- Damage, healing, Temporary Hit Points and dropping to 0 Hit Points (SRD 5.2.1 pp. 16-18).
+
+local util = require("rules.util")
+local state = require("rules.state")
+local conditions = require("rules.conditions")
+local dice = require("rules.dice")
+
+local M = {}
+
+-- How a creature's defenses treat one damage type: "immune", "resistant", "vulnerable",
+-- "resistant_vulnerable" (both apply) or "normal".
+function M.defense(view, damage_type)
+    local d = view.stats.defenses or {}
+    if util.contains(d.immunities, damage_type) then return "immune" end
+    local resistant = util.contains(d.resistances, damage_type) or view.conditions.petrified ~= nil
+    local vulnerable = util.contains(d.vulnerabilities, damage_type)
+    if resistant and vulnerable then return "resistant_vulnerable" end
+    if resistant then return "resistant" end
+    if vulnerable then return "vulnerable" end
+    return "normal"
+end
+
+-- Apply defenses to one amount (p. 17 "Order of Application": Resistance second, Vulnerability
+-- third; Immunity means no damage).
+function M.defended(view, damage_type, amount)
+    local defense = M.defense(view, damage_type)
+    if defense == "immune" then return 0, defense end
+    if defense == "resistant" or defense == "resistant_vulnerable" then amount = amount // 2 end
+    if defense == "vulnerable" or defense == "resistant_vulnerable" then amount = amount * 2 end
+    return amount, defense
+end
+
+-- The creature dies (p. 17).
+function M.die(ctx, view, reason)
+    if view.conditions.dead then return end
+    view.health.hp = 0
+    state.put(view, "health")
+    view.conditions.dead = { source = reason, instances = { { source = reason } } }
+    state.put(view, "conditions")
+    if not view.conditions.unconscious then
+        conditions.add(ctx, view, "unconscious", { source = reason, quiet = true })
+    end
+    require("rules.concentration").stop(ctx, view, "died")
+    state.emit(ctx, "died", { who = view.id, reason = reason })
+end
+
+local function fall_unconscious(ctx, view, source)
+    if not view.conditions.unconscious then
+        conditions.add(ctx, view, "unconscious", { source = source })
+    end
+    state.emit(ctx, "dropped", { who = view.id, items = "held", reason = "unconscious" })
+end
+
+-- Grant Temporary Hit Points (p. 18): they don't stack; the larger amount is kept.
+function M.grant_temp(ctx, view, amount, source)
+    local before = view.health.temp or 0
+    local after = math.max(before, amount)
+    view.health.temp = after
+    state.put(view, "health")
+    state.emit(ctx, "temp_hp", { who = view.id, source = source, offered = amount, before = before, after = after,
+        kept = after == before and before > 0 and amount <= before and "old" or "new" })
+    return after
+end
+
+-- Restore Hit Points (p. 17). A creature at 0 regains consciousness; death saves reset (p. 17).
+function M.heal(ctx, view, amount, source, detail)
+    if view.conditions.dead then
+        state.emit(ctx, "heal_refused", { who = view.id, source = source, reason = "dead" })
+        return 0
+    end
+    local before = view.health.hp
+    local after = math.min(view.health.max, before + amount)
+    view.health.hp = after
+    state.put(view, "health")
+    local event = { who = view.id, source = source, amount = amount, hp_before = before, hp_after = after }
+    for key, value in pairs(detail or {}) do event[key] = value end
+    state.emit(ctx, "healed", event)
+    if before == 0 and after > 0 then
+        view.death = { successes = 0, failures = 0, stable = false }
+        state.put(view, "death")
+        conditions.remove(ctx, view, "unconscious", "healed")
+        conditions.remove(ctx, view, "stable", "healed")
+        conditions.remove(ctx, view, "knocked_out", "healed")
+    end
+    return after - before
+end
+
+-- Reduce the Hit Point maximum (Life Drain). At 0 the creature dies (p. 17).
+function M.reduce_max(ctx, view, amount, source)
+    local before = view.health.max
+    view.health.max = math.max(0, before - amount)
+    view.health.hp = math.min(view.health.hp, view.health.max)
+    state.put(view, "health")
+    state.emit(ctx, "max_hp_reduced", { who = view.id, source = source, amount = amount, max_before = before,
+        max_after = view.health.max })
+    if view.health.max == 0 then M.die(ctx, view, "max_hp_zero") end
+end
+
+-- Undead Fortitude (zombie): CON save DC 5 + damage taken, unless Radiant or a Critical Hit.
+local function undead_fortitude(ctx, view, trait, taken, critical, types)
+    if critical then return false, "critical" end
+    for _, damage_type in ipairs(types) do
+        if util.contains(trait.except_types, damage_type) then return false, damage_type end
+    end
+    local saves = require("rules.saves")
+    local result = saves.roll(ctx, view, "con", trait.dc_base + taken, { reason = "undead_fortitude" })
+    return result.success, nil
+end
+
+-- Apply rolled damage parts { { type, total, ... } } to `target`.
+-- opts: { source = attacker id, critical, melee, knockout, cause = "attack" | "spell" | ... }.
+-- Returns the damage event payload.
+function M.apply(ctx, target, parts, opts)
+    opts = opts or {}
+    local event = { target = target.id, source = opts.source, cause = opts.cause, critical = opts.critical or false,
+        parts = {}, hp_before = target.health.hp, temp_before = target.health.temp or 0, max = target.health.max }
+    local total = 0
+    local dealt_types = {}
+    for _, part in ipairs(parts) do
+        local amount, defense = M.defended(target, part.type, part.total)
+        event.parts[#event.parts + 1] = { type = part.type, rolled = part.total, taken = amount, defense = defense }
+        total = total + amount
+        if amount > 0 then dealt_types[#dealt_types + 1] = part.type end
+    end
+    event.total = total
+    if total <= 0 or target.conditions.dead then
+        event.hp_after = target.health.hp
+        event.temp_after = target.health.temp or 0
+        event.result = target.conditions.dead and "already_dead" or "no_damage"
+        state.emit(ctx, "damage", event)
+        return event
+    end
+    -- Temporary Hit Points are lost first (p. 18).
+    local temp = target.health.temp or 0
+    local absorbed = math.min(temp, total)
+    target.health.temp = temp - absorbed
+    local remaining = total - absorbed
+    event.temp_after = target.health.temp
+    local hp = target.health.hp
+    local regeneration = target.stats.traits and target.stats.traits.regeneration
+    if regeneration then
+        for _, damage_type in ipairs(dealt_types) do
+            if util.contains(regeneration.inhibited_by, damage_type) then
+                target.res.regeneration_blocked = true
+                state.put(target, "res")
+                event.regeneration_blocked = true
+            end
+        end
+    end
+    local result = "hurt"
+    if remaining == 0 then
+        result = "absorbed"
+    elseif hp > 0 and remaining < hp then
+        target.health.hp = hp - remaining
+    elseif hp > 0 then
+        -- Dropping to 0 Hit Points (p. 17).
+        local fortitude = target.stats.traits and target.stats.traits.undead_fortitude
+        local saved, blocked_by = false, nil
+        if opts.knockout and opts.melee then
+            target.health.hp = 1
+            result = "knocked_out"
+        elseif fortitude then
+            saved, blocked_by = undead_fortitude(ctx, target, fortitude, total, opts.critical, dealt_types)
+            event.fortitude_blocked_by = blocked_by
+            if saved then
+                target.health.hp = 1
+                result = "undead_fortitude"
+            end
+        end
+        if result == "hurt" then
+            target.health.hp = 0
+            if target.stats.source == "monster" and not regeneration then
+                result = "dead"
+            elseif target.stats.source == "monster" then
+                result = "unconscious"
+            elseif remaining - hp >= target.health.max then
+                result = "dead"
+                event.massive_damage = true
+            else
+                result = "unconscious"
+            end
+        end
+    else
+        -- Damage at 0 Hit Points (p. 18).
+        if target.stats.source == "hero" then
+            if remaining >= target.health.max then
+                result = "dead"
+                event.massive_damage = true
+            else
+                local death = target.death
+                death.failures = math.min(3, (death.failures or 0) + (opts.critical and 2 or 1))
+                death.stable = false
+                state.put(target, "death")
+                conditions.remove(ctx, target, "stable", "damaged")
+                event.death_failures = death.failures
+                result = death.failures >= 3 and "dead" or "failure"
+            end
+        else
+            result = "at_zero"
+        end
+    end
+    state.put(target, "health")
+    event.hp_after = target.health.hp
+    event.result = result
+    state.emit(ctx, "damage", event)
+    if result == "dead" then
+        M.die(ctx, target, opts.critical and "critical" or "damage")
+    elseif result == "knocked_out" then
+        conditions.add(ctx, target, "knocked_out", { source = opts.source })
+        fall_unconscious(ctx, target, opts.source)
+    elseif result == "unconscious" then
+        target.death = { successes = 0, failures = 0, stable = false }
+        state.put(target, "death")
+        fall_unconscious(ctx, target, opts.source)
+    end
+    -- Effects that end when the creature takes damage (Sleep p. 163, Turn Undead p. 37).
+    local names = {}
+    for name in pairs(target.conditions) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do
+        conditions.remove(ctx, target, name, "ended_by_damage", function(i) return i.ends_on_damage == true end)
+    end
+    -- Concentration (p. 179): a CON save, DC 10 or half the damage, whichever is higher, up to 30.
+    if not target.conditions.dead and target.conditions.concentrating then
+        require("rules.concentration").damaged(ctx, target, total)
+    end
+    return event
+end
+
+-- Roll damage parts for `who` and apply them (spells and riders without an attack roll).
+function M.roll_and_apply(ctx, who, target, parts, opts)
+    local rolled = dice.parts(who, "damage", parts, opts and opts.critical and 2 or 1)
+    return M.apply(ctx, target, rolled, opts), rolled
+end
+
+return M

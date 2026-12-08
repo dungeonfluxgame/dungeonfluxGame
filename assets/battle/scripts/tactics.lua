@@ -1,0 +1,441 @@
+-- Deterministic tactics for both sides. Port of crates/df-combat/src/tactical.rs with fixes.
+-- Pure choices from `rules.legal_actions(id)`: nothing here computes a rules outcome.
+-- No battle state is kept in locals; `turns.lua` passes what it knows in `ctx`.
+--
+-- Action shapes read from the rules (see planning/battle-lua.md, adapted to rules/actions.lua):
+--   { kind = "attack"|"multiattack", weapon = <id or table>, target = <id>, damage_type?, damage?, ranged?, reach?, advantage?, disadvantage? }
+--   { kind = "move", path = { {col,row}, ... } }   dash, disengage, dodge, stand, death_save,
+--   second_wind, action_surge, help, medicine / healers_kit / stabilize ({ target = id }), end_turn.
+
+local M = {}
+
+local SQUARE_FT = 5
+
+---------------------------------------------------------------- reading the world
+
+local function first(...)
+    for index = 1, select("#", ...) do
+        local value = select(index, ...)
+        if value ~= nil then return value end
+    end
+    return nil
+end
+
+--- Read every combatant from the ECS into a plain table keyed by id.
+function M.read_world()
+    local world = { by_id = {}, list = {} }
+    for _, entity in ipairs(ecs.query({ "Combatant" })) do
+        local info = ecs.get(entity, "Combatant")
+        local position = ecs.get(entity, "Position") or { col = 0, row = 0 }
+        local health = ecs.get(entity, "Health") or { hp = 0, max = 1 }
+        local entry = {
+            id = info.id,
+            name = info.name,
+            side = info.side,
+            size = info.size,
+            col = position.col,
+            row = position.row,
+            hp = health.hp,
+            max = health.max,
+            stats = ecs.get(entity, "Stats") or {},
+            death = ecs.get(entity, "DeathSaves") or {},
+            conditions = ecs.get(entity, "Conditions") or {},
+            resources = ecs.get(entity, "Resources") or {},
+        }
+        world.by_id[entry.id] = entry
+        world.list[#world.list + 1] = entry
+    end
+    table.sort(world.list, function(a, b) return tostring(a.id) < tostring(b.id) end)
+    return world
+end
+
+local function distance_ft(a, b)
+    local dc, dr = math.abs(a.col - b.col), math.abs(a.row - b.row)
+    return math.max(dc, dr) * SQUARE_FT
+end
+
+local function point(p)
+    return { col = first(p.col, p[1]), row = first(p.row, p[2]) }
+end
+
+local function path_end(action)
+    local path = action.path or {}
+    if #path == 0 then return nil end
+    return point(path[#path])
+end
+
+local function standing(c) return c.hp > 0 end
+
+local function dead(c)
+    return c.hp <= 0 and ((c.death.failures or 0) >= 3 or c.conditions.dead ~= nil)
+end
+
+local function down(c)
+    return c.hp <= 0 and not dead(c)
+end
+
+local function opposing(me, world)
+    local out = {}
+    for _, other in ipairs(world.list) do
+        if other.side ~= me.side and not dead(other) then out[#out + 1] = other end
+    end
+    return out
+end
+
+local function nearest_standing(me, at, foes)
+    local best
+    for _, foe in ipairs(foes) do
+        if standing(foe) then
+            local d = distance_ft(at, foe)
+            if best == nil or d < best then best = d end
+        end
+    end
+    return best
+end
+
+---------------------------------------------------------------- weapons and damage
+
+local function weapon_id(action)
+    local weapon = action.weapon
+    if type(weapon) == "table" then return first(weapon.id, weapon.name) end
+    return weapon
+end
+
+local function find_weapon(me, action)
+    if type(action.weapon) == "table" then return action.weapon end
+    local id = weapon_id(action)
+    for _, attack in ipairs(me.stats.attacks or {}) do
+        if attack.id == id or attack.name == id then return attack end
+    end
+    return {}
+end
+
+local function set_of(list)
+    local out = {}
+    if type(list) ~= "table" then return out end
+    for key, value in pairs(list) do
+        if type(key) == "number" then out[value] = true else out[key] = value and true or nil end
+    end
+    return out
+end
+
+local function defenses(target)
+    local d = target.stats.damage_defenses or target.stats.defenses or {}
+    return {
+        vulnerable = set_of(first(d.vulnerabilities, d.vulnerable, target.stats.vulnerabilities)),
+        resistant = set_of(first(d.resistances, d.resistant, target.stats.resistances)),
+        immune = set_of(first(d.immunities, d.immune, target.stats.immunities)),
+    }
+end
+
+--- Expected damage of "NdM+K" or a number; 5 when unknown.
+local function average_damage(spec)
+    if type(spec) == "number" then return spec end
+    if type(spec) == "table" then
+        return first(spec.average, spec.avg, 5)
+    end
+    if type(spec) ~= "string" then return 5 end
+    local total = 0
+    for sign, count, sides in spec:gmatch("([+-]?)%s*(%d*)d(%d+)") do
+        local part = (tonumber(count) or 1) * (tonumber(sides) + 1) / 2
+        total = total + (sign == "-" and -part or part)
+    end
+    local stripped = spec:gsub("%d*d%d+", "")
+    for sign, flat in stripped:gmatch("([+-])%s*(%d+)") do
+        total = total + (sign == "-" and -tonumber(flat) or tonumber(flat))
+    end
+    if total == 0 then return tonumber(spec) or 5 end
+    return total
+end
+
+local function is_ranged(action, weapon)
+    local ranged = first(action.ranged, weapon.ranged)
+    if ranged ~= nil then return ranged end
+    local range = first(action.range, weapon.range)
+    return range ~= nil and range ~= "melee" and range ~= 5
+end
+
+---------------------------------------------------------------- scoring attacks
+
+local function score_attack(me, action, world, foes, ctx)
+    local target = world.by_id[action.target]
+    if not target then return -1000 end
+    local weapon = find_weapon(me, action)
+    local score = 100
+    local damage = average_damage(first(action.damage_avg, weapon.damage_avg, action.damage, weapon.damage))
+    local attacks = first(action.attacks, action.count, 1)
+    if action.kind == "multiattack" and attacks == 1 then attacks = 2 end
+    local expected = damage * attacks
+
+    local dtype = first(action.damage_type, weapon.damage_type)
+    if dtype then
+        local d = defenses(target)
+        if d.immune[dtype] then
+            score = score - 80
+        elseif d.resistant[dtype] then
+            score = score - 30
+        end
+        if d.vulnerable[dtype] then score = score + 25 end
+    end
+
+    if target.hp > 0 then
+        score = score + 30 * (1 - target.hp / math.max(target.max, 1))
+        if expected >= target.hp then score = score + 40 end
+    elseif me.side == "heroes" then
+        score = score - 100 -- never spend an attack on a dying monster-side body when others stand
+    else
+        score = score - 20 -- finish a downed hero only when nothing standing is in reach
+    end
+    score = score + expected
+    if attacks > 1 then score = score + 15 end
+
+    if action.advantage then score = score + 10 end
+    if action.disadvantage then score = score - 15 end
+    if is_ranged(action, weapon) then
+        for _, foe in ipairs(foes) do
+            if standing(foe) and distance_ft(me, foe) <= SQUARE_FT then
+                score = score - 35 -- a ranged attack in melee range is at disadvantage
+                break
+            end
+        end
+    end
+    return score
+end
+
+---------------------------------------------------------------- helpers over the offer list
+
+local function by_kind(actions, kind)
+    local out = {}
+    for _, action in ipairs(actions) do
+        if action.kind == kind then out[#out + 1] = action end
+    end
+    return out
+end
+
+local function has(actions, kind)
+    for _, action in ipairs(actions) do
+        if action.kind == kind then return action end
+    end
+    return nil
+end
+
+local function moves_of(actions)
+    local out = {}
+    for _, action in ipairs(actions) do
+        if action.kind == "move" then out[#out + 1] = action end
+    end
+    return out
+end
+
+local function has_bonus(actions, kind)
+    for _, action in ipairs(actions) do
+        if action.kind == kind and action.bonus_action then return action end
+    end
+    return nil
+end
+
+local function is_attack(action)
+    return action.kind == "attack" or action.kind == "multiattack"
+end
+
+local function best_by_score(list, scorer)
+    local best, best_score
+    for _, item in ipairs(list) do
+        local s = scorer(item)
+        if best == nil or s > best_score then best, best_score = item, s end
+    end
+    return best, best_score
+end
+
+local HEAL_KINDS = { medicine = true, healers_kit = true, stabilize = true, administer = true, heal = true }
+
+---------------------------------------------------------------- the choice
+
+--- Choose the next action for `id` from `actions`.
+--- `world` comes from `read_world()`; `ctx = { attacked = bool, moved = bool }` is the turn so far.
+--- Returns an action table; `{ kind = "end_turn" }` when nothing useful is left.
+function M.choose(id, actions, world, ctx)
+    ctx = ctx or {}
+    local me = world.by_id[id]
+    local end_turn = { kind = "end_turn" }
+    if not me then return end_turn end
+
+    -- A reaction offer (opportunity or readied attack): take the best attack, else decline.
+    local reaction_attacks, decline = {}, nil
+    for _, action in ipairs(actions) do
+        if action.reaction then
+            if action.kind == "decline" then decline = action else reaction_attacks[#reaction_attacks + 1] = action end
+        end
+    end
+    if decline then
+        local foes = opposing(me, world)
+        local best = best_by_score(reaction_attacks, function(a) return score_attack(me, a, world, foes, ctx) end)
+        return best or decline
+    end
+
+    -- A dying creature rolls its death save.
+    local save = has(actions, "death_save")
+    if save then return save end
+    if me.hp <= 0 then return has(actions, "end_turn") or end_turn end
+
+    local foes = opposing(me, world)
+    local live_foes = {}
+    for _, foe in ipairs(foes) do if standing(foe) then live_foes[#live_foes + 1] = foe end end
+    local adjacent = nearest_standing(me, me, live_foes) ~= nil and nearest_standing(me, me, live_foes) <= SQUARE_FT
+    local hurt = me.hp <= me.max / 2
+    local near_death = me.hp <= me.max / 4
+
+    local stand = has(actions, "stand")
+    if stand then return stand end
+
+    -- Help a dying ally (heroes only; an enemy is never helped by tactics).
+    if me.side == "heroes" then
+        local dying
+        for _, ally in ipairs(world.list) do
+            if ally.side == me.side and down(ally) and (ally.death.stable ~= true) then dying = ally; break end
+        end
+        if dying then
+            local best = best_by_score(actions, function(a)
+                if HEAL_KINDS[a.kind] and a.target == dying.id then return 10 end
+                return -1
+            end)
+            if best and HEAL_KINDS[best.kind] and best.target == dying.id then return best end
+            -- Not beside the dying ally yet: walk to the nearest square next to them.
+            local closest, closest_cost
+            for _, m in ipairs(moves_of(actions)) do
+                local e = path_end(m)
+                if e and distance_ft(e, dying) <= SQUARE_FT then
+                    local cost = #(m.path or {})
+                    if closest == nil or cost < closest_cost then closest, closest_cost = m, cost end
+                end
+            end
+            if closest and not adjacent then return closest end
+        end
+    end
+
+    -- Second Wind when hurt.
+    local wind = has(actions, "second_wind")
+    if wind and hurt then return wind end
+
+    local attacks = {}
+    local can_move = #by_kind(actions, "move") > 0
+    for _, action in ipairs(actions) do
+        if is_attack(action) then
+            -- A melee weapon thrown is a last resort: close in instead while there is movement.
+            local thrown_melee = action.mode == "ranged" and find_weapon(me, action).melee
+            -- A ranged shot at disadvantage from afar (long range) is worse than closing in.
+            local long_shot = action.mode == "ranged" and action.disadvantage and not adjacent
+            if not ((thrown_melee or long_shot) and can_move and not action.reaction) then
+                attacks[#attacks + 1] = action
+            end
+        end
+    end
+
+    -- Action Surge: the action is spent after an attack and a foe is still in reach.
+    local surge = has(actions, "action_surge")
+    if surge and #attacks == 0 and ctx.attacked and #live_foes > 0 then
+        local reach = nearest_standing(me, me, live_foes)
+        local archer = false
+        for _, attack in ipairs(me.stats.attacks or {}) do
+            if attack.ranged and not attack.melee then archer = true end
+        end
+        if reach and (reach <= SQUARE_FT or archer) then return surge end
+    end
+
+    local moves = by_kind(actions, "move")
+    local disengage = has(actions, "disengage")
+    local dash = has(actions, "dash")
+
+    -- A badly hurt melee fighter beside a foe leaves it with Disengage, then runs.
+    if adjacent and near_death and #live_foes > 0 and #moves > 0 then
+        local leave = has_bonus(actions, "disengage") or disengage
+        if leave and not ctx.disengaged then return leave end
+        if ctx.disengaged then
+            local far = best_by_score(moves, function(m)
+                local e = path_end(m)
+                return e and (nearest_standing(me, e, live_foes) or 0) * 100 - #(m.path or {}) or -1
+            end)
+            if far then return far end
+        end
+    end
+
+    -- Ranged attackers in melee range prefer the free-of-opportunity step away (bonus Disengage).
+    if adjacent and #moves > 0 and #attacks > 0 then
+        local ranged_only = true
+        for _, attack in ipairs(attacks) do
+            if not is_ranged(attack, find_weapon(me, attack)) then ranged_only = false end
+        end
+        local bonus_leave = has_bonus(actions, "disengage")
+        if ranged_only and bonus_leave and not ctx.disengaged then
+            return bonus_leave
+        end
+        if ranged_only and ctx.disengaged then
+            local away = best_by_score(moves, function(m)
+                local e = path_end(m)
+                if not e then return -1 end
+                local d = nearest_standing(me, e, live_foes) or 0
+                return d > SQUARE_FT and d * 100 - #(m.path or {}) or -1
+            end)
+            if away and path_end(away) then
+                local d = nearest_standing(me, path_end(away), live_foes) or 0
+                if d > SQUARE_FT then return away end
+            end
+        end
+    end
+
+    -- Attack: the best-scored legal attack.
+    if #attacks > 0 then
+        local best = best_by_score(attacks, function(a) return score_attack(me, a, world, foes, ctx) end)
+        return best
+    end
+
+    -- Beside a living foe, a melee creature stays where it is. It never walks out of reach.
+    if adjacent then
+        return has(actions, "end_turn") or end_turn
+    end
+
+    -- Ranged creature with a legal firing line already does not need to move; otherwise approach.
+    if #moves > 0 and #live_foes > 0 then
+        local archer = false
+        for _, attack in ipairs(me.stats.attacks or {}) do
+            if attack.ranged and not attack.melee then archer = true end
+        end
+        local here = nearest_standing(me, me, live_foes)
+        local best_move, best_d = nil, here
+        local want_min = archer and (SQUARE_FT + 1) or 0 -- an archer never ends a move beside a foe
+        for _, m in ipairs(moves) do
+            local e = path_end(m)
+            if e then
+                local d = nearest_standing(me, e, live_foes)
+                local ok = d ~= nil and d >= want_min
+                if archer and d and d > 60 then ok = ok and d < here end
+                if ok and (best_move == nil
+                    or d < best_d
+                    or (d == best_d and #(m.path or {}) < #(best_move.path or {}))) then
+                    best_move, best_d = m, d
+                end
+            end
+        end
+        if best_move and best_d < here then
+            -- Out of reach this turn and the action is free: Dash first.
+            if dash and not ctx.dashed and best_d > SQUARE_FT and best_d > (me.stats.speed or 30) / 2 then
+                return dash
+            end
+            return best_move
+        end
+        if dash and not ctx.dashed and not ctx.moved then return dash end
+    end
+
+    if me.side == "heroes" and has(actions, "dodge") and #live_foes > 0 and not ctx.attacked then
+        return has(actions, "dodge")
+    end
+    return has(actions, "end_turn") or end_turn
+end
+
+--- Convenience: read the world and the rules' offers, then choose.
+function M.next_action(id, ctx)
+    local rules = require("rules")
+    return M.choose(id, rules.legal_actions(id), M.read_world(), ctx)
+end
+
+return M

@@ -1,0 +1,166 @@
+-- Conditions (SRD 5.2.1 Rules Glossary pp. 177-191) and the other timed states kept in the
+-- Conditions component: { [name] = { source, ends, instances = { {source, ends, ...}, ... } } }.
+-- `ends` is nil (until removed) or { at = "turn_start" | "turn_end", of = <combatant id>,
+-- turn = <that combatant's turn number> }. An instance may also carry `concentration = <caster>`
+-- (it ends with that caster's Concentration) and `save = { ability, dc }` (repeated at the end
+-- of the bearer's turns).
+
+local util = require("rules.util")
+local state = require("rules.state")
+local data = require("data.conditions")
+
+local M = {}
+
+M.DEFINITIONS = data.conditions
+
+-- The turn that is "next" for `view`: its Resources.turn_count counts the turns it has started.
+function M.next_turn(view, at)
+    return { at = at, of = view.id, turn = (view.res.turn_count or 0) + 1 }
+end
+
+-- The current turn of `view` (for "until the end of this turn").
+function M.this_turn(view, at)
+    return { at = at, of = view.id, turn = view.res.turn_count or 0 }
+end
+
+-- Whether `view` has the condition, directly or implied (Paralyzed, Petrified, Stunned and
+-- Unconscious include Incapacitated).
+function M.has(view, name)
+    if view.conditions[name] then return true end
+    if name == "incapacitated" then
+        for other, definition in pairs(data.conditions) do
+            if view.conditions[other] and util.contains(definition.implies, "incapacitated") then return true end
+        end
+    end
+    return false
+end
+
+function M.incapacitated(view)
+    return view.conditions.dead ~= nil or M.has(view, "incapacitated")
+end
+
+function M.exhaustion(view)
+    local entry = view.conditions.exhaustion
+    return entry and entry.level or 0
+end
+
+-- Speed 0 from a condition (Grappled, Paralyzed, Petrified, Restrained, Unconscious).
+function M.speed_zero(view)
+    for name, definition in pairs(data.conditions) do
+        if definition.speed_zero and view.conditions[name] then return true end
+    end
+    return false
+end
+
+function M.immune(view, name)
+    local immune = view.stats.defenses and view.stats.defenses.condition_immunities or {}
+    if util.contains(immune, name) then return true end
+    if name == "poisoned" and view.conditions.petrified then return true end
+    return false
+end
+
+local function mirror(entry)
+    local first = entry.instances[1]
+    entry.source = first and first.source or nil
+    entry.ends = first and first.ends or nil
+end
+
+-- Add a condition or status instance. Returns false when the creature is immune.
+-- opts: { source, ends, concentration, save, quiet, ... (extra fields kept on the instance) }.
+function M.add(ctx, view, name, opts)
+    opts = opts or {}
+    if data.conditions[name] and M.immune(view, name) then
+        state.emit(ctx, "condition_immune", { who = view.id, condition = name, source = opts.source })
+        return false
+    end
+    local entry = view.conditions[name] or { instances = {} }
+    local instance = {}
+    for key, value in pairs(opts) do
+        if key ~= "quiet" then instance[key] = value end
+    end
+    entry.instances[#entry.instances + 1] = instance
+    if name == "exhaustion" then entry.level = (entry.level or 0) + (opts.levels or 1) end
+    mirror(entry)
+    local fresh = view.conditions[name] == nil
+    view.conditions[name] = entry
+    state.put(view, "conditions")
+    if not opts.quiet then
+        state.emit(ctx, "condition_added", { who = view.id, condition = name, source = opts.source, ends = opts.ends,
+            level = entry.level })
+    end
+    -- Unconscious: the creature also has the Prone condition, and stays Prone after (p. 190).
+    if name == "unconscious" and not view.conditions.prone then
+        M.add(ctx, view, "prone", { source = opts.source })
+    end
+    if fresh and data.conditions[name] and (name == "incapacitated"
+        or util.contains(data.conditions[name].implies, "incapacitated")) then
+        require("rules.concentration").stop(ctx, view, "incapacitated")
+    end
+    if name == "exhaustion" and entry.level >= data.conditions.exhaustion.dies_at then
+        require("rules.damage").die(ctx, view, "exhaustion")
+    end
+    return true
+end
+
+-- Remove a condition entirely, or only the instances for which `keep_if_false(instance)` is true.
+function M.remove(ctx, view, name, reason, predicate)
+    local entry = view.conditions[name]
+    if not entry then return false end
+    local kept, removed = {}, 0
+    for _, instance in ipairs(entry.instances or {}) do
+        if predicate == nil or predicate(instance) then removed = removed + 1 else kept[#kept + 1] = instance end
+    end
+    if predicate ~= nil and removed == 0 then return false end
+    if #kept == 0 then
+        view.conditions[name] = nil
+    else
+        entry.instances = kept
+        mirror(entry)
+    end
+    state.put(view, "conditions")
+    if not view.conditions[name] then
+        state.emit(ctx, "condition_removed", { who = view.id, condition = name, reason = reason })
+    end
+    return true
+end
+
+-- Remove every instance, on every combatant, whose `ends` matches (at, of) and is due by `turn`.
+function M.expire(ctx, at, of, turn)
+    for _, view in ipairs(state.all(ctx)) do
+        local names = {}
+        for name in pairs(view.conditions) do names[#names + 1] = name end
+        table.sort(names)
+        for _, name in ipairs(names) do
+            M.remove(ctx, view, name, "expired", function(instance)
+                local ends = instance.ends
+                return ends ~= nil and ends.at == at and ends.of == of and ends.turn <= turn
+            end)
+        end
+    end
+end
+
+-- Remove every instance tied to `caster`'s Concentration (p. 179).
+function M.drop_concentration(ctx, caster_id)
+    for _, view in ipairs(state.all(ctx)) do
+        local names = {}
+        for name in pairs(view.conditions) do names[#names + 1] = name end
+        table.sort(names)
+        for _, name in ipairs(names) do
+            M.remove(ctx, view, name, "concentration_ended", function(instance)
+                return instance.concentration == caster_id
+            end)
+        end
+    end
+end
+
+-- Instances of `name` on `view` whose source is `source`.
+function M.from(view, name, source)
+    local entry = view.conditions[name]
+    if not entry then return nil end
+    for _, instance in ipairs(entry.instances or {}) do
+        if instance.source == source then return instance end
+    end
+    return nil
+end
+
+return M

@@ -1,0 +1,125 @@
+-- Turns and rounds (SRD 5.2.1 p. 13 "Your Turn"): what happens when a turn starts and ends.
+-- Start: actions, Bonus Action, Reaction and movement refresh; effects that last "until the start
+-- of <someone>'s next turn" end; Regeneration (Troll, p. 333); a dying hero's Death Saving Throw
+-- (p. 17). End: repeated saves (Hold Person), Sleep's second save, Spirit Guardians, and effects
+-- that last "until the end of <someone>'s turn" end.
+
+local state = require("rules.state")
+local conditions = require("rules.conditions")
+local concentration = require("rules.concentration")
+local damage = require("rules.damage")
+local death = require("rules.death")
+local movement = require("rules.movement")
+local saves = require("rules.saves")
+
+local M = {}
+
+local function refresh(view)
+    local res = view.res
+    res.turn_count = (res.turn_count or 0) + 1
+    res.action = 1
+    res.bonus_action = 1
+    res.reaction = 1
+    res.turn = {}
+    view.res = res
+    movement.sync(view)
+end
+
+local function regenerate(ctx, view)
+    local regeneration = view.stats.traits and view.stats.traits.regeneration
+    if not regeneration or view.conditions.dead then return end
+    local blocked = view.res.regeneration_blocked
+    view.res.regeneration_blocked = nil
+    state.put(view, "res")
+    if blocked then
+        state.emit(ctx, "regeneration", { who = view.id, amount = 0, blocked = true, hp = view.health.hp })
+        -- It dies only if it starts its turn with 0 HP and doesn't regenerate.
+        if view.health.hp == 0 then damage.die(ctx, view, "regeneration_blocked") end
+        return
+    end
+    if view.health.hp < view.health.max then
+        damage.heal(ctx, view, regeneration.amount, view.id, { reason = "regeneration" })
+    end
+end
+
+function M.begin(ctx, id)
+    local view = state.get(ctx, id)
+    refresh(view)
+    local turn = state.turn()
+    state.emit(ctx, "turn_start", { who = id, round = turn.round, turn_count = view.res.turn_count })
+    conditions.expire(ctx, "turn_start", id, view.res.turn_count)
+    concentration.sweep(ctx)
+    regenerate(ctx, view)
+    movement.sync(view)
+    if death.dying(view) then death.death_save(ctx, view) end
+end
+
+-- Saves repeated at the end of the bearer's turn (Hold Person p. 141; Sleep p. 163).
+local function end_of_turn_saves(ctx, view)
+    local names = {}
+    for name in pairs(view.conditions) do names[#names + 1] = name end
+    table.sort(names)
+    for _, name in ipairs(names) do
+        local entry = view.conditions[name]
+        for _, instance in ipairs(entry and entry.instances or {}) do
+            if instance.save and instance.save.at == "turn_end" then
+                local result = saves.roll(ctx, view, instance.save.ability, instance.save.dc,
+                    { reason = instance.spell or name, source = instance.source })
+                if result.success then
+                    conditions.remove(ctx, view, name, "saved", function(i) return i == instance end)
+                end
+            end
+        end
+    end
+    -- Sleep: Incapacitated until the end of its next turn, then a second save or Unconscious.
+    local incapacitated = view.conditions.incapacitated
+    for _, instance in ipairs(incapacitated and incapacitated.instances or {}) do
+        local ends = instance.ends
+        if instance.then_save and ends and ends.of == view.id and ends.turn <= view.res.turn_count then
+            local result = saves.roll(ctx, view, instance.then_save.ability, instance.then_save.dc,
+                { reason = instance.spell, source = instance.source })
+            if not result.success then
+                conditions.add(ctx, view, instance.then_save.condition, { source = instance.source,
+                    spell = instance.spell, concentration = instance.concentration,
+                    ends_on_damage = instance.ends_on_damage })
+            end
+        end
+    end
+end
+
+function M.finish(ctx, id)
+    local view = state.get(ctx, id)
+    if not view.conditions.dead then
+        end_of_turn_saves(ctx, view)
+        require("rules.spells").guardian_turn_end(ctx, view)
+    end
+    conditions.expire(ctx, "turn_end", id, view.res.turn_count or 0)
+    concentration.sweep(ctx)
+    movement.clear_free_move(view)
+    state.emit(ctx, "turn_end", { who = id, turn_count = view.res.turn_count })
+end
+
+-- End `id`'s turn and start the next combatant's. Dead combatants' turns pass at once (their
+-- timed effects still end on schedule).
+function M.advance(ctx, id)
+    M.finish(ctx, id)
+    local outcome = require("rules.outcome")
+    for _ = 1, 1 + #(state.turn().order) do
+        local turn = state.turn()
+        turn.index = turn.index + 1
+        if turn.index > #turn.order then
+            turn.index = 1
+            turn.round = turn.round + 1
+            state.emit(ctx, "round_start", { round = turn.round })
+        end
+        turn.active = turn.order[turn.index]
+        state.set_turn(turn)
+        M.begin(ctx, turn.active)
+        local active = state.get(ctx, turn.active)
+        if not active.conditions.dead or outcome.decided(ctx) then return turn.active end
+        M.finish(ctx, turn.active)
+    end
+    return state.turn().active
+end
+
+return M
