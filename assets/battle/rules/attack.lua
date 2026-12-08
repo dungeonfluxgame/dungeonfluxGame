@@ -76,8 +76,8 @@ function M.reasons(ctx, attacker, target, spec)
     end
     if attacker.conditions.sapped then add(disadvantage, "sapped") end
     -- Conditions on the target.
-    for name, definition in pairs(data_conditions) do
-        if target.conditions[name] and definition.attacks_against == "advantage" then add(advantage, name) end
+    for _, name in ipairs(conditions.NAMES) do
+        if target.conditions[name] and data_conditions[name].attacks_against == "advantage" then add(advantage, name) end
     end
     if target.conditions.prone then
         if distance <= 5 then add(advantage, "prone_target") else add(disadvantage, "prone_target") end
@@ -183,8 +183,8 @@ function M.roll(ctx, attacker, target, spec, info)
     local critical = hit and roll.kept >= crit_range
     local auto_critical = false
     if hit and not critical and info.distance <= 5 then
-        for name, definition in pairs(data_conditions) do
-            if target.conditions[name] and definition.auto_critical_within then auto_critical = true end
+        for _, name in ipairs(conditions.NAMES) do
+            if target.conditions[name] and data_conditions[name].auto_critical_within then auto_critical = true end
         end
         critical = auto_critical
     end
@@ -200,28 +200,9 @@ function M.roll(ctx, attacker, target, spec, info)
     return result
 end
 
--- Push a creature up to `feet` straight away from `from` (Push mastery p. 90, Thunderwave).
+-- Push a creature up to `feet` straight away from `from` (rules/movement.lua).
 function M.push(ctx, from, target, feet)
-    local dc = target.pos.col - from.pos.col
-    local dr = target.pos.row - from.pos.row
-    dc = dc > 0 and 1 or (dc < 0 and -1 or 0)
-    dr = dr > 0 and 1 or (dr < 0 and -1 or 0)
-    if dc == 0 and dr == 0 then return 0 end
-    local width = grid.width(target.info.size)
-    local occupants = grid.occupants(target, state.all(ctx))
-    local moved = 0
-    local start = { col = target.pos.col, row = target.pos.row }
-    for _ = 1, feet // 5 do
-        local col, row = target.pos.col + dc, target.pos.row + dr
-        if not grid.space_open(ctx, col, row, width) or grid.occupied(col, row, width, occupants) then break end
-        target.pos = { col = col, row = row }
-        moved = moved + 5
-    end
-    if moved > 0 then
-        state.put(target, "pos")
-        state.emit(ctx, "pushed", { who = target.id, by = from.id, from = start, to = target.pos, feet = moved })
-    end
-    return moved
+    return require("rules.movement").push(ctx, from, target, feet)
 end
 
 local function weapon_parts(attacker, entry, opts, roll_mode)

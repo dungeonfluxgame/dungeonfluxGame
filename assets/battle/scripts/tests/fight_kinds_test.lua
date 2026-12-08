@@ -164,7 +164,8 @@ end
 function T.wolf_does_not_walk_away_after_a_bite()
     local bitten, moved_after_bite = {}, {}
     local events = play(encounter({ hero("fighter", "melee", 3, 5, 9), hero("archer", "longbow", 3, 5, 11) },
-        { monster("wolf_1", "wolf", 7, 10), monster("wolf_2", "wolf", 8, 9) }), nil, 600, function(fresh, before)
+        { monster("wolf_1", "wolf", 6, 10), monster("wolf_2", "wolf", 6, 9),
+          monster("wolf_3", "wolf", 6, 11), monster("wolf_4", "wolf", 6, 8) }), nil, 600, function(fresh, before)
         for _, e in ipairs(fresh) do
             if e.name == "turn_start" then bitten[e.payload.who] = nil end
             if e.name == "attack_roll" and e.payload.attacker:find("wolf") then bitten[e.payload.attacker] = true end
@@ -185,6 +186,32 @@ function T.wolf_does_not_walk_away_after_a_bite()
     end
     t.ok(bites > 0, "the wolf never attacked")
     t.eq(#moved_after_bite, 0, "the wolf walked away from a living adjacent enemy after biting")
+end
+
+-- Wren, the game's dwarf Cleric (a hero sheet), plays a fight beside the default Fighter.
+local function wren_party()
+    return { sheet = require("tests.wren_sheet"), id = "wren", name = "Wren", col = 2, row = 9 }
+end
+
+function T.wren_the_cleric_plays_a_fight()
+    local enc = encounter({ wren_party(), hero("fighter", "melee", 3, 1, 9) },
+        { monster("g1", "goblin", 9, 9), monster("g2", "goblin", 9, 10) })
+    local cleric_seen = false
+    local events = play(enc, function()
+        for _, entity in ipairs(ecs.query({ "Combatant" })) do
+            local c = ecs.get(entity, "Combatant")
+            if c.id == "wren" and c.kind == "cleric" then cleric_seen = true end
+        end
+    end, 800)
+    t.ok(cleric_seen, "Wren's sheet did not become a Cleric combatant")
+    local acted = 0
+    for _, e in ipairs(events) do
+        if e.name == "attack_roll" or e.name == "spell_cast" or e.name == "healed" then
+            if actor_of(e) == "wren" or e.payload.caster == "wren" then acted = acted + 1 end
+        end
+    end
+    t.ok(acted > 0, "Wren never attacked, cast or healed")
+    t.eq(ecs.get_resource("battle.state").phase, "ended")
 end
 
 return T

@@ -2,17 +2,63 @@
 -- p. 186 Prone, p. 179 Crawling, p. 180 Dash). A move pauses before a step that provokes an
 -- Opportunity Attack (p. 15) and after a step that triggers a readied reaction (p. 186); the
 -- pause is `battle.turn.pending` and the reactors answer through rules.apply.
+--
+-- Floor heights (planning/battle-lua.md "Floor heights, walls and pathing"; thresholds in
+-- data/movement.lua): a change up to 0.3 m is an ordinary step; a higher rise is a climb, each
+-- foot climbed costing 1 extra foot (SRD p. 178), and above 1.5 m only a creature with a climb
+-- speed climbs it; a drop up to 1.5 m is a step down, up to 3 m it is climbed down (each foot
+-- costs 1 extra), and a bigger drop is a fall no creature takes willingly (only a flyer moves
+-- over it). Forced movement over such a drop falls: 1d6 bludgeoning per 10 ft, landing Prone
+-- (p. 181). Feet climbed round up. A creature with a climb speed climbs at no extra cost.
 
 local util = require("rules.util")
 local state = require("rules.state")
 local grid = require("rules.grid")
 local conditions = require("rules.conditions")
+local heights = require("data.movement")
 
 local M = {}
 
+-- Whole feet in `metres`, rounded up.
+local function feet_up(metres)
+    local centimetres = math.floor(metres * 100 + 0.5)
+    return (centimetres * 100 + 3047) // 3048
+end
+
+-- Floor height change from one square to the next (metres, + is up), or nil without a floor.
+function M.height_change(ctx, from_col, from_row, to_col, to_row)
+    local from, to = grid.height(ctx, from_col, from_row), grid.height(ctx, to_col, to_row)
+    if from == nil or to == nil then return nil end
+    return to - from
+end
+
+-- Extra feet a willing step from one square to the next costs `mover` for the height change, or
+-- nil and a reason when it can't take the step.
+function M.height_cost(ctx, mover, from_col, from_row, to_col, to_row)
+    local change = M.height_change(ctx, from_col, from_row, to_col, to_row)
+    if change == nil then return nil, "no_floor" end
+    local climber = (mover.stats.climb or 0) > 0
+    if change > heights.step_max_m then
+        if climber then return 0 end
+        if change > heights.climb_max_m then return nil, "too_high" end
+        return feet_up(change)
+    elseif -change > heights.step_max_m then
+        local drop = -change
+        if drop <= heights.step_down_max_m then return 0 end
+        if drop > heights.fall_min_m then
+            if (mover.stats.fly or 0) > 0 then return 0 end
+            return nil, "fall"
+        end
+        if climber then return 0 end
+        return feet_up(drop)
+    end
+    return 0
+end
+
 -- Speed after conditions and effects (Exhaustion p. 181, Slow p. 90, Ray of Frost p. 157).
+-- Incapacitated alone doesn't stop movement (p. 183); the conditions with Speed 0 do.
 function M.speed(view)
-    if conditions.speed_zero(view) or conditions.incapacitated(view) then return 0 end
+    if conditions.speed_zero(view) or view.conditions.dead then return 0 end
     local speed = view.stats.speed - 5 * conditions.exhaustion(view)
     if view.conditions.slowed then speed = speed - 10 end
     if view.conditions.chilled then speed = speed - 10 end
@@ -64,6 +110,9 @@ function M.options(ctx, mover)
         hostile = function(other) return hostile(mover, other) end,
         incapacitated = conditions.incapacitated,
         extra = function(col, row) return require("rules.spells").guardian_cost(ctx, mover, col, row) end,
+        height = function(from_col, from_row, to_col, to_row)
+            return (M.height_cost(ctx, mover, from_col, from_row, to_col, to_row))
+        end,
     }
 end
 
@@ -78,7 +127,7 @@ end
 
 -- Validate a whole path for `mover` now. Returns cost or nil, reason.
 function M.validate(ctx, mover, path)
-    if conditions.incapacitated(mover) then return nil, "incapacitated" end
+    if M.speed(mover) == 0 then return nil, "speed_zero" end
     if #path == 0 then return nil, "empty_path" end
     if #path > 1024 then return nil, "path_too_long" end
     local occupants = grid.occupants(mover, state.all(ctx))
@@ -109,7 +158,7 @@ end
 -- Every square the mover can end its move in, with the cheapest path to it.
 function M.reachable(ctx, mover)
     local remaining = M.remaining(mover)
-    if remaining <= 0 or conditions.incapacitated(mover) then return {} end
+    if remaining <= 0 then return {} end
     local occupants = grid.occupants(mover, state.all(ctx))
     local nodes = grid.search(ctx, mover, occupants, M.options(ctx, mover), remaining)
     local width = grid.width(mover.info.size)
@@ -124,6 +173,7 @@ function M.reachable(ctx, mover)
         if node.parent and not grid.occupied(node.col, node.row, width, occupants) then
             local path = grid.path_to(nodes, k)
             if not frightened or M.validate(ctx, mover, path) then
+                for _, square in ipairs(path) do square.height = grid.height(ctx, square.col, square.row) end
                 out[#out + 1] = { col = node.col, row = node.row, cost = node.cost, path = path }
             end
         end
@@ -161,7 +211,7 @@ function M.continue(ctx, skip_trigger)
     local opts = M.options(ctx, mover)
     local walked = pending.walked or {}
     while pending.next <= #pending.path do
-        if conditions.incapacitated(mover) or require("rules.outcome").decided(ctx) then break end
+        if M.speed(mover) == 0 or require("rules.outcome").decided(ctx) then break end
         local square = pending.path[pending.next]
         local cost = grid.step_cost(ctx, mover, mover.pos.col, mover.pos.row, square.col, square.row, occupants, opts)
         if not cost or cost > M.remaining(mover) then
@@ -177,7 +227,7 @@ function M.continue(ctx, skip_trigger)
                 turn.pending = pending
                 state.set_turn(turn)
                 for _, offer in ipairs(offers) do
-                    state.emit(ctx, "reaction_offer", { reactor = offer.reactor, kind = offer.kind, mover = mover.id,
+                    state.emit(ctx, "reaction_offer", { reactor = offer.reactor, reaction = offer.kind, mover = mover.id,
                         attacks = offer.attacks, at = mover.pos, leaving_to = square })
                 end
                 return "paused"
@@ -189,18 +239,19 @@ function M.continue(ctx, skip_trigger)
         mover.pos = { col = square.col, row = square.row }
         state.put(mover, "pos")
         M.sync(mover)
-        walked[#walked + 1] = { col = square.col, row = square.row, cost = cost }
+        walked[#walked + 1] = { col = square.col, row = square.row, cost = cost,
+            height = grid.height(ctx, square.col, square.row) }
         pending.next = pending.next + 1
         spells.guardian_entered(ctx, mover, before)
         local readied = reactions.readied_offers(ctx, mover, before)
-        if #readied > 0 and not conditions.incapacitated(mover) then
+        if #readied > 0 and M.speed(mover) > 0 then
             pending.offers = readied
             pending.walked = walked
             pending.after_step = true
             turn.pending = pending
             state.set_turn(turn)
             for _, offer in ipairs(readied) do
-                state.emit(ctx, "reaction_offer", { reactor = offer.reactor, kind = offer.kind, mover = mover.id,
+                state.emit(ctx, "reaction_offer", { reactor = offer.reactor, reaction = offer.kind, mover = mover.id,
                     attacks = offer.attacks, at = mover.pos })
             end
             return "paused"
@@ -245,6 +296,66 @@ function M.drop_prone(ctx, view)
     if view.conditions.prone then return false, "already_prone" end
     conditions.add(ctx, view, "prone", { source = view.id })
     return true
+end
+
+-- A fall of `metres` (p. 181): 1d6 Bludgeoning per 10 ft fallen (at most 20d6), landing Prone.
+function M.fall(ctx, view, metres, source)
+    local centimetres = math.floor(metres * 100 + 0.5)
+    local feet = centimetres * 100 // 3048
+    local count = math.min(heights.fall_max_dice, feet // heights.fall_feet_per_die)
+    state.emit(ctx, "fell", { who = view.id, drop_cm = centimetres, feet = feet, dice = count,
+        at = { col = view.pos.col, row = view.pos.row }, source = source })
+    if count > 0 then
+        require("rules.damage").roll_and_apply(ctx, nil, view, { { dice = { count, heights.fall_die }, bonus = 0,
+            type = "bludgeoning" } }, { source = source, cause = "fall" })
+    end
+    if not view.conditions.dead and not view.conditions.prone then
+        conditions.add(ctx, view, "prone", { source = "fall" })
+    end
+end
+
+-- Forced movement (Push mastery p. 90, Thunderwave, Shove): up to `feet` straight away from
+-- `from`. It stops at a wall, a cut corner, a creature, a missing floor or a rise above a step;
+-- pushed over a drop of more than 3 m the creature falls and stops there.
+function M.push(ctx, from, target, feet)
+    local dc = target.pos.col - from.pos.col
+    local dr = target.pos.row - from.pos.row
+    dc = dc > 0 and 1 or (dc < 0 and -1 or 0)
+    dr = dr > 0 and 1 or (dr < 0 and -1 or 0)
+    if dc == 0 and dr == 0 then return 0 end
+    local width = grid.width(target.info.size)
+    local occupants = grid.occupants(target, state.all(ctx))
+    local moved, fall = 0, nil
+    local start = { col = target.pos.col, row = target.pos.row }
+    for _ = 1, feet // 5 do
+        local col, row = target.pos.col + dc, target.pos.row + dr
+        if grid.occupied(col, row, width, occupants) then break end
+        local rise, drop, clear = -math.huge, 0, true
+        for _, cell in ipairs(grid.cells(target.pos.col, target.pos.row, width)) do
+            local to_col, to_row = cell.col + dc, cell.row + dr
+            local change = grid.step_clear(ctx, cell.col, cell.row, to_col, to_row)
+                and M.height_change(ctx, cell.col, cell.row, to_col, to_row)
+            if not change then
+                clear = false
+            else
+                rise = math.max(rise, change)
+                drop = math.max(drop, -change)
+            end
+        end
+        if not clear or rise > heights.step_max_m then break end
+        target.pos = { col = col, row = row }
+        moved = moved + 5
+        if drop > heights.fall_min_m then
+            fall = drop
+            break
+        end
+    end
+    if moved > 0 then
+        state.put(target, "pos")
+        state.emit(ctx, "pushed", { who = target.id, by = from.id, from = start, to = target.pos, feet = moved })
+    end
+    if fall then M.fall(ctx, target, fall, from.id) end
+    return moved
 end
 
 -- Move a creature to a square directly (teleport, Misty Step).

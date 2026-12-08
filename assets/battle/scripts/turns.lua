@@ -32,7 +32,9 @@ function M.start(encounter)
     local state = driver()
     state.begun = true
     state.turn_id = nil
-    rules.begin(encounter or require("encounter"))
+    encounter = encounter or require("encounter")
+    if type(encounter.rebuild) == "function" then encounter = encounter.rebuild() end
+    rules.begin(encounter)
     return true
 end
 
@@ -84,6 +86,9 @@ function M.tick()
             rules.apply(id, { kind = "decline" })
         end
         return "running"
+    end
+    if action.kind == "end_turn" and state.steps == 1 then
+        host.log("turn_idle", { id = id, round = turn.round, why = action.reason or "no reason given" })
     end
     if action.kind == "end_turn" or state.steps > ACTIONS_PER_TURN_CAP then
         end_turn(rules, state, id, action.kind == "end_turn" and "done" or "step cap")

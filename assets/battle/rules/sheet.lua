@@ -1,0 +1,239 @@
+-- A hero built from the game's character sheet (B's `battle.party` resource holds the sheets).
+-- The sheet's own numbers are used as they are: Armor Class, Hit Point maximum, Speed, size,
+-- ability scores, Proficiency Bonus, save and skill bonuses, initiative, attack bonus and damage of
+-- each attack, darkvision, limited uses, spell attack and save DC, slots and prepared spells. The
+-- rules add only what the sheet names by id: weapon properties from data/weapons.lua, class
+-- features from heroes.sheet_features, species defenses from heroes.species, and the battle
+-- version of each prepared spell from data/spells.lua.
+--
+-- Disclosed: a sheet lists ammunition and thrown pieces only as equipment text, so a sheet hero's
+-- ammunition and thrown weapons are not counted. Origin feats are text too, so none of them is
+-- applied beyond the numbers the sheet already shows (Alert's initiative is in the sheet's
+-- initiative). Spells the battle rules don't model (Light, Mending, Thaumaturgy and other
+-- utility spells) are listed in `spellcasting.not_in_battle`.
+
+local util = require("rules.util")
+local stats_mod = require("rules.stats")
+local weapons = require("data.weapons")
+local heroes = require("data.heroes")
+local spell_data = require("data.spells")
+
+local M = {}
+
+local SIZES = { tiny = true, small = true, medium = true, large = true, huge = true, gargantuan = true }
+local ATTACK_KINDS = { melee = true, ranged = true, melee_or_thrown = true }
+
+-- A sheet id ("guiding-bolt", "light-crossbow") as a rules id ("guiding_bolt").
+local function rules_id(id)
+    return (id:gsub("-", "_"))
+end
+
+-- Damage notation of a sheet ("1d6+3", "1d4-1", "2d6", "1"): count, sides, bonus.
+local function parse_damage(text)
+    if type(text) ~= "string" then return nil end
+    local count, sides, rest = text:match("^(%d+)d(%d+)(.*)$")
+    if not count then
+        local flat = text:match("^(%d+)$")
+        if flat then return 0, 0, tonumber(flat) end
+        return nil
+    end
+    local bonus = 0
+    if rest ~= "" then
+        local sign, number = rest:match("^([%+%-])(%d+)$")
+        if not sign then return nil end
+        bonus = tonumber(number) * (sign == "-" and -1 or 1)
+    end
+    return tonumber(count), tonumber(sides), bonus
+end
+
+local function integer(value) return math.type(value) == "integer" end
+
+local function attack_entry(sheet_attack, masteries)
+    if type(sheet_attack.id) ~= "string" or not ATTACK_KINDS[sheet_attack.kind] then return nil, "sheet_attack" end
+    if not integer(sheet_attack.attack_bonus) or type(sheet_attack.damage_type) ~= "string" then
+        return nil, "sheet_attack_" .. sheet_attack.id
+    end
+    local count, sides, bonus = parse_damage(sheet_attack.damage)
+    if not count then return nil, "sheet_attack_damage_" .. sheet_attack.id end
+    local id = rules_id(sheet_attack.id)
+    local weapon = weapons[id]
+    local kind = sheet_attack.kind
+    local props = weapon and weapon.properties or {}
+    local melee, ranged = kind ~= "ranged", kind ~= "melee"
+    local range = weapon and util.copy(weapon.range) or nil
+    if ranged and not range then return nil, "sheet_attack_range_" .. sheet_attack.id end
+    local parts = { { dice = { count, sides }, bonus = bonus, type = sheet_attack.damage_type } }
+    local entry = {
+        id = id, name = sheet_attack.name or id, weapon = weapon and id or nil, ability = sheet_attack.ability,
+        melee = melee, ranged = ranged, reach = melee and (props.reach and 10 or 5) or nil, range = range,
+        to_hit = sheet_attack.attack_bonus, damage = parts,
+        thrown = kind == "melee_or_thrown", light = props.light or false, heavy = props.heavy or false,
+        finesse = props.finesse or false, two_handed = props.two_handed or false, natural = weapon == nil,
+        mastery = (weapon and masteries[id]) and weapon.mastery or nil,
+    }
+    if kind == "melee_or_thrown" then entry.thrown_damage = util.copy(parts) end
+    return stats_mod.describe(entry)
+end
+
+-- The spell attack and save DC of one prepared spell: the sheet's own numbers for its main
+-- spellcasting ability; 8 + modifier + PB for a spell cast with another ability (Magic Initiate).
+local function casting_numbers(sheet, ability)
+    local casting = sheet.spellcasting
+    local modifier = sheet.ability_modifiers[ability]
+    if ability == casting.ability then
+        return { ability = ability, modifier = modifier, attack = casting.attack_bonus, dc = casting.save_dc }
+    end
+    local proficiency = sheet.proficiency_bonus
+    return { ability = ability, modifier = modifier, attack = modifier + proficiency, dc = 8 + modifier + proficiency }
+end
+
+local function spellcasting_of(sheet)
+    local casting = sheet.spellcasting
+    if type(casting) ~= "table" then return nil end
+    if not integer(sheet.ability_modifiers[casting.ability]) or not integer(casting.attack_bonus)
+        or not integer(casting.save_dc) then
+        return nil, "sheet_spellcasting"
+    end
+    local out = casting_numbers(sheet, casting.ability)
+    out.cantrips, out.prepared, out.slots_max, out.by_spell, out.not_in_battle = {}, {}, {}, {}, {}
+    local top = 0
+    for _, slot in ipairs(casting.slots or {}) do
+        if not integer(slot.level) or not integer(slot.count) or slot.level < 1 then return nil, "sheet_slots" end
+        out.slots_max[slot.level] = slot.count
+        top = math.max(top, slot.level)
+    end
+    for level = 1, top do out.slots_max[level] = out.slots_max[level] or 0 end
+    for _, entry in ipairs(casting.spells or {}) do
+        if type(entry.id) ~= "string" then return nil, "sheet_spell" end
+        local id = rules_id(entry.id)
+        local spell = spell_data[id]
+        if entry.prepared == false then
+            -- Not prepared today: not castable.
+        elseif not spell then
+            if not util.contains(out.not_in_battle, id) then out.not_in_battle[#out.not_in_battle + 1] = id end
+        else
+            local ability = entry.ability or casting.ability
+            if not integer(sheet.ability_modifiers[ability]) then return nil, "sheet_spell_ability_" .. id end
+            local numbers = casting_numbers(sheet, ability)
+            local known = out.by_spell[id]
+            -- The same spell from two sources: cast it with the better ability; a free cast of either
+            -- source stays available.
+            if known and known.attack >= numbers.attack then numbers = known end
+            numbers.free_use = entry.free_use or (known and known.free_use) or nil
+            out.by_spell[id] = numbers
+            local list = spell.level == 0 and out.cantrips or out.prepared
+            if not util.contains(list, id) then list[#list + 1] = id end
+        end
+    end
+    table.sort(out.not_in_battle)
+    return out
+end
+
+-- Species defenses: Dwarven Resilience (p. 84); a Tiefling's Fiendish Legacy (p. 86), told apart by
+-- the legacy cantrip the sheet's species spells name.
+local function species_defenses(sheet, species_id)
+    local species = heroes.species[species_id]
+    local resistances, advantage = {}, {}
+    if not species then return resistances, advantage end
+    local traits = sheet.species_traits or {}
+    if traits.damage_resistance ~= nil then
+        for _, damage_type in ipairs(species.resistances or {}) do resistances[#resistances + 1] = damage_type end
+        for _, legacy in pairs(species.legacies or {}) do
+            for _, entry in ipairs(sheet.spellcasting and sheet.spellcasting.spells or {}) do
+                if entry.source == "species" and type(entry.id) == "string" and rules_id(entry.id) == legacy.cantrip then
+                    for _, damage_type in ipairs(legacy.resistances) do resistances[#resistances + 1] = damage_type end
+                end
+            end
+        end
+    end
+    for _, condition in ipairs(species.save_advantage_against or {}) do advantage[#advantage + 1] = condition end
+    table.sort(resistances)
+    return resistances, advantage
+end
+
+--- A combatant from a character sheet: { stats, hp, uses, slots }, or nil and a reason naming the
+--- sheet field that is missing or malformed.
+function M.combatant(sheet)
+    if type(sheet) ~= "table" then return nil, "sheet_missing" end
+    local class_id = heroes.class_ids[sheet.class]
+    if not class_id then return nil, "sheet_class" end
+    if not integer(sheet.level) or sheet.level < 1 or sheet.level > 20 then return nil, "sheet_level" end
+    if not SIZES[sheet.size] then return nil, "sheet_size" end
+    if type(sheet.armor_class) ~= "table" or not integer(sheet.armor_class.value) then return nil, "sheet_armor_class" end
+    if type(sheet.hit_points) ~= "table" or not integer(sheet.hit_points.maximum) or sheet.hit_points.maximum < 1 then
+        return nil, "sheet_hit_points"
+    end
+    if not integer(sheet.speed_feet) or not integer(sheet.proficiency_bonus) then return nil, "sheet_speed" end
+    for _, field in ipairs({ "ability_scores", "ability_modifiers", "saving_throws" }) do
+        if type(sheet[field]) ~= "table" then return nil, "sheet_" .. field end
+        for _, ability in ipairs(util.ABILITIES) do
+            if not integer(sheet[field][ability]) then return nil, "sheet_" .. field end
+        end
+    end
+    local species_id = heroes.species_ids[sheet.species]
+    local initiative = sheet.initiative_modifier and sheet.initiative_modifier.value
+    if not integer(initiative) then return nil, "sheet_initiative" end
+    local skills = {}
+    for skill, bonus in pairs(sheet.skills or {}) do
+        if stats_mod.SKILL_ABILITY[skill] and integer(bonus) then skills[skill] = bonus end
+    end
+    local masteries, mastery_list = {}, {}
+    for _, entry in ipairs(sheet.weapon_masteries or {}) do
+        if type(entry.id) == "string" then
+            masteries[rules_id(entry.id)] = true
+            mastery_list[#mastery_list + 1] = rules_id(entry.id)
+        end
+    end
+    local resistances, save_advantage = species_defenses(sheet, species_id)
+    local stats = {
+        source = "hero", sheet = sheet.id, class = class_id, level = sheet.level, subclass = sheet.subclass,
+        species = species_id, name = sheet.name, size = sheet.size, creature_type = "humanoid",
+        proficiency = sheet.proficiency_bonus, ac = sheet.armor_class.value, base_ac = sheet.armor_class.value,
+        speed = sheet.speed_feet, initiative = initiative, abilities = util.copy(sheet.ability_scores),
+        saves = util.copy(sheet.saving_throws), skills = skills,
+        senses = { darkvision = integer(sheet.darkvision_feet) and sheet.darkvision_feet or nil },
+        defenses = { resistances = resistances, immunities = {}, vulnerabilities = {}, condition_immunities = {} },
+        save_advantage_against = save_advantage, traits = {}, attacks = {}, masteries = mastery_list,
+        features = {}, sheet_features = { in_battle = {}, not_in_battle = {} },
+    }
+    for _, sheet_attack in ipairs(sheet.attacks or {}) do
+        local entry, reason = attack_entry(sheet_attack, masteries)
+        if not entry then return nil, reason end
+        stats.attacks[#stats.attacks + 1] = entry
+    end
+    stats.attacks[#stats.attacks + 1] = stats_mod.unarmed_strike(stats.abilities, stats.proficiency)
+
+    local feature_ids = {}
+    for id in pairs(sheet.class_features or {}) do feature_ids[#feature_ids + 1] = id end
+    table.sort(feature_ids)
+    for _, id in ipairs(feature_ids) do
+        local flags = heroes.sheet_features[id]
+        if flags then
+            for key, value in pairs(flags) do stats.features[key] = value end
+        end
+        local list = (flags or heroes.sheet_features_read[id]) and stats.sheet_features.in_battle
+            or stats.sheet_features.not_in_battle
+        list[#list + 1] = id
+    end
+    local lowest = 20
+    for _, face in ipairs(sheet.critical_range or {}) do
+        if integer(face) then lowest = math.min(lowest, face) end
+    end
+    if lowest < 20 then stats.features.critical_range = lowest end
+
+    local casting, reason = spellcasting_of(sheet)
+    if reason then return nil, reason end
+    stats.spellcasting = casting
+
+    local uses = { ammunition = {}, thrown = {} }
+    for _, entry in ipairs(sheet.limited_uses or {}) do
+        if type(entry.feature) == "string" and integer(entry.maximum) then
+            uses[entry.feature] = integer(entry.current) and entry.current or entry.maximum
+        end
+    end
+    local slots = {}
+    for level, count in ipairs(casting and casting.slots_max or {}) do slots[level] = count end
+    return { stats = stats, hp = sheet.hit_points.maximum, uses = uses, slots = slots }
+end
+
+return M

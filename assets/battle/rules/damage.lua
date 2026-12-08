@@ -107,21 +107,34 @@ local function undead_fortitude(ctx, view, trait, taken, critical, types)
     return result.success, nil
 end
 
--- Apply rolled damage parts { { type, total, ... } } to `target`.
+-- How a part's defense is shown in the damage event.
+local SHOWN_DEFENSE = { immune = "immune", resistant = "resisted", vulnerable = "vulnerable",
+    resistant_vulnerable = "resisted_vulnerable" }
+
+-- Apply rolled damage parts { { type, total, faces, sides, bonus } } to `target`. The event lists
+-- each part as { dice = "2d6", faces, bonus, total (before defenses), type, doubled (Critical
+-- Hit dice), defense = "resisted" | "vulnerable" | "immune" | "resisted_vulnerable" | nil, taken }.
 -- opts: { source = attacker id, critical, melee, knockout, cause = "attack" | "spell" | ... }.
 -- Returns the damage event payload.
 function M.apply(ctx, target, parts, opts)
     opts = opts or {}
     local event = { target = target.id, source = opts.source, cause = opts.cause, critical = opts.critical or false,
         parts = {}, hp_before = target.health.hp, temp_before = target.health.temp or 0, max = target.health.max }
-    local total = 0
+    local total, before = 0, 0
     local dealt_types = {}
     for _, part in ipairs(parts) do
         local amount, defense = M.defended(target, part.type, part.total)
-        event.parts[#event.parts + 1] = { type = part.type, rolled = part.total, taken = amount, defense = defense }
+        local faces = part.faces or {}
+        event.parts[#event.parts + 1] = {
+            dice = #faces > 0 and (#faces .. "d" .. part.sides) or nil, faces = faces, bonus = part.bonus or 0,
+            total = part.total, type = part.type, doubled = (opts.critical and #faces > 0) or false,
+            halved = part.halved, defense = SHOWN_DEFENSE[defense], taken = amount,
+        }
+        before = before + part.total
         total = total + amount
         if amount > 0 then dealt_types[#dealt_types + 1] = part.type end
     end
+    event.before_defenses = before
     event.total = total
     if total <= 0 or target.conditions.dead then
         event.hp_after = target.health.hp
@@ -214,10 +227,7 @@ function M.apply(ctx, target, parts, opts)
         fall_unconscious(ctx, target, opts.source)
     end
     -- Effects that end when the creature takes damage (Sleep p. 163, Turn Undead p. 37).
-    local names = {}
-    for name in pairs(target.conditions) do names[#names + 1] = name end
-    table.sort(names)
-    for _, name in ipairs(names) do
+    for _, name in ipairs(conditions.present(target)) do
         conditions.remove(ctx, target, name, "ended_by_damage", function(i) return i.ends_on_damage == true end)
     end
     -- Concentration (p. 179): a CON save, DC 10 or half the damage, whichever is higher, up to 30.

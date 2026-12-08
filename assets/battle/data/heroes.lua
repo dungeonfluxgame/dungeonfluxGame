@@ -21,7 +21,43 @@ M.species = {
     dwarf = { page = 84, size = "medium", speed = 30, darkvision = 120, hp_per_level = 1,
               resistances = { "poison" }, save_advantage_against = { "poisoned" } },
     human = { page = 86, size = "medium", speed = 30, hp_per_level = 0 },
+    -- Fiendish Legacy (p. 86): the legacy's Resistance, told apart by the cantrip it grants.
+    tiefling = { page = 86, size = "medium", speed = 30, darkvision = 60, hp_per_level = 0,
+                 legacies = {
+                     abyssal = { cantrip = "poison_spray", resistances = { "poison" } },
+                     chthonic = { cantrip = "chill_touch", resistances = { "necrotic" } },
+                     infernal = { cantrip = "fire_bolt", resistances = { "fire" } },
+                 } },
 }
+
+-- The class and species names a character sheet uses (SRD 5.2.1 "Classes" pp. 28-82, "Character
+-- Origins" pp. 83-86), mapped to the ids the rules use.
+M.class_ids = {
+    Barbarian = "barbarian", Bard = "bard", Cleric = "cleric", Druid = "druid", Fighter = "fighter",
+    Monk = "monk", Paladin = "paladin", Ranger = "ranger", Rogue = "rogue", Sorcerer = "sorcerer",
+    Warlock = "warlock", Wizard = "wizard",
+}
+M.species_ids = {
+    Dragonborn = "dragonborn", Dwarf = "dwarf", Elf = "elf", Gnome = "gnome", Goliath = "goliath",
+    Halfling = "halfling", Human = "human", Orc = "orc", Tiefling = "tiefling",
+}
+
+-- Class features a sheet names (keys of `class_features`) that change a fight, and the Stats
+-- feature each sets. Features not listed here change nothing the battle rules model (Divine
+-- Order and Spellcasting are read from the sheet's own numbers; Favored Enemy is the sheet's
+-- free Hunter's Mark casts).
+M.sheet_features = {
+    action_surge = { action_surge = true },        -- Fighter p. 48
+    extra_attack = { attacks_per_action = 2 },     -- Fighter p. 48 and others
+    second_wind = { second_wind = true },          -- Fighter p. 47
+    tactical_shift = { tactical_shift = true },    -- Fighter p. 48
+    remarkable_athlete = { remarkable_athlete = true }, -- Champion p. 49
+    disciple_of_life = { disciple_of_life = true }, -- Life Domain p. 40
+    potent_cantrip = { potent_cantrip = true },    -- Evoker p. 80
+}
+
+-- Sheet features the rules read elsewhere, so they are in play without a Stats flag.
+M.sheet_features_read = { spellcasting = true, favored_enemy = true, weapon_mastery = true, divine_order = true }
 
 M.classes = {
     fighter = {

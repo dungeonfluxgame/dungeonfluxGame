@@ -56,10 +56,7 @@ end
 
 -- Saves repeated at the end of the bearer's turn (Hold Person p. 141; Sleep p. 163).
 local function end_of_turn_saves(ctx, view)
-    local names = {}
-    for name in pairs(view.conditions) do names[#names + 1] = name end
-    table.sort(names)
-    for _, name in ipairs(names) do
+    for _, name in ipairs(conditions.present(view)) do
         local entry = view.conditions[name]
         for _, instance in ipairs(entry and entry.instances or {}) do
             if instance.save and instance.save.at == "turn_end" then

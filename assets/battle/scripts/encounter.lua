@@ -5,18 +5,38 @@ local SETUP = {
     level_id = "58d333ae", -- The Barn
     scene_id = "barn",
     seed = 20261207,
-    heroes = {
+    preset = "default", -- one of PRESETS below
+    -- Used when `battle.party` is empty.
+    default_heroes = {
         { id = "hero_fighter", name = "Brannoch", class = "fighter", build = "melee", level = 3 },
         { id = "hero_archer", name = "Ilsa", class = "fighter", build = "longbow", level = 3 },
     },
-    monsters = {
-        { id = "goblin_1", name = "Goblin", kind = "goblin" },
-        { id = "goblin_2", name = "Goblin", kind = "goblin" },
-        { id = "wolf_1", name = "Wolf", kind = "wolf" },
-    },
     -- Heroes start in the first columns from the west, monsters from the east.
     hero_first_col = 1,
-    monster_first_col = nil, -- nil: the last column of the grid
+    monster_first_col = nil, -- nil: the last columns of the grid
+}
+
+-- Monster groups, chosen by SETUP.preset (or by `battle.config.preset` when the host sets it).
+local PRESETS = {
+    default = {
+        { name = "Goblin", kind = "goblin" }, { name = "Goblin", kind = "goblin" }, { name = "Wolf", kind = "wolf" },
+    },
+    goblin_ambush = {
+        { name = "Goblin", kind = "goblin" }, { name = "Goblin", kind = "goblin" },
+        { name = "Goblin", kind = "goblin" }, { name = "Goblin", kind = "goblin" },
+    },
+    wolves = {
+        { name = "Wolf", kind = "wolf" }, { name = "Wolf", kind = "wolf" }, { name = "Wolf", kind = "wolf" },
+    },
+    skeletons_and_zombie = {
+        { name = "Skeleton", kind = "skeleton" }, { name = "Skeleton", kind = "skeleton" },
+        { name = "Zombie", kind = "zombie" },
+    },
+    -- There is no Bandit Captain stat block yet: a Scout leads the bandits.
+    bandit_captain = {
+        { name = "Captain", kind = "scout" }, { name = "Bandit", kind = "bandit" },
+        { name = "Bandit", kind = "bandit" }, { name = "Bandit", kind = "bandit" },
+    },
 }
 
 local FALLBACK_COLS, FALLBACK_ROWS = 20, 14
@@ -38,25 +58,42 @@ local function is_open(col, row)
     return true
 end
 
+local function height_of(col, row)
+    if host and host.grid and host.grid.height then return host.grid.height(col, row) end
+    return nil
+end
+
 -- Open squares for `count` combatants: scan columns from the edge inward, rows from the middle out.
+-- Everyone starts on the floor level of the first square found; if that level has too few open
+-- squares, the rest are taken from any level.
 local function pick_squares(count, first_col, step)
     local cols, rows = grid_size()
-    local squares = {}
     local mid = math.floor((rows - 1) / 2)
     local order = { mid }
     for offset = 1, rows do
         if mid - offset >= 0 then order[#order + 1] = mid - offset end
         if mid + offset <= rows - 1 then order[#order + 1] = mid + offset end
     end
+    local open_squares = {}
     local col = first_col
-    while #squares < count and col >= 0 and col < cols do
+    while col >= 0 and col < cols do
         for _, row in ipairs(order) do
-            if #squares >= count then break end
             if is_open(col, row) then
-                squares[#squares + 1] = { col = col, row = row }
+                open_squares[#open_squares + 1] = { col = col, row = row, height = height_of(col, row) }
             end
         end
         col = col + step
+    end
+    local level = open_squares[1] and open_squares[1].height
+    local squares = {}
+    for _, square in ipairs(open_squares) do
+        if #squares < count and square.height == level then squares[#squares + 1] = square end
+    end
+    for _, square in ipairs(open_squares) do
+        if #squares >= count then break end
+        local taken = false
+        for _, got in ipairs(squares) do if got == square then taken = true end end
+        if not taken then squares[#squares + 1] = square end
     end
     return squares
 end
@@ -68,15 +105,46 @@ local function copy_with_start(entry, square)
     return out
 end
 
+-- The game's hero sheets, from the `battle.party` resource (a list of sheet tables), or nil.
+local function party_sheets()
+    local party = ecs and ecs.get_resource and ecs.get_resource("battle.party")
+    if type(party) ~= "table" then return nil end
+    local sheets = party.heroes or party
+    if #sheets == 0 then return nil end
+    return sheets
+end
+
+local function hero_entries()
+    local sheets = party_sheets()
+    if not sheets then return SETUP.default_heroes end
+    local out = {}
+    for index, sheet in ipairs(sheets) do
+        out[index] = { id = tostring(sheet.id or sheet.name or index), name = sheet.name, sheet = sheet }
+    end
+    return out
+end
+
+local function monster_entries()
+    local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
+    local name = (config and config.preset) or SETUP.preset
+    local group = assert(PRESETS[name], "unknown encounter preset " .. tostring(name))
+    local out = {}
+    for index, entry in ipairs(group) do
+        out[index] = { id = entry.kind .. "_" .. index, name = entry.name, kind = entry.kind }
+    end
+    return out
+end
+
 local function build()
     local cols = grid_size()
-    local hero_squares = pick_squares(#SETUP.heroes, SETUP.hero_first_col, 1)
-    local monster_squares = pick_squares(#SETUP.monsters, SETUP.monster_first_col or (cols - 2), -1)
+    local heroes_in, monsters_in = hero_entries(), monster_entries()
+    local hero_squares = pick_squares(#heroes_in, SETUP.hero_first_col, 1)
+    local monster_squares = pick_squares(#monsters_in, SETUP.monster_first_col or (cols - 2), -1)
     local heroes, monsters = {}, {}
-    for index, entry in ipairs(SETUP.heroes) do
+    for index, entry in ipairs(heroes_in) do
         heroes[index] = copy_with_start(entry, hero_squares[index] or { col = 0, row = index })
     end
-    for index, entry in ipairs(SETUP.monsters) do
+    for index, entry in ipairs(monsters_in) do
         monsters[index] = copy_with_start(entry, monster_squares[index] or { col = cols - 1, row = index })
     end
     return {
@@ -88,4 +156,8 @@ local function build()
     }
 end
 
-return build()
+-- The runtime hands this table to `turns.start`, which calls `rebuild` so the party and preset
+-- chosen after this module loaded are used.
+local encounter = build()
+encounter.rebuild = build
+return encounter

@@ -6,6 +6,11 @@
 -- gives Half Cover when the centre-to-centre line between an attacker's square and the target's
 -- square passes through the inside of the creature's square; an attacker uses its best pair of
 -- squares. Terrain cover comes from host.grid.cover.
+--
+-- Floors and walls (planning/battle-lua.md "Floor heights, walls and pathing"): host.grid.height
+-- gives each square's floor height in metres (nil: no floor, impassable) and host.grid.wall
+-- whether solid voxels stand between two adjacent squares. Without them the floor is flat and
+-- open. What a height change costs is decided in rules/movement.lua.
 
 local util = require("rules.util")
 
@@ -53,14 +58,55 @@ function M.distance_from(a, col, row, b)
     return M.distance_between(col, row, M.width(a.info.size), b.pos.col, b.pos.row, M.width(b.info.size))
 end
 
+-- Floor height in metres, or nil where there is no floor.
+function M.height(ctx, col, row)
+    if not host.grid.height then return 0 end
+    local k = key(col, row)
+    local cached = ctx.grid.height[k]
+    if cached == nil then
+        cached = host.grid.height(col, row)
+        if cached == nil then cached = false end
+        ctx.grid.height[k] = cached
+    end
+    return cached or nil
+end
+
+-- A square a creature can stand in: open, with a floor.
 function M.open(ctx, col, row)
     local k = key(col, row)
     local cached = ctx.grid.open[k]
     if cached == nil then
-        cached = col >= 0 and row >= 0 and host.grid.open(col, row) or false
+        cached = col >= 0 and row >= 0 and host.grid.open(col, row) and M.height(ctx, col, row) ~= nil or false
         ctx.grid.open[k] = cached
     end
     return cached
+end
+
+-- Whether a wall stands between two adjacent squares.
+function M.wall(ctx, from_col, from_row, to_col, to_row)
+    if not host.grid.wall then return false end
+    local k = key(from_col, from_row) .. ">" .. key(to_col, to_row)
+    local cached = ctx.grid.wall[k]
+    if cached == nil then
+        cached = host.grid.wall(from_col, from_row, to_col, to_row) and true or false
+        ctx.grid.wall[k] = cached
+    end
+    return cached
+end
+
+-- The way between two adjacent squares is clear: no wall, and a diagonal doesn't cut a corner
+-- (both orthogonal neighbours open and reachable without a wall from either end, p. 13).
+function M.edge_clear(ctx, from_col, from_row, to_col, to_row)
+    if M.wall(ctx, from_col, from_row, to_col, to_row) then return false end
+    if from_col ~= to_col and from_row ~= to_row then
+        for _, corner in ipairs({ { from_col, to_row }, { to_col, from_row } }) do
+            local c, r = corner[1], corner[2]
+            if not M.open(ctx, c, r) or M.wall(ctx, from_col, from_row, c, r) or M.wall(ctx, c, r, to_col, to_row) then
+                return false
+            end
+        end
+    end
+    return true
 end
 
 -- Difficult Terrain from the level, when the host reports it (host.grid.difficult).
@@ -79,10 +125,7 @@ end
 function M.step_clear(ctx, from_col, from_row, to_col, to_row)
     if math.max(math.abs(from_col - to_col), math.abs(from_row - to_row)) ~= 1 then return false end
     if not M.open(ctx, to_col, to_row) then return false end
-    if from_col ~= to_col and from_row ~= to_row then
-        return M.open(ctx, from_col, to_row) and M.open(ctx, to_col, from_row)
-    end
-    return true
+    return M.edge_clear(ctx, from_col, from_row, to_col, to_row)
 end
 
 function M.space_open(ctx, col, row, width)
@@ -166,14 +209,14 @@ function M.line_of_sight(a, b)
     return false
 end
 
--- A melee attack between adjacent spaces needs one square pair with a clear step (no wall corner).
+-- A melee attack between adjacent spaces needs one square pair with a clear way (no wall, no
+-- cut corner).
 function M.adjacent_reachable(ctx, a, b)
     for _, from in ipairs(M.space(a)) do
         for _, to in ipairs(M.space(b)) do
-            if math.max(math.abs(from.col - to.col), math.abs(from.row - to.row)) == 1 then
-                local clear = from.col == to.col or from.row == to.row
-                    or (M.open(ctx, from.col, to.row) and M.open(ctx, to.col, from.row))
-                if clear then return true end
+            if math.max(math.abs(from.col - to.col), math.abs(from.row - to.row)) == 1
+                and M.edge_clear(ctx, from.col, from.row, to.col, to.row) then
+                return true
             end
         end
     end
@@ -238,7 +281,8 @@ end
 M.overlaps = overlaps
 
 -- Cost in feet for `mover` to step its space to (to_col, to_row), or nil when it can't.
--- opts: { crawling, incapacitated = fn(view), hostile = fn(view), extra = fn(col,row)->feet }.
+-- opts: { crawling, incapacitated = fn(view), hostile = fn(view), extra = fn(col,row)->feet,
+-- height = fn(from_col, from_row, to_col, to_row) -> extra feet or nil (rules/movement.lua) }.
 -- Difficult Terrain and any other creature's space cost 5 extra feet; crawling 5 more (p. 14,
 -- p. 179 "Crawling"). A hostile creature's space can be crossed only if it is Incapacitated or
 -- two sizes apart (p. 14).
@@ -247,6 +291,16 @@ function M.step_cost(ctx, mover, from_col, from_row, to_col, to_row, occupants, 
     for dc = 0, width - 1 do
         for dr = 0, width - 1 do
             if not M.step_clear(ctx, from_col + dc, from_row + dr, to_col + dc, to_row + dr) then return nil end
+        end
+    end
+    local climb = 0
+    if opts.height then
+        for dc = 0, width - 1 do
+            for dr = 0, width - 1 do
+                local extra = opts.height(from_col + dc, from_row + dr, to_col + dc, to_row + dr)
+                if extra == nil then return nil end
+                if extra > climb then climb = extra end
+            end
         end
     end
     local difficult = false
@@ -264,7 +318,7 @@ function M.step_cost(ctx, mover, from_col, from_row, to_col, to_row, occupants, 
             difficult = true
         end
     end
-    local cost = 5
+    local cost = 5 + climb
     if difficult then cost = cost + 5 end
     if opts.crawling then cost = cost + 5 end
     if opts.extra then cost = cost + opts.extra(to_col, to_row) end
@@ -278,13 +332,21 @@ function M.occupied(col, row, width, occupants)
     return false
 end
 
--- Dijkstra from the mover's square. Returns costs[key] = { cost, col, row, parent_key }.
+-- Cheapest paths from the mover's square over move cost in feet: A* toward `goal_key` (the
+-- heuristic is 5 ft per square of grid distance, never more than the true cost), or every square
+-- within `max_cost` when there is no goal. Returns nodes[key] = { cost, col, row, parent }.
 function M.search(ctx, mover, occupants, opts, max_cost, goal_key)
     local cols, rows = host.grid.size()
     local width = M.width(mover.info.size)
     local start = key(mover.pos.col, mover.pos.row)
     local nodes = { [start] = { cost = 0, col = mover.pos.col, row = mover.pos.row } }
-    local heap = { { 0, start } }
+    local goal_col, goal_row = nil, nil
+    if goal_key then goal_col, goal_row = goal_key % 4096, goal_key // 4096 end
+    local function estimate(col, row)
+        if not goal_col then return 0 end
+        return math.max(math.abs(goal_col - col), math.abs(goal_row - row)) * 5
+    end
+    local heap = { { estimate(mover.pos.col, mover.pos.row), start } }
     local done = {}
     while #heap > 0 do
         local item = heap_pop(heap)
@@ -304,7 +366,7 @@ function M.search(ctx, mover, occupants, opts, max_cost, goal_key)
                                 local nk = key(col, row)
                                 if (not max_cost or cost <= max_cost) and (not nodes[nk] or cost < nodes[nk].cost) then
                                     nodes[nk] = { cost = cost, col = col, row = row, parent = k }
-                                    heap_push(heap, { cost, nk })
+                                    heap_push(heap, { cost + estimate(col, row), nk })
                                 end
                             end
                         end

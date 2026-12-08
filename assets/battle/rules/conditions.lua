@@ -13,6 +13,20 @@ local M = {}
 
 M.DEFINITIONS = data.conditions
 
+-- Condition names in a fixed order: Lua's table order is not stable between runs, and the
+-- order shows in events and in which condition is named first.
+M.NAMES = {}
+for name in pairs(data.conditions) do M.NAMES[#M.NAMES + 1] = name end
+table.sort(M.NAMES)
+
+-- The names present in a Conditions component, sorted.
+function M.present(view)
+    local names = {}
+    for name in pairs(view.conditions) do names[#names + 1] = name end
+    table.sort(names)
+    return names
+end
+
 -- The turn that is "next" for `view`: its Resources.turn_count counts the turns it has started.
 function M.next_turn(view, at)
     return { at = at, of = view.id, turn = (view.res.turn_count or 0) + 1 }
@@ -28,8 +42,10 @@ end
 function M.has(view, name)
     if view.conditions[name] then return true end
     if name == "incapacitated" then
-        for other, definition in pairs(data.conditions) do
-            if view.conditions[other] and util.contains(definition.implies, "incapacitated") then return true end
+        for _, other in ipairs(M.NAMES) do
+            if view.conditions[other] and util.contains(data.conditions[other].implies, "incapacitated") then
+                return true
+            end
         end
     end
     return false
@@ -46,8 +62,8 @@ end
 
 -- Speed 0 from a condition (Grappled, Paralyzed, Petrified, Restrained, Unconscious).
 function M.speed_zero(view)
-    for name, definition in pairs(data.conditions) do
-        if definition.speed_zero and view.conditions[name] then return true end
+    for _, name in ipairs(M.NAMES) do
+        if data.conditions[name].speed_zero and view.conditions[name] then return true end
     end
     return false
 end
@@ -127,10 +143,7 @@ end
 -- Remove every instance, on every combatant, whose `ends` matches (at, of) and is due by `turn`.
 function M.expire(ctx, at, of, turn)
     for _, view in ipairs(state.all(ctx)) do
-        local names = {}
-        for name in pairs(view.conditions) do names[#names + 1] = name end
-        table.sort(names)
-        for _, name in ipairs(names) do
+        for _, name in ipairs(M.present(view)) do
             M.remove(ctx, view, name, "expired", function(instance)
                 local ends = instance.ends
                 return ends ~= nil and ends.at == at and ends.of == of and ends.turn <= turn
@@ -142,10 +155,7 @@ end
 -- Remove every instance tied to `caster`'s Concentration (p. 179).
 function M.drop_concentration(ctx, caster_id)
     for _, view in ipairs(state.all(ctx)) do
-        local names = {}
-        for name in pairs(view.conditions) do names[#names + 1] = name end
-        table.sort(names)
-        for _, name in ipairs(names) do
+        for _, name in ipairs(M.present(view)) do
             M.remove(ctx, view, name, "concentration_ended", function(instance)
                 return instance.concentration == caster_id
             end)

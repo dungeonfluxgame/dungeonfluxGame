@@ -38,7 +38,8 @@ end
 -- Effects whose caster no longer concentrates (its duration ran out) end too.
 function M.sweep(ctx)
     for _, view in ipairs(state.all(ctx)) do
-        for name, entry in pairs(view.conditions) do
+        for _, name in ipairs(conditions.present(view)) do
+            local entry = view.conditions[name] or {}
             for _, instance in ipairs(entry.instances or {}) do
                 local caster_id = instance.concentration
                 if caster_id and name ~= "concentrating" then

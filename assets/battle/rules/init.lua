@@ -2,13 +2,15 @@
 -- apply, end_turn, outcome, plus pending() for a move paused on reactions. Each call reads and
 -- writes the ECS and keeps nothing between calls.
 --
--- Encounter table: { heroes = { {id, name, class, build, level, col, row} },
+-- Encounter table: { heroes = { {id, name, class, build, level, col, row} or
+--   {sheet = <character sheet>, id (default the sheet's id), name, col, row} },
 --   monsters = { {id, name, kind, col, row} }, lighting = "bright" | "dim" | "darkness" | "sunlight",
 --   surprised = { ids }, surprised_side = "heroes" | "enemies" }.
 
 local util = require("rules.util")
 local state = require("rules.state")
 local stats = require("rules.stats")
+local conditions = require("rules.conditions")
 local movement = require("rules.movement")
 local reactions = require("rules.reactions")
 local initiative = require("rules.initiative")
@@ -17,6 +19,7 @@ local turn = require("rules.turn")
 local actions = require("rules.actions")
 local monsters = require("data.monsters")
 local heroes = require("data.heroes")
+local sheet = require("rules.sheet")
 
 local M = {}
 
@@ -35,7 +38,12 @@ end
 
 local function spawn(entry, side)
     local combatant_stats, hp, kind, level, uses, slots
-    if side == "heroes" then
+    if side == "heroes" and entry.sheet then
+        local built, reason = sheet.combatant(entry.sheet)
+        assert(built, "hero " .. entry.id .. ": " .. tostring(reason))
+        combatant_stats, hp, uses, slots = built.stats, built.hp, built.uses, built.slots
+        kind, level = combatant_stats.class, combatant_stats.level
+    elseif side == "heroes" then
         local class = entry.class or "fighter"
         local build_id = entry.build or heroes.default_build[class]
         local build, class_data
@@ -63,6 +71,10 @@ local function spawn(entry, side)
     return entity
 end
 
+--- A combatant from a character sheet: { stats, hp, uses, slots }, or nil and the reason
+--- (rules/sheet.lua).
+M.combatant_from_sheet = sheet.combatant
+
 --- Start a battle: spawn the combatants, roll initiative, start the first turn.
 function M.begin(encounter)
     assert(type(encounter) == "table", "rules.begin needs an encounter table")
@@ -71,7 +83,12 @@ function M.begin(encounter)
     for _, entity in ipairs(ecs.query({ "Combatant" })) do ecs.despawn(entity) end
     local index, ids, seen = {}, {}, {}
     local function add(list, side, label)
-        for _, entry in ipairs(list or {}) do
+        for _, given in ipairs(list or {}) do
+            local entry = given
+            if given.sheet and given.id == nil then
+                entry = util.copy(given)
+                entry.id = type(given.sheet) == "table" and given.sheet.id or nil
+            end
             check_square(entry, label)
             assert(not seen[entry.id], "duplicate combatant id " .. entry.id)
             seen[entry.id] = true
@@ -136,6 +153,9 @@ function M.apply(id, action)
     if view.conditions.dead then return false, "dead" end
     local handler = actions.HANDLERS[action.kind]
     if not handler then return false, "unknown_action" end
+    if conditions.incapacitated(view) and not actions.WHILE_INCAPACITATED[action.kind] then
+        return false, "incapacitated"
+    end
     local ok, reason = handler(ctx, view, action)
     if not ok then return false, reason end
     -- Movement a feature grants "immediately" (Tactical Shift, Remarkable Athlete) lasts until the

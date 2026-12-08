@@ -15,12 +15,14 @@ M.COMPONENTS = COMPONENTS
 local RULES = "battle.rules"
 
 function M.new_ctx()
-    return { events = {}, views = {}, grid = { open = {}, difficult = {} }, list = nil }
+    return { events = {}, views = {}, grid = { open = {}, difficult = {}, height = {}, wall = {} }, list = nil }
 end
 
--- Add an event to the feed (host.event), the log (host.log) and this call's result.
+-- Add an event to the feed (host.event), the log (host.log) and this call's result. Every payload
+-- carries `kind` = the event name, so the page can draw it without reading other fields.
 function M.emit(ctx, name, payload)
     payload = payload or {}
+    payload.kind = name
     host.event(name, payload)
     local fields = {}
     for key, value in pairs(payload) do

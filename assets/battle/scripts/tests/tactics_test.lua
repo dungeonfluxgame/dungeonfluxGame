@@ -90,4 +90,57 @@ function T.dying_hero_rolls_death_save_and_ally_helps()
     assert(help.kind == "medicine")
 end
 
+local function cleric(id, col, row, hp, max)
+    return combatant(id, "heroes", col, row, hp, max, { spellcasting = { cantrips = {}, prepared = {} } })
+end
+
+function T.cleric_heals_a_dying_ally_with_healing_word_first()
+    local me = cleric("wren", 2, 3, 10, 10)
+    local down = combatant("down", "heroes", 6, 3, 0, 20)
+    local foe = combatant("g", "enemies", 12, 3, 7, 7)
+    local actions = {
+        { kind = "cast", spell = "cure_wounds", target = "down", level = 1 },
+        { kind = "cast", spell = "healing_word", target = "down", level = 1, bonus_action = true },
+        { kind = "cast", spell = "spare_the_dying", target = "down", level = 0 },
+        { kind = "end_turn" },
+    }
+    t.eq(tactics.choose("wren", actions, world_of(me, down, foe), {}).spell, "healing_word")
+end
+
+function T.cleric_spares_the_dying_when_no_slot_is_left()
+    local me = cleric("wren", 2, 3, 10, 10)
+    local down = combatant("down", "heroes", 3, 3, 0, 20)
+    local foe = combatant("g", "enemies", 12, 3, 7, 7)
+    local actions = {
+        { kind = "cast", spell = "spare-the-dying", target = "down", level = 0 },
+        { kind = "end_turn" },
+    }
+    t.eq(tactics.choose("wren", actions, world_of(me, down, foe), {}).spell, "spare-the-dying")
+end
+
+function T.cleric_opens_with_guiding_bolt_at_range()
+    local me = cleric("wren", 2, 3, 10, 10)
+    local foe = combatant("g", "enemies", 9, 3, 7, 7)
+    local actions = {
+        { kind = "cast", spell = "sacred_flame", target = "g", level = 0, damage = 4.5, damage_type = "radiant" },
+        { kind = "cast", spell = "guiding_bolt", target = "g", level = 1, damage = 14, damage_type = "radiant" },
+        { kind = "end_turn" },
+    }
+    t.eq(tactics.choose("wren", actions, world_of(me, foe), {}).spell, "guiding_bolt")
+end
+
+function T.cleric_steps_out_of_melee_instead_of_swinging_a_mace()
+    local me = cleric("wren", 2, 3, 10, 10)
+    local foe = combatant("g", "enemies", 3, 3, 7, 7)
+    local actions = {
+        { kind = "attack", weapon = "mace", target = "g", damage = 5.5, damage_type = "bludgeoning" },
+        { kind = "move", path = { { col = 1, row = 3 }, { col = 0, row = 3 } } },
+        { kind = "move", path = { { col = 1, row = 3 } } },
+        { kind = "end_turn" },
+    }
+    local pick = tactics.choose("wren", actions, world_of(me, foe), {})
+    t.eq(pick.kind, "move")
+    t.eq(#pick.path, 1)
+end
+
 return T

@@ -43,6 +43,7 @@ local function describe(entry)
     end
     return entry
 end
+M.describe = describe
 
 local function monster_attack(source, multiattack)
     local entry = util.copy(source)

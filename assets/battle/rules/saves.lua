@@ -23,8 +23,8 @@ function M.roll(ctx, view, ability, dc, opts)
     opts = opts or {}
     local result = { who = view.id, ability = ability, dc = dc, reason = opts.reason, source = opts.source }
     -- Paralyzed, Petrified, Stunned and Unconscious fail STR and DEX saves automatically.
-    for name, definition in pairs(data.conditions) do
-        if view.conditions[name] and util.contains(definition.auto_fail_saves, ability) then
+    for _, name in ipairs(conditions.NAMES) do
+        if view.conditions[name] and util.contains(data.conditions[name].auto_fail_saves, ability) then
             result.success = false
             result.auto_fail = name
             state.emit(ctx, "saving_throw", result)

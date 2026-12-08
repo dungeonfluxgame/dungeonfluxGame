@@ -110,13 +110,13 @@ function M.respond(ctx, reactor, action)
         if not result then return false, reason end
         if offer.kind == "readied" then conditions.remove(ctx, reactor, "readied", "used") end
     else
-        state.emit(ctx, "reaction_declined", { reactor = reactor.id, target = mover.id, kind = offer.kind })
+        state.emit(ctx, "reaction_declined", { reactor = reactor.id, target = mover.id, reaction = offer.kind })
     end
     turn = state.turn()
     pending = turn.pending
     table.remove(pending.offers, 1)
     local movement = require("rules.movement")
-    if conditions.incapacitated(mover) or require("rules.outcome").decided(ctx) then
+    if movement.speed(mover) == 0 or require("rules.outcome").decided(ctx) then
         -- A creature that drops stops moving; the rest of its path is cancelled.
         turn.pending = nil
         state.set_turn(turn)

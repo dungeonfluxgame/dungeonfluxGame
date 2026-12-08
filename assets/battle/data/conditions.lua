@@ -57,6 +57,14 @@ M.statuses = {
     spirit_guardians = "Spirit Guardians (p. 164), on the caster",
     spiritual_weapon = "Spiritual Weapon (p. 165), on the caster",
     knocked_out = "Knocking Out a Creature (p. 17)",
+    baned = "Bane (p. 112)",
+    commanded = "Command (p. 116), the word it follows on its next turn",
+    fog_cloud = "Fog Cloud (p. 133), on the caster: the Sphere of fog",
+    guidance = "Guidance (p. 138)",
+    hunters_mark = "Hunter's Mark (p. 141), on the marked creature",
+    resisting = "Resistance (p. 158)",
+    sanctuary = "Sanctuary (p. 159), on the warded creature",
+    shillelagh = "Shillelagh (p. 162), on the caster",
 }
 
 return M

@@ -149,16 +149,44 @@ local function average_damage(spec)
 end
 
 local function is_ranged(action, weapon)
+    if action.kind == "cast" then return true end
     local ranged = first(action.ranged, weapon.ranged)
     if ranged ~= nil then return ranged end
     local range = first(action.range, weapon.range)
     return range ~= nil and range ~= "melee" and range ~= 5
 end
 
+local function spell_of(action)
+    if action.kind ~= "cast" then return nil end
+    return (tostring(action.spell):gsub("-", "_"))
+end
+
+local HEAL_SPELLS = { healing_word = true, cure_wounds = true }
+
+--- The creature a cast aims at (first of `targets` for darts and rays).
+local function cast_target(action)
+    return action.target or (action.targets and action.targets[1])
+end
+
+--- A damaging spell that does not catch an ally in its area.
+local function damaging_cast(action, world, me)
+    if action.kind ~= "cast" or not action.damage then return false end
+    local target = world.by_id[cast_target(action)]
+    if not target or target.side == me.side then return false end
+    if action.point or action.toward then
+        for _, ally in ipairs(world.list) do
+            if ally.side == me.side and ally.hp > 0 and ally.id ~= me.id and distance_ft(ally, target) <= 20 then
+                return false
+            end
+        end
+    end
+    return true
+end
+
 ---------------------------------------------------------------- scoring attacks
 
 local function score_attack(me, action, world, foes, ctx)
-    local target = world.by_id[action.target]
+    local target = world.by_id[cast_target(action)]
     if not target then return -1000 end
     local weapon = find_weapon(me, action)
     local score = 100
@@ -191,7 +219,12 @@ local function score_attack(me, action, world, foes, ctx)
 
     if action.advantage then score = score + 10 end
     if action.disadvantage then score = score - 15 end
-    if is_ranged(action, weapon) then
+    if action.kind == "cast" then
+        -- Open with the slot spell while the foes are fresh; cantrips after.
+        if (action.level or 0) > 0 and target.hp >= target.max then score = score + 20 end
+        if (action.level or 0) > 0 and target.hp < target.max then score = score - 10 end
+    end
+    if is_ranged(action, weapon) or action.kind == "cast" then
         for _, foe in ipairs(foes) do
             if standing(foe) and distance_ft(me, foe) <= SQUARE_FT then
                 score = score - 35 -- a ranged attack in melee range is at disadvantage
@@ -235,7 +268,7 @@ local function has_bonus(actions, kind)
 end
 
 local function is_attack(action)
-    return action.kind == "attack" or action.kind == "multiattack"
+    return action.kind == "attack" or action.kind == "multiattack" or action.kind == "cast"
 end
 
 local function best_by_score(list, scorer)
@@ -249,6 +282,53 @@ end
 
 local HEAL_KINDS = { medicine = true, healers_kit = true, stabilize = true, administer = true, heal = true }
 
+---------------------------------------------------------------- reaching a foe
+
+local NEIGHBOURS = {
+    { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 },
+}
+
+--- Steps (squares) from every square to the nearest of `foes`, around pillars and walls.
+--- Returns a table keyed "col,row", or nil when the host has no grid.
+local function flood_from(foes)
+    if not (host and host.grid and host.grid.size and host.grid.open and host.grid.wall) then return nil end
+    local cols, rows = host.grid.size()
+    local steps, queue, head = {}, {}, 1
+    for _, foe in ipairs(foes) do
+        local key = foe.col .. "," .. foe.row
+        if steps[key] == nil then
+            steps[key] = 0
+            queue[#queue + 1] = { foe.col, foe.row }
+        end
+    end
+    while head <= #queue do
+        local col, row = queue[head][1], queue[head][2]
+        head = head + 1
+        local here = steps[col .. "," .. row]
+        for _, d in ipairs(NEIGHBOURS) do
+            local nc, nr = col + d[1], row + d[2]
+            local key = nc .. "," .. nr
+            if nc >= 0 and nr >= 0 and nc < cols and nr < rows and steps[key] == nil
+                and host.grid.open(nc, nr) and not host.grid.wall(col, row, nc, nr) then
+                steps[key] = here + 1
+                queue[#queue + 1] = { nc, nr }
+            end
+        end
+    end
+    return steps
+end
+
+--- Whether the creature's own best attack is a melee one (a melee build), by average damage.
+local function melee_build(me)
+    local best_melee, best_ranged = 0, 0
+    for _, attack in ipairs(me.stats.attacks or {}) do
+        local avg = attack.damage_avg or 0
+        if attack.melee and avg > best_melee then best_melee = avg end
+        if attack.ranged and not attack.melee and avg > best_ranged then best_ranged = avg end
+    end
+    return best_melee > 0 and best_melee >= best_ranged
+end
+
 ---------------------------------------------------------------- the choice
 
 --- Choose the next action for `id` from `actions`.
@@ -258,7 +338,10 @@ function M.choose(id, actions, world, ctx)
     ctx = ctx or {}
     local me = world.by_id[id]
     local end_turn = { kind = "end_turn" }
-    if not me then return end_turn end
+    local function idle(reason)
+        return { kind = "end_turn", reason = reason }
+    end
+    if not me then return idle("not in the battle") end
 
     -- A reaction offer (opportunity or readied attack): take the best attack, else decline.
     local reaction_attacks, decline = {}, nil
@@ -288,18 +371,23 @@ function M.choose(id, actions, world, ctx)
     local stand = has(actions, "stand")
     if stand then return stand end
 
-    -- Help a dying ally (heroes only; an enemy is never helped by tactics).
+    -- Help a dying ally: Healing Word (a bonus action, at range), Cure Wounds, Spare the Dying,
+    -- then first aid. Not beside them yet: walk over. Heroes only.
     if me.side == "heroes" then
         local dying
         for _, ally in ipairs(world.list) do
             if ally.side == me.side and down(ally) and (ally.death.stable ~= true) then dying = ally; break end
         end
         if dying then
-            local best = best_by_score(actions, function(a)
-                if HEAL_KINDS[a.kind] and a.target == dying.id then return 10 end
-                return -1
-            end)
-            if best and HEAL_KINDS[best.kind] and best.target == dying.id then return best end
+            local order = { "healing_word", "cure_wounds", "spare_the_dying" }
+            for _, wanted in ipairs(order) do
+                for _, a in ipairs(actions) do
+                    if spell_of(a) == wanted and cast_target(a) == dying.id then return a end
+                end
+            end
+            for _, a in ipairs(actions) do
+                if HEAL_KINDS[a.kind] and a.target == dying.id then return a end
+            end
             -- Not beside the dying ally yet: walk to the nearest square next to them.
             local closest, closest_cost
             for _, m in ipairs(moves_of(actions)) do
@@ -311,6 +399,23 @@ function M.choose(id, actions, world, ctx)
             end
             if closest and not adjacent then return closest end
         end
+        -- A standing ally who is low: Healing Word at range first, Cure Wounds only when very low.
+        local low
+        for _, ally in ipairs(world.list) do
+            if ally.side == me.side and ally.hp > 0 and ally.hp <= ally.max * 0.4 then
+                if low == nil or ally.hp / ally.max < low.hp / low.max then low = ally end
+            end
+        end
+        if low then
+            for _, a in ipairs(actions) do
+                if spell_of(a) == "healing_word" and cast_target(a) == low.id then return a end
+            end
+            if low.hp <= low.max * 0.35 then
+                for _, a in ipairs(actions) do
+                    if spell_of(a) == "cure_wounds" and cast_target(a) == low.id and not adjacent then return a end
+                end
+            end
+        end
     end
 
     -- Second Wind when hurt.
@@ -319,13 +424,19 @@ function M.choose(id, actions, world, ctx)
 
     local attacks = {}
     local can_move = #by_kind(actions, "move") > 0
+    local dash_offered = has(actions, "dash") ~= nil
     for _, action in ipairs(actions) do
-        if is_attack(action) then
+        if action.kind == "cast" and not damaging_cast(action, world, me) then
+            -- a heal, buff or area spell that would hit an ally is not an attack
+        elseif is_attack(action) then
             -- A melee weapon thrown is a last resort: close in instead while there is movement.
             local thrown_melee = action.mode == "ranged" and find_weapon(me, action).melee
             -- A ranged shot at disadvantage from afar (long range) is worse than closing in.
             local long_shot = action.mode == "ranged" and action.disadvantage and not adjacent
-            if not ((thrown_melee or long_shot) and can_move and not action.reaction) then
+            -- A melee build closes in and uses its best melee weapon instead of shooting.
+            local bow_for_melee = action.mode == "ranged" and not adjacent and melee_build(me)
+            local can_close = can_move or (dash_offered and not ctx.dashed)
+            if not ((thrown_melee or long_shot or bow_for_melee) and can_close and not action.reaction) then
                 attacks[#attacks + 1] = action
             end
         end
@@ -347,7 +458,7 @@ function M.choose(id, actions, world, ctx)
     local dash = has(actions, "dash")
 
     -- A badly hurt melee fighter beside a foe leaves it with Disengage, then runs.
-    if adjacent and near_death and #live_foes > 0 and #moves > 0 then
+    if me.side == "heroes" and adjacent and near_death and #live_foes > 0 and #moves > 0 then
         local leave = has_bonus(actions, "disengage") or disengage
         if leave and not ctx.disengaged then return leave end
         if ctx.disengaged then
@@ -383,6 +494,24 @@ function M.choose(id, actions, world, ctx)
         end
     end
 
+    -- A caster keeps out of melee: step to the nearest square out of every foe's reach.
+    if adjacent and me.stats.spellcasting and #moves > 0 and not ctx.moved and not ctx.attacked then
+        local bonus_leave = has_bonus(actions, "disengage")
+        if bonus_leave and not ctx.disengaged then return bonus_leave end
+        local retreat, retreat_d, retreat_cost
+        for _, m in ipairs(moves) do
+            local e = path_end(m)
+            local d = e and nearest_standing(me, e, live_foes)
+            if d and d > SQUARE_FT then
+                local cost = #(m.path or {})
+                if retreat == nil or d < retreat_d or (d == retreat_d and cost < retreat_cost) then
+                    retreat, retreat_d, retreat_cost = m, d, cost
+                end
+            end
+        end
+        if retreat then return retreat end
+    end
+
     -- Attack: the best-scored legal attack.
     if #attacks > 0 then
         local best = best_by_score(attacks, function(a) return score_attack(me, a, world, foes, ctx) end)
@@ -391,24 +520,32 @@ function M.choose(id, actions, world, ctx)
 
     -- Beside a living foe, a melee creature stays where it is. It never walks out of reach.
     if adjacent then
-        return has(actions, "end_turn") or end_turn
+        return idle("beside a foe with no attack left; stays in place")
     end
 
-    -- Ranged creature with a legal firing line already does not need to move; otherwise approach.
+    -- Out of reach and out of movement: a melee build dashes to get more, then closes in.
+    if #moves == 0 and dash and not ctx.dashed and not adjacent and #live_foes > 0 and melee_build(me) then
+        return dash
+    end
+
+    -- Out of reach: move toward the nearest foe by the way around pillars and walls (Dash if far).
     if #moves > 0 and #live_foes > 0 then
-        local archer = false
-        for _, attack in ipairs(me.stats.attacks or {}) do
-            if attack.ranged and not attack.melee then archer = true end
+        local archer = not melee_build(me)
+        local steps = flood_from(live_foes)
+        local function metric(square)
+            local cheb = nearest_standing(me, square, live_foes)
+            local flooded = steps and steps[square.col .. "," .. square.row]
+            return flooded and flooded * SQUARE_FT or cheb
         end
-        local here = nearest_standing(me, me, live_foes)
+        local here = metric(me)
         local best_move, best_d = nil, here
-        local want_min = archer and (SQUARE_FT + 1) or 0 -- an archer never ends a move beside a foe
         for _, m in ipairs(moves) do
             local e = path_end(m)
             if e then
-                local d = nearest_standing(me, e, live_foes)
-                local ok = d ~= nil and d >= want_min
-                if archer and d and d > 60 then ok = ok and d < here end
+                local d = metric(e)
+                local cheb = nearest_standing(me, e, live_foes)
+                -- An archer never ends a move beside a foe.
+                local ok = d ~= nil and (not archer or cheb > SQUARE_FT)
                 if ok and (best_move == nil
                     or d < best_d
                     or (d == best_d and #(m.path or {}) < #(best_move.path or {}))) then
@@ -424,12 +561,18 @@ function M.choose(id, actions, world, ctx)
             return best_move
         end
         if dash and not ctx.dashed and not ctx.moved then return dash end
+        if ctx.dashed and not ctx.moved then
+            -- Dashed but no square is nearer: nothing more to do.
+            return idle("no square is nearer to any foe")
+        end
     end
 
     if me.side == "heroes" and has(actions, "dodge") and #live_foes > 0 and not ctx.attacked then
         return has(actions, "dodge")
     end
-    return has(actions, "end_turn") or end_turn
+    if #live_foes == 0 then return idle("no standing foe") end
+    if #moves == 0 then return idle("no move is possible (speed 0, boxed in or no movement left)") end
+    return idle("nothing useful left")
 end
 
 --- Convenience: read the world and the rules' offers, then choose.

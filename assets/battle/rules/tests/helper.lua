@@ -8,7 +8,7 @@ local H = {}
 local real = {
     roll = host.roll, request_draw = host.request_draw, draw_result = host.draw_result,
     open = host.grid.open, cover = host.grid.cover, line_of_sight = host.grid.line_of_sight,
-    difficult = host.grid.difficult,
+    difficult = host.grid.difficult, height = host.grid.height, wall = host.grid.wall,
 }
 
 local queue, answers, serial = nil, {}, 0
@@ -62,11 +62,11 @@ end
 function H.restore()
     host.roll, host.request_draw, host.draw_result = real.roll, real.request_draw, real.draw_result
     host.grid.open, host.grid.cover, host.grid.line_of_sight = real.open, real.cover, real.line_of_sight
-    host.grid.difficult = real.difficult
+    host.grid.difficult, host.grid.height, host.grid.wall = real.difficult, real.height, real.wall
     queue = nil
 end
 
--- Replace host.grid functions for one test: { open, cover, line_of_sight, difficult }.
+-- Replace host.grid functions for one test: { open, cover, line_of_sight, difficult, height, wall }.
 function H.grid(fields)
     for key, fn in pairs(fields) do host.grid[key] = fn end
 end
@@ -114,6 +114,20 @@ function H.patch(id, field, fields)
     local view = H.view(id)
     for key, value in pairs(fields) do view[field][key] = value end
     state.put(view, field)
+end
+
+-- Give a combatant a condition or status (one plain instance), or take it away.
+function H.give(id, name, instance)
+    local view = H.view(id)
+    view.conditions[name] = { instances = { instance or {} } }
+    if instance then view.conditions[name].source = instance.source end
+    state.put(view, "conditions")
+end
+
+function H.drop(id, name)
+    local view = H.view(id)
+    view.conditions[name] = nil
+    state.put(view, "conditions")
 end
 
 -- Put a combatant on a square.

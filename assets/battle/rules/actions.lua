@@ -384,9 +384,9 @@ end
 -- Action Surge (p. 48): one more action this turn, once per turn.
 function M.action_surge(ctx, view)
     local uses = view.res.uses or {}
-    if not view.stats.features.action_surge or (uses.action_surge or 0) <= 0 then return false, "no_uses" end
     local turn = turn_of(view)
     if turn.surged then return false, "once_per_turn" end
+    if not view.stats.features.action_surge or (uses.action_surge or 0) <= 0 then return false, "no_uses" end
     uses.action_surge = uses.action_surge - 1
     turn.surged = true
     view.res.action = (view.res.action or 0) + 1
@@ -399,6 +399,9 @@ function M.stand(ctx, view) return movement.stand(ctx, view) end
 function M.drop_prone(ctx, view) return movement.drop_prone(ctx, view) end
 function M.cast(ctx, view, action) return spells.cast(ctx, view, action) end
 function M.spiritual_weapon(ctx, view, action) return spells.spiritual_weapon(ctx, view, action) end
+
+-- What an Incapacitated creature may still do (p. 183): move.
+M.WHILE_INCAPACITATED = { move = true, stand = true, drop_prone = true }
 
 M.HANDLERS = {
     attack = M.attack, grapple = M.grapple, shove = M.shove, escape = M.escape, move = M.move, dash = M.dash,
@@ -471,19 +474,24 @@ end
 -- The actions `view` (the active combatant) may take now.
 function M.legal(ctx, view)
     local out = {}
-    if view.conditions.dead or conditions.incapacitated(view) then
+    if view.conditions.dead then
         out[#out + 1] = { kind = "end_turn" }
         return out
     end
-    local turn = turn_of(view)
-    local everyone = state.all(ctx)
-    attack_options(ctx, view, out)
     for _, square in ipairs(movement.reachable(ctx, view)) do
         out[#out + 1] = { kind = "move", path = square.path, col = square.col, row = square.row, cost = square.cost }
     end
     if view.conditions.prone and movement.speed(view) > 0 and movement.speed(view) // 2 <= movement.remaining(view) then
         out[#out + 1] = { kind = "stand" }
     end
+    -- Incapacitated (p. 183): no action, Bonus Action or Reaction; it may still move.
+    if conditions.incapacitated(view) then
+        out[#out + 1] = { kind = "end_turn" }
+        return out
+    end
+    local turn = turn_of(view)
+    local everyone = state.all(ctx)
+    attack_options(ctx, view, out)
     local action = has(view, "action")
     if action and movement.speed(view) > 0 then out[#out + 1] = { kind = "dash" } end
     if not turn.disengaged then
