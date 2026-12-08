@@ -120,8 +120,7 @@ STYLES.bardic_inspiration = function(c)
     return (t and t.id ~= c.me.id and t.side == c.me.side and not c.ctx.inspired) and 55 or 0
 end
 
--- Sorcerer: Quickened Spell frees the action for a second spell; Wizard: Arcane Recovery late.
-STYLES.quickened_spell = function(c) return (c.offer.bonus_action ~= false and c.nearest) and 60 or 0 end
+-- Sorcerer Metamagic is not a feature offer: tactics.lua fills `metamagic` into the chosen cast.
 
 -- Fighter extras the core already offers (kept here so one table lists every style).
 STYLES.indomitable = function() return 0 end

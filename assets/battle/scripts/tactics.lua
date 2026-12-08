@@ -209,6 +209,9 @@ end
 --- takes them out, no ally.
 local function damaging_cast(action, world, me)
     if (action.kind ~= "cast" and action.kind ~= "monster_action") or not action.damage then return false end
+    -- After a Quickened Spell only cantrips may follow this turn (rules/features/sorcerer.lua).
+    local turn = me.resources and me.resources.turn
+    if action.kind == "cast" and turn and turn.quickened and (action.level or 0) >= 1 then return false end
     local foes, allies = area_lists(action)
     if foes then
         if #foes == 0 then return false end
@@ -545,7 +548,7 @@ end
 --- Choose the next action for `id` from `actions`.
 --- `world` comes from `read_world()`; `ctx = { attacked = bool, moved = bool }` is the turn so far.
 --- Returns an action table; `{ kind = "end_turn" }` when nothing useful is left.
-function M.choose(id, actions, world, ctx)
+local function choose_action(id, actions, world, ctx)
     ctx = ctx or {}
     local me = world.by_id[id]
     local end_turn = { kind = "end_turn" }
@@ -971,6 +974,79 @@ end
 function M.next_action(id, ctx)
     local rules = require("rules")
     return M.choose(id, rules.legal_actions(id), M.read_world(), ctx)
+end
+
+---------------------------------------------------------------- Metamagic and Sculpt Spells
+
+local function feature_on(me, id)
+    local f = me.stats.features
+    return f ~= nil and f[id] ~= nil and f[id] ~= false
+end
+
+local function sorcery_points(me)
+    local uses = me.resources and me.resources.uses
+    return uses and uses.font_of_magic and uses.font_of_magic.left or 0
+end
+
+local function cha_modifier(me)
+    local cha = me.stats.abilities and me.stats.abilities.cha or 10
+    return math.floor((cha - 10) / 2)
+end
+
+--- Fill in the Metamagic and Sculpt Spells fields of a chosen cast (the rules read them from the
+--- action; the offers do not carry them). One Metamagic option per spell, best first: Careful
+--- (allies in the area), Heightened (a dangerous foe's save), Twinned (a second foe), Quickened
+--- (a levelled spell with a cantrip left for the Action).
+local function decorate_cast(me, pick, actions, world)
+    local data = spell_data(pick)
+    local points = sorcery_points(me)
+    local allies = (pick.affects or pick).allies or {}
+    -- Sculpt Spells: an Evocation wizard keeps allies out of the damage.
+    if feature_on(me, "sculpt_spells") and data.school == "evocation" and #allies > 0
+        and #allies <= 1 + (data.level or 0) then
+        pick.sculpt = allies
+        return pick
+    end
+    if points <= 0 then return pick end
+    if feature_on(me, "careful_spell") and data.save and #allies > 0 and #allies <= math.max(1, cha_modifier(me)) then
+        pick.metamagic, pick.careful_targets = { "careful_spell" }, allies
+        return pick
+    end
+    local target = world.by_id[cast_target(pick)]
+    if feature_on(me, "heightened_spell") and points >= 2 and data.save and target and target.side ~= me.side
+        and target.max >= 30 and target.hp >= target.max * 0.5 then
+        pick.metamagic, pick.heightened_target = { "heightened_spell" }, target.id
+        return pick
+    end
+    if feature_on(me, "twinned_spell") and data.upcast and data.upcast.targets and target and target.side ~= me.side
+        and not pick.point and not pick.toward then
+        for _, other in ipairs(world.list) do
+            if other.side ~= me.side and other.id ~= target.id and standing(other) and distance_ft(me, other) <= (data.range or 0) then
+                pick.metamagic, pick.targets = { "twinned_spell" }, { target.id, other.id }
+                return pick
+            end
+        end
+    end
+    local turn = me.resources and me.resources.turn or {}
+    if feature_on(me, "quickened_spell") and points >= 2 and (pick.level or 0) >= 1 and data.cast == "action"
+        and not turn.leveled_cast and not turn.quickened and (me.resources.bonus_action or 0) > 0 then
+        for _, action in ipairs(actions) do
+            if action.kind == "cast" and (action.level or 0) == 0 and damaging_cast(action, world, me) then
+                pick.metamagic = { "quickened_spell" }
+                return pick
+            end
+        end
+    end
+    return pick
+end
+
+function M.choose(id, actions, world, ctx)
+    local pick = choose_action(id, actions, world, ctx)
+    local me = world.by_id[id]
+    if me and pick and pick.kind == "cast" and not pick.reaction then
+        pick = decorate_cast(me, pick, actions, world)
+    end
+    return pick
 end
 
 return M

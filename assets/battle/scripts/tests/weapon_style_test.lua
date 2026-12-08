@@ -222,6 +222,7 @@ function T.archer_with_arrows_does_not_walk_up_to_melee()
         { col = 6, row = 3 }, { col = 7, row = 3 }, { col = 8, row = 3 }, { col = 9, row = 3 },
         { col = 10, row = 3 }, { col = 11, row = 3 } } }, { kind = "end_turn" } }
     local pick = tactics.choose("a", actions, H.world(me, foe), {})
+    t.ok(pick.kind == "move" or pick.kind == "end_turn", "unexpected action " .. tostring(pick.kind))
     -- It may close to shooting range but never to melee reach (5 ft).
     if pick.kind == "move" then
         t.ok(math.abs(pick.path[#pick.path].col - foe.col) > 1, "walked into melee reach")
