@@ -11,7 +11,7 @@ t.grid({ cols = 30, rows = 10 })
 local function status_actions()
     local features = require("rules.features")
     if not features.get("level0_probe") then
-        features.define("level0_probe", { apply = function() return true end })
+        features.define("level0_probe", { status = true, apply = function() return true end })
     end
     local view = { id = "level0_probe", stats = { features = {} }, conditions = { level0_probe = { instances = { {} } } } }
     return features.apply({}, view, { kind = "feature", feature = "level0_probe" }) == true
@@ -63,9 +63,6 @@ H.test("Eldritch Blast: one beam of 1d10 Force at level 1", function()
 end)
 
 H.test("Eldritch Blast: two beams at level 5, each its own attack roll, at two targets", function()
-    if K.pending(K.custom("eldritch_blast"), "Eldritch Blast beams: rules/spells.lua custom effects (R3)") then
-        return
-    end
     K.start({ spells = { "eldritch_blast" }, foes = { K.foe("a", 6, 1), K.foe("b", 6, 3) } })
     t.eq(select(2, K.cast("eldritch_blast", { targets = { "a", "b", "a" } })), "too_many_targets")
     H.rig({ { 15 }, { 3 }, { 2 } })
@@ -139,7 +136,6 @@ H.test("Shocking Grasp: a melee spell attack for 2d8 Lightning; Touch range", fu
 end)
 
 H.test("Sorcerous Burst: the chosen type; an 8 adds a d8, at most the modifier (+3) of them", function()
-    if K.pending(K.custom("sorcerous_burst"), "Sorcerous Burst: rules/spells.lua custom effects (R3)") then return end
     K.start({ spells = { "sorcerous_burst" }, foes = { K.foe("ogre", 8, 1, "ogre") } })
     H.rig({ { 15 }, { 8, 3 }, { 8 }, { 8 }, { 2 } })
     local ok, events = K.cast("sorcerous_burst", { target = "ogre", damage_type = "cold" })
@@ -179,7 +175,6 @@ H.test("Starry Wisp: 60 ft range; 65 ft is refused", function()
 end)
 
 H.test("True Strike: the dagger with Intelligence (+6), 1d4+3 plus 1d6 Radiant at level 5", function()
-    if K.pending(K.custom("true_strike"), "True Strike: rules/spells.lua custom effects (R3)") then return end
     K.start({ spells = { "true_strike" }, foes = { K.foe("foe", 2, 1) } })
     H.rig({ { 10 }, { 2 }, { 4 } })
     local ok, events = K.cast("true_strike", { weapon = "dagger", target = "foe", damage_type = "radiant" })
@@ -190,7 +185,6 @@ H.test("True Strike: the dagger with Intelligence (+6), 1d4+3 plus 1d6 Radiant a
 end)
 
 H.test("True Strike: needs a weapon the caster carries", function()
-    if K.pending(K.custom("true_strike"), "True Strike: rules/spells.lua custom effects (R3)") then return end
     K.start({ spells = { "true_strike" }, foes = { K.foe("foe", 2, 1) } })
     t.eq(select(2, K.cast("true_strike", { weapon = "longsword", target = "foe" })), "no_weapon")
 end)
@@ -215,7 +209,6 @@ H.test("Vicious Mockery: 60 ft range; 65 ft is refused", function()
 end)
 
 H.test("Vicious Mockery: Disadvantage on the target's next attack roll only", function()
-    if K.pending(K.status_hooks(), "Vicious Mockery: hooks carried by statuses (R2)") then return end
     K.start({ spells = { "vicious_mockery" }, foes = { K.foe("a", 2, 1) } })
     H.rig({ { 2, 3 }, { 5 } })
     t.ok(K.cast("vicious_mockery", { target = "a" }))
@@ -242,7 +235,6 @@ H.test("Spare the Dying: 30 ft at level 5, 15 ft at level 1", function()
 end)
 
 H.test("Produce Flame: a Bonus Action lights the flame; casting it again replaces it", function()
-    if K.pending(K.custom("produce_flame"), "Produce Flame: rules/spells.lua custom effects (R3)") then return end
     K.start({ spells = { "produce_flame" }, foes = { K.foe("foe", 6, 1) } })
     t.ok(K.cast("produce_flame"))
     t.eq(H.view("caster").res.bonus_action, 0)

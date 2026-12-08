@@ -68,7 +68,7 @@ end
 function K.status_hooks()
     local features = require("rules.features")
     if not features.get("kit_probe") then
-        features.define("kit_probe", { attack_roll = function(ctx) ctx.probed = true end })
+        features.define("kit_probe", { status = true, attack_roll = function(ctx) ctx.probed = true end })
     end
     local view = { id = "kit_probe", stats = { features = {} }, conditions = { kit_probe = { instances = { {} } } } }
     local ctx = features.run("attack_roll", nil, { probed = false }, { view })
