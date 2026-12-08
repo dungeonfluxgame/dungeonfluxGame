@@ -142,9 +142,16 @@ H.test("Barkskin: a Bonus Action on a touched ally; the status lasts without Con
     t.eq(H.view("caster").res.slots[2], 2, "a level 2 slot")
 end)
 
-H.test("Barkskin: the Armor Class floor of 17 needs the core's armor-class hook", function()
-    if K.pending(false,
-            "Barkskin AC 17: the core needs an armor-class hook (requests-level2_a_l.md R1)") then return end
+H.test("Barkskin: Armor Class is at least 17 while the status lasts; a higher Armor Class stays", function()
+    K.start({ spells = { "barkskin" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 15,
+            15) } })
+    H.patch("ally", "stats", { ac = 12 })
+    local armor_class = require("rules.attack").armor_class
+    t.eq(armor_class(H.view("ally"), "none"), 12, "before the spell")
+    t.ok(K.cast("barkskin", { target = "ally" }))
+    t.eq(armor_class(H.view("ally"), "none"), 17, "raised to the floor")
+    H.patch("ally", "stats", { ac = 19 })
+    t.eq(armor_class(H.view("ally"), "none"), 19, "a higher Armor Class is kept")
 end)
 
 H.test("Barkskin: no Bonus Action left, nothing is cast", function()
@@ -169,9 +176,7 @@ H.test("Blur: it is only on the caster; a foe is refused", function()
     t.eq(H.view("caster").res.slots[2], 3)
 end)
 
-H.test("Blur: an attack on the blurred caster has Disadvantage, once", function()
-    if K.pending(K.status_hooks(),
-            "Blur: Disadvantage on attacks against the blurred creature (requests-F.md R2)") then return end
+H.test("Blur: an attack on the blurred caster has Disadvantage", function()
     K.start({ spells = { "blur" }, foes = { K.foe("foe", 2, 1) } })
     t.ok(K.cast("blur", { target = "caster" }))
     H.activate("foe")
@@ -380,51 +385,87 @@ H.test("Enlarge/Reduce: the size change (weapons, checks, Speed) needs the core'
             "Enlarge/Reduce size change: the core needs a size model (requests-level2_a_l.md R6)") then return end
 end)
 
-H.test("Find Steed: the steed is a summoned creature the core cannot spawn yet", function()
+H.test("Find Steed: the steed is a summoned Otherworldly Steed; its stat block is not in data/monsters yet", function()
     if K.pending(false,
-            "Find Steed: needs a core creature-spawn hook (requests-level2_a_l.md R7)") then return end
+            "Find Steed: no Otherworldly Steed stat block in data/monsters (requests-level2_a_l.md R7, D2)") then return end
 end)
 
 -- Flame Blade (p. 132): a Bonus Action; a Magic action melee spell attack, 3d6 + modifier Fire.
-H.test("Flame Blade: a Bonus Action conjures the blade; its Magic action hits for 3d6 + 3 Fire", function()
-    if K.pending(false, "Flame Blade: offers and apply for status ids (requests-level2_a_l.md R2)") then return end
+H.test("Flame Blade: a Bonus Action conjures the blade, held by Concentration", function()
     K.start({ spells = { "flame_blade" }, foes = { K.foe("foe", 2, 1) } })
     t.ok(K.cast("flame_blade"))
     t.eq(H.view("caster").res.bonus_action, 0)
-    H.rig({ { 15 }, { 1, 1, 2 } })
-    t.ok(rules.apply("caster", { kind = "feature", feature = "flame_blade", target = "foe" }))
-    t.eq(H.view("foe").health.hp, 11 - 7, "1+1+2 +3")
+    t.ok(H.view("caster").conditions.flame_blade ~= nil, "the blade")
+    t.ok(H.view("caster").conditions.concentrating ~= nil)
+    t.eq(H.view("caster").res.slots[2], 2, "a level 2 slot")
 end)
 
-H.test("Flame Blade: a foe more than 5 ft away is out of the blade's reach", function()
-    if K.pending(false, "Flame Blade: offers and apply for status ids (requests-level2_a_l.md R2)") then return end
-    K.start({ spells = { "flame_blade" }, foes = { K.foe("far", 4, 1) } })
-    t.ok(K.cast("flame_blade"))
-    t.eq(select(2, rules.apply("caster", { kind = "feature", feature = "flame_blade", target = "far" })),
-            "out_of_range")
+H.test("Flame Blade: no Bonus Action left, nothing is conjured", function()
+    K.start({ spells = { "flame_blade" }, foes = { K.foe("foe", 2, 1) } })
+    H.patch("caster", "res", { bonus_action = 0 })
+    t.eq(select(2, K.cast("flame_blade")), "no_bonus_action")
+    t.eq(H.view("caster").res.slots[2], 3)
+end)
+
+H.test("Flame Blade: its Magic action attack (3d6 + 3 Fire, 5 ft) needs offers and apply for status ids", function()
+    if K.pending(false,
+            "Flame Blade Magic action: offers and apply for status ids (requests-level2_a_l.md R2)") then return end
 end)
 
 -- Flaming Sphere (p. 132): a 5-ft sphere within 60 ft; a Dexterity save at the end of a turn.
 H.test("Flaming Sphere: placed on the point within 60 ft, held by Concentration", function()
-    if K.pending(READY("flaming_sphere"),
-            "Flaming Sphere: rules/spells.lua custom effects (requests-F.md R3)") then return end
     K.start({ spells = { "flaming_sphere" } })
     t.ok(K.cast("flaming_sphere", { point = { col = 6, row = 1 } }))
-    t.eq(H.view("caster").conditions.flaming_sphere.instances[1].col, 6)
+    t.eq(H.view("caster").conditions.zone_flaming_sphere.instances[1].origin.col, 6)
     t.ok(H.view("caster").conditions.concentrating ~= nil)
     t.eq(H.view("caster").res.slots[2], 2)
 end)
 
 H.test("Flaming Sphere: a point 65 ft away is refused", function()
-    if K.pending(READY("flaming_sphere"),
-            "Flaming Sphere: rules/spells.lua custom effects (requests-F.md R3)") then return end
     K.start({ spells = { "flaming_sphere" } })
     t.eq(select(2, K.cast("flaming_sphere", { point = { col = 14, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.slots[2], 3)
 end)
 
-H.test("Flaming Sphere: its 2d6 Fire on a failed turn-end save and the bonus-action move need the core", function()
-    if K.pending(false,
-            "Flaming Sphere turn-end and move: need a core hook (requests-level2_a_l.md R5)") then return end
+H.test("Flaming Sphere: a creature ending its turn within 5 ft makes a Dexterity save; a failure takes 2d6", function()
+    K.start({ spells = { "flaming_sphere" }, foes = { K.foe("foe", 7, 1) } })
+    t.ok(K.cast("flaming_sphere", { point = { col = 6, row = 1 } }))
+    H.activate("foe")
+    H.rig({ { 4, 3 }, { 5 } })
+    rules.end_turn("foe")
+    t.eq(H.view("foe").health.hp, 11 - 7, "4 + 3; 5 + 1 fails the save")
+end)
+
+H.test("Flaming Sphere: a Dexterity save that succeeds takes half the 2d6", function()
+    K.start({ spells = { "flaming_sphere" }, foes = { K.foe("foe", 7, 1) } })
+    t.ok(K.cast("flaming_sphere", { point = { col = 6, row = 1 } }))
+    H.activate("foe")
+    H.rig({ { 4, 3 }, { 18 } })
+    rules.end_turn("foe")
+    t.eq(H.view("foe").health.hp, 11 - 3, "7 halved to 3 on 18 + 1")
+end)
+
+H.test("Flaming Sphere: a creature 10 ft from its edge is not reached at its turn end", function()
+    K.start({ spells = { "flaming_sphere" }, foes = { K.foe("far", 9, 1) } })
+    t.ok(K.cast("flaming_sphere", { point = { col = 6, row = 1 } }))
+    H.activate("far")
+    H.rig({})
+    rules.end_turn("far")
+    t.eq(H.view("far").health.hp, 11, "no save rolled, no damage")
+end)
+
+H.test("Flaming Sphere: the Bonus Action moves it up to 30 ft; a move of 40 ft is refused first", function()
+    K.start({ spells = { "flaming_sphere" } })
+    t.ok(K.cast("flaming_sphere", { point = { col = 6, row = 1 } }))
+    t.eq(select(2, K.cast("flaming_sphere", { move = true, point = { col = 14, row = 1 } })), "too_far")
+    t.eq(H.view("caster").res.bonus_action, 1, "nothing spent")
+    t.ok(K.cast("flaming_sphere", { move = true, point = { col = 8, row = 1 } }))
+    t.eq(H.view("caster").conditions.zone_flaming_sphere.instances[1].origin.col, 8)
+    t.eq(H.view("caster").res.bonus_action, 0)
+end)
+
+H.test("Flaming Sphere: stopping at a creature it rams, and that creature's save, need a move hook", function()
+    if K.pending(false, "Flaming Sphere ram: the move stops at a creature (requests-level2_a_l.md R5)") then return end
 end)
 
 -- Heat Metal (p. 139): 2d8 Fire at once; a failed Constitution save leaves Disadvantage.

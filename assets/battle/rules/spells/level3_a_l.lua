@@ -24,7 +24,8 @@ features.define("beacon_of_hope", {
     end,
 })
 
--- Haste (p. 139): Speed doubled, Advantage on Dexterity saves (AC +2 and the extra action: requested).
+-- Haste (p. 139): Speed doubled (the Speed hook for statuses is requested), +2 AC, Advantage on
+-- Dexterity saves. The extra action is requested.
 features.define("hasted", {
     name = "Haste", page = 139,
     save_roll = function(ctx, owner)
@@ -32,13 +33,42 @@ features.define("hasted", {
             ctx.advantage[#ctx.advantage + 1] = "hasted"
         end
     end,
+    -- +2 AC: a hit on the hasted creature must reach its AC plus 2 (a Critical Hit still hits).
+    attack_hit = function(ctx, owner)
+        if ctx.target ~= owner or not ctx.hit or ctx.critical then return end
+        if ctx.total < ctx.ac + 2 then ctx.hit = false end
+    end,
     speed = function(_, speed_ctx)
         speed_ctx.speed = speed_ctx.speed * 2
     end,
 })
 
--- Gaseous Form (p. 134): Advantage on Strength, Dexterity and Constitution saves (resistance and
--- the movement and action limits: requested).
+-- Fear (p. 130): at the end of each of its turns a Frightened creature without line of sight to the
+-- caster repeats its Wisdom save; a success ends the Fear (requests-level3_a_l.md 8).
+features.define("frightened", {
+    name = "Fear", page = 130,
+    turn_end = function(bearer, entry, rules_ctx)
+        if bearer.conditions.dead then return end
+        local spells = require("rules.spells")
+        for _, instance in ipairs({ table.unpack(entry.instances) }) do
+            if instance.spell == "fear" then
+                local caster = state.get(rules_ctx, instance.source)
+                if not grid.line_of_sight(bearer, caster) then
+                    local dc = spells.dc_of(rules_ctx, caster, "fear")
+                    local result = saves.roll(rules_ctx, bearer, "wis", dc, { reason = "fear",
+                        source = caster.id, spell = "fear" })
+                    if result.success then
+                        conditions.remove(rules_ctx, bearer, "frightened", "fear_ended",
+                            function(i) return i.spell == "fear" end)
+                    end
+                end
+            end
+        end
+    end,
+})
+
+-- Gaseous Form (p. 134): Advantage on Strength, Dexterity and Constitution saves; Resistance to
+-- Bludgeoning, Piercing and Slashing. The movement and action limits and Fly Speed 10 ft are requested.
 features.define("gaseous_form", {
     name = "Gaseous Form", page = 134,
     save_roll = function(ctx, owner)
@@ -50,7 +80,8 @@ features.define("gaseous_form", {
 
 -- Bestow Curse (p. 112): the curse the caster chose, from the status instance. The ability curse
 -- gives Disadvantage on that ability's checks and saves; the attacks curse, on attack rolls
--- against the caster.
+-- against the caster; the necrotic curse, an extra 1d8 Necrotic on the caster's hits; the Dodge
+-- curse, the Dodge action at the start of each of the creature's turns.
 features.define("cursed", {
     name = "Bestow Curse", page = 112,
     save_roll = function(ctx, owner, entry)
@@ -65,6 +96,17 @@ features.define("cursed", {
             and ctx.target.id == instance.source then
             ctx.disadvantage[#ctx.disadvantage + 1] = "bestow_curse"
         end
+    end,
+    attack_hit = function(ctx, owner, entry)
+        local instance = entry.instances[1]
+        if instance.curse ~= "necrotic" or ctx.target ~= owner or ctx.attacker.id ~= instance.source or not ctx.hit then
+            return
+        end
+        ctx.extra_damage[#ctx.extra_damage + 1] = { dice = { 1, 8 }, bonus = 0, type = "necrotic" }
+    end,
+    turn_start = function(bearer, entry, rules_ctx)
+        if bearer.conditions.dead or entry.instances[1].curse ~= "dodge_each_turn" then return end
+        require("rules.actions").dodge(rules_ctx, bearer)
     end,
 })
 
@@ -104,6 +146,18 @@ M.blink = {
     resolve = function(ctx, caster, spell)
         conditions.add(ctx, caster, "blinking", { source = caster.id, spell = spell.id,
             ends = { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spell.duration_rounds } })
+    end,
+}
+
+-- Gaseous Form (p. 134): a willing creature touched, Concentration; Resistance to Bludgeoning,
+-- Piercing and Slashing (the status `resistance` list, read by the core as halving).
+M.gaseous_form = {
+    target = "creatures",
+    resolve = function(ctx, caster, spell, _, plan)
+        for _, target in ipairs(plan.targets) do
+            conditions.add(ctx, target, "gaseous_form", { source = caster.id, spell = spell.id,
+                concentration = caster.id, resistance = { "bludgeoning", "piercing", "slashing" } })
+        end
     end,
 }
 

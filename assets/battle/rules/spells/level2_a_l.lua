@@ -272,8 +272,10 @@ M.flame_blade = {
     end,
 }
 
--- Flaming Sphere (p. 132): a 5-ft sphere placed within 60 ft. Its turn-end saves and the
--- bonus-action move wait on the core (requests-level2_a_l.md).
+-- Flaming Sphere (p. 132): a 5-ft-radius sphere placed within 60 ft, kept as a zone on the caster.
+-- A creature ending its turn within 5 ft of the sphere saves (Dexterity, half on a success); its
+-- Bonus Action moves it up to 30 ft. The zone covers the squares within 10 ft of the centre, which is
+-- the 5 ft from the sphere's surface. Stopping at (and striking) a creature is not modelled yet.
 M.flaming_sphere = {
     target = "point",
     plan = function(ctx, caster, spell, _, action)
@@ -287,10 +289,25 @@ M.flaming_sphere = {
     end,
     resolve = function(ctx, caster, spell, slot, plan)
         local spells = require("rules.spells")
-        conditions.add(ctx, caster, "flaming_sphere", { source = caster.id, spell = spell.id, col = plan.point.col,
-            row = plan.point.row, dc = spells.casting_of(caster, spell.id).dc, parts = spells.damage_parts(caster,
-                    spell, slot),
-            concentration = caster.id })
+        -- zones.create reads the area and the duration from the spell it is given: the sphere's
+        -- reach for its turn-end check (10 ft from the centre), with the data's concentration and duration.
+        local reach = { id = spell.id, concentration = spell.concentration, duration_rounds = spell.duration_rounds,
+            area = { shape = "sphere", size = 10, origin = "point" } }
+        plan.area = area.template(ctx, { shape = "sphere", size = 10, origin = plan.point })
+        require("rules.zones").create(ctx, caster, reach, slot, plan, {
+            triggers = { turn_end = true }, parts = spells.damage_parts(caster, spell, slot), save = spell.save,
+            move = { cost = "bonus_action", ft = 30 } })
+    end,
+}
+
+-- Barkskin (p. 112): the touched creature's Armor Class is at least 17 while the spell lasts.
+M.barkskin = {
+    target = "creatures",
+    resolve = function(ctx, caster, spell, _, plan)
+        for _, target in ipairs(plan.targets) do
+            conditions.add(ctx, target, "barkskin", { source = caster.id, spell = spell.id, ac_floor = spell.ac_floor,
+                ends = require("rules.spells").duration_ends(caster, spell.duration_rounds) })
+        end
     end,
 }
 

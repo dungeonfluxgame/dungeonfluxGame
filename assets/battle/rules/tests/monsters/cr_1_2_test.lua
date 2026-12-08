@@ -336,48 +336,189 @@ H.test("Gray Ooze: Corrosive Form does not follow a ranged hit", function()
     t.eq(H.view("hero").health.hp, before)
 end)
 
+---------------------------------------------------------------- spellcasting, breaths, charges and riders
+
+local features = require("rules.features")
+local spells = require("rules.spells")
+
+-- The free casts of `spell` that `id` is offered now.
+local function free_casts(id, spell)
+    local out = {}
+    for _, option in ipairs(spells.options(H.ctx(), H.view(id))) do
+        if option.kind == "cast" and option.spell == spell and option.free then out[#out + 1] = option end
+    end
+    return out
+end
+
+-- The offer of stat-block action `action` that reaches a foe (the first aim that catches the hero).
+local function action_offer(id, action)
+    for _, option in ipairs(require("rules.actions").legal(H.ctx(), H.view(id))) do
+        if option.kind == "monster_action" and option.action == action and option.foes and #option.foes > 0 then
+            return option
+        end
+    end
+end
+
+-- Recharge 6: refused until a 6 is rolled at the start of the monster's turn.
+local function recharge_six(id, option)
+    t.eq(select(2, rules.apply(id, option)), "recharging")
+    H.rig({ { 5 } })
+    H.activate(id)
+    t.eq(features.left(H.view(id), option.action), 0, "a 5 does not recharge it")
+    H.rig({ { 6 } })
+    H.activate(id)
+    t.eq(features.left(H.view(id), option.action), 1, "a 6 recharges it")
+end
+
+-- A charge: the Large monster starts at `from` and closes on the hero at (7, 5).
+local function charge_fight(kind, from, to)
+    H.start({ heroes = { { id = "hero", col = 7, row = 5 } },
+        monsters = { { id = "m", kind = kind, col = from, row = 5 } } })
+    H.patch("hero", "health", { hp = 500, max = 500 })
+    local view = H.view("hero")
+    view.stats.ac = 5
+    state.put(view, "stats")
+    H.activate("m")
+    H.place("m", to, 5)
+end
+
+H.test("Dust Mephit: Sleep (1/Day) is a free cast at DC 10, and its one use is spent", function()
+    MK.fight("dust_mephit")
+    t.eq(H.view("m").stats.spellcasting.dc, 10)
+    t.eq(#free_casts("m", "sleep"), 1)
+    t.ok(rules.apply("m", { kind = "cast", spell = "sleep", free = true, point = { col = 4, row = 5 } }))
+    t.eq(features.left(H.view("m"), "spell_sleep"), 0)
+    t.eq(#free_casts("m", "sleep"), 0)
+end)
+
+H.test("Ice Mephit: Fog Cloud (1/Day) is a free cast at DC 11 with no components, and its use is spent", function()
+    MK.fight("ice_mephit")
+    t.eq(H.view("m").stats.spellcasting.dc, 11)
+    t.eq(#free_casts("m", "fog_cloud"), 1)
+    t.ok(rules.apply("m", { kind = "cast", spell = "fog_cloud", free = true, point = { col = 4, row = 5 } }))
+    t.eq(features.left(H.view("m"), "spell_fog_cloud"), 0)
+    t.eq(#free_casts("m", "fog_cloud"), 0)
+end)
+
+H.test("Dust Mephit: Blinding Breath (Recharge 6), a failed Dex save (DC 10) Blinds the hero", function()
+    MK.fight("dust_mephit")
+    H.rig({ { 2 } })                               -- Dex save: 2 + 1 = 3 < 10
+    local breath = action_offer("m", "blinding_breath")
+    t.ok(rules.apply("m", breath))
+    t.ok(H.view("hero").conditions.blinded ~= nil)
+    recharge_six("m", breath)
+end)
+
+H.test("Ice Mephit: Frost Breath (Recharge 6), a failed Con save (DC 10) takes 3d4 Cold", function()
+    MK.fight("ice_mephit")
+    H.rig({ { 4, 4, 4 }, { 2 } })                  -- 3d4 first, then Con: 2 + 4 = 6 < 10
+    local breath = action_offer("m", "frost_breath")
+    local ok, events = rules.apply("m", breath)
+    t.ok(ok)
+    t.eq(H.named(events, "damage")[1].total, 12)
+    t.eq(H.view("hero").health.hp, 500 - 12)
+    recharge_six("m", breath)
+end)
+
+H.test("Magma Mephit: Fire Breath (Recharge 6), a failed Dex save (DC 11) takes 2d6 Fire", function()
+    MK.fight("magma_mephit")
+    H.rig({ { 3, 4 }, { 2 } })                     -- 2d6 first, then Dex: 2 + 1 = 3 < 11
+    local breath = action_offer("m", "fire_breath")
+    local ok, events = rules.apply("m", breath)
+    t.ok(ok)
+    t.eq(H.named(events, "damage")[1].total, 7)
+    t.eq(H.view("hero").health.hp, 500 - 7)
+    recharge_six("m", breath)
+end)
+
+H.test("Cockatrice: Petrifying Bite, a failed Con save (DC 11) Restrains the hero, not Petrifies", function()
+    MK.fight("cockatrice", { hero_ac = 5 })
+    H.rig({ { 15 }, { 2 }, { 5 } })                -- hit; 1d4+1; Con: 5 + 4 = 9 < 11
+    t.ok(rules.apply("m", { kind = "attack", attack = "petrifying_bite", target = "hero" }))
+    t.ok(H.view("hero").conditions.restrained ~= nil)
+    t.ok(H.view("hero").conditions.petrified == nil)
+end)
+
+H.test("Cockatrice: Petrifying Bite, a successful Con save (DC 11) applies no condition", function()
+    MK.fight("cockatrice", { hero_ac = 5 })
+    H.rig({ { 15 }, { 2 }, { 10 } })               -- hit; 1d4+1; Con: 10 + 4 = 14 >= 11
+    t.ok(rules.apply("m", { kind = "attack", attack = "petrifying_bite", target = "hero" }))
+    t.ok(H.view("hero").conditions.restrained == nil)
+end)
+
+H.test("Crocodile: the grapple's escape DC is 12", function()
+    MK.fight("crocodile", { hero_ac = 5 })
+    H.rig({ { 15 }, { 5 } })                       -- hits; 1d8 + 2
+    t.ok(rules.apply("m", { kind = "attack", attack = "bite", target = "hero" }))
+    t.eq(H.view("hero").conditions.grappled.instances[1].dc, 12)
+end)
+
+H.test("Giant Goat: Ram on a charge (20 ft straight) adds 2d4 Bludgeoning and Prones the hero", function()
+    charge_fight("giant_goat", 1, 5)
+    H.rig({ { 15 }, { 4 }, { 3, 3 } })             -- hit; 1d6+3 = 7; 2d4 = 6
+    t.ok(rules.apply("m", { kind = "attack", attack = "ram", target = "hero" }))
+    t.eq(H.view("hero").health.hp, 500 - 13)
+    t.ok(H.view("hero").conditions.prone ~= nil)
+end)
+
+H.test("Giant Goat: no charge without 20 ft of straight movement, so no extra damage and no Prone", function()
+    charge_fight("giant_goat", 3, 5)               -- closes 10 ft only
+    H.rig({ { 15 }, { 4 } })
+    t.ok(rules.apply("m", { kind = "attack", attack = "ram", target = "hero" }))
+    t.eq(H.view("hero").health.hp, 500 - 7)
+    t.ok(H.view("hero").conditions.prone == nil)
+end)
+
+H.test("Giant Seahorse: Ram on a charge deals 2d8+2 Bludgeoning instead of 2d6+2", function()
+    charge_fight("giant_seahorse", 1, 5)
+    H.rig({ { 15 }, { 5, 6 } })                    -- hit; 2d8 = 11, +2 = 13
+    t.ok(rules.apply("m", { kind = "attack", attack = "ram", target = "hero" }))
+    t.eq(H.view("hero").health.hp, 500 - 13)
+end)
+
+H.test("Warhorse: Hooves on a charge add 2d4 Bludgeoning and Prone the hero", function()
+    charge_fight("warhorse", 1, 5)
+    H.rig({ { 15 }, { 3, 3 }, { 2, 2 } })          -- hit; 2d4+4 = 10; 2d4 = 4
+    t.ok(rules.apply("m", { kind = "attack", attack = "hooves", target = "hero" }))
+    t.eq(H.view("hero").health.hp, 500 - 14)
+    t.ok(H.view("hero").conditions.prone ~= nil)
+end)
+
+H.test("Warhorse Skeleton: Hooves on a charge Prone a Large or smaller hero", function()
+    charge_fight("warhorse_skeleton", 1, 5)
+    H.rig({ { 15 }, { 4 } })                       -- hit; 1d6+4 = 8
+    t.ok(rules.apply("m", { kind = "attack", attack = "hooves", target = "hero" }))
+    t.ok(H.view("hero").conditions.prone ~= nil)
+end)
+
 ---------------------------------------------------------------- actions, traits and riders the core lacks (PENDING)
 
-pending("Cockatrice: Petrifying Bite: a failed CON save (DC 11) Restrains; it repeats at the end of the "
-    .. "target's next turn; a second failure Petrifies for 24 hours")
-pending("Cockatrice: Petrifying Bite: a successful save applies no condition")
-pending("Darkmantle: Crush covers a Medium or smaller target with Advantage on the attack (Blinded, "
-    .. "suffocating); no cover without Advantage")
-pending("Darkmantle: Darkness Aura (1/Day) is a 15-ft Emanation of magical darkness while Concentration "
-    .. "holds; a second use in the day is refused")
-pending("Gnoll Warrior: Rampage (1/Day): after damage to a Bloodied creature, half Speed and one Rend; "
-    .. "refused against a creature above half its HP")
-pending("Gray Ooze: Corrosive Form destroys nonmagical ammunition that hits it")
-pending("Gray Ooze: Corrosive Form: each weapon that hits it takes a cumulative -1 penalty, destroyed at -5")
-pending("Gray Ooze: Pseudopod hit gives the target's armor a -1 AC penalty, destroyed at AC 10")
-pending("Gray Ooze: Amorphous lets it pass a 1-inch gap (movement in a fight; no limit in the core yet)")
-pending("Magmin: Ignited Illumination (Bonus Action) lights or extinguishes its flames (light only; no fight effect)")
-pending("Dust Mephit: Blinding Breath (Recharge 6): a failed Dex save (DC 10) in a 15-ft Cone Blinds "
-    .. "until the end of its next turn; refused until a 6 is rolled")
-pending("Dust Mephit: Sleep (1/Day) casts Sleep at spell save DC 10")
-pending("Ice Mephit: Frost Breath (Recharge 6): Con save DC 10, 15-ft Cone, 3d4 Cold, half on a success; "
-    .. "refused until a 6 is rolled")
-pending("Ice Mephit: Fog Cloud (1/Day) casts Fog Cloud without components")
-pending("Magma Mephit: Fire Breath (Recharge 6): Dex save DC 11, 15-ft Cone, 2d6 Fire, half on a success; "
-    .. "refused until a 6 is rolled")
-pending("Rust Monster: Antennae (Dex save DC 11) gives a worn or carried metal object a -1 penalty (armor "
-    .. "AC, weapon attacks), destroyed at AC 10 or -5")
-pending("Rust Monster: Destroy Metal destroys a 1-ft Cube of a nonmagical metal object within 5 ft")
-pending("Rust Monster: Reflexive Antennae (Reaction) when an attack roll hits it")
-pending("Rust Monster: Multiattack is one Bite and two Antennae (the core allows three of any listed attack)")
-pending("Sahuagin Warrior: Aquatic Charge (Bonus Action) swims up to its Swim Speed straight at a visible enemy")
-pending("Satyr: Hooves push a Medium or smaller target up to 10 ft away on a hit")
-pending("Shadow: Draining Swipe lowers the target's Strength by 1d4 (dies at 0); a slain Humanoid rises "
-    .. "as a Shadow 1d4 hours later")
-pending("Shadow: Shadow Stealth (Bonus Action Hide) only in Dim Light or Darkness")
-pending("Warhorse Skeleton: Hooves on a charge (20 ft straight toward) knock a Large or smaller target Prone")
+pending("Cockatrice: a Restrained target repeats the Con save at the end of its next turn; a second "
+    .. "failure Petrifies it for 24 hours (the repeat runs at turn end, not tested here)")
+pending("Darkmantle: Crush covers a Medium or smaller target (Blinded, suffocating): no attach rider in the core yet")
+pending("Darkmantle: Darkness Aura (1/Day) is a 15-ft Emanation of magical darkness: no save, so monster "
+    .. "actions do not run it")
+pending("Gnoll Warrior: Rampage (1/Day): bonus_actions are data only (no offer in the core)")
+pending("Gray Ooze: Corrosive Form destroys nonmagical ammunition that hits it: no ammunition hook")
+pending("Gray Ooze: Corrosive Form: each weapon that hits it takes a cumulative -1 penalty: no weapon penalty state")
+pending("Gray Ooze: Pseudopod hit gives the target's armor a -1 AC penalty: armor_penalty rider not modelled")
+pending("Gray Ooze: Amorphous lets it pass a 1-inch gap: no movement limit in the core yet")
+pending("Magmin: Ignited Illumination (Bonus Action) lights or extinguishes its flames: light only, no fight effect")
+pending("Rust Monster: Antennae (Dex save DC 11) gives a worn or carried metal object a -1 penalty: item_penalty "
+    .. "rider not modelled")
+pending("Rust Monster: Destroy Metal destroys a 1-ft Cube of a nonmagical metal object: not offered by the core")
+pending("Rust Monster: Reflexive Antennae (Reaction) when an attack roll hits it: reactions are not copied to Stats")
+pending("Rust Monster: Multiattack is one Bite and two Antennae: the core counts attacks, not one of each")
+pending("Sahuagin Warrior: Aquatic Charge (Bonus Action) swims straight at a visible enemy: bonus_actions are data only")
+pending("Satyr: Hooves push a Medium or smaller target up to 10 ft away on a hit: no push rider in the core")
+pending("Shadow: Draining Swipe lowers the target's Strength by 1d4 (dies at 0): reduce_score rider not modelled")
+pending("Shadow: Shadow Stealth (Bonus Action Hide) only in Dim Light or Darkness: bonus_actions are data only")
 pending("Troll Limb: Troll Spawn (a limb not destroyed within 24 hours may become a Troll) happens outside a fight")
-pending("Worg: Bite gives the next attack against the target Advantage until the start of the worg's next turn")
-pending("Ape: Rock (Recharge 6): ranged 25/50 ft, 2d6+3 Bludgeoning; refused until a 6 is rolled")
-pending("Crocodile: the grapple escape DC is 12 (Athletics or Acrobatics check); Restrained ends with the grapple")
-pending("Giant Goat: Ram on a charge (20 ft straight) adds 2d4 Bludgeoning and Prones a Large or smaller target")
-pending("Giant Seahorse: Ram on a charge deals 2d8+2 Bludgeoning instead of 2d6+2")
-pending("Giant Seahorse: Bubble Dash (Bonus Action) swims half its Swim Speed underwater without Opportunity Attacks")
-pending("Swarm of Insects: a Bloodied swarm's Bites deal 1d4+1 Poison instead of 2d4+1")
-pending("Swarm of Insects: the swarm can't regain Hit Points or gain Temporary Hit Points")
-pending("Warhorse: Hooves on a charge add 2d4 Bludgeoning and Prone a Large or smaller target")
+pending("Worg: Bite gives the next attack against the target Advantage until the start of the worg's next turn: "
+    .. "grant_advantage rider not modelled")
+pending("Ape: Rock (Recharge 6): ranged 25/50 ft, 2d6+3 Bludgeoning: an attack-roll action is not offered (monster "
+    .. "actions run save actions only)")
+pending("Crocodile: a Restrained rider ends with the grapple: no grapple-linked end in the core")
+pending("Giant Seahorse: Bubble Dash (Bonus Action) swims half its Swim Speed underwater: bonus_actions are data only")
+pending("Swarm of Insects: a Bloodied swarm's Bites deal 1d4+1 Poison instead of 2d4+1: no Bloodied damage variant")
+pending("Swarm of Insects: the swarm can't regain Hit Points or gain Temporary Hit Points: no heal block in the core")

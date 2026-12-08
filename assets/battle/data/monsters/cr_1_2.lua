@@ -129,11 +129,11 @@ return {
         attacks = {
             { id = "claw", name = "Claw", melee = true, to_hit = 4, reach = 5, damage = { part(1, 4, 2, "slashing") } },
         },
+        spellcasting = { ability = "cha", per_day = { { uses = 1, spells = { "sleep" } } } },
         actions = {
             { id = "blinding_breath", name = "Blinding Breath", recharge = "recharge_6",
                 save = { ability = "dex", dc = 10 }, area = { shape = "cone", size = 15, origin = "self" },
                 riders = { { kind = "condition", condition = "blinded", ends = "end_of_source_next_turn" } } },
-            { id = "sleep", name = "Sleep", per_day = 1, spell = "sleep", spell_save_dc = 10 },
         },
     },
     ice_mephit = {
@@ -153,8 +153,8 @@ return {
             { id = "claw", name = "Claw", melee = true, to_hit = 3, reach = 5,
                 damage = { part(1, 4, 1, "slashing"), part(1, 4, 0, "cold") } },
         },
+        spellcasting = { ability = "cha", per_day = { { uses = 1, spells = { "fog_cloud" } } } },
         actions = {
-            { id = "fog_cloud", name = "Fog Cloud", per_day = 1, spell = "fog_cloud" },
             { id = "frost_breath", name = "Frost Breath", recharge = "recharge_6",
                 save = { ability = "con", dc = 10 }, area = { shape = "cone", size = 15, origin = "self" },
                 damage = { part(3, 4, 0, "cold") }, half = true },

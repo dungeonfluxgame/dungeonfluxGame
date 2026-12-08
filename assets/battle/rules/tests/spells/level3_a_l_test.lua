@@ -120,6 +120,40 @@ H.test("Fear: ending Concentration ends the Frightened condition", function()
     t.eq(H.view("a").conditions.frightened, nil)
 end)
 
+-- The end-of-turn repeat save runs only without line of sight to the caster (requests-level3_a_l.md 8).
+H.test("Fear: with line of sight the foe makes no repeat save at the end of its turn", function()
+    K.start({ spells = { "fear" }, foes = { K.foe("a", 4, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("fear", { toward = { col = 7, row = 1 } }))
+    H.rig({ { 20 } })
+    H.activate("a")
+    require("rules").end_turn("a")
+    t.ok(H.view("a").conditions.frightened, "it stays Frightened")
+    t.eq(H.left(), 1, "no die was rolled")
+end)
+
+H.test("Fear: without line of sight the foe repeats its save at the end of its turn; a success ends it", function()
+    K.start({ spells = { "fear" }, foes = { K.foe("a", 4, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("fear", { toward = { col = 7, row = 1 } }))
+    H.grid({ line_of_sight = function() return false end })
+    H.rig({ { 20 } })
+    H.activate("a")
+    require("rules").end_turn("a")
+    t.eq(H.view("a").conditions.frightened, nil, "the repeat save succeeded")
+end)
+
+H.test("Fear: without line of sight a failed repeat save keeps the foe Frightened", function()
+    K.start({ spells = { "fear" }, foes = { K.foe("a", 4, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("fear", { toward = { col = 7, row = 1 } }))
+    H.grid({ line_of_sight = function() return false end })
+    H.rig({ { 1 } })
+    H.activate("a")
+    require("rules").end_turn("a")
+    t.ok(H.view("a").conditions.frightened, "1 fails the repeat save")
+end)
+
 -- Hypnotic Pattern (p. 141): 120 ft; 30-ft Cube; WIS save, Charmed and Incapacitated; Concentration.
 H.test("Hypnotic Pattern: a point 125 ft away is out of range; nothing is spent", function()
     K.start({ spells = { "hypnotic_pattern" }, foes = { K.foe("far", 26, 1) } })
@@ -156,7 +190,7 @@ H.test("Haste: the ally has the Haste status on Concentration", function()
     t.ok(H.view("caster").conditions.concentrating, "Concentration on Haste")
     -- The Speed hook runs for Stats features only, not for a status (requests-level3_a_l.md 3).
     local speed = require("rules.features").speed(H.view("ally"), 30)
-    if K.pending(speed == 60, "Haste: doubled Speed for the status (speed hook; AC +2 and the extra action too)") then return end
+    if K.pending(speed == 60, "Haste: doubled Speed for the status (speed hook for statuses) and the extra action (requests 3)") then return end
     t.eq(speed, 60)
 end)
 
@@ -167,6 +201,21 @@ H.test("Haste: the ally has Advantage on Dexterity saves while hasted", function
     local result = require("rules.saves").roll(H.ctx(), H.view("ally"), "dex", 10)
     t.eq(result.kept, 18, "Advantage: the higher d20")
     t.ok(result.advantage[1] == "hasted", "the status gives it")
+end)
+
+H.test("Haste: +2 AC: a hit must reach AC + 2; a Critical Hit still hits", function()
+    K.start({ spells = { "haste" }, allies = { { id = "ally", col = 3, row = 1 } }, foes = { K.foe("foe", 2, 1) } })
+    t.ok(K.cast("haste", { target = "ally" }))
+    local features = require("rules.features")
+    local foe, ally = H.view("foe"), H.view("ally")
+    local function attack_hit(total, critical)
+        return features.run("attack_hit", H.ctx(), { attacker = foe, target = ally, total = total,
+            ac = 14, natural = 12, hit = true, critical = critical, extra_damage = {}, after_damage = {} },
+            { foe, ally }).hit
+    end
+    t.eq(attack_hit(15, false), false, "15 reaches AC 14 but not AC 16")
+    t.eq(attack_hit(16, false), true, "16 reaches AC 16")
+    t.eq(attack_hit(10, true), true, "a Critical Hit still hits")
 end)
 
 H.test("Haste: a foe is refused; an ally 35 ft away is out of range", function()
@@ -237,9 +286,20 @@ H.test("Gaseous Form: the form has Advantage on Dexterity saves", function()
     H.rig({ { 5, 18 } })
     local result = require("rules.saves").roll(H.ctx(), H.view("ally"), "dex", 10)
     t.eq(result.kept, 18, "Advantage: the higher d20")
-    -- The Resistance needs `resistance` on the status instance, which the data buff path does not set
-    -- (requests-level3_a_l.md 5); the form's limits and the Fly Speed 10 ft need the speed hook too.
-    if K.pending(false, "Gaseous Form: Resistance to B/P/S on the instance (buff path), limits and Fly Speed 10 ft") then return end
+    if K.pending(false, "Gaseous Form: the limits (no attacks or spells) and Fly Speed 10 ft (movement and speed hooks: requests 5)") then return end
+end)
+
+H.test("Gaseous Form: Resistance to Bludgeoning, Piercing and Slashing halves that damage; Fire is not", function()
+    K.start({ spells = { "gaseous_form" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 8, 1) } })
+    t.ok(K.cast("gaseous_form", { target = "ally" }))
+    H.patch("ally", "health", { hp = 20 })
+    local spells = require("rules.spells")
+    H.rig({ { 8 } })
+    spells.deal(H.ctx(), H.view("caster"), H.view("ally"), "gaseous_form", { { dice = { 1, 8 }, type = "slashing" } }, {})
+    t.eq(H.view("ally").health.hp, 20 - 4, "8 Slashing halved to 4")
+    H.rig({ { 8 } })
+    spells.deal(H.ctx(), H.view("caster"), H.view("ally"), "gaseous_form", { { dice = { 1, 8 }, type = "fire" } }, {})
+    t.eq(H.view("ally").health.hp, 20 - 4 - 8, "8 Fire is not resisted")
 end)
 
 H.test("Gaseous Form at 4th level: a second willing creature is gaseous too", function()
@@ -255,6 +315,7 @@ H.test("Blink: the caster is Blinking for 10 rounds, not Concentration", functio
     t.ok(K.cast("blink"))
     t.ok(H.view("caster").conditions.blinking)
     t.eq(H.view("caster").conditions.concentrating, nil)
+    if K.pending(false, "Blink: the 4-6 roll at the end of the caster's turn sends it to the Ethereal Plane (no plane state in the core: requests 11)") then return end
 end)
 
 H.test("Blink: a second cast the same turn is refused; the action is spent", function()
@@ -281,6 +342,27 @@ end)
 H.test("Bestow Curse: touch range; a foe 10 ft away is out of reach", function()
     K.start({ spells = { "bestow_curse" }, foes = { K.foe("foe", 3, 1) } })
     t.eq(select(2, K.cast("bestow_curse", { target = "foe", curse = "necrotic" })), "out_of_range")
+end)
+
+H.test("Bestow Curse: the necrotic curse adds 1d8 Necrotic to each hit the caster makes on the foe", function()
+    K.start({ spells = { "bestow_curse" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("bestow_curse", { target = "foe", curse = "necrotic" }))
+    K.next_turn()
+    H.rig({ { 15 }, { 2 }, { 5 } })
+    local ok, events = require("rules").apply("caster", { kind = "attack", weapon = "dagger", target = "foe" })
+    t.ok(ok, tostring(events))
+    local parts = H.named(events, "damage")[1].parts
+    t.eq({ parts[#parts].type, parts[#parts].total }, { "necrotic", 5 }, "the extra 1d8 Necrotic")
+end)
+
+H.test("Bestow Curse: the Dodge curse makes the foe take the Dodge action at the start of its turn", function()
+    K.start({ spells = { "bestow_curse" }, foes = { K.foe("foe", 2, 1) } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("bestow_curse", { target = "foe", curse = "dodge_each_turn" }))
+    require("rules").end_turn("caster")
+    t.ok(H.view("foe").conditions.dodging, "the foe dodges")
+    t.eq(H.view("foe").res.action, 0, "the Dodge used its action")
 end)
 
 -- Conjure Animals (p. 117): 60 ft; Concentration; a pack that hits 3d10 Slashing (requested hooks).
