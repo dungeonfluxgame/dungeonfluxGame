@@ -1,9 +1,15 @@
 -- Level 4 effect code that data alone cannot express (data: data/spells/level4.lua). Statuses are
 -- features keyed by the status name (requests-F.md R2); spell defs follow rules/spells/all.lua.
--- Waiting on the core (requests in artifacts/tmp/battle-splat/requests-level4.md): Conjure Minor
--- Elementals and Conjure Woodland Beings' enter/turn-end saves, Aura of Life, Confusion, Compulsion's
--- movement, Freedom of Movement, Resilient Sphere, Phantasmal Killer's repeat damage, Polymorph's
--- beast form, Control Water, Wall of Fire, Giant Insect and Faithful Hound.
+-- Waiting on the core (requests in artifacts/tmp/battle-splat/requests-level4.md): Death Ward,
+-- Stoneskin, Fire Shield, Phantasmal Killer, Vitriolic Sphere and Aura of Life (statuses carry hooks),
+-- Control Water, Faithful Hound and Giant Insect (summoned creatures with stat blocks).
+
+local features = require("rules.features")
+local state = require("rules.state")
+local conditions = require("rules.conditions")
+local dice = require("rules.dice")
+local damage = require("rules.damage")
+local util = require("rules.util")
 
 local features = require("rules.features")
 local state = require("rules.state")
@@ -12,10 +18,6 @@ local dice = require("rules.dice")
 local damage = require("rules.damage")
 local saves = require("rules.saves")
 local util = require("rules.util")
-
-local function duration_ends(caster, rounds)
-    return { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + rounds }
-end
 
 -- Death Ward (p. 122): the first drop to 0 Hit Points instead drops the target to 1, and the ward ends.
 features.define("death_ward", {
@@ -94,30 +96,84 @@ features.define("vitriolic_sphere", {
 
 local M = {}
 
--- Guardian of Faith (p. 137): a spectral guardian at a point within 30 ft, 10 ft reach, with 60
--- total damage before it vanishes. Its Dexterity saves (20 Radiant) wait on the core's movement hook.
-M.guardian_of_faith = {
-    target = "point",
-    resolve = function(ctx, caster, spell, _, plan)
-        local dc = require("rules.spells").casting_of(caster, spell.id).dc
-        conditions.add(ctx, caster, "guardian_of_faith", { source = caster.id, spell = spell.id,
-            col = plan.point.col, row = plan.point.row, radius = 10, dc = dc, damage_left = 60,
-            ends = duration_ends(caster, spell.duration_rounds) })
+-- Wall of Fire (p. 172): the 60-ft wall is a Line from the point toward the aim (rules/area.lua); the
+-- ringed wall is not modelled. Each creature in it makes a Dexterity save when the wall appears
+-- (5d8 Fire, half on a success); then creatures that enter it or end their turn in it take the
+-- damage again, with no save (the zone of rules/zones.lua).
+local WALL_AREA = { shape = "line", size = 60, origin = "point", width = 5 }
+M.wall_of_fire = {
+    target = "area",
+    area = WALL_AREA,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local spells = require("rules.spells")
+        local zones = require("rules.zones")
+        local parts = spells.damage_parts(caster, spell, slot)
+        local rolled = spells.roll_damage(ctx, caster, spell.id, spell, slot, parts, 1)
+        local like = setmetatable({ save = { ability = "dex", half = true } }, { __index = spell })
+        for _, entry in ipairs(plan.inside) do
+            spells.save_against(ctx, caster, entry.view, spell.id, like, rolled, nil, plan)
+        end
+        local zone_spell = setmetatable({ area = WALL_AREA }, { __index = spell })
+        zones.create(ctx, caster, zone_spell, slot, plan, { triggers = { enter = true, turn_end = true },
+            parts = parts, affects = "all" })
     end,
 }
 
--- Polymorph (p. 153): a Wisdom save; on a failure the target takes a Beast form (the form's stat
--- block waits on the core), for as long as Concentration lasts.
+-- Guardian of Faith (p. 137): a Large guardian at a point within 30 ft. Each enemy that moves into or
+-- starts its turn in the 10-ft Sphere makes a Dexterity save, 20 Radiant or half on a success (the zone
+-- of rules/zones.lua). The guardian vanishes once it has dealt 60 damage (zone_trigger below).
+local GUARDIAN_AREA = { shape = "sphere", size = 10, origin = "point" }
+M.guardian_of_faith = {
+    target = "area",
+    area = GUARDIAN_AREA,
+    resolve = function(ctx, caster, spell, slot, plan)
+        local zones = require("rules.zones")
+        local zone_spell = setmetatable({ area = GUARDIAN_AREA }, { __index = spell })
+        zones.create(ctx, caster, zone_spell, slot, plan, { triggers = { enter = true, turn_start = true },
+            save = { ability = "dex", half = true }, parts = { { dice = { 0, 4 }, bonus = 20, type = "radiant" } } })
+    end,
+    zone_trigger = function(ctx, rec, _, _, result)
+        local instance = rec.instance
+        instance.dealt = (instance.dealt or 0) + ((result and result.damage and result.damage.total) or 0)
+        state.put(rec.holder, "conditions")
+        if instance.dealt >= 60 then conditions.remove(ctx, rec.holder, rec.name, "burst") end
+    end,
+}
+
+-- The Challenge Rating of a stat block ("1/8", "0", "2"): a number.
+local function cr_value(cr)
+    local top, bottom = tostring(cr):match("^(%d+)/(%d+)$")
+    if top then return tonumber(top) / tonumber(bottom) end
+    return tonumber(cr) or 0
+end
+
+-- Polymorph (p. 153): a Wisdom save; on a failure the target takes the Beast form the caster chose (the
+-- cast's `form`: a Beast stat block whose Challenge Rating is no higher than the target's), for as long
+-- as Concentration lasts (rules/forms.lua).
 M.polymorph = {
     target = "creatures",
+    plan = function(ctx, caster, spell, _, action)
+        local spells = require("rules.spells")
+        local target = action.target and state.get(ctx, action.target)
+        local ok, reason = spells.valid_target(ctx, caster, spell, target)
+        if not ok then return nil, reason end
+        if target.res.form then return nil, "already_in_form" end
+        if require("rules.grid").distance(caster, target) > spells.reach_of(spell, caster, ctx) then
+            return nil, "out_of_range"
+        end
+        local beast = require("data.monsters")[action.form]
+        if not beast or beast.creature_type ~= "beast" then return nil, "not_a_beast" end
+        local limit = target.stats.cr and cr_value(target.stats.cr) or target.stats.level
+        if cr_value(beast.cr) > limit then return nil, "cr_too_high" end
+        return { kind = "custom", targets = { target }, form = action.form }
+    end,
     resolve = function(ctx, caster, spell, _, plan)
+        local spells = require("rules.spells")
         local target = plan.targets[1]
-        local dc = require("rules.spells").casting_of(caster, spell.id).dc
-        local result = saves.roll(ctx, target, "wis", dc, { reason = "polymorph", source = caster.id,
-            spell = spell.id })
+        local result = spells.spell_save(ctx, caster, target, spell.id, "wis", {})
         if result.success then return end
-        conditions.add(ctx, target, "polymorphed", { source = caster.id, spell = spell.id,
-            concentration = caster.id })
+        require("rules.forms").assume(ctx, target, plan.form, { spell = spell.id, source = caster.id,
+            concentration = caster.id, rounds = spell.duration_rounds })
     end,
 }
 

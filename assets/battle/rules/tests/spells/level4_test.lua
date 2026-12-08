@@ -4,11 +4,13 @@
 -- named in alphabetical order so their saves roll in the order the rules use.
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
+local damage = require("rules.damage")
+local features = require("rules.features")
 
 t.grid({ cols = 120, rows = 10 })
 
 H.test("level4 data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level4", { "control_water", "faithful_hound", "giant_insect", "wall_of_fire" }), {})
+    t.eq(K.check_slice("level4", { "control_water", "faithful_hound", "giant_insect" }), {})
 end)
 
 H.test("Banishment: a failed Charisma save makes the target Incapacitated; upcast adds a target", function()
@@ -33,7 +35,6 @@ H.test("Banishment: the target must be within 30 ft; nothing is spent", function
 end)
 
 H.test("Black Tentacles: 3d6 Bludgeoning and Restrained on a failed Strength save in the 20-ft Cube", function()
-    if K.pending(K.custom("black_tentacles"), "Black Tentacles: Cube from a point (area.lua no_direction, requests-level4 R1)") then return end
     K.start({ spells = { "black_tentacles" }, foes = { K.foe("a", 6, 1) } })
     H.rig({ { 3, 3, 3 }, { 5 } })
     t.ok(K.cast("black_tentacles", { point = { col = 6, row = 1 } }))
@@ -42,7 +43,6 @@ H.test("Black Tentacles: 3d6 Bludgeoning and Restrained on a failed Strength sav
 end)
 
 H.test("Black Tentacles: the point must be within 90 ft", function()
-    if K.pending(K.custom("black_tentacles"), "Black Tentacles: Cube from a point (area.lua no_direction, requests-level4 R1)") then return end
     K.start({ spells = { "black_tentacles" }, foes = { K.foe("a", 6, 1) } })
     t.eq(select(2, K.cast("black_tentacles", { point = { col = 21, row = 1 } })), "out_of_range")
 end)
@@ -164,8 +164,16 @@ H.test("Death Ward: touch reaches 5 ft; 10 ft is out of range", function()
     t.eq(select(2, K.cast("death_ward", { target = "ally" })), "out_of_range")
 end)
 
-H.test("Death Ward: a drop to 0 HP stays at 1 HP once, and the ward ends (statuses wait on R2)", function()
-    if K.pending(K.status_hooks(), "Death Ward: reduced_to_zero hook carried by statuses (R2)") then return end
+H.test("Death Ward: a drop to 0 HP stays at 1 HP once, and the ward ends", function()
+    K.start({ spells = { "death_ward" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("a", 6, 1) } })
+    t.ok(K.cast("death_ward", { target = "ally" }))
+    local ally = H.view("ally")
+    t.ok(damage.apply(H.ctx(), ally, { { type = "slashing", total = ally.health.hp } }, {}))
+    t.eq(H.view("ally").health.hp, 1, "kept up at 1 Hit Point")
+    t.eq(H.view("ally").conditions.dead, nil)
+    t.eq(H.view("ally").conditions.death_ward, nil, "the ward ended")
+    t.ok(damage.apply(H.ctx(), H.view("ally"), { { type = "slashing", total = 1 } }, {}))
+    t.eq(H.view("ally").health.hp, 0, "with the ward gone the next drop is to 0")
 end)
 
 H.test("Dimension Door: teleports the caster 500 ft; 505 ft is refused and nothing is spent", function()
@@ -213,8 +221,19 @@ H.test("Fire Shield: a damage type off its list (acid) is refused", function()
     t.eq(H.view("caster").res.slots[4], 3)
 end)
 
-H.test("Fire Shield: a melee attacker takes 2d8 Fire, and the shield resists Cold (statuses wait on R2)", function()
-    if K.pending(K.status_hooks(), "Fire Shield: attack_hit and damage_taken hooks carried by statuses (R2)") then return end
+H.test("Fire Shield: a melee attacker takes 2d8 Fire back, and a warm shield resists Cold", function()
+    K.start({ spells = { "fire_shield" }, foes = { K.foe("a", 2, 2) } })
+    t.ok(K.cast("fire_shield", { target = "caster", damage_type = "fire" }))
+    local event = damage.apply(H.ctx(), H.view("caster"), { { type = "cold", total = 10 } }, {})
+    t.eq(event.total, 5, "Cold is resisted by the warm shield")
+    H.activate("a")
+    H.constant(20)
+    local weapon = H.view("a").stats.attacks[1].weapon
+    local ok, events = require("rules").apply("a", { kind = "attack", weapon = weapon, target = "caster" })
+    H.restore()
+    t.ok(ok, tostring(events))
+    t.ok(H.view("a").health.hp < 11 or H.view("a").conditions.dead, "the attacker took the Fire back")
+    t.ok(H.named(events, "damage")[1] ~= nil, "the caster's own damage event")
 end)
 
 H.test("Freedom of Movement: a touched ally for an hour; upcast takes two", function()
@@ -253,12 +272,53 @@ H.test("Greater Invisibility: an enemy is refused", function()
     t.eq(select(2, K.cast("greater_invisibility", { target = "a" })), "not_an_ally")
 end)
 
-H.test("Guardian of Faith: a spectral guardian within 30 ft (core dispatch of defs waits, R3)", function()
-    if K.pending(K.custom("guardian_of_faith"), "Guardian of Faith: spell defs (R3)") then return end
+H.test("Guardian of Faith: an enemy that moves into the 10-ft Sphere saves (Dexterity) or takes 20 Radiant, half on a success", function()
+    K.start({ spells = { "guardian_of_faith" }, foes = { K.foe("a", 12, 1), K.foe("b", 12, 3) } })
+    t.ok(K.cast("guardian_of_faith", { point = { col = 6, row = 1 } }))
+    t.ok(H.view("caster").conditions.zone_guardian_of_faith, "the guardian is a zone on the caster")
+    t.eq(H.view("a").health.hp, 11, "nobody is in the Sphere at the cast")
+    H.activate("a")
+    H.rig({ { 19 } })
+    local ok, events = require("rules").apply("a", { kind = "move", path = { { col = 11, row = 1 },
+        { col = 10, row = 1 }, { col = 9, row = 1 }, { col = 8, row = 1 } } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 11 - 10, "a saved (20): half of 20")
+    t.eq(H.view("b").health.hp, 11, "b is outside the Sphere")
 end)
 
-H.test("Guardian of Faith: a point beyond 30 ft is refused (core dispatch waits, R3)", function()
-    if K.pending(K.custom("guardian_of_faith"), "Guardian of Faith: spell defs (R3)") then return end
+H.test("Guardian of Faith: a failed Dexterity save takes the full 20 Radiant", function()
+    K.start({ spells = { "guardian_of_faith" }, foes = { K.foe("a", 12, 1) } })
+    t.ok(K.cast("guardian_of_faith", { point = { col = 6, row = 1 } }))
+    H.activate("a")
+    H.rig({ { 5 } })
+    t.ok(require("rules").apply("a", { kind = "move", path = { { col = 11, row = 1 }, { col = 10, row = 1 },
+        { col = 9, row = 1 }, { col = 8, row = 1 } } }))
+    t.ok(H.view("a").conditions.dead, "a failed (6): 20 Radiant kills a Bandit")
+end)
+
+H.test("Guardian of Faith: the guardian vanishes after it has dealt 60 damage", function()
+    K.start({ spells = { "guardian_of_faith" }, foes = { K.foe("a", 12, 5), K.foe("b", 6, 9), K.foe("c", 1, 5) } })
+    t.ok(K.cast("guardian_of_faith", { point = { col = 6, row = 5 } }))
+    H.activate("a")
+    H.rig({ { 5 } })
+    t.ok(require("rules").apply("a", { kind = "move", path = { { col = 11, row = 5 }, { col = 10, row = 5 },
+        { col = 9, row = 5 }, { col = 8, row = 5 } } }))
+    t.ok(H.view("caster").conditions.zone_guardian_of_faith, "20 of 60 dealt: still there")
+    H.activate("b")
+    H.rig({ { 5 } })
+    t.ok(require("rules").apply("b", { kind = "move", path = { { col = 6, row = 8 }, { col = 6, row = 7 } } }))
+    t.ok(H.view("caster").conditions.zone_guardian_of_faith, "40 of 60 dealt: still there")
+    H.activate("c")
+    H.rig({ { 5 } })
+    t.ok(require("rules").apply("c", { kind = "move", path = { { col = 2, row = 5 }, { col = 3, row = 5 },
+        { col = 4, row = 5 } } }))
+    t.eq(H.view("caster").conditions.zone_guardian_of_faith, nil, "60 dealt: it vanishes")
+end)
+
+H.test("Guardian of Faith: a point beyond 30 ft is refused and nothing is spent", function()
+    K.start({ spells = { "guardian_of_faith" }, foes = { K.foe("a", 12, 1) } })
+    t.eq(select(2, K.cast("guardian_of_faith", { point = { col = 8, row = 1 } })), "out_of_range", "35 ft")
+    t.eq(H.view("caster").res.slots[4], 3, "no slot spent")
 end)
 
 H.test("Ice Storm: 2d10 Bludgeoning and 4d6 Cold in the 20-ft Cylinder; a success takes half", function()
@@ -292,16 +352,52 @@ H.test("Phantasmal Killer: the target must be within 120 ft", function()
     t.eq(select(2, K.cast("phantasmal_killer", { target = "a" })), "out_of_range", "125 ft")
 end)
 
-H.test("Phantasmal Killer: Disadvantage on the target's attack rolls (statuses wait on R2)", function()
-    if K.pending(K.status_hooks(), "Phantasmal Killer: attack_roll and check_roll hooks (R2)") then return end
+H.test("Phantasmal Killer: the target has Disadvantage on its attack rolls and ability checks", function()
+    K.start({ spells = { "phantasmal_killer" }, foes = { K.foe("a", 6, 1) } })
+    H.rig({ { 1, 1, 1, 1 }, { 5 } })
+    t.ok(K.cast("phantasmal_killer", { target = "a" }))
+    local a = H.view("a")
+    local people = { a, H.view("caster") }
+    local attack = { attacker = a, target = H.view("caster"), advantage = {}, disadvantage = {} }
+    features.run("attack_roll", H.ctx(), attack, people)
+    t.eq(attack.disadvantage, { "phantasmal_killer" }, "its attack rolls")
+    local other = { attacker = H.view("caster"), target = a, advantage = {}, disadvantage = {} }
+    features.run("attack_roll", H.ctx(), other, people)
+    t.eq(other.disadvantage, {}, "not the attacks against it")
+    local check = { checker = a, ability = "str", advantage = {}, disadvantage = {} }
+    features.run("check_roll", H.ctx(), check, people)
+    t.eq(check.disadvantage, { "phantasmal_killer" }, "its ability checks")
 end)
 
-H.test("Polymorph: a failed Wisdom save takes a Beast form (waits on R3)", function()
-    if K.pending(K.custom("polymorph"), "Polymorph: spell defs (R3) and the Beast form (requests-level4 R4)") then return end
+H.test("Polymorph: a failed Wisdom save takes the chosen Beast form with its Hit Points as Temporary Hit Points", function()
+    K.start({ spells = { "polymorph" }, foes = { K.foe("a", 6, 1) } })
+    H.rig({ { 5 } })
+    t.ok(K.cast("polymorph", { target = "a", form = "baboon" }))
+    t.eq(H.view("a").stats.name, "Baboon", "the Baboon stat block")
+    t.eq(H.view("a").health.temp, 3, "3 Temporary Hit Points (the Baboon's 3 Hit Points)")
+    t.ok(H.view("caster").conditions.concentrating, "Concentration")
+    t.eq(H.view("caster").res.slots[4], 2, "one level 4 slot spent")
 end)
 
-H.test("Polymorph: the target must be within 60 ft (waits on R3)", function()
-    if K.pending(K.custom("polymorph"), "Polymorph: spell defs (R3) and the Beast form (requests-level4 R4)") then return end
+H.test("Polymorph: a successful Wisdom save leaves the target as it was", function()
+    K.start({ spells = { "polymorph" }, foes = { K.foe("a", 6, 1) } })
+    H.rig({ { 20 } })
+    t.ok(K.cast("polymorph", { target = "a", form = "baboon" }))
+    t.eq(H.view("a").stats.name, "Bandit", "still a Bandit (20 + 0 saves)")
+    t.eq(H.view("a").res.form, nil)
+end)
+
+H.test("Polymorph: the form must be a Beast with a Challenge Rating no higher than the target's; nothing is spent", function()
+    K.start({ spells = { "polymorph" }, foes = { K.foe("a", 6, 1) } })
+    t.eq(select(2, K.cast("polymorph", { target = "a", form = "wolf" })), "cr_too_high", "Wolf is CR 1/4, the Bandit 1/8")
+    t.eq(select(2, K.cast("polymorph", { target = "a", form = "bandit" })), "not_a_beast")
+    t.eq(H.view("caster").res.slots[4], 3, "nothing spent")
+end)
+
+H.test("Polymorph: the target must be within 60 ft; nothing is spent", function()
+    K.start({ spells = { "polymorph" }, foes = { K.foe("a", 14, 1) } })
+    t.eq(select(2, K.cast("polymorph", { target = "a", form = "baboon" })), "out_of_range", "65 ft")
+    t.eq(H.view("caster").res.slots[4], 3)
 end)
 
 H.test("Resilient Sphere: a failed Dexterity save encloses the target; 35 ft is refused", function()
@@ -325,8 +421,13 @@ H.test("Stoneskin: an enemy is refused", function()
     t.eq(select(2, K.cast("stoneskin", { target = "a" })), "not_an_ally")
 end)
 
-H.test("Stoneskin: Resistance to the three types (statuses wait on R2)", function()
-    if K.pending(K.status_hooks(), "Stoneskin: damage_taken hook carried by statuses (R2)") then return end
+H.test("Stoneskin: Resistance to Bludgeoning, Piercing and Slashing, not to Fire", function()
+    K.start({ spells = { "stoneskin" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("a", 6, 1) } })
+    t.ok(K.cast("stoneskin", { target = "ally" }))
+    for _, kind in ipairs({ "bludgeoning", "piercing", "slashing" }) do
+        t.eq(damage.apply(H.ctx(), H.view("ally"), { { type = kind, total = 8 } }, {}).total, 4, kind)
+    end
+    t.eq(damage.apply(H.ctx(), H.view("ally"), { { type = "fire", total = 8 } }, {}).total, 8, "fire is not resisted")
 end)
 
 H.test("Vitriolic Sphere: 10d4 Acid, half on a success, 20-ft Sphere; a failure marks the target", function()
@@ -344,16 +445,58 @@ H.test("Vitriolic Sphere: the point must be within 150 ft", function()
     t.eq(select(2, K.cast("vitriolic_sphere", { point = { col = 32, row = 1 } })), "out_of_range", "155 ft")
 end)
 
-H.test("Vitriolic Sphere: the 5d4 at the end of the next turn (waits on R2)", function()
-    if K.pending(K.status_hooks(), "Vitriolic Sphere: turn_end hook carried by statuses (R2)") then return end
+H.test("Vitriolic Sphere: a failed save leaves 5d4 Acid for the end of the target's next turn", function()
+    K.start({ spells = { "vitriolic_sphere" }, foes = { K.foe("a", 8, 5) } })
+    H.rig({ { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 }, { 5 } })
+    t.ok(K.cast("vitriolic_sphere", { point = { col = 8, row = 5 } }))
+    t.eq(H.view("a").health.hp, 1, "10 Acid on the failed save: 1 Hit Point left")
+    H.rig({ { 1, 1, 1, 1, 1 } })
+    H.activate("a")
+    t.ok(require("rules").end_turn("a"))
+    t.ok(H.view("a").conditions.dead, "5 more Acid at the end of its turn")
 end)
 
-H.test("Wall of Fire: a 60-ft wall (waits on the core)", function()
-    if K.pending(K.custom("wall_of_fire"), "Wall of Fire: wall shapes (requests-level4 R7)") then return end
+H.test("Wall of Fire: 5d8 Fire in the 60-ft wall; a failed Dexterity save takes all of it", function()
+    K.start({ spells = { "wall_of_fire" }, foes = { K.foe("a", 12, 1), K.foe("b", 12, 3), K.foe("c", 25, 1) } })
+    H.rig({ { 1, 1, 1, 1, 1 }, { 5 } })
+    t.ok(K.cast("wall_of_fire", { point = { col = 10, row = 1 }, toward = { col = 11, row = 1 } }))
+    t.eq(H.view("a").health.hp, 11 - 5, "a is in the wall and failed (6): all 5")
+    t.eq(H.view("b").health.hp, 11, "b is 10 ft off the wall's line")
+    t.eq(H.view("c").health.hp, 11, "c is 75 ft along: beyond the 60 ft")
+    t.ok(H.view("caster").conditions.zone_wall_of_fire, "the wall is a zone on the caster")
 end)
 
-H.test("Wall of Fire: the point must be within 120 ft (waits on the core)", function()
-    if K.pending(K.custom("wall_of_fire"), "Wall of Fire: wall shapes (requests-level4 R7)") then return end
+H.test("Wall of Fire: a successful Dexterity save takes half", function()
+    K.start({ spells = { "wall_of_fire" }, foes = { K.foe("a", 12, 1) } })
+    H.rig({ { 2, 2, 2, 2, 2 }, { 19 } })
+    t.ok(K.cast("wall_of_fire", { point = { col = 10, row = 1 }, toward = { col = 11, row = 1 } }))
+    t.eq(H.view("a").health.hp, 11 - 5, "a saved (20): half of 10")
+end)
+
+H.test("Wall of Fire: a creature that moves into the wall takes the damage again, with no save", function()
+    K.start({ spells = { "wall_of_fire" }, foes = { K.foe("a", 12, 5) } })
+    H.rig({ { 1, 1, 1, 1, 1 } })
+    t.ok(K.cast("wall_of_fire", { point = { col = 10, row = 1 }, toward = { col = 11, row = 1 } }))
+    t.eq(H.view("a").health.hp, 11, "a is not in the wall at the cast")
+    H.activate("a")
+    H.rig({ { 1, 1, 1, 1, 1 } })
+    t.ok(require("rules").apply("a", { kind = "move", path = { { col = 12, row = 4 }, { col = 12, row = 3 },
+        { col = 12, row = 2 }, { col = 12, row = 1 } } }))
+    t.eq(H.view("a").health.hp, 11 - 5, "5d8 on entering the wall")
+end)
+
+H.test("Wall of Fire: upcast adds 1d8 per level above 4", function()
+    K.start({ spells = { "wall_of_fire" }, foes = { K.foe("a", 12, 1) } })
+    H.rig({ { 1, 1, 1, 1, 1, 1 }, { 5 } })
+    t.ok(K.cast("wall_of_fire", { point = { col = 10, row = 1 }, toward = { col = 11, row = 1 }, level = 5 }))
+    t.eq(H.view("a").health.hp, 11 - 6, "6d8 at level 5")
+end)
+
+H.test("Wall of Fire: the point must be within 120 ft; nothing is spent", function()
+    K.start({ spells = { "wall_of_fire" }, foes = { K.foe("a", 12, 1) } })
+    t.eq(select(2, K.cast("wall_of_fire", { point = { col = 26, row = 1 }, toward = { col = 27, row = 1 } })),
+        "out_of_range", "125 ft")
+    t.eq(H.view("caster").res.slots[4], 3)
 end)
 
 H.test("Aura of Life: a 30-ft Emanation on Concentration; a second Action is refused", function()
@@ -366,6 +509,7 @@ H.test("Aura of Life: a 30-ft Emanation on Concentration; a second Action is ref
     t.eq(H.view("caster").res.slots[4], 2, "one level 4 slot spent")
 end)
 
-H.test("Aura of Life: resistance to Necrotic for allies in the aura (statuses wait on R2)", function()
-    if K.pending(K.status_hooks(), "Aura of Life: aura hooks carried by statuses (R2)") then return end
+H.test("Aura of Life: Necrotic resistance for allies in the aura, and the 1-HP regain at turn start", function()
+    -- The aura hook runs only for Stats features (features.run's auras), not for a status (requests-level4 R2b).
+    if K.pending(false, "Aura of Life: aura hook for a status, not a Stats feature (requests-level4 R2b)") then return end
 end)
