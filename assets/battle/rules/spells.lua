@@ -4,18 +4,15 @@
 -- targets at once is rolled once for all of them (p. 16). Cantrips gain a die at character
 -- levels 5, 11 and 17.
 --
--- Disclosed geometry (Area of Effect, pp. 179-189, adapted to the 5-foot grid): a Sphere covers
--- the squares within its radius of the chosen square by grid distance; an Emanation the squares
--- within its size of the caster; a Cube from the caster is `size` squares deep away from the
--- caster and centred on its row or column (a corner block on a diagonal); a Cone from the caster
--- covers the squares within its length whose sideways offset is at most half their forward
--- distance; a Line is the rounded straight run of `size / 5` squares toward the aimed square.
--- An area needs an unblocked line from its origin square to a square of the creature; terrain
--- cover between them adds to Dexterity saves; creatures give no cover against an area.
+-- Areas of effect come from rules/area.lua (its header has the geometry). A spell's `area` is
+-- { shape, size, origin = "self" | "point", height (Cylinder), width (Line), include_caster }:
+-- an area at a point takes `point` = a square within range the caster sees; a Cone, Cube or Line
+-- from the caster takes `toward`; a Sphere, Cylinder or Emanation on the caster needs no aim.
 
 local util = require("rules.util")
 local state = require("rules.state")
 local grid = require("rules.grid")
+local area = require("rules.area")
 local sight = require("rules.sight")
 local conditions = require("rules.conditions")
 local dice = require("rules.dice")
@@ -248,81 +245,31 @@ end
 
 ---------------------------------------------------------------- areas
 
-local function sign(n) return n > 0 and 1 or (n < 0 and -1 or 0) end
-
--- a / b rounded to the nearest integer (b > 0).
-local function round_div(a, b) return (2 * a + b) // (2 * b) end
-
--- The squares of an area: a list of { col, row }, and the origin square.
-function M.area(caster, spell, action)
-    local shape, n = spell.area.shape, spell.area.size // 5
-    local cells, seen = {}, {}
-    local function add(col, row)
-        local k = grid.key(col, row)
-        if not seen[k] then
-            seen[k] = true
-            cells[#cells + 1] = { col = col, row = row }
-        end
-    end
-    local origin = { col = caster.pos.col, row = caster.pos.row }
-    if shape == "sphere" then
-        origin = { col = action.point.col, row = action.point.row }
-        for dr = -n, n do for dc = -n, n do add(origin.col + dc, origin.row + dr) end end
-    elseif shape == "emanation" then
-        for dr = -n, n do for dc = -n, n do
-            if dc ~= 0 or dr ~= 0 then add(origin.col + dc, origin.row + dr) end
-        end end
-    else
-        local dx, dy = action.toward.col - origin.col, action.toward.row - origin.row
-        if dx == 0 and dy == 0 then return nil, origin end
-        local ux, uy = sign(dx), sign(dy)
-        if shape == "cone" then
-            for vy = -n, n do for vx = -n, n do
-                local dot = vx * ux + vy * uy
-                local cross = math.abs(vx * uy - vy * ux)
-                if dot > 0 and 2 * cross <= dot then add(origin.col + vx, origin.row + vy) end
-            end end
-        elseif shape == "cube" then
-            local function span(u)
-                if u > 0 then return 1, n end
-                if u < 0 then return -n, -1 end
-                return -((n - 1) // 2), n // 2
-            end
-            local x1, x2 = span(ux)
-            local y1, y2 = span(uy)
-            for vy = y1, y2 do for vx = x1, x2 do add(origin.col + vx, origin.row + vy) end end
-        elseif shape == "line" then
-            local m = math.max(math.abs(dx), math.abs(dy))
-            for i = 1, n do add(origin.col + round_div(i * dx, m), origin.row + round_div(i * dy, m)) end
-        end
-    end
-    return cells, origin
+-- How a spell's area is aimed: "point" (an origin square within range), "toward" (a Cone, Cube
+-- or Line from the caster) or "self" (a Sphere, Cylinder or Emanation on the caster).
+function M.area_aim(spell)
+    local shape = spell.area.shape
+    local from_self = spell.area.origin == "self" or (spell.area.origin == nil and type(spell.range) ~= "number")
+    if not from_self then return "point" end
+    if shape == "cone" or shape == "cube" or shape == "line" then return "toward" end
+    return "self"
 end
 
--- Creatures in an area, each with the terrain cover between the origin and its best square.
-local function in_area(ctx, caster, spell, cells, origin)
-    local inside = {}
-    for _, cell in ipairs(cells) do inside[grid.key(cell.col, cell.row)] = true end
-    local out = {}
-    local self_origin = spell.range == "self"
-    for _, view in ipairs(state.all(ctx)) do
-        if not view.conditions.dead and not (self_origin and view.id == caster.id) then
-            local best = nil
-            for _, square in ipairs(grid.cells(view.pos.col, view.pos.row, grid.width(view.info.size))) do
-                if inside[grid.key(square.col, square.row)] then
-                    local cover = "none"
-                    if origin.col ~= square.col or origin.row ~= square.row then
-                        cover = host.grid.cover(origin.col, origin.row, square.col, square.row)
-                    end
-                    if cover ~= "total" and (best == nil or grid.COVER_RANK[cover] < grid.COVER_RANK[best]) then
-                        best = cover
-                    end
-                end
-            end
-            if best then out[#out + 1] = { view = view, cover = best } end
-        end
-    end
-    return out
+-- The area spec (rules/area.lua) of `spell` aimed by `action` ({ point } or { toward }).
+local function area_spec(spell, caster, action)
+    local spec = { shape = spell.area.shape, size = spell.area.size, height = spell.area.height,
+        width = spell.area.width }
+    local aim = M.area_aim(spell)
+    if aim == "point" then spec.origin = action.point else spec.source = caster end
+    if aim == "toward" then spec.toward = action.toward end
+    return spec
+end
+
+-- The squares of `spell`'s area cast by `caster` with `action` (a { col, row } list), and the area.
+function M.area(caster, spell, action, ctx)
+    local template = area.template(ctx or state.new_ctx(), area_spec(spell, caster, action))
+    if not template then return nil end
+    return template.squares, template
 end
 
 ---------------------------------------------------------------- targeting
@@ -629,14 +576,8 @@ local function point_of(action, field)
     return { col = col, row = row }
 end
 
-local function point_in_range(caster, point, feet)
-    local distance = grid.distance_between(caster.pos.col, caster.pos.row, grid.width(caster.info.size),
-        point.col, point.row, 1)
-    if distance > feet then return false, "out_of_range" end
-    if not host.grid.line_of_sight(caster.pos.col, caster.pos.row, point.col, point.row) then
-        return false, "no_line_of_sight"
-    end
-    return true, nil, distance
+local function point_in_range(ctx, caster, point, feet)
+    return area.point_in_range(ctx, caster, point, feet)
 end
 
 -- Check the targets of a cast. Returns a plan { kind, targets, inside, point } or nil, reason.
@@ -671,7 +612,7 @@ local function plan_cast(ctx, caster, spell, slot, action)
     elseif kind == "zone" then
         local point = point_of(action, "point")
         if not point then return nil, "no_point" end
-        local ok, reason = point_in_range(caster, point, reach_of(spell, caster))
+        local ok, reason = point_in_range(ctx, caster, point, reach_of(spell, caster))
         if not ok then return nil, reason end
         plan.point = point
         plan.radius = spell.zone.radius + upcast(spell, "radius", slot)
@@ -682,21 +623,25 @@ local function plan_cast(ctx, caster, spell, slot, action)
         end
         if not armed then return nil, "no_spell_weapon" end
     elseif kind == "area" then
-        local field = spell.area.shape == "sphere" and "point" or "toward"
-        local point = point_of(action, field)
-        if not point then return nil, "no_" .. field end
-        if field == "point" then
-            local ok, reason = point_in_range(caster, point, reach_of(spell))
+        local aim = M.area_aim(spell)
+        local point = nil
+        if aim ~= "self" then
+            point = point_of(action, aim)
+            if not point then return nil, "no_" .. aim end
+        end
+        if aim == "point" then
+            local ok, reason = area.point_in_range(ctx, caster, point, reach_of(spell))
             if not ok then return nil, reason end
         end
-        local cells, origin = M.area(caster, spell, { point = point, toward = point })
-        if not cells then return nil, "no_direction" end
+        local template, reason = area.template(ctx, area_spec(spell, caster, { point = point, toward = point }))
+        if not template then return nil, reason end
         plan.point = point
-        plan.inside = in_area(ctx, caster, spell, cells, origin)
+        plan.area = template
+        plan.inside = area.affected(ctx, template, { source = caster, include_source = spell.area.include_caster })
     elseif kind == "teleport" then
         local point = point_of(action, "point")
         if not point then return nil, "no_point" end
-        local ok, reason, distance = point_in_range(caster, point, spell.teleport)
+        local ok, reason, distance = point_in_range(ctx, caster, point, spell.teleport)
         if not ok then return nil, reason end
         if distance == 0 then return nil, "same_square" end
         local occupants = grid.occupants(caster, state.all(ctx))
@@ -708,7 +653,7 @@ local function plan_cast(ctx, caster, spell, slot, action)
     elseif kind == "summon" then
         local point = point_of(action, "point")
         if not point then return nil, "no_point" end
-        local ok, reason = point_in_range(caster, point, reach_of(spell))
+        local ok, reason = point_in_range(ctx, caster, point, reach_of(spell))
         if not ok then return nil, reason end
         local target = action.target and state.get(ctx, action.target)
         if not target or target.conditions.dead or not hostile(caster, target) then return nil, "invalid_target" end
@@ -825,7 +770,7 @@ function M.cast(ctx, caster, action)
     state.emit(ctx, "spell_cast", { caster = caster.id, spell = spell_id, name = spell.name, level = slot,
         cast = cost, targets = ids, point = plan.point, slots_left = (slot > 0 and not pool) and caster.res.slots[slot] or nil,
         free_use = pool, uses_left = pool and require("rules.features").left(caster, pool) or nil, command = plan.command,
-        damage_type = plan.damage_type, skill = plan.skill })
+        damage_type = plan.damage_type, skill = plan.skill, area = plan.area and area.event(plan.area) or nil })
     -- A spell with a Verbal component ends Hide (p. 183); every spell here has one.
     if caster.conditions.hidden then
         conditions.remove(ctx, caster, "hidden", "cast_spell")
@@ -1068,10 +1013,25 @@ function M.options(ctx, caster)
             elseif kind == "emanation" then
                 if not caster.conditions[spell.effect] then try({}) end
             elseif kind == "area" then
-                local field = spell.area.shape == "sphere" and "point" or "toward"
-                for _, other in ipairs(everyone) do
-                    if hostile(caster, other) and not other.conditions.dead then
-                        try({ [field] = { col = other.pos.col, row = other.pos.row }, target = other.id })
+                local aim = M.area_aim(spell)
+                if aim == "self" then
+                    local template = area.template(ctx, area_spec(spell, caster, {}))
+                    local affected = template and area.affected(ctx, template,
+                        { source = caster, include_source = spell.area.include_caster }) or {}
+                    local foes, allies = area.sides(caster, affected)
+                    if #foes > 0 then try({ foes = foes, allies = allies }) end
+                else
+                    local function build(point) return area_spec(spell, caster, { point = point, toward = point }) end
+                    for _, offer in ipairs(area.offers(ctx, caster, aim, reach_of(spell), build,
+                        { include_source = spell.area.include_caster })) do
+                        local square = offer[aim]
+                        local target = nil
+                        for _, other in ipairs(everyone) do
+                            if hostile(caster, other) and other.pos.col == square.col and other.pos.row == square.row then
+                                target = other.id
+                            end
+                        end
+                        try({ [aim] = square, target = target, foes = offer.foes, allies = offer.allies })
                     end
                 end
             elseif kind == "aid" or (kind == "buff" and (spell.targets or 1) > 1) then

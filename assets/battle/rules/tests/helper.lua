@@ -9,6 +9,7 @@ local real = {
     roll = host.roll, request_draw = host.request_draw, draw_result = host.draw_result,
     open = host.grid.open, cover = host.grid.cover, line_of_sight = host.grid.line_of_sight,
     difficult = host.grid.difficult, height = host.grid.height, wall = host.grid.wall,
+    cover3d = host.grid.cover3d, sight3d = host.grid.sight3d,
 }
 
 local queue, answers, serial = nil, {}, 0
@@ -63,12 +64,21 @@ function H.restore()
     host.roll, host.request_draw, host.draw_result = real.roll, real.request_draw, real.draw_result
     host.grid.open, host.grid.cover, host.grid.line_of_sight = real.open, real.cover, real.line_of_sight
     host.grid.difficult, host.grid.height, host.grid.wall = real.difficult, real.height, real.wall
+    host.grid.cover3d, host.grid.sight3d = real.cover3d, real.sight3d
     queue = nil
 end
 
--- Replace host.grid functions for one test: { open, cover, line_of_sight, difficult, height, wall }.
+-- Replace host.grid functions for one test: { open, cover, line_of_sight, difficult, height, wall,
+-- cover3d, sight3d }. A 2D `cover` or `line_of_sight` stub also answers the 3D query (heights
+-- ignored) unless the test gives that one too.
 function H.grid(fields)
     for key, fn in pairs(fields) do host.grid[key] = fn end
+    if fields.cover and not fields.cover3d then
+        host.grid.cover3d = function(fc, fr, _, tc, tr) return fields.cover(fc, fr, tc, tr) end
+    end
+    if fields.line_of_sight and not fields.sight3d then
+        host.grid.sight3d = function(fc, fr, _, tc, tr) return fields.line_of_sight(fc, fr, tc, tr) end
+    end
 end
 
 -- A test whose host stubs are always restored.

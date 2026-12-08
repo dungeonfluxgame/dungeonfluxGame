@@ -2,10 +2,18 @@
 -- "Cover", p. 15). A creature's Position is the north-west square of its space; Large covers
 -- 2 by 2 squares, Huge 3 by 3, Gargantuan 4 by 4.
 --
--- Disclosed geometry (as in crates/df-rules tactical, `tactical.cover-centre-line`): a creature
--- gives Half Cover when the centre-to-centre line between an attacker's square and the target's
--- square passes through the inside of the creature's square; an attacker uses its best pair of
--- squares. Terrain cover comes from host.grid.cover.
+-- Line of fire (planning/battle-lua.md "Line of fire and areas of effect"). Terrain sight and cover
+-- come from the voxels in 3D (host.grid.sight3d and cover3d; the 2D host.grid.line_of_sight and
+-- cover where the host has no 3D query): from a creature's eyes, 0.75 of its figure height above
+-- its floor, to the target's eyes for sight and to the middle of its figure for cover. A creature
+-- between gives Half Cover by the corner method: from the attacker's best corner, a line to a
+-- corner of the target's square passes through the inside of the creature's square; the attacker
+-- uses its best pair of squares. Prone or dead creatures, and ones less than half the target's
+-- height, give none.
+--
+-- Distance (disclosed): grid squares count 5 ft, diagonals included (p. 13), and the floor height
+-- difference counts as one more axis the same way: the distance is the larger of the two, the
+-- height rounded to the nearest 5 ft.
 --
 -- Floors and walls (planning/battle-lua.md "Floor heights, walls and pathing"): host.grid.height
 -- gives each square's floor height in metres (nil: no floor, impassable) and host.grid.wall
@@ -20,8 +28,11 @@ M.COVER_RANK = { none = 0, half = 1, three_quarters = 2, total = 3 }
 M.COVER_NAME = { [0] = "none", "half", "three_quarters", "total" }
 M.COVER_BONUS = { none = 0, half = 2, three_quarters = 5, total = 0 }
 
--- Representative heights (decimetres) per size, for whether a creature covers half of a target.
+-- Representative figure heights (decimetres) per size: eye heights, and whether a creature covers
+-- half of a target.
 local HEIGHT = { tiny = 6, small = 12, medium = 18, large = 30, huge = 45, gargantuan = 60 }
+
+local FEET_PER_METRE = 1 / 0.3048
 
 local function key(col, row) return row * 4096 + col end
 M.key = key
@@ -42,11 +53,31 @@ function M.space(view)
     return M.cells(view.pos.col, view.pos.row, M.width(view.info.size))
 end
 
--- Distance in feet between the nearest squares of two spaces (p. 13 "Ranges").
+-- A creature's eye height and the middle of its figure, in metres above its floor.
+function M.eye_m(view) return 0.75 * (HEIGHT[view.info.size] or 18) / 10 end
+function M.body_m(view) return 0.5 * (HEIGHT[view.info.size] or 18) / 10 end
+
+-- The floor height of a square in metres for distances (0 without a floor or a height query).
+local function floor_m(col, row)
+    if not host.grid.height then return 0 end
+    return host.grid.height(col, row) or 0
+end
+M.floor_m = floor_m
+
+-- The floor height difference between two squares in feet, rounded to the nearest 5 ft.
+function M.vertical_ft(a_col, a_row, b_col, b_row)
+    local metres = math.abs(floor_m(a_col, a_row) - floor_m(b_col, b_row))
+    return math.floor(metres * FEET_PER_METRE / 5 + 0.5) * 5
+end
+
+-- Distance in feet between the nearest squares of two spaces (p. 13 "Ranges"), with the height
+-- difference between their floors.
 function M.distance_between(a_col, a_row, a_width, b_col, b_row, b_width)
     local dc = math.max(0, a_col - (b_col + b_width - 1), b_col - (a_col + a_width - 1))
     local dr = math.max(0, a_row - (b_row + b_width - 1), b_row - (a_row + a_width - 1))
-    return math.max(dc, dr) * 5
+    local flat = math.max(dc, dr) * 5
+    if not host.grid.height then return flat end
+    return math.max(flat, M.vertical_ft(a_col, a_row, b_col, b_row))
 end
 
 function M.distance(a, b)
@@ -135,11 +166,23 @@ function M.space_open(ctx, col, row, width)
     return true
 end
 
--- Whether the centre-to-centre segment from one square to another passes through the open
--- interior of `cell` (exact integer arithmetic; corner tangency does not count).
-function M.intersects(from_col, from_row, to_col, to_row, cell_col, cell_row)
-    local origin = { from_col * 2 + 1, from_row * 2 + 1 }
-    local finish = { to_col * 2 + 1, to_row * 2 + 1 }
+-- Terrain cover of a point `to_h` metres above (tc, tr)'s floor against eyes `from_h` metres above
+-- (fc, fr)'s floor: "none" | "half" | "three_quarters" | "total".
+function M.terrain_cover(fc, fr, fh, tc, tr, th)
+    if host.grid.cover3d then return host.grid.cover3d(fc, fr, fh, tc, tr, th) end
+    return host.grid.cover(fc, fr, tc, tr)
+end
+
+-- Whether eyes `from_h` metres above (fc, fr)'s floor see a point `to_h` metres above (tc, tr)'s.
+function M.sees_point(fc, fr, fh, tc, tr, th)
+    if host.grid.sight3d then return host.grid.sight3d(fc, fr, fh, tc, tr, th) end
+    return host.grid.line_of_sight(fc, fr, tc, tr)
+end
+
+-- Whether the segment between two points, in half-square units (a square's corners are even, its
+-- centre odd), passes through the open interior of `cell` (exact integer arithmetic; touching an
+-- edge or a corner does not count).
+local function crosses(origin, finish, cell_col, cell_row)
     local minimum = { cell_col * 2, cell_row * 2 }
     local low_n, low_d = 0, 1
     local high_n, high_d = 1, 1
@@ -161,6 +204,34 @@ function M.intersects(from_col, from_row, to_col, to_row, cell_col, cell_row)
     return low_n * high_d < high_n * low_d
 end
 
+-- Whether the centre-to-centre segment from one square to another passes through `cell`.
+function M.intersects(from_col, from_row, to_col, to_row, cell_col, cell_row)
+    return crosses({ from_col * 2 + 1, from_row * 2 + 1 }, { to_col * 2 + 1, to_row * 2 + 1 }, cell_col, cell_row)
+end
+
+-- Whether creatures (`blockers`, a list of squares) give Half Cover to square `to` against an
+-- attacker in square `from`: from every corner of `from`, some line to a corner of `to` passes
+-- through a blocker's square.
+local function creature_cover(from, to, blockers)
+    if #blockers == 0 then return false end
+    for _, a in ipairs({ { 0, 0 }, { 2, 0 }, { 0, 2 }, { 2, 2 } }) do
+        local corner = { from.col * 2 + a[1], from.row * 2 + a[2] }
+        local blocked = false
+        for _, b in ipairs({ { 0, 0 }, { 2, 0 }, { 0, 2 }, { 2, 2 } }) do
+            local target = { to.col * 2 + b[1], to.row * 2 + b[2] }
+            for _, cell in ipairs(blockers) do
+                if crosses(corner, target, cell.col, cell.row) then
+                    blocked = true
+                    break
+                end
+            end
+            if blocked then break end
+        end
+        if not blocked then return false end
+    end
+    return true
+end
+
 local function covers_half(creature, target)
     return (HEIGHT[creature.info.size] or 18) * 2 >= (HEIGHT[target.info.size] or 18)
 end
@@ -180,18 +251,12 @@ function M.cover(ctx, attacker, target, everyone, from_col, from_row)
             for _, cell in ipairs(M.space(other)) do blockers[#blockers + 1] = cell end
         end
     end
+    local eye, body = M.eye_m(attacker), M.body_m(target)
     local best = 3
     for _, from in ipairs(attacker_cells) do
         for _, to in ipairs(target_cells) do
-            local rank = M.COVER_RANK[host.grid.cover(from.col, from.row, to.col, to.row)] or 3
-            if rank < 1 then
-                for _, cell in ipairs(blockers) do
-                    if M.intersects(from.col, from.row, to.col, to.row, cell.col, cell.row) then
-                        rank = 1
-                        break
-                    end
-                end
-            end
+            local rank = M.COVER_RANK[M.terrain_cover(from.col, from.row, eye, to.col, to.row, body)] or 3
+            if rank < 1 and creature_cover(from, to, blockers) then rank = 1 end
             if rank < best then best = rank end
             if best == 0 then return "none" end
         end
@@ -199,11 +264,12 @@ function M.cover(ctx, attacker, target, everyone, from_col, from_row)
     return M.COVER_NAME[best]
 end
 
--- Whether any square of one space has line of sight to any square of the other.
+-- Whether any square of one space has line of sight to any square of the other, eyes to eyes.
 function M.line_of_sight(a, b)
+    local eye, other_eye = M.eye_m(a), M.eye_m(b)
     for _, from in ipairs(M.space(a)) do
         for _, to in ipairs(M.space(b)) do
-            if host.grid.line_of_sight(from.col, from.row, to.col, to.row) then return true end
+            if M.sees_point(from.col, from.row, eye, to.col, to.row, other_eye) then return true end
         end
     end
     return false

@@ -206,6 +206,65 @@ The aura's hook functions run for each creature within `range` feet of the holde
 always counts) for the context hooks `attack_roll`, `attack_hit`, `damage_taken`, `save_roll`,
 `save_result` and `check_roll`; `subject` is the creature in range the hook is about.
 
+## Areas of effect and line of fire (`rules/area.lua`, `rules/grid.lua`)
+
+One engine for every area: spells, breath weapons, auras and traits. Never compute squares
+yourself.
+
+```lua
+local area = require("rules.area")
+local spec = { shape = "cone", size = 15, source = me, toward = action.toward }   -- see below
+local template, reason = area.template(rules_ctx, spec)    -- nil, "no_direction" | "no_origin" | ...
+local caught = area.affected(rules_ctx, template, { source = me })   -- { { view, cover }, ... }
+local foes, allies = area.sides(me, caught)                -- id lists
+state.emit(rules_ctx, "breath_weapon", { who = me.id, area = area.event(template), ... })
+```
+
+- **spec**: `shape` (`"cone" | "cube" | "cylinder" | "emanation" | "line" | "sphere"`), `size` (feet:
+  radius, length or side), and either `origin = { col, row }` (a point of origin on a square) or
+  `source = view` (from a creature: an Emanation, a Sphere on itself, a Cone, Cube or Line from it).
+  Cone, Cube and Line need `toward = { col, row }` (the aim). Optional: `height` (Cylinder, feet;
+  default its size), `width` (Line, feet; default 5), `include_origin = true` (a Cone's, Cube's or
+  Line's origin square, or an Emanation's source, is in the area: the SRD's "unless its creator
+  decides otherwise").
+- **template** → `{ shape, origin = { col, row, h }, size_ft, height_ft, width_ft, toward, squares }`.
+  `h` is the origin's floor height in metres. Squares behind Total Cover from the origin are left out.
+- **affected(ctx, template, opts)** → each living creature with any square of its space in the
+  area, `{ view, cover }` (`cover` = terrain cover from the origin to its best square: pass it to
+  `saves.roll(..., { cover = entry.cover })` for a Dexterity save). The source is left out unless
+  `opts.include_source = true` (a Sphere centred on the caster that says so).
+- **sides(caster, affected)** → `foes, allies` id lists (the caster counts as an ally when caught).
+- **event(template)** → the `area` field every area event carries: `{ shape, origin, size_ft,
+  height_ft, width_ft, squares }` (the page draws it).
+- **offers(ctx, caster, aim, range, build, opts)** → candidate aims: `aim = "point"` (each square of
+  a living foe and the square between two foes, within `range` feet and seen) or `"toward"` (each
+  foe and the 8 directions). `build(square)` returns the spec for that aim. Each offer is
+  `{ point | toward, area, affected, foes, allies }`, only those catching a foe.
+- **point_in_range(ctx, caster, square, range)** → `ok, reason, distance` (`"out_of_range"`,
+  `"no_line_of_sight"`, `"no_floor"`).
+
+Geometry (the module header has the rules): Sphere, Cylinder and Emanation measure by grid
+distance (diagonals 5 ft) with the floor height as one more axis, so a 20-ft Sphere is 9 by 9
+squares; Cone and Line are straight 3D lines from the origin (a 15-ft Cone is 7 squares straight,
+6 on a diagonal); a Cube starts beside its origin and extends `size` away.
+
+Spells get all of this from their data: `area = { shape, size, origin = "self" | "point", height,
+width, include_caster }`. Cast options for area spells carry `point` or `toward`, `foes` and
+`allies` (and `target` when the point is a foe's square); the `spell_cast` event carries `area`;
+`plan.inside` is the affected list.
+
+Line of fire (`rules/grid.lua`): `grid.distance(a, b)` and `grid.distance_between(...)` count the
+floor height difference (the larger of flat and vertical, the height to the nearest 5 ft);
+`grid.line_of_sight(a, b)` is eyes to eyes in 3D (eye = 0.75 of the figure height,
+`grid.eye_m(view)`); `grid.cover(ctx, attacker, target, everyone)` is terrain cover in 3D (eyes to
+the middle of the target, `grid.body_m(view)`) plus Half Cover from creatures by the corner method;
+`grid.terrain_cover(fc, fr, fh, tc, tr, th)` and `grid.sees_point(...)` are the raw 3D queries
+(heights in metres above each floor). Total Cover refuses an attack (`"total_cover"`); attacks out
+of long range are not offered; long range gives Disadvantage. In tests, `t.grid({ cols, rows,
+heights = { { col, row, metres } }, walls = { { c1, r1, c2, r2 } }, no_floor = { { col, row } } })`
+at the top of a file gives the file a real grid with 3D sight; `H.grid({ cover = fn })` stubs a
+2D answer that also serves the 3D query.
+
 ## Worked example: Evasion, with its tests
 
 ```lua
