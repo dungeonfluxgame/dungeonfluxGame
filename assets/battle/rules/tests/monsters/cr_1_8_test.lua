@@ -3,7 +3,15 @@ local H = require("rules.tests.helper")
 local MK = require("rules.tests.monsters.kit")
 local rules = require("rules")
 local movement = require("rules.movement")
+local reactions = require("rules.reactions")
 local state = require("rules.state")
+
+-- Drops one trait from a view's features (to show that the trait, not the data, causes an effect).
+local function without(id, trait)
+    local view = H.view(id)
+    view.stats.features[trait] = nil
+    state.put(view, "stats")
+end
 
 H.test("cr_1_8 data: every stat block is complete and consistent (hp = hit dice average, saves, PB)", function()
     t.eq(MK.check_band("cr_1_8"), {})
@@ -133,7 +141,6 @@ end)
 local function parry_fight()
     H.start({ heroes = { { id = "hero", col = 5, row = 5 }, { id = "hero2", col = 5, row = 6 } },
         monsters = { { id = "n", kind = "noble", col = 4, row = 5 } } })
-    H.feature("n", "parry", { ac_bonus = 2 })
 end
 
 -- The first weapon attack of `who` at the noble, rigged to total `total` (its Attack bonus included).
@@ -236,11 +243,12 @@ H.test("Mastiff: a Bite that hits a Large target does not knock it Prone", funct
 end)
 
 -- Claw (Giant Crab): a hit grapples a Medium or smaller target.
-H.test("Giant Crab: a Claw hit grapples a Medium target", function()
+H.test("Giant Crab: a Claw hit grapples a Medium target with escape DC 11", function()
     MK.fight("giant_crab", { hero_ac = 5 })
     H.rig({ { 19 }, { 4 } })                           -- hits; 1d6+1 = 5 (face 4)
     rules.apply("m", { kind = "attack", attack = "claw", target = "hero", mode = "melee" })
     t.ok(H.view("hero").conditions.grappled ~= nil)
+    t.eq(H.view("hero").conditions.grappled.instances[1].dc, 11)
 end)
 
 H.test("Giant Crab: a Claw hit does not grapple a Large target", function()
@@ -253,12 +261,28 @@ H.test("Giant Crab: a Claw hit does not grapple a Large target", function()
     t.eq(H.view("hero").conditions.grappled, nil)
 end)
 
+H.test("Flying Snake: Flyby, no Opportunity Attack when it flies out of the hero's reach", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "flying_snake", col = 5, row = 5 } } })
+    t.eq(#reactions.opportunity_offers(H.ctx(), H.view("m"), { col = 7, row = 5 }), 0)
+end)
+
+H.test("Flying Snake: without Flyby the hero gets an Opportunity Attack as it leaves", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "flying_snake", col = 5, row = 5 } } })
+    without("m", "flyby")
+    t.eq(#reactions.opportunity_offers(H.ctx(), H.view("m"), { col = 7, row = 5 }), 1)
+end)
+
+H.test("Flying Snake: Flyby does not stop an Opportunity Attack when the hero moves away from it", function()
+    H.start({ heroes = { { id = "hero", col = 4, row = 5 } },
+        monsters = { { id = "m", kind = "flying_snake", col = 5, row = 5 } } })
+    t.eq(#reactions.opportunity_offers(H.ctx(), H.view("hero"), { col = 2, row = 5 }), 1)
+end)
+
 -- PENDING: the core cannot do these yet (requests in artifacts/tmp/battle-splat/requests-cr_1_8.md).
 -- Stirge Proboscis, R1: the rider `attach` (no Proboscis while attached; 2d4 Necrotic at the start of
 --   each of the Stirge's turns; detaching for 5 ft of its movement or by a creature within 5 ft).
--- Giant Crab Claw, R2: the rider's `escape_dc = 11` (apply_riders drops it: the grapple needs its DC).
 -- Blood Hawk Beak, R3: `bloodied_damage` (1d8+2 instead of 1d4+2 while the target is Bloodied).
--- Flying Snake Flyby, R4: no Opportunity Attack when the snake flies out of an enemy's reach.
--- Noble Parry: the shared trait `parry` (rules/features/monsters.lua), listed in the stat block's `traits`.
--- Traits not yet in Stats.features (R1): Pack Tactics and Sunlight Sensitivity are core; amphibious,
---   beast_of_burden and flyby stay data only (flyby in R4).
+-- Flying and swimming speeds, R7: `stats.monster` copies only walk and climb speeds, so the Stirge's
+--   fly 40 and the other fly and swim speeds are not in Stats yet (the data is correct).
