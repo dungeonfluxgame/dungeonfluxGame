@@ -1090,7 +1090,7 @@ return {
               range = { 120, 120 }, damage = { part(4, 12, 5, "force") } },
             { id = "paralyzing_touch", name = "Paralyzing Touch", melee = true, to_hit = 12, reach = 5,
               damage = { part(3, 6, 5, "cold") },
-              riders = { { kind = "condition", condition = "paralyzed", ends = "end_of_source_next_turn" } } },
+              riders = { { kind = "condition", condition = "paralyzed", ends = "start_of_source_next_turn" } } },
         },
         spellcasting = { ability = "int", dc = 20,
             at_will = { "detect_magic", "detect_thoughts", "dispel_magic", { id = "fireball", level = 5 },

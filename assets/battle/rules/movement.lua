@@ -300,12 +300,17 @@ function M.drop_prone(ctx, view)
 end
 
 -- A fall of `metres` (p. 181): 1d6 Bludgeoning per 10 ft fallen (at most 20d6), landing Prone.
+-- Before it lands, spell code may react (Feather Fall): setting `soft_landing = true` on the
+-- `falling` event means no damage and no Prone.
 function M.fall(ctx, view, metres, source)
     local centimetres = math.floor(metres * 100 + 0.5)
     local feet = centimetres * 100 // 3048
-    local count = math.min(heights.fall_max_dice, feet // heights.fall_feet_per_die)
+    local falling = { kind = "falling", target = view.id, feet = feet }
+    require("rules.spells").react(ctx, falling)
+    local count = falling.soft_landing and 0 or math.min(heights.fall_max_dice, feet // heights.fall_feet_per_die)
     state.emit(ctx, "fell", { who = view.id, drop_cm = centimetres, feet = feet, dice = count,
-        at = { col = view.pos.col, row = view.pos.row }, source = source })
+        at = { col = view.pos.col, row = view.pos.row }, source = source, soft_landing = falling.soft_landing })
+    if falling.soft_landing then return end
     if count > 0 then
         require("rules.damage").roll_and_apply(ctx, nil, view, { { dice = { count, heights.fall_die }, bonus = 0,
             type = "bludgeoning" } }, { source = source, cause = "fall" })

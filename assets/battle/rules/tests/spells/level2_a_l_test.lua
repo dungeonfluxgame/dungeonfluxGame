@@ -73,9 +73,11 @@ end)
 H.test("Darkness: a 15-ft heavily obscuring Sphere on the point, held by Concentration", function()
     K.start({ spells = { "darkness" }, foes = { K.foe("foe", 19, 19) } })
     t.ok(K.cast("darkness", { point = { col = 6, row = 1 } }))
-    local instance = H.view("caster").conditions.darkness.instances[1]
-    t.eq(instance.radius, 15)
+    local instance = H.view("caster").conditions.zone_darkness.instances[1]
+    t.eq(instance.shape.size, 15)
+    t.eq(instance.origin, { col = 6, row = 1 })
     t.eq(instance.heavily_obscured, true)
+    t.ok(#instance.squares > 0, "squares for rules/sight.lua")
     t.ok(H.view("caster").conditions.concentrating ~= nil)
     t.eq(H.view("caster").res.slots[2], 2)
 end)

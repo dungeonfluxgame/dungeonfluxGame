@@ -2,6 +2,26 @@
 -- through rules.apply, rules.pending and rules.legal_actions.
 local H = require("rules.tests.helper")
 local rules = require("rules")
+local features = require("rules.features")
+local state = require("rules.state")
+
+-- A test reaction in the shape of Redirect Attack (Goblin Boss p. 290): when it is attacked, an
+-- ally within 5 ft becomes the target instead.
+features.define("test_redirect", {
+    reaction_offers = function(event, list, view)
+        if event.kind == "attack_declared" and event.target.id == view.id then
+            list[#list + 1] = { reactor = view.id, kind = "feature", feature = "test_redirect", target = event.attacker.id }
+        end
+    end,
+    apply = function(view, action, _, rules_ctx)
+        for _, other in ipairs(state.all(rules_ctx)) do
+            if other.id ~= view.id and other.info.side == view.info.side then action.offer.retarget = other.id end
+        end
+        view.res.reaction = 0
+        state.put(view, "res")
+        return true
+    end,
+})
 
 local function path(squares)
     local out = {}
@@ -124,4 +144,35 @@ H.test("a readied attack fires when an enemy enters reach", function()
     t.eq(#H.named(events, "readied_attack"), 1)
     t.eq(H.view("hero").conditions.readied, nil, "used")
     t.eq(H.view("hero").res.reaction, 0)
+end)
+
+H.test("a reaction before an attack roll pauses the attack; its answer can change the target", function()
+    H.start({ heroes = { { id = "hero", col = 5, row = 5 } },
+        monsters = { { id = "boss", kind = "bandit", col = 6, row = 5 }, { id = "guard", kind = "bandit", col = 6, row = 6 } } })
+    H.feature("boss", "test_redirect")
+    H.activate("hero")
+    local ok, events = rules.apply("hero", { kind = "attack", attack = "greatsword", target = "boss" })
+    t.eq(ok, true)
+    t.eq(#H.named(events, "attack_roll"), 0, "nothing rolled yet")
+    t.eq(H.view("hero").res.action, 1, "nothing spent yet")
+    t.eq(rules.pending().reactor, "boss")
+    t.ok(H.find(rules.legal_actions("boss"), { kind = "feature", feature = "test_redirect" }) ~= nil)
+    H.rig({ { 2 } })
+    ok, events = rules.apply("boss", { kind = "feature", feature = "test_redirect" })
+    t.eq(ok, true)
+    t.eq(H.named(events, "attack_roll")[1].target, "guard", "the attack goes on against the ally")
+    t.eq(H.view("hero").res.action, 0)
+    t.eq(rules.pending(), nil)
+    t.eq(H.left(), 0)
+end)
+
+H.test("a declined reaction lets the attack go on against its target", function()
+    H.start({ heroes = { { id = "hero", col = 5, row = 5 } }, monsters = { { id = "boss", kind = "bandit", col = 6, row = 5 } } })
+    H.feature("boss", "test_redirect")
+    H.activate("hero")
+    rules.apply("hero", { kind = "attack", attack = "greatsword", target = "boss" })
+    H.rig({ { 2 } })
+    local ok, events = rules.apply("boss", { kind = "decline" })
+    t.eq(ok, true)
+    t.eq(H.named(events, "attack_roll")[1].target, "boss")
 end)

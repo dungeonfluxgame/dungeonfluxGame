@@ -58,10 +58,30 @@ function M.opportunity_offers(ctx, mover, square)
             end
         end
     end
-    -- Hook reaction_offers: features offer reactions to a creature about to step (Sentinel ...).
-    require("rules.features").reaction_offers(ctx, { kind = "leaving_square", mover = mover,
+    -- Hook reaction_offers: features and spells offer reactions to a creature about to step (Sentinel ...).
+    M.hooked_offers(ctx, { kind = "leaving_square", mover = mover,
         from = { col = mover.pos.col, row = mover.pos.row }, to = { col = square.col, row = square.row } }, offers)
     return offers
+end
+
+--- Append the reaction offers of features and of spell code (rules/spells.lua reaction_offers) to
+--- `event`. A spell's offer is `{ reactor, kind = "reaction", spell, level, target }`; its choice is
+--- `{ kind = "cast", spell, level, target, reaction = true }`, cast through spells.cast_reaction.
+--- A spell offer that names no `reactor` can't be answered and is left out.
+function M.hooked_offers(ctx, event, offers)
+    require("rules.features").reaction_offers(ctx, event, offers)
+    local spell_offers = {}
+    require("rules.spells").reaction_offers(ctx, event, spell_offers)
+    for _, offer in ipairs(spell_offers) do
+        if offer.reactor then offers[#offers + 1] = offer end
+    end
+end
+
+-- Answer a spell's reaction offer with its `cast` choice. Returns true, or false and a reason.
+local function cast_offered(ctx, reactor, action, offer)
+    if not offer.spell or action.spell ~= offer.spell then return false, "wrong_reaction" end
+    return require("rules.spells").cast_reaction(ctx, reactor, offer.spell,
+        { target = offer.target, level = action.level or offer.level })
 end
 
 -- Readied attacks whose trigger ("a hostile creature enters my reach") the step just met.
@@ -96,6 +116,9 @@ function M.choices(ctx, id)
     if offer.kind == "feature" then
         out[#out + 1] = { kind = "feature", feature = offer.feature, target = offer.target, reaction = true }
     end
+    if offer.spell then
+        out[#out + 1] = { kind = "cast", spell = offer.spell, level = offer.level, target = offer.target, reaction = true }
+    end
     for _, attack_id in ipairs(offer.attacks or {}) do
         local entry = require("rules.stats").attack(reactor.stats, attack_id)
         out[#out + 1] = { kind = offer.kind, attack = attack_id, weapon = attack_id, target = offer.target,
@@ -124,6 +147,9 @@ function M.respond(ctx, reactor, action)
         for key, value in pairs(action) do answer[key] = value end
         answer.offer = offer
         local ok, reason = require("rules.features").apply(ctx, reactor, answer)
+        if not ok then return false, reason end
+    elseif action.kind == "cast" then
+        local ok, reason = cast_offered(ctx, reactor, action, offer)
         if not ok then return false, reason end
     elseif action.kind ~= "decline" then
         if action.kind ~= offer.kind then return false, "wrong_reaction" end
@@ -181,7 +207,7 @@ end
 function M.interrupt(ctx, actor, action, event)
     if action.reacted then return false end
     local offers = {}
-    require("rules.features").reaction_offers(ctx, event, offers)
+    M.hooked_offers(ctx, event, offers)
     local open = {}
     for _, offer in ipairs(offers) do
         local reactor = state.get(ctx, offer.reactor)
@@ -192,7 +218,7 @@ function M.interrupt(ctx, actor, action, event)
     turn.pending = { interrupt = { actor = actor.id, action = util.copy(action) }, offers = open }
     state.set_turn(turn)
     for _, offer in ipairs(open) do
-        state.emit(ctx, "reaction_offer", { reactor = offer.reactor, reaction = offer.feature or offer.kind,
+        state.emit(ctx, "reaction_offer", { reactor = offer.reactor, reaction = offer.feature or offer.spell or offer.kind,
             actor = actor.id, event = event.kind })
     end
     return true
@@ -205,6 +231,9 @@ function M.respond_interrupt(ctx, reactor, action, offer)
         local answer = util.copy(action)
         answer.offer = offer
         local ok, reason = require("rules.features").apply(ctx, reactor, answer)
+        if not ok then return false, reason end
+    elseif action.kind == "cast" then
+        local ok, reason = cast_offered(ctx, reactor, action, offer)
         if not ok then return false, reason end
     elseif action.kind == "decline" then
         state.emit(ctx, "reaction_declined", { reactor = reactor.id, reaction = offer.feature or offer.kind })

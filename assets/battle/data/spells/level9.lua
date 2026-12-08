@@ -1,11 +1,10 @@
 -- Level 9 spells (SRD 5.2.1 "Spell Descriptions", pp. 107-175). Fields: data/spells.lua.
 -- Not listed (no use in a fight: cast over a minute or an hour): Astral Projection (p. 111),
 -- Foresight (p. 134), Imprisonment (p. 142), True Resurrection (p. 170).
--- Effect code without a core kind (rules/spells/level9.lua): Meteor Swarm, Power Word Kill,
--- Power Word Heal, Mass Heal. Gate, Prismatic Wall, Shapechange, Time Stop, True Polymorph and Wish
--- wait on core hooks (artifacts/tmp/battle-splat/requests-level9.md) and are refused until then.
--- True Polymorph's Wisdom save is left out of the data for the same reason: a `save` field would
--- resolve it as a plain save with no transformation.
+-- Effect code (rules/spells/level9.lua): Meteor Swarm, Power Word Kill, Power Word Heal, Mass Heal,
+-- Shapechange, Time Stop, True Polymorph (its Wisdom save is in the effect code) and Wish. Gate and
+-- Prismatic Wall wait on core hooks (artifacts/tmp/battle-splat/requests-level9.md) and are refused
+-- until then.
 
 return {
     gate = { name = "Gate", level = 9, school = "conjuration", page = 135, cast = "action",

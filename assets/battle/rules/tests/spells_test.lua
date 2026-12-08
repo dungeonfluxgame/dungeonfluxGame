@@ -305,17 +305,20 @@ local function names(defs)
     return list
 end
 
+-- Test features for G's spell hooks: `with_hook` gives the caster the feature whose hook runs `hook`.
+local current = {}
+for _, name in ipairs({ "cast_options", "spell_damage", "spell_resolved" }) do
+    features.define("test_" .. name, { [name] = function(context) current[name](context) end })
+end
+
 local function with_hook(name, hook, body)
-    local real = features.run
-    features.run = function(hook_name, rules_ctx, context, owners, subjects)
-        if hook_name == name then
-            hook(context)
-            return context
-        end
-        return real(hook_name, rules_ctx, context, owners, subjects)
-    end
+    current[name] = hook
+    H.feature("caster", "test_" .. name)
     local ok, err = pcall(body)
-    features.run = real
+    local view = H.view("caster")
+    view.stats.features["test_" .. name] = nil
+    require("rules.state").put(view, "stats")
+    current[name] = nil
     if not ok then error(err, 0) end
 end
 
@@ -706,5 +709,61 @@ H.test("areas without a save apply their damage and status; a point Cube is cent
         t.ok(H.view("caster").conditions.g_warded)
         K.next_turn()
         t.eq(K.cast("g_ward", { target = "a" }), false)
+    end)
+end)
+
+H.test("exports: duration_ends and target_list are the engine's", function()
+    local spells = require("rules.spells")
+    K.start({ foes = bandits({ "a", 5, 1 }) })
+    t.eq(spells.duration_ends(H.view("caster"), 10), { at = "turn_start", of = "caster", turn = 10 + H.view("caster").res.turn_count })
+    t.eq(type(spells.target_list), "function")
+end)
+
+H.test("a save with disadvantage_types gives those creatures Disadvantage; an area filters creature_types", function()
+    local defs = {
+        g_shatter = { range = 60, save = { ability = "wis", disadvantage_types = { "humanoid" } },
+            damage = { { dice = { 1, 6 }, type = "thunder" } } },
+        g_calm = { range = 60, creature_types = { "construct" }, area = { shape = "sphere", size = 10, origin = "point" },
+            damage = { { dice = { 1, 6 }, type = "radiant" } } },
+    }
+    fake(defs, nil, function()
+        K.start({ spells = names(defs), foes = bandits({ "a", 5, 1 }, { "b", 6, 1 }) })
+        H.rig({ { 3 }, { 4, 18 } })
+        local ok, events = K.cast("g_shatter", { target = "a" })
+        t.ok(ok, tostring(events))
+        t.eq(H.named(events, "saving_throw")[1].mode, "disadvantage")
+        K.next_turn()
+        H.rig({ { 3 } })
+        t.ok(K.cast("g_calm", { point = { col = 6, row = 1 } }))
+        t.eq(H.view("b").health.hp, 11, "not a construct")
+    end)
+end)
+
+H.test("on_end: an effect that happens when the spell ends; place and dry_run", function()
+    local seen = {}
+    local defs = { g_bead = { range = 60, concentration = true, duration_rounds = 10, save = { ability = "dex" },
+        damage = { { dice = { 1, 6 }, type = "fire" } } }, g_one = { range = 30, save = SAVE_SPELL.save,
+        damage = SAVE_SPELL.damage } }
+    local codes = { g_bead = { target = "point", resolve = function(ctx, caster, spell, _, plan)
+        require("rules.spells").on_end(ctx, caster, spell.id, { point = plan.point, dice = 12 }, { concentration = true })
+    end, on_end = function(_, caster, record) seen = { caster.id, record.point.col, record.dice } end } }
+    fake(defs, codes, function()
+        K.start({ spells = names(defs), foes = bandits({ "a", 5, 1 }) })
+        local spells = require("rules.spells")
+        t.ok(K.cast("g_bead", { point = { col = 8, row = 1 } }))
+        t.eq(seen, {})
+        require("rules.concentration").stop(H.ctx(), H.view("caster"), "test")
+        t.ok(rules.end_turn("caster"))
+        t.eq(seen, { "caster", 8, 12 })
+        local ctx = H.ctx()
+        local caster = require("rules.state").get(ctx, "caster")
+        local slots = H.view("caster").res.slots[1]
+        t.ok(spells.dry_run(ctx, caster, "g_one", 1, { target = "a" }))
+        t.eq(select(2, spells.dry_run(ctx, caster, "g_one", 1, { target = "a", point = nil, targets = { "a", "a" } })),
+            "too_many_targets")
+        t.eq(H.view("caster").res.slots[1], slots, "a dry run spends nothing")
+        t.eq(select(2, spells.place(ctx, require("rules.state").get(ctx, "caster"), { col = 5, row = 1 })), "occupied")
+        t.ok(spells.place(ctx, require("rules.state").get(ctx, "caster"), { col = 3, row = 3 }))
+        t.eq(H.view("caster").pos, { col = 3, row = 3 })
     end)
 end)

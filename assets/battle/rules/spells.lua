@@ -72,6 +72,7 @@ end
 local function duration_ends(caster, rounds)
     return { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + rounds }
 end
+M.duration_ends = duration_ends
 
 -- Whether `view` can cast `id` (a cantrip it knows or a prepared spell).
 function M.known(view, id)
@@ -277,8 +278,17 @@ local function guardian_save(ctx, g, target, why)
 end
 
 -- After `mover` stepped from `before`: it entered an emanation, or its own emanation reached others.
+local TIME_STOP_RANGE_FT = 1000 -- Time Stop (p. 169): ends past 1,000 feet from where it was cast
+
 function M.guardian_entered(ctx, mover, before)
     require("rules.zones").entered(ctx, mover, before)
+    local stopped = mover.conditions.time_stop
+    if stopped then
+        local from = stopped.instances[1].origin
+        if grid.distance_between(from.col, from.row, 1, mover.pos.col, mover.pos.row, 1) > TIME_STOP_RANGE_FT then
+            M.break_time_stop(ctx, mover.id, "moved_away")
+        end
+    end
     for _, g in ipairs(guardians(ctx)) do
         local size = g.instance.size
         if g.caster.id == mover.id then
@@ -298,8 +308,7 @@ end
 
 -- A creature ending its turn in a hostile emanation saves.
 function M.guardian_turn_end(ctx, view)
-    require("rules.summons").sweep(ctx)
-    require("rules.forms").sweep(ctx)
+    M.sweep(ctx)
     require("rules.zones").turn_end(ctx, view)
     for _, g in ipairs(guardians(ctx)) do
         if g.caster.id ~= view.id and hostile(g.caster, view) and grid.distance(view, g.caster) <= g.instance.size then
@@ -388,6 +397,10 @@ local function valid_target(ctx, caster, spell, target)
     if target.id ~= caster.id then
         if grid.distance(caster, target) > reach_of(spell, caster, ctx) then return false, "out_of_range" end
         if grid.cover(ctx, caster, target, state.all(ctx)) == "total" then return false, "total_cover" end
+        if require("rules.zones").blocks_line(ctx, caster.pos.col, caster.pos.row, target.pos.col, target.pos.row,
+            "blocks_effects") then
+            return false, "blocked_by_wall"
+        end
         if not spell.attack and not sight.can_see(ctx, caster, target) then return false, "unseen_target" end
     end
     if spell.creature_types and not util.contains(spell.creature_types, target.stats.creature_type) then
@@ -409,6 +422,8 @@ local function target_list(ctx, caster, spell, action, count)
     end
     return views
 end
+
+M.target_list = target_list
 
 local function distinct(views)
     local seen = {}
@@ -480,7 +495,9 @@ local function save_against(ctx, caster, target, spell_id, spell, rolled, cover,
     end
     local opts = { reason = spell_id, source = caster.id, spell = spell_id,
         half = (spell.save.half and rolled ~= nil and #rolled > 0) or false,
-        disadvantage = (mods and mods.disadvantage and mods.disadvantage[target.id]) or nil }
+        disadvantage = (mods and mods.disadvantage and mods.disadvantage[target.id])
+            or (spell.save.disadvantage_types and util.contains(spell.save.disadvantage_types,
+                target.stats.creature_type)) or nil }
     if spell.save.ability == "dex" and not spell.save.ignore_cover then opts.cover = cover end
     if spell.immune_condition and conditions.immune(target, spell.immune_condition) then
         local result = { who = target.id, ability = spell.save.ability, dc = dc, reason = spell_id, success = true,
@@ -635,7 +652,8 @@ function RESOLVE.area(ctx, caster, spell_id, spell, slot, _, plan)
     for _, entry in ipairs(plan.inside) do
         local target = entry.view
         -- Sleep affects "each creature of your choice": the caster's enemies.
-        local chosen = not spell.choose_hostile or hostile(caster, target)
+        local chosen = (not spell.choose_hostile or hostile(caster, target))
+            and (not spell.creature_types or util.contains(spell.creature_types, target.stats.creature_type))
         if chosen and not target.conditions.dead then
             if spell.save then
                 save_against(ctx, caster, target, spell_id, spell, rolled, entry.cover, plan)
@@ -986,6 +1004,9 @@ local function cast_inner(ctx, caster, action, how)
     if not how.ignore_known and not M.known(caster, spell_id) then return false, "spell_not_prepared" end
     if conditions.incapacitated(caster) then return false, "incapacitated" end
     if spell.cast == "reaction" and not how.reaction then return false, "reaction_spell" end
+    local blocked = require("rules.zones").cast_blocked(ctx, caster, spell)
+    if blocked then return false, blocked end
+    if action.move then return M.move_zone(ctx, caster, action, spell) end
     -- The slot the cast would use. A slot problem is reported after the action cost (a cast option
     -- may change the cost: Quickened Spell), so `slot_error` waits.
     local slot, pool, slot_error = 0, nil, nil
@@ -1074,6 +1095,14 @@ local function cast_inner(ctx, caster, action, how)
     M.end_sanctuary(ctx, caster, "cast_spell")
     if spell.concentration then concentration.start(ctx, caster, spell_id, rounds_of(ctx, spell)) end
     RESOLVE[plan.kind](ctx, caster, spell_id, spell, slot, plan.targets, plan)
+    if caster.conditions.time_stop then
+        for _, target in ipairs(plan.targets or {}) do
+            if target.id ~= caster.id then
+                M.break_time_stop(ctx, caster.id, "affected_other")
+                break
+            end
+        end
+    end
     features.run("spell_resolved", ctx, { caster = caster, spell = spell_id, spell_data = spell, slot = slot,
         plan = plan, mods = mods }, { caster })
     return true
@@ -1156,6 +1185,118 @@ function M.extra_turns(ctx, caster, count)
     state.set_turn(turn)
     state.emit(ctx, "extra_turns", { who = caster.id, count = count })
     return true
+end
+
+--- Everything that ends by itself, checked at every turn start and end: summons, shapes, banishments
+--- and spells with an ending effect (`M.on_end`).
+function M.sweep(ctx)
+    require("rules.summons").sweep(ctx)
+    require("rules.forms").sweep(ctx)
+    require("rules.banish").sweep(ctx)
+    for _, view in ipairs(state.all(ctx)) do
+        local pending = view.res.on_end
+        if pending then
+            local ids = {}
+            for id in pairs(pending) do ids[#ids + 1] = id end
+            table.sort(ids)
+            for _, id in ipairs(ids) do
+                local entry = pending[id]
+                if not view.conditions[entry.status] then
+                    pending[id] = nil
+                    state.put(view, "res")
+                    local def = def_of(data[id])
+                    if def and def.on_end then def.on_end(ctx, view, entry.record) end
+                end
+            end
+        end
+    end
+end
+
+--- Register an effect that happens when `caster`'s spell ends (Delayed Blast Fireball's burst): `record`
+--- (plain data, kept in the ECS) is handed to the spell code's `on_end(ctx, caster, record)` once the
+--- Concentration or duration is over. opts: { concentration = true, rounds = n } as the spell says.
+function M.on_end(ctx, caster, spell_id, record, opts)
+    opts = opts or {}
+    local status = "pending_" .. spell_id
+    conditions.add(ctx, caster, status, { source = caster.id, spell = spell_id, quiet = true,
+        concentration = opts.concentration and caster.id or nil,
+        ends = opts.rounds and duration_ends(caster, opts.rounds) or nil })
+    caster.res.on_end = caster.res.on_end or {}
+    caster.res.on_end[spell_id] = { status = status, record = record }
+    state.put(caster, "res")
+end
+
+--- Move `view` to `point` ({ col, row }) at once (Dimension Door, Thunder Step, Teleport's arrival): the
+--- square must be open and free. Returns true, or false and a reason.
+function M.place(ctx, view, point, source)
+    local width = grid.width(view.info.size)
+    if not grid.space_open(ctx, point.col, point.row, width)
+        or grid.occupied(point.col, point.row, width, grid.occupants(view, state.all(ctx))) then
+        return false, "occupied"
+    end
+    require("rules.movement").teleport(ctx, view, point.col, point.row, source)
+    return true
+end
+
+--- The zone move of a persistent spell cast again (Flaming Sphere's Bonus Action, Moonbeam's Magic
+--- action): action { kind = "cast", spell, move = true, point }; the zone's `persist.move` = { cost, ft }.
+function M.move_zone(ctx, caster, action, spell)
+    local zones = require("rules.zones")
+    local rec = zones.of(ctx, caster, spell.id)
+    local move = rec and rec.instance.move
+    if not move then return false, "no_zone" end
+    local point = point_of(action, "point")
+    if not point then return false, "no_point" end
+    if (caster.res[move.cost] or 0) <= 0 then return false, "no_" .. move.cost end
+    local from = rec.instance.origin
+    if grid.distance_between(from.col, from.row, 1, point.col, point.row, 1) > move.ft then return false, "too_far" end
+    caster.res[move.cost] = caster.res[move.cost] - 1
+    state.put(caster, "res")
+    zones.move(ctx, rec, point, rec.instance.toward)
+    return true
+end
+
+--- Cancel the extra turns `caster` still has in a row (Time Stop ends): the copies of its id that follow
+--- the current turn in the order.
+function M.cancel_extra_turns(ctx, caster)
+    local turn = state.turn()
+    local kept, removed = {}, 0
+    for index, id in ipairs(turn.order) do
+        if id == caster.id and index > turn.index and turn.order[index - 1] == caster.id then
+            removed = removed + 1
+        else
+            kept[#kept + 1] = id
+        end
+    end
+    if removed == 0 then return 0 end
+    turn.order = kept
+    state.set_turn(turn)
+    state.emit(ctx, "extra_turns_ended", { who = caster.id, removed = removed })
+    return removed
+end
+
+--- End Time Stop for `caster_id` at once: the status goes and the extra turns still to come are
+--- cancelled. Called when one of its actions or effects affects another creature (spell casts and zone
+--- triggers call it here; C's attack and damage code calls it for weapon attacks, requests-G.md) or when
+--- it moves more than 1,000 ft from where it was cast. Does nothing when Time Stop is not running.
+function M.break_time_stop(ctx, caster_id, why)
+    local caster = state.get(ctx, caster_id)
+    if not caster or not caster.conditions.time_stop then return false end
+    conditions.remove(ctx, caster, "time_stop", why)
+    M.cancel_extra_turns(ctx, caster)
+    state.emit(ctx, "time_stop_ended", { who = caster_id, why = why })
+    return true
+end
+
+--- Check a cast without paying for it (Wish duplicating a spell): returns the plan, or nil and the reason.
+function M.dry_run(ctx, caster, spell_id, slot, action)
+    local spell = data[spell_id]
+    if not spell then return nil, "unknown_spell" end
+    local outer = ctx.cast_mods
+    ctx.cast_mods = nil
+    local plan, reason = plan_cast(ctx, caster, spell, slot, action)
+    ctx.cast_mods = outer
+    return plan, reason
 end
 
 --- Bring `target` back from death with `hit_points` (Revivify, p. 159).
@@ -1326,8 +1467,8 @@ end
 -- Disclosed: Approach and Flee move by the cheapest path toward or away from the caster without
 -- provoking Opportunity Attacks; Flee takes the Dash action; Drop has no held item to drop here.
 function M.follow_command(ctx, view)
-    require("rules.summons").sweep(ctx)
-    require("rules.forms").sweep(ctx)
+    M.sweep(ctx)
+    if view.res.banished then return true end -- away: its turn passes (rules/banish.lua)
     require("rules.zones").turn_start(ctx, view)
     local entry = view.conditions.commanded
     if not entry or view.conditions.dead or conditions.incapacitated(view) then return false end

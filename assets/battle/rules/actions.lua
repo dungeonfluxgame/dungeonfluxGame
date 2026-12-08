@@ -432,8 +432,7 @@ local function attack_option(ctx, view, entry, target, mode, extra)
         mode = mode, ranged = mode == "ranged", reach = entry.reach, damage_type = entry.damage_type,
         damage = entry.damage_avg, distance = info.distance, cover = info.cover }
     if not entry.save then
-        local heavy = nil
-        if entry.heavy then heavy = mode == "ranged" and not entry.thrown and "dex" or "str" end
+        local heavy = attack.heavy_ability(view, entry, mode)
         local advantage, disadvantage = attack.reasons(ctx, view, target,
             { mode = mode, range = entry.range, heavy_ability = heavy })
         option.advantage = #advantage > 0

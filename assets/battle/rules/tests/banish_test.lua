@@ -1,0 +1,47 @@
+-- Leaving the fight (rules/banish.lua): Banishment, Maze, Plane Shift.
+local H = require("rules.tests.helper")
+local K = require("rules.tests.spells.kit")
+local rules = require("rules")
+local state = require("rules.state")
+local banish = require("rules.banish")
+
+H.test("banish: the creature leaves the grid, takes no turns, and comes back to its square after its rounds", function()
+    K.start({ foes = { K.foe("a", 5, 1), K.foe("b", 9, 1) } })
+    local ctx = H.ctx()
+    t.ok(banish.send(ctx, state.get(ctx, "a"), { spell = "banishment", source = "caster", rounds = 1 }))
+    local view = H.view("a")
+    t.ok(view.conditions.banished)
+    t.ok(banish.away(view))
+    t.eq(select(2, K.cast("fire_bolt", { target = "a" })), "spell_not_prepared")
+    t.eq(banish.send(H.ctx(), H.view("a"), {}), false)
+    rules.end_turn("caster")
+    for _ = 1, 4 do
+        if state.turn().active == "caster" then break end
+        t.ok(state.turn().active ~= "a", "its turn passes at once")
+        rules.end_turn(state.turn().active)
+    end
+    t.eq(state.turn().active, "caster")
+    t.eq(H.view("a").pos, { col = 5, row = 1 }, "back where it was")
+    t.eq(H.view("a").conditions.banished, nil)
+end)
+
+H.test("banish: a creature standing on the home square: it returns to the nearest free one", function()
+    K.start({ foes = { K.foe("a", 5, 1), K.foe("b", 9, 1) } })
+    local ctx = H.ctx()
+    banish.send(ctx, state.get(ctx, "a"), { source = "caster" })
+    H.place("b", 5, 1)
+    banish.recall(H.ctx(), H.view("a"), "test")
+    local pos = H.view("a").pos
+    t.ok(pos.col ~= 5 or pos.row ~= 1)
+    t.ok(math.abs(pos.col - 5) <= 1 and math.abs(pos.row - 1) <= 1, "beside it")
+end)
+
+H.test("banish: with Concentration it ends when the caster's does", function()
+    K.start({ foes = { K.foe("a", 5, 1) } })
+    local ctx = H.ctx()
+    require("rules.concentration").start(ctx, state.get(ctx, "caster"), "banishment", 10)
+    banish.send(ctx, state.get(ctx, "a"), { source = "caster", concentration = true })
+    require("rules.concentration").stop(H.ctx(), H.view("caster"), "test")
+    rules.end_turn("caster")
+    t.eq(H.view("a").pos, { col = 5, row = 1 })
+end)

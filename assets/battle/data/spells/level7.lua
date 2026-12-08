@@ -20,7 +20,7 @@ return {
         cast = "action", components = { "v", "s", "m" }, duration = "1_minute", range = 150,
         concentration = true, duration_rounds = 10 }, -- WAITING L7-3: 12d6 Fire in a 20-ft Sphere at the end
     divine_word = { name = "Divine Word", level = 7, school = "evocation", page = 125, cast = "bonus_action",
-        components = { "v" }, duration = "instant", range = 30 }, -- WAITING L7-4: Charisma save, HP thresholds
+        components = { "v" }, duration = "instant", range = 30 }, -- effect code: CHA save, HP thresholds
     etherealness = { name = "Etherealness", level = 7, school = "conjuration", page = 128, cast = "action",
         components = { "v", "s" }, duration = "8_hours", range = "self", duration_rounds = 4800 }, -- WAITING L7-5
     finger_of_death = { name = "Finger of Death", level = 7, school = "necromancy", page = 131, cast = "action",

@@ -13,7 +13,7 @@ local function with_spells(defs, fn)
         spell.name = spell.name or id
         spell.school = "evocation"
         spell.page = 1
-        spell.components = { "v", "s" }
+        spell.components = spell.components or { "v", "s" }
         spell.cast = spell.cast or "action"
         spell.duration = "1_minute"
         data[id] = spell
@@ -168,5 +168,94 @@ H.test("zone: Cone and Line need a direction at a point", function()
         local ok, reason = K.cast("t_wall", { point = { col = 5, row = 1 } })
         t.eq(ok, false)
         t.eq(reason, "no_direction")
+    end)
+end)
+
+local SHELL = { t_dome = { level = 5, range = 120, concentration = true, duration_rounds = 10,
+    area = { shape = "sphere", size = 20, origin = "point" }, persist = { shell = true, blocks = true } } }
+
+H.test("zone: a ring or dome keeps only the band at the edge of its Sphere", function()
+    run(SHELL, { foes = {} }, function()
+        t.ok(K.cast("t_dome", { point = { col = 10, row = 8 } }))
+        local set = {}
+        for _, square in ipairs(H.view("caster").conditions.zone_t_dome.instances[1].squares) do
+            set[square.col .. "," .. square.row] = true
+        end
+        t.ok(set["14,8"], "4 squares out is the wall")
+        t.ok(set["10,12"])
+        t.eq(set["10,8"], nil, "the middle is open")
+        t.eq(set["12,8"], nil)
+    end)
+end)
+
+local PANELS = { t_stone = { level = 5, range = 120, concentration = true, duration_rounds = 100,
+    area = { shape = "line", size = 20, origin = "point" },
+    persist = { blocks = true, panel = { hp = 30, ac = 15, squares_per = 2, immune = { "poison" } } } } }
+
+H.test("zone: wall panels have Hit Points; a broken panel is a gap", function()
+    run(PANELS, { foes = { K.foe("a", 4, 3) } }, function()
+        t.ok(K.cast("t_stone", { point = { col = 5, row = 1 }, toward = { col = 5, row = 5 } }))
+        local ctx = H.ctx()
+        local rec = zones.all(ctx)[1]
+        t.eq(#rec.instance.panels, 2, "four squares, two 10-ft panels")
+        t.eq(zones.damage_wall(ctx, rec, { col = 5, row = 2 }, 12, "fire"), 18)
+        t.eq(zones.damage_wall(ctx, rec, { col = 5, row = 3 }, 99, "poison"), 18, "immune")
+        t.eq(zones.step_cost(H.ctx(), H.view("a"), 5, 3), zones.BLOCKED)
+        t.eq(zones.damage_wall(ctx, rec, { col = 5, row = 2 }, 18, "fire"), 0)
+        local after = H.ctx()
+        t.eq(zones.step_cost(after, H.view("a"), 5, 3), 0, "the first panel is gone")
+        t.eq(zones.step_cost(after, H.view("a"), 5, 4), zones.BLOCKED, "the second stands")
+    end)
+end)
+
+local BOLT = { t_bolt = { level = 1, range = 60, save = { ability = "dex" }, damage = { { dice = { 1, 6 }, type = "fire" } } } }
+
+local function with_pair(first, fn)
+    local defs = {}
+    for id, spell in pairs(first) do defs[id] = spell end
+    for id, spell in pairs(BOLT) do defs[id] = spell end
+    run(defs, { foes = { K.foe("a", 9, 3) } }, fn)
+end
+
+H.test("zone: a wall of force blocks spells aimed through it; silence blocks Verbal spells; antimagic blocks all", function()
+    local defs = { t_force = { level = 5, range = 120, concentration = true, duration_rounds = 100,
+        area = { shape = "line", size = 20, origin = "point" }, persist = { blocks = true, blocks_effects = true } } }
+    with_pair(defs, function()
+        H.place("caster", 1, 3)
+        t.ok(K.cast("t_force", { point = { col = 5, row = 1 }, toward = { col = 5, row = 5 } }))
+        K.next_turn()
+        t.eq(select(2, K.cast("t_bolt", { target = "a" })), "blocked_by_wall")
+    end)
+    local quiet = { t_quiet = { level = 2, range = 120, concentration = true, duration_rounds = 100,
+        area = { shape = "sphere", size = 20, origin = "point" }, persist = { silence = true } } }
+    with_pair(quiet, function()
+        t.ok(K.cast("t_quiet", { point = { col = 2, row = 1 } }))
+        K.next_turn()
+        t.eq(select(2, K.cast("t_bolt", { target = "a" })), "silenced")
+    end)
+    local field = { t_field = { level = 8, range = "self", concentration = true, duration_rounds = 100,
+        area = { shape = "sphere", size = 10, origin = "self" }, persist = { follows = "caster", antimagic = true } } }
+    with_pair(field, function()
+        t.ok(K.cast("t_field"))
+        K.next_turn()
+        t.eq(select(2, K.cast("t_bolt", { target = "a" })), "antimagic_field")
+    end)
+end)
+
+local ORB = { t_orb = { level = 2, range = 60, cast = "action", concentration = true, duration_rounds = 10,
+    area = { shape = "sphere", size = 5, origin = "point" }, save = { ability = "dex", half = true },
+    damage = { { dice = { 2, 6 }, type = "fire" } },
+    persist = { triggers = { turn_end = true, enter = true }, move = { cost = "bonus_action", ft = 30 } } } }
+
+H.test("zone: a Flaming Sphere style zone is moved by a Bonus Action up to its limit", function()
+    run(ORB, { foes = { K.foe("a", 12, 1) } }, function()
+        t.ok(K.cast("t_orb", { point = { col = 6, row = 1 } }))
+        t.eq(select(2, K.cast("t_orb", { move = true, point = { col = 14, row = 1 } })), "too_far")
+        H.rig({ { 3, 3 }, { 1 } })
+        t.ok(K.cast("t_orb", { move = true, point = { col = 11, row = 1 } }))
+        t.eq(H.view("caster").conditions.zone_t_orb.instances[1].origin, { col = 11, row = 1 })
+        t.eq(H.view("a").health.hp, 11 - 6, "the foe it rolled up to saved and took the damage")
+        t.eq(H.view("caster").res.bonus_action, 0)
+        t.eq(select(2, K.cast("t_orb", { move = true, point = { col = 10, row = 1 } })), "no_bonus_action")
     end)
 end)

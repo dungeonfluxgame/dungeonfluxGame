@@ -216,7 +216,6 @@ pending("Bugbear Warrior: Light Hammer Advantage against a creature it Grapples"
 ---------------------------------------------------------------- Death Dog, Ghoul, Pirate, Giant Hyena, others (pending)
 
 pending("Death Dog: Bite poison save", "a Constitution save with a Poisoned condition and repeat saves (save rider)")
-pending("Ghoul: Claw Paralysis", "a Constitution save rider with a Paralyzed condition (save rider)")
 pending("Dryad: Spellcasting", "spells as actions with per-day uses (no spellcasting on monsters yet)")
 pending("Dryad: Tree Stride", "a teleport between Large trees as a Bonus Action")
 pending("Goblin Boss: Redirect Attack",
@@ -502,4 +501,30 @@ H.test("Specter: Immunity to Necrotic damage and Resistance to Bludgeoning damag
         { { type = "necrotic", total = 6, faces = { 6 }, sides = 6 } }, {}).total, 0)
     t.eq(damage.apply(H.ctx(), H.view("m"),
         { { type = "bludgeoning", total = 4, faces = { 4 }, sides = 4 } }, {}).total, 2)
+end)
+
+---------------------------------------------------------------- Ghoul Claw (p. 288)
+
+H.test("Ghoul: Claw hit, a failed CON save (DC 10) Paralyzes the hero until the end of its next turn", function()
+    MK.fight("ghoul", { hero_ac = 5 })
+    H.rig({ { 15 }, { 2 }, { 3 } })                  -- attack d20, the claw's d4, the hero's save (3 + CON)
+    local ok, events = rules.apply("m", { kind = "attack", attack = "claw", target = "hero", mode = "melee" })
+    t.ok(ok, tostring(events))
+    t.ok(H.view("hero").conditions.paralyzed ~= nil, "paralyzed")
+end)
+
+H.test("Ghoul: Claw, a successful save or an Undead target is not Paralyzed", function()
+    MK.fight("ghoul", { hero_ac = 5 })
+    H.rig({ { 15 }, { 2 }, { 18 } })
+    rules.apply("m", { kind = "attack", attack = "claw", target = "hero", mode = "melee" })
+    t.eq(H.view("hero").conditions.paralyzed, nil)
+    H.start({ heroes = { { id = "hero", col = 1, row = 1 } }, monsters = {
+        { id = "m", kind = "ghoul", col = 5, row = 5 }, { id = "z", kind = "zombie", col = 4, row = 5 } } })
+    local zombie = H.view("z")
+    zombie.info.side = "heroes"
+    require("rules.state").put(zombie, "info")
+    H.activate("m")
+    H.rig({ { 19 }, { 2 } })
+    rules.apply("m", { kind = "attack", attack = "claw", target = "z", mode = "melee" })
+    t.eq(H.view("z").conditions.paralyzed, nil)
 end)

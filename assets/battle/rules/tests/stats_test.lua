@@ -185,3 +185,36 @@ H.test("spellcasting numbers: attack and save DC from the ability and PB (p. 104
     t.eq(wizard.spellcasting.slots_max, { 4, 3, 2 })
     t.eq(stats.hero("cleric", "life", 3).features.disciple_of_life, true)
 end)
+
+H.test("a stat block's Spellcasting: at will and X/Day each, one pool per spell (p. 254)", function()
+    local fanatic = stats.monster("cultist_fanatic")
+    local casting = fanatic.spellcasting
+    t.eq({ casting.ability, casting.dc, casting.attack, casting.modifier }, { "wis", 12, 4, util.modifier(fanatic.abilities.wis) })
+    -- Light and Thaumaturgy have no spell data (out of battle): listed as missing, not offered.
+    t.eq(casting.cantrips, {})
+    t.eq(casting.missing, { "light", "thaumaturgy" })
+    t.eq(casting.at_will, { "light", "thaumaturgy" })
+    t.eq(casting.prepared, { "command", "hold_person" })
+    t.eq(casting.slots_max, {})
+    t.eq(casting.by_spell.command, { ability = "wis", modifier = casting.modifier, attack = 4, dc = 12,
+        free_use = "spell_command" })
+    local uses = stats.starting_resources(fanatic, nil, nil, monsters.cultist_fanatic).uses
+    t.eq(uses.spell_command, { left = 2, max = 2, recharge = "long" })
+    t.eq(uses.spell_hold_person, { left = 1, max = 1, recharge = "long" })
+    t.eq(stats.monster("ogre").spellcasting, nil)
+end)
+
+H.test("an at-will monster spell is cast for free and never runs out; an X/Day spell spends its pool", function()
+    H.start({ heroes = { { id = "hero", col = 1, row = 1 } }, monsters = { { id = "fanatic", kind = "cultist_fanatic", col = 4, row = 1 } } })
+    H.activate("fanatic")
+    local rules = require("rules")
+    local casts = {}
+    for _, option in ipairs(rules.legal_actions("fanatic")) do
+        if option.kind == "cast" then casts[#casts + 1] = option.spell .. (option.free and ":free" or "") end
+    end
+    t.ok(util.contains(casts, "command:free"), table.concat(casts, ","))
+    t.ok(not util.contains(casts, "command"), "no slots")
+    H.rig({ { 1 } })
+    t.ok(rules.apply("fanatic", { kind = "cast", spell = "command", free = true, target = "hero", command = "grovel" }))
+    t.eq(require("rules.features").left(H.view("fanatic"), "spell_command"), 1)
+end)

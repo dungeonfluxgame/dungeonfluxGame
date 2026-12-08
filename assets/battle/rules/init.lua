@@ -36,14 +36,18 @@ local function check_square(entry, label)
         label .. " " .. entry.id .. " needs integer col and row")
 end
 
-local function spawn(entry, side)
+--- Make one combatant entity (no initiative, no turn order). entry = { id, col, row, name, and for
+--- heroes sheet | class, build, level; for monsters kind, in_lair, and the overrides hp, ac,
+--- summoner, spell (a summoned creature: rules/summons.lua) }. side = "heroes" | "monsters" (or a
+--- summoner's side). Returns the entity.
+function M.spawn(entry, side)
     local combatant_stats, hp, kind, level, start
     if side == "heroes" and entry.sheet then
         local built, reason = sheet.combatant(entry.sheet)
         assert(built, "hero " .. entry.id .. ": " .. tostring(reason))
         combatant_stats, hp, start = built.stats, built.hp, built.resources
         kind, level = combatant_stats.class, combatant_stats.level
-    elseif side == "heroes" then
+    elseif side == "heroes" and not entry.summoner then
         local class = entry.class or "fighter"
         local build_id = entry.build or heroes.default_build[class]
         local build, class_data
@@ -57,11 +61,14 @@ local function spawn(entry, side)
         hp = monsters[entry.kind].hp
         kind = entry.kind
         combatant_stats.in_lair = entry.in_lair or nil
+        if entry.ac then combatant_stats.ac, combatant_stats.base_ac = entry.ac, entry.ac end
+        hp = entry.hp or hp
         start = stats.starting_resources(combatant_stats, nil, nil, monsters[entry.kind])
     end
     local entity = ecs.spawn()
     ecs.set(entity, "Combatant", { id = entry.id, name = entry.name or combatant_stats.name or entry.id, side = side,
-        kind = kind, level = level, size = combatant_stats.size, player = side == "heroes" })
+        kind = kind, level = level, size = combatant_stats.size, player = side == "heroes" and not entry.summoner,
+        summoner = entry.summoner, spell = entry.spell })
     ecs.set(entity, "Position", { col = entry.col, row = entry.row })
     ecs.set(entity, "Health", { hp = hp, max = hp, temp = 0 })
     ecs.set(entity, "Stats", combatant_stats)
@@ -94,7 +101,7 @@ function M.begin(encounter)
             check_square(entry, label)
             assert(not seen[entry.id], "duplicate combatant id " .. entry.id)
             seen[entry.id] = true
-            index[entry.id] = spawn(entry, side)
+            index[entry.id] = M.spawn(entry, side)
             ids[#ids + 1] = entry.id
         end
     end

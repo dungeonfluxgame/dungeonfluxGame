@@ -148,9 +148,11 @@ return {
         attacks = {
             { id = "bite", name = "Bite", melee = true, to_hit = 4, reach = 5,
                 damage = { part(1, 6, 2, "piercing"), part(1, 6, 0, "necrotic") } },
-            -- Claw's Paralyzed rider (Constitution save DC 10, not an Undead or elf): a save rider with a
-            -- Paralyzed condition is not expressible yet (requests-cr_1.md).
-            { id = "claw", name = "Claw", melee = true, to_hit = 4, reach = 5, damage = { part(1, 4, 2, "slashing") } },
+            -- Claw: a creature that isn't an Undead or elf saves (CON DC 10) or is Paralyzed until the end
+            -- of its next turn. `not_species = "elf"` waits on the core (requests-F.md R11).
+            { id = "claw", name = "Claw", melee = true, to_hit = 4, reach = 5, damage = { part(1, 4, 2, "slashing") },
+              riders = { { kind = "save", ability = "con", dc = 10, not_creature_type = "undead", not_species = "elf",
+                  fail = { { kind = "condition", condition = "paralyzed", ends = "end_of_target_next_turn" } } } } },
         },
     },
     goblin_boss = {

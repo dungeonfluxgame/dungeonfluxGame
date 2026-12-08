@@ -11,7 +11,7 @@
 --   save = { ability, half = bool, ignore_cover = bool }
 --   damage = list of { dice = {count, sides}, bonus, type, add_modifier = bool }
 --   heal = { dice = {count, sides}, add_modifier = bool }
---   area = { shape = "sphere" | "cone" | "cube" | "line" | "emanation", size = feet }
+--   area = { shape = "sphere" | "cone" | "cube" | "cylinder" | "line" | "emanation", size = feet }
 --   targets = how many creatures (default 1); rays / darts for multi-hit spells
 --   upcast = what one slot level above `level` adds: { dice = n, targets = n, rays = n, darts = n,
 --            hp = n }
@@ -41,6 +41,30 @@
 --   ends_on_damage_by = "caster_side": the effect ends when the caster or an ally damages the target
 --   duration_rounds without concentration: the effect ends at the start of the caster's turn that
 --            many turns later
+--   components = { "v", "s", "m" } subset; duration = "instant" | "1_round" | "1_minute" | ...;
+--            ritual = true
+--   area also takes origin = "self" | "point", height = feet (cylinder), width = feet (line, default 5);
+--            an `area` with no `save` puts its damage, `on_fail` effects and `effect` on each creature in it
+--   custom = true: the spell needs effect code (rules/spells/<slice>.lua); until it exists the cast is
+--            refused (unsupported_spell), never resolved from the partial data
+--   persist = a zone the spell leaves behind (rules/zones.lua; contract in rules/features/HOOKS.md,
+--            "Zones"); its shape is the spell's `area`:
+--            { follows = "caster" (an Emanation that moves with the caster), drift = { ft = n } (moves
+--              away from the caster at the start of the caster's turn), difficult = true,
+--              blocks = true (a wall), heavily_obscured = true,
+--              triggers = { enter = true, turn_start = true, turn_end = true, per_5ft = true },
+--              once_per_turn = false (default true), affects = "hostile" (default) | "allies" | "all",
+--              on_cast = true (the creatures inside are affected at the cast too),
+--              parts = damage list (default `damage`), save = (default `save`),
+--              effects = effect list (default `on_fail`) }
+--   after_hit = true: a smite, cast as a Bonus Action right after a melee weapon hit on that target
+--   revive = rounds: a dead target is legal within that many rounds of its death (Revivify)
+--   target = "caster": cast on the caster (as `range = "self"`), no `allies` flag needed
+--   Slice-only fields, read by that slice's effect code and documented in its data header:
+--            explode, temp_hp, hit_damage, weapon_rider, ability_choice, falling, jump_ft, grants
+--            (level1_a_l); later_damage (level2_a_l, Acid Arrow)
+-- Sheet fields (data/heroes.lua `by_spell[id]`, not spell data): at_will = true (cast with no slot,
+--   no limit: Spell Mastery), free_use = <pool id> (one free cast per pool: Signature Spells).
 
 -- The slices (data/slices.lua SPELLS), one file each in data/spells/ (effect code:
 -- rules/spells/<slice>.lua; tests: rules/tests/spells/<slice>_test.lua).

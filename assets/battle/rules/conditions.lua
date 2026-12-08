@@ -129,6 +129,17 @@ function M.any_instance(view, field)
     return false
 end
 
+--- Every status instance on `view` that has `field` (any order).
+function M.instances_with(view, field)
+    local out = {}
+    for _, status in pairs(view.conditions or {}) do
+        for _, instance in ipairs(type(status) == "table" and status.instances or {}) do
+            if instance[field] then out[#out + 1] = instance end
+        end
+    end
+    return out
+end
+
 -- Remove a condition entirely, or only the instances for which `keep_if_false(instance)` is true.
 function M.remove(ctx, view, name, reason, predicate)
     local entry = view.conditions[name]

@@ -2,8 +2,9 @@
 -- Meteor Swarm (four Spheres, each creature hit once), Power Word Kill (dies at 100 Hit Points or
 -- fewer), Power Word Heal (all Hit Points back, conditions end), Mass Heal (700 Hit Points split by
 -- the caster), Shapechange and True Polymorph (rules/forms.lua), and Wish (duplicating a spell of
--- level 8 or lower). Gate, Prismatic Wall and Time Stop wait on core hooks (artifacts/tmp/battle-splat/
--- requests-level9.md) and have no def, so they are refused as unsupported until then.
+-- level 8 or lower), and Time Stop (extra turns that end early). Gate and Prismatic Wall wait on core
+-- hooks (artifacts/tmp/battle-splat/requests-level9.md) and have no def, so they are refused as
+-- unsupported until then.
 
 local state = require("rules.state")
 local conditions = require("rules.conditions")
@@ -182,15 +183,17 @@ M.true_polymorph = {
 -- action, e.g. { spell = "fireball", point = ... }). The duplicate needs no slot, components or
 -- preparation and costs no further action, and it is cast at its own level. The other listed effects
 -- and the stress of casting them wait on core hooks (requests-level9.md), so they are refused.
--- A duplicate whose targets fail after Wish is paid is reported as a spell_effect event (no dry run).
+-- The duplicate is dry-run first, so one that cannot be cast spends nothing.
 M.wish = {
     target = "self",
-    plan = function(_, _, _, _, action)
+    plan = function(ctx, caster, _, _, action)
         local copy = action.duplicate
         if type(copy) ~= "table" or type(copy.spell) ~= "string" then return nil, "wish_effect_unsupported" end
         local inner = require("data.spells")[copy.spell]
         if not inner then return nil, "unknown_spell" end
         if inner.level > WISH_DUPLICATE_LEVEL then return nil, "spell_too_high" end
+        local checked, reason = require("rules.spells").dry_run(ctx, caster, copy.spell, inner.level, copy)
+        if not checked then return nil, reason end
         return { targets = {}, duplicate = copy, level = inner.level }
     end,
     resolve = function(ctx, caster, _, _, plan)
@@ -202,6 +205,20 @@ M.wish = {
             state.emit(ctx, "spell_effect", { who = caster.id, spell = "wish", duplicate = action.spell,
                 refused = reason })
         end
+    end,
+}
+
+-- Time Stop (p. 169): 1d4 + 1 turns in a row. It ends at once when one of the caster's actions or effects
+-- affects another creature (spells.cast and zone triggers check; weapon attacks call
+-- spells.break_time_stop, requests-G.md) or when it moves more than 1,000 ft from the cast point.
+M.time_stop = {
+    target = "self",
+    plan = function() return { targets = {} } end,
+    resolve = function(ctx, caster, _, _, plan)
+        local count = dice.faces(caster, "extra_turns", 1, 4)[1] + 1
+        require("rules.conditions").add(ctx, caster, "time_stop", { source = caster.id, spell = "time_stop",
+            origin = { col = caster.pos.col, row = caster.pos.row } })
+        require("rules.spells").extra_turns(ctx, caster, count)
     end,
 }
 

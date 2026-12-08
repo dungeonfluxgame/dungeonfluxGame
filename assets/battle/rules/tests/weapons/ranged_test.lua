@@ -298,6 +298,19 @@ end)
 
 ---------------------------------------------------------------- Heavy
 
+H.test("a stat block's Longbow has no Heavy penalty: its attack bonus is final (Hobgoblin Warrior, DEX 12)", function()
+    start({ archer("archer", 1, 1) }, { { id = "hob", kind = "hobgoblin_warrior", col = 11, row = 1 } })
+    t.eq(H.view("hob").stats.abilities.dex, 12)
+    H.activate("hob")
+    local option = H.find(require("rules").legal_actions("hob"), { kind = "attack", attack = "longbow", target = "archer" })
+    t.ok(option ~= nil, "longbow offered at 50 ft")
+    t.eq(option.disadvantage, false)
+    H.rig({ { 2 } })
+    local result = shoot("hob", "archer", "longbow")
+    t.eq(result.disadvantage, {})
+    t.eq(result.roll_mode, "normal")
+end)
+
 for _, id in ipairs({ "longbow", "heavy_crossbow" }) do
     H.test(id .. " is Heavy: Disadvantage with DEX below 13 (p. 89)", function()
         start({ archer("archer", 1, 1) }, { { id = "foe", kind = "bandit", col = 3, row = 1 } })

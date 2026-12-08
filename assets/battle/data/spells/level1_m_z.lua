@@ -23,7 +23,7 @@ return {
         range = 30, any_creature = true, effect = "sanctuary", duration_rounds = 10, ward_save = "wis" },
     searing_smite = { name = "Searing Smite", level = 1, school = "evocation", page = 160, cast = "bonus_action",
         components = { "v" }, duration = "1_minute", range = "self", duration_rounds = 10,
-        damage = { { dice = { 1, 6 }, type = "fire" } }, upcast = { dice = 1 } },
+        damage = { { dice = { 1, 6 }, type = "fire" } }, upcast = { dice = 1 }, after_hit = true },
     shield = { name = "Shield", level = 1, school = "abjuration", page = 161, cast = "reaction",
         components = { "v", "s" }, duration = "1_round",
         trigger = "hit_by_attack", range = "self", effect = "shielded", ac_bonus = 5,

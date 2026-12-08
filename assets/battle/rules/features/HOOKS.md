@@ -27,7 +27,17 @@ features.define("evasion", {
 | `name`, `page` | Display name and SRD page. |
 | `uses(stats, params)` | Returns `{ max = n, recharge = ... }` for the feature's limited uses, or nil. |
 | `build(stats, params)` | Changes the Stats when the combatant is built, e.g. `stats.attacks_per_action = 2`, an AC formula. |
+| `status = true` | A status of the same name carries the hooks (below). |
 | any hook below | A function. |
+
+**Hooks carried by a status.** A definition with `status = true` also runs for every creature that
+bears a status of its id (a spell's effect on its target: Vicious Mockery, Faerie Fire), unless that
+creature has it as a Stats feature too. Context hooks get `(ctx, bearer, status_entry, rules_ctx)`
+(`status_entry.instances[i].source` is who put it there); `turn_start`/`turn_end`/`round_start` get
+`(bearer, status_entry, rules_ctx)`. The hooks end with the status. Every definition made in a
+spell slice (`rules/spells/<slice>.lua`, which `features.load` requires through `rules.spells.all`)
+is a status definition without the flag; elsewhere a definition without it is a feature only, so a
+status that merely shares a feature's name runs nothing.
 
 ### Who has a feature, and its parameters
 
@@ -196,10 +206,23 @@ per step of a move, beside the Opportunity Attack offers. Append
 `rules.legal_actions` lists `{ kind = "feature", feature = id, reaction = true }` and a decline;
 the answer reaches your `apply` with `action.offer` set. `apply` spends the reaction.
 
-Reactions to an attack about to hit, to damage and to a spell being cast do not pause yet. Until
-they do, write them in `attack_hit` (Shield-like: raise the target's AC by changing `hit`),
-`damage_taken` (Uncanny Dodge: halve `parts`) or `save_result`, decided by the feature's own policy:
-check and spend `me.res.reaction` yourself and emit an event saying the reaction was used.
+**Before an attack resolves** (`reactions.interrupt`): an Attack action calls `reaction_offers` with
+`{ kind = "attack_declared", attacker, target, entry, mode }` before anything is spent (not for a
+Cleave or Light extra attack). Any offer pauses the action (`turn.pending = { interrupt = { actor,
+action }, offers }`); after the last answer the action runs again with `reacted = true`. Your
+`apply` may set `action.offer.retarget = <id>` to change the attack's target (Redirect Attack).
+Spell code can use the same pause with `{ kind = "spell_cast", caster, spell, level, targets, point }`.
+
+**Spell offers**: `spells.reaction_offers(ctx, event, list)` runs beside the features' at both
+triggers. A spell offer is `{ reactor, kind = "reaction", spell, level, target }` (one without
+`reactor` can't be answered and is left out); its choice is `{ kind = "cast", spell, level, target,
+reaction = true }`, cast through `spells.cast_reaction`.
+
+Reactions to an attack that hit, to damage and to a save still do not pause. Write them in
+`attack_hit` (Shield-like: raise the target's AC by changing `hit`), `damage_taken` (Uncanny Dodge:
+halve `parts`) or `save_result`, decided by the feature's own policy: check and spend
+`me.res.reaction` yourself and emit an event saying the reaction was used. Spell code reacts to
+damage and falls through `spells.react` (below, "Where the core calls spell code").
 
 ### Auras
 
@@ -377,7 +400,31 @@ targets; event `monster_action { who, action, cost, area, targets, uses_left }`.
 - `resisting` with `reduce = { count, sides }` and `damage_type`: the Resistance cantrip's die.
 - `no_reactions = true`: no Reactions, so no Opportunity Attacks (Shocking Grasp);
   `no_healing = true`: healing is refused, event `heal_refused { reason = "no_healing" }` (Chill
-  Touch). `conditions.any_instance(view, field)` reads any such field.
+  Touch). `conditions.any_instance(view, field)` says whether any instance has a field;
+  `conditions.instances_with(view, field)` lists them.
+- `base_ac = { base, ability, unarmored }`: another base AC calculation, used when higher (Mage
+  Armor `{ base = 13, ability = "dex", unarmored = true }`: not while `Stats.armored`; a shield still
+  adds +2). `ac_floor = n`: the AC can't be less than n before cover (Barkskin 17).
+  `attack.armor_class(view, cover)`. `Stats.armored` is a build's `armored` or a stat block's
+  `gear.armor` (false when absent).
+
+**Legendary Actions** (`rules/legendary.lua`): stat block `legendary = { uses, uses_in_lair,
+actions = { { id, name, cost, attack = <attack id> | uses_action = <action id> | own save fields } }
+}`. Uses are `Resources.uses.legendary_actions` (recharge `"turn"`: full at the start of its turn;
+`uses_in_lair` when the encounter entry says `in_lair = true`). After another creature's turn ends,
+`turn.pending = { between_turns = <id>, offers = { { reactor, kind = "legendary" } } }`, one offer
+per monster with an option, in initiative order (event `legendary_window`). Its choices are
+`{ kind = "legendary", legendary, cost, target | toward | point, ... }` or a decline (event
+`legendary_action { who, legendary, cost, uses_left }`); the next turn starts after the last answer.
+
+**Monster spellcasting**: a stat block's `spellcasting = { ability, dc, attack, at_will = { ids or
+{ id, level } }, per_day = { { uses, spells = { ids } } } }` becomes `Stats.spellcasting = { ability,
+modifier, attack, dc, cantrips, prepared, at_will, by_spell, slots_max = {}, per_day, missing }`.
+`dc` and `attack` default to 8 + mod + PB and mod + PB. Every spell gets
+`by_spell[id] = { ability, modifier, attack, dc, level, at_will = true | free_use = "spell_<id>" }`;
+each X/Day spell has its own pool `Resources.uses["spell_<id>"]` (recharge `"long"`). Monsters have
+no slots: they cast with `{ kind = "cast", spell, free = true }` (rules/spells.lua free casts). A
+listed spell with no data in `data/spells/` is in `missing` and not offered.
 
 **Stat-block attack fields**: `charge = { move_ft, damage | extra_damage, riders }` applies when the
 distance to the target closed by at least `move_ft` since the turn's start square
@@ -387,7 +434,23 @@ of reach provokes no Opportunity Attack (flight is not modelled, so Flyby always
 **Weapons**: the Proficiency Bonus is added only for a weapon the class is trained in
 (`data/training.lua`, `stats.weapon_proficient(class, id)`); a hero's Two-Handed weapon is refused
 with a shield (`two_handed_shield`); a Loading weapon fires once per Attack action (`loading`);
-Total Cover refuses an attack (`total_cover`), not seeing the target gives Disadvantage only.
+Total Cover refuses an attack (`total_cover`), not seeing the target gives Disadvantage only. A
+stat block's attack bonus is final: the Heavy penalty (`attack.heavy_ability`) is for heroes only.
+
+## Where the core calls spell code
+
+- After a melee weapon attack or Unarmed Strike hits and its damage is dealt:
+  `spells.open_hit_window(ctx, attacker, target)` (smites).
+- At the end of `damage.apply`, when damage was taken: `spells.react(ctx, { kind = "damaged",
+  target, source, amount })` (Hellish Rebuke).
+- In `movement.fall`, before the damage: `spells.react(ctx, { kind = "falling", target, feet })`.
+  Code that sets `event.soft_landing = true` means no damage and no Prone (Feather Fall); the `fell`
+  event carries `soft_landing`.
+- Reaction offers: `spells.reaction_offers` beside the features' (see Reactions).
+- `damage.die` records `died_round = turn.round` in the `dead` instance (Revivify's window).
+- `rules.spawn(entry, side)` makes one combatant entity (no initiative): `entry = { id, col, row,
+  name, kind, in_lair, hp, ac, summoner, spell }` for a creature, or a hero's sheet/class fields.
+  The caller registers it in the rules index and the turn order (`rules/summons.lua`).
 
 ## Where the core still decides inline
 
@@ -450,7 +513,7 @@ Signature Spells) or `by_spell[id].at_will = true` (Spell Mastery: no limit). `s
 attacker, target)` (C calls it after a melee weapon hit's damage) lets the attacker cast a spell flagged
 `after_hit` as a Bonus Action on that target this turn; the cast sees `plan.hit_target`.
 
-### Hooks (need names in `features.HOOKS`: requests-G.md)
+### Hooks (listed in `features.HOOKS`)
 
 Run through `features.run(hook, rules_ctx, ctx, { caster })`, for the caster's features only.
 
@@ -512,3 +575,23 @@ reason)`; `forms.sweep(ctx)` (called at every turn start and end) reverts when t
 (Concentration, duration) or the form's Temporary Hit Points are used up. Wild Shape can call it with
 `keep = { "features" }`. `spells.extra_turns(ctx, caster, count)` gives the caster `count` more turns in a row
 right after the current one (Time Stop; the spell rolls 1d4 + 1 and ends itself when it affects another).
+
+### Walls, banishment, ending effects, teleports (G, wave 2)
+- Wall shapes: a `persist` zone with `shell = true` keeps only the band at the edge of its Sphere
+  (ring/dome); `panel = { hp, ac, squares_per, immune }` splits a wall into 10-ft panels with Hit Points
+  (`zones.damage_wall(ctx, rec, square, amount, type)` returns the Hit Points left; a broken panel is a
+  gap). `blocks = true` stops movement, `blocks_effects = true` stops spells aimed through it
+  (`blocked_by_wall`), `blocks_sight = true` is read by `zones.blocks_line(ctx, fc, fr, tc, tr, field)`.
+- `silence = true` refuses Verbal spells cast from inside (`silenced`); `antimagic = true` refuses every
+  cast from or into it (`antimagic_field`). `area.creature_types` filters an area; a save's
+  `disadvantage_types = { "construct" }` gives those creatures Disadvantage.
+- `rules/banish.lua`: `banish.send(ctx, view, { spell, source, rounds, concentration })` puts a creature
+  off the grid (status `banished`, home square kept in `Resources.banished`); `banish.recall(ctx, view,
+  why)` returns it to its square or the nearest free one; `banish.away(view)` is true while it is gone;
+  `banish.sweep` runs from `spells.sweep`. A banished creature's turn passes at once.
+- `spells.on_end(ctx, caster, spell_id, record, { concentration, rounds })` runs the def's
+  `on_end(ctx, caster, record)` when the spell ends (Delayed Blast Fireball).
+- `spells.place(ctx, view, point, source)` teleports to an open free square; `spells.move_zone` handles
+  `{ kind = "cast", spell, move = true, point }` for a zone with `persist.move = { cost, ft }`.
+- `spells.duration_ends`, `spells.target_list`, `spells.dry_run(ctx, caster, id, slot, action)` (checks a
+  cast, spends nothing), `spells.cancel_extra_turns`, `spells.break_time_stop(ctx, caster_id, why)`.

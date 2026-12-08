@@ -10,6 +10,17 @@
 --     { kind = "condition", condition = id, max_size = size, ends = "end_of_target_next_turn" }
 --     { kind = "reduce_max_hp" }  (the Wight's Life Drain)
 -- multiattack = { count, attacks = {ids}, replace_one = {ids} }
+-- actions[i]: stat-block actions with a saving throw (breath weapons): id, name, save = { ability,
+--   dc }, area = { shape, size, origin = "self" | "point", range } or range (one target), damage,
+--   half, riders, recharge = "recharge_6" | "recharge_5_6" | "recharge_4_6" or per_day = n,
+--   bonus_action (rules/monster_actions.lua).
+-- legendary = { uses, uses_in_lair, actions = { { id, name, cost, attack = id | uses_action = id |
+--   save fields } } } (rules/legendary.lua).
+-- spellcasting = { ability, dc, attack, at_will = { spell ids, or { id, level } for a higher-level
+--   cast }, per_day = { { uses, spells = { ids } } } }: "2/Day Each" is one group; every spell gets
+--   its own pool of `uses` (Stats.spellcasting, rules/features/HOOKS.md "Monster spellcasting").
+--   dc and attack may be left out only when the block gives none (8 + mod + PB, mod + PB).
+-- gear = { shield = true, armor = true } (armor: worn armor, so Mage Armor-like base AC can't apply).
 -- traits: pack_tactics, sunlight_sensitivity, undead_fortitude, regeneration, nimble_escape.
 -- ammunition: pieces carried for an Ammunition weapon. The Gear lines name the bow but not the
 --   arrows; 20 is the encounter default these stat blocks are admitted with (Rust df-rules

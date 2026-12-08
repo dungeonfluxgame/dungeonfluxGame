@@ -24,8 +24,8 @@ M.STATUS = STATUS
 
 -- The nearest free, open square to (col, row) for a creature of `width` squares: the square itself,
 -- then rings outward. `taken` is a set of grid keys the call already used.
-local function free_square(ctx, caster, col, row, width, taken)
-    local occupants = grid.occupants({ id = "" }, state.all(ctx))
+local function free_square(ctx, col, row, width, taken, mover)
+    local occupants = grid.occupants(mover or { id = "" }, state.all(ctx))
     local cols, rows = host.grid.size()
     for ring = 0, 8 do
         for dr = -ring, ring do
@@ -47,6 +47,8 @@ local function free_square(ctx, caster, col, row, width, taken)
 end
 
 -- A unique combatant id for a summon of `caster`.
+M.free_square = free_square
+
 local function next_id(ctx, caster, kind)
     local rules = state.rules_resource()
     local n = 1
@@ -86,7 +88,7 @@ function M.create(ctx, caster, spec)
     local width = grid.width(source.size)
     local made, taken = {}, {}
     for _ = 1, spec.count or 1 do
-        local col, row = free_square(ctx, caster, at.col, at.row, width, taken)
+        local col, row = free_square(ctx, at.col, at.row, width, taken)
         if not col then break end
         for _, cell in ipairs(grid.cells(col, row, width)) do taken[grid.key(cell.col, cell.row)] = true end
         local combatant_stats = stats.monster(spec.kind)

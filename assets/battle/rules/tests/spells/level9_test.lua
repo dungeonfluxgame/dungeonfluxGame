@@ -4,6 +4,7 @@
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 local rules = require("rules")
+local state = require("rules.state")
 local data = require("data.monsters")
 
 t.grid({ cols = 135, rows = 3 })
@@ -15,7 +16,7 @@ local function faces(count, value)
 end
 
 H.test("level9 data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level9", { "gate", "prismatic_wall", "time_stop" }), {})
+    t.eq(K.check_slice("level9", { "gate", "prismatic_wall" }), {})
 end)
 
 H.test("Weird: a failed WIS save takes 10d10 Psychic and Frightens the creature; the far foe is outside", function()
@@ -232,6 +233,7 @@ H.test("Wish: a duplicate of a spell above 8th level, or a listed effect, is ref
         points = { { col = 30, row = 1 }, { col = 34, row = 1 }, { col = 60, row = 1 }, { col = 100, row = 1 } } } })),
         "spell_too_high")
     t.eq(select(2, K.cast("wish", {})), "wish_effect_unsupported", "listed effects wait on their stress")
+    t.eq(select(2, K.cast("wish", { duplicate = { spell = "fireball" } })), "no_point", "a duplicate that cannot be cast")
     t.eq(H.view("caster").res.slots[9], 1)
     t.eq(H.view("caster").res.action, 1)
 end)
@@ -253,12 +255,36 @@ H.test("Prismatic Wall: 60 ft range; a wall over a creature ends without effect"
     if K.pending(false, "Prismatic Wall: wall layers and wall geometry (core hook, requests-level9.md)") then return end
 end)
 
-H.test("Time Stop: 1d4 + 1 turns of the caster alone; the spell ends if a creature is affected", function()
-    if K.pending(false, "Time Stop: ends when an action affects a creature (R2, requests-level9.md)") then return end
+H.test("Time Stop: 1d4 + 1 more turns of the caster alone; casting at a creature ends it and the turns", function()
+    K.start({ spells = { "time_stop", "fire_bolt" }, foes = { K.foe("a", 9, 1) } })
+    H.rig({ { 3 } })
+    local ok, events = K.cast("time_stop")
+    t.ok(ok, tostring(events))
+    t.ok(H.view("caster").conditions.time_stop)
+    t.eq(#H.named(events, "extra_turns"), 1)
+    local order = state.turn().order
+    local copies = 0
+    for _, id in ipairs(order) do if id == "caster" then copies = copies + 1 end end
+    t.eq(copies, 5, "its turn and 4 more")
+    rules.end_turn("caster")
+    t.eq(state.turn().active, "caster", "nobody else acts")
+    H.rig({ { 15 }, { 3, 3 } })
+    t.ok(K.cast("fire_bolt", { target = "a" }))
+    t.eq(H.view("caster").conditions.time_stop, nil, "affecting a creature ends the spell")
+    copies = 0
+    for _, id in ipairs(state.turn().order) do if id == "caster" then copies = copies + 1 end end
+    t.eq(copies, 2, "the extra turns that were left are gone")
 end)
 
-H.test("Time Stop: a 1,000-ft move ends it; the next Magic action is refused", function()
-    if K.pending(false, "Time Stop: 1,000-ft move limit and end on affecting (requests-level9.md)") then return end
+H.test("Time Stop: moving over 1,000 ft from the cast point ends it", function()
+    K.start({ spells = { "time_stop" } })
+    H.rig({ { 1 } })
+    t.ok(K.cast("time_stop"))
+    local ctx = H.ctx()
+    local caster = state.get(ctx, "caster")
+    caster.pos.col = caster.pos.col + 201
+    require("rules.spells").guardian_entered(ctx, caster, { col = caster.pos.col - 1, row = caster.pos.row })
+    t.eq(H.view("caster").conditions.time_stop, nil)
 end)
 
 H.test("True Polymorph: an object into a creature (CR 9 or lower, Friendly, takes its turns after yours)", function()

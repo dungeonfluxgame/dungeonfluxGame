@@ -19,11 +19,13 @@ local M = {}
 
 M.HOOKS = { "offers", "apply", "attack_roll", "attack_hit", "damage_roll", "damage_taken", "save_roll",
     "save_result", "check_roll", "turn_start", "turn_end", "round_start", "reaction_offers", "reduced_to_zero",
-    "speed", "aura" }
+    "speed", "aura", "cast_options", "spell_damage", "spell_resolved" }
 -- Fields of a definition that are not hooks: `name`, `page` (SRD page), `uses(stats, params)` (the
 -- starting { max, recharge } of its limited uses, or nil) and `build(stats, params)` (changes the
--- Stats when a combatant is built: Extra Attack's attacks per action, an AC formula).
-M.META = { "name", "page", "uses", "build" }
+-- Stats when a combatant is built: Extra Attack's attacks per action, an AC formula) and
+-- `status = true` (a status of the same name carries the hooks: see `carried`; every definition
+-- made in a spell slice, rules/spells/, is one).
+M.META = { "name", "page", "uses", "build", "status" }
 
 M.MODULES = { "barbarian", "bard", "cleric", "druid", "fighter", "monk", "paladin", "ranger", "rogue", "sorcerer",
     "warlock", "wizard", "species", "feats", "monsters" }
@@ -39,6 +41,7 @@ for _, name in ipairs(M.META) do allowed[name] = true end
 
 local defs = {}
 local files = {} -- files[id] = the file that defined it
+local status_defs = {} -- status_defs[id] = true when a status of that name carries the hooks
 local loaded = false
 
 -- The file of the function that called `define` (the battle runtime has no debug library: an
@@ -59,12 +62,16 @@ function M.define(id, def)
     end
     for key, value in pairs(def) do
         assert(allowed[key], "feature " .. id .. ": unknown field " .. tostring(key))
-        if key ~= "name" and key ~= "page" then
+        if key == "status" then
+            assert(value == true, "feature " .. id .. ": status must be true")
+        elseif key ~= "name" and key ~= "page" then
             assert(type(value) == "function", "feature " .. id .. ": " .. key .. " must be a function")
         end
     end
     defs[id] = def
     files[id] = file
+    -- A spell slice defines the statuses its spells leave.
+    if file:gsub("\\", "/"):find("rules/spells/", 1, true) then status_defs[id] = true else status_defs[id] = def.status end
 end
 
 --- Load the feature modules (once per runtime; a file not written yet is skipped).
@@ -78,6 +85,10 @@ function M.load()
             error(err, 0)
         end
     end
+    -- Spell slices define the statuses their spells leave (Vicious Mockery, Faerie Fire); a slice
+    -- that fails to load is skipped and reported by data/slices.lua.
+    local ok, err = pcall(require, "rules.spells.all")
+    if not ok then error(err, 0) end
 end
 
 --- The definition of feature `id`, or nil.
@@ -100,6 +111,22 @@ local function owned(stats)
     local list = {}
     for id, params in pairs(stats.features or {}) do
         if params and defs[id] then list[#list + 1] = id end
+    end
+    table.sort(list)
+    return list
+end
+
+-- The statuses on `view` whose definition of the same name is a status definition (`status = true`,
+-- or made in a spell slice: a spell's effect on its target), sorted; not one that is also a Stats
+-- feature of `view`. This keeps a status from running a feature that only shares its name (the
+-- Ranger's `superior_defense` status and the Monk's Superior Defense feature).
+local function carried(view)
+    M.load()
+    local list = {}
+    for name, entry in pairs(view.conditions or {}) do
+        if type(entry) == "table" and status_defs[name] and not (view.stats.features or {})[name] then
+            list[#list + 1] = name
+        end
     end
     table.sort(list)
     return list
@@ -148,6 +175,13 @@ function M.run(hook, rules_ctx, ctx, owners, subjects)
                     fn(ctx, owner, owner.stats.features[id], rules_ctx)
                 end
             end
+            for _, name in ipairs(carried(owner)) do
+                local fn = defs[name][hook]
+                if fn then
+                    ctx.feature = name
+                    fn(ctx, owner, owner.conditions[name], rules_ctx)
+                end
+            end
         end
     end
     if subjects and rules_ctx then call_auras(hook, rules_ctx, ctx, subjects) end
@@ -160,6 +194,10 @@ function M.run_turn(hook, rules_ctx, view)
     for _, id in ipairs(owned(view.stats)) do
         local fn = defs[id][hook]
         if fn then fn(view, view.stats.features[id], rules_ctx) end
+    end
+    for _, name in ipairs(carried(view)) do
+        local fn = defs[name][hook]
+        if fn and view.conditions[name] then fn(view, view.conditions[name], rules_ctx) end
     end
 end
 

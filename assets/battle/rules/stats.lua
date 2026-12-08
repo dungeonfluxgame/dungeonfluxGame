@@ -46,6 +46,50 @@ local function describe(entry)
 end
 M.describe = describe
 
+-- A stat block's Spellcasting (SRD 5.2.1 p. 254: at will and X/Day each, no slots) as
+-- Stats.spellcasting: { ability, modifier, attack, dc, cantrips, prepared, at_will, by_spell,
+-- slots_max = {}, per_day = { [pool] = uses }, missing }. Each spell has a by_spell entry with the block's attack, DC and modifier
+-- (the DC and attack are 8 + mod + PB and mod + PB when the block gives none) and `at_will = true`
+-- or `free_use = "spell_<id>"` (one X/Day pool per spell, built by M.starting_resources); a spell
+-- entry `{ id, level }` is cast at that level (`by_spell[id].level`). Spells with no data are listed
+-- in `missing` and not offered.
+local function monster_spellcasting(source, abilities, proficiency)
+    local block = source.spellcasting
+    if not block then return nil end
+    local spell_data = require("data.spells")
+    local mod = util.modifier(abilities[block.ability])
+    local casting = {
+        ability = block.ability, modifier = mod, attack = block.attack or (mod + proficiency),
+        dc = block.dc or (8 + mod + proficiency), cantrips = {}, prepared = {}, at_will = {}, by_spell = {},
+        slots_max = {}, missing = {}, per_day = {},
+    }
+    local function add(entry, fields)
+        local id = type(entry) == "table" and entry.id or entry
+        if not spell_data[id] then
+            casting.missing[#casting.missing + 1] = id
+            return
+        end
+        local own = { ability = casting.ability, modifier = mod, attack = casting.attack, dc = casting.dc,
+            level = type(entry) == "table" and entry.level or nil }
+        for key, value in pairs(fields) do own[key] = value end
+        casting.by_spell[id] = own
+        local list = spell_data[id].level == 0 and casting.cantrips or casting.prepared
+        list[#list + 1] = id
+    end
+    for _, entry in ipairs(block.at_will or {}) do
+        add(entry, { at_will = true })
+        casting.at_will[#casting.at_will + 1] = type(entry) == "table" and entry.id or entry
+    end
+    for _, group in ipairs(block.per_day or {}) do
+        for _, entry in ipairs(group.spells) do
+            local id = type(entry) == "table" and entry.id or entry
+            add(entry, { free_use = "spell_" .. id })
+            casting.per_day["spell_" .. id] = group.uses
+        end
+    end
+    return casting
+end
+
 local function monster_attack(source, multiattack)
     local entry = util.copy(source)
     local weapon = entry.weapon and weapons[entry.weapon]
@@ -92,12 +136,14 @@ function M.monster(kind)
         defenses = defenses_of(source.defenses), traits = util.copy(source.traits or {}),
         bonus_actions = util.copy(source.bonus_actions or {}), multiattack = util.copy(source.multiattack),
         shield = source.gear and source.gear.shield or false,
+        armored = source.gear and source.gear.armor or false,
         -- Stat-block traits and reactions are features too (rules/features/monsters.lua): a trait the
         -- core reads itself (Pack Tactics, Undead Fortitude, ...) has no feature definition, so it
         -- runs once.
         attacks = {}, features = util.copy(source.traits or {}), actions = util.copy(source.actions or {}),
         legendary = util.copy(source.legendary),
     }
+    stats.spellcasting = monster_spellcasting(source, stats.abilities, proficiency)
     for id, params in pairs(source.reactions or {}) do stats.features[id] = util.copy(params) end
     for _, attack in ipairs(source.attacks) do
         stats.attacks[#stats.attacks + 1] = monster_attack(attack, source.multiattack)
@@ -241,6 +287,7 @@ function M.hero(class, build_id, level)
         initiative = util.modifier(abilities.dex), abilities = abilities, saves = saves, skills = skills,
         skill_proficiencies = util.copy(build.skills or {}), bonus_actions = {},
         senses = { darkvision = lineage.darkvision or species.darkvision }, shield = build.shield or false,
+        armored = build.armored or false,
         defenses = defenses_of({ resistances = resistances }),
         save_advantage_against = util.copy(species.save_advantage_against or {}),
         traits = {}, attacks = {}, masteries = util.copy(masteries), features = {},
@@ -284,6 +331,10 @@ function M.starting_resources(stats, build, class_data, source)
         -- its lair (rules/legendary.lua).
         for _, entry in ipairs(stats.actions or {}) do
             out.uses[entry.id] = out.uses[entry.id] or require("rules.monster_actions").use_record(entry)
+        end
+        -- One pool per X/Day spell (Spellcasting, p. 254), regained on a Long Rest.
+        for pool, uses in pairs(stats.spellcasting and stats.spellcasting.per_day or {}) do
+            out.uses[pool] = features.use_record(uses, "long")
         end
         local legendary = stats.legendary
         if legendary then

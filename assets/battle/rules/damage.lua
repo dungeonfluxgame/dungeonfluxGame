@@ -63,7 +63,9 @@ function M.die(ctx, view, reason)
     if view.conditions.dead then return end
     view.health.hp = 0
     state.put(view, "health")
-    view.conditions.dead = { source = reason, instances = { { source = reason } } }
+    -- The round of death: "within a minute" revivals (Revivify) read it.
+    local turn = state.turn()
+    view.conditions.dead = { source = reason, instances = { { source = reason, died_round = turn and turn.round or 0 } } }
     state.put(view, "conditions")
     if not view.conditions.unconscious then
         conditions.add(ctx, view, "unconscious", { source = reason, quiet = true })
@@ -313,6 +315,8 @@ function M.apply(ctx, target, parts, opts)
     if not target.conditions.dead and target.conditions.concentrating then
         require("rules.concentration").damaged(ctx, target, total)
     end
+    -- Reactions to taking damage (Hellish Rebuke): spell code decides (rules/spells.lua react).
+    require("rules.spells").react(ctx, { kind = "damaged", target = target.id, source = opts.source, amount = total })
     return event
 end
 

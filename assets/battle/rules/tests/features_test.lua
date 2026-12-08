@@ -235,6 +235,40 @@ H.test("attack_roll: the target's feature gives the attacker Disadvantage", func
     t.eq(result.kept, 3)
 end)
 
+-- A status that carries hooks (Faerie Fire's shape): attacks against its bearer have Advantage; at
+-- the start of its bearer's turn it notes the source.
+local status_seen = {}
+features.define("test_lit", {
+    status = true,
+    attack_roll = function(ctx, owner, entry)
+        if ctx.target.id == owner.id then ctx.advantage[#ctx.advantage + 1] = "test_lit" end
+        status_seen[#status_seen + 1] = entry.instances[1].source
+    end,
+    turn_start = function(owner, entry) status_seen[#status_seen + 1] = owner.id .. ":" .. entry.instances[1].source end,
+})
+
+features.define("test_unflagged", {
+    attack_roll = function(ctx) ctx.advantage[#ctx.advantage + 1] = "test_unflagged" end,
+})
+
+H.test("a status with a definition (status = true) runs its hooks for the creature that bears it", function()
+    start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
+    H.give("foe", "test_lit", { source = "hero" })
+    H.rig({ { 3, 15 }, { 1, 1 } })
+    local result = swing("hero", "foe")
+    t.eq(result.advantage, { "test_lit" })
+    t.eq(result.kept, 15)
+    t.eq(status_seen, { "hero" })
+    H.activate("foe")
+    t.eq(status_seen, { "hero", "foe:hero" })
+    H.drop("foe", "test_lit")
+    H.rig({ { 4 } })
+    t.eq(swing("hero", "foe").advantage, {}, "gone with the status")
+    H.give("foe", "test_unflagged", { source = "hero" })
+    H.rig({ { 4 } })
+    t.eq(swing("hero", "foe").advantage, {}, "a definition without status = true is a feature only")
+end)
+
 H.test("attack_hit: a miss made a hit, with extra damage dice", function()
     start({ { id = "hero", col = 5, row = 5 } }, { { id = "foe", kind = "ogre", col = 6, row = 5 } })
     H.feature("hero", "test_sure")

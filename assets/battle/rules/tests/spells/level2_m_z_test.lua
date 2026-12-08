@@ -5,6 +5,7 @@
 local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 local state = require("rules.state")
+local rules = require("rules")
 
 t.grid({ cols = 40, rows = 12 })
 
@@ -225,10 +226,24 @@ end)
 H.test("Spike Growth: a 20-ft Sphere of spikes up to 150 ft away, concentration", function()
     K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "spike_growth" } })
     t.ok(K.cast("spike_growth", { point = { col = 20, row = 1 } }))
-    local zone = H.view("caster").conditions.spike_growth.instances[1]
-    t.eq(zone.radius, 20)
-    t.eq(zone.col, 20)
+    local zone = H.view("caster").conditions.zone_spike_growth.instances[1]
+    t.eq(zone.shape.size, 20)
+    t.eq(zone.origin, { col = 20, row = 1 })
+    t.ok(zone.difficult)
     t.ok(H.view("caster").conditions.concentrating)
+end)
+
+H.test("Spike Growth: each 5 ft moved inside costs 10 ft and deals 2d4 Piercing", function()
+    K.start({ foes = { K.foe("a", 12, 1) }, spells = { "spike_growth" } })
+    t.ok(K.cast("spike_growth", { point = { col = 6, row = 1 } }))
+    H.activate("a")
+    H.rig({ { 1, 1 }, { 2, 2 } })
+    local ok, events = rules.apply("a", { kind = "move", path = { { col = 11, row = 1 }, { col = 10, row = 1 },
+        { col = 9, row = 1 } } })
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "move")[1].cost_ft, 5 + 10 + 10, "each square inside costs 5 more")
+    t.eq(H.view("a").health.hp, 11 - 2 - 4, "2d4 at each of the two squares inside")
+    t.eq(H.left(), 0)
 end)
 
 H.test("Spike Growth: a point 160 ft away is out of range", function()

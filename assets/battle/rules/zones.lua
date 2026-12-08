@@ -23,6 +23,7 @@ local grid = require("rules.grid")
 local area = require("rules.area")
 local conditions = require("rules.conditions")
 local damage = require("rules.damage")
+local util = require("rules.util")
 
 local M = {}
 
@@ -85,10 +86,31 @@ local function spec_of(rec, holder, at)
     return spec
 end
 
+-- The squares of a zone's shape. A `shell` zone (a ring or a dome: Wall of Force's hemisphere, a Wall of
+-- Fire ring) keeps only the outer square-thick band of its Sphere or Cylinder.
+local function squares_of(ctx, rec, holder, at)
+    local spec = spec_of(rec, holder, at)
+    local template = area.template(ctx, spec)
+    local squares = template and template.squares or {}
+    local instance = rec.instance or rec
+    if instance.shell and spec.size > 5 then
+        spec.size = spec.size - 5
+        local inner = area.template(ctx, spec)
+        if inner then
+            local drop = set_of(inner.squares)
+            local kept = {}
+            for _, square in ipairs(squares) do
+                if not drop[grid.key(square.col, square.row)] then kept[#kept + 1] = square end
+            end
+            squares = kept
+        end
+    end
+    return squares
+end
+
 -- Recompute and store a zone's squares.
 local function refresh(ctx, rec)
-    local template = area.template(ctx, spec_of(rec, rec.holder))
-    rec.instance.squares = template and template.squares or {}
+    rec.instance.squares = squares_of(ctx, rec, rec.holder)
     rec.set = set_of(rec.instance.squares)
     state.put(rec.holder, "conditions")
 end
@@ -105,6 +127,8 @@ function M.create(ctx, caster, spell, slot, plan, persist)
             width = spell.area.width },
         origin = plan.point and { col = plan.point.col, row = plan.point.row } or nil,
         toward = template.toward, follows = persist.follows and true or nil,
+        shell = persist.shell, move = persist.move, silence = persist.silence, antimagic = persist.antimagic,
+        blocks_sight = persist.blocks_sight, blocks_effects = persist.blocks_effects,
         squares = template.squares, heavily_obscured = persist.heavily_obscured, difficult = persist.difficult,
         blocks = persist.blocks, triggers = persist.triggers or {}, once_per_turn = persist.once_per_turn,
         affects = persist.affects or "hostile", parts = persist.parts, save = persist.save, dc = persist.dc,
@@ -114,10 +138,26 @@ function M.create(ctx, caster, spell, slot, plan, persist)
             { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + spell.duration_rounds } or nil,
     }
     local name = status_name(spell.id)
+    if persist.shell then instance.squares = squares_of(ctx, { instance = instance }, caster) end
+    if persist.panel then
+        -- A wall of panels with Hit Points (Wall of Stone: 10-ft panels, AC and HP each): a panel is
+        -- `squares_per` squares of the wall in order from its origin.
+        instance.panels = {}
+        local per = persist.panel.squares_per or 2
+        for index, square in ipairs(instance.squares) do
+            local number = (index - 1) // per + 1
+            instance.panels[number] = instance.panels[number] or { hp = persist.panel.hp, ac = persist.panel.ac,
+                squares = {} }
+            local list = instance.panels[number].squares
+            list[#list + 1] = { col = square.col, row = square.row }
+        end
+        instance.panel_immune = persist.panel.immune
+    end
     conditions.add(ctx, caster, name, instance)
     state.emit(ctx, "zone_created", { spell = spell.id, source = caster.id, area = area.event(template) })
     local instances = caster.conditions[name].instances
-    return { holder = caster, name = name, instance = instances[#instances], set = set_of(template.squares) }
+    local made = instances[#instances]
+    return { holder = caster, name = name, instance = made, set = set_of(made.squares) }
 end
 
 local function applies(rec, target)
@@ -147,6 +187,7 @@ function M.trigger(ctx, rec, target, why)
     local spell = spells.DATA[instance.spell]
     local caster = state.get(ctx, instance.source) or rec.holder
     state.emit(ctx, "zone_effect", { spell = instance.spell, source = instance.source, target = target.id, why = why })
+    if target.id ~= caster.id then spells.break_time_stop(ctx, caster.id, "affected_other") end
     local rolled = nil
     if instance.parts then
         rolled = spells.roll_damage(ctx, caster, instance.spell, spell, instance.slot or 0, instance.parts, 1)
@@ -187,8 +228,7 @@ function M.entered(ctx, mover, before)
     for _, rec in ipairs(M.all(ctx)) do
         local triggers = rec.instance.triggers
         if rec.instance.follows and rec.holder.id == mover.id then
-            local old = area.template(ctx, spec_of(rec, rec.holder, before))
-            local old_set = set_of(old and old.squares or {})
+            local old_set = set_of(squares_of(ctx, rec, rec.holder, before))
             refresh(ctx, rec)
             if triggers.enter then
                 for _, other in ipairs(state.all(ctx)) do
@@ -261,6 +301,73 @@ function M.turn_end(ctx, view)
             M.trigger(ctx, rec, view, "turn_end")
         end
     end
+end
+
+--- Damage the wall panel standing on `square` (a { col, row } of a zone made with `persist.panel`): the
+--- panel loses `amount` Hit Points unless `damage_type` is one it is immune to; at 0 its squares leave the
+--- zone (a breach: creatures can pass). Returns the panel's Hit Points left, or nil when no panel is there.
+function M.damage_wall(ctx, rec, square, amount, damage_type)
+    local instance = rec.instance
+    for _, panel in ipairs(instance.panels or {}) do
+        for _, own in ipairs(panel.squares) do
+            if own.col == square.col and own.row == square.row then
+                if util.contains(instance.panel_immune, damage_type) then return panel.hp end
+                panel.hp = math.max(0, panel.hp - amount)
+                if panel.hp == 0 then
+                    local gone = set_of(panel.squares)
+                    local kept = {}
+                    for _, left in ipairs(instance.squares) do
+                        if not gone[grid.key(left.col, left.row)] then kept[#kept + 1] = left end
+                    end
+                    instance.squares = kept
+                    rec.set = set_of(kept)
+                    state.emit(ctx, "wall_breached", { spell = instance.spell, source = instance.source,
+                        squares = panel.squares })
+                end
+                state.put(rec.holder, "conditions")
+                return panel.hp
+            end
+        end
+    end
+    return nil
+end
+
+--- Whether a zone with `field` set (`blocks_sight`, `blocks_effects`) stands between two squares: the
+--- straight line from (from_col, from_row) to (to_col, to_row) crosses one of its squares (not the two ends).
+--- Sight and cover code and spell targeting ask it.
+function M.blocks_line(ctx, from_col, from_row, to_col, to_row, field)
+    for _, rec in ipairs(M.all(ctx)) do
+        if rec.instance[field] then
+            for _, square in ipairs(rec.instance.squares or {}) do
+                local end_a = square.col == from_col and square.row == from_row
+                local end_b = square.col == to_col and square.row == to_row
+                if not end_a and not end_b and grid.intersects(from_col, from_row, to_col, to_row, square.col, square.row) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+--- Why `caster` cannot cast `spell` where it stands, or nil: "silenced" (a Verbal component inside a
+--- `silence` zone: Silence) or "antimagic_field" (any spell inside an `antimagic` zone).
+function M.cast_blocked(ctx, caster, spell)
+    for _, rec in ipairs(M.all(ctx)) do
+        if inside_at(rec.set, caster.pos.col, caster.pos.row, grid.width(caster.info.size)) then
+            if rec.instance.antimagic then return "antimagic_field" end
+            if rec.instance.silence and util.contains(spell.components, "v") then return "silenced" end
+        end
+    end
+    return nil
+end
+
+--- The zone `caster` made with `spell_id` (a record of M.all), or nil.
+function M.of(ctx, caster, spell_id)
+    for _, rec in ipairs(M.all(ctx)) do
+        if rec.instance.source == caster.id and rec.instance.spell == spell_id then return rec end
+    end
+    return nil
 end
 
 --- The creatures a zone covers now (the views in its squares), for effect code and tactics.

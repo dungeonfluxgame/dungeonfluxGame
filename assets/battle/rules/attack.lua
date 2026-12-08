@@ -131,9 +131,26 @@ function M.reasons(ctx, attacker, target, spec)
     return advantage, disadvantage
 end
 
--- Armor Class against this attack, with cover and effects (Shield of Faith, Shield).
+-- Armor Class against this attack, with cover and effects (Shield of Faith, Shield). A status
+-- instance with `base_ac = { base, ability, unarmored }` is another way to calculate the base AC
+-- (Mage Armor: 13 + Dex while not wearing armor; a Shield still adds its +2); the creature uses the
+-- highest one it may (SRD 5.2.1 p. 177 "Armor Class"). `ac_floor = n` means the AC can't be less
+-- than n (Barkskin). Both end with their status.
 function M.armor_class(target, cover)
-    local ac = target.stats.ac + (grid.COVER_BONUS[cover] or 0)
+    local stats = target.stats
+    local ac = stats.ac
+    for _, instance in ipairs(conditions.instances_with(target, "base_ac")) do
+        local formula = instance.base_ac
+        if not (formula.unarmored and stats.armored) then
+            local by_formula = formula.base + (formula.ability and util.modifier(stats.abilities[formula.ability]) or 0)
+                + (stats.shield and 2 or 0)
+            if by_formula > ac then ac = by_formula end
+        end
+    end
+    for _, instance in ipairs(conditions.instances_with(target, "ac_floor")) do
+        if instance.ac_floor > ac then ac = instance.ac_floor end
+    end
+    ac = ac + (grid.COVER_BONUS[cover] or 0)
     if target.conditions.shield_of_faith then ac = ac + 2 end
     if target.conditions.shielded then ac = ac + 5 end
     return ac
@@ -386,14 +403,21 @@ local function charged(attacker, target, charge)
     return before - grid.distance(attacker, target) >= charge.move_ft
 end
 
+--- The ability a Heavy weapon needs at 13 or more (p. 89: Strength for a melee or thrown attack,
+--- Dexterity for a ranged one), or nil. A stat block's attack bonus is final, so a monster's
+--- stat-block attack never has the Heavy penalty.
+function M.heavy_ability(attacker, entry, mode)
+    if not entry.heavy or attacker.stats.source == "monster" then return nil end
+    return mode == "ranged" and not entry.thrown and "dex" or "str"
+end
+
 -- A weapon (or natural weapon) attack. opts: { mode, knockout, mastery, push, savage, no_modifier,
 -- spend, action (the Attack action as given: features read their own fields from it) }. Returns the
 -- roll result.
 function M.weapon_attack(ctx, attacker, target, entry, opts)
     local ok, reason, info = M.check(ctx, attacker, entry, target, opts.mode)
     if not ok then return nil, reason end
-    local heavy_ability = nil
-    if entry.heavy then heavy_ability = opts.mode == "ranged" and not entry.thrown and "dex" or "str" end
+    local heavy_ability = M.heavy_ability(attacker, entry, opts.mode)
     local spec = {
         to_hit = entry.to_hit, mode = opts.mode, range = entry.range, heavy_ability = heavy_ability,
         name = entry.name, attack = entry.id, entry = entry, options = opts,
@@ -425,6 +449,8 @@ function M.weapon_attack(ctx, attacker, target, entry, opts)
         M.apply_riders(ctx, attacker, target, entry.riders, event.total, nil, entry.id)
         if charge then M.apply_riders(ctx, attacker, target, charge.riders, event.total, nil, entry.id) end
         mastery_on_hit(ctx, attacker, target, entry, opts, event.total)
+        -- A smite may follow a melee hit (spells flagged `after_hit`, rules/spells.lua).
+        if melee then require("rules.spells").open_hit_window(ctx, attacker, target) end
     elseif entry.mastery == "graze" and opts.mastery ~= false then
         -- Graze (p. 90): on a miss, damage equal to the attack's ability modifier.
         local mod = util.modifier(attacker.stats.abilities[entry.ability or "str"])

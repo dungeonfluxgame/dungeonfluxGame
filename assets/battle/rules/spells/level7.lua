@@ -17,12 +17,6 @@ local DIVINE_WORD_EFFECTS = {
     { max_hp = 50, conditions = { "deafened" }, rounds = 10 },
 }
 
--- An end at the start of the caster's turn `rounds` turns from now (the shape of rules/spells.lua
--- duration_ends, which is local to that module).
-local function ends_after(caster, rounds)
-    return { at = "turn_start", of = caster.id, turn = (caster.res.turn_count or 0) + rounds }
-end
-
 local function divine_word_effect(hp)
     for _, tier in ipairs(DIVINE_WORD_EFFECTS) do
         if hp <= tier.max_hp then return tier end
@@ -58,7 +52,7 @@ M.divine_word = {
             elseif effect then
                 for _, name in ipairs(effect.conditions) do
                     conditions.add(ctx, target, name, { source = caster.id, spell = spell.id,
-                        ends = ends_after(caster, effect.rounds) })
+                        ends = spells.duration_ends(caster, effect.rounds) })
                 end
             end
         end

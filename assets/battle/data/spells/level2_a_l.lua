@@ -33,7 +33,7 @@ return {
         on_fail = { { kind = "condition", condition = "calmed" } } },
     darkness = { name = "Darkness", level = 2, school = "evocation", page = 122, cast = "action",
         components = { "v", "m" }, duration = "10_minutes", range = 60, concentration = true, duration_rounds = 100,
-        zone = { radius = 15, heavily_obscured = true }, effect = "darkness" },
+        area = { shape = "sphere", size = 15, origin = "point" }, persist = { heavily_obscured = true } },
     dragon_s_breath = { name = "Dragon's Breath", level = 2, school = "transmutation", page = 126,
         cast = "bonus_action", components = { "v", "s", "m" }, duration = "1_minute", range = "touch",
         concentration = true, duration_rounds = 10, allies = true,

@@ -1,9 +1,10 @@
 -- Level 6 spells (SRD 5.2.1 "Spell Descriptions", pp. 113-175). Fields: data/spells.lua.
--- Effect code: rules/spells/level6.lua (eyebite, heal). Waiting on a core engine, see
--- artifacts/tmp/battle-splat/requests-level6.md: blade_barrier, conjure_fey, contingency,
--- create_undead, forbiddance, globe_of_invulnerability, magic_jar, move_earth, planar_ally,
--- programmed_illusion, true_seeing, wall_of_ice, wall_of_thorns, wind_walk. Their save, area and
--- attack fields are left out until the engine exists, so the core cannot resolve them wrongly.
+-- Effect code: rules/spells/level6.lua (eyebite, heal, chain_lightning, harm, blade_barrier,
+-- wall_of_thorns). Wall of Ice is a zone from its `persist` data (rules/zones.lua); its panels and
+-- dome are still requested. Waiting on a core engine, see artifacts/tmp/battle-splat/requests-level6.md:
+-- conjure_fey, contingency, create_undead, forbiddance, globe_of_invulnerability, magic_jar,
+-- move_earth, planar_ally, programmed_illusion, true_seeing, wind_walk. Their save, area and attack
+-- fields are left out until the engine exists, so the core cannot resolve them wrongly.
 -- Not listed (no use in a fight): Find the Path, Guards and Wards, Heroes' Feast, Instant Summons,
 -- Transport via Plants, Word of Recall.
 
@@ -78,7 +79,9 @@ return {
         components = { "v", "s", "m" }, duration = "1_hour", range = "touch", duration_rounds = 600 },
     wall_of_ice = { name = "Wall of Ice", level = 6, school = "evocation", page = 172, cast = "action",
         components = { "v", "s", "m" }, duration = "10_minutes", range = 120, concentration = true, duration_rounds = 100,
-        damage = { { dice = { 10, 6 }, type = "cold" } }, upcast = { dice = 2 } },
+        damage = { { dice = { 10, 6 }, type = "cold" } }, upcast = { dice = 2 },
+        area = { shape = "line", size = 100, origin = "point" }, save = { ability = "dex", half = true },
+        persist = { blocks = true, on_cast = true, affects = "all" } },
     wall_of_thorns = { name = "Wall of Thorns", level = 6, school = "conjuration", page = 173, cast = "action",
         components = { "v", "s", "m" }, duration = "10_minutes", range = 120, concentration = true, duration_rounds = 100,
         damage = { { dice = { 7, 8 }, type = "piercing" }, { dice = { 7, 8 }, type = "slashing" } } },
