@@ -306,6 +306,30 @@ fn drips(uv: vec2f, seed: f32, time: f32) -> vec3f {
     return vec3f(cover, 0.35 + 0.65 * drop, 0.3 * cover);
 }
 
+// A few slow dark drops running down from the chest, each with a thin wet trail behind it and a
+// small sheen on its shoulder (v up). Dark: the family's edge colour, a little of its core in the
+// sheen only, and the figure behind darkened under each drop.
+fn blood(uv: vec2f, seed: f32, time: f32) -> vec3f {
+    let columns = 8.0;
+    let cell = floor(uv.x * columns);
+    let h = hash2(vec2f(cell, seed * 13.0 + 2.0));
+    let x = (cell + 0.3 + 0.4 * hash2(vec2f(cell, 11.0 + seed))) / columns;
+    let phase = fract(time * (0.07 + 0.05 * h) + h * 7.0);
+    let top = 0.7 - 0.12 * hash2(vec2f(cell, 5.0 + seed));
+    let low = 0.06;
+    let y = mix(top, low, phase);
+    let offset = vec2f((uv.x - x) * columns * 3.0, (uv.y - y) * 8.0);
+    let pointed = select(1.0, 0.5, offset.y > 0.0);
+    let drop = smoothstep(1.0, 0.45, length(offset * vec2f(1.0, pointed)));
+    let thread = smoothstep(0.16, 0.0, abs(uv.x - x) * columns) * step(y, uv.y) * step(uv.y, top)
+        * 0.3;
+    let sheen = smoothstep(0.4, 0.0, length(offset - vec2f(-0.3, -0.25))) * drop;
+    let fade = smoothstep(0.0, 0.1, phase) * smoothstep(1.0, 0.82, phase);
+    let body = smoothstep(0.25, 0.4, uv.x) * smoothstep(0.75, 0.6, uv.x);
+    let cover = (drop + thread) * body * fade * step(0.1, h);
+    return vec3f(cover * 0.8, 0.02 + 0.08 * drop + 0.3 * sheen, 0.85 * cover);
+}
+
 // A ring on the floor beating outward once a second, over a steady faint ring.
 fn pulse_ring(d: f32, seed: f32, time: f32) -> vec3f {
     let phase = fract(time * 0.9 + seed);
@@ -555,6 +579,7 @@ fn status_mask(kind: u32, uv: vec2f, seed: f32, time: f32) -> vec3f {
         case 29u: { return beacon(d, time); }
         case 30u: { return uplight(uv, time); }
         case 31u: { return ward(centred, time); }
+        case 33u: { return blood(uv, seed, time); }
         default: { // a dust mote, twinkling slowly
             let twinkle = 0.6 + 0.4 * sin(time * 1.3 + seed * 40.0);
             let cover = squared(clamp(1.0 - d, 0.0, 1.0)) * twinkle;

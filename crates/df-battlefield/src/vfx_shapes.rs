@@ -51,7 +51,7 @@ pub enum Mask {
     Wall = 11,
     // The status looks and the figures' dressing below draw their own shape and motion; their
     // family only colours them.
-    /// Drops running down and falling (bleeding, sweat): v up it.
+    /// Drops running down and falling (sweat): v up it.
     Drips = 12,
     /// A ring on the floor that beats outward.
     Pulse = 13,
@@ -93,6 +93,8 @@ pub enum Mask {
     Ward = 31,
     /// One floating dust mote.
     Dust = 32,
+    /// A few slow dark drops running down from the chest (bloodied): v up it.
+    Blood = 33,
 }
 
 /// How a piece is painted.

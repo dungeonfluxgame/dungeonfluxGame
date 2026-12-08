@@ -18,6 +18,7 @@ fn masks(out: &[[f32; 16]]) -> Vec<u32> {
 fn every_condition_the_rules_name_has_its_own_look() {
     let looks = [
         ("bleeding", Status::Bleeding),
+        ("bloodied", Status::Bleeding),
         ("poisoned", Status::Poisoned),
         ("restrained", Status::Restrained),
         ("concentrating", Status::Concentrating),
@@ -37,7 +38,7 @@ fn every_condition_the_rules_name_has_its_own_look() {
 fn a_look_draws_its_shape_on_its_figure_in_its_family() {
     let mut out = Vec::new();
     add_status(&mut out, Status::Bleeding, 7, &BEARER, 0);
-    assert_eq!(masks(&out), vec![Mask::Drips as u32, Mask::Pulse as u32]);
+    assert_eq!(masks(&out), vec![Mask::Blood as u32]);
     assert!(
         out.iter().all(|vertex| vertex[11] == 7.0),
         "its family colours it"
@@ -98,4 +99,22 @@ fn every_figure_has_a_shadow_and_the_active_one_a_beacon_with_light_rising() {
         .map(|vertex| (vertex[0] - BEARER.base[0]).abs())
         .fold(0.0, f32::max);
     assert!(widest > BEARER.radius_m, "the beacon rings the base");
+}
+
+#[test]
+fn bloodied_and_bleeding_are_drawn_in_the_blood_family() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/battle/vfx/manifest.json"),
+    )
+    .expect("vfx manifest");
+    let manifest: crate::vfx::VfxManifest =
+        serde_json::from_str(&text).expect("the vfx manifest parses");
+    for key in ["bleeding", "bloodied"] {
+        assert_eq!(
+            manifest.conditions.get(key).map(String::as_str),
+            Some("blood"),
+            "{key}"
+        );
+    }
 }

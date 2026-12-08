@@ -46,7 +46,7 @@ impl Status {
     /// `None` for one with no look (prone and dead show in the figure's pose).
     pub fn of_condition(key: &str) -> Option<Self> {
         Some(match key {
-            "bleeding" | "hemorrhaging" => Self::Bleeding,
+            "bleeding" | "hemorrhaging" | "bloodied" => Self::Bleeding,
             "poisoned" | "stinking_cloud" => Self::Poisoned,
             "burning" | "on_fire" | "heated" | "raging" | "fire_shield" | "flame_blade"
             | "holy_nimbus" => Self::Burning,
@@ -101,9 +101,7 @@ impl Status {
         use Mask::*;
         use Spot::*;
         let layers: &'static [Layer] = match self {
-            Self::Bleeding => {
-                &const { [layer(Drips, Body, 0.75, 0.9), layer(Pulse, Floor, 1.0, 0.8)] }
-            }
+            Self::Bleeding => &const { [layer(Blood, Body, 0.6, 0.9)] },
             Self::Poisoned => &const { [layer(Wisps, Body, 0.85, 0.8)] },
             Self::Burning => &const { [layer(Flames, Body, 0.75, 1.0)] },
             Self::Frozen => &const { [layer(Frost, Body, 0.8, 0.9)] },
