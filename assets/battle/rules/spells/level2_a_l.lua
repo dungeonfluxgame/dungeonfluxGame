@@ -21,6 +21,23 @@ local function picks(spell, slot)
     return (spell.targets or 1) + (spell.upcast and spell.upcast.targets or 0) * above(spell, slot)
 end
 
+-- The creatures a cast names (`count` picks at most), each checked by the engine's valid_target.
+-- rules/spells.lua's target_list is not exported yet (requests-level2_a_l.md R3).
+local function target_list(ctx, caster, spell, action, count)
+    local spells = require("rules.spells")
+    local ids = action.targets or (action.target and { action.target }) or {}
+    if #ids == 0 then return nil, "no_target" end
+    if #ids > count then return nil, "too_many_targets" end
+    local views = {}
+    for _, id in ipairs(ids) do
+        local view = state.get(ctx, id)
+        local ok, reason = spells.valid_target(ctx, caster, spell, view)
+        if not ok then return nil, reason end
+        views[#views + 1] = view
+    end
+    return views
+end
+
 -- The option `value` from the spell's `choices`, or nil and "no_choice".
 local function choose(spell, value)
     for _, option in ipairs(spell.choices or {}) do
@@ -167,7 +184,7 @@ M.blindness_deafness = {
     plan = function(ctx, caster, spell, slot, action)
         local choice, reason = choose(spell, action.choice)
         if not choice then return nil, reason end
-        local targets, why = require("rules.spells").target_list(ctx, caster, spell, action, picks(spell, slot))
+        local targets, why = target_list(ctx, caster, spell, action, picks(spell, slot))
         if not targets then return nil, why end
         return { targets = targets, choice = choice }
     end,
@@ -222,7 +239,7 @@ M.dragon_s_breath = {
 M.enhance_ability = {
     target = "creatures",
     plan = function(ctx, caster, spell, slot, action)
-        local targets, why = require("rules.spells").target_list(ctx, caster, spell, action, picks(spell, slot))
+        local targets, why = target_list(ctx, caster, spell, action, picks(spell, slot))
         if not targets then return nil, why end
         local abilities = {}
         for index in ipairs(targets) do
@@ -247,7 +264,7 @@ M.enlarge_reduce = {
     plan = function(ctx, caster, spell, slot, action)
         local choice, reason = choose(spell, action.choice)
         if not choice then return nil, reason end
-        local targets, why = require("rules.spells").target_list(ctx, caster, spell, action, picks(spell, slot))
+        local targets, why = target_list(ctx, caster, spell, action, picks(spell, slot))
         if not targets then return nil, why end
         return { targets = targets, choice = choice, willing = action.willing == true }
     end,
@@ -324,7 +341,7 @@ M.lesser_restoration = {
     plan = function(ctx, caster, spell, slot, action)
         local choice, reason = choose(spell, action.choice)
         if not choice then return nil, reason end
-        local targets, why = require("rules.spells").target_list(ctx, caster, spell, action, picks(spell, slot))
+        local targets, why = target_list(ctx, caster, spell, action, picks(spell, slot))
         if not targets then return nil, why end
         return { targets = targets, choice = choice }
     end,
@@ -338,7 +355,7 @@ M.lesser_restoration = {
 M.levitate = {
     target = "creatures",
     plan = function(ctx, caster, spell, slot, action)
-        local targets, why = require("rules.spells").target_list(ctx, caster, spell, action, picks(spell, slot))
+        local targets, why = target_list(ctx, caster, spell, action, picks(spell, slot))
         if not targets then return nil, why end
         return { targets = targets, willing = action.willing == true }
     end,

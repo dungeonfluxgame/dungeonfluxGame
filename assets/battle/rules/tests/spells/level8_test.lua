@@ -16,7 +16,7 @@ local function spend_high_slots()
 end
 
 H.test("level8 data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level8", { "animal_shapes", "maze" }), {})
+    t.eq(K.check_slice("level8", { "maze" }), {})
 end)
 
 H.test("Befuddlement: a failed Intelligence save takes 10d12 Psychic (rigged 1s: 10; the Ogre 68 to 58)", function()
@@ -70,9 +70,24 @@ H.test("Earthquake: a point beyond 500 ft is refused and nothing is spent", func
     t.eq(H.view("caster").res.action, 1)
 end)
 
+-- Whether an aura carried by a status reaches the creatures around its holder (Holy Aura, Antimagic
+-- Field). The core's aura hooks read Stats.features only (requests-level8.md item 2) until they do.
+local function status_auras_reach()
+    local features = require("rules.features")
+    if not features.get("kit_aura") then
+        features.define("kit_aura", { aura = function()
+            return { range = 99, affects = "all", attack_roll = function(ctx) ctx.probed = true end }
+        end })
+    end
+    local caster = H.view("caster")
+    H.give("caster", "kit_aura")
+    local ctx = features.run("attack_roll", H.ctx(), { probed = false }, {}, { caster })
+    return ctx.probed
+end
+
 H.test("Holy Aura: an ally in the 30-ft Emanation: attacks against it have Disadvantage", function()
-    if K.pending(K.status_hooks(), "Holy Aura: status aura hooks (requests-level8.md)") then return end
     K.start({ spells = { "holy_aura" }, allies = { { id = "ally", col = 3, row = 1 } }, foes = { K.foe("a", 4, 1) } })
+    if K.pending(status_auras_reach(), "Holy Aura: status auras do not reach allies (requests-level8.md item 2)") then return end
     t.ok(K.cast("holy_aura"))
     H.activate("a")
     H.rig({ { 18, 3 } })
@@ -140,8 +155,8 @@ H.test("Sunburst: a successful Constitution save (13 + 3 vs DC 14) takes half (6
 end)
 
 H.test("Antimagic Field: no spell works inside the 10-ft Emanation (suppression waits on the core)", function()
-    if K.pending(K.status_hooks(), "Antimagic Field: suppression hooks (requests-level8.md)") then return end
     K.start({ spells = { "antimagic_field", "befuddlement" }, foes = { K.foe("foe", 6, 1) } })
+    if K.pending(status_auras_reach(), "Antimagic Field: suppression needs status auras (requests-level8.md 3)") then return end
     t.ok(K.cast("antimagic_field"))
     K.next_turn()
     t.eq((K.cast("befuddlement", { target = "foe" })), false)
@@ -154,11 +169,18 @@ H.test("Antimagic Field: no 8th- or 9th-level slot left: refused, nothing spent"
     t.eq(H.view("caster").conditions.antimagic_field, nil)
 end)
 
-H.test("Animal Shapes: a willing ally takes a Beast form (shape change waits on the core)", function()
-    if K.pending(K.custom("animal_shapes"), "Animal Shapes: shape-change hook (requests-level8.md)") then return end
+H.test("Animal Shapes: a willing ally takes the Wolf form it is given; its Temporary HP are the form's 11", function()
     K.start({ spells = { "animal_shapes" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
-    t.ok(K.cast("animal_shapes", { targets = { "ally" } }))
-    t.ok(H.view("ally").conditions.animal_shapes, "in a Beast form for 24 hours")
+    t.ok(K.cast("animal_shapes", { targets = { "ally" }, forms = { ally = "wolf" } }))
+    t.eq(H.view("ally").stats.creature_type, "beast")
+    t.ok(H.view("ally").conditions.shapechanged, "shapechanged for 24 hours")
+    t.eq(H.view("ally").health.temp, 11)
+end)
+
+H.test("Animal Shapes: a Giant Eagle (Celestial, not a Beast) is refused and nothing is spent", function()
+    K.start({ spells = { "animal_shapes" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 6, 1) } })
+    t.eq(select(2, K.cast("animal_shapes", { targets = { "ally" }, forms = { ally = "giant_eagle" } })), "no_beast_form")
+    t.eq(H.view("caster").res.slots[8], 1)
 end)
 
 H.test("Animal Shapes: no 8th- or 9th-level slot left: refused, nothing spent", function()
@@ -168,7 +190,7 @@ H.test("Animal Shapes: no 8th- or 9th-level slot left: refused, nothing spent", 
 end)
 
 H.test("Maze: a foe is banished until it escapes (banishment waits on the core)", function()
-    if K.pending(K.custom("maze"), "Maze: banishment hook (requests-level8.md)") then return end
+    if K.pending(K.custom("maze"), "Maze: banishment, no core support (requests-level8.md item 5)") then return end
     K.start({ spells = { "maze" }, foes = { K.foe("foe", 6, 1) } })
     t.ok(K.cast("maze", { target = "foe" }))
     t.ok(H.view("foe").conditions.banished, "Banished")
@@ -181,7 +203,6 @@ H.test("Maze: no 8th- or 9th-level slot left: refused, nothing spent", function(
 end)
 
 H.test("Power Word Stun: a creature with 150 HP or fewer is Stunned; its Constitution save ends it at the end of each turn", function()
-    if K.pending(K.custom("power_word_stun"), "Power Word Stun: rules/spells.lua calls spell defs (R3)") then return end
     K.start({ spells = { "power_word_stun" }, foes = { K.foe("foe", 6, 1) } })
     t.ok(K.cast("power_word_stun", { target = "foe" }))
     t.ok(H.view("foe").conditions.stunned, "Stunned")

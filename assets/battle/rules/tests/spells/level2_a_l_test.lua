@@ -6,14 +6,8 @@ local H = require("rules.tests.helper")
 local K = require("rules.tests.spells.kit")
 local rules = require("rules")
 
--- Effect code needs these engine exports (requests-level2_a_l.md R3); until they exist the custom
--- tests print PENDING.
-local SPELL_EXPORTS = { "target_list", "spell_attack", "spell_attack_roll", "halved", "save_against" }
-local EXPORTS_READY = true
-for _, name in ipairs(SPELL_EXPORTS) do
-    if require("rules.spells")[name] == nil then EXPORTS_READY = false end
-end
-local function READY(id) return EXPORTS_READY and K.custom(id) end
+-- A spell whose effect code the core runs (rules/spells/all.lua) is live.
+local function READY(id) return K.custom(id) end
 
 t.grid({ cols = 30, rows = 10 })
 
@@ -29,6 +23,14 @@ H.test("Aid: each target's Hit Point maximum and current Hit Points rise by 5", 
     t.eq(H.view("ally").health.max, max + 5)
     t.eq(H.view("ally").health.hp, hp + 5)
     t.eq(H.view("caster").res.slots[2], 2, "a level 2 slot")
+end)
+
+H.test("Aid: at 3rd level each target gains 10 more Hit Points", function()
+    K.start({ spells = { "aid" }, allies = { { id = "ally", col = 2, row = 1 } }, foes = { K.foe("foe", 15, 15) } })
+    local max = H.view("ally").health.max
+    t.ok(K.cast("aid", { targets = { "caster", "ally" }, level = 3 }))
+    t.eq(H.view("ally").health.max, max + 10)
+    t.eq(H.view("caster").res.slots[3], 2, "a level 3 slot")
 end)
 
 H.test("Aid: a target beyond 30 ft is refused, and nothing is spent", function()
@@ -50,6 +52,15 @@ H.test("Hold Person: a failed Wisdom save paralyzes; the repeated save at the en
     H.rig({ { 18 } })
     rules.end_turn("foe")
     t.eq(H.view("foe").conditions.paralyzed, nil, "18 saves at the end of its turn")
+end)
+
+H.test("Hold Person: at 3rd level it holds two humanoids; each fails its own Wisdom save", function()
+    K.start({ spells = { "hold_person" }, foes = { K.foe("a", 6, 1), K.foe("b", 7, 1) } })
+    H.rig({ { 8 }, { 8 } })
+    t.ok(K.cast("hold_person", { targets = { "a", "b" }, level = 3 }))
+    t.ok(H.view("a").conditions.paralyzed ~= nil)
+    t.ok(H.view("b").conditions.paralyzed ~= nil)
+    t.eq(H.view("caster").res.slots[3], 2, "a level 3 slot")
 end)
 
 H.test("Hold Person: humanoids only; a wolf is refused and no slot is spent", function()
@@ -102,6 +113,14 @@ H.test("Invisibility: a touched ally is Invisible, held by Concentration", funct
     t.ok(H.view("ally").conditions.invisible ~= nil, "Invisible")
     t.ok(H.view("caster").conditions.concentrating ~= nil)
     t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Invisibility: at 3rd level a second touched ally is Invisible too", function()
+    K.start({ spells = { "invisibility" }, allies = { { id = "ally", col = 2, row = 1 },
+        { id = "ally2", col = 2, row = 2 } }, foes = { K.foe("foe", 15, 15) } })
+    t.ok(K.cast("invisibility", { targets = { "ally", "ally2" }, level = 3 }))
+    t.ok(H.view("ally2").conditions.invisible ~= nil, "Invisible")
+    t.eq(H.view("caster").res.slots[3], 2, "a level 3 slot")
 end)
 
 H.test("Invisibility: touch is 5 ft; an ally 10 ft away is refused", function()
@@ -189,6 +208,18 @@ H.test("Acid Arrow: a hit deals 4d4 Acid and marks 2d4 more for the end of the t
     t.ok(H.view("foe").conditions.acid_arrow ~= nil, "later damage marked")
 end)
 
+H.test("Acid Arrow: the marked 2d4 Acid is dealt at the end of the target's next turn, then the mark ends", function()
+    if K.pending(READY("acid_arrow"), "Acid Arrow later damage: rules/spells.lua custom effects (requests-F.md R3)") then return end
+    K.start({ spells = { "acid_arrow" }, foes = { K.foe("foe", 7, 1) } })
+    H.rig({ { 15 }, { 2, 2, 2, 2 } })
+    t.ok(K.cast("acid_arrow", { target = "foe" }))
+    H.activate("foe")
+    H.rig({ { 1, 1 } })
+    rules.end_turn("foe")
+    t.eq(H.view("foe").health.hp, 11 - 8 - 2, "1 + 1 more at the end of its turn")
+    t.eq(H.view("foe").conditions.acid_arrow, nil)
+end)
+
 H.test("Acid Arrow: a miss deals half the initial damage and nothing later", function()
     if K.pending(READY("acid_arrow"),
             "Acid Arrow miss: rules/spells.lua custom effects (requests-F.md R3)") then return end
@@ -197,6 +228,16 @@ H.test("Acid Arrow: a miss deals half the initial damage and nothing later", fun
     t.ok(K.cast("acid_arrow", { target = "foe" }))
     t.eq(H.view("foe").health.hp, 11 - 8, "16 halved")
     t.eq(H.view("foe").conditions.acid_arrow, nil)
+end)
+
+H.test("Acid Arrow: a slot of 3rd level adds 1d4 to the 4d4 and 1d4 to the later damage", function()
+    if K.pending(READY("acid_arrow"), "Acid Arrow upcast: rules/spells.lua custom effects (requests-F.md R3)") then return end
+    K.start({ spells = { "acid_arrow" }, foes = { K.foe("foe", 7, 1) } })
+    H.rig({ { 15 }, { 2, 2, 2, 2, 2 } })
+    t.ok(K.cast("acid_arrow", { target = "foe", level = 3 }))
+    t.eq(H.view("foe").health.hp, 11 - 10, "5d4 at 3rd level")
+    t.eq(H.view("caster").res.slots[3], 2, "a level 3 slot")
+    t.eq(H.view("foe").conditions.acid_arrow.instances[1].parts[1].dice[1], 3, "3d4 later")
 end)
 
 H.test("Acid Arrow: range 90 ft; a target 100 ft away is refused", function()
@@ -244,6 +285,17 @@ H.test("Blindness/Deafness: a failed Constitution save blinds; the repeated save
     t.eq(H.view("foe").conditions.blinded, nil, "18 + 1 saves")
 end)
 
+H.test("Blindness/Deafness: at 3rd level it reaches two creatures", function()
+    if K.pending(READY("blindness_deafness"),
+            "Blindness/Deafness: rules/spells.lua custom effects (requests-F.md R3)") then return end
+    K.start({ spells = { "blindness_deafness" }, foes = { K.foe("a", 6, 1), K.foe("b", 7, 1) } })
+    H.rig({ { 6 }, { 6 } })
+    t.ok(K.cast("blindness_deafness", { targets = { "a", "b" }, choice = "deafened", level = 3 }))
+    t.ok(H.view("a").conditions.deafened ~= nil)
+    t.ok(H.view("b").conditions.deafened ~= nil)
+    t.eq(H.view("caster").res.slots[3], 2, "a level 3 slot")
+end)
+
 H.test("Blindness/Deafness: a choice off the list is refused", function()
     if K.pending(READY("blindness_deafness"),
             "Blindness/Deafness: rules/spells.lua custom effects (requests-F.md R3)") then return end
@@ -270,7 +322,7 @@ H.test("Dragon's Breath: a damage type off the list is refused", function()
 end)
 
 H.test("Dragon's Breath: the Cone's 3d6 breath and its halved saves need the status hook", function()
-    if K.pending(K.status_hooks(), "Dragon's Breath Cone: the breath feature (requests-F.md R2)") then return end
+    if K.pending(false, "Dragon's Breath Cone: offers and apply for status ids (requests-level2_a_l.md R2)") then return end
 end)
 
 -- Enhance Ability (p. 127): Advantage on checks with the chosen ability; one choice per target.
@@ -281,6 +333,17 @@ H.test("Enhance Ability: the touched ally has Advantage on Strength checks, held
     t.ok(K.cast("enhance_ability", { targets = { "ally" }, choices = { "str" } }))
     t.eq(H.view("ally").conditions.enhanced_ability.instances[1].ability, "str")
     t.ok(H.view("caster").conditions.concentrating ~= nil)
+end)
+
+H.test("Enhance Ability: at 3rd level two allies each take their own ability", function()
+    if K.pending(READY("enhance_ability"),
+            "Enhance Ability: rules/spells.lua custom effects (requests-F.md R3)") then return end
+    K.start({ spells = { "enhance_ability" }, allies = { { id = "ally", col = 2, row = 1 },
+        { id = "ally2", col = 2, row = 2 } } })
+    t.ok(K.cast("enhance_ability", { targets = { "ally", "ally2" }, choices = { "str", "dex" }, level = 3 }))
+    t.eq(H.view("ally").conditions.enhanced_ability.instances[1].ability, "str")
+    t.eq(H.view("ally2").conditions.enhanced_ability.instances[1].ability, "dex")
+    t.eq(H.view("caster").res.slots[3], 2, "a level 3 slot")
 end)
 
 H.test("Enhance Ability: an ability off the list is refused", function()
@@ -322,8 +385,7 @@ end)
 
 -- Flame Blade (p. 132): a Bonus Action; a Magic action melee spell attack, 3d6 + modifier Fire.
 H.test("Flame Blade: a Bonus Action conjures the blade; its Magic action hits for 3d6 + 3 Fire", function()
-    if K.pending(READY("flame_blade") and K.status_hooks(),
-            "Flame Blade: custom effects and the blade's hook (requests-F.md R2, R3)") then return end
+    if K.pending(false, "Flame Blade: offers and apply for status ids (requests-level2_a_l.md R2)") then return end
     K.start({ spells = { "flame_blade" }, foes = { K.foe("foe", 2, 1) } })
     t.ok(K.cast("flame_blade"))
     t.eq(H.view("caster").res.bonus_action, 0)
@@ -333,8 +395,7 @@ H.test("Flame Blade: a Bonus Action conjures the blade; its Magic action hits fo
 end)
 
 H.test("Flame Blade: a foe more than 5 ft away is out of the blade's reach", function()
-    if K.pending(READY("flame_blade") and K.status_hooks(),
-            "Flame Blade: custom effects and the blade's hook (requests-F.md R2, R3)") then return end
+    if K.pending(false, "Flame Blade: offers and apply for status ids (requests-level2_a_l.md R2)") then return end
     K.start({ spells = { "flame_blade" }, foes = { K.foe("far", 4, 1) } })
     t.ok(K.cast("flame_blade"))
     t.eq(select(2, rules.apply("caster", { kind = "feature", feature = "flame_blade", target = "far" })),
@@ -372,6 +433,15 @@ H.test("Heat Metal: 2d8 Fire at once; a failed Constitution save leaves the crea
     t.ok(K.cast("heat_metal", { target = "foe" }))
     t.eq(H.view("foe").health.hp, 11 - 9)
     t.ok(H.view("foe").conditions.heated ~= nil, "3 + 1 < 14")
+end)
+
+H.test("Heat Metal: at 3rd level the Fire is 3d8", function()
+    if K.pending(READY("heat_metal"), "Heat Metal: rules/spells.lua custom effects (requests-F.md R3)") then return end
+    K.start({ spells = { "heat_metal" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 1, 2, 2 }, { 18 } })
+    t.ok(K.cast("heat_metal", { target = "foe", level = 3 }))
+    t.eq(H.view("foe").health.hp, 11 - 5, "3d8 rolled 5")
+    t.eq(H.view("foe").conditions.heated, nil, "18 + 1 saves")
 end)
 
 H.test("Heat Metal: range 60 ft; a creature 65 ft away is refused", function()

@@ -66,4 +66,45 @@ M.power_word_stun = {
     end,
 }
 
+-- Animal Shapes (p. 108): each willing creature in reach takes the shape of the Beast the cast gives
+-- it (`forms[id]`): a Beast of Large or smaller with Challenge Rating 4 or lower. Its Temporary Hit
+-- Points are the form's Hit Points (forms.lua). Disclosed: the Magic action that transforms again and
+-- the Bonus Action that ends the form are not wired yet (requests-level8.md).
+local function beast_form(kind)
+    local monster = kind and require("data.monsters")[kind]
+    if not monster or monster.creature_type ~= "beast" then return false end
+    local rank = require("rules.util").SIZE_RANK
+    if rank[monster.size] > rank.large then return false end
+    -- Fractional Challenge Ratings (1/8, 1/4, 1/2) do not parse as numbers; all of them are 4 or lower.
+    return (tonumber(monster.cr) or 0) <= 4
+end
+
+M.animal_shapes = {
+    plan = function(ctx, caster, spell, _, action)
+        local spells = require("rules.spells")
+        local ids = action.targets or {}
+        if #ids == 0 then return nil, "no_target" end
+        local plan = { kind = "custom", targets = {}, forms = {} }
+        for _, id in ipairs(ids) do
+            if plan.forms[id] then return nil, "repeated_target" end
+            local view = require("rules.state").get(ctx, id)
+            local ok, reason = spells.valid_target(ctx, caster, spell, view)
+            if not ok then return nil, reason end
+            if view.res.form then return nil, "already_in_form" end
+            local kind = action.forms and action.forms[id]
+            if not beast_form(kind) then return nil, "no_beast_form" end
+            plan.targets[#plan.targets + 1] = view
+            plan.forms[id] = kind
+        end
+        return plan
+    end,
+    resolve = function(ctx, caster, spell, _, plan)
+        local forms = require("rules.forms")
+        for _, target in ipairs(plan.targets) do
+            forms.assume(ctx, target, plan.forms[target.id],
+                { spell = spell.id, source = caster.id, rounds = spell.duration_rounds })
+        end
+    end,
+}
+
 return M
