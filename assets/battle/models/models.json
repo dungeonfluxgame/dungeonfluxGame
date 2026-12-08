@@ -1,0 +1,26 @@
+{
+  "calls": [
+    {
+      "id": "maren",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "standard",
+        "geometry_quality": "detailed",
+        "face_limit": 60000
+      },
+      "source": "assets/playground/media/ref-6.png, front view (x 1110-1536), padded square",
+      "price_usd": 0.55,
+      "at": "2026-12-08T16:20:44+00:00",
+      "request_id": "01a25675-25ba-7ce0-8c0c-ed65b7fd5cd5",
+      "outcome": "ok",
+      "file": "assets/battle/models/maren/maren.glb",
+      "bytes": 4879224,
+      "model_url": "https://v3b.fal.media/files/b/0ab59e5b/GPabI3J5Lya22TPLdV8CJ_model.glb",
+      "task_id": "7657379b-32b0-4221-8148-f307927a1c79",
+      "took_s": 315,
+      "turned_degrees": -90
+    }
+  ]
+}
