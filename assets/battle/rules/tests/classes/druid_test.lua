@@ -104,7 +104,8 @@ H.test("wild_shape_refuses_a_creature_that_is_not_a_beast", function()
 end)
 
 H.test("wild_shape_refuses_beasts_above_the_challenge_rating_limit", function()
-    -- Level 2 allows Challenge Rating 1/4 (p. 42). Every beast in the data above that limit is refused.
+    -- Level 2 allows Challenge Rating 1/4 (p. 42). Every beast in the data above that limit is refused,
+    -- each tried as the Druid's one known form (a level 2 Druid knows 4 forms).
     start({ level = 2 })
     local too_strong = {}
     for id, monster in pairs(monsters) do
@@ -114,8 +115,9 @@ H.test("wild_shape_refuses_beasts_above_the_challenge_rating_limit", function()
         end
     end
     table.sort(too_strong)
-    H.feature("hero", "wild_shape", { forms = too_strong })
+    t.ok(#too_strong > 0, "the data has beasts above Challenge Rating 1/4")
     for _, id in ipairs(too_strong) do
+        H.feature("hero", "wild_shape", { forms = { id } })
         local ok, reason = rules.apply("hero", { kind = "feature", feature = "wild_shape", option = id })
         t.eq(ok, false, id)
         t.eq(reason, "form_too_strong", id)

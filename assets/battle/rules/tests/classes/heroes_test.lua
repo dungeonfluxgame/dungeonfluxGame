@@ -135,3 +135,16 @@ H.test("the Warlock build casts from Pact Magic: one level 1 slot at 1, two leve
     t.eq(stats.hero("warlock", "fiend", 5).spellcasting.pact, { count = 2, level = 3 })
     t.eq(heroes.classes.warlock.slots, nil)
 end)
+
+H.test("a level 5 Warlock build casts a level 2 spell with a Pact Magic slot of level 3", function()
+    H.start({ heroes = { { id = "lock", class = "warlock", build = "fiend", level = 5, col = 1, row = 1 } },
+        monsters = { { id = "foe", kind = "bandit", col = 4, row = 1 } } })
+    H.activate("lock")
+    t.eq(H.view("lock").res.uses.pact_magic, { left = 2, max = 2, recharge = "short" })
+    H.rig({ { 20 } })
+    local ok, events = require("rules").apply("lock", { kind = "cast", spell = "hold_person", target = "foe" })
+    t.ok(ok, tostring(events))
+    t.eq(H.named(events, "spell_cast")[1].level, 3)
+    t.eq(H.view("lock").res.uses.pact_magic.left, 1)
+    t.eq(H.left(), 0)
+end)

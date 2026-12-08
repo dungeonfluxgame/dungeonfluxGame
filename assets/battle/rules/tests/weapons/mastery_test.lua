@@ -140,9 +140,21 @@ H.test("Cleave limit: without the mastery no second attack is offered (p. 90)", 
     t.eq(reason, "no_cleave")
 end)
 
-pending("Cleave still works after the hit kills the first creature (p. 90): the core skips mastery on a dead target", function()
-    -- Bandit (about 11 HP): a Greataxe hit of 11 kills it; the second creature in reach must still
-    -- be attackable with Cleave. Observed: no "mastery" event and no cleave_from once the target is dead.
+H.test("Cleave still works after the hit kills the first creature (p. 90)", function()
+    -- Bandit (11 HP): a Greataxe hit of 8 + 3 kills it; the Ogre next to it can still be cleaved.
+    fighter({
+        attacks = { K.attack("greataxe", "melee", 5, "1d12+3", "slashing", "str") },
+        masteries = masteries("greataxe"),
+        monsters = { pal(6, 5), foe(6, 6) },
+    })
+    H.rig({ { 15 }, { 8 }, { 15 }, { 5 } })
+    t.ok(rules.apply("hero", { kind = "attack", weapon = "greataxe", target = "pal" }))
+    t.ok(H.view("pal").health.hp <= 0, "the Bandit is down")
+    local action_left = H.view("hero").res.action
+    t.ok(rules.apply("hero", { kind = "attack", weapon = "greataxe", target = "foe", cleave = true }))
+    t.eq(68 - hp("foe"), 5, "no ability modifier on the second hit (p. 90)")
+    t.eq(H.view("hero").res.action, action_left, "the extra attack is not an action")
+    t.eq(H.left(), 0)
 end)
 
 ---------------------------------------------------------------- Graze
