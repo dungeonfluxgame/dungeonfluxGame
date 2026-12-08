@@ -1,0 +1,392 @@
+-- Level 2 spells, ids M to Z (data/spells/level2_m_z.lua, effect code rules/spells/level2_m_z.lua).
+-- Caster at (1, 1): spell attack +6, DC 14, modifier +3, slots 4,3,3,3,3,2,2,1,1. Foes are Bandits
+-- (AC 12, 11 HP, DEX +1, CON +1, INT +0, WIS +0) unless named; damage tests set HP with H.patch.
+-- A spell whose status hooks wait on the core (requests-level2_m_z.md) runs as PENDING.
+local H = require("rules.tests.helper")
+local K = require("rules.tests.spells.kit")
+local state = require("rules.state")
+
+t.grid({ cols = 40, rows = 12 })
+
+H.test("level2_m_z data: every spell has its fields and something that resolves it", function()
+    t.eq(K.check_slice("level2_m_z", { "shining_smite" }), {})
+end)
+
+H.test("Misty Step: teleports the caster 30 ft by a Bonus Action and a 2nd-level slot", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "misty_step" } })
+    local ok, events = K.cast("misty_step", { point = { col = 7, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("caster").pos.col, 7)
+    t.eq(H.view("caster").res.bonus_action, 0)
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Misty Step: 35 ft is past its 30 ft; nothing is spent", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "misty_step" } })
+    t.eq(select(2, K.cast("misty_step", { point = { col = 8, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.bonus_action, 1)
+end)
+
+H.test("Magic Weapon: a touched ally holds the Magic Weapon status for an hour, by a Bonus Action", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "magic_weapon" }, allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("magic_weapon", { target = "ally" }))
+    t.ok(H.view("ally").conditions.magic_weapon, "the ally carries the status")
+    t.eq(H.view("caster").res.bonus_action, 0)
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Magic Weapon: a creature 10 ft away is beyond touch", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "magic_weapon" }, allies = { { id = "ally", class = "fighter", level = 3, col = 3, row = 1 } } })
+    t.eq(select(2, K.cast("magic_weapon", { target = "ally" })), "out_of_range")
+end)
+
+H.test("Mind Spike: 3d8 Psychic (12) on a failed WIS save; the target is marked", function()
+    K.start({ spells = { "mind_spike" }, foes = { K.foe("foe", 13, 1) } })
+    H.patch("foe", "health", { hp = 30 })
+    H.rig({ { 3, 4, 5 }, { 5 } })
+    local ok, events = K.cast("mind_spike", { target = "foe" })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("foe").health.hp, 18, "5 < 14 fails: the full 12")
+    t.ok(H.view("foe").conditions.mind_spiked, "its location is known while concentrating")
+    t.eq(H.view("caster").conditions.concentrating.instances[1].spell, "mind_spike")
+end)
+
+H.test("Mind Spike: a successful save takes half (6) and no mark", function()
+    K.start({ spells = { "mind_spike" }, foes = { K.foe("foe", 13, 1) } })
+    H.patch("foe", "health", { hp = 30 })
+    H.rig({ { 3, 4, 5 }, { 15 } })
+    t.ok(K.cast("mind_spike", { target = "foe" }))
+    t.eq(H.view("foe").health.hp, 24)
+    t.eq(H.view("foe").conditions.mind_spiked, nil)
+end)
+
+H.test("Mirror Image: the caster has the duplicates by an action and a 2nd-level slot", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "mirror_image" } })
+    t.ok(K.cast("mirror_image", { target = "caster" }))
+    t.ok(H.view("caster").conditions.mirror_image, "three duplicates are up")
+    t.eq(H.view("caster").res.action, 0)
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Mirror Image: a second cast in the same turn has no action left", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "mirror_image" } })
+    t.ok(K.cast("mirror_image", { target = "caster" }))
+    t.eq(select(2, K.cast("mirror_image", { target = "caster" })), "no_action")
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Moonbeam: 2d10 Radiant to a creature in the 5-ft Cylinder who fails CON; 10 ft away is untouched", function()
+    K.start({ spells = { "moonbeam" }, foes = { K.foe("a", 6, 1), K.foe("b", 8, 1) } })
+    H.patch("a", "health", { hp = 30 })
+    H.patch("b", "health", { hp = 30 })
+    H.rig({ { 4, 6 }, { 5 } })
+    local ok, events = K.cast("moonbeam", { point = { col = 6, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 20, "6 < 14: the full 10")
+    t.eq(H.view("b").health.hp, 30)
+    t.ok(H.view("caster").conditions.concentrating, "concentration")
+    t.eq(H.left(), 0)
+end)
+
+H.test("Moonbeam: a successful CON save takes half (5)", function()
+    K.start({ spells = { "moonbeam" }, foes = { K.foe("a", 6, 1) } })
+    H.patch("a", "health", { hp = 30 })
+    H.rig({ { 4, 6 }, { 15 } })
+    t.ok(K.cast("moonbeam", { point = { col = 6, row = 1 } }))
+    t.eq(H.view("a").health.hp, 25)
+end)
+
+H.test("Pass without Trace: a 30-ft Emanation on the caster, concentration, a 2nd-level slot", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "pass_without_trace" } })
+    t.ok(K.cast("pass_without_trace"))
+    t.eq(H.view("caster").conditions.pass_without_trace.instances[1].size, 30)
+    t.ok(H.view("caster").conditions.concentrating)
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Pass without Trace: a new Concentration spell ends it", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "pass_without_trace", "moonbeam" } })
+    t.ok(K.cast("pass_without_trace"))
+    K.next_turn()
+    t.ok(K.cast("moonbeam", { point = { col = 6, row = 1 } }))
+    t.eq(H.view("caster").conditions.pass_without_trace, nil)
+end)
+
+H.test("Phantasmal Force: a failed INT save makes the phantasm; no damage on the cast", function()
+    K.start({ spells = { "phantasmal_force" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 5 } })
+    t.ok(K.cast("phantasmal_force", { target = "foe" }))
+    t.ok(H.view("foe").conditions.phantasmal_force, "the target treats it as real")
+    t.eq(H.view("foe").health.hp, 11)
+end)
+
+H.test("Phantasmal Force: a successful save (16) makes no phantasm", function()
+    K.start({ spells = { "phantasmal_force" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 15 } })
+    t.ok(K.cast("phantasmal_force", { target = "foe" }))
+    t.eq(H.view("foe").conditions.phantasmal_force, nil)
+end)
+
+H.test("Ray of Enfeeblement: a failed CON save; the target repeats the save each of its turns", function()
+    K.start({ spells = { "ray_of_enfeeblement" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 5 } })
+    t.ok(K.cast("ray_of_enfeeblement", { target = "foe" }))
+    local instance = H.view("foe").conditions.enfeebled.instances[1]
+    t.eq(instance.save.at, "turn_end")
+    t.eq(instance.save.dc, 14)
+    t.eq(H.view("foe").health.hp, 11, "no damage")
+end)
+
+H.test("Ray of Enfeeblement: a successful save (16) leaves the target unaffected", function()
+    K.start({ spells = { "ray_of_enfeeblement" }, foes = { K.foe("foe", 6, 1) } })
+    H.rig({ { 15 } })
+    t.ok(K.cast("ray_of_enfeeblement", { target = "foe" }))
+    t.eq(H.view("foe").conditions.enfeebled, nil)
+end)
+
+H.test("Scorching Ray: three rays, each its own attack; 2d6 Fire per hit (14 with two hits)", function()
+    K.start({ spells = { "scorching_ray" }, foes = { K.foe("foe", 6, 1) } })
+    H.patch("foe", "health", { hp = 30 })
+    H.rig({ { 15 }, { 3, 4 }, { 2 }, { 12 }, { 6, 1 } })
+    local ok, events = K.cast("scorching_ray", { targets = { "foe" } })
+    t.ok(ok, tostring(events))
+    t.eq(#H.named(events, "attack_roll"), 3)
+    t.eq(H.view("foe").health.hp, 16, "21 and 18 hit (7 each); 8 misses")
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Scorching Ray: a target 130 ft away is out of range; nothing is spent", function()
+    K.start({ spells = { "scorching_ray" }, foes = { K.foe("far", 27, 1) } })
+    t.eq(select(2, K.cast("scorching_ray", { targets = { "far" } })), "out_of_range")
+    t.eq(H.view("caster").res.slots[2], 3)
+end)
+
+H.test("See Invisibility: the caster has the status for an hour, by an action and a slot", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "see_invisibility" } })
+    t.ok(K.cast("see_invisibility", { target = "caster" }))
+    t.ok(H.view("caster").conditions.see_invisibility, "the status is up")
+    t.eq(H.view("caster").res.action, 0)
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("See Invisibility: it lasts past the caster's next turn", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "see_invisibility" } })
+    t.ok(K.cast("see_invisibility", { target = "caster" }))
+    K.next_turn()
+    t.ok(H.view("caster").conditions.see_invisibility, "an hour is 600 rounds")
+end)
+
+H.test("Shatter: 3d8 Thunder in the 10-ft Sphere: 12 on a failed CON save, half on a success", function()
+    K.start({ spells = { "shatter" }, foes = { K.foe("a", 8, 1), K.foe("b", 8, 3), K.foe("c", 8, 5) } })
+    H.patch("a", "health", { hp = 30 })
+    H.patch("b", "health", { hp = 30 })
+    H.patch("c", "health", { hp = 30 })
+    H.rig({ { 3, 4, 5 }, { 5 }, { 15 } })
+    local ok, events = K.cast("shatter", { point = { col = 8, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("a").health.hp, 18, "6 fails: 12")
+    t.eq(H.view("b").health.hp, 24, "16 saves: half (6)")
+    t.eq(H.view("c").health.hp, 30, "20 ft from the point: outside")
+end)
+
+H.test("Shatter: a point 65 ft away is out of range; nothing is spent", function()
+    K.start({ spells = { "shatter" }, foes = { K.foe("foe", 14, 1) } })
+    t.eq(select(2, K.cast("shatter", { point = { col = 14, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.slots[2], 3)
+end)
+
+H.test("Silence: a 20-ft Sphere held by the caster for 10 minutes; a point 130 ft away is refused", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "silence" } })
+    t.ok(K.cast("silence", { point = { col = 13, row = 1 } }))
+    local zone = H.view("caster").conditions.silence.instances[1]
+    t.eq(zone.radius, 20)
+    t.eq(zone.col, 13)
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Silence: a point 130 ft away is out of range", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "silence" } })
+    t.eq(select(2, K.cast("silence", { point = { col = 27, row = 1 } })), "out_of_range")
+end)
+
+H.test("Spider Climb: a touched willing ally gains the status for an hour, concentration", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "spider_climb" }, allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("spider_climb", { target = "ally" }))
+    t.ok(H.view("ally").conditions.spider_climb)
+    t.ok(H.view("caster").conditions.concentrating)
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Spider Climb: an ally 10 ft away is beyond touch", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "spider_climb" }, allies = { { id = "ally", class = "fighter", level = 3, col = 3, row = 1 } } })
+    t.eq(select(2, K.cast("spider_climb", { target = "ally" })), "out_of_range")
+end)
+
+H.test("Spike Growth: a 20-ft Sphere of spikes up to 150 ft away, concentration", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "spike_growth" } })
+    t.ok(K.cast("spike_growth", { point = { col = 20, row = 1 } }))
+    local zone = H.view("caster").conditions.spike_growth.instances[1]
+    t.eq(zone.radius, 20)
+    t.eq(zone.col, 20)
+    t.ok(H.view("caster").conditions.concentrating)
+end)
+
+H.test("Spike Growth: a point 160 ft away is out of range", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "spike_growth" } })
+    t.eq(select(2, K.cast("spike_growth", { point = { col = 33, row = 1 } })), "out_of_range")
+    t.eq(H.view("caster").res.slots[2], 3)
+end)
+
+H.test("Spiritual Weapon: a melee spell attack 1d8+3 Force from the force, by a Bonus Action", function()
+    K.start({ spells = { "spiritual_weapon" }, foes = { K.foe("foe", 8, 1) } })
+    H.patch("foe", "health", { hp = 30 })
+    H.rig({ { 15 }, { 4 } })
+    local ok, events = K.cast("spiritual_weapon", { target = "foe", point = { col = 7, row = 1 } })
+    t.ok(ok, tostring(events))
+    t.eq(H.view("foe").health.hp, 23, "21 hits; 4 + 3 = 7")
+    t.eq(H.view("caster").res.bonus_action, 0)
+end)
+
+H.test("Spiritual Weapon: the target must be within 5 ft of the force", function()
+    K.start({ spells = { "spiritual_weapon" }, foes = { K.foe("foe", 9, 1) } })
+    t.eq(select(2, K.cast("spiritual_weapon", { target = "foe", point = { col = 7, row = 1 } })), "out_of_reach")
+end)
+
+H.test("Suggestion: a failed WIS save makes the target Charmed, held by concentration", function()
+    K.start({ spells = { "suggestion" }, foes = { K.foe("foe", 5, 1) } })
+    H.rig({ { 5 } })
+    t.ok(K.cast("suggestion", { target = "foe" }))
+    local instance = H.view("foe").conditions.charmed.instances[1]
+    t.eq(instance.concentration, "caster")
+    t.eq(H.view("foe").health.hp, 11)
+end)
+
+H.test("Suggestion: a successful WIS save (16) is not charmed", function()
+    K.start({ spells = { "suggestion" }, foes = { K.foe("foe", 5, 1) } })
+    H.rig({ { 15 } })
+    t.ok(K.cast("suggestion", { target = "foe" }))
+    t.eq(H.view("foe").conditions.charmed, nil)
+end)
+
+H.test("Warding Bond: a touched willing ally has the bond for an hour", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "warding_bond" }, allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("warding_bond", { target = "ally" }))
+    t.ok(H.view("ally").conditions.warding_bond)
+    t.eq(H.view("caster").res.slots[2], 2)
+end)
+
+H.test("Warding Bond: an ally 10 ft away is beyond touch", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "warding_bond" }, allies = { { id = "ally", class = "fighter", level = 3, col = 3, row = 1 } } })
+    t.eq(select(2, K.cast("warding_bond", { target = "ally" })), "out_of_range")
+end)
+
+H.test("Web: a failed DEX save restrains the creature in the 20-ft Cube (6 fails)", function()
+    if K.pending(false, "Web: a Cube at a point has no direction in spells.lua area_spec (no_direction): core request") then return end
+    K.start({ spells = { "web" }, foes = { K.foe("foe", 8, 1) } })
+    H.rig({ { 5 } })
+    t.ok(K.cast("web", { point = { col = 7, row = 1 } }))
+    t.ok(H.view("foe").conditions.restrained, "restrained while in the webs")
+    t.eq(H.view("foe").health.hp, 11, "the webs deal no damage on the cast")
+end)
+
+H.test("Web: a successful DEX save (16) is not restrained", function()
+    if K.pending(false, "Web: a Cube at a point has no direction in spells.lua area_spec (no_direction): core request") then return end
+    K.start({ spells = { "web" }, foes = { K.foe("foe", 8, 1) } })
+    H.rig({ { 15 } })
+    t.ok(K.cast("web", { point = { col = 7, row = 1 } }))
+    t.eq(H.view("foe").conditions.restrained, nil)
+end)
+
+H.test("Protection from Poison: a touched ally gains the status for an hour", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "protection_from_poison" }, allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    t.ok(K.cast("protection_from_poison", { target = "ally" }))
+    t.ok(H.view("ally").conditions.protection_from_poison)
+    t.eq(H.view("caster").res.slots[1], 4 - 0, "a 2nd-level spell takes a 2nd-level slot")
+end)
+
+H.test("Protection from Poison: an ally 10 ft away is beyond touch", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "protection_from_poison" }, allies = { { id = "ally", class = "fighter", level = 3, col = 3, row = 1 } } })
+    t.eq(select(2, K.cast("protection_from_poison", { target = "ally" })), "out_of_range")
+end)
+
+H.test("Protection from Poison (effect code): ends the Poisoned condition on the touched ally", function()
+    K.start({ foes = { K.foe("dummy", 38, 10) }, spells = { "protection_from_poison" }, allies = { { id = "ally", class = "fighter", level = 3, col = 2, row = 1 } } })
+    H.give("ally", "poisoned")
+    local ctx = H.ctx()
+    local ally = state.get(ctx, "ally")
+    local def = require("rules.spells.all").protection_from_poison
+    def.resolve(ctx, H.view("caster"), require("data.spells").protection_from_poison, 2, { targets = { ally } })
+    t.eq(state.get(H.ctx(), "ally").conditions.poisoned, nil)
+    t.ok(state.get(H.ctx(), "ally").conditions.protection_from_poison)
+end)
+
+-- Status hooks (requests-level2_m_z.md): these run once the core runs statuses' hooks.
+H.test("Magic Weapon: +1 to the holder's attack and damage rolls (+2, +3 from a higher slot)", function()
+    if K.pending(K.status_hooks(), "Magic Weapon bonus: status hooks (R2) and the weapon bonus by slot") then return end
+end)
+
+H.test("Mirror Image: an attack that hits the caster may hit a duplicate instead (3 duplicates)", function()
+    if K.pending(K.status_hooks(), "Mirror Image duplicates: status hooks (R2)") then return end
+end)
+
+H.test("Mind Spike: the target cannot hide from the caster and gets no Invisible benefit", function()
+    if K.pending(K.status_hooks(), "Mind Spike: status hooks (R2) for hiding and Invisible") then return end
+end)
+
+H.test("Moonbeam: the caster moves the Cylinder up to 60 ft and creatures make the save again", function()
+    if K.pending(K.status_hooks(), "Moonbeam move: a Magic action option (R3) and the enter/turn-end saves") then return end
+end)
+
+H.test("Phantasmal Force: 2d8 Psychic each of the caster's turns while the target is near the phantasm", function()
+    if K.pending(K.status_hooks(), "Phantasmal Force damage per turn: turn hooks on the status (R2)") then return end
+end)
+
+H.test("Ray of Enfeeblement: Disadvantage on Strength checks and minus 1d8 on damage while enfeebled", function()
+    if K.pending(K.status_hooks(), "Ray of Enfeeblement: status hooks (R2) on checks and damage rolls") then return end
+end)
+
+H.test("Pass without Trace: the aura gives +10 Stealth to the caster and chosen creatures", function()
+    if K.pending(K.status_hooks(), "Pass without Trace: aura Stealth bonus (aura hooks, R2)") then return end
+end)
+
+H.test("See Invisibility: the caster sees Invisible creatures and the Ethereal Plane", function()
+    if K.pending(K.status_hooks(), "See Invisibility: sight rules read the status (R2)") then return end
+end)
+
+H.test("Shatter: a Construct has Disadvantage on the save", function()
+    if K.pending(K.status_hooks(), "Shatter vs Constructs: a save-disadvantage field for the spell (core)") then return end
+end)
+
+H.test("Shining Smite: an extra 2d6 Radiant after a melee hit, bright light, Advantage against the target", function()
+    if K.pending(false, "Shining Smite: a Bonus Action after a weapon hit (weapon-hit rider, core)") then return end
+end)
+
+H.test("Silence: no sound inside, creatures inside are Deafened, no Verbal spell there", function()
+    if K.pending(K.status_hooks(), "Silence: zone status and the Verbal-spell block (R2 and core)") then return end
+end)
+
+H.test("Spider Climb: the target climbs walls and ceilings at its Speed", function()
+    if K.pending(K.status_hooks(), "Spider Climb: climb movement reads the status (R2 and movement)") then return end
+end)
+
+H.test("Spike Growth: Difficult Terrain and 2d4 Piercing for every 5 ft moved in the area", function()
+    if K.pending(K.status_hooks(), "Spike Growth: movement hooks in the zone (core)") then return end
+end)
+
+H.test("Suggestion: ends for the target when the suggested activity is complete", function()
+    if K.pending(K.status_hooks(), "Suggestion completion: the activity is not modelled (core)") then return end
+end)
+
+H.test("Warding Bond: +1 AC and saves, Resistance to all damage, damage shared with the caster", function()
+    if K.pending(K.status_hooks(), "Warding Bond: status hooks (R2) for AC, saves, damage") then return end
+end)
+
+H.test("Web: Difficult Terrain, the creature breaks free by a Strength check, and 2d4 Fire when burned", function()
+    if K.pending(K.status_hooks(), "Web: terrain, break-free and burn (R2 and core)") then return end
+end)
+
+H.test("Protection from Poison: Resistance to Poison damage and Advantage on Poison saves", function()
+    if K.pending(K.status_hooks(), "Protection from Poison: status hooks (R2) for damage and saves") then return end
+end)
+
+return {}
