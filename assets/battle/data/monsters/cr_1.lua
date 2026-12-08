@@ -257,14 +257,16 @@ return {
             condition_immunities = { "poisoned" } },
         cr = "1", xp = 200,
         traits = { magic_resistance = true },
-        -- Rend's Poisoned rider lasts until the start of the quasit's next turn; the core cannot end a
-        -- condition there yet, so the rider is left out (requests-cr_1.md).
         attacks = {
-            { id = "rend", name = "Rend", melee = true, to_hit = 5, reach = 5, damage = { part(1, 4, 3, "slashing") } },
+            { id = "rend", name = "Rend", melee = true, to_hit = 5, reach = 5, damage = { part(1, 4, 3, "slashing") },
+                riders = { { kind = "condition", condition = "poisoned", ends = "end_of_source_next_turn" } } },
         },
         actions = {
             { id = "invisibility", name = "Invisibility", spell = "invisibility", self = true },
-            { id = "scare", name = "Scare", per_day = 1, save = { ability = "wis", dc = 10 }, range = 20 },
+            -- Frightened; the target repeats the save at the end of each of its turns. The one-minute limit is
+            -- not modelled (requests-cr_1.md).
+            { id = "scare", name = "Scare", per_day = 1, save = { ability = "wis", dc = 10 }, range = 20,
+                riders = { { kind = "condition", condition = "frightened", ends = "repeat_save" } } },
             { id = "shape_shift", name = "Shape-Shift", forms = { "bat", "centipede", "toad" } },
         },
     },
@@ -417,7 +419,9 @@ return {
                 damage = { part(1, 8, 3, "piercing"), part(2, 6, 0, "poison") } },
         },
         actions = {
-            { id = "web", name = "Web", recharge = "recharge_5_6", save = { ability = "dex", dc = 13 }, range = 60 },
+            -- The web holds until it is destroyed (AC 10, HP 5): no end is modelled, so Restrained lasts.
+            { id = "web", name = "Web", recharge = "recharge_5_6", save = { ability = "dex", dc = 13 }, range = 60,
+                riders = { { kind = "condition", condition = "restrained" } } },
         },
     },
     giant_toad = {

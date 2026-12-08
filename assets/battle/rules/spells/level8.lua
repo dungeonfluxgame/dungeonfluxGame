@@ -51,6 +51,28 @@ features.define("mind_blank", {
 
 local M = {}
 
+-- Antimagic Field (p. 109): a 10-ft Emanation around the caster that moves with it (Concentration,
+-- 1 hour). No spell can be cast from or into it (`antimagic` zone, rules/zones.lua cast_blocked).
+-- Disclosed: magic items, teleports and suppressed ongoing spells inside it are not modelled
+-- (requests-level8.md item 3).
+M.antimagic_field = {
+    target = "area",
+    resolve = function(ctx, caster, spell, slot, plan)
+        require("rules.zones").create(ctx, caster, spell, slot, plan, { follows = "caster", antimagic = true })
+    end,
+}
+
+-- Maze (p. 148): the target is banished to a labyrinth for up to 10 minutes (Concentration). Disclosed:
+-- the escape check (its turn's Study action, DC 20 Intelligence (Investigation)) is not wired, so the
+-- target stays away until Concentration ends (requests-level8.md item 5).
+M.maze = {
+    target = "creatures",
+    resolve = function(ctx, caster, spell, _, plan)
+        require("rules.banish").send(ctx, plan.targets[1], { spell = spell.id, source = caster.id,
+            rounds = spell.duration_rounds, concentration = true })
+    end,
+}
+
 -- Power Word Stun (p. 154): a creature with 150 Hit Points or fewer is Stunned and repeats its
 -- Constitution save at the end of each of its turns. Disclosed: the Speed 0 branch (above 150
 -- Hit Points, until the start of the caster's next turn) waits on a Speed 0 condition

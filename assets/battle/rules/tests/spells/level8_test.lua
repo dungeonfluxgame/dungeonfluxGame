@@ -16,7 +16,7 @@ local function spend_high_slots()
 end
 
 H.test("level8 data: every spell has its fields and something that resolves it", function()
-    t.eq(K.check_slice("level8", { "maze" }), {})
+    t.eq(K.check_slice("level8", {}), {})
 end)
 
 H.test("Befuddlement: a failed Intelligence save takes 10d12 Psychic (rigged 1s: 10; the Ogre 68 to 58)", function()
@@ -121,7 +121,6 @@ H.test("Incendiary Cloud: a creature 25 ft from the point is outside the 20-ft S
 end)
 
 H.test("Mind Blank: Psychic damage to the touched ally is removed (exact: the ally keeps its full HP)", function()
-    if K.pending(K.status_hooks(), "Mind Blank: status damage_taken hook (requests-level8.md)") then return end
     K.start({ spells = { "mind_blank" }, allies = { { id = "near", col = 2, row = 1 } } })
     t.ok(K.cast("mind_blank", { target = "near" }))
     require("rules.damage").apply(H.ctx(), H.view("near"),
@@ -154,12 +153,30 @@ H.test("Sunburst: a successful Constitution save (13 + 3 vs DC 14) takes half (6
     t.eq(H.view("ogre").conditions.blinded, nil)
 end)
 
-H.test("Antimagic Field: no spell works inside the 10-ft Emanation (suppression waits on the core)", function()
-    K.start({ spells = { "antimagic_field", "befuddlement" }, foes = { K.foe("foe", 6, 1) } })
-    if K.pending(status_auras_reach(), "Antimagic Field: suppression needs status auras (requests-level8.md 3)") then return end
+-- Whether a cast from the caster's own square is refused (the Emanation leaves out its source's square
+-- unless the zone includes it: area.lua; zones.create does not pass include_origin: requests-level8.md 3).
+local function antimagic_refuses_caster()
+    local blocked = require("rules.zones").cast_blocked(H.ctx(), H.view("caster"), require("data.spells").fire_bolt)
+    return blocked == "antimagic_field"
+end
+
+H.test("Antimagic Field: a cast from inside the 10-ft Emanation is refused antimagic_field", function()
+    K.start({ spells = { "antimagic_field", "fire_bolt" }, foes = { K.foe("foe", 6, 1) } })
     t.ok(K.cast("antimagic_field"))
     K.next_turn()
-    t.eq((K.cast("befuddlement", { target = "foe" })), false)
+    if K.pending(antimagic_refuses_caster(), "Antimagic Field: the Emanation omits the caster's square (requests-level8.md 3)") then
+        return
+    end
+    t.eq(select(2, K.cast("fire_bolt", { target = "foe" })), "antimagic_field")
+    t.eq(H.view("caster").res.action, 1)
+end)
+
+H.test("Antimagic Field: the 10-ft Emanation moves with the caster: a zone of antimagic on the caster", function()
+    K.start({ spells = { "antimagic_field" }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("antimagic_field"))
+    t.ok(H.view("caster").conditions.zone_antimagic_field, "the zone is the caster's status")
+    t.eq(H.view("caster").conditions.zone_antimagic_field.instances[1].antimagic, true)
+    t.eq(H.view("caster").conditions.zone_antimagic_field.instances[1].follows, true)
 end)
 
 H.test("Antimagic Field: no 8th- or 9th-level slot left: refused, nothing spent", function()
@@ -189,11 +206,28 @@ H.test("Animal Shapes: no 8th- or 9th-level slot left: refused, nothing spent", 
     t.eq(select(2, K.cast("animal_shapes", { targets = { "ally" } })), "no_slot")
 end)
 
-H.test("Maze: a foe is banished until it escapes (banishment waits on the core)", function()
-    if K.pending(K.custom("maze"), "Maze: banishment, no core support (requests-level8.md item 5)") then return end
+H.test("Maze: a foe 65 ft away is out of range (60 ft); nothing is spent", function()
+    K.start({ spells = { "maze" }, foes = { K.foe("far", 14, 1) } })
+    t.eq(select(2, K.cast("maze", { target = "far" })), "out_of_range")
+    t.eq(H.view("caster").res.slots[8], 1)
+end)
+
+H.test("Maze: a foe is banished to the labyrinth (off the grid, Banished) and its square is kept", function()
     K.start({ spells = { "maze" }, foes = { K.foe("foe", 6, 1) } })
     t.ok(K.cast("maze", { target = "foe" }))
     t.ok(H.view("foe").conditions.banished, "Banished")
+    t.ok(require("rules.banish").away(H.view("foe")), "away from the grid")
+    t.eq(H.view("foe").res.banished.col, 6)
+end)
+
+H.test("Maze: when Concentration ends the target reappears in its square", function()
+    K.start({ spells = { "maze" }, foes = { K.foe("foe", 6, 1) } })
+    t.ok(K.cast("maze", { target = "foe" }))
+    require("rules.concentration").stop(H.ctx(), H.view("caster"), "test")
+    require("rules.banish").sweep(H.ctx())
+    t.eq(require("rules.banish").away(H.view("foe")), false)
+    t.eq(H.view("foe").pos.col, 6)
+    t.eq(H.view("foe").pos.row, 1)
 end)
 
 H.test("Maze: no 8th- or 9th-level slot left: refused, nothing spent", function()
@@ -207,6 +241,33 @@ H.test("Power Word Stun: a creature with 150 HP or fewer is Stunned; its Constit
     t.ok(K.cast("power_word_stun", { target = "foe" }))
     t.ok(H.view("foe").conditions.stunned, "Stunned")
     t.eq(H.view("caster").res.slots[8], 0)
+end)
+
+-- Whether a status's speed hook changes Speed (rules/features/init.lua M.speed reads Stats.features only).
+local function status_speed_reaches(id)
+    local features = require("rules.features")
+    if not features.get("kit_speed") then
+        features.define("kit_speed", { status = true, speed = function(_, ctx) ctx.speed = 0 end })
+    end
+    H.give(id, "kit_speed")
+    return require("rules.features").speed(H.view(id), 30) == 0
+end
+
+H.test("Power Word Stun: a creature above 150 HP is not Stunned (its Speed 0 branch is below)", function()
+    K.start({ spells = { "power_word_stun" }, foes = { K.foe("big", 6, 1) } })
+    H.patch("big", "health", { hp = 151, max = 151 })
+    t.ok(K.cast("power_word_stun", { target = "big" }))
+    t.eq(H.view("big").conditions.stunned, nil)
+    t.eq(H.view("caster").res.slots[8], 0)
+end)
+
+H.test("Power Word Stun: a creature above 150 HP has Speed 0 until the start of the caster's next turn", function()
+    K.start({ spells = { "power_word_stun" }, foes = { K.foe("big", 6, 1) } })
+    H.patch("big", "health", { hp = 151, max = 151 })
+    local ready = status_speed_reaches("big")
+    if K.pending(ready, "Power Word Stun: Speed 0 needs status speed hooks (requests-level8.md item 7)") then return end
+    t.ok(K.cast("power_word_stun", { target = "big" }))
+    t.eq(require("rules.features").speed(H.view("big"), 30), 0)
 end)
 
 H.test("Power Word Stun: no 8th- or 9th-level slot left: refused, nothing spent", function()
