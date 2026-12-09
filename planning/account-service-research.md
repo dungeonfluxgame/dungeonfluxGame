@@ -149,7 +149,7 @@ billing-specific link table owned by F, with no foreign key (decision 31).
   refunded principal and refund holds with exact `Money`; `ports.rs` defines synchronous,
   subscription-shaped `CommerceRepository` and `PaymentGateway` traits with no implementation.
 - `df-server` has no `Cargo.toml`, is not a workspace member and is not the running server. The
-  running server is `df-tools` `gameplay::serve` (axum), launched by `df-launcher`; game routes are
+  running server is `df-tools` `gameplay::serve` (axum); game routes are
   under `/gameplay/*`, `/pkg/*` and asset paths; `/dev/*` is the loopback dev control surface.
 - The cost engine (`df-tools/src/gameplay/cost.rs`, agent C) meters each billed call in exact
   micro-dollars and appends one `CostEvent` JSON line per call to
@@ -338,7 +338,6 @@ New files `account_store.rs`, `billing_store.rs`, `operator_store.rs` implementi
 | `actor.rs` (admission) | W4 | read the funds `watch` at player-action admission; pause state (9.2) |
 | `resources.rs` (hub `get_or_request`/`render`), plate cadence, `imagery.rs`, `voice.rs`, music, look-ahead | C / W2 / W4 | read the funds and pace `watch` values where new paid work is requested and where quality, cadence and voice are chosen (9.1, 9.2) |
 | TV and phone clients | W5 | funds notices and the pairing code |
-| `df-launcher` | W8 | `DF_PORTAL_*` lines when the owner enables the portal |
 
 ## 5. PostgreSQL schema and migrations (schema `accounts` of the hosted database)
 
@@ -737,7 +736,7 @@ estimated play time left are F's (`planning/finance-ledger-research.md`, the spe
   (`operator grant --account <id> --permission <p> --days <n> --ticket <text>`, `operator revoke`,
   `operator list`, `operator reenrol`, `operator reseal`), run on the server host by the platform
   owner. They build the `df-persistence` store and call `df_customer::OperatorService`. They are a
-  W4 hunk (4.9); a `df-launcher` subcommand is the alternative if the owner prefers it there.
+  W4 hunk (4.9).
 - **Enrolment confirms a first code.** If the account has no active TOTP, a grant creates a
   `pending` secret and mails a single-use, 15-minute enrolment link (the dev outbox in development).
   The operator opens it, enters the account password, sees the secret once (as text and an

@@ -21,23 +21,30 @@ The site publishes customer prices per table-hour at [pricing](docs/pricing/inde
 
 ## What works today
 
-- A local game server with PostgreSQL storage, a shared table display and player
-  screens, run from one script or from a desktop launcher.
-- A fixed harbor adventure, randomly rolled adventures and persistent campaigns, plus
-  a free-roam pack. Content lives in [content/](content/).
-- Level 1 Fighter (Soldier background) character creation with SRD 5.2.1 species,
-  dice rolled by the server, and typed, real-dice combat.
-- An AI storyteller, optional spoken narration and character voices, speech input,
-  adaptive music, generated pictures, and optional video and Gaussian-splat battle
-  scenes. Each is behind a switch and needs its own provider key.
-- A development command line and structured logs for driving and inspecting a running
-  game ([development/README.md](development/README.md)).
+- Two live local Rust game servers (`df-table` from `df-table-host` for tabletop narrative play
+  and `df-battle` from `df-battle-host` for 3D Gaussian-splat combat and the 5-wave high-level
+  *Crucible of the Ashen Crown* gauntlet), with a shared TV display (`df-battlefield` /
+  `df-playground`) and responsive player phone screens (`df-battle-hand` / `df-playground`).
+- Real-time **gRPC-over-WebSocket** state streaming (`df-protocol` `BattleService` +
+  `df-rpc-bridge` mounted at `/battle/grpc`) replacing HTTP polling on both the 3D TV and phone
+  hand WASM clients.
+- Structured NPC backstories (`history`, `interests`, `values`, `sore_spots`, bonds, held
+  secrets), live world simulation (`df-world` due events, NPC schedules, environmental deltas),
+  and macro pacing / player spotlight fairness (`df-experience`) wired into `df-table-host`.
+- Structured `df-observe` logging and a JSON-RPC 2.0 **MCP server (`POST /mcp`)** on both
+  `df-table` and `df-battle` exposing full CRUD for runtime toggles (`toggle_list`, `toggle_get`,
+  `toggle_create`, `toggle_update`, `toggle_delete`) plus live `logs_query`.
+- SRD 5.2.1 rules, server-authoritative dice, server-only Lua ECS battle scripting
+  (`df-battle-script`), optional spoken narration/voices/music/images, and the Rust SQLite
+  workflow CLI (`df-workflow`).
+- Production server composition (`df-server` + `df-runner`) wired for Docker deployment
+  (`control-plane`, `campaign-runtime`, `egress`, `migrate`, `healthcheck`, `config check`).
 
-What is not built: a production `df-server` binary (the game server today is the
-`df-transport-fixture` binary in `crates/df-tools`), deployed hosted play, production
-sign-in or billing, and rules coverage beyond the SRD 5.2.1 subset the game uses.
-The `df-server` crate directory holds source but is not a workspace member. Detailed
-status and open bugs are in [planning/issue-triage.md](planning/issue-triage.md) and
+What is still in progress: deployed hosted play, production sign-in/billing, live PostgreSQL
+migration/portal E2E qualification, live audio/TTS playback verification, and full
+`df-table-host` ↔ `df-battle-host` browser round-trip E2E. Detailed crate status is in
+[planning/subsystem-status.md](planning/subsystem-status.md), open bugs in
+[planning/issue-triage.md](planning/issue-triage.md), and delivery order in
 [planning/implementation-roadmap.md](planning/implementation-roadmap.md).
 
 ## Run it locally
@@ -76,23 +83,10 @@ walkthrough is in [development/README.md](development/README.md#play-the-game-lo
 The local preview has no accounts: anyone on your network with the room code can take a
 seat, so use it on a network you trust.
 
-### Desktop launcher (Windows)
-
-`crates/df-launcher` builds `dungeonflux.exe`, a window for starting, resuming and
-stopping games and editing settings. It is a standalone crate (its own `Cargo.lock`,
-not a workspace member) and uses an existing game build.
-
-```sh
-cargo build --manifest-path crates/df-launcher/Cargo.toml --target-dir artifacts/build/launcher
-artifacts/build/launcher/debug/dungeonflux.exe --help
-```
-
 ### Provider keys
 
 With no keys the game still runs; features that need a provider stay off. Keys go in the
-Git-ignored `.env` at the repository root, in your shell environment, or in the
-launcher's Git-ignored `config/dungeonflux.toml` (copy options from
-`config/dungeonflux.example.toml`). The names the code reads:
+Git-ignored `.env` at the repository root or in your shell environment. The names the code reads:
 
 | Variable | Used for |
 | --- | --- |
@@ -136,23 +130,21 @@ Key rules:
   model or repeats a paid generation (see runtime reliability).
 - Telemetry follows OpenTelemetry conventions (`df-observe`, `df-telemetry`).
 
-`crates/` holds 41 crates: 39 workspace members plus `df-launcher` and `df-server`, which
-are outside the workspace. Each keeps its internals private behind a small typed
-boundary; the [crate map](planning/subsystem-architecture.md) is authoritative.
+`crates/` holds the workspace crates; each keeps its internals private behind a small typed
+boundary, and the [crate map](planning/subsystem-architecture.md) is authoritative.
 
 | Role | Crates |
 | --- | --- |
-| Foundations | `df-types`, `df-model`, `df-content`, `df-locale`, `df-testkit` |
-| Rules and engine | `df-rules`, `df-engine`, `df-combat`, `df-encounter` |
-| Commercial policy | `df-commerce` |
-| World and narrative | `df-world`, `df-knowledge`, `df-intent`, `df-interaction`, `df-narrative`, `df-experience` |
-| Presentation policy | `df-tempo`, `df-presentation` |
-| Session and API | `df-auth`, `df-session`, `df-api`, `df-server` (contract only, not a workspace member) |
-| Transport | `df-protocol`, `df-rpc-bridge` |
-| AI, media and storage | `df-provider-api`, `df-providers`, `df-ai`, `df-media`, `df-assets`, `df-persistence` |
-| Browser clients and render | `df-client`, `df-ui`, `df-render`, `df-audio`, `df-player`, `df-display`, `df-web` |
-| Telemetry | `df-observe`, `df-telemetry` |
-| Tools and launcher | `df-tools` (the game server binary, dev CLI and fixtures), `df-launcher` |
+| Foundations | `df-types`, `df-model`, `df-content`, `df-locale` |
+| Rules and encounter | `df-rules`, `df-encounter` |
+| Commercial and hosted platform | `df-commerce`, `df-finance`, `df-customer`, `df-portal`, `df-account-app`, `df-workos`, `df-google`, `df-campaign`, `df-campaign-wire`, `df-support`, `df-qr`, `df-hosted` |
+| World, pacing and narrative | `df-world`, `df-knowledge`, `df-interaction`, `df-narrative`, `df-experience`, `df-tempo` |
+| Tabletop and 3D battle | `df-table`, `df-table-host`, `df-playground`, `df-scene-layout`, `df-battle-host`, `df-battle-script`, `df-battlefield`, `df-battle-hand`, `df-battle-dice`, `df-rig` |
+| Session, API and deployment | `df-auth`, `df-session`, `df-api`, `df-server`, `df-runner` |
+| gRPC-over-WebSocket transport | `df-protocol`, `df-rpc-bridge`, `df-client` |
+| AI, media and storage | `df-provider-api`, `df-providers`, `df-ai`, `df-imagery`, `df-assets`, `df-persistence` |
+| Telemetry and workflow | `df-observe`, `df-telemetry`, `df-workflow` |
+| Tools and acceptance | `df-tools`, `df-acceptance` |
 
 Design documents that explain the larger pieces: [client architecture](planning/client-architecture.md),
 [narrative engine](planning/narrative-engine.md), [interaction engine](planning/interaction-engine.md),
@@ -177,10 +169,11 @@ Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4
 
 ## Development
 
-Read [AGENTS.md](AGENTS.md) and the [coding style](planning/coding-style.md) before
-changing code. The style is mandatory: explicit names, private crate internals, typed
-errors, bounded async work, no dead code, LF endings, and rustfmt from the root
-`rustfmt.toml`. Application and UI code stays Rust.
+Read [AGENTS.md](AGENTS.md), [coding style](planning/coding-style.md), and the
+[Rust style guide](planning/rust-style-guide.md) before changing code. The style is
+mandatory: explicit names, private crate internals, typed errors, bounded async work,
+no dead code, LF endings, and rustfmt from the root `rustfmt.toml`. Application and UI
+code stays Rust (with server-only Lua battle scripts under `assets/battle/`).
 
 Use the shared [developer tooling guide](development/tooling.md) for the Rust
 workspace commands, focused `df-tools` tests, local PostgreSQL setup, and optional

@@ -13,9 +13,8 @@ to crates.io. Keep workspace crate package versions inherited from
 
 There are a few current exceptions: `df-campaign`, `df-campaign-wire`,
 `df-finance`, `df-persistence`, `df-runner`, and `df-server` declare their own
-`0.1.0` rather than inheriting the workspace version. `df-launcher` is a separate
-non-workspace package with its own lockfile and version. The product release must
-still identify the exact launcher and crate revisions in its build manifest; align
+`0.1.0` rather than inheriting the workspace version. The product release must
+still identify the exact crate revisions in its build manifest; align
 these package versions to the workspace when practical, or leave them as explicit
 package versions without treating them as product releases. Versioned client/server
 contracts and durable data formats have their own compatibility versions (section

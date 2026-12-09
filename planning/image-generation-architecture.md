@@ -616,6 +616,5 @@ These need an owner's decision before the phase that depends on them. Each row g
 - [Existing Codex process ownership primitives](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/codex_cli/windows_process.rs)
 - [Existing launcher picture settings](C:/Users/mreca/Desktop/dungeonfluxGame/config/dungeonflux.example.toml:45)
 - [Existing generation feature gates](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/media_policy.rs)
-- [Existing launcher environment and credentials](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-launcher/src/server.rs:244)
 - [Existing cost engine](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/cost.rs)
 - [Existing cost report and bill comparison](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/dev_control/cost.rs)

@@ -724,9 +724,11 @@ Governing decisions: REF-021, REF-026, REF-031 and REF-046–049. Governing docu
 
 Out of scope for this slice: accounts and claiming, hosted play, face capture, renaming saved games, and carrying anything beyond identity.
 
-## Desktop launcher — refinement and implementation, 2026-10-23
+## Desktop launcher — refinement and implementation, 2026-10-23 (retired and removed 2026-12-09)
 
-Governing decisions: REF-002–012 (local launcher), REF-014 and REF-017 (sign-in and setup, still partly open). Implementation: `crates/df-launcher` (`dungeonflux.exe`). This section records the decisions made while building it and what was verified.
+> **Historical record:** `crates/df-launcher` (`dungeonflux.exe`) was superseded by the hosted web launch path and removed from the repository on 2026-12-09.
+
+Governing decisions: REF-002–012 (local launcher), REF-014 and REF-017 (sign-in and setup, still partly open). This section records the decisions made while building it and what was verified.
 
 - **REF-050 — The launcher is a desktop app on Tauri's window and webview layers.** `dungeonflux.exe` uses tao and wry directly (the window and WebView2 layers Tauri is built on), because Tauri itself is not in the offline crate cache while wry and tao are. Its pages are server-rendered HTML with plain forms, served to its own window through a private `dungeonflux:` scheme; the window runs no JavaScript.
   - Date: 2026-10-23. Rationale: the user asked for "tauri or whatever" desktop app; the project requires Rust application code and offline builds.

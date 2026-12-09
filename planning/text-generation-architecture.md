@@ -293,8 +293,8 @@ Resolve a typed snapshot at submission: documented defaults < file < environment
 authorized runtime patch. Within merged config, purpose settings override provider defaults and
 feature selection chooses registered purpose/profile. Mandatory account/security/disable policy
 constrains all overlays; purpose settings cannot re-enable a disabled provider. Store each field's
-source provenance. No environment reads per line. Migrate launcher mappings explicitly
-(`config/dungeonflux.example.toml`, `crates/df-launcher/src/settings.rs`).
+source provenance. No environment reads per line. Migrate legacy configuration mappings explicitly
+(`config/dungeonflux.example.toml`).
 
 Expose master/provider/feature/purpose enable and mode, default backend/profile, credential/account
 reference, endpoint/model/version, supported reasoning/temperature, strict output/schema/tool

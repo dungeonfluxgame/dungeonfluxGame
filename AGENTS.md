@@ -112,10 +112,11 @@ direction; it does not add gameplay requirements.
 
 ## Mandatory coding style
 
-Every agent MUST read and follow [Coding style](planning/coding-style.md) before
-implementing, repairing, or evaluating code. The root `rustfmt.toml` governs
-formatting; agents must not create their own style variants. Task briefs include
-this document and the applicable formatting, Clippy, target, and behavior checks.
+Every agent MUST read and follow [Coding style](planning/coding-style.md) and
+[Rust style guide](planning/rust-style-guide.md) before implementing, repairing,
+or evaluating code. The root `rustfmt.toml` governs formatting; agents must not
+create their own style variants. Task briefs include these documents and the
+applicable formatting, Clippy, target, and behavior checks.
 
 Use explicit names, private crate internals, typed contracts/errors, deliberate
 ownership, and bounded owned async work. Avoid speculative abstractions, silent
