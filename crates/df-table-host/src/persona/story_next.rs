@@ -394,6 +394,9 @@ pub struct NextMove {
     /// Optional id of a pending structured encounter at this location that can be narrated now.
     #[serde(default)]
     pub encounter: Option<String>,
+    /// Optional 3D tactical battle preset id declared by `encounter` (e.g. `bell_before_dusk_gate`).
+    #[serde(default)]
+    pub battle_preset: Option<String>,
     /// Optional id of a foreshadowed surprise ready to spring at this location now.
     #[serde(default)]
     pub surprise: Option<String>,
@@ -502,6 +505,7 @@ pub(super) fn players_own(player: &str, served: bool, at: (&str, &[String])) -> 
         strike: false,
         danger: false,
         encounter: None,
+        battle_preset: None,
         surprise: None,
         refused: Vec::new(),
     }
@@ -544,6 +548,7 @@ pub(super) fn parse_move(
         strike: false,
         danger: false,
         encounter: None,
+        battle_preset: None,
         surprise: None,
         refused: Vec::new(),
     })
@@ -1742,11 +1747,12 @@ async fn place_move(turn: &Turn<'_>, places: &[String]) -> Result<NextMove, Stor
             })
             .collect()
     };
-    let next_encounter =
+    let next_encounter_ref =
         df_narrative::pending_encounters_at(&stored.encounters, &stored.steering, &request.place)
             .into_iter()
-            .next()
-            .map(|enc| enc.id.clone());
+            .next();
+    let next_encounter = next_encounter_ref.map(|enc| enc.id.clone());
+    let next_battle_preset = next_encounter_ref.and_then(|enc| enc.battle_preset.clone());
     let next_surprise =
         df_narrative::ready_surprises_at(&stored.surprises, &stored.steering, &request.place)
             .into_iter()
@@ -1806,6 +1812,7 @@ async fn place_move(turn: &Turn<'_>, places: &[String]) -> Result<NextMove, Stor
     Ok(NextMove {
         served,
         encounter: next_encounter,
+        battle_preset: next_battle_preset,
         surprise: if strike_now || struck_here {
             next_surprise
         } else {
@@ -2112,8 +2119,8 @@ pub(super) async fn next_story_move(
         .map(|why| format!("\nrefused={why}"))
         .collect();
     Ok(format!(
-        "speaker={}\nto={}\nserved={}\nmove_to={}\nend={}\nstrike={}\ndanger={}\nkind={}\n\
-         goal={}{refused}",
+        "speaker={}\nto={}\nserved={}\nmove_to={}\nend={}\nstrike={}\ndanger={}\nencounter={}\n\
+         battle_preset={}\nkind={}\ngoal={}{refused}",
         next.speaker,
         next.to,
         next.served,
@@ -2121,6 +2128,8 @@ pub(super) async fn next_story_move(
         next.end,
         next.strike,
         next.danger,
+        next.encounter.as_deref().unwrap_or("-"),
+        next.battle_preset.as_deref().unwrap_or("-"),
         next.kind.map_or("-", MoveKind::key),
         next.goal
     ))

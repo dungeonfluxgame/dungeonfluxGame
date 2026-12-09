@@ -242,18 +242,52 @@ async fn apply_frame(frame: Frame) {
     }
 }
 
-/// Asks the host for the next frame, over and over. The host holds each request until something
-/// has changed, so a change reaches the page as it happens; an empty answer means nothing changed
-/// in its wait, and the page asks again. If the host cannot be reached the page says so and tries
-/// again.
+const GRPC_PATH: &str = "/playground/grpc";
+const PLAYGROUND_RPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+
+fn grpc_url() -> Option<String> {
+    let window = web_sys::window()?;
+    let location = window.location();
+    let protocol = location.protocol().ok()?;
+    let host = location.host().ok()?;
+    let scheme = if protocol == "https:" { "wss" } else { "ws" };
+    Some(format!("{scheme}://{host}{GRPC_PATH}"))
+}
+
+/// Streams tabletop frames over gRPC-over-WebSocket (`PlaygroundService.WatchFrame`), falling
+/// back to one-shot HTTP long-poll and reconnecting with backoff if the WebSocket tunnel drops.
 async fn follow_frames() {
     loop {
+        let audience = with_app(|app| match app.role {
+            crate::role::PageRole::Phone => "player".to_owned(),
+            _ => "shared".to_owned(),
+        });
+        if let Some(url) = grpc_url()
+            && let Ok((_connection, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
+        {
+            let mut client = df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(channel)
+                .max_decoding_message_size(PLAYGROUND_RPC_MESSAGE_BYTES)
+                .max_encoding_message_size(PLAYGROUND_RPC_MESSAGE_BYTES);
+            if let Ok(response) = client
+                .watch_frame(df_protocol::playground::WatchFrameRequest { audience })
+                .await
+            {
+                let mut stream = response.into_inner();
+                while let Ok(Some(event)) = stream.message().await {
+                    if let Ok(text) = std::str::from_utf8(&event.frame_json)
+                        && let Ok(FrameReply::Frame(frame)) = parse_frame_reply(text)
+                    {
+                        with_app_mut(|app| app.failures = 0);
+                        apply_frame(*frame).await;
+                    }
+                }
+            }
+        }
+        // Graceful HTTP fallback when the WebSocket stream is unavailable or drops.
         let (route, address) = with_app(|app| {
             let route = app.role.frame_path();
             (route, frame_address(route, app.frame, app.gate.boot_id()))
         });
-        // The host holds a frame request until something changes; a dead connection is given up
-        // after the hold, so the loop asks again.
         let answer = text(Call::get(&address).within(FRAME_REQUEST_TIMEOUT_MS))
             .await
             .map_err(PageError::from)
@@ -266,7 +300,6 @@ async fn follow_frames() {
                 apply_frame(*frame).await;
             }
             Ok(FrameReply::NoChange) => {
-                // The host is there and has nothing new; a problem shown earlier is over.
                 let was_down = with_app_mut(|app| {
                     app.failures = 0;
                     app.connection_problem.take().is_some()
@@ -287,8 +320,6 @@ async fn follow_frames() {
                 if first_failure {
                     voice::on_host_lost();
                     render();
-                    // The link went down: the report may still reach the host if only the frame
-                    // poll failed.
                     #[cfg(feature = "studio")]
                     schedule_forced_report();
                 }

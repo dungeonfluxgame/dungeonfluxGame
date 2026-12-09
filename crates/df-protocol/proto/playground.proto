@@ -1,0 +1,32 @@
+syntax = "proto3";
+package dungeonflux.playground.v1;
+
+// Real-time tabletop frame and phone seat-view streams served by df-table-host
+// over the gRPC-over-WebSocket bridge.
+service PlaygroundService {
+  // Streams serialized PlaygroundFrame JSON snapshots for the shared TV or
+  // player audience immediately on connect and whenever tabletop state changes.
+  rpc WatchFrame(WatchFrameRequest) returns (stream FrameSnapshotEvent);
+  // Streams serialized SeatView JSON snapshots for an authenticated seat key
+  // immediately on connect and whenever seat state changes.
+  rpc WatchSeat(WatchSeatRequest) returns (stream SeatSnapshotEvent);
+}
+
+message WatchFrameRequest {
+  // "shared" for the TV display, "player" for a phone audience.
+  string audience = 1;
+}
+
+message FrameSnapshotEvent {
+  uint64 version = 1;
+  bytes frame_json = 2;
+}
+
+message WatchSeatRequest {
+  string seat_key = 1;
+}
+
+message SeatSnapshotEvent {
+  uint64 version = 1;
+  bytes seat_view_json = 2;
+}

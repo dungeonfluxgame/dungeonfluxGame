@@ -62,6 +62,7 @@ fn athletics() -> RollView {
         outcome: Some(RollOutcome::Success),
         natural: NaturalMark::Unmarked,
         inspiration_reroll: None,
+        physics: None,
     }
 }
 

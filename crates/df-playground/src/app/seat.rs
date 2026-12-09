@@ -683,6 +683,63 @@ fn follow_play() {
     if act_changed {
         redraw_part(Part::PhoneChoices);
     }
+    sync_phone_battle_overlay();
+}
+
+/// Keeps a persistent full-viewport 3D battle handset iframe mounted on the phone while the table
+/// is inside an active 3D tactical encounter, and removes it cleanly when combat finishes.
+fn sync_phone_battle_overlay() {
+    let battle = with_seat(|page| match page.machine.state() {
+        SeatState::Seated {
+            view: Some(view), ..
+        } => view.active_battle.clone(),
+        _ => None,
+    })
+    .flatten();
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let existing = document.get_element_by_id("phone-battle-overlay");
+    let Some(battle) = battle else {
+        if let Some(node) = existing {
+            node.remove();
+        }
+        return;
+    };
+    let base = battle.battle_url.trim_end_matches('/');
+    let src = match battle.actor_id.as_deref() {
+        Some(actor) if !actor.is_empty() => {
+            format!("{base}/hand?level={}&actor={actor}&embedded=1", battle.level)
+        }
+        _ => format!("{base}/hand?level={}&embedded=1", battle.level),
+    };
+    if let Some(node) = existing {
+        if node.get_attribute("data-src").as_deref() == Some(src.as_str()) {
+            return;
+        }
+        node.remove();
+    }
+    let Ok(overlay) = document.create_element("div") else {
+        return;
+    };
+    let _ = overlay.set_attribute("id", "phone-battle-overlay");
+    let _ = overlay.set_attribute("class", "phone-battle-overlay");
+    let _ = overlay.set_attribute("data-src", &src);
+    let _ = overlay.set_attribute("data-battle-level", &battle.level);
+    let Ok(frame) = document.create_element("iframe") else {
+        return;
+    };
+    let _ = frame.set_attribute("class", "phone-battle-frame");
+    let _ = frame.set_attribute("src", &src);
+    let _ = frame.set_attribute("title", &battle.title);
+    let _ = frame.set_attribute("allow", "autoplay");
+    let _ = overlay.append_child(&frame);
+    if let Some(body) = document.body() {
+        let _ = body.append_child(&overlay);
+    }
 }
 
 /// Says `line` as the seat's character, as written, to the character `to` of the shown scene when
@@ -981,9 +1038,51 @@ async fn poll_once() -> bool {
     }
 }
 
+/// Streams `SeatView` updates over gRPC-over-WebSocket (`PlaygroundService.WatchSeat`) while the
+/// phone is seated, pushing real-time updates without waiting for the HTTP poll timer.
+async fn watch_seat_grpc() {
+    loop {
+        let ready = with_seat(|page| {
+            (page.machine.poll() == Some(SeatPoll::SeatView)).then(|| page.key.clone())
+        })
+        .flatten();
+        let Some(key) = ready else {
+            gloo_timers::future::TimeoutFuture::new(500).await;
+            continue;
+        };
+        let url = web_sys::window().and_then(|w| {
+            let loc = w.location();
+            let proto = loc.protocol().ok()?;
+            let host = loc.host().ok()?;
+            let scheme = if proto == "https:" { "wss" } else { "ws" };
+            Some(format!("{scheme}://{host}/playground/grpc"))
+        });
+        if let Some(url) = url
+            && let Ok((_conn, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
+        {
+            let mut client = df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(channel)
+                .max_decoding_message_size(4 * 1024 * 1024)
+                .max_encoding_message_size(4 * 1024 * 1024);
+            if let Ok(response) = client
+                .watch_seat(df_protocol::playground::WatchSeatRequest { seat_key: key })
+                .await
+            {
+                let mut stream = response.into_inner();
+                while let Ok(Some(event)) = stream.message().await {
+                    if let Ok(view) = serde_json::from_slice::<SeatView>(&event.seat_view_json) {
+                        apply(SeatEvent::ViewLoaded(view));
+                    }
+                }
+            }
+        }
+        gloo_timers::future::TimeoutFuture::new(1_000).await;
+    }
+}
+
 /// Polls the host, waiting longer after each failure in a row as the frame loop does; a page woken
 /// (shown again, back online) asks at once and forgets its failures.
 async fn run() {
+    spawn_local(watch_seat_grpc());
     let mut failures = 0_u32;
     loop {
         claim_host().await;

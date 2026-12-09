@@ -16,6 +16,10 @@ pub mod battle {
     tonic::include_proto!("dungeonflux.battle.v1");
 }
 
+pub mod playground {
+    tonic::include_proto!("dungeonflux.playground.v1");
+}
+
 pub mod public {
     #[allow(
         clippy::large_enum_variant,

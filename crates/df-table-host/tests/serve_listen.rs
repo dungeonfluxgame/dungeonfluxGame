@@ -37,6 +37,7 @@ async fn a_port_in_use_still_drains_the_records_written_before_it_to_the_store()
         placement: None,
         records_moves: false,
         echoes_lines: false,
+        dev_playground: false,
     };
     let announced = Mutex::new(Vec::new());
 

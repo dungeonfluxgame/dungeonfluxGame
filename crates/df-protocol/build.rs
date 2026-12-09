@@ -1,10 +1,11 @@
 /// Every compiled schema under `proto/`, in compile order; each also triggers a rebuild.
-const SCHEMAS: [&str; 5] = [
+const SCHEMAS: [&str; 6] = [
     "proto/transport_fixture.proto",
     "proto/common.proto",
     "proto/contract_fixture.proto",
     "proto/gameplay.proto",
     "proto/battle.proto",
+    "proto/playground.proto",
 ];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

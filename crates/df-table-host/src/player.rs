@@ -248,6 +248,8 @@ pub(crate) fn routes(
             df_playground::path::DISPLAY_FRAME,
             get(crate::server::display_frame_json),
         )
+        // Native gRPC-over-WebSocket stream for real-time TV frames and phone seat views.
+        .route(crate::grpc::GRPC_PATH, get(crate::grpc::ws_upgrade))
         // A phone is served only the media its answers gave it signed links to.
         .route(
             route::PLAYGROUND_MEDIA_FILE,

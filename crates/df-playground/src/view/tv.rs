@@ -36,7 +36,7 @@ use crate::plate_fit::PlateFit;
 use crate::view::bubble_layout::BubbleLayout;
 
 /// The parts of the shared screen, in the order they are drawn.
-pub const PARTS: [Part; 17] = [
+pub const PARTS: [Part; 18] = [
     Part::TvBackdrop,
     Part::TvGrid,
     Part::TvSam,
@@ -54,6 +54,7 @@ pub const PARTS: [Part; 17] = [
     Part::TvRoll,
     Part::TvTitle,
     Part::TvShownClue,
+    Part::TvBattle,
 ];
 
 fn figure_class(shape: ElementShape) -> &'static str {
@@ -614,6 +615,7 @@ pub fn build_part(
         Part::TvShownClue => {
             crate::view::clues::shown(document, scene.clues.as_ref(), scene.shown_clue.as_deref())
         }
+        Part::TvBattle => battle_overlay(document, scene),
         other => Err(JsValue::from_str(&format!(
             "{} is not a piece of the shared screen",
             other.dom_marker()
@@ -637,6 +639,23 @@ fn title(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValu
     layer.set_attribute("class", "kit tv-title")?;
     layer.set_attribute("aria-label", "The chapter")?;
     Ok(Some(layer))
+}
+
+/// Full-screen 3D tactical battle iframe overlay when the host launches a battle encounter.
+fn battle_overlay(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValue> {
+    let Some(battle) = &scene.active_battle else {
+        return Ok(None);
+    };
+    let overlay = element(document, "div", "tv-battle-overlay")?;
+    overlay.set_attribute("data-battle-level", &battle.level)?;
+    let frame = element(document, "iframe", "tv-battle-frame")?;
+    let base = battle.battle_url.trim_end_matches('/');
+    let src = format!("{base}/?level={}&embedded=1", battle.level);
+    frame.set_attribute("src", &src)?;
+    frame.set_attribute("title", &battle.title)?;
+    frame.set_attribute("allow", "autoplay; fullscreen")?;
+    append(&overlay, &frame)?;
+    Ok(Some(overlay))
 }
 
 /// Logs a failure to move the figures; a draw that cannot finish is shown in the console, not

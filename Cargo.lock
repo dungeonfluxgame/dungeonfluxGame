@@ -1094,6 +1094,8 @@ version = "0.1.0"
 dependencies = [
  "df-battle-dice",
  "df-campaign-wire",
+ "df-protocol",
+ "df-rpc-bridge",
  "df-scene-layout",
  "gloo-timers",
  "js-sys",
@@ -1312,6 +1314,7 @@ dependencies = [
  "df-provider-api",
  "df-providers",
  "df-qr",
+ "df-rpc-bridge",
  "df-rules",
  "df-scene-layout",
  "df-table",
@@ -1319,6 +1322,7 @@ dependencies = [
  "df-tempo",
  "df-types",
  "df-world",
+ "futures",
  "futures-util",
  "hyper",
  "hyper-util",
@@ -1329,6 +1333,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tonic",
  "wasmparser",
  "zeroize",
 ]

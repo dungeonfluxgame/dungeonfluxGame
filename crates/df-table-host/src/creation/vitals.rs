@@ -462,6 +462,10 @@ async fn put_kit(
 ) -> Result<Option<usize>, InventoryError> {
     items.sort_by_key(|item| !equipment(&item.id).is_some_and(|entry| entry.capacity.is_some()));
     for item in &items {
+        if equipment(&item.id).is_none() {
+            add_carried(app, owner, item).await?;
+            continue;
+        }
         match receive(app, owner, &item.id, u64::from(item.count), KIT_WHY).await {
             Ok(_) => {}
             Err(InventoryError::UnknownOwner { .. }) => return Ok(None),

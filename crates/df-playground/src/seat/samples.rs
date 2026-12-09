@@ -126,6 +126,7 @@ fn seated_view(ready: bool) -> SeatView {
         story_state: Default::default(),
         story_draft: None,
         saved_adventures: Vec::new(),
+        active_battle: None,
     }
 }
 

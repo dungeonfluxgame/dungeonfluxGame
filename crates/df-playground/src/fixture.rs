@@ -650,6 +650,9 @@ pub struct TvScene {
     /// The chapter title card over the screen, one at a time (see `kit::title_card`).
     #[serde(default)]
     pub title_card: Option<crate::kit::title_card::TitleCard>,
+    /// An active 3D tactical battle embedded over the shared screen (see `overlay::ActiveBattle`).
+    #[serde(default)]
+    pub active_battle: Option<crate::overlay::ActiveBattle>,
     pub elements: ElementSource,
 }
 

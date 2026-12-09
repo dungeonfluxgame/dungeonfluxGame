@@ -181,6 +181,14 @@ impl SceneOverlay {
                 self.title_card = Edit::Clear;
                 Ok(())
             }
+            SceneChange::ActiveBattle { battle } => {
+                self.active_battle = Edit::Set(battle);
+                Ok(())
+            }
+            SceneChange::ClearActiveBattle {} => {
+                self.active_battle = Edit::Clear;
+                Ok(())
+            }
             SceneChange::Sound {
                 media,
                 target,

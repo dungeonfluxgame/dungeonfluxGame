@@ -4615,3 +4615,20 @@
   }
 }
 /* === end the roll card === */
+
+/* Embedded 3D tactical battle overlay on the shared TV screen. */
+.tv-battle-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: #090b10;
+  display: flex;
+}
+
+.tv-battle-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: #090b10;
+}

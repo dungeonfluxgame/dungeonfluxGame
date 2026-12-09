@@ -207,15 +207,24 @@ impl Table {
     }
 }
 
+/// Longest silent (unvoiced) hold for a spoken line so text-only play stays brisk while still
+/// giving everyone at the table time to read across the room.
+const MAXIMUM_SILENT_HOLD_MS: u64 = 10_000;
+
 /// How long to wait before the next line so this one can be read or heard: the caption dwell of
-/// its words, or the length of its recording when that is longer.
+/// its words (capped when unvoiced so text-only play does not stall), or the length of its
+/// recording when that is longer.
 pub fn pause_after(line: &str, voice: Option<&Voiced>) -> Duration {
     let read_ms = caption_dwell_ms(word_count(line), ReadingPace::Normal);
-    let heard_ms = match voice {
-        Some(Voiced::Played { bytes, .. }) => bytes.saturating_mul(1_000) / VOICE_BYTES_PER_SECOND,
-        Some(Voiced::Failed { .. }) | None => 0,
-    };
-    Duration::from_millis(read_ms.max(heard_ms))
+    match voice {
+        Some(Voiced::Played { bytes, .. }) => {
+            let heard_ms = bytes.saturating_mul(1_000) / VOICE_BYTES_PER_SECOND;
+            Duration::from_millis(read_ms.max(heard_ms))
+        }
+        Some(Voiced::Failed { .. }) | None => {
+            Duration::from_millis(read_ms.min(MAXIMUM_SILENT_HOLD_MS))
+        }
+    }
 }
 
 /// What one `persona converse` command asks for.

@@ -261,6 +261,12 @@ pub struct AppState {
     runtime_logs: Arc<crate::mcp::RuntimeLogBuffer>,
     /// Thread-safe registry of built-in and custom runtime toggles exposed via MCP.
     toggles: Arc<crate::mcp::ToggleRegistry>,
+    /// Active 3D tactical battle bridge state (TV + phone overlays and watcher).
+    battle_session: crate::battle_session::BattleSession,
+    /// Bounded admission handle for incoming gRPC-over-WebSocket tunnels (`/playground/grpc`).
+    grpc_admission: df_rpc_bridge::NativeAdmission,
+    /// One-shot Tonic incoming tunnel stream handed to `grpc::serve_grpc` on first WS upgrade.
+    grpc_incoming: Mutex<Option<df_rpc_bridge::NativeIncoming>>,
     /// The seat actions' work, on tasks of their own that shutdown waits for.
     owned: crate::blocking::OwnedWork,
 }
@@ -288,6 +294,10 @@ impl AppState {
             &playground.snapshot().controls,
             sink.level() == crate::observe::EventLevel::Verbose,
         ));
+        let (grpc_admission, grpc_incoming) = df_rpc_bridge::NativeIncoming::bounded(
+            std::num::NonZeroUsize::new(64).expect("non-zero gRPC tunnel capacity"),
+        )
+        .expect("64 is within Tokio semaphore capacity");
         Self {
             canvas: Mutex::new(canvas),
             sink: Arc::new(sink),
@@ -330,6 +340,9 @@ impl AppState {
             audio_cost,
             runtime_logs,
             toggles,
+            battle_session: crate::battle_session::BattleSession::default(),
+            grpc_admission,
+            grpc_incoming: Mutex::new(Some(grpc_incoming)),
             owned: crate::blocking::OwnedWork::default(),
         }
     }
@@ -461,6 +474,21 @@ impl AppState {
     /// Thread-safe registry of built-in and custom toggles exposed via MCP.
     pub fn toggles(&self) -> &Arc<crate::mcp::ToggleRegistry> {
         &self.toggles
+    }
+
+    pub fn battle_session(&self) -> &crate::battle_session::BattleSession {
+        &self.battle_session
+    }
+
+    pub(crate) fn grpc_admission(&self) -> &df_rpc_bridge::NativeAdmission {
+        &self.grpc_admission
+    }
+
+    pub(crate) fn take_grpc_incoming(&self) -> Option<df_rpc_bridge::NativeIncoming> {
+        self.grpc_incoming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Records a structured runtime log event into the bounded ring buffer and emits it to

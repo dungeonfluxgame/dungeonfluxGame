@@ -367,6 +367,14 @@ fn scene_fields(
             vec![("title", value(card.title.as_deref().unwrap_or("-")))],
         ),
         SceneChange::ClearTitleCard {} => ("title_card_clear", Vec::new()),
+        SceneChange::ActiveBattle { battle } => (
+            "active_battle",
+            vec![
+                ("level", value(&battle.level)),
+                ("url", value(&battle.battle_url)),
+            ],
+        ),
+        SceneChange::ClearActiveBattle {} => ("active_battle_clear", Vec::new()),
         SceneChange::Sound {
             media,
             target,

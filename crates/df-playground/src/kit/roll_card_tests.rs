@@ -47,6 +47,7 @@ fn roll(kind: RollKind, dice: Vec<RollDie>, modifiers: Vec<RollModifier>, total:
         outcome: Some(RollOutcome::Success),
         natural: NaturalMark::Unmarked,
         inspiration_reroll: None,
+        physics: None,
     }
 }
 

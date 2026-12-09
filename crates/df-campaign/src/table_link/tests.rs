@@ -17,8 +17,8 @@ use super::descriptor::{
 };
 use super::status::{EndCause, PauseCause, RunState, StartExit, StartPhase, StatusReport};
 use super::token::{
-    IssueCause, LinkRole, LinkToken, SpentNonces, TokenCause, TokenClaims, TokenError,
-    TokenExpectation, TokenNonce,
+    ControlKey, IssueCause, KeyRoot, LinkKey, LinkRole, LinkToken, SpentNonces, TokenCause,
+    TokenClaims, TokenError, TokenExpectation, TokenNonce,
 };
 use super::{PlacementId, SecretBuffer, SecretText, WireId, WireIdentity};
 use crate::clock::{FakeClock, FakeMonotonicClock};

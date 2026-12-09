@@ -860,9 +860,17 @@ NARRATING=""
 NARRATING_MOMENT=""
 NARRATED=${FRAMES_LOG%.log}-narrated.txt
 HEARD=0
-heard_out() { # line just voiced: when it has been heard out (3 s, as after every line, and 70 ms a
-  # character for the voice)
-  HEARD=$((SECONDS + 3 + ${#1} * 70 / 1000))
+heard_out() { # line [command output]: when it has been read or heard out. Voiced lines hold for
+  # the full speech duration (3 s + 70 ms/char); silent text-only lines hold long enough to read
+  # across a room (2 s + 28 ms/char, capped at 9 s) without stalling the table for 20+ seconds.
+  local hold
+  if printf '%s' "${2:-}" | grep -qE 'voiced=false|voice=(text_only|disabled|none)'; then
+    hold=$((2 + ${#1} * 28 / 1000))
+    [ "$hold" -gt 9 ] && hold=9
+  else
+    hold=$((3 + ${#1} * 70 / 1000))
+  fi
+  HEARD=$((SECONDS + hold))
 }
 wait_heard() {
   local left=$((HEARD - SECONDS))
@@ -895,7 +903,7 @@ narrate_spoken() { # speaks the narrator's word being composed, if any, once it 
     printf '       <narrate: %s>\n' "$out"
     return
   fi
-  heard_out "$line"
+  heard_out "$line" "$out"
   wait_heard
 }
 
@@ -960,7 +968,7 @@ say_as() { # speaker, instruction, [strike]
   LAST_SPEAKER="$who"
   LAST_INTENT="$instruction"
   HISTORY+=("$who: $line")
-  heard_out "$line"
+  heard_out "$line" "$out"
   watch_line "$who" "$line"
   clue_check "$who" "$line"
   sleep 3
@@ -1048,7 +1056,7 @@ keeper() { # [follow]
   printf '[%02d] %s: %s\n' "$N" "$answerer" "${line:-<no line: $out>}"
   printf '%s\n' "$out" | sed -n '2,$p' | sed 's/^/       /'
   HISTORY+=("$answerer: $line")
-  heard_out "$line"
+  heard_out "$line" "$out"
   watch_line "$answerer" "$line"
   clue_check "$answerer" "$line"
   sleep 3
@@ -1306,6 +1314,35 @@ play_flow() {
     end=$(printf '%s\n' "$out" | sed -n 's/^end=//p')
     strike=$(printf '%s\n' "$out" | sed -n 's/^strike=//p')
     danger=$(printf '%s\n' "$out" | sed -n 's/^danger=//p')
+    encounter=$(printf '%s\n' "$out" | sed -n 's/^encounter=//p')
+    battle_preset=$(printf '%s\n' "$out" | sed -n 's/^battle_preset=//p')
+    # When a structured encounter declares a 3D battle preset and the climax breaks out (or
+    # after the scene's opening beat), launch the live 3D battle overlay on TV and phones.
+    if [ -n "$battle_preset" ] && [ "$battle_preset" != "-" ] &&
+      { [ "$strike" = true ] || [ "$danger" = true ] || [ "$end" = true ] ||
+        [ $(( ${#HISTORY[@]} - ${ARRIVED:-0} )) -ge 2 ]; }; then
+      printf '[battle] launching 3D encounter %s (preset=%s) at %s\n' \
+        "${encounter:-none}" "$battle_preset" "$PLACE"
+      narrate encounter
+      narrate_spoken
+      local bpayload bstatus boutcome brounds
+      bpayload=$(printf '{"level":"%s","encounter_id":"%s"}' "$battle_preset" "${encounter:-}")
+      if curl -sf -X POST -H 'Content-Type: application/json' \
+        -d "$bpayload" "http://127.0.0.1:$P/dev/battle/launch" >/dev/null 2>&1; then
+        while true; do
+          sleep 1
+          bstatus=$(curl -sf "http://127.0.0.1:$P/dev/battle/status" 2>/dev/null || true)
+          printf '%s' "$bstatus" | grep -q '"active":true' || break
+        done
+        boutcome=$(printf '%s' "$bstatus" | sed -n 's/.*"outcome":"\([^"]*\)".*/\1/p')
+        brounds=$(printf '%s' "$bstatus" | sed -n 's/.*"rounds":\([0-9]*\).*/\1/p')
+        printf '[battle] finished preset=%s outcome=%s rounds=%s\n' \
+          "$battle_preset" "${boutcome:-ended}" "${brounds:-0}"
+        HISTORY+=("Battle at $PLACE ended (${boutcome:-ended} after ${brounds:-0} rounds).")
+      else
+        printf '[battle] df-battle host not reachable; continuing story narratively\n'
+      fi
+    fi
     if [ -z "$speaker" ]; then
       printf '       <no move: %s>\n' "$out"
       [ -n "$STORY_SEATED" ] || return
@@ -2732,7 +2769,7 @@ seat_reply() { # number, who answers, hero, line, [situation]
   ROAM=$3
   roam_inventory "$line" "$out"
   watch_line "$2" "$line"
-  heard_out "$line"
+  heard_out "$line" "$out"
   journey_clues "$STOP" "$2" "$line"
 }
 # The player's own hero as the traveller: its persona (written from the hero, with no scene),
@@ -3740,7 +3777,7 @@ explore_narrate() { # number, look|act|answer, deed, [outcome], [field=value]...
   HISTORY+=("narrator: $line")
   NARRATED=$line
   watch_line narrator "$line"
-  heard_out "$line"
+  heard_out "$line" "$out"
 }
 # A move toward something on screen ($2 an id of the scene or a direction's key, $3 its words, $4
 # how far it is now), the hero having said $5: within reach, its close-up; else one step, the one

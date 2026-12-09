@@ -1,0 +1,645 @@
+//! Live Tabletop -> 3D Battle -> Tabletop session bridge.
+//!
+//! Launches a preset encounter on the running `df-battle` host (`DF_BATTLE_URL`, defaulting to
+//! `http://127.0.0.1:7892`), overlays the 3D Gaussian-splat WebGPU battlefield on the shared TV
+//! (`SceneChange::ActiveBattle`) and `df-battle-hand` on every seated player's phone
+//! (`SeatView::active_battle`), polls the battle until `phase == "ended"`, records the outcome
+//! back into `persona/story.json`, and tears down the overlays so tabletop play resumes seamlessly.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::task::AbortHandle;
+
+use df_playground::overlay::ActiveBattle;
+use df_playground::scene::SceneChange;
+
+use crate::state::AppState;
+
+/// Default base URL for the local `df-battle` server when `DF_BATTLE_URL` is unset.
+pub const DEFAULT_BATTLE_URL: &str = "http://127.0.0.1:7892";
+/// Route to launch a 3D tactical battle from the tabletop.
+pub const BATTLE_LAUNCH_PATH: &str = "/dev/battle/launch";
+/// Route to inspect the active or most recently completed battle.
+pub const BATTLE_STATUS_PATH: &str = "/dev/battle/status";
+/// Route to manually close/abort an active battle overlay and return to the tabletop.
+pub const BATTLE_FINISH_PATH: &str = "/dev/battle/finish";
+
+const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Request payload for `POST /dev/battle/launch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchBattleRequest {
+    /// Preset level id on `df-battle` (e.g. `bell_before_dusk_gate`).
+    pub level: String,
+    /// Optional human-readable banner title (defaults to humanized level name).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Optional Story encounter id to mark triggered on completion (e.g. `enc_gate_dusk_tide`).
+    #[serde(default)]
+    pub encounter_id: Option<String>,
+    /// Optional override for the `df-battle` base URL.
+    #[serde(default)]
+    pub battle_url: Option<String>,
+}
+
+/// Final HP snapshot for one hero combatant at battle end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeroBattleHp {
+    pub id: String,
+    pub name: String,
+    pub hit_points: i64,
+    pub maximum: i64,
+}
+
+/// Summary of a completed 3D tactical battle returned to the tabletop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleSummary {
+    pub level: String,
+    pub encounter_id: Option<String>,
+    pub outcome: String,
+    pub winner: Option<String>,
+    pub rounds: u32,
+    pub hero_hp: Vec<HeroBattleHp>,
+    pub finished_at_ms: u64,
+}
+
+/// Status reply for `GET /dev/battle/status` and `POST /dev/battle/launch|finish`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BattleStatusReply {
+    pub active: bool,
+    pub battle: Option<ActiveBattle>,
+    pub seat_actors: BTreeMap<u64, String>,
+    pub last_result: Option<BattleSummary>,
+}
+
+/// Why launching a live 3D battle failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BattleSessionError {
+    EmptyLevel,
+    InvalidUrl(String),
+    Unreachable(String),
+    HttpStatus { status: u16, detail: String },
+    BadPayload(String),
+    Scene(String),
+}
+
+impl fmt::Display for BattleSessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyLevel => f.write_str("battle level id must not be empty"),
+            Self::InvalidUrl(url) => write!(f, "invalid DF_BATTLE_URL: {url}"),
+            Self::Unreachable(detail) => write!(f, "df-battle host unreachable: {detail}"),
+            Self::HttpStatus { status, detail } => {
+                write!(f, "df-battle answered HTTP {status}: {detail}")
+            }
+            Self::BadPayload(detail) => write!(f, "unreadable df-battle payload: {detail}"),
+            Self::Scene(detail) => write!(f, "could not apply battle overlay: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for BattleSessionError {}
+
+#[derive(Debug, Clone)]
+struct ActiveSession {
+    battle: ActiveBattle,
+    seat_actors: BTreeMap<u64, String>,
+}
+
+#[derive(Default)]
+struct Inner {
+    active: Option<ActiveSession>,
+    last_result: Option<BattleSummary>,
+    watcher: Option<AbortHandle>,
+}
+
+/// Shared battle-bridge state owned by [`AppState`]. Aborts any running watcher on drop.
+#[derive(Default)]
+pub struct BattleSession {
+    inner: Mutex<Inner>,
+}
+
+impl Drop for BattleSession {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(handle) = guard.watcher.take()
+        {
+            handle.abort();
+        }
+    }
+}
+
+impl BattleSession {
+    /// Returns the active battle tailored for `seat` (with its assigned hero `actor_id`), if any.
+    pub fn battle_for_seat(&self, seat: u64) -> Option<ActiveBattle> {
+        let guard = self.inner.lock().ok()?;
+        let active = guard.active.as_ref()?;
+        let mut battle = active.battle.clone();
+        battle.actor_id = active.seat_actors.get(&seat).cloned();
+        Some(battle)
+    }
+
+    /// Snapshot of current and last-completed battle state.
+    pub fn status(&self) -> BattleStatusReply {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        BattleStatusReply {
+            active: guard.active.is_some(),
+            battle: guard.active.as_ref().map(|a| a.battle.clone()),
+            seat_actors: guard
+                .active
+                .as_ref()
+                .map(|a| a.seat_actors.clone())
+                .unwrap_or_default(),
+            last_result: guard.last_result.clone(),
+        }
+    }
+}
+
+/// Resolves the `df-battle` base URL from the request, `DF_BATTLE_URL`, or default.
+pub fn resolve_battle_url(override_url: Option<&str>) -> String {
+    if let Some(url) = override_url.map(str::trim).filter(|s| !s.is_empty()) {
+        return url.trim_end_matches('/').to_owned();
+    }
+    std::env::var("DF_BATTLE_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_BATTLE_URL.to_owned())
+}
+
+/// Launches a live 3D battle on `df-battle`, switches TV and all seated phones into battle mode,
+/// and spawns a bounded watcher that returns the party to the tabletop when combat ends.
+pub async fn launch_battle(
+    app: &Arc<AppState>,
+    request: LaunchBattleRequest,
+) -> Result<BattleStatusReply, BattleSessionError> {
+    let level = request.level.trim().to_owned();
+    if level.is_empty() {
+        return Err(BattleSessionError::EmptyLevel);
+    }
+    let battle_url = resolve_battle_url(request.battle_url.as_deref());
+    let title = request
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| humanize_level(&level));
+
+    // Reset the level on df-battle so combat always starts fresh at Round 1.
+    let reset_path = format!("/dev/battle/reset?level={level}");
+    let (reset_status, reset_body) = http_request(&battle_url, "POST", &reset_path).await?;
+    if !(200..300).contains(&reset_status) {
+        return Err(BattleSessionError::HttpStatus {
+            status: reset_status,
+            detail: reset_body,
+        });
+    }
+
+    // Fetch initial BattleView to discover hero actor ids for seated players.
+    let state_path = format!("/battle/{level}");
+    let (state_status, state_body) = http_request(&battle_url, "GET", &state_path).await?;
+    if !(200..300).contains(&state_status) {
+        return Err(BattleSessionError::HttpStatus {
+            status: state_status,
+            detail: state_body,
+        });
+    }
+    let snapshot: BattleSnapshot = serde_json::from_str(&state_body)
+        .map_err(|error| BattleSessionError::BadPayload(error.to_string()))?;
+
+    let hero_actors: Vec<String> = snapshot
+        .combatants
+        .iter()
+        .filter(|c| c.side == "heroes")
+        .map(|c| c.id.clone())
+        .collect();
+    let seat_numbers: Vec<u64> = (1..=6).collect();
+    let seat_actors = assign_seat_actors(&seat_numbers, &hero_actors);
+
+    let tv_battle = ActiveBattle {
+        level: level.clone(),
+        title: title.clone(),
+        battle_url: battle_url.clone(),
+        actor_id: None,
+        encounter_id: request.encounter_id.clone(),
+    };
+
+    crate::playground::apply_scene_changes(
+        app,
+        vec![SceneChange::ActiveBattle {
+            battle: tv_battle.clone(),
+        }],
+    )
+    .await
+    .map_err(|error| BattleSessionError::Scene(format!("{error:?}")))?;
+
+    let app_for_watch = Arc::clone(app);
+    let level_for_watch = level.clone();
+    let url_for_watch = battle_url.clone();
+    let encounter_for_watch = request.encounter_id.clone();
+    let watch_handle = tokio::spawn(async move {
+        watch_battle_until_end(
+            app_for_watch,
+            url_for_watch,
+            level_for_watch,
+            encounter_for_watch,
+        )
+        .await;
+    })
+    .abort_handle();
+
+    {
+        let mut guard = app
+            .battle_session()
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(previous) = guard.watcher.take() {
+            previous.abort();
+        }
+        guard.active = Some(ActiveSession {
+            battle: tv_battle,
+            seat_actors: seat_actors.clone(),
+        });
+        guard.watcher = Some(watch_handle);
+    }
+
+    app.record_line_and_echo(format!(
+        "BATTLE launched level={level} encounter={} url={battle_url} seats={}",
+        request.encounter_id.as_deref().unwrap_or("-"),
+        seat_actors.len()
+    ));
+
+    Ok(app.battle_session().status())
+}
+
+/// Ends or aborts any active battle overlay and returns TV + phones to the tabletop scene.
+pub async fn finish_battle(
+    app: &Arc<AppState>,
+    summary: Option<BattleSummary>,
+) -> BattleStatusReply {
+    {
+        let mut guard = app
+            .battle_session()
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = guard.watcher.take() {
+            handle.abort();
+        }
+        guard.active = None;
+        if let Some(result) = summary {
+            guard.last_result = Some(result);
+        }
+    }
+    let _ = crate::playground::apply_scene_changes(app, vec![SceneChange::ClearActiveBattle {}])
+        .await;
+    app.battle_session().status()
+}
+
+async fn watch_battle_until_end(
+    app: Arc<AppState>,
+    battle_url: String,
+    level: String,
+    encounter_id: Option<String>,
+) {
+    let state_path = format!("/battle/{level}");
+    loop {
+        tokio::time::sleep(WATCH_POLL_INTERVAL).await;
+        let Ok((status, body)) = http_request(&battle_url, "GET", &state_path).await else {
+            continue;
+        };
+        if !(200..300).contains(&status) {
+            continue;
+        }
+        let Ok(snapshot) = serde_json::from_str::<BattleSnapshot>(&body) else {
+            continue;
+        };
+        if snapshot.phase != "ended" {
+            continue;
+        }
+        let outcome = match snapshot.winner.as_deref() {
+            Some("heroes") => "won".to_owned(),
+            Some("enemies") => "lost".to_owned(),
+            Some(other) => other.to_owned(),
+            None => "ended".to_owned(),
+        };
+        let hero_hp: Vec<HeroBattleHp> = snapshot
+            .combatants
+            .into_iter()
+            .filter(|c| c.side == "heroes")
+            .map(|c| HeroBattleHp {
+                id: c.id,
+                name: c.name,
+                hit_points: c.hit_points,
+                maximum: c.maximum,
+            })
+            .collect();
+        let summary = BattleSummary {
+            level: level.clone(),
+            encounter_id: encounter_id.clone(),
+            outcome: outcome.clone(),
+            winner: snapshot.winner,
+            rounds: snapshot.round,
+            hero_hp,
+            finished_at_ms: now_epoch_ms(),
+        };
+
+        // Mark encounter triggered in the stored story so it does not re-trigger.
+        if let Some(enc_id) = encounter_id.as_deref() {
+            let story_file = crate::persona::story::story_path(&app);
+            let enc = enc_id.to_owned();
+            let _ = crate::blocking::run_blocking(
+                move || {
+                    if let Ok(mut story) = crate::persona::story::read_story(&story_file) {
+                        story.steering.mark_encounter_triggered(&enc);
+                        let _ = crate::persona::story::write_story(&story_file, &story);
+                    }
+                    Ok::<_, ()>(())
+                },
+                (),
+            )
+            .await;
+        }
+
+        // Clear the active battle overlay on TV and phones.
+        {
+            let mut guard = app
+                .battle_session()
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.watcher = None;
+            guard.active = None;
+            guard.last_result = Some(summary);
+        }
+        let _ =
+            crate::playground::apply_scene_changes(&app, vec![SceneChange::ClearActiveBattle {}])
+                .await;
+        app.record_line_and_echo(format!(
+            "BATTLE finished level={level} encounter={} outcome={outcome} rounds={}",
+            encounter_id.as_deref().unwrap_or("-"),
+            snapshot.round
+        ));
+        break;
+    }
+}
+
+/// Dev HTTP routes for launching, checking, and closing live 3D battles.
+pub fn routes(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route(BATTLE_LAUNCH_PATH, post(post_launch))
+        .route(BATTLE_STATUS_PATH, get(get_status))
+        .route(BATTLE_FINISH_PATH, post(post_finish))
+        .with_state(state)
+}
+
+async fn post_launch(
+    State(app): State<Arc<AppState>>,
+    Json(request): Json<LaunchBattleRequest>,
+) -> Response {
+    match launch_battle(&app, request).await {
+        Ok(reply) => (StatusCode::OK, Json(reply)).into_response(),
+        Err(error) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_status(State(app): State<Arc<AppState>>) -> Response {
+    (StatusCode::OK, Json(app.battle_session().status())).into_response()
+}
+
+async fn post_finish(State(app): State<Arc<AppState>>) -> Response {
+    let reply = finish_battle(&app, None).await;
+    (StatusCode::OK, Json(reply)).into_response()
+}
+
+#[derive(Deserialize)]
+struct BattleSnapshot {
+    #[serde(default)]
+    round: u32,
+    #[serde(default)]
+    phase: String,
+    #[serde(default)]
+    winner: Option<String>,
+    #[serde(default)]
+    combatants: Vec<BattleCombatant>,
+}
+
+#[derive(Deserialize)]
+struct BattleCombatant {
+    id: String,
+    name: String,
+    side: String,
+    #[serde(default)]
+    hit_points: i64,
+    #[serde(default)]
+    maximum: i64,
+}
+
+fn assign_seat_actors(seats: &[u64], hero_actors: &[String]) -> BTreeMap<u64, String> {
+    let mut map = BTreeMap::new();
+    for (index, &seat) in seats.iter().enumerate() {
+        if let Some(actor) = hero_actors.get(index).or_else(|| hero_actors.first()) {
+            map.insert(seat, actor.clone());
+        }
+    }
+    map
+}
+
+fn humanize_level(level: &str) -> String {
+    let mut out = String::with_capacity(level.len());
+    for (index, word) in level.split(['_', '-']).filter(|w| !w.is_empty()).enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    if out.is_empty() {
+        "Tactical Battle".to_owned()
+    } else {
+        out
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn parse_http_host_port(base_url: &str) -> Result<(String, u16), BattleSessionError> {
+    let rest = base_url
+        .strip_prefix("http://")
+        .ok_or_else(|| BattleSessionError::InvalidUrl(base_url.to_owned()))?;
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(BattleSessionError::InvalidUrl(base_url.to_owned()));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| BattleSessionError::InvalidUrl(base_url.to_owned()))?;
+        Ok((host.to_owned(), port))
+    } else {
+        Ok((authority.to_owned(), 80))
+    }
+}
+
+async fn http_request(
+    base_url: &str,
+    method: &str,
+    path: &str,
+) -> Result<(u16, String), BattleSessionError> {
+    let (host, port) = parse_http_host_port(base_url)?;
+    let addr = format!("{host}:{port}");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    let fut = async {
+        let mut stream = TcpStream::connect(&addr)
+            .await
+            .map_err(|error| BattleSessionError::Unreachable(format!("{addr}: {error}")))?;
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|error| BattleSessionError::Unreachable(error.to_string()))?;
+        let mut raw = Vec::with_capacity(8192);
+        let mut chunk = [0_u8; 4096];
+        loop {
+            let n = stream
+                .read(&mut chunk)
+                .await
+                .map_err(|error| BattleSessionError::Unreachable(error.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            if raw.len().saturating_add(n) > MAX_HTTP_RESPONSE_BYTES {
+                return Err(BattleSessionError::BadPayload(
+                    "response exceeded maximum size".to_owned(),
+                ));
+            }
+            raw.extend_from_slice(&chunk[..n]);
+        }
+        parse_http_response(&raw)
+    };
+    tokio::time::timeout(HTTP_TIMEOUT, fut)
+        .await
+        .map_err(|_| BattleSessionError::Unreachable(format!("{addr}: timed out")))?
+}
+
+fn parse_http_response(raw: &[u8]) -> Result<(u16, String), BattleSessionError> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| BattleSessionError::BadPayload("missing HTTP header terminator".into()))?;
+    let head = std::str::from_utf8(&raw[..split])
+        .map_err(|error| BattleSessionError::BadPayload(error.to_string()))?;
+    let status_line = head
+        .lines()
+        .next()
+        .ok_or_else(|| BattleSessionError::BadPayload("empty HTTP status line".into()))?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| BattleSessionError::BadPayload(format!("bad status line: {status_line}")))?;
+    let is_chunked = head.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+    let body_bytes = &raw[split + 4..];
+    let decoded = if is_chunked {
+        decode_chunked(body_bytes)?
+    } else {
+        body_bytes.to_vec()
+    };
+    let body = String::from_utf8(decoded)
+        .map_err(|error| BattleSessionError::BadPayload(error.to_string()))?;
+    Ok((status, body))
+}
+
+fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, BattleSessionError> {
+    let mut out = Vec::new();
+    loop {
+        let Some(pos) = data.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_str = std::str::from_utf8(&data[..pos])
+            .map_err(|e| BattleSessionError::BadPayload(e.to_string()))?
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let size = usize::from_str_radix(size_str, 16)
+            .map_err(|e| BattleSessionError::BadPayload(format!("bad chunk size: {e}")))?;
+        data = &data[pos + 2..];
+        if size == 0 {
+            break;
+        }
+        if data.len() < size {
+            return Err(BattleSessionError::BadPayload("truncated chunk".into()));
+        }
+        out.extend_from_slice(&data[..size]);
+        data = data.get(size + 2..).unwrap_or(&[]);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_host_port_and_humanizes_level() {
+        assert_eq!(
+            parse_http_host_port("http://127.0.0.1:7892").unwrap(),
+            ("127.0.0.1".to_owned(), 7892)
+        );
+        assert_eq!(
+            humanize_level("bell_before_dusk_gate"),
+            "Bell Before Dusk Gate"
+        );
+    }
+
+    #[test]
+    fn assigns_seats_to_hero_actors_in_order() {
+        let actors = vec!["brannoch".to_owned(), "mira".to_owned()];
+        let map = assign_seat_actors(&[1, 2, 3], &actors);
+        assert_eq!(map.get(&1).map(String::as_str), Some("brannoch"));
+        assert_eq!(map.get(&2).map(String::as_str), Some("mira"));
+        assert_eq!(map.get(&3).map(String::as_str), Some("brannoch"));
+    }
+
+    #[test]
+    fn decodes_plain_and_chunked_http_responses() {
+        let plain = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(parse_http_response(plain).unwrap(), (200, "{}".to_owned()));
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+        assert_eq!(
+            parse_http_response(chunked).unwrap(),
+            (200, "{}".to_owned())
+        );
+    }
+}

@@ -7,10 +7,13 @@ use crate::overlay::{Edit, Glyph, NarrationBox, NarrationPlacement, SeatStrip};
 
 /// A fixture with the given `tv` extras spliced in after the place.
 fn scene(extras: &str) -> String {
-    format!(concat!(
-        r#"{{"name":"S","tv":{{"place":"P","status":{{"kind":"ok"}},"#,
-        r#"{extras}"elements":[]}},"phone":{{"hero":"H","status":{{"kind":"ok"}}}}}}"#,
-    ))
+    format!(
+        concat!(
+            r#"{{"name":"S","tv":{{"place":"P","status":{{"kind":"ok"}},"#,
+            r#"{extras}"elements":[]}},"phone":{{"hero":"H","status":{{"kind":"ok"}}}}}}"#,
+        ),
+        extras = extras,
+    )
 }
 
 #[test]

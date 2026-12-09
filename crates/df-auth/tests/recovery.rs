@@ -417,14 +417,11 @@ impl AccountAuthority for Authority {
         )
     }
 
-    fn with_link<F>(
+    fn with_link(
         &mut self,
         request: &LinkRequest<'_, Self>,
-        apply: F,
-    ) -> AccountOutcome<Principal, Failure>
-    where
-        F: FnOnce(LinkRecord<'_, Self>) -> Result<AccountReceipt<Principal>, AccountRefusal>,
-    {
+        apply: impl FnOnce(LinkRecord<'_, Self>) -> Result<AccountReceipt<Principal>, AccountRefusal>,
+    ) -> AccountOutcome<Principal, Failure> {
         let intent = Intent::Link {
             guest: request.guest.clone(),
             account: request.account.clone(),

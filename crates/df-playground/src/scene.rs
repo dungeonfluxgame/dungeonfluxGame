@@ -194,6 +194,9 @@ pub struct SceneOverlay {
     /// The chapter title card over the shared screen, set by the host, or cleared.
     #[serde(skip_serializing_if = "Edit::is_keep")]
     pub title_card: Edit<TitleCard>,
+    /// An active 3D tactical battle overlay on the shared screen, set by the host, or cleared.
+    #[serde(skip_serializing_if = "Edit::is_keep")]
+    pub active_battle: Edit<crate::overlay::ActiveBattle>,
     /// How many cues there have ever been. It only rises, so a page can tell a new cue from one it
     /// has played even after a reset.
     pub cue_count: u64,
@@ -327,6 +330,12 @@ pub enum SceneChange {
     },
     /// Takes the title card away.
     ClearTitleCard {},
+    /// Launches an embedded 3D tactical battle overlay on the shared screen.
+    ActiveBattle {
+        battle: crate::overlay::ActiveBattle,
+    },
+    /// Tears down the embedded 3D tactical battle overlay and returns to the tabletop scene.
+    ClearActiveBattle {},
     /// Plays a sound once.
     Sound {
         media: String,
@@ -607,7 +616,7 @@ impl SceneOverlay {
             .collect()
     }
 
-    fn slot_flags(&self) -> [(&'static str, bool); 26] {
+    fn slot_flags(&self) -> [(&'static str, bool); 27] {
         let Self {
             caption,
             party,
@@ -635,6 +644,7 @@ impl SceneOverlay {
             roll_wait,
             shown_clue,
             title_card,
+            active_battle,
             cue_count: _,
             slide_count: _,
             camera_count: _,
@@ -668,6 +678,7 @@ impl SceneOverlay {
             ("roll_wait", roll_wait.is_keep()),
             ("shown_clue", shown_clue.is_keep()),
             ("title_card", title_card.is_keep()),
+            ("active_battle", active_battle.is_keep()),
         ]
     }
 
@@ -733,6 +744,7 @@ impl SceneOverlay {
             roll_wait,
             shown_clue,
             title_card,
+            active_battle,
             cue_count: _,
             slide_count: _,
             camera_count: _,
@@ -767,5 +779,6 @@ impl SceneOverlay {
         roll_wait.apply_to(&mut fixture.tv.roll_wait);
         shown_clue.apply_to(&mut fixture.tv.shown_clue);
         title_card.apply_to(&mut fixture.tv.title_card);
+        active_battle.apply_to(&mut fixture.tv.active_battle);
     }
 }

@@ -25,6 +25,7 @@ df-table = { path = "../df-table" }
 df-playground = { path = "../df-playground" }
 df-api = { path = "../df-api" }
 df-protocol = { path = "../df-protocol" }
+df-rpc-bridge = { path = "../df-rpc-bridge" }
 df-observe = { path = "../df-observe" }
 df-rules = { path = "../df-rules" }
 df-campaign = { path = "../df-campaign" }
@@ -43,7 +44,9 @@ df-content = { path = "../df-content" }
 df-scene-layout = { path = "../df-scene-layout" }
 df-telemetry = { path = "../df-telemetry" }
 df-types = { path = "../df-types" }
-axum = "=0.8.9"
+axum = { version = "=0.8.9", features = ["ws"] }
+futures.workspace = true
+tonic = { workspace = true, features = ["transport", "router"] }
 hyper = { version = "=1.11.1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["http1", "server-graceful", "service", "tokio"] }
 base64 = "=0.22.1"

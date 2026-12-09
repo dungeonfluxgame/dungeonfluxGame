@@ -13,9 +13,9 @@ use crate::inventory::{InventoryPanel, InventoryRow, RowUse};
 use crate::kit::title_card::TitleCard;
 use crate::lobby::model::{LoadingScreen, LobbyScreen, RoleplayScene, TopBar};
 use crate::overlay::{
-    Edit, NarrationBox, NarrationPlacement, PartyLook, Progress, SeatStrip, StoryMark,
+    ActiveBattle, Edit, NarrationBox, NarrationPlacement, PartyLook, Progress, SeatStrip, StoryMark,
 };
-use crate::roll::ShownRoll;
+use crate::roll::{RollWaiting, ShownRoll};
 use crate::scene::{SceneChange, SceneOverlay, Target, Track};
 
 fn image(media: &str) -> ImageRef {
@@ -187,9 +187,22 @@ fn shown_roll(id: &str) -> ShownRoll {
             outcome: None,
             natural: NaturalMark::Unmarked,
             inspiration_reroll: None,
+            physics: None,
         },
         min_hold_ms: 0,
         serial: 1,
+        began_ms: 0,
+        elapsed_ms: 0,
+    }
+}
+
+fn roll_wait(id: &str) -> RollWaiting {
+    RollWaiting {
+        roll_id: id.to_owned(),
+        hero: "Pip".to_owned(),
+        title: "Athletics (Strength)".to_owned(),
+        target: None,
+        passes_ms: 15_000,
         began_ms: 0,
         elapsed_ms: 0,
     }
@@ -285,10 +298,18 @@ fn all_set() -> SceneOverlay {
         story: Edit::Set(story_mark("Live story")),
         inventory: Edit::Set(inventory_panel("live-owner")),
         roll: Edit::Set(shown_roll("live-roll")),
+        roll_wait: Edit::Set(roll_wait("live-wait")),
         shown_clue: Edit::Set("live-clue".to_owned()),
         title_card: Edit::Set(TitleCard {
             title: Some("Live chapter".to_owned()),
             ..TitleCard::default()
+        }),
+        active_battle: Edit::Set(ActiveBattle {
+            level: "bell_before_dusk_gate".to_owned(),
+            title: "Ambush at the River Gate".to_owned(),
+            battle_url: "http://127.0.0.1:7892".to_owned(),
+            actor_id: None,
+            encounter_id: Some("enc_gate_dusk_tide".to_owned()),
         }),
         cue_count: 0,
         slide_count: 0,
@@ -324,8 +345,10 @@ fn all_clear() -> SceneOverlay {
         story: Edit::Clear,
         inventory: Edit::Clear,
         roll: Edit::Clear,
+        roll_wait: Edit::Clear,
         shown_clue: Edit::Clear,
         title_card: Edit::Clear,
+        active_battle: Edit::Clear,
         cue_count: 0,
         slide_count: 0,
         camera_count: 0,
@@ -388,8 +411,10 @@ fn every_tv_field_is_patched_or_fixture_only() {
         story,
         inventory,
         roll,
+        roll_wait,
         shown_clue,
         title_card,
+        active_battle,
         elements: _,
     } = tv;
     let PhoneScene {
@@ -421,8 +446,10 @@ fn every_tv_field_is_patched_or_fixture_only() {
     assert_eq!(story.as_ref(), overlay.story.set_value());
     assert_eq!(inventory.as_ref(), overlay.inventory.set_value());
     assert_eq!(roll.as_ref(), overlay.roll.set_value());
+    assert_eq!(roll_wait.as_ref(), overlay.roll_wait.set_value());
     assert_eq!(shown_clue.as_ref(), overlay.shown_clue.set_value());
     assert_eq!(title_card.as_ref(), overlay.title_card.set_value());
+    assert_eq!(active_battle.as_ref(), overlay.active_battle.set_value());
     assert_eq!(Some(&suggested), overlay.suggested.set_value());
     assert_eq!(Some(&groups), overlay.groups.set_value());
     assert_eq!(Some(&unavailable), overlay.unavailable.set_value());
@@ -462,8 +489,10 @@ fn every_slot_clears() {
         story,
         inventory,
         roll,
+        roll_wait,
         shown_clue,
         title_card,
+        active_battle,
         elements: _,
     } = tv;
     let PhoneScene {
@@ -495,8 +524,10 @@ fn every_slot_clears() {
     assert_eq!(story, None);
     assert_eq!(inventory, None);
     assert_eq!(roll, None);
+    assert_eq!(roll_wait, None);
     assert_eq!(shown_clue, None);
     assert_eq!(title_card, None);
+    assert_eq!(active_battle, None);
     assert!(suggested.is_empty());
     assert!(groups.is_empty());
     assert!(unavailable.is_empty());
@@ -521,11 +552,11 @@ fn changed_slots_match_wire_names() {
         })
         .collect();
     let mut slots = overlay.changed_slots();
-    assert_eq!(slots.len(), 25, "{slots:?}");
+    assert_eq!(slots.len(), 27, "{slots:?}");
     slots.sort_unstable();
     keys.sort_unstable();
     assert_eq!(slots, keys);
-    assert_eq!(all_clear().changed_slots().len(), 25);
+    assert_eq!(all_clear().changed_slots().len(), 27);
     assert!(!overlay.is_empty() && !all_clear().is_empty());
 }
 

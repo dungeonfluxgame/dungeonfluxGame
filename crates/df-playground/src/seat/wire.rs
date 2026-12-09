@@ -326,6 +326,9 @@ pub struct SeatView {
     /// Saved adventures the host can continue from the Continue screen, newest first.
     #[serde(default)]
     pub saved_adventures: Vec<SavedAdventureSummary>,
+    /// Active 3D tactical battle for this seat's phone handset, when a combat encounter is live.
+    #[serde(default)]
+    pub active_battle: Option<crate::overlay::ActiveBattle>,
 }
 
 /// Summary of one saved adventure shown on the host's Continue screen.

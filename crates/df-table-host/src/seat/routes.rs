@@ -523,36 +523,43 @@ async fn table_heroes(
 /// `GET PLAY_SEAT_VIEW`: the seat's view (one `ENGINE wire_view` line) as typed data, and who is
 /// at the table.
 async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let result = async {
-        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
-        let (seat, holder) = (record.seat, record.key.clone());
-        let built = async {
-            let (key, persona) = (record.key, record.persona);
-            // Who went away or came back shows on every phone's next look (`presence`).
-            super::presence::sweep(&state, now_ms()).await?;
-            // The TV lobby follows the table while it gathers.
-            super::lobby::show(&state).await;
-            let records = state.seats().open().await?.books().records().to_vec();
-            let view = state
-                .engine()?
-                .machine_view(AudienceSpec::Seat { seat })
-                .await?;
-            let players = table_players(&state, &records, Some(&key)).await?;
-            let host = state.seats().host_seat();
-            let is_host = host == Some(seat);
-            let host_name = host.and_then(|host| {
-                records
-                    .iter()
-                    .find(|record| record.seat == host)
-                    .map(|record| record.name.clone())
-            });
-            // The play screen shows only once the table started; with a scenario, only while the
-            // seat's day runs or after it ended (a binding left from an earlier host never shows).
-            let playing = match state.seats().scenario() {
-                Some(scenario) => scenario.playing(seat).await,
-                None => persona,
-            };
-            let story = match playing.filter(|_| !table::is_gathering(&view)) {
+    reply(build_seat_view(&state, &headers).await)
+}
+
+/// Shared seat-view builder used by both `GET /play/seat/view` and `PlaygroundService.WatchSeat`.
+pub(crate) async fn build_seat_view(
+    state: &Arc<AppState>,
+    headers: &HeaderMap,
+) -> Result<SeatView, SeatError> {
+    let SeatCaller { record } = SeatCaller::of(state, headers).await?;
+    let (seat, holder) = (record.seat, record.key.clone());
+    let built = async {
+        let (key, persona) = (record.key, record.persona);
+        // Who went away or came back shows on every phone's next look (`presence`).
+        super::presence::sweep(state, now_ms()).await?;
+        // The TV lobby follows the table while it gathers.
+        super::lobby::show(state).await;
+        let records = state.seats().open().await?.books().records().to_vec();
+        let view = state
+            .engine()?
+            .machine_view(AudienceSpec::Seat { seat })
+            .await?;
+        let players = table_players(state, &records, Some(&key)).await?;
+        let host = state.seats().host_seat();
+        let is_host = host == Some(seat);
+        let host_name = host.and_then(|host| {
+            records
+                .iter()
+                .find(|record| record.seat == host)
+                .map(|record| record.name.clone())
+        });
+        // The play screen shows only once the table started; with a scenario, only while the
+        // seat's day runs or after it ended (a binding left from an earlier host never shows).
+        let playing = match state.seats().scenario() {
+            Some(scenario) => scenario.playing(seat).await,
+            None => persona,
+        };
+        let story = match playing.filter(|_| !table::is_gathering(&view)) {
                 Some(persona) => Some(Box::new(story_of(&state, &persona).await)),
                 None => None,
             };
@@ -658,13 +665,11 @@ async fn seat_view(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Re
                 } else {
                     Vec::new()
                 },
+                active_battle: state.battle_session().battle_for_seat(seat),
             })
         }
         .await;
-        gated(&state, &holder, seat, built).await
-    }
-    .await;
-    reply(result)
+    gated(state, &holder, seat, built).await
 }
 
 /// `answer` for `holder`'s `seat`, given only if the seat is not withheld at this moment and the

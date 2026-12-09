@@ -422,3 +422,23 @@ pub struct SeatStrip {
     pub looks: Vec<PartyLook>,
     pub open: u8,
 }
+
+/// An active 3D tactical battle launched from the tabletop story: the shared screen embeds the
+/// `df-battlefield` view at `{battle_url}/?level={level}&embedded=1` and each player's phone
+/// embeds `df-battle-hand` at `{battle_url}/hand?level={level}&actor={actor_id}&embedded=1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveBattle {
+    /// Battle level preset id (e.g. `bell_before_dusk_gate`).
+    pub level: String,
+    /// Human-readable banner title for the battle.
+    pub title: String,
+    /// Base URL of the `df-battle` host (e.g. `http://127.0.0.1:7892`).
+    pub battle_url: String,
+    /// Hero actor id on the battle grid for a specific player's phone handset.
+    #[serde(default)]
+    pub actor_id: Option<String>,
+    /// Story encounter id that triggered this battle (e.g. `enc_gate_dusk_tide`).
+    #[serde(default)]
+    pub encounter_id: Option<String>,
+}

@@ -37,6 +37,8 @@ pub enum Part {
     TvTitle,
     /// The clue a phone put up full screen (`TvScene::shown_clue`).
     TvShownClue,
+    /// An embedded 3D tactical battle overlay (`TvScene::active_battle`).
+    TvBattle,
     PhoneHead,
     PhoneStatus,
     PhoneImage,
@@ -68,6 +70,7 @@ impl Part {
             Self::TvRoll => "tv-roll",
             Self::TvTitle => "tv-title",
             Self::TvShownClue => "tv-shown-clue",
+            Self::TvBattle => "tv-battle",
             Self::PhoneHead => "phone-head",
             Self::PhoneStatus => "phone-status",
             Self::PhoneImage => "phone-image",
@@ -253,6 +256,10 @@ impl DrawPlan {
         self.mark(
             Part::TvShownClue,
             crate::overlay::changes::shown_clue_differs(&before.tv, &after.tv),
+        );
+        self.mark(
+            Part::TvBattle,
+            before.tv.active_battle != after.tv.active_battle,
         );
     }
 
