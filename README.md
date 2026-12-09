@@ -180,10 +180,11 @@ workspace commands, focused `df-tools` tests, local PostgreSQL setup, and option
 pre-commit formatting check.
 
 ```sh
-cargo build --locked -p df-tools --bin df-transport-fixture
-cargo build --locked -p df-tools --lib --target wasm32-unknown-unknown
+cargo check --workspace
+cargo build -p df-table-host --bin df-table -p df-battle-host --bin df-battle
+cargo build -p df-battlefield -p df-battle-hand --lib --target wasm32-unknown-unknown --profile battle-wasm
+cargo check -p df-server --no-default-features
 cargo clippy -p <crate> --all-targets -- -D warnings
-cargo check -p df-tools --target wasm32-unknown-unknown
 cargo test -p <crate>
 ```
 
@@ -204,7 +205,9 @@ Where things live:
 | `development/` | Run and launch scripts, dev CLI notes, schemas, browser checks |
 | `ADR/` | Decisions on workflow, resources, devlog and evaluation |
 | `content/` | Adventure tables, packs, voice casting, pricing data |
-| `config/` | Launcher settings (`dungeonflux.example.toml` is the clean copy) |
+| `config/` | Local server settings (`dungeonflux.example.toml` is the clean copy) |
+| `assets/` | Battle Lua rules/scripts, 3D models/audio, and playground UI assets |
+| `deploy/` | Dockerfiles, compose stacks, config templates, and qualification scripts |
 | `docs/` | The static project site |
 | `CHANGELOG.md` | Integrated commits in six-hour blocks |
 
