@@ -1,10 +1,11 @@
 //! Audience-safe evidence selection for already admitted canonical threat relationships.
+use std::mem::size_of;
+
 use df_knowledge::perception::{ObserverScope, PerceptionError, PerceptionLimits, perceive};
 use df_model::checkpoint::{
     Basis, Checkpoint, CheckpointError, CheckpointPins, ContentReference, FactId, GameFact,
     ThreatClock,
 };
-use std::mem::size_of;
 
 /// The source owner has admitted this relationship, not merely matching names or IDs.
 /// A borrowed expected clock is private server admission data, never a disclosure grant.
@@ -27,7 +28,7 @@ pub struct ThreatRelevanceRequest<'a> {
 
 /// Explicit fixture/owner bounds, not calibrated production values.
 /// Scratch flags are bounded by the canonical perception result count.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThreatRelevanceLimits {
     pub maximum_checkpoint_bytes: usize,
     pub maximum_candidates: usize,
@@ -42,7 +43,7 @@ pub struct ThreatRelevanceLimits {
 
 /// Internal refusal classes only; never a public cue or audience error projection.
 /// Admission errors intentionally contain no clock identity, fields or mismatch details.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreatRelevanceError {
     NotAdmitted,
     Checkpoint(CheckpointError),

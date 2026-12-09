@@ -1,8 +1,3 @@
-use super::{
-    AcceptedThreadConsequence, CheckpointProgressError, ProgressError, ProgressLimits,
-    ThreadCheckpointRequest, ThreadConsequenceSelection, ThreadDisposition, ThreadProgressBasis,
-    stage_checkpoint_thread_progress, stage_thread_progress,
-};
 use df_model::checkpoint::{
     AcceptedDecision, AudienceScope, Basis, CHECKPOINT_SCHEMA, Checkpoint, CheckpointLimits,
     CheckpointPins, ContentDigest, ContentPins, ContentReference, ContinuityState, ExecutionMode,
@@ -11,6 +6,12 @@ use df_model::checkpoint::{
 };
 use df_types::{
     BuildIdentity, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision,
+};
+
+use super::{
+    AcceptedThreadConsequence, CheckpointProgressError, ProgressError, ProgressLimits,
+    ThreadCheckpointRequest, ThreadConsequenceSelection, ThreadDisposition, ThreadProgressBasis,
+    stage_checkpoint_thread_progress, stage_thread_progress,
 };
 
 fn label(value: &str) -> RevisionLabel {
@@ -1114,16 +1115,21 @@ impl ThreadSourceFixture {
         if current.basis() != self.basis || current.pins() != &self.pins || policy != &self.policy {
             return Err(CheckpointProgressError::SourceAdmission);
         }
-        let record = self.records.iter().find(|record| {
-            record.thread == *selection.thread
-                && record.source == *source
-                && record.source.id == selection.source
-                && record.disposition == selection.disposition
-                && matches!(
-                    &record.source.value,
-                    FactValue::ContentEvent { definition, .. } if definition == selection.event_definition
-                )
-        }).ok_or(CheckpointProgressError::SourceAdmission)?;
+        let record = self
+            .records
+            .iter()
+            .find(|record| {
+                record.thread == *selection.thread
+                    && record.source == *source
+                    && record.source.id == selection.source
+                    && record.disposition == selection.disposition
+                    && matches!(
+                        &record.source.value,
+                        FactValue::ContentEvent { definition, .. }
+                            if definition == selection.event_definition
+                    )
+            })
+            .ok_or(CheckpointProgressError::SourceAdmission)?;
         if record.ending_required && record.ending_policy.is_none() {
             return Err(CheckpointProgressError::UnsupportedEndingPolicy);
         }

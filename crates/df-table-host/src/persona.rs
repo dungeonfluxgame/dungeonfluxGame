@@ -175,7 +175,7 @@ pub(crate) mod story;
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
-mod story_clues;
+pub(crate) mod story_clues;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -185,7 +185,7 @@ mod story_items;
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
-mod story_mark;
+pub(crate) mod story_mark;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -210,12 +210,17 @@ mod story_quest;
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
-mod story_way;
+pub(crate) mod story_way;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 mod walk_plates;
+#[cfg_attr(
+    not(feature = "dev-surfaces"),
+    allow(dead_code, unused_imports, reason = "dev-only")
+)]
+pub(crate) mod world_experience;
 
 #[cfg(feature = "dev-surfaces")]
 pub use self::cli::{PersonaCommand, parse};

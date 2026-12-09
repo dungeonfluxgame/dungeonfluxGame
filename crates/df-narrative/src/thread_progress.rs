@@ -21,7 +21,7 @@ pub(crate) struct ThreadProgressBasis<'a> {
     pub facts: &'a [GameFact],
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadDisposition {
     Continue,
     Resolve,
@@ -38,14 +38,14 @@ pub(crate) struct AcceptedThreadConsequence<'a> {
 }
 
 /// Explicit record, consequence and comparison budgets; no calibrated defaults.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgressLimits {
     pub records: usize,
     pub consequences: usize,
     pub work: usize,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ProgressError {
     WrongSession,
     WrongRun,
@@ -66,7 +66,7 @@ pub enum ProgressError {
 }
 
 /// Internal causal evidence; projection requires current audience authorization.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ThreadProgressEvidence {
     pub thread: ContentReference,
     pub source: FactId,
@@ -79,7 +79,7 @@ pub struct ThreadProgressEvidence {
     pub ending_policy: Option<ContentReference>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ThreadProgressProposal {
     pub basis: Basis,
     pub content: ContentPins,
@@ -108,7 +108,7 @@ pub struct ThreadCheckpointRequest<'a> {
     pub selections: &'a [ThreadConsequenceSelection<'a>],
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum CheckpointProgressError {
     Binding(CheckpointError),
     Progress(ProgressError),
@@ -119,7 +119,7 @@ pub enum CheckpointProgressError {
     InvalidCandidate(CheckpointError),
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 /// Detached server-side candidate and causal metadata; never an audience projection.
 pub struct CheckpointThreadProgressProposal {
     pub checkpoint: Checkpoint,

@@ -10,7 +10,7 @@ use df_model::checkpoint::{
     CheckpointPins, ContentReference, FactId, FactSelection, GameFact,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BookendEvidenceError {
     Checkpoint(CheckpointError),
     Perception(PerceptionError),

@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
+use serde_json::{Value, json};
+
 use df_ai::text::{TextOutcome, TextRequest};
 use df_ai::text_fixture::ScriptedBackend;
 use df_content::persona::backfill::NarrativeGuidance;
-use serde_json::{Value, json};
 
 use super::story::{
     PERSONA_STORY_RESET, Story, StoryBeat, StoryCharacter, StoryEvidence, StoryItem,
@@ -60,11 +61,13 @@ fn story() -> Story {
     let (library, library_beat) = place("library", &["record", "ledger"]);
     let (vault, vault_beat) = place("vault", &["seal"]);
     Story {
+        genre: Default::default(),
         title: "The Seal".to_owned(),
         hook: String::new(),
         truth: String::new(),
         culprit: "rival".to_owned(),
         motive: String::new(),
+        closing_questions: Vec::new(),
         scenes: vec![library, vault],
         characters: vec![StoryCharacter {
             id: "warrior".to_owned(),
@@ -74,14 +77,18 @@ fn story() -> Story {
             role: String::new(),
             look: String::new(),
             guidance: NarrativeGuidance::default(),
+            backstory: Default::default(),
             secrets: Vec::new(),
         }],
+        bonds: Vec::new(),
         evidence: vec![
             piece("record", &[]),
             piece("ledger", &[]),
             piece("seal", &["record"]),
         ],
         beats: vec![library_beat, vault_beat],
+        encounters: Vec::new(),
+        surprises: Vec::new(),
         ways: Vec::new(),
         items: Vec::new(),
         narration: Vec::new(),
@@ -91,6 +98,8 @@ fn story() -> Story {
         findings: Findings::default(),
         phase: None,
         company: Default::default(),
+        steering: Default::default(),
+        world_experience: Default::default(),
     }
 }
 

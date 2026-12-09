@@ -1,9 +1,22 @@
 //! Pure narrative proposals over canonical checkpoints; the session owner commits selected state.
 mod beat_selection;
 mod bookend;
+mod combat_bridge;
 mod convergence;
+mod story_blueprint;
 mod thread_progress;
 mod threat_relevance;
+
+pub use combat_bridge::{
+    CombatEventDigest, CombatFeedEvent, CombatMomentKind, CombatNarrativeBeat, GauntletSummary,
+    GauntletWave,
+};
+
+pub use story_blueprint::{
+    CharacterBackstory, CharacterBond, CoherenceIssue, EncounterKind, EvidenceOrderEntry,
+    PlotSteeringState, StoryBlueprintView, StoryEncounter, StoryGenre, StorySurprise, SurpriseKind,
+    foreshadow_surprises_at, pending_encounters_at, ready_surprises_at, validate_story_coherence,
+};
 
 pub use convergence::{
     AdmittedConvergenceDelivery, CheckpointConvergenceProposal, CheckpointConvergenceRequest,

@@ -314,15 +314,20 @@ fn story_with_ways() -> Story {
         music: String::new(),
     };
     Story {
+        genre: Default::default(),
         title: "The Charter".to_owned(),
         hook: "A charter is lost.".to_owned(),
         truth: "A rival took it.".to_owned(),
         culprit: "rival".to_owned(),
         motive: "Gain.".to_owned(),
+        closing_questions: Vec::new(),
         scenes: scenes().iter().map(|id| place(id)).collect(),
         characters: Vec::new(),
+        bonds: Vec::new(),
         evidence: Vec::new(),
         beats: Vec::new(),
+        encounters: Vec::new(),
+        surprises: Vec::new(),
         ways: stored_ways(),
         items: Vec::new(),
         narration: Vec::new(),
@@ -332,6 +337,8 @@ fn story_with_ways() -> Story {
         findings: Findings::default(),
         phase: None,
         company: Default::default(),
+        steering: Default::default(),
+        world_experience: Default::default(),
     }
 }
 

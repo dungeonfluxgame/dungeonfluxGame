@@ -10,11 +10,13 @@ use super::story_items::{Kept, SheetKind, keep_sheet, known_at, read_design, rea
 /// A vault with a seal on show and a door already given a sheet.
 fn story() -> Story {
     Story {
+        genre: Default::default(),
         title: "The Seal".to_owned(),
         hook: String::new(),
         truth: String::new(),
         culprit: "rival".to_owned(),
         motive: String::new(),
+        closing_questions: Vec::new(),
         scenes: vec![StoryScene {
             id: "vault".to_owned(),
             place: "the vault".to_owned(),
@@ -23,6 +25,7 @@ fn story() -> Story {
             music: String::new(),
         }],
         characters: Vec::new(),
+        bonds: Vec::new(),
         evidence: vec![StoryEvidence {
             id: "seal".to_owned(),
             what: "a wax seal".to_owned(),
@@ -40,6 +43,8 @@ fn story() -> Story {
             moves: Vec::new(),
             exhibits: vec!["seal".to_owned()],
         }],
+        encounters: Vec::new(),
+        surprises: Vec::new(),
         ways: Vec::new(),
         items: vec![StoryItem {
             id: "stone_door".to_owned(),
@@ -56,6 +61,8 @@ fn story() -> Story {
         findings: super::story_clues::Findings::default(),
         phase: None,
         company: Default::default(),
+        steering: Default::default(),
+        world_experience: Default::default(),
     }
 }
 

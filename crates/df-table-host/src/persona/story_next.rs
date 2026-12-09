@@ -51,9 +51,10 @@ use std::time::Instant;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::Response;
-use df_content::persona::PersonaSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use df_content::persona::PersonaSecret;
 
 use super::handles::Handles;
 use super::judge_route::judge_route;
@@ -208,7 +209,10 @@ const STORY_RULES: &str = concat!(
     "again; nobody answers a question that was put to someone else, and no speaker is given a ",
     "goal to say again what they have already said in recent. served (in the facts) says ",
     "whether this place has already given what it offers, and next_place is where the story ",
-    "goes from here (null at its last place). Once served is true, this move is the one with ",
+    "goes from here (null at its last place). Steer play in the tone of genre (in the facts), ",
+    "weaving in pending_encounters when their trigger fits the live scene, and springing ",
+    "ready_surprises only when their trigger_condition is met in recent so twists feel earned. ",
+    "Once served is true, this move is the one with ",
     "which the players set off for next_place: a player says they are going on, by their own ",
     "choice and for a reason of their own (their guidance: work, coin, a bed, a lead someone ",
     "gave); at the last place it is the move with which the story's end is reached. end is true ",
@@ -387,6 +391,12 @@ pub struct NextMove {
     /// danger`) and that player is asked what they do about it. The way on stays open.
     #[serde(default)]
     pub danger: bool,
+    /// Optional id of a pending structured encounter at this location that can be narrated now.
+    #[serde(default)]
+    pub encounter: Option<String>,
+    /// Optional id of a foreshadowed surprise ready to spring at this location now.
+    #[serde(default)]
+    pub surprise: Option<String>,
     /// Why the answers before this one were refused, oldest first, in the storyteller's handles:
     /// the play log shows what kept a move from standing (dungeon run 18: the strike was asked
     /// for again and again and the log said only "could not know yet").
@@ -491,6 +501,8 @@ pub(super) fn players_own(player: &str, served: bool, at: (&str, &[String])) -> 
         end,
         strike: false,
         danger: false,
+        encounter: None,
+        surprise: None,
         refused: Vec::new(),
     }
 }
@@ -531,6 +543,8 @@ pub(super) fn parse_move(
         end: false,
         strike: false,
         danger: false,
+        encounter: None,
+        surprise: None,
         refused: Vec::new(),
     })
 }
@@ -816,8 +830,10 @@ const KNOWLEDGE_INSTRUCTION: &str = concat!(
     "You judge whether a goal given to a character holds anything they could not know yet. ",
     "knows is all they could know: their guidance, their own secrets, what the party has found ",
     "(party_found: what close looks at things showed and what was worked out of them, anywhere ",
-    "before), what has been said in front of them (said), what is in sight where they are ",
-    "(in_sight) and who is there and how ",
+    "before), what has been said in front of them (said), what was told aloud to everyone ",
+    "(told_aloud: the story's hook, read to the whole place at the start, and what the dungeon ",
+    "master has narrated where they are), what is in sight where they are (in_sight) and who ",
+    "is there and how ",
     "they look (people_there). Guidance tells how they are played, not what they have met: a ",
     "person, offer, place, plan or danger it names that nobody in said has spoken of and that ",
     "is not in sight is not known to them yet, even when the guidance says they do not know it. ",
@@ -828,7 +844,9 @@ const KNOWLEDGE_INSTRUCTION: &str = concat!(
     "about facts of the world: a goal that asks after a particular thing (a bell heard at ",
     "midnight, a stranger seen at the well) when nobody in said has spoken of it and it is not ",
     "in sight or in their own guidance or secrets is beyond, however natural the question ",
-    "seems; when in doubt, it is beyond. When beyond is true, detail says in a few words what ",
+    "seems; when in doubt, it is beyond. A goal that says in other words a fact that said, ",
+    "told_aloud or in_sight already holds is never beyond: weigh the fact, never its wording. ",
+    "When beyond is true, detail says in a few words what ",
     "it holds that they could not know; otherwise detail is null. to_self is true when the goal ",
     "sends the speaker to ask, tell or watch someone who is the speaker themself, as if they ",
     "were another (own_looks is how the speaker looks), or is written for the one it is put to, ",
@@ -975,6 +993,19 @@ pub(super) fn read_knowledge(
         || why.to_owned(),
         |detail| format!("{why}: {detail}"),
     )))
+}
+
+/// What was told aloud to everyone at `place`, as the knowledge judge weighs a goal against it:
+/// the story's hook (read to the whole place at the start) and the dungeon master's lines there,
+/// oldest first.
+pub(super) fn told_aloud(asked: &Story, place: &str) -> Value {
+    let narrated: Vec<&str> = asked
+        .narration
+        .iter()
+        .filter(|narration| narration.place == place)
+        .map(|narration| narration.line.as_str())
+        .collect();
+    json!({"hook": asked.hook, "narrated_here": narrated})
 }
 
 /// The speaker's own part in the plot, as the knowledge judge weighs a goal against it: their
@@ -1272,6 +1303,9 @@ fn open_side(asked: &Story) -> Story {
     open.items.clear();
     open.revealable = None;
     open.findings = Default::default();
+    open.bonds.retain(|bond| bond.public);
+    open.surprises
+        .retain(|surprise| open.steering.is_surprise_sprung(&surprise.id));
     open
 }
 
@@ -1453,6 +1487,9 @@ async fn next_move(
         )));
     }
     let started = Instant::now();
+    if request.opening && stage.is_none() {
+        crate::world::routes::show_party_strip(&routes.app, &request.place).await;
+    }
     let next = match stage {
         Some(on_the_way) => way_move(&turn, on_the_way).await?,
         None => place_move(&turn, &places).await?,
@@ -1674,18 +1711,63 @@ async fn place_move(turn: &Turn<'_>, places: &[String]) -> Result<NextMove, Stor
     // strike and what follows it are the plot's, and keep the whole story.
     let open_side = (others_only && !strike_now && !struck_here).then(|| open_side(asked));
     let asked = open_side.as_ref().unwrap_or(asked);
+    let pending_encounters: Vec<Value> =
+        df_narrative::pending_encounters_at(&asked.encounters, &stored.steering, &request.place)
+            .into_iter()
+            .map(|enc| {
+                json!({
+                    "id": enc.id,
+                    "kind": enc.kind.key(),
+                    "setup": enc.setup,
+                    "stakes": enc.stakes,
+                    "trigger": enc.trigger,
+                    "participants": enc.participants,
+                })
+            })
+            .collect();
+    let ready_surprises: Vec<Value> = if others_only {
+        Vec::new()
+    } else {
+        df_narrative::ready_surprises_at(&asked.surprises, &stored.steering, &request.place)
+            .into_iter()
+            .map(|surprise| {
+                json!({
+                    "id": surprise.id,
+                    "kind": surprise.kind.key(),
+                    "foreshadowing": surprise.foreshadowing,
+                    "trigger_condition": surprise.trigger_condition,
+                    "truth_shift": surprise.truth_shift,
+                    "affected_characters": surprise.affected_characters,
+                })
+            })
+            .collect()
+    };
+    let next_encounter =
+        df_narrative::pending_encounters_at(&stored.encounters, &stored.steering, &request.place)
+            .into_iter()
+            .next()
+            .map(|enc| enc.id.clone());
+    let next_surprise =
+        df_narrative::ready_surprises_at(&stored.surprises, &stored.steering, &request.place)
+            .into_iter()
+            .next()
+            .map(|surprise| surprise.id.clone());
     let mut facts = json!({
         "story": asked, "cast": view.cast, "place": request.place, "places": asked.scenes,
+        "genre": stored.genre.key(), "tension": stored.steering.tension,
+        "pending_encounters": pending_encounters,
+        "ready_surprises": ready_surprises,
         "present": present, "earlier": said_before, "recent": said_here, "served": leaving,
         "next_place": next_place(&request.place, places), "strike_now": strike_now,
         "seen": findings.seen_ids(), "worked_out": findings.worked_out_ids(),
         "unseen_here": unseen_here, "players_at_table": stored.seated(),
-        "revealable": revealable_fact(struck_here, &revealable, &view.handles)
+        "revealable": revealable_fact(struck_here, &revealable, &view.handles),
+        "world_experience": super::world_experience::prompt_cue_json(stored)
     });
     // What only a close look or a working out serves is the players': it is not put in front of
     // the move of someone who is no player.
     if let Some(facts) = facts.as_object_mut().filter(|_| others_only) {
-        for only_a_look in ["unseen_here", "seen", "worked_out"] {
+        for only_a_look in ["unseen_here", "seen", "worked_out", "ready_surprises"] {
             facts.remove(only_a_look);
         }
     }
@@ -1721,7 +1803,16 @@ async fn place_move(turn: &Turn<'_>, places: &[String]) -> Result<NextMove, Stor
     )
     .await?;
     // The place is served whoever moves while its way on is open.
-    Ok(NextMove { served, ..next })
+    Ok(NextMove {
+        served,
+        encounter: next_encounter,
+        surprise: if strike_now || struck_here {
+            next_surprise
+        } else {
+            None
+        },
+        ..next
+    })
 }
 
 /// The game master's next move at `stage` (the `at`th, from 0) of `way`: the players talk as they
@@ -1905,6 +1996,10 @@ async fn settle_move(
                 .unwrap_or_else(Vec::new),
             "party_found": party_found(&view.stored, turn.is_player(&next.speaker)),
             "said": turn.recent,
+            // What everyone present heard: the hook and the dungeon master's lines here (live
+            // run 7: three opening moves were refused as asking after the bell and the reward
+            // the hook had just read out to the square).
+            "told_aloud": told_aloud(&view.asked, &turn.request.place),
             // What was said where play is, and what the speaker said of it: an answer given
             // is not given again, and nothing asked elsewhere is owed here (live run 6: the
             // ferryman answered one question five times, and at the tower the wizard answered

@@ -1,8 +1,9 @@
 //! The dungeon master: its answer read, what it is told kept apart from what is hidden, and its box
 //! up as long as its newest line needs.
 
-use df_content::persona::backfill::NarrativeGuidance;
 use serde_json::{Value, json};
+
+use df_content::persona::backfill::NarrativeGuidance;
 
 use super::routes::rest_of_narration;
 use super::story::{
@@ -77,11 +78,13 @@ fn story() -> Story {
         exhibits: exhibits.iter().map(|id| (*id).to_owned()).collect(),
     };
     Story {
+        genre: Default::default(),
         title: "The Seal".to_owned(),
         hook: "the hook in the open".to_owned(),
         truth: "the truth of it".to_owned(),
         culprit: "rival".to_owned(),
         motive: "the motive of it".to_owned(),
+        closing_questions: Vec::new(),
         scenes: vec![scene("vault"), scene("library")],
         characters: vec![StoryCharacter {
             id: "keeper".to_owned(),
@@ -91,16 +94,20 @@ fn story() -> Story {
             role: String::new(),
             look: String::new(),
             guidance: NarrativeGuidance::default(),
+            backstory: Default::default(),
             secrets: vec![
                 serde_json::from_value(json!({"id": "debt", "text": "the keeper's secret"}))
                     .unwrap(),
             ],
         }],
+        bonds: Vec::new(),
         evidence: vec![piece("record"), piece("seal"), piece("ledger")],
         beats: vec![
             beat("vault", &["record", "seal"]),
             beat("library", &["ledger"]),
         ],
+        encounters: Vec::new(),
+        surprises: Vec::new(),
         ways: Vec::new(),
         items: vec![StoryItem {
             id: "seal_sheet".to_owned(),
@@ -126,6 +133,8 @@ fn story() -> Story {
         findings: Findings::default(),
         phase: None,
         company: Default::default(),
+        steering: Default::default(),
+        world_experience: Default::default(),
     }
 }
 
@@ -675,4 +684,125 @@ fn the_ending_card_names_what_was_found_and_counts_what_was_worked_out() {
         (card.kicker.as_deref(), card.title.as_deref(), card.text),
         (Some("The End"), Some("The Seal"), Some(words))
     );
+}
+
+#[test]
+fn genre_aware_epilogue_uses_story_genre_and_closing_questions() {
+    let mut story = story();
+    story.genre = df_narrative::StoryGenre::Romance;
+    story.closing_questions = vec![
+        "where the two hearts stand at dawn".to_owned(),
+        "whether the wingman's bet paid off".to_owned(),
+    ];
+    story.surprises.push(df_narrative::StorySurprise {
+        id: "secret_heir".to_owned(),
+        kind: df_narrative::SurpriseKind::SecretIdentity,
+        setup_scene: "vault".to_owned(),
+        foreshadowing: "A signet ring hidden on a leather cord.".to_owned(),
+        reveal_scene: "library".to_owned(),
+        trigger_condition: "The toast is won.".to_owned(),
+        truth_shift: "The innkeeper's niece is the duchy's runaway heir.".to_owned(),
+        affected_characters: vec!["keeper".to_owned()],
+    });
+    story.steering.mark_surprise_sprung("secret_heir");
+
+    let mut req = request();
+    req.place = "library".to_owned();
+    req.moment = Moment::Epilogue;
+    let scene = story.scenes.iter().find(|s| s.id == "library").unwrap();
+    let facts = super::story_narrate::closing_facts(&story, scene, &req, &[]);
+    assert_eq!(facts["closing"]["genre"], json!("romance"));
+    assert_eq!(
+        facts["closing"]["questions"],
+        json!([
+            "where the two hearts stand at dawn",
+            "whether the wingman's bet paid off"
+        ])
+    );
+    assert_eq!(
+        facts["closing"]["surprises_sprung"],
+        json!(["The innkeeper's niece is the duchy's runaway heir."])
+    );
+}
+
+#[test]
+fn foreshadowing_and_unrevealed_surprises_stay_in_known_and_hidden_respecting_steering() {
+    let mut story = story();
+    story.surprises.push(df_narrative::StorySurprise {
+        id: "double_cross".to_owned(),
+        kind: df_narrative::SurpriseKind::Betrayal,
+        setup_scene: "vault".to_owned(),
+        foreshadowing: "A damp bootprint leads back toward the keeper's desk.".to_owned(),
+        reveal_scene: "library".to_owned(),
+        trigger_condition: "The ledger is opened.".to_owned(),
+        truth_shift: "The keeper hired the thief to burn her own debt.".to_owned(),
+        affected_characters: vec!["keeper".to_owned()],
+    });
+    let mut req = request();
+    req.place = "vault".to_owned();
+    req.moment = Moment::Arrival;
+
+    let (shown, hidden) = known_and_hidden(&story, &req);
+    assert_eq!(
+        shown["known"]["foreshadow_here"],
+        json!(["A damp bootprint leads back toward the keeper's desk."])
+    );
+    assert_eq!(
+        hidden["unrevealed_surprises"],
+        json!(["The keeper hired the thief to burn her own debt."])
+    );
+
+    story.steering.mark_surprise_foreshadowed("double_cross");
+    story.steering.mark_surprise_sprung("double_cross");
+    let (shown_after, hidden_after) = known_and_hidden(&story, &req);
+    assert_eq!(shown_after["known"]["foreshadow_here"], json!([]));
+    assert_eq!(hidden_after["unrevealed_surprises"], json!([]));
+}
+
+#[test]
+fn world_facts_includes_live_df_world_and_df_experience_cues() {
+    let mut story = story();
+    story.world_experience.logical_ticks = 60;
+    story
+        .world_experience
+        .npc_locations
+        .insert("keeper".to_owned(), "vault".to_owned());
+    story
+        .world_experience
+        .schedule_event(super::world_experience::StoryWorldEvent {
+            id: "keeper_heads_to_library".to_owned(),
+            label: "The keeper slips out toward the library.".to_owned(),
+            due_tick: 60,
+            npc_id: Some("keeper".to_owned()),
+            from_place: Some("vault".to_owned()),
+            to_place: Some("library".to_owned()),
+            fired: false,
+        });
+    story
+        .world_experience
+        .schedule_env_delta(super::world_experience::StoryEnvDelta {
+            place: "vault".to_owned(),
+            condition: "torchlight_guttering".to_owned(),
+            due_tick: 60,
+            applied: false,
+        });
+    story.world_experience.record_seat_turn("seat_a");
+    story
+        .world_experience
+        .seat_preferences
+        .insert("seat_b".to_owned(), Default::default());
+
+    let req = request();
+    let (shown, _hidden) = known_and_hidden(&story, &req);
+    let wx = &shown["known"]["world_experience"];
+    assert_eq!(wx["logical_tick"], json!(60));
+    assert_eq!(wx["due_events"][0]["id"], json!("keeper_heads_to_library"));
+    assert_eq!(wx["npc_movements"][0]["npc_id"], json!("keeper"));
+    assert_eq!(wx["npc_movements"][0]["to_place"], json!("library"));
+    assert_eq!(
+        wx["environmental_changes"][0]["condition"],
+        json!("torchlight_guttering")
+    );
+    assert_eq!(wx["spotlight"]["recommended_seat"], json!("seat_b"));
+    assert_eq!(wx["pacing"]["suggestion"], json!("continue"));
 }

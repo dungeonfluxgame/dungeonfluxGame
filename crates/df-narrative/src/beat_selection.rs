@@ -42,7 +42,7 @@ pub struct BeatSelectionLimits {
     pub work: usize,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum BeatSelectionError {
     Binding(CheckpointError),
     StalePolicy,
@@ -205,8 +205,10 @@ pub fn stage_checkpoint_beat_selection(
             }
         }
         let source = source.ok_or(BeatSelectionError::Source)?;
-        if !matches!(&source.value, FactValue::ContentEvent { definition, .. } if definition == cause.event)
-        {
+        if !matches!(
+            &source.value,
+            FactValue::ContentEvent { definition, .. } if definition == cause.event
+        ) {
             return Err(BeatSelectionError::Source);
         }
         let mut accepted = false;

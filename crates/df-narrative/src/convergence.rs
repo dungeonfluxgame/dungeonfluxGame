@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// A canonical committed event receipt, not a proposed new fact or an arbitrary unit delta.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NarrativeBudgetChange {
     StrongIntervention(FactId),
     ApprovedFreePlay(FactId),
@@ -34,13 +34,13 @@ pub struct NarrativeBudgetRequest<'a> {
 }
 
 /// Traversal/record capacity remains separate from the persisted policy-unit balance.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NarrativeBudgetLimits {
     pub records: usize,
     pub work: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NarrativeBudgetOutcome {
     Applied { before: u64, after: u64 },
     AlreadyConsumed,
@@ -52,7 +52,7 @@ pub struct NarrativeBudgetProposal {
     pub outcome: NarrativeBudgetOutcome,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NarrativeBudgetError {
     Binding(CheckpointError),
     Capacity,
@@ -400,7 +400,7 @@ pub struct ConvergenceLimits {
     pub maximum_evidence_bytes: usize,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ConvergenceError {
     Beat(BeatSelectionError),
     Budget(NarrativeBudgetError),
